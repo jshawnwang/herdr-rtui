@@ -4,12 +4,26 @@
 
 <p align="center"><img src="assets/logo.png" alt="herdr-rtui logo" width="220"></p>
 
-A Ratatui terminal client for **herdr-core (`hc`)**, built for machines
-where **herdr-app is too slow**: GPUI/wgpu rendering falls back to
-software (llvmpipe) on headless / no-GPU machines. This client
-draws character cells only — no GPUI, no wgpu, no X11/Wayland — and
-works over SSH. Live state (terminals, agents) stays in headless
-herdr-core; this is a thin, fast view on it, with JS mods.
+The character-cell frontend for herdr: a Ratatui terminal client for
+**herdr-core (`hc`)**, built for machines where **herdr-app is too
+slow** — GPUI/wgpu rendering falls back to software (llvmpipe) on
+headless / no-GPU machines. This client draws character cells only —
+no GPUI, no wgpu, no X11/Wayland — and works over SSH. Live state
+(terminals, agents) stays in headless herdr-core; this is a thin, fast
+view on it, with JS mods.
+
+**Compatibility is a core goal, not a side feature.** herdr-app is
+effectively our upstream: hr stays as compatible with it as the
+terminal allows — same config, keys, and mods. herdr-app mods should
+be reusable as-is where possible, or usable after conversion with
+`convert-mod` (which reports supported / converted / approximated /
+not supported; nothing is silently dropped). Apart from the
+UI/rendering layer, functionality is meant to be shareable with
+herdr-app, so a future merge-back upstream is a move, not a rewrite.
+Where hr must differ, the difference is labelled: UI-forced (character
+cells cannot do it), a tracked temporary gap, or an intentional rtui
+extension. See [docs/project-goal.md](docs/project-goal.md) for the
+full goal, priorities, and success criteria.
 
 <p align="center">
   <a href="https://shawn111.github.io/herdr-rtui/"><b>Project page</b></a> ·
@@ -708,8 +722,10 @@ Unverified / not claimed:
   (crate layout, compatibility claims) — treated as design input,
   not fact.
 
-The adapter never starts an hc server and never shells out to `hc`;
-it only connects to an existing socket, with an 800 ms read timeout.
+The socket adapter itself only connects to an existing socket, with an
+800 ms read timeout. Separately, TUI startup auto-launches `hc` when no
+socket answers (unless disabled; `--check` / `--snapshot` / `--demo`
+never launch) — see the install section above.
 
 ## Next steps
 
