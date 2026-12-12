@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Fixed
+- Unkernel try page said "hc socket found but not
+  answering" while `hc ls` worked: the aarch64 core leaves
+  its socket at the bind default mode 0755 there, and
+  rtui's socket validation refused any permission bit for
+  others. Connecting to a Unix socket needs write
+  permission, so other-read/execute cannot reach the core;
+  validation now refuses only others-write (0777/0757
+  still refused, owner + parent-dir + peer-uid checks
+  unchanged), and the live 0755 socket connects.
 - Why default demo (#112): fresh installs landed in demo
   because (a) every install quick-start told users to run
   `herdr-rtui --demo`, and (b) without `hc` on PATH there is
