@@ -331,11 +331,21 @@ fn entry_from(v: &Value) -> Entry {
 
 /// Validate an hc socket before trusting it (#81 fake-hc
 /// impersonation): it must be a socket (not a symlink/regular
-/// file), owned by our euid, with no permissions for others
-/// (real hc: 0770 in a 0700 dir), inside a parent dir we own
-/// that group/others cannot write — a sticky parent (e.g.
-/// `/tmp` itself) is exempt because sticky stops replacement.
-/// The peer-uid check in `connect_hc` is the TOCTOU guard.
+/// file), owned by our euid, with no write permission for
+/// others, inside a parent dir we own that group/others
+/// cannot write — a sticky parent (e.g. `/tmp` itself) is
+/// exempt because sticky stops replacement. The peer-uid
+/// check in `connect_hc` is the TOCTOU guard.
+///
+/// Others-write is the bit that matters: connecting to a Unix
+/// socket needs write permission on the socket file, so
+/// other-read/execute cannot reach the core. Real hc is
+/// usually 0770 in a 0700 dir, but in the unkernel try page
+/// the aarch64 core leaves its socket at the bind default
+/// 0755 (umask 022, no chmod) — refusing any others bit
+/// rejected that live socket as "not answering" while
+/// `hc ls` worked. 0755 is accepted; 0777/0757 (others can
+/// connect and send commands) are still refused.
 #[cfg(unix)]
 fn validate_socket_path(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -352,9 +362,9 @@ fn validate_socket_path(path: &Path) -> Result<(), String> {
         ));
     }
     let mode = md.permissions().mode();
-    if mode & 0o007 != 0 {
+    if mode & 0o002 != 0 {
         return Err(format!(
-            "{} mode {:o} grants others access — refusing",
+            "{} mode {:o} grants others write access — refusing",
             path.display(), mode & 0o777
         ));
     }
@@ -1735,11 +1745,18 @@ use std::io::{BufReader, Write};
         chmod_private(&dir, &path);
         assert!(validate_socket_path(&link).is_err(), "symlink");
         assert!(validate_socket_path(&path).is_ok(), "private socket");
-        // World-accessible socket refused.
+        // Others-write socket refused (others could connect).
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();
         assert!(validate_socket_path(&path).is_err(), "0777 socket");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o757)).unwrap();
+        assert!(validate_socket_path(&path).is_err(), "0757 socket");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o770)).unwrap();
         assert!(validate_socket_path(&path).is_ok(), "0770 like real hc");
+        // Unkernel try page: aarch64 hc leaves the socket at
+        // the bind default 0755. Others have no write, so they
+        // cannot connect — this live socket must be accepted.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(validate_socket_path(&path).is_ok(), "0755 unkernel hc");
         // Group/other-writable parent dir refused (swap attack).
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
         assert!(validate_socket_path(&path).is_err(), "0777 parent");
