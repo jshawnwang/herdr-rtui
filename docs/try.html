@@ -111,7 +111,8 @@ btn.onclick=async()=>{
     const el=document.getElementById('real-term');el.style.display='block';
     const term=new window.Terminal({cols:100,rows:30,convertEol:true,theme:{background:'#0a0f18'}});
     term.open(el);term.focus();
-    const pty=await vm.spawn('/bin/sh',['-c','chmod +x /work/herdr-rtui /work/hc; cd /work; export PATH=/work:$PATH HOME=/work SHELL=/bin/sh XDG_RUNTIME_DIR=/tmp HC_BIN=/work/hc; ./hc run --bg --name shell /bin/sh; exec ./herdr-rtui --no-config --hc-path /work/hc'],{cols:100,rows:30,env:{TERM:'xterm-256color',HOME:'/work',SHELL:'/bin/sh',PATH:'/work:/bin:/usr/bin'}});
+    const boot=['chmod +x /work/herdr-rtui /work/hc','cd /work','mkdir -p /tmp/rt /tmp/state /tmp/cache','export PATH=/work:/bin:/usr/bin HOME=/work SHELL=/bin/sh XDG_RUNTIME_DIR=/tmp/rt XDG_STATE_HOME=/tmp/state XDG_CACHE_HOME=/tmp/cache HC_BIN=/work/hc HC_SESSION=default','echo "hc: $(./hc --version 2>&1)"','./hc run --bg --name shell /bin/sh; echo "hc run exit=$?"','sleep 1','./hc ls; echo "hc ls exit=$?"','ls -la /tmp/rt /tmp/state 2>&1 | head -20','./herdr-rtui --no-config --hc-path /work/hc --check; echo "check exit=$?"','if ./hc ls >/dev/null 2>&1; then exec ./herdr-rtui --no-config --hc-path /work/hc; else echo "HC FAILED above - dropping to shell for debug: ls -la /work; ./hc --help"; exec /bin/sh; fi'].join('; ');
+    const pty=await vm.spawn('/bin/sh',['-c',boot],{cols:100,rows:30,env:{TERM:'xterm-256color',HOME:'/work',SHELL:'/bin/sh',PATH:'/work:/bin:/usr/bin'}});
     term.onData(d=>pty.write(d));
     (async()=>{for await(const chunk of pty.output)term.write(chunk);
       status.textContent='herdr-rtui exited — reload to run again.';})();
