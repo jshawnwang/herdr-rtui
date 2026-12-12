@@ -11,7 +11,7 @@ button{background:#161e30;color:#39ff14;border:1px solid #39ff14;border-radius:8
 .accent{color:#39ff14}.cyan{color:#00d4ff}code{color:#39ff14}
 </style></head><body><main>
 <h1>Try herdr-rtui <span class="accent">(real hc + real shell)</span></h1>
-<p class="muted">Launch below runs <b>real herdr-core (hc) + real busybox shell + real herdr-rtui</b> in unkernel Linux. Try: click terminal, type <code>echo hello; ls; cat hello.txt</code>, <b>Ctrl+B c</b> new pane, <b>Ctrl+B v</b> split, <b>}</b> expand mod strip, mouse click/type. Instant demo at bottom is fallback only.</p>
+<p class="muted">Launch below runs <b>real herdr-core (hc) + real busybox shell + real herdr-rtui</b> in unkernel Linux. It launches into a <b>shell prompt</b> (does not auto-enter the TUI): click terminal, try <code>echo hello; ls</code>, then type <code>herdr-rtui</code> to enter, <b>Ctrl+B c</b> new pane, <b>Ctrl+B v</b> split, <b>}</b> expand mod strip, mouse click/type. Instant demo at bottom is fallback only.</p>
 <div id="term" tabindex="0" aria-label="herdr-rtui demo terminal"><pre id="frame"></pre></div>
 <p><button id="restart">Restart demo</button> <span id="status" class="muted"></span></p>
 <h2>Real binary in browser (unkernel)</h2>
@@ -23,7 +23,7 @@ binary, vs Alpine erofs 3.86 MiB / Debian ~74-78 MB. A glibc (gnu) binary would 
 Alpine/musl without gcompat, hence musl. Downloads on launch only: kernel ~10-12 MB + binary ~1.5 MB.
 Needs JSPI: Chrome/Edge 137+, Firefox 153+, Safari 27+. Unsupported browsers keep the instant demo above.
 Licenses: unkernel SDK MIT, kernel GPL-2.0 (loaded from CDN, not bundled here); Alpine/busybox GPL.</p>
-<p><button id="launch">Launch real herdr-rtui (unkernel)</button> <span id="real-status" class="muted"></span></p>
+<p><button id="launch">Launch shell (unkernel) — then type herdr-rtui</button> <span id="real-status" class="muted"></span></p>
 <div id="real-term" style="display:none;background:#0a0f18;border:1px solid #26324d;border-radius:12px;padding:8px"></div>
 </main><script>
 const W=100,H=28;let focus='sidebar',sel=0,input='',out=['(demo output — no live hc)','$ echo hello from t1','hello from t1','working… (simulated)'],quit=false;
@@ -111,11 +111,12 @@ btn.onclick=async()=>{
     const el=document.getElementById('real-term');el.style.display='block';
     const term=new window.Terminal({cols:100,rows:30,convertEol:true,theme:{background:'#0a0f18'}});
     term.open(el);term.focus();
-    const pty=await vm.spawn('/bin/sh',['-c','chmod +x /work/herdr-rtui /work/hc; cd /work; export PATH=/work:$PATH HOME=/work SHELL=/bin/sh XDG_RUNTIME_DIR=/tmp HC_BIN=/work/hc; ./hc run --bg --name shell /bin/sh; exec ./herdr-rtui --no-config --hc-path /work/hc'],{cols:100,rows:30,env:{TERM:'xterm-256color',HOME:'/work',SHELL:'/bin/sh',PATH:'/work:/bin:/usr/bin'}});
+    const boot=['chmod +x /work/herdr-rtui /work/hc','cd /work','mkdir -p /tmp/rt /tmp/state /tmp/cache /tmp/bin','export PATH=/tmp/bin:/work:/bin:/usr/bin HOME=/work SHELL=/bin/sh XDG_RUNTIME_DIR=/tmp/rt XDG_STATE_HOME=/tmp/state XDG_CACHE_HOME=/tmp/cache HC_BIN=/work/hc HC_SESSION=default','echo "hc: $(./hc --version 2>&1)"','./hc run --bg --name shell /bin/sh; echo "hc run exit=$?"','sleep 1','./hc ls; echo "hc ls exit=$?"','ls -la /tmp/rt /tmp/state 2>&1 | head -20','./herdr-rtui --no-config --hc-path /work/hc --check; echo "check exit=$?"','printf \'#!/bin/sh\nexec /work/herdr-rtui --no-config --hc-path /work/hc "$@"\n\' > /tmp/bin/herdr-rtui; chmod +x /tmp/bin/herdr-rtui','if ./hc ls >/dev/null 2>&1; then echo ""; echo "Shell ready. Type herdr-rtui to enter the TUI."; echo "Try first: echo hello; ls; hc ls"; else echo "HC FAILED above - shell for debug: ls -la /work; ./hc --help"; fi; exec /bin/sh'].join('; ');
+    const pty=await vm.spawn('/bin/sh',['-c',boot],{cols:100,rows:30,env:{TERM:'xterm-256color',HOME:'/work',SHELL:'/bin/sh',PATH:'/work:/bin:/usr/bin'}});
     term.onData(d=>pty.write(d));
     (async()=>{for await(const chunk of pty.output)term.write(chunk);
-      status.textContent='herdr-rtui exited — reload to run again.';})();
-    status.textContent='REAL hc + shell running ('+(tryVersion||'dev build')+') — click terminal, echo hello; ls — Ctrl+B c/v new pane, } expand mod.';
+      status.textContent='shell exited — reload to run again.';})();
+    status.textContent='REAL hc + shell prompt ('+(tryVersion||'dev build')+') — click terminal, type herdr-rtui to enter (echo hello; ls first if you like).';
   }catch(e){status.textContent='⚠ '+e.message;btn.disabled=false;}
 };
 </script></body></html>
