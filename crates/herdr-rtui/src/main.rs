@@ -141,12 +141,14 @@ MODS:
                     app home import-only) with entry, exit
 
 CONFIG:
-  --config <path>   settings.json override file (above both homes)
-  --app-home <path> herdr-app home (default $HERDR_APP_HOME or
-                    ~/.config/herdr-app; rtui home
-                    ~/.config/herdr-rtui wins per key)
+  --config <path>   settings.json override file (above rtui home)
+  --app-home <path> herdr-app home, import source only (default
+                    $HERDR_APP_HOME or ~/.config/herdr-app;
+                    never layered/read automatically;
+                    copy into rtui home ~/.config/herdr-rtui
+                    to use)
   --theme <name>    theme preset (graphite/ink/moss/paper) or
-                    themes/<name>.json in either home
+                    themes/<name>.json in rtui home
   --border-style <s> pane borders, Zellij-style:
                     rounded (default)|plain|heavy|double|none;
                     or "border_style" in settings.json.
@@ -517,7 +519,7 @@ fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
             let home = std::env::var("HOME").ok();
             report_issue_url(&report_markdown(args, snap, home.as_deref()))
         },
-        config_roots: [cfg.app_home.clone(), cfg.rtui_home.clone()]
+        config_roots: [cfg.rtui_home.clone()]
             .into_iter()
             .filter(|p| !p.as_os_str().is_empty())
             .map(|p| p.to_string_lossy().into_owned())
