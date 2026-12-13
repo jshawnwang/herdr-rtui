@@ -1,14 +1,22 @@
-<!-- One small, meaningful PR per issue. Squash merge: one PR = one commit on main. -->
+<!-- AGENTS.md STOP rules: issue first (refs #N), branch from main, one
+     small PR = one purpose, gate green, evidence, critic pass, human
+     closes the issue. Squash merge: one PR = one commit on main. -->
 
 ## Why
 
-<!-- The problem / user need. Link the issue: refs #N -->
+<!-- The problem / user need. Link the issue: refs #N (required) -->
 
 ## What changed
 
-<!-- Short list of the change. No unrelated bundling. -->
+<!-- Short list of the change. No unrelated bundling. Divergence from
+     herdr-app? Label it: UI-forced / temporary gap (issue) / rtui
+     extension. -->
 
 ## Evidence
+
+<!-- Tiered by change type: UI = snapshot + cast; logic = tests;
+     docs = link/version check (+ zh-TW parity); release/CI = asset
+     verification. Demo proof never upgrades a live claim. -->
 
 - [ ] Verify-real gate: `sh scripts/verify-real.sh` (stubs, tests,
       no-QuickJS, missing-hc check, snapshot, self-review)
@@ -19,8 +27,8 @@
       (pass/warn/fail: ___/___/___; every WARN fixed, filed, or
       accepted in Limits below — see docs/self-review.md)
 - [ ] Snapshot: `--snapshot --demo` checked / CI snapshot artifact reviewed
-- [ ] Asciinema cast: CI `herdr-rtui-cast` artifact from this PR
-      (link the run, or an asciinema.org upload of the cast):
+- [ ] Asciinema cast (UI-visible changes): CI `herdr-rtui-cast`
+      artifact from this PR (link the run, or an asciinema.org upload):
       <!-- cast link / artifact: -->
 - [ ] Cast reviewed; any new issue found while recording filed and linked:
 - [ ] Docs updated where behavior changed (user guide / README / CHANGELOG)
@@ -28,4 +36,6 @@
 
 ## Limits
 
-<!-- What this does not do, demo-only or unverified parts. "None" if none. -->
+<!-- What this does not do, demo-only or unverified parts. "None" if none.
+     After merge: issue gets how/why + ready-to-review; a human verifies
+     and closes — never self-close. -->
