@@ -27,9 +27,17 @@ Side chat is a Muse function: separate 1:1 threads with their own context.
 - **One owner per unit of work:** one PR = one side chat = one
   branch = one VM workspace = one browser window. Topic chats
   decide; PR chats implement. Main chat arbitrates overlaps.
-- **Claim before starting:** check side chats, open PRs, and the
-  issue. Comment the issue when starting; if another chat owns
-  it, stop and hand off instead of duplicating.
+- **Check related work first:** before implementing, search issues/PRs
+  (open and closed) for the same problem, read linked comments/labels for
+  prior decisions, blockers, or superseded direction, and cite related
+  issues (`refs #N`) in the new issue/PR. Finding a duplicate or a changed decision stops the work until main/human reassigns it.
+- **Forge is the coordination ledger** (GitHub here; same idea on Gitea):
+  chat memory is not. Claim work on the issue (comment + `in-progress`
+  label if available) before starting; if another chat owns it, stop and hand off. Check open PRs' changed files for overlap with yours.
+- **Draft PR early** to reserve scope/files visibly, even before code is
+  ready; link issue ↔ PR ↔ side chat in both bodies. Two draft PRs touching the same files = serialize, don't race.
+- **Merge is the serialization point:** required CI, branch protection /
+  merge queue when available, squash one at a time; after each merge, waiting PRs update from `main` and re-run CI.
 - **Partition files:** parallel PRs must not edit the same files.
   Shared files (`AGENTS.md`, `docs/Agents/MUSE.md`, README pair,
   `CHANGELOG.md`) serialize: one PR at a time, others wait or
