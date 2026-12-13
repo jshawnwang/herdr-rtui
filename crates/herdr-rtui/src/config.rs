@@ -41,8 +41,8 @@
 //!
 //! rtui layering, per key: CLI flag > rtui home
 //! (`$HERDR_RTUI_HOME`, else `$XDG_CONFIG_HOME/herdr-rtui`, else
-//! `~/.config/herdr-rtui`) > herdr-app home > built-in defaults.
-//! The rtui home uses the same file names/format, plus rtui-only
+//! `~/.config/herdr-rtui`) > built-in defaults. The herdr-app home is an import source only (#132).
+//! Its settings/keys/themes/layouts/mods are never read automatically — copy them into the rtui home to use them. The rtui home uses the same file names/format, plus rtui-only
 //! settings keys (`mod`, `layout`, `session`, `socket`,
 //! `sidebar_width`, `border_style`, `padding`, `show_tab_bar`,
 //! `show_status_bar`, `show_sidebar`, `auto_launch_hc`,
@@ -1100,15 +1100,24 @@ impl Config {
             cfg.apply_cli(over);
             return cfg;
         }
-        // settings.json: app home, then rtui home, then --config file.
-        let mut settings = Map::new();
-        for path in [
-            cfg.app_home.join("settings.json"),
-            cfg.rtui_home.join("settings.json"),
-        ] {
-            if let Some(map) = read_json_file(&path, &mut cfg.report) {
-                merge_into(&mut settings, map);
+        // App-home settings/keys are importable only (#132): note
+        // them in the report, never read/layer them automatically.
+        if cfg.app_home != cfg.rtui_home {
+            for name in ["settings.json", "keys.json"] {
+                let path = cfg.app_home.join(name);
+                if path.is_file() {
+                    cfg.report.sources.push(format!(
+                        "importable (not read): {} — copy into {} to use",
+                        path.display(),
+                        cfg.rtui_home.join(name).display()
+                    ));
+                }
             }
+        }
+        // settings.json: rtui home only, then --config file above it.
+        let mut settings = Map::new();
+        if let Some(map) = read_json_file(&cfg.rtui_home.join("settings.json"), &mut cfg.report) {
+            merge_into(&mut settings, map);
         }
         if let Some(path) = &over.config_file {
             match read_json_file(path, &mut cfg.report) {
@@ -1126,18 +1135,16 @@ impl Config {
                 .unwrap_or_else(|| cfg.rtui_home.join("settings.json")),
         );
         cfg.apply_settings(&settings);
-        // keys.json: same layering, merged per section+chord.
+        // keys.json: rtui home only.
         let mut keys = Map::new();
-        for path in [cfg.app_home.join("keys.json"), cfg.rtui_home.join("keys.json")] {
-            if let Some(map) = read_json_file(&path, &mut cfg.report) {
-                for (section, bindings) in map {
-                    let entry = keys
-                        .entry(section)
-                        .or_insert_with(|| Value::Object(Map::new()));
-                    if let (Value::Object(dst), Value::Object(src)) = (entry, bindings) {
-                        for (chord, action) in src {
-                            dst.insert(chord, action);
-                        }
+        if let Some(map) = read_json_file(&cfg.rtui_home.join("keys.json"), &mut cfg.report) {
+            for (section, bindings) in map {
+                let entry = keys
+                    .entry(section)
+                    .or_insert_with(|| Value::Object(Map::new()));
+                if let (Value::Object(dst), Value::Object(src)) = (entry, bindings) {
+                    for (chord, action) in src {
+                        dst.insert(chord, action);
                     }
                 }
             }
@@ -1256,70 +1263,68 @@ impl Config {
             self.palette = p;
             return;
         }
-        // themes/<name>.json in rtui home, then app home.
-        for home in [self.rtui_home.clone(), self.app_home.clone()] {
-            let path = home.join("themes").join(format!("{name}.json"));
-            let mut report = Report::default();
-            if let Some(map) = read_json_file(&path, &mut report) {
-                let get = |k: &str| map.get(k).and_then(|v| v.as_str()).map(str::to_string);
-                if let (Some(bg), Some(fg)) = (get("background"), get("foreground")) {
-                    // Invalid theme colors (#84): report and
-                    // keep the current palette, never panic
-                    // or silently substitute black/white.
-                    let (Some(bgv), Some(fgv)) = (parse_hex(&bg), parse_hex(&fg)) else {
-                        self.report.errors.push(format!(
-                            "{}: theme background/foreground must be #rrggbb (got {bg:?}/{fg:?}); keeping {}",
-                            path.display(),
-                            self.palette.name
-                        ));
-                        return;
-                    };
-                    let ansi4 = map
-                        .get("ansi")
-                        .and_then(|a| a.get(4))
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string)
-                        .filter(|v| {
-                            let ok = valid_hex_color(v);
-                            if !ok {
-                                self.report.errors.push(format!(
-                                    "{}: theme ansi[4] {v:?} is not a #rrggbb color; ignoring",
-                                    path.display()
-                                ));
-                            }
-                            ok
-                        });
-                    let selection = get("selection").filter(|v| {
+        // themes/<name>.json in rtui home only (#132).
+        let path = self.rtui_home.join("themes").join(format!("{name}.json"));
+        let mut report = Report::default();
+        if let Some(map) = read_json_file(&path, &mut report) {
+            let get = |k: &str| map.get(k).and_then(|v| v.as_str()).map(str::to_string);
+            if let (Some(bg), Some(fg)) = (get("background"), get("foreground")) {
+                // Invalid theme colors (#84): report and
+                // keep the current palette, never panic
+                // or silently substitute black/white.
+                let (Some(bgv), Some(fgv)) = (parse_hex(&bg), parse_hex(&fg)) else {
+                    self.report.errors.push(format!(
+                        "{}: theme background/foreground must be #rrggbb (got {bg:?}/{fg:?}); keeping {}",
+                        path.display(),
+                        self.palette.name
+                    ));
+                    return;
+                };
+                let ansi4 = map
+                    .get("ansi")
+                    .and_then(|a| a.get(4))
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string)
+                    .filter(|v| {
                         let ok = valid_hex_color(v);
                         if !ok {
                             self.report.errors.push(format!(
-                                "{}: theme selection {v:?} is not a #rrggbb color; ignoring",
+                                "{}: theme ansi[4] {v:?} is not a #rrggbb color; ignoring",
                                 path.display()
                             ));
                         }
                         ok
                     });
-                    self.palette = Palette {
-                        name: name.into(),
-                        chrome: hex(mix(bgv, 0, 0.32)),
-                        accent: ansi4.clone().unwrap_or_else(|| fg.clone()),
-                        selection: selection.unwrap_or_else(|| hex(mix(bgv, fgv, 0.3))),
-                        border: hex(mix(bgv, fgv, 0.25)),
-                        focus: ansi4.clone().unwrap_or_else(|| fg.clone()),
-                        dim: hex(mix(bgv, fgv, 0.45)),
-                        background: bg,
-                        foreground: fg,
-                    };
-                    if let Some(Value::Object(colors)) = map.get("colors") {
-                        self.apply_colors(colors);
+                let selection = get("selection").filter(|v| {
+                    let ok = valid_hex_color(v);
+                    if !ok {
+                        self.report.errors.push(format!(
+                            "{}: theme selection {v:?} is not a #rrggbb color; ignoring",
+                            path.display()
+                        ));
                     }
-                    return;
+                    ok
+                });
+                self.palette = Palette {
+                    name: name.into(),
+                    chrome: hex(mix(bgv, 0, 0.32)),
+                    accent: ansi4.clone().unwrap_or_else(|| fg.clone()),
+                    selection: selection.unwrap_or_else(|| hex(mix(bgv, fgv, 0.3))),
+                    border: hex(mix(bgv, fgv, 0.25)),
+                    focus: ansi4.clone().unwrap_or_else(|| fg.clone()),
+                    dim: hex(mix(bgv, fgv, 0.45)),
+                    background: bg,
+                    foreground: fg,
+                };
+                if let Some(Value::Object(colors)) = map.get("colors") {
+                    self.apply_colors(colors);
                 }
-                self.report
-                    .errors
-                    .push(format!("{}: theme needs background+foreground", path.display()));
                 return;
             }
+            self.report
+                .errors
+                .push(format!("{}: theme needs background+foreground", path.display()));
+            return;
         }
         let _ = appearance;
         self.report
@@ -1400,18 +1405,16 @@ impl Config {
         };
         let mut layout_colors: Option<Map<String, Value>> = None;
         if let Some(layout) = settings.get("layout").and_then(|v| v.as_str()) {
-            for home in [self.rtui_home.clone(), self.app_home.clone()] {
-                let path = home.join("layouts").join(format!("{layout}.json"));
-                let mut report = Report::default();
-                if let Some(map) = read_json_file(&path, &mut report) {
-                    self.report.sources.push(format!("layout {}", path.display()));
-                    if let Some(t) = map.get("theme").and_then(|v| v.as_str()) {
-                        theme_name = Some(t.to_string());
-                    }
-                    if let Some(Value::Object(c)) = map.get("colors") {
-                        layout_colors = Some(c.clone());
-                    }
-                    break;
+            // layouts/<name>.json in rtui home only (#132).
+            let path = self.rtui_home.join("layouts").join(format!("{layout}.json"));
+            let mut report = Report::default();
+            if let Some(map) = read_json_file(&path, &mut report) {
+                self.report.sources.push(format!("layout {}", path.display()));
+                if let Some(t) = map.get("theme").and_then(|v| v.as_str()) {
+                    theme_name = Some(t.to_string());
+                }
+                if let Some(Value::Object(c)) = map.get("colors") {
+                    layout_colors = Some(c.clone());
                 }
             }
         }
@@ -1734,7 +1737,11 @@ impl Config {
         let _ = writeln!(out, "config: app home {}", self.app_home.display());
         let _ = writeln!(out, "config: rtui home {}", self.rtui_home.display());
         for s in &self.report.sources {
-            let _ = writeln!(out, "config: read {s}");
+            if s.starts_with("importable") {
+                let _ = writeln!(out, "config: {s}");
+            } else {
+                let _ = writeln!(out, "config: read {s}");
+            }
         }
         let _ = writeln!(out, 
             "config: theme {} bg {} fg {} accent {}",
@@ -1856,10 +1863,12 @@ mod tests {
     fn precedence_and_report() {
         let app = tmp("app");
         let rtui = tmp("rtui");
-        write(&app.join("settings.json"), r##"{"theme":"ink","font":"JetBrains Mono","colors":{"accent":"#111111"},"bogus_key":1}"##);
-        write(&rtui.join("settings.json"), r##"{"theme":"moss","colors":{"accent":"#222222"},"sidebar_width":24,"session":"work"}"##);
-        write(&app.join("keys.json"), r#"{"global":{"alt-down":"agent.next","ctrl-shift-p":"app.palette"}}"#);
-        write(&rtui.join("keys.json"), r#"{"global":{"alt-down":"agent.prev"}}"#);
+        // #132 part 2: app settings/keys are import-only — never
+        // layered; font/bogus/palette fixtures live in rtui home.
+        write(&app.join("settings.json"), r##"{"theme":"ink","colors":{"accent":"#111111"},"sidebar_width":30,"session":"app"}"##);
+        write(&rtui.join("settings.json"), r##"{"theme":"moss","font":"JetBrains Mono","bogus_key":1,"colors":{"accent":"#222222"},"sidebar_width":24,"session":"work"}"##);
+        write(&app.join("keys.json"), r#"{"global":{"alt-down":"agent.next","alt-up":"agent.next"}}"#);
+        write(&rtui.join("keys.json"), r#"{"global":{"alt-down":"agent.prev","ctrl-shift-p":"app.palette"}}"#);
         write(&rtui.join("mods/panel/main.js"), "export default v_flex([])");
         write(&rtui.join("mods/panel/mod.json"), r#"{"place":"right","size":320,"focusable":true}"#);
         // #132: an app-home-only mod is import-only — never
@@ -1867,7 +1876,7 @@ mod tests {
         write(&app.join("mods/app-only/main.js"), "export default v_flex([])");
         let over = Overrides { app_home: Some(app), rtui_home: Some(rtui), ..Default::default() };
         let cfg = Config::load(&over);
-        assert_eq!(cfg.palette.name, "moss", "rtui settings beat app settings");
+        assert_eq!(cfg.palette.name, "moss", "#132: rtui settings only; app settings ignored");
         assert_eq!(cfg.palette.accent, "#222222");
         assert_eq!(cfg.sidebar_width, 24);
         assert_eq!(cfg.session.as_deref(), Some("work"));
@@ -1876,7 +1885,7 @@ mod tests {
         assert_eq!(
             cfg.bindings.get(&parse_chord("alt-down").unwrap()),
             Some(&Action::SelectPrev),
-            "rtui keys beat app keys"
+            "#132: rtui keys only; app keys ignored"
         );
         assert!(cfg.report.bindings_ignored.iter().any(|b| b.contains("app.palette")));
         // #83: unsupported still binds, so the key is consumed
@@ -1892,6 +1901,17 @@ mod tests {
         );
         assert!(cfg.mods[0].focusable);
         assert!(cfg.default_mod.as_ref().unwrap().ends_with("mods/panel/main.js"));
+        assert_eq!(cfg.bindings.get(&parse_chord("alt-up").unwrap()), None);
+        let importable: Vec<_> = cfg
+            .report
+            .sources
+            .iter()
+            .filter(|s| s.starts_with("importable (not read):"))
+            .collect();
+        assert_eq!(importable.len(), 2, "{importable:?}");
+        assert!(importable.iter().any(|s| s.contains("settings.json")));
+        assert!(importable.iter().any(|s| s.contains("keys.json")));
+        assert!(cfg.report_text().contains("config: importable (not read):"));
         // CLI beats config.
         let over = Overrides { theme: Some("paper".into()), ..over };
         assert_eq!(Config::load(&over).palette.name, "paper");
@@ -1984,7 +2004,7 @@ mod tests {
         assert!(cfg.report.errors.iter().any(|e| e.contains("colors.border_focus")));
         // Invalid theme-file colors: reported, palette kept.
         write(
-            &app.join("themes/bad.json"),
+            &rtui.join("themes/bad.json"),
             r##"{"background":"#12345é","foreground":"#eeeeee"}"##,
         );
         write(&rtui.join("settings.json"), r#"{"theme":"bad"}"#);
@@ -2082,7 +2102,7 @@ mod tests {
     fn malformed_config_falls_back() {
         let app = tmp("bad-app");
         let rtui = tmp("bad-rtui");
-        write(&app.join("settings.json"), "{not json");
+        write(&rtui.join("settings.json"), "{not json");
         write(&rtui.join("keys.json"), "[1,2]");
         let cfg = Config::load(&Overrides {
             app_home: Some(app),
@@ -2098,10 +2118,10 @@ mod tests {
         let app = tmp("theme-app");
         let rtui = tmp("theme-rtui");
         write(
-            &app.join("themes/custom.json"),
+            &rtui.join("themes/custom.json"),
             r##"{"background":"#101010","foreground":"#eeeeee","selection":"#333333","ansi":["#000000","#111111","#222222","#333333","#445566","#555555","#666666","#777777","#888888","#999999","#aaaaaa","#bbbbbb","#cccccc","#dddddd","#eeeeee","#ffffff"],"colors":{"accent":"#ff8800"}}"##,
         );
-        write(&app.join("settings.json"), r#"{"theme":{"light":"paper","dark":"custom"},"appearance":"dark"}"#);
+        write(&rtui.join("settings.json"), r#"{"theme":{"light":"paper","dark":"custom"},"appearance":"dark"}"#);
         let cfg = Config::load(&Overrides {
             app_home: Some(app),
             rtui_home: Some(rtui),
