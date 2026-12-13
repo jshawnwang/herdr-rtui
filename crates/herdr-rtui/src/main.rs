@@ -49,7 +49,7 @@ use ratatui::widgets::{List, Paragraph};
 use ratatui::{Frame, Terminal};
 use ratatui_shell::{HerdrData, HerdrEntry, Hitbox, ModWatcher, PaneStyle};
 use std::io::{Stdout, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Build version: dev musl builds stamp
@@ -90,8 +90,10 @@ fn usage() -> &'static str {
     r#"herdr-rtui — Ratatui client for herdr-core (hc)
 Character cells only: no GPU, works over SSH. Connects to an
 hc socket; if none answers at TUI startup it auto-launches hc
-once (hc run --bg --name shell $SHELL) and retries, else
-clearly-labelled demo data. --demo/--check/--snapshot never
+once (hc run --bg --name shell $SHELL) and retries. If no
+live hc is reachable it notifies with the reason + remedy
+and asks before demo preview (#123); --demo is explicit
+preview. --demo/--check/--snapshot never
 launch. User guide: docs/user-guide.md
 
 USAGE:
@@ -113,10 +115,12 @@ RUN:
   --auto-launch     auto-launch hc at TUI startup if no socket
                     answers (default; or "auto_launch_hc": true
                     in settings.json)
-  --no-auto-launch  never auto-launch hc; demo if no socket
-                    answers (or "auto_launch_hc": false)
+  --no-auto-launch  never auto-launch hc; notify + ask before
+                    demo if no socket answers (or
+                    "auto_launch_hc": false)
   --hc-path <path>  hc binary for auto-launch (else $HC_BIN,
-                    else hc on PATH; or "hc_path" in settings)
+                    else hc/herdr-core on PATH, beside the
+                    binary, or ~/.local/bin; or "hc_path")
   --session <name>  hc session name (else $HC_SESSION, else default)
   --socket <path>   hc socket path (else $HC_SOCKET, else search)
 
@@ -1704,7 +1708,8 @@ fn check(args: &Args) -> Result<(), String> {
     // $HC_SOCKET) that does not answer also fails --check:
     // the caller asked for that real core, so demo data must
     // never pass as success (verify-real gate). Without an
-    // explicit socket, demo fallback stays exit 0, labelled.
+    // #123: any non-live --check without --demo fails, so
+    // demo data never passes as a real terminal.
     let errors = &args.cfg.report.errors;
     let explicit_missing = if args.demo || snap.live {
         None
@@ -1718,7 +1723,8 @@ fn check(args: &Args) -> Result<(), String> {
                     .map(PathBuf::from)
             })
     };
-    if errors.is_empty() && explicit_missing.is_none() {
+    let not_live = !args.demo && !snap.live;
+    if errors.is_empty() && explicit_missing.is_none() && !not_live {
         let _ = writeln!(out, "check: ok");
         print_text(&out);
         Ok(())
@@ -1726,6 +1732,12 @@ fn check(args: &Args) -> Result<(), String> {
         let mut reasons = Vec::new();
         if !errors.is_empty() {
             reasons.push(format!("{} config error(s)", errors.len()));
+        }
+        if not_live && explicit_missing.is_none() {
+            reasons.push(
+                "no live hc (demo data is not a pass; install/start hc, or pass --demo for preview)"
+                    .to_string(),
+            );
         }
         if let Some(sock) = &explicit_missing {
             reasons.push(format!(
@@ -3343,10 +3355,73 @@ fn install_panic_restore_hook() {
     });
 }
 
+/// #123: plain run that cannot reach a live hc must notify
+/// with the reason + remedy instead of silently dropping
+/// into demo. Demo is explicit: `--demo`, or choosing it
+/// here. Pure text builder for tests.
+fn no_hc_notice(snap: &hc::Snapshot, binary: Option<&Path>) -> String {
+    let mut out = String::new();
+    out.push_str("no live herdr-core (hc) — not starting in demo.\n");
+    // snap.source is labelled for the demo UI ("demo data
+    // (…)"); in the notice we are NOT in demo, so show the
+    // bare reason (#123).
+    let reason = snap
+        .source
+        .strip_prefix("demo data (")
+        .and_then(|r| r.strip_suffix(')'))
+        .unwrap_or(&snap.source);
+    out.push_str(&format!("Reason: {reason}\n"));
+    match binary {
+        Some(b) => out.push_str(&format!(
+            "hc binary found: {} (auto-launch/socket did not connect; \
+             check `hc server status`, $HC_SOCKET, or hc_path)\n",
+            b.display()
+        )),
+        None => out.push_str(
+            "hc binary: not found (checked hc_path, $HC_BIN, PATH for \
+             hc/herdr-core, beside herdr-rtui, ~/.local/bin).\n\
+             Install herdr-core from https://herdr.dev/ (manifest: \
+             https://releases.herdr.dev/core/latest.json) and put `hc` \
+             or `herdr-core` on PATH, beside herdr-rtui, or in \
+             ~/.local/bin, then re-run: herdr-rtui\n",
+        ),
+    }
+    out.push_str("Diagnose: herdr-rtui --check\n");
+    out
+}
+
+/// Gate before the TUI: Ok(true) = continue (live or explicit
+/// demo choice), Ok(false) = user quit at the notice.
+fn confirm_demo_or_quit(args: &Args, snap: &hc::Snapshot) -> Result<bool, String> {
+    if args.demo || snap.live {
+        return Ok(true);
+    }
+    let binary = hc::find_hc_binary(args.cfg.hc_path.as_deref());
+    let notice = no_hc_notice(snap, binary.as_deref());
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err(format!(
+            "{notice}Re-run with --demo for the labelled demo preview."
+        ));
+    }
+    eprint!("{notice}");
+    eprint!("Press Enter to continue in demo preview, or q + Enter to quit: ");
+    let mut line = String::new();
+    match std::io::stdin().read_line(&mut line) {
+        Ok(0) => Ok(false),
+        Ok(_) => Ok(!matches!(line.trim(), "q" | "Q" | "quit")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn run_tui(mut args: Args) -> Result<(), String> {
     // Auto-launch hc at most once per process (issue #33).
     let mut auto_launch_attempted = false;
     let mut snap = args.snapshot_auto(&mut auto_launch_attempted);
+    // #123: notify + explicit demo choice, never silent demo.
+    if !confirm_demo_or_quit(&args, &snap)? {
+        return Ok(());
+    }
     let mut app = App::default();
     app.clamp(snap.terminals.len());
     app.ensure_visible_focus(args.cfg.sidebar_visible, snap.terminals.len());
