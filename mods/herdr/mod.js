@@ -19,7 +19,7 @@ export default function render() {
     ]),
     paragraph(
       "Click a terminal (left) or the pane below, type, Enter sends. " +
-      "Ctrl+B c new tab · n/p switch tab · b sidebar · ? help · i report issue"
+      "Ctrl+B c new tab · n/p switch tab · b sidebar · ? help · i report issue · q quit"
     ),
     // Report issue is host-handled ("report_issue", like
     // refresh/quit): copies the prefilled issue URL with
@@ -27,7 +27,7 @@ export default function render() {
     h_flex([
       button("Refresh (r)", "refresh"),
       button("Report issue", "report_issue"),
-      button("Quit (q)", "quit"),
+      button("Quit (Ctrl+B q)", "quit"),
     ], { gap: 1 }),
   ], { gap: 1 });
 }
