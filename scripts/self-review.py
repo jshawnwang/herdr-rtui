@@ -365,8 +365,11 @@ MOD_MARKERS = {
     "herdr": ["demo —", "terminal", "Ctrl+B then: c", "[ Report issue ]"],
     # Fixed is paginated below Added in the first frame as
     # the newest section grows; Added is the visible first
-    # section. Update the version marker at each release prep.
-    "changelog": ["[ > 0.2.8 (current) ]", "== Added =="],
+    # section. An Unreleased section may sit above (and be
+    # selected before) the current release, so the current
+    # button is not necessarily the `>` one. Update the
+    # version marker at each release prep.
+    "changelog": ["[ 0.2.8 (current) ]", "== Added =="],
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
     "example-async": ["clock:", "ticks:", "t3 shell"],

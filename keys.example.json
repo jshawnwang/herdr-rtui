@@ -5,7 +5,8 @@
     "alt-k": "pane.go:up",
     "alt-up": "agent.prev",
     "ctrl-?": "app.help",
-    "ctrl-shift-b": "layout.toggle:sidebar"
+    "ctrl-shift-b": "layout.toggle:sidebar",
+    "ctrl-shift-l": "layout.switch"
   },
   "terminal": {
     "ctrl-shift-c": "terminal.copy",

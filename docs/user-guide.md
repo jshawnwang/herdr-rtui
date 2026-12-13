@@ -349,6 +349,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (Pane) | Edit the input line inside the pane |
 | `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix; rows are dynamic — binding overrides, settings remap/disable, and `hotkeys: false` replace the default claim instead of contradicting it. Built in, works with the default mod; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
 | `Ctrl+B m` (`prefix+m`) / click mod strip title | Mod picker (#175): modal overlay listing bundled (mods next to the binary) + installed (rtui home) mods grouped, current marked `●`; type to filter, `j`/`k` (filter empty) or arrows move, `Enter`/click switches without restart, `Esc` cancels, `Shift+S` saves highlighted mod as settings default. Switching is session-only otherwise; load failure keeps the old mod and shows the error. Never lists cwd mods (#120) or herdr-app home mods (#132 import-only); installed shadows bundled by name |
+| `Ctrl+B L` (`prefix+shift+l`) | Switch layout (#194): cycles the six bundled presets + rtui-home `layouts/*.json` (`main` first, then alphabetical, wrapping; rtui-home shadows a preset of the same name), applying the root theme/colors and switching to the referenced mod without restart. Session-only — settings.json is never rewritten, restart/reload returns to the settings layout/mod. Load failure (broken layout JSON, missing/broken mod) keeps the old layout/mod/palette and reports in the status bar. `prefix+l` stays spatial focus-right (#163); plain Ctrl+L stays with the program. Upstream parity: `layout.switch` in your keys.json (e.g. upstream's `ctrl-shift-l`) does the same, `layout.switch:<name>` / `{command:"layout.switch",args:{name:"board"}}` switches to a named layout; hr ships no chord defaults. Never reads cwd layouts or the herdr-app home (#120/#132) |
 | `Ctrl+B b` (`prefix+b`) | Hide/show the left spaces/machines sidebar; the terminal pane takes the full width. Works with the default mod (built-in), keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
 | `Esc` (Mod) | Back to the sidebar; Esc never quits — in the sidebar it clears the machine/space filter; in Pane Esc is reserved for the program (`prefix+Esc` backs out) |
 | `r` | Refresh snapshot + mod data |
@@ -480,12 +481,13 @@ Example (trimmed; the repo's `config.example.json` carries more keys):
 }
 ```
 
-`layout` must name a `layouts/<name>.json` in a config home.
-The repo ships `herdr`, `terminals`, `code`, `board`, `pasture`,
-`1998`, and `report-issue` presets — there is no shipped
-`layouts/main.json`, so `"layout": "main"` finds no layout file
-and cascades nothing (copy a preset into `<home>/layouts/` first,
-see [Layouts](#layouts)).
+`layout` names a bundled preset (`herdr`, `terminals`, `code`,
+`board`, `pasture`, `1998`) or a `layouts/<name>.json` in the
+rtui home, which shadows a preset of the same name (#194).
+There is no bundled `main` preset, so `"layout": "main"` only
+cascades if you put `layouts/main.json` in the rtui home (see
+[Layouts](#layouts)). Startup applies the root look only; set
+`mod` too if you want that layout's mod by default.
 
 #### Config style audit (herdr-app vs rtui)
 
@@ -527,7 +529,8 @@ the active space in the left sidebar, #110), `pane.go:down|right|up|left`,
 terminal selection): `tab.next`, `tab.prev`, `tab.select:<n>`,
 `tab.new`, `tab.close` / `pane.close`. Splits: `pane.split` /
 `pane.split_vertical`, `pane.split_horizontal`, `pane.new` /
-`terminal.new`. App: `layout.toggle`, `app.help`, `window.close` /
+`terminal.new`. App: `layout.toggle`, `layout.switch` (next layout, or
+`layout.switch:<name>`; see Layouts), `app.help`, `window.close` /
 `app.quit`, `report.issue`. Terminal-scope `send:` bindings map to draft editing
 until raw attach: `send:ctrl-w` word-delete-before,
 `send:alt-b`/`alt-f` word left/right, `send:alt-d`
@@ -575,13 +578,29 @@ Select with `"theme": "<name>"` or `--theme <name>`.
 
 ### Layouts
 
-A named layout's root look (theme/colors) cascades over settings, and
-mods the layout references are considered for the default mod. Layout
-*structure* is not applied: rtui has one sidebar + mod panel surface,
-not herdr-app's layout tree.
+A named layout's root look (theme/colors) cascades over settings.
+Layout *structure* is not applied: rtui has one sidebar + mod panel
+surface, not herdr-app's layout tree.
 
-Six layout presets ship in the repo (plus a seventh,
-`layouts/report-issue.json` for the report-issue mod), mirroring
+`prefix+L` (`prefix+shift+l`, #194) switches layout at runtime,
+mirroring upstream herdr-app's `ctrl-shift-l` → `layout.switch`
+(plain Ctrl+L stays with the program; `prefix+l` stays spatial
+focus-right). It cycles the six bundled presets below plus any
+rtui-home `layouts/*.json` — `main` first, then alphabetical,
+wrapping; an rtui-home layout shadows a preset of the same name.
+Switching applies the root look and switches to the referenced
+mod (bundled next to the binary or installed in the rtui home;
+load failure keeps the old layout/mod/palette and reports).
+It is session-only: settings.json is never rewritten, and
+restart or `prefix+shift+r` reload returns to the settings
+layout/mod. The active layout also drives `layout:<name>`
+keys.json scoping. `layout.switch` in keys.json does the same;
+`layout.switch:<name>` switches to a named layout.
+
+Six layout presets are embedded in the binary from the repo
+`layouts/` files (plus a seventh, `layouts/report-issue.json`
+for the report-issue mod, deliberately not in the `prefix+L`
+cycle — copy it into the rtui home to cycle to it), mirroring
 the herdr-app layout picker. Each is a mod (the layout itself, in cells) paired with a
 layout JSON (root theme/colors + mod reference):
 
@@ -600,13 +619,13 @@ Run one directly:
 herdr-rtui --demo --mod mods/layout-board/mod.js
 ```
 
-Or install it into a config home: copy `layouts/board.json` to
-`<home>/layouts/`, copy `mods/layout-board/` to `<home>/mods/`
-renaming `mod.js` to `main.js`, then in `settings.json` set
-`{"layout": "board", "mod": "layout-board"}`. The layout JSON's root
-theme/colors then cascade over settings, and the mod is the default
-mod. Every preset is snapshot-tested in CI and previewed in the
-gallery.
+Or just press `prefix+L` to cycle to it. To customize a preset,
+copy `layouts/board.json` to `<home>/layouts/` and edit it — the
+rtui-home copy shadows the bundled preset. To make one the
+startup default, set `{"layout": "board", "mod": "layout-board"}`
+in `settings.json` (the layout JSON's root theme/colors cascade
+over settings, and the mod is the default mod). Every preset is
+snapshot-tested in CI and previewed in the gallery.
 
 ### Mod discovery
 
@@ -1217,11 +1236,13 @@ Numbered walkthroughs for each feature above. Demo mode needs no
    viewer; click a version or `ctrl+b` then `]`/`[`.
 
 ### #15 Layout presets
-1. Try each: `herdr-rtui --demo --mod mods/layout-<name>/mod.js` for
+1. Try each: press `prefix+L` in the TUI to cycle layouts, or
+   `herdr-rtui --demo --mod mods/layout-<name>/mod.js` for
    `herdr`, `terminals`, `code`, `board`, `pasture`, `1998`.
-2. To make one default: copy `layouts/<name>.json` to
-   `<home>/layouts/`, the mod to `<home>/mods/` as `main.js`, and set
-   `{"layout": "<name>", "mod": "layout-<name>"}` in settings.
+2. To make one default: set
+   `{"layout": "<name>", "mod": "layout-<name>"}` in settings
+   (copy `layouts/<name>.json` to `<home>/layouts/` only to
+   customize it; the copy shadows the bundled preset).
    Layout structure is not applied; the mod is the layout.
 
 ### #16 Files + git diff

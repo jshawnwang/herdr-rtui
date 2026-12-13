@@ -161,6 +161,11 @@ pub enum Action {
     /// Open the TUI mod picker overlay (#175, core
     /// `prefix+m`): switch mods without restart.
     ModPicker,
+    /// Switch layout (#194, core `prefix+shift+l`, upstream
+    /// `layout.switch`): None cycles to the next layout,
+    /// Some(name) switches to that layout. `prefix+l` stays
+    /// spatial focus-right (#163).
+    LayoutSwitch(Option<String>),
     /// New terminal pane: spawn a shell terminal, select +
     /// focus it in the current tab (full terminal pane).
     NewTerminal,
@@ -331,6 +336,8 @@ impl Action {
             Action::ReloadConfig => "reload_config".into(),
             Action::ReportIssue => "report_issue".into(),
             Action::ModPicker => "mod_picker".into(),
+            Action::LayoutSwitch(None) => "layout_switch".into(),
+            Action::LayoutSwitch(Some(n)) => format!("layout_switch:{n}"),
             Action::NewTerminal => "new_terminal".into(),
             Action::NewTab => "new_tab".into(),
             Action::TabNext => "tab_next".into(),
@@ -384,6 +391,15 @@ pub fn action_for_command(cmd: &str) -> Action {
         "reload_config" | "reload" => Action::ReloadConfig,
         "report_issue" | "report.issue" => Action::ReportIssue,
         "mod_picker" | "mod.picker" | "mods.picker" => Action::ModPicker,
+        // Upstream `layout.switch` (#194): no arg cycles,
+        // `:name` / `{args:{name}}` switches to that layout.
+        "layout_switch" | "layout.switch" => match arg {
+            None | Some("") => Action::LayoutSwitch(None),
+            Some(n) if valid_mod_name(n) => {
+                Action::LayoutSwitch(Some(n.to_string()))
+            }
+            Some(_) => Action::Unsupported(cmd.into()),
+        },
         "new_terminal" | "pane.new" | "terminal.new" => Action::NewTerminal,
         "new_tab" | "tab.new" => Action::NewTab,
         "tab_next" | "tab.next" => Action::TabNext,
@@ -510,7 +526,35 @@ pub const CORE_PREFIX_SPECS: &[&str] = &[
     "prefix+5", "prefix+6", "prefix+7", "prefix+8",
     "prefix+9", "prefix+x", "prefix+shift+x", "prefix+v",
     "prefix+-", "prefix+i", "prefix+shift+r", "prefix+m",
+    "prefix+shift+l",
 ];
+
+/// Settings remap/disable value for a chord, accepting every
+/// spelling of a shifted prefix letter: `describe()` writes
+/// `prefix+shift-l`, users write `prefix+shift+l` or
+/// `prefix+L` (#194) — all three must disable/remap the
+/// same key, or the documented spelling silently does
+/// nothing.
+pub fn remap_value<'a>(
+    remap: &'a BTreeMap<String, String>,
+    chord: &Chord,
+) -> Option<&'a String> {
+    if let Some(v) = remap.get(&chord.describe()) {
+        return Some(v);
+    }
+    if chord.prefix && chord.shift && chord.key.chars().count() == 1 {
+        let key = &chord.key;
+        for spec in [
+            format!("prefix+shift+{key}"),
+            format!("prefix+{}", key.to_uppercase()),
+        ] {
+            if let Some(v) = remap.get(&spec) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
 
 /// Core prefix table (#78/#97/#151/#152/#163). Precedence:
 /// user keys.json > core > mod hotkeys — a mod binding for a
@@ -532,8 +576,7 @@ pub fn builtin_prefix_action(
     if !hotkeys_enabled {
         return None;
     }
-    let spec = chord.describe();
-    if let Some(v) = remap.get(&spec) {
+    if let Some(v) = remap_value(remap, chord) {
         if v.is_empty() {
             return None;
         }
@@ -566,6 +609,11 @@ pub fn builtin_prefix_action(
         // the sidebar stays select-machine; only the prefix
         // sequence is claimed here.
         "m" if !chord.shift => Some(Action::ModPicker),
+        // #194: prefix+L switches layout (upstream
+        // ctrl-shift-l -> layout.switch; plain Ctrl+L stays
+        // with the program). Shift is the marker in both;
+        // prefix+l below stays focus-right (#163).
+        "l" if chord.shift => Some(Action::LayoutSwitch(None)),
         "v" if !chord.shift => Some(Action::SplitVertical),
         "-" if !chord.shift => Some(Action::SplitHorizontal),
         // #152: Ctrl+B ? shows the keyboard-shortcut help
@@ -1052,9 +1100,19 @@ pub struct Config {
     pub prefix: Chord,
     /// User keys.json bindings with real scopes (#163 PR2).
     pub key_bindings: Vec<KeyBinding>,
-    /// Active layout name from settings `layout`, for
-    /// `layout:<name>` key scope.
+    /// Active layout name: settings `layout` at startup,
+    /// then whatever `prefix+L` switched to (#194, session
+    /// only). Drives `layout:<name>` key scope.
     pub layout_name: Option<String>,
+    /// Settings theme/colors under the layout root look
+    /// (#194): a layout switch recomputes the palette from
+    /// these, so the previous layout's colors never leak
+    /// into the next one. A `--theme` CLI flag replaces
+    /// both at startup; an explicit layout switch may then
+    /// override it for the session.
+    pub base_theme: Option<String>,
+    pub base_colors: Map<String, Value>,
+    pub base_appearance: Option<String>,
     /// Settings `start_focus`: pane (default) or sidebar.
     pub start_focus: StartFocus,
     /// Settings `start_locked`: start locked in Pane focus.
@@ -1090,6 +1148,9 @@ impl Default for Config {
             prefix: parse_chord("ctrl+b").unwrap(),
             key_bindings: Vec::new(),
             layout_name: None,
+            base_theme: None,
+            base_colors: Map::new(),
+            base_appearance: None,
             start_focus: StartFocus::Pane,
             start_locked: false,
             hotkeys_enabled: true,
@@ -1341,6 +1402,205 @@ pub fn picker_mods(exe_dir: Option<&Path>, rtui_home: &Path) -> Vec<ModInfo> {
     installed.sort_by(|a, b| a.name.cmp(&b.name));
     bundled.extend(installed);
     bundled
+}
+
+/// One switchable layout (#194): a bundled preset or an
+/// rtui-home `layouts/<name>.json`. Only the root look
+/// (theme/colors) + first referenced mod are read, matching
+/// startup layout handling; layout *structure* is not
+/// applied (one sidebar + mod panel surface).
+#[derive(Debug, Clone, Default)]
+pub struct LayoutInfo {
+    pub name: String,
+    pub source: ModSourceKind,
+    /// rtui-home file, None for a bundled preset.
+    pub path: Option<PathBuf>,
+    pub theme: Option<String>,
+    pub colors: Map<String, Value>,
+    /// First mod the layout references (`mods[0]`, else the
+    /// first `{"type":"mod","mod":...}` in the root tree).
+    pub mod_name: Option<String>,
+    /// Parse failure: switching to it reports this and keeps
+    /// the current layout/mod, never a blank pane.
+    pub error: Option<String>,
+}
+
+/// Bundled layout presets (#194), embedded from the repo
+/// `layouts/` files so `prefix+L` works out of the box in
+/// every install shape (archive/npm ship `mods/` beside the
+/// binary but not `layouts/`; a single binary has neither).
+/// The six layout presets only: `report-issue` is a form,
+/// not a layout to cycle into — copy it into the rtui home
+/// to cycle to it deliberately. An rtui-home layout of the
+/// same name shadows the preset.
+const BUNDLED_LAYOUTS: &[(&str, &str)] = &[
+    ("1998", include_str!("../../../layouts/1998.json")),
+    ("board", include_str!("../../../layouts/board.json")),
+    ("code", include_str!("../../../layouts/code.json")),
+    ("herdr", include_str!("../../../layouts/herdr.json")),
+    ("pasture", include_str!("../../../layouts/pasture.json")),
+    ("terminals", include_str!("../../../layouts/terminals.json")),
+];
+
+fn layout_mod_ref(value: &Value) -> Option<String> {
+    match value {
+        Value::Object(map) => {
+            if map.get("type").and_then(|v| v.as_str()) == Some("mod") {
+                if let Some(m) = map.get("mod").and_then(|v| v.as_str()) {
+                    return Some(m.to_string());
+                }
+            }
+            map.values().find_map(layout_mod_ref)
+        }
+        Value::Array(items) => items.iter().find_map(layout_mod_ref),
+        _ => None,
+    }
+}
+
+fn parse_layout(
+    name: &str,
+    source: ModSourceKind,
+    path: Option<PathBuf>,
+    text: &str,
+) -> LayoutInfo {
+    let mut info = LayoutInfo {
+        name: name.to_string(),
+        source,
+        path,
+        ..Default::default()
+    };
+    let map = match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(map)) => map,
+        Ok(_) => {
+            info.error = Some(format!("layout {name}: expected a JSON object"));
+            return info;
+        }
+        Err(e) => {
+            info.error = Some(format!("layout {name}: {e}"));
+            return info;
+        }
+    };
+    info.theme = map.get("theme").and_then(|v| v.as_str()).map(str::to_string);
+    if let Some(Value::Object(colors)) = map.get("colors") {
+        info.colors = colors.clone();
+    }
+    let raw_mod = map
+        .get("mods")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.iter().find_map(|v| v.as_str()))
+        .map(str::to_string)
+        .or_else(|| map.get("root").and_then(layout_mod_ref));
+    match raw_mod {
+        Some(m) if valid_mod_name(&m) => info.mod_name = Some(m),
+        // A referenced mod we refuse to resolve is an error,
+        // not a silent look-only switch.
+        Some(m) => {
+            info.error =
+                Some(format!("layout {name}: invalid mod name {m:?}"));
+        }
+        None => {}
+    }
+    info
+}
+
+/// Every layout `prefix+L` / `layout.switch` can cycle to
+/// (#194): bundled presets plus rtui-home `layouts/*.json`
+/// (installed shadows bundled by name, like picker mods).
+/// Never the cwd (#120), never the herdr-app home (#132
+/// import-only). Order is upstream `layout_names()`:
+/// `main` first, then alphabetical. An empty rtui home
+/// still yields the bundled presets.
+pub fn layouts(rtui_home: &Path) -> Vec<LayoutInfo> {
+    let mut by_name: BTreeMap<String, LayoutInfo> = BTreeMap::new();
+    for (name, text) in BUNDLED_LAYOUTS {
+        by_name.insert(
+            name.to_string(),
+            parse_layout(name, ModSourceKind::Bundled, None, text),
+        );
+    }
+    if !rtui_home.as_os_str().is_empty() {
+        if let Ok(entries) = std::fs::read_dir(rtui_home.join("layouts")) {
+            let mut paths: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension().and_then(|e| e.to_str()) == Some("json")
+                })
+                .collect();
+            paths.sort();
+            for path in paths {
+                let Some(name) = path
+                    .file_stem()
+                    .and_then(|n| n.to_str())
+                    .filter(|n| valid_mod_name(n))
+                    .map(str::to_string)
+                else {
+                    continue;
+                };
+                let info = match std::fs::read_to_string(&path) {
+                    Ok(text) => parse_layout(
+                        &name,
+                        ModSourceKind::Installed,
+                        Some(path),
+                        &text,
+                    ),
+                    Err(e) => LayoutInfo {
+                        name: name.clone(),
+                        source: ModSourceKind::Installed,
+                        path: Some(path.clone()),
+                        error: Some(format!("layout {name}: {e}")),
+                        ..Default::default()
+                    },
+                };
+                by_name.insert(name, info);
+            }
+        }
+    }
+    let mut out: Vec<LayoutInfo> = by_name.into_values().collect();
+    out.sort_by(|a, b| (a.name != "main", &a.name).cmp(&(b.name != "main", &b.name)));
+    out
+}
+
+/// The layout a switch lands on (#194): `named` switches to
+/// that layout (upstream `layout.switch {name}`); otherwise
+/// the next after `current`, wrapping, with an unknown or
+/// unset current landing on the first (upstream
+/// `switch_layout`). Err is an honest status message:
+/// no layouts, unknown name, or already on the only layout.
+pub fn next_layout<'a>(
+    layouts: &'a [LayoutInfo],
+    current: Option<&str>,
+    named: Option<&str>,
+) -> Result<&'a LayoutInfo, String> {
+    if layouts.is_empty() {
+        return Err(
+            "no layouts found (bundled presets + rtui-home layouts/*.json)"
+                .into(),
+        );
+    }
+    if let Some(name) = named {
+        return layouts
+            .iter()
+            .find(|l| l.name == name)
+            .ok_or_else(|| {
+                format!(
+                    "no layout {name:?} (have: {})",
+                    layouts
+                        .iter()
+                        .map(|l| l.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            });
+    }
+    match current.and_then(|c| layouts.iter().position(|l| l.name == c)) {
+        Some(i) if layouts.len() == 1 => Err(format!(
+            "only one layout ({}) — nothing to switch to",
+            layouts[i].name
+        )),
+        Some(i) => Ok(&layouts[(i + 1) % layouts.len()]),
+        None => Ok(&layouts[0]),
+    }
 }
 
 /// A mod installed by `--install-mod` (#75).
@@ -1812,6 +2072,8 @@ impl Config {
     fn apply_cli(&mut self, over: &Overrides) {
         if let Some(theme) = &over.theme {
             self.set_theme(theme, None);
+            self.base_theme = Some(theme.clone());
+            self.base_colors = Map::new();
             self.report.applied.push(format!("theme={theme} (cli)"));
         }
         if let Some(b) = &over.border_style {
@@ -2029,6 +2291,42 @@ impl Config {
         }
     }
 
+    /// Recompute the palette for a layout root look over
+    /// the settings base (#194): layout theme (else base
+    /// theme), then settings colors, then layout colors —
+    /// the startup cascade, replayable on every switch so
+    /// no previous-layout color survives. Returns new
+    /// report errors (invalid theme/colors) for the status
+    /// line; the switch itself still proceeds.
+    fn apply_look(
+        &mut self,
+        layout_theme: Option<&str>,
+        layout_colors: &Map<String, Value>,
+    ) -> Vec<String> {
+        let before = self.report.errors.len();
+        self.palette = Palette::default();
+        let theme = layout_theme
+            .map(str::to_string)
+            .or_else(|| self.base_theme.clone());
+        if let Some(name) = theme {
+            let appearance = self.base_appearance.clone();
+            self.set_theme(&name, appearance.as_deref());
+        }
+        let base_colors = self.base_colors.clone();
+        self.apply_colors(&base_colors);
+        self.apply_colors(layout_colors);
+        self.report.errors[before..].to_vec()
+    }
+
+    /// Apply a switched-to layout's root look and make it
+    /// the active layout (#194). Session only: settings.json
+    /// is never rewritten by a switch.
+    pub fn apply_layout_look(&mut self, info: &LayoutInfo) -> Vec<String> {
+        let errors = self.apply_look(info.theme.as_deref(), &info.colors);
+        self.layout_name = Some(info.name.clone());
+        errors
+    }
+
     fn apply_settings(&mut self, settings: &Map<String, Value>) {
         for key in settings.keys() {
             if APPLIED_KEYS.contains(&key.as_str()) {
@@ -2041,7 +2339,9 @@ impl Config {
         }
         let appearance = settings.get("appearance").and_then(|v| v.as_str());
         // Layout root look cascades over settings (theme/colors).
-        let mut theme_name: Option<String> = match settings.get("theme") {
+        // Capture the settings base first (#194) so a runtime
+        // layout switch can replay the same cascade.
+        self.base_theme = match settings.get("theme") {
             Some(Value::String(s)) => Some(s.clone()),
             Some(Value::Object(pair)) => {
                 let half = if appearance == Some("light") { "light" } else { "dark" };
@@ -2049,35 +2349,42 @@ impl Config {
             }
             _ => None,
         };
-        let mut layout_colors: Option<Map<String, Value>> = None;
-        if let Some(layout) = settings.get("layout").and_then(|v| v.as_str()) {
-            self.layout_name = Some(layout.to_string());
-            // layouts/<name>.json in rtui home only (#132).
-            let path = self.rtui_home.join("layouts").join(format!("{layout}.json"));
-            let mut report = Report::default();
-            let theme_map = if self.rtui_home.as_os_str().is_empty() {
-                None
-            } else {
-                read_json_file(&path, &mut report)
-            };
-            if let Some(map) = theme_map {
-                self.report.sources.push(format!("layout {}", path.display()));
-                if let Some(t) = map.get("theme").and_then(|v| v.as_str()) {
-                    theme_name = Some(t.to_string());
-                }
-                if let Some(Value::Object(c)) = map.get("colors") {
-                    layout_colors = Some(c.clone());
+        self.base_appearance = appearance.map(str::to_string);
+        if let Some(Value::Object(colors)) = settings.get("colors") {
+            self.base_colors = colors.clone();
+        }
+        let startup_layout = settings
+            .get("layout")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        match startup_layout {
+            Some(layout) => {
+                self.layout_name = Some(layout.clone());
+                // rtui-home layouts/<name>.json shadows the
+                // bundled preset of the same name (#194);
+                // herdr-app home is import-only (#132).
+                let info = layouts(&self.rtui_home)
+                    .into_iter()
+                    .find(|l| l.name == layout);
+                match info {
+                    Some(info) => {
+                        self.report.sources.push(match &info.path {
+                            Some(path) => format!("layout {}", path.display()),
+                            None => format!("layout {} (bundled preset)", info.name),
+                        });
+                        if let Some(e) = &info.error {
+                            self.report.errors.push(e.clone());
+                        }
+                        self.apply_layout_look(&info);
+                    }
+                    None => {
+                        self.apply_look(None, &Map::new());
+                    }
                 }
             }
-        }
-        if let Some(name) = theme_name {
-            self.set_theme(&name, appearance);
-        }
-        if let Some(Value::Object(colors)) = settings.get("colors") {
-            self.apply_colors(colors);
-        }
-        if let Some(colors) = &layout_colors {
-            self.apply_colors(colors);
+            None => {
+                self.apply_look(None, &Map::new());
+            }
         }
         if let Some(m) = settings.get("mod").and_then(|v| v.as_str()) {
             // Name (mods/<name>/mod.js or main.js) or path.
@@ -2462,7 +2769,11 @@ impl Config {
             return (out, notes);
         }
         for (spec, action_name) in mod_hotkeys {
-            let remapped = self.hotkey_remap.get(spec);
+            let remapped = self.hotkey_remap.get(spec).or_else(|| {
+                parse_chord(spec)
+                    .ok()
+                    .and_then(|c| remap_value(&self.hotkey_remap, &c))
+            });
             let effective_action = match remapped {
                 Some(v) if v.is_empty() => {
                     notes.push(format!("{spec}: disabled by config"));
@@ -2606,9 +2917,7 @@ impl Config {
                     )
                 }
             } else if let Some(a) = core {
-                let remapped = self
-                    .hotkey_remap
-                    .get(*spec)
+                let remapped = remap_value(&self.hotkey_remap, &chord)
                     .is_some_and(|v| !v.is_empty());
                 format!(
                     "{spec} -> {} (core{}{})",
@@ -3684,6 +3993,258 @@ mod tests {
         assert_eq!(builtin_prefix_action(&parse_chord("c").unwrap(), true, &none), None);
         assert_eq!(builtin_prefix_action(&parse_chord("q").unwrap(), true, &none), None);
     }
+    #[test]
+    fn layout_switch_action_and_prefix_194() {
+        // #194: upstream command name, named form, core
+        // prefix+shift+l; prefix+l stays focus-right (#163);
+        // plain ctrl-l is not a core binding (program's).
+        assert_eq!(
+            action_for_command("layout.switch"),
+            Action::LayoutSwitch(None)
+        );
+        assert_eq!(
+            action_for_command("layout.switch:board"),
+            Action::LayoutSwitch(Some("board".into()))
+        );
+        assert_eq!(
+            action_for_command("layout_switch"),
+            Action::LayoutSwitch(None)
+        );
+        assert!(matches!(
+            action_for_command("layout.switch:../evil"),
+            Action::Unsupported(_)
+        ));
+        let obj: Value = serde_json::from_str(
+            r#"{"command":"layout.switch","args":{"name":"code"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            action_for_command(&command_from_value(&obj).unwrap()),
+            Action::LayoutSwitch(Some("code".into()))
+        );
+        let none = BTreeMap::new();
+        for spec in ["prefix+shift+l", "prefix+L", "prefix+shift-l"] {
+            assert_eq!(
+                builtin_prefix_action(&parse_chord(spec).unwrap(), true, &none),
+                Some(Action::LayoutSwitch(None)),
+                "{spec}"
+            );
+        }
+        assert_eq!(
+            builtin_prefix_action(&parse_chord("prefix+l").unwrap(), true, &none),
+            Some(Action::FocusRight),
+            "prefix+l unchanged"
+        );
+        assert_eq!(
+            builtin_prefix_action(&parse_chord("ctrl-l").unwrap(), true, &none),
+            None,
+            "plain Ctrl+L stays with the program"
+        );
+        // Optional core key: hotkeys off / every disable
+        // spelling / remap all apply.
+        assert_eq!(
+            builtin_prefix_action(
+                &parse_chord("prefix+shift+l").unwrap(),
+                false,
+                &none
+            ),
+            None
+        );
+        for spelling in ["prefix+shift+l", "prefix+L", "prefix+shift-l"] {
+            let mut remap = BTreeMap::new();
+            remap.insert(spelling.to_string(), String::new());
+            assert_eq!(
+                builtin_prefix_action(
+                    &parse_chord("prefix+shift+l").unwrap(),
+                    true,
+                    &remap
+                ),
+                None,
+                "disable {spelling}"
+            );
+        }
+        let mut remap = BTreeMap::new();
+        remap.insert("prefix+shift+l".to_string(), "refresh".to_string());
+        assert_eq!(
+            builtin_prefix_action(
+                &parse_chord("prefix+shift+l").unwrap(),
+                true,
+                &remap
+            ),
+            Some(Action::Refresh)
+        );
+        // keys.json: imported upstream chord works as written;
+        // user override of the core chord is found first by
+        // lookup (main dispatch consults it before core).
+        let home = tmp("layout-keys");
+        write(
+            &home.join("keys.json"),
+            r#"{"global":{"ctrl-shift-l":"layout.switch"},"prefix":{"shift+l":"refresh"}}"#,
+        );
+        let cfg = Config::load(&Overrides {
+            app_home: Some(home.join("app")),
+            rtui_home: Some(home.clone()),
+            ..Default::default()
+        });
+        assert_eq!(
+            cfg.lookup_binding(
+                &parse_chord("ctrl-shift-l").unwrap(),
+                false,
+                None,
+                None
+            ),
+            Some(Action::LayoutSwitch(None))
+        );
+        assert_eq!(
+            cfg.lookup_binding(
+                &parse_chord("prefix+shift+l").unwrap(),
+                false,
+                None,
+                None
+            ),
+            Some(Action::Refresh),
+            "user keys.json beats core"
+        );
+        let table = cfg.effective_key_table(&BTreeMap::new(), &[]);
+        assert!(
+            table.contains("prefix+shift+l -> refresh (user"),
+            "{table}"
+        );
+        let table = Config::default().effective_key_table(&BTreeMap::new(), &[]);
+        assert!(
+            table.contains("prefix+shift+l -> layout_switch (core)"),
+            "{table}"
+        );
+        assert!(
+            table.contains("prefix+l -> focus_right (core)"),
+            "{table}"
+        );
+    }
+
+    #[test]
+    fn layout_discovery_cycle_and_look_194() {
+        // Bundled presets out of the box, alphabetical (no
+        // main), report-issue excluded from the cycle.
+        let home = tmp("layout-home");
+        let bundled = layouts(&home);
+        let names: Vec<&str> =
+            bundled.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["1998", "board", "code", "herdr", "pasture", "terminals"]
+        );
+        assert!(bundled.iter().all(|l| l.source == ModSourceKind::Bundled
+            && l.error.is_none()
+            && l.mod_name.as_deref().is_some_and(|m| m.starts_with("layout-"))));
+        // Empty home path: still bundled, never cwd.
+        assert_eq!(layouts(Path::new("")).len(), 6);
+        // Cycle: unknown/unset -> first, then next, wrap.
+        assert_eq!(next_layout(&bundled, None, None).unwrap().name, "1998");
+        assert_eq!(
+            next_layout(&bundled, Some("1998"), None).unwrap().name,
+            "board"
+        );
+        assert_eq!(
+            next_layout(&bundled, Some("terminals"), None).unwrap().name,
+            "1998",
+            "wraps"
+        );
+        assert_eq!(
+            next_layout(&bundled, Some("board"), Some("code")).unwrap().name,
+            "code",
+            "named switch"
+        );
+        assert!(next_layout(&bundled, None, Some("nope")).is_err());
+        assert!(next_layout(&[], None, None).is_err());
+        let one = vec![bundled[0].clone()];
+        assert!(next_layout(&one, Some("1998"), None).is_err(), "only layout");
+        assert_eq!(next_layout(&one, None, None).unwrap().name, "1998");
+
+        // Installed shadows bundled, main first, broken file
+        // is an error entry (switch keeps old), invalid
+        // names skipped.
+        write(
+            &home.join("layouts/board.json"),
+            r##"{"theme":"paper","colors":{"accent":"#123456"},"mods":["my-board"]}"##,
+        );
+        write(
+            &home.join("layouts/main.json"),
+            r#"{"root":{"type":"mod","mod":"layout-herdr"}}"#,
+        );
+        write(&home.join("layouts/broken.json"), "{nope");
+        write(
+            &home.join("layouts/evil.json"),
+            r#"{"mods":["../evil"]}"#,
+        );
+        write(&home.join("layouts/.hidden.json"), "{}");
+        let all = layouts(&home);
+        assert_eq!(all[0].name, "main", "main first like upstream");
+        let board = all.iter().find(|l| l.name == "board").unwrap();
+        assert_eq!(board.source, ModSourceKind::Installed);
+        assert_eq!(board.theme.as_deref(), Some("paper"));
+        assert_eq!(board.mod_name.as_deref(), Some("my-board"));
+        let main = &all[0];
+        assert_eq!(main.mod_name.as_deref(), Some("layout-herdr"), "root tree ref");
+        let broken = all.iter().find(|l| l.name == "broken").unwrap();
+        assert!(broken.error.is_some(), "{broken:?}");
+        assert!(!all.iter().any(|l| l.name.starts_with('.')));
+        let evil = all.iter().find(|l| l.name == "evil").unwrap();
+        assert!(
+            evil.error.as_deref().is_some_and(|e| e.contains("invalid mod")),
+            "{evil:?}"
+        );
+
+        // Look cascade replays from the settings base: no
+        // previous-layout color leaks into the next layout.
+        let mut cfg = Config::default();
+        cfg.base_theme = Some("moss".into());
+        cfg.base_colors.insert(
+            "accent".into(),
+            Value::String("#111111".into()),
+        );
+        let board = bundled.iter().find(|l| l.name == "board").unwrap();
+        assert!(cfg.apply_layout_look(board).is_empty());
+        assert_eq!(cfg.layout_name.as_deref(), Some("board"));
+        assert_eq!(cfg.palette.name, "graphite");
+        assert_eq!(cfg.palette.accent, "#ffc440");
+        let plain = LayoutInfo {
+            name: "plain".into(),
+            ..Default::default()
+        };
+        assert!(cfg.apply_layout_look(&plain).is_empty());
+        assert_eq!(cfg.palette.name, "moss", "back to base theme");
+        assert_eq!(cfg.palette.accent, "#111111", "base color, no leak");
+
+        // Startup: settings layout finds the bundled preset;
+        // installed shadow wins.
+        let home2 = tmp("layout-startup");
+        write(&home2.join("settings.json"), r#"{"layout":"board"}"#);
+        let cfg = Config::load(&Overrides {
+            app_home: Some(home2.join("app")),
+            rtui_home: Some(home2.clone()),
+            ..Default::default()
+        });
+        assert_eq!(cfg.layout_name.as_deref(), Some("board"));
+        assert_eq!(cfg.palette.name, "graphite");
+        assert_eq!(cfg.palette.accent, "#ffc440");
+        assert!(
+            cfg.report.sources.iter().any(|s| s.contains("bundled preset")),
+            "{:?}",
+            cfg.report.sources
+        );
+        write(
+            &home2.join("layouts/board.json"),
+            r##"{"theme":"paper","colors":{"accent":"#123456"}}"##,
+        );
+        let cfg = Config::load(&Overrides {
+            app_home: Some(home2.join("app")),
+            rtui_home: Some(home2),
+            ..Default::default()
+        });
+        assert_eq!(cfg.palette.name, "paper", "installed shadows preset");
+        assert_eq!(cfg.palette.accent, "#123456");
+    }
+
     #[test]
     fn picker_discovery_bundled_installed_dedupe_175() {
         // #175: bundled next to exe (+ parent root), installed

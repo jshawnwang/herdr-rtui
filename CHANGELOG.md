@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Layout switching (#194): `prefix+L` (`prefix+shift+l`) cycles layouts without restart — the six bundled presets (embedded in the binary) plus rtui-home `layouts/*.json` (`main` first, then alphabetical, wrapping; rtui-home shadows a preset), applying the root theme/colors and switching to the referenced mod; load failure keeps the old layout/mod/palette. Session-only, settings.json untouched. Upstream parity: `layout.switch` command in keys.json (upstream `ctrl-shift-l` works as written, `layout.switch:<name>` for a named layout); hr still ships no chord defaults, `prefix+l` stays spatial focus-right, plain Ctrl+L stays with the program. Settings `layout` may now name a bundled preset directly.
+
 ## 0.2.8 — 2026-12-13
 
 ### Added

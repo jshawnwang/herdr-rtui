@@ -56,9 +56,11 @@ not-supported with line numbers.
 Layout presets: each `layout-<name>` mod pairs with
 `layouts/<name>.json` in the repo root (herdr-app layout format:
 root `theme`/`colors` cascade over settings, `root` tree + `mods`
-reference the mod). To use one from config, copy the JSON to
-`<home>/layouts/`, copy the mod directory to `<home>/mods/`
-renaming `mod.js` to `main.js`, then set
+reference the mod). The six presets are embedded in the binary:
+`prefix+L` (`prefix+shift+l`) cycles them plus rtui-home
+`layouts/*.json` at runtime (session-only; rtui-home shadows a
+preset). To customize one, copy the JSON to `<home>/layouts/`
+and edit it. To make one the startup default, set
 `{"layout": "<name>", "mod": "layout-<name>"}` in `settings.json`.
 Layout *structure* is not applied by rtui yet (one sidebar + mod
 panel surface); the mod itself is the layout.
