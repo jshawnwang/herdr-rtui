@@ -407,6 +407,135 @@ fn node_style(node: &UiNode) -> Style {
     style
 }
 
+/// Rasterize one captured `path` shape (#172) to braille dot
+/// centers in Canvas coordinates (x right, y up, bounds
+/// `[0, dot_w] x [0, dot_h]`).
+///
+/// The source viewport (`view_w`/`view_h`, percent 100x100 or
+/// the px bounding box) maps into the dot box with ONE uniform
+/// scale, contain + center (letterbox), overflow clipped.
+/// Independent x/y stretch is never used: in a wide pane it made
+/// normalized clock hands overshoot their aspect-corrected
+/// circle (route A finding). Fill is scanline even-odd at dot
+/// resolution; stroke samples each segment and stamps a disc
+/// whose radius is the source width scaled by the same factor.
+fn path_dots(shape: &CanvasShape, dot_w: f64, dot_h: f64) -> Vec<(f64, f64)> {
+    use std::collections::BTreeSet;
+    let pts: Vec<(f64, f64)> = shape
+        .points
+        .iter()
+        .filter(|p| p[0].is_finite() && p[1].is_finite())
+        .map(|p| (p[0], p[1]))
+        .collect();
+    if pts.is_empty() || dot_w < 1.0 || dot_h < 1.0 {
+        return Vec::new();
+    }
+    // Viewport: declared, else the points' bounding box.
+    let (min_x, min_y) = pts.iter().fold((f64::MAX, f64::MAX), |(a, b), p| {
+        (a.min(p.0), b.min(p.1))
+    });
+    let (max_x, max_y) = pts.iter().fold((f64::MIN, f64::MIN), |(a, b), p| {
+        (a.max(p.0), b.max(p.1))
+    });
+    let view_w = shape.view_w.filter(|v| *v > 0.0).unwrap_or(max_x - min_x);
+    let view_h = shape.view_h.filter(|v| *v > 0.0).unwrap_or(max_y - min_y);
+    // Percent paths keep their 0..100 origin (margins matter);
+    // px paths arrive bbox-normalized from the capture layer,
+    // but a hand-written JSON path may not be, so only trust
+    // the origin when a viewport was declared for percent-like
+    // coords... simpler: declared viewport + points already
+    // inside it means origin 0; otherwise shift by the bbox min.
+    let (ox_src, oy_src) = if shape.view_w.is_some()
+        && min_x >= 0.0 && min_y >= 0.0
+        && max_x <= view_w.max(1.0) && max_y <= view_h.max(1.0)
+    {
+        (0.0, 0.0)
+    } else {
+        (min_x, min_y)
+    };
+    let scale = match (view_w > 0.0, view_h > 0.0) {
+        (true, true) => (dot_w / view_w).min(dot_h / view_h),
+        (true, false) => dot_w / view_w,
+        (false, true) => dot_h / view_h,
+        (false, false) => 1.0,
+    };
+    let off_x = (dot_w - view_w * scale) / 2.0;
+    let off_y = (dot_h - view_h * scale) / 2.0;
+    // Dot-space points, y down (screen convention).
+    let dots: Vec<(f64, f64)> = pts
+        .iter()
+        .map(|p| (off_x + (p.0 - ox_src) * scale, off_y + (p.1 - oy_src) * scale))
+        .collect();
+    let grid_w = dot_w as i32;
+    let grid_h = dot_h as i32;
+    let mut set: BTreeSet<(i32, i32)> = BTreeSet::new();
+    let put = |set: &mut BTreeSet<(i32, i32)>, x: i32, y: i32| {
+        if (0..grid_w).contains(&x) && (0..grid_h).contains(&y) {
+            set.insert((x, y));
+        }
+    };
+    if shape.fill && dots.len() >= 3 {
+        // Scanline even-odd fill at dot centers.
+        for row in 0..grid_h {
+            let yc = f64::from(row) + 0.5;
+            let mut xs: Vec<f64> = Vec::new();
+            for i in 0..dots.len() {
+                let (x1, y1) = dots[i];
+                let (x2, y2) = dots[(i + 1) % dots.len()];
+                if (y1 <= yc && yc < y2) || (y2 <= yc && yc < y1) {
+                    xs.push(x1 + (yc - y1) * (x2 - x1) / (y2 - y1));
+                }
+            }
+            xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            for pair in xs.chunks_exact(2) {
+                let from = (pair[0] - 0.5).ceil() as i32;
+                let to = (pair[1] - 0.5).floor() as i32;
+                for x in from.max(0)..=to.min(grid_w - 1) {
+                    put(&mut set, x, row);
+                }
+            }
+        }
+    } else {
+        // Stroke: sample segments, stamp a disc per sample.
+        let width = shape.width.filter(|v| *v > 0.0).unwrap_or(1.0);
+        let radius = (width * scale / 2.0).clamp(0.5, 24.0);
+        let r = radius.ceil() as i32;
+        let seg_count = if shape.closed && dots.len() > 2 {
+            dots.len()
+        } else {
+            dots.len().saturating_sub(1)
+        };
+        if seg_count == 0 {
+            put(&mut set, dots[0].0.floor() as i32, dots[0].1.floor() as i32);
+        }
+        for i in 0..seg_count {
+            let (x1, y1) = dots[i];
+            let (x2, y2) = dots[(i + 1) % dots.len()];
+            let dist = ((x2 - x1).powi(2) + (y2 - y1).powi(2)).sqrt();
+            let steps = ((dist * 2.0).ceil() as usize).clamp(1, 8192);
+            for step in 0..=steps {
+                let t = step as f64 / steps as f64;
+                let cx = x1 + (x2 - x1) * t;
+                let cy = y1 + (y2 - y1) * t;
+                for dy in -r..=r {
+                    for dx in -r..=r {
+                        if (f64::from(dx).powi(2) + f64::from(dy).powi(2)).sqrt() <= radius {
+                            put(
+                                &mut set,
+                                cx.floor() as i32 + dx,
+                                cy.floor() as i32 + dy,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    set.into_iter()
+        .map(|(x, y)| (f64::from(x) + 0.5, dot_h - (f64::from(y) + 0.5)))
+        .collect()
+}
+
 /// Paint a `canvas` node's shapes into `area` with Ratatui's
 /// Canvas widget (Braille marker: 2x4 dots per cell).
 ///
@@ -415,6 +544,8 @@ fn node_style(node: &UiNode) -> Style {
 /// bound unit is one braille dot. Braille dots are ~square (cell
 /// ~1:2, dot = cell_w/2 by cell_h/4), so a circle whose radius
 /// is a fraction of the smaller dot dimension renders round.
+/// Captured `path` shapes (#172) rasterize via [`path_dots`]
+/// with one uniform scale, contain + center (letterbox).
 /// Out-of-range coords clamp to the edge (a line endpoint past
 /// the edge would otherwise make Ratatui drop the whole line);
 /// shapes missing coordinates or with an unknown type are
@@ -439,11 +570,15 @@ fn render_canvas(frame: &mut Frame, area: Rect, node: &UiNode) {
             .or(node_fg)
             .unwrap_or(Color::Reset)
     };
-    // Points coords must outlive the paint closure.
+    // Points coords must outlive the paint closure: normalized
+    // `points` shapes and rasterized `path` shapes alike.
     let points: Vec<Vec<(f64, f64)>> = node
         .shapes
         .iter()
-        .map(|s| s.points.iter().map(|p| (mx(p[0]), my(p[1]))).collect())
+        .map(|s| match s.kind.as_str() {
+            "path" => path_dots(s, dot_w, dot_h),
+            _ => s.points.iter().map(|p| (mx(p[0]), my(p[1]))).collect(),
+        })
         .collect();
     let mut widget = Canvas::default()
         .marker(Marker::Braille)
@@ -494,7 +629,7 @@ fn render_canvas(frame: &mut Frame, area: Rect, node: &UiNode) {
                             });
                         }
                     }
-                    "points" => {
+                    "points" | "path" => {
                         if !pts.is_empty() {
                             ctx.draw(&Points { coords: pts, color: c });
                         }
@@ -735,9 +870,9 @@ fn render_node(
             frame.render_widget(Paragraph::new(visible.join("\n")), inner);
         }
         "canvas" => {
-            // rtui extension: braille shape list (see
-            // CanvasShape). Optional title = bordered pane,
-            // same pattern as list/table.
+            // Braille shape list (see CanvasShape): captured
+            // PathBuilder paths (#172) and the canvas() builder
+            // (#173). Optional title = bordered pane.
             match &node.title {
                 Some(t) => {
                     let rect = if is_bordered(node, pane) { expand_flush(area, flush, limit) } else { area };
@@ -1392,6 +1527,34 @@ mod tests {
         assert!(fgs.contains(&Color::Rgb(0x39, 0xff, 0x14)), "green circle color present");
     }
 
+
+    #[test]
+    fn canvas_path_fill_and_stroke_render_braille() {
+        // Percent viewport: filled square + stroked diagonal.
+        let mut fill = CanvasShape::path(
+            vec![[10.0, 10.0], [90.0, 10.0], [90.0, 90.0], [10.0, 90.0]],
+            100.0, 100.0,
+        ).fg("#39ff14");
+        fill.fill = true;
+        fill.closed = true;
+        let mut stroke = CanvasShape::path(
+            vec![[10.0, 90.0], [90.0, 10.0]], 100.0, 100.0,
+        ).fg("#ff0000");
+        stroke.width = Some(4.0);
+        let tree = canvas(vec![fill, stroke]);
+        let mut term = Terminal::new(TestBackend::new(30, 15)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        let cells = braille_cells(&term);
+        assert!(cells.len() > 50, "filled area drawn:\n{}", buffer_text(&term));
+        let buf = term.backend().buffer();
+        let fgs: Vec<Color> = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| buf[(x, y)].fg))
+            .collect();
+        assert!(fgs.contains(&Color::Rgb(0x39, 0xff, 0x14)), "fill color");
+        assert!(fgs.contains(&Color::Rgb(255, 0, 0)), "stroke color");
+    }
+
+
     #[test]
     fn canvas_circle_is_round_in_dot_space() {
         // 40x10 cells = 80x40 dots; r=0.45 of the smaller dot
@@ -1439,6 +1602,33 @@ mod tests {
         assert!(!braille_cells(&term).is_empty(), "circle still drawn:\n{buf}");
         let after_row = buf.lines().position(|l| l.contains("after")).unwrap();
         assert_eq!(after_row, 5, "canvas took its 5 rows:\n{buf}");
+
+    }
+
+    #[test]
+    fn canvas_path_letterboxes_uniformly_in_wide_pane() {
+        // Square percent clock face in a wide pane: uniform
+        // scale + centering, so the drawn box is square in dots
+        // and hands cannot overshoot (route A finding).
+        let mut face = CanvasShape::path(
+            vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]],
+            100.0, 100.0,
+        );
+        face.closed = true;
+        face.width = Some(2.0);
+        let tree = canvas(vec![face]);
+        let mut term = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        let cells = braille_cells(&term);
+        let min_x = cells.iter().map(|c| c.0).min().unwrap();
+        let max_x = cells.iter().map(|c| c.0).max().unwrap();
+        let min_y = cells.iter().map(|c| c.1).min().unwrap();
+        let max_y = cells.iter().map(|c| c.1).max().unwrap();
+        let w_dots = i32::from(max_x - min_x + 1) * 2;
+        let h_dots = i32::from(max_y - min_y + 1) * 4;
+        assert!((w_dots - h_dots).abs() <= 4,
+                "square in dots: {w_dots} vs {h_dots}\n{}", buffer_text(&term));
+        assert!(min_x > 10, "letterboxed/centered, not stretched: min_x={min_x}");
     }
 
     #[test]
@@ -1449,6 +1639,11 @@ mod tests {
         let pts = canvas(vec![CanvasShape::points(vec![[0.5, 0.5]; MAX_CANVAS_POINTS + 1])]);
         assert!(pts.validate().unwrap_err().contains("points"), "points cap");
         let nan = canvas(vec![CanvasShape::circle(f64::NAN, 0.5, 0.4)]);
+        let pts_path = canvas(vec![CanvasShape::path(
+            vec![[0.0, 0.0]; MAX_CANVAS_POINTS + 1], 100.0, 100.0)]);
+        assert!(pts_path.validate().unwrap_err().contains("points"), "points cap");
+        let nan_path = canvas(vec![CanvasShape::path(vec![[f64::NAN, 0.0]], 100.0, 100.0)]);
+        assert!(nan_path.validate().unwrap_err().contains("not finite"), "path NaN rejected");
         assert!(nan.validate().unwrap_err().contains("not finite"), "NaN rejected");
         let inf = canvas(vec![CanvasShape::line(0.0, 0.0, f64::INFINITY, 1.0)]);
         assert!(inf.validate().unwrap_err().contains("not finite"), "inf rejected");
@@ -1456,5 +1651,8 @@ mod tests {
         assert!(tall.validate().unwrap_err().contains("height"), "height cap");
         // Out-of-range but finite is fine (clamped at render).
         assert!(canvas(vec![CanvasShape::line(-1.0, 0.0, 2.0, 1.0)]).validate().is_ok());
+        let mut neg = CanvasShape::path(vec![[0.0, 0.0]], 100.0, 100.0);
+        neg.width = Some(-1.0);
+        assert!(canvas(vec![neg]).validate().is_err(), "negative width rejected");
     }
 }

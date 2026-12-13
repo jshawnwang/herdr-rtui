@@ -135,6 +135,12 @@ export default v_flex([text(source()), table([["terminal","detail"],
 - `canvas(shapes, {height, title})` is an rtui extension (not
   herdr-app/GPUI API): line/circle/rect/points, normalized 0..1
   coords (y down), per-shape `fg`, braille; see example-canvas.
+  GPUI `PathBuilder` + `window.paint_path` auto-route onto the
+  same canvas (approximated; see example-paint). Guidance:
+  paint_path = convenient (upstream-shaped, port herdr-app mods
+  unchanged); canvas() = beautiful (declarative per-shape color,
+  aspect-corrected circles, predictable height/title, finer
+  control in cells) — prefer canvas() for new hr-native mods.
 - Hotkeys: `export const hotkeys = {"prefix+q":"quit"}` or
   `hotkey(key, action)` from `"herdr"`. Host actions: `quit`,
   `refresh`, `select_next`, `select_prev`, `select_index:<n>`,
