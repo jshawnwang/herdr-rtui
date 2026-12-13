@@ -1,0 +1,29 @@
+[package]
+name = "herdr-shell-headless"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless vendored herdr-shell proof binary (refs #193); not the hr runtime integration yet"
+publish = false
+
+[features]
+default = ["quickjs"]
+quickjs = ["herdr-shell/quickjs", "dep:rquickjs", "dep:quickjs-jit-stdlib"]
+bindgen = ["quickjs", "rquickjs/bindgen", "herdr-shell/bindgen"]
+
+[dependencies]
+herdr-shell = { path = "../../vendor/herdr-shell", default-features = false }
+
+[dependencies.rquickjs]
+package = "quickjs-jit"
+version = "0.12.11"
+git = "https://github.com/longbridge/quickjs-jit"
+rev = "96593cd7a54440ac060a391b8baea7e9a3cf1393"
+features = ["macro", "loader"]
+optional = true
+
+[dependencies.quickjs-jit-stdlib]
+version = "0.12.7"
+git = "https://github.com/longbridge/quickjs-jit"
+rev = "605da483611a3548edb8c33fdff602e3f5f42076"
+optional = true

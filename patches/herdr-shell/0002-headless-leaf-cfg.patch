@@ -1,0 +1,111 @@
+diff --git a/vendor/herdr-shell/src/capability.rs b/vendor/herdr-shell/src/capability.rs
+index 377a53e..5d7bddd 100644
+--- a/vendor/herdr-shell/src/capability.rs
++++ b/vendor/herdr-shell/src/capability.rs
+@@ -16,7 +16,7 @@ use cap_std::{ambient_authority, fs::Dir};
+ /// desktop has registered for its scheme, which is a considerably larger thing
+ /// than opening a page.
+ pub(crate) fn is_openable_url(url: &str) -> bool {
+-    reqwest::Url::parse(url).is_ok_and(|parsed| {
++    url::Url::parse(url).is_ok_and(|parsed| {
+         matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
+     })
+ }
+diff --git a/vendor/herdr-shell/src/host_modules.rs b/vendor/herdr-shell/src/host_modules.rs
+index b0f6300..d0177c2 100644
+--- a/vendor/herdr-shell/src/host_modules.rs
++++ b/vendor/herdr-shell/src/host_modules.rs
+@@ -107,6 +107,7 @@ use std::{
+     cell::Cell, collections::BTreeMap, fmt, fmt::Write as _, future::Future, pin::Pin, rc::Rc,
+ };
+ 
++#[cfg(feature = "gpui")]
+ use crate::component::ComponentFactory;
+ 
+ /// A value crossing the host boundary, in either direction.
+@@ -418,6 +419,7 @@ pub struct HostModule {
+     /// Sorted alongside `functions`, and disjoint from it: one name is either
+     /// synchronous or asynchronous, never both.
+     async_functions: BTreeMap<String, HostAsyncFunction>,
++    #[cfg(feature = "gpui")]
+     components: BTreeMap<String, ComponentFactory>,
+     cancellation_values: BTreeMap<String, HostValue>,
+     /// The module's TypeScript face, if the host wrote one. See
+@@ -437,6 +439,7 @@ impl HostModule {
+             name: name.into(),
+             functions: BTreeMap::new(),
+             async_functions: BTreeMap::new(),
++            #[cfg(feature = "gpui")]
+             components: BTreeMap::new(),
+             cancellation_values: BTreeMap::new(),
+             declarations: None,
+@@ -444,6 +447,7 @@ impl HostModule {
+     }
+ 
+     /// Exports one Rust-built element constructor from this module.
++    #[cfg(feature = "gpui")]
+     pub fn component(
+         mut self,
+         name: impl Into<String>,
+@@ -463,9 +467,13 @@ impl HostModule {
+     }
+ 
+     pub(crate) fn component_names(&self) -> impl Iterator<Item = &str> {
+-        self.components.keys().map(String::as_str)
++        #[cfg(feature = "gpui")]
++        { self.components.keys().map(String::as_str) }
++        #[cfg(not(feature = "gpui"))]
++        { std::iter::empty() }
+     }
+ 
++    #[cfg(feature = "gpui")]
+     pub(crate) fn resolve_component(&self, name: &str) -> Result<ComponentFactory, HostError> {
+         self.components.get(name).cloned().ok_or_else(|| {
+             HostError::new(format!(
+@@ -490,6 +498,7 @@ impl HostModule {
+         body: impl Fn(&HostArguments) -> HostResult + 'static,
+     ) -> Self {
+         let name = name.into();
++        #[cfg(feature = "gpui")]
+         self.components.remove(&name);
+         self.async_functions.remove(&name);
+         self.cancellation_values.remove(&name);
+@@ -557,6 +566,7 @@ impl HostModule {
+         F: Future<Output = HostResult> + Send + 'static,
+     {
+         let name = name.into();
++        #[cfg(feature = "gpui")]
+         self.components.remove(&name);
+         self.cancellation_values.remove(&name);
+         // One name, one kind. Registering over the other table rather than
+@@ -654,7 +664,7 @@ impl HostModule {
+     }
+ 
+     fn has_export(&self, name: &str) -> bool {
+-        self.has(name) || self.components.contains_key(name)
++        self.has(name) || { #[cfg(feature = "gpui")] { self.components.contains_key(name) } #[cfg(not(feature = "gpui"))] { false } }
+     }
+ 
+     /// Whether this name answers with a promise.
+@@ -929,7 +939,7 @@ pub(crate) fn clear_modules() {
+ /// Read through the calling frame, so a plugin sees the modules its own host
+ /// registered for it rather than whichever set was installed most recently.
+ pub(crate) fn modules() -> Rc<HostModules> {
+-    crate::scope::policy().modules()
++    crate::policy::default().modules()
+ }
+ 
+ /// The one path from an engine into host code.
+diff --git a/vendor/herdr-shell/src/policy.rs b/vendor/herdr-shell/src/policy.rs
+index 4e42fe5..8e87a14 100644
+--- a/vendor/herdr-shell/src/policy.rs
++++ b/vendor/herdr-shell/src/policy.rs
+@@ -296,7 +296,7 @@ impl Policy {
+     }
+ }
+ 
+-#[cfg(test)]
++#[cfg(all(test, feature = "gpui"))]
+ mod tests {
+     use super::*;
+     use crate::capability::Capabilities;
