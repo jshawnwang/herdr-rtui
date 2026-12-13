@@ -89,6 +89,11 @@ Rules, every docs change:
 
 ## Issues
 
+- **Check related work before doing.** Search issues/PRs (open and closed)
+  for the same problem; read linked comments/labels for prior decisions,
+  blockers, superseded direction, and who already claimed it. Cite related
+  issues (`refs #N`) in new issues/PRs. Duplicate or changed decision =
+  stop and surface it, do not implement from a stale issue body.
 - Title states the problem or outcome, not the implementation.
 - Body: why it matters, evidence (command, snapshot, cast link +
   timestamp for UI bugs), acceptance criteria, limits/`UNVERIFIED:`.
