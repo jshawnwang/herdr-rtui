@@ -141,12 +141,26 @@ async function main() {
       fs.copyFileSync(src, dest);
       if (!resolved.exe) fs.chmodSync(dest, 0o755);
     }
+    // #127: bundled herdr-core (Apache-2.0) beside herdr-rtui,
+    // when the archive has it (not Windows). Exe-adjacent
+    // discovery finds it; user-installed hc still wins.
+    const core = findFile(unpacked, 'herdr-core' + resolved.exe);
+    if (core) {
+      const dest = path.join(vendorDir, 'herdr-core' + resolved.exe);
+      fs.copyFileSync(core, dest);
+      if (!resolved.exe) fs.chmodSync(dest, 0o755);
+      const licenses = findDir(unpacked, 'licenses');
+      if (licenses) {
+        fs.cpSync(licenses, path.join(vendorDir, 'licenses'), { recursive: true });
+      }
+      console.log('herdr-rtui: bundled herdr-core installed beside herdr-rtui.');
+    }
     // Ship the example mods next to the binaries, like the archive.
     const modsDir = findDir(unpacked, 'mods');
     if (modsDir) {
       fs.cpSync(modsDir, path.join(vendorDir, 'mods'), { recursive: true });
     }
-    console.log(`herdr-rtui ${tag} installed for ${resolved.target}. Try: herdr-rtui --demo`);
+    console.log(`herdr-rtui ${tag} installed for ${resolved.target}. Try: herdr-rtui`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }

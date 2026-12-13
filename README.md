@@ -132,15 +132,16 @@ cargo test
 
 ### Install via npm (easiest)
 
-Real terminals need **herdr-core (`hc`)** — herdr-rtui is only
-the view. Download `hc` from <https://herdr.dev/> and put it on
-`PATH` (or beside `herdr-rtui`, or in `~/.local/bin`), then just
-run herdr-rtui: it auto-launches `hc` + a shell. No `--demo` —
-that flag forces fake demo data.
+Real terminals need **herdr-core (`hc`)** — herdr-rtui is a
+frontend of herdr-core. Linux/macOS archives and npm installs
+bundle a pinned herdr-core beside herdr-rtui, so just run it:
+it auto-launches `hc` + a shell. A user-installed
+`hc`/`herdr-core` on `PATH` still wins. No `--demo` — that flag
+forces fake demo data.
 
 ```sh
 npm install -g herdr-rtui   # downloads + SHA-256-verifies the binary for your platform
-herdr-rtui                  # real: auto-launches hc (install hc first, above)
+herdr-rtui                  # real: auto-launches bundled hc
 herdr-rtui --check          # diagnose: hc found? socket? next steps?
 # preview only, no hc needed (fake data, labelled demo):
 npx herdr-rtui --demo
@@ -747,7 +748,11 @@ never launch) — see the install section above.
   herdr-rtui's default borders above.
 - [herdr-app / herdr-core](https://herdr.dev/) — the app this
   client complements on headless machines, and the source of the
-  config/mod formats rtui reads.
+  config/mod formats rtui reads. herdr-core is a separate
+  Apache-2.0 project by the herdr team; Linux/macOS archives and
+  npm installs bundle an unmodified herdr-core binary, with its
+  LICENSE + THIRD-PARTY-NOTICES in licenses/herdr-core/ and
+  version/SHA-256 matching the upstream release manifest.
 - [Ratatui](https://ratatui.rs/) — the character-cell UI library
   everything here is drawn with.
 - [Gemini](https://gemini.google.com/) (Google) — the idea for
