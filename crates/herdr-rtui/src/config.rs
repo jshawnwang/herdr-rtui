@@ -3266,6 +3266,11 @@ mod tests {
         assert!(command_from_value(&v).is_err());
     }
 
+    // Termux is Android/Unix: its /data/data/... paths are not
+    // absolute on Windows (no drive prefix), so env_path_from
+    // correctly ignores them there (#187). Windows home comes
+    // from %USERPROFILE% instead.
+    #[cfg(unix)]
     #[test]
     fn termux_paths_from_prefix_and_home() {
         let env = |pairs: &[(&str, &str)]| {
