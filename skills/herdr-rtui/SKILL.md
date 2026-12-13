@@ -91,7 +91,7 @@ home > defaults. Files: `settings.json`, `keys.json`,
 + `mod.json`.
 
 Applied settings keys: `theme`, `appearance`, `colors`, `layout`,
-`mod`, `session`, `socket`, `sidebar_width`, `prefix`, `hotkeys`,
+`mod`, `session`, `socket`, `sidebar_width`, `prefix`, `hotkeys`, `start_focus`, `start_locked`,
 `padding` (`0` default tight|`1`|`2` horizontal cells inside pane
 borders, CLI `--padding`), `border_style` (`rounded` default|`plain`|`heavy`|`double`|`none`,
 Zellij-style pane borders; CLI `--border-style`; invalid values
@@ -107,7 +107,7 @@ resize), `layout_version` (written by resize persistence),
 junctions (`├┤┬┴┼`) when gap/padding are 0.
 Config style follows herdr-app: snake_case settings keys, colors
 token map, scoped keys.json, themes/layouts/mods dirs; `layout`,
-`mod`, `session`, `socket`, `sidebar_width`, `prefix`, `hotkeys`,
+`mod`, `session`, `socket`, `sidebar_width`, `prefix`, `hotkeys`, `start_focus`, `start_locked`,
 `border_style`, `padding`, `show_tab_bar`, `show_status_bar` are rtui extensions in the same format.
 Recognized herdr-app keys with no cell equivalent (font, sounds, zoom,
 telemetry, …) and unknown keys are reported by `--check`, not applied

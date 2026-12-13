@@ -188,8 +188,121 @@ pub enum Action {
     /// dispatched to the mod like a button click. Only mod
     /// hotkeys produce this; an unhandled name is reported.
     Mod(String),
+    /// Explicitly disabled by user config (`""` in keys.json):
+    /// consumes the key, shadows core/mod, never traps
+    /// essential prefix keys (those are refused at load).
+    Disabled,
+    /// `send:` binding mapped to a draft-editor action until
+    /// raw attach can deliver the real bytes (#163 PR2).
+    Draft(DraftAction),
     /// Named action with no rtui equivalent (reported, no-op).
     Unsupported(String),
+}
+
+/// Draft-editor equivalents for terminal-scope `send:`
+/// bindings. Mapping table (documented in user guide):
+/// ctrl-w word-delete-before, alt-b/alt-f word left/right,
+/// alt-d word-delete-after, ctrl-a/e/u/k line editing,
+/// enter submit, backspace/delete/left/right/home/end,
+/// plain text inserts into the draft. Anything else is
+/// Unsupported, reported in --check, never faked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DraftAction {
+    WordDeleteBefore,
+    WordLeft,
+    WordRight,
+    WordDeleteAfter,
+    Home,
+    End,
+    KillLine,
+    KillToEnd,
+    Submit,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Insert(String),
+}
+
+impl DraftAction {
+    pub fn name(&self) -> String {
+        match self {
+            DraftAction::WordDeleteBefore => "send:ctrl-w".into(),
+            DraftAction::WordLeft => "send:alt-b".into(),
+            DraftAction::WordRight => "send:alt-f".into(),
+            DraftAction::WordDeleteAfter => "send:alt-d".into(),
+            DraftAction::Home => "send:ctrl-a".into(),
+            DraftAction::End => "send:ctrl-e".into(),
+            DraftAction::KillLine => "send:ctrl-u".into(),
+            DraftAction::KillToEnd => "send:ctrl-k".into(),
+            DraftAction::Submit => "send:enter".into(),
+            DraftAction::Backspace => "send:backspace".into(),
+            DraftAction::Delete => "send:delete".into(),
+            DraftAction::Left => "send:left".into(),
+            DraftAction::Right => "send:right".into(),
+            DraftAction::Insert(t) => format!("send:{t}"),
+        }
+    }
+}
+
+/// Parse a `send:<payload>` command into a draft action.
+/// Payload spellings: named keys (`enter`, `ctrl-w`,
+/// `alt-b`), upstream escape bytes as literal control chars
+/// or `\u0017` / `\u001bb` text, or plain text to insert.
+pub fn action_for_send(cmd: &str) -> Action {
+    let payload = cmd.strip_prefix("send:").unwrap_or(cmd);
+    // Decode \uXXXX / \xXX escapes herdr-app defaults use
+    // (e.g. send:\u0017, send:\u001bb).
+    let mut decoded = String::new();
+    let mut rest = payload;
+    while let Some(i) = rest.find('\\') {
+        decoded.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        if let Some(hex) = tail.strip_prefix("\\u").and_then(|h| h.get(..4)) {
+            if let Some(c) = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32) {
+                decoded.push(c);
+                rest = &tail[6..];
+                continue;
+            }
+        }
+        if let Some(hex) = tail.strip_prefix("\\x").and_then(|h| h.get(..2)) {
+            if let Some(c) = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32) {
+                decoded.push(c);
+                rest = &tail[4..];
+                continue;
+            }
+        }
+        decoded.push('\\');
+        rest = &tail[1..];
+    }
+    decoded.push_str(rest);
+    let p = decoded.as_str();
+    let draft = match p {
+        "\u{17}" | "ctrl-w" | "ctrl+w" => Some(DraftAction::WordDeleteBefore),
+        "\u{1b}b" | "alt-b" | "alt+b" => Some(DraftAction::WordLeft),
+        "\u{1b}f" | "alt-f" | "alt+f" => Some(DraftAction::WordRight),
+        "\u{1b}d" | "alt-d" | "alt+d" => Some(DraftAction::WordDeleteAfter),
+        "\u{1}" | "ctrl-a" | "ctrl+a" | "home" => Some(DraftAction::Home),
+        "\u{5}" | "ctrl-e" | "ctrl+e" | "end" => Some(DraftAction::End),
+        "\u{15}" | "ctrl-u" | "ctrl+u" => Some(DraftAction::KillLine),
+        "\u{b}" | "ctrl-k" | "ctrl+k" => Some(DraftAction::KillToEnd),
+        "\r" | "\n" | "enter" | "return" => Some(DraftAction::Submit),
+        "\u{7f}" | "\u{8}" | "backspace" => Some(DraftAction::Backspace),
+        "delete" => Some(DraftAction::Delete),
+        "left" => Some(DraftAction::Left),
+        "right" => Some(DraftAction::Right),
+        _ if !p.is_empty()
+            && p.chars().all(|c| !c.is_control())
+            && !matches!(p, "tab" | "esc" | "escape" | "space") =>
+        {
+            Some(DraftAction::Insert(p.to_string()))
+        }
+        _ => None,
+    };
+    match draft {
+        Some(d) => Action::Draft(d),
+        None => Action::Unsupported(cmd.into()),
+    }
 }
 
 impl Action {
@@ -226,6 +339,8 @@ impl Action {
             Action::SpacePrev => "space_prev".into(),
             Action::SpaceSelect(i) => format!("space_select:{}", i + 1),
             Action::Mod(s) => s.clone(),
+            Action::Disabled => "disabled".into(),
+            Action::Draft(d) => d.name(),
             Action::Unsupported(s) => format!("unsupported:{s}"),
         }
     }
@@ -234,6 +349,12 @@ impl Action {
 /// Map a command/action string (herdr-app command, legacy action
 /// name, or rtui action name) to an rtui action.
 pub fn action_for_command(cmd: &str) -> Action {
+    if cmd.starts_with("send:") {
+        return action_for_send(cmd);
+    }
+    if cmd.is_empty() {
+        return Action::Disabled;
+    }
     let (name, arg) = match cmd.split_once(':') {
         Some((n, a)) => (n, Some(a)),
         None => (cmd, None),
@@ -304,17 +425,106 @@ pub fn action_for_command(cmd: &str) -> Action {
     }
 }
 
+/// keys.json binding value -> command string. String form
+/// passes through ("" = disabled). Object form
+/// `{command|action, args}` honours args (#105): object args
+/// `{index: 1}` / `{dir: "down"}` / `{direction: "down"}`,
+/// array args `[1]`, or a scalar arg become `command:<arg>`.
+/// Unsupported arg shapes are an error the caller reports.
+pub fn command_from_value(value: &Value) -> Result<String, String> {
+    match value {
+        Value::String(s) => Ok(s.clone()),
+        Value::Object(o) => {
+            let cmd = o
+                .get("command")
+                .or_else(|| o.get("action"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "object without command/action".to_string())?;
+            let Some(args) = o.get("args") else {
+                return Ok(cmd.to_string());
+            };
+            let arg = match args {
+                Value::Object(a) => a
+                    .get("index")
+                    .or_else(|| a.get("dir"))
+                    .or_else(|| a.get("direction"))
+                    .or_else(|| a.get("name"))
+                    .ok_or_else(|| {
+                        format!(
+                            "unsupported args shape {args} (want index/dir/direction/name)"
+                        )
+                    })?,
+                Value::Array(a) => a
+                    .first()
+                    .ok_or_else(|| "empty args array".to_string())?,
+                other => other,
+            };
+            match arg {
+                Value::Number(n) => Ok(format!("{cmd}:{n}")),
+                Value::String(s) => Ok(format!("{cmd}:{s}")),
+                other => Err(format!(
+                    "unsupported arg value {other} (want number or string)"
+                )),
+            }
+        }
+        _ => Err("not a string/object action".into()),
+    }
+}
+
+/// Essential prefix keys (#163 PR2 trap-proofing): prefix
+/// entry, focus cycle/back, quit, locked toggle, and help
+/// must always work. `hotkeys: false`, remap/disable, and
+/// keys.json `""`/overrides cannot remove them; attempts are
+/// refused and reported in --check with a remedy. Optional
+/// core/mod keys remain disableable.
+pub fn essential_prefix_action(chord: &Chord) -> Option<Action> {
+    if !chord.prefix || chord.ctrl || chord.alt || chord.cmd {
+        return None;
+    }
+    match chord.key.as_str() {
+        "q" if !chord.shift => Some(Action::Quit),
+        "g" if !chord.shift => Some(Action::LockedToggle),
+        "tab" if !chord.shift => Some(Action::FocusNext),
+        "tab" if chord.shift => Some(Action::FocusPrev),
+        "esc" if !chord.shift => Some(Action::Unfocus),
+        "enter" if !chord.shift => Some(Action::Focus),
+        "/" if chord.shift => Some(Action::Help),
+        _ => None,
+    }
+}
+
+/// Every core prefix chord spec, for the --check effective
+/// key table and help. Keep in sync with
+/// `builtin_prefix_action` below.
+pub const CORE_PREFIX_SPECS: &[&str] = &[
+    "prefix+q", "prefix+?", "prefix+g", "prefix+tab",
+    "prefix+shift+tab", "prefix+esc", "prefix+enter",
+    "prefix+h", "prefix+j", "prefix+k", "prefix+l",
+    "prefix+b", "prefix+c", "prefix+n", "prefix+p",
+    "prefix+1", "prefix+2", "prefix+3", "prefix+4",
+    "prefix+5", "prefix+6", "prefix+7", "prefix+8",
+    "prefix+9", "prefix+x", "prefix+shift+x", "prefix+v",
+    "prefix+-", "prefix+i", "prefix+shift+r",
+];
+
 /// Core prefix table (#78/#97/#151/#152/#163). Precedence:
 /// user keys.json > core > mod hotkeys — a mod binding for a
 /// core chord is shadowed (noted in resolve_mod_hotkeys),
-/// never silently winning. Returns None when hotkeys are
-/// disabled/remapped by config.
+/// never silently winning. Essential keys ignore
+/// hotkeys_enabled/remap (trap-proofing); optional keys
+/// return None when disabled/remapped by config.
 pub fn builtin_prefix_action(
     chord: &Chord,
     hotkeys_enabled: bool,
     remap: &std::collections::BTreeMap<String, String>,
 ) -> Option<Action> {
-    if !chord.prefix || chord.ctrl || chord.alt || chord.cmd || !hotkeys_enabled {
+    if !chord.prefix || chord.ctrl || chord.alt || chord.cmd {
+        return None;
+    }
+    if let Some(essential) = essential_prefix_action(chord) {
+        return Some(essential);
+    }
+    if !hotkeys_enabled {
         return None;
     }
     let spec = chord.describe();
@@ -323,7 +533,7 @@ pub fn builtin_prefix_action(
             return None;
         }
         return match action_for_command(v) {
-            Action::Unsupported(_) => None,
+            Action::Unsupported(_) | Action::Disabled => None,
             a => Some(a),
         };
     }
@@ -572,6 +782,92 @@ fn normalize_key(k: &str) -> String {
     }
 }
 
+/// keys.json section scope (#163 PR2 real scoping, refs
+/// #105). `global` always applies; `terminal` only in Pane
+/// focus; `mod:<name>` only while that mod is loaded (not
+/// focus-gated: the mod is the active surface, and Pane
+/// plain typing is still never stolen by plain bindings);
+/// `layout:<name>` only while that layout is active;
+/// `prefix` is the hr extension section for prefix-sequence
+/// bindings. Unknown sections are ignored + reported, never
+/// flattened. Specificity: prefix > terminal > mod >
+/// layout > global.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyScope {
+    Global,
+    Terminal,
+    Prefix,
+    Mod(String),
+    Layout(String),
+}
+
+impl KeyScope {
+    pub fn parse(section: &str) -> Option<KeyScope> {
+        match section {
+            "global" => Some(KeyScope::Global),
+            "terminal" => Some(KeyScope::Terminal),
+            "prefix" => Some(KeyScope::Prefix),
+            _ => {
+                if let Some(name) = section.strip_prefix("mod:").filter(|n| !n.is_empty()) {
+                    Some(KeyScope::Mod(name.to_string()))
+                } else if let Some(name) =
+                    section.strip_prefix("layout:").filter(|n| !n.is_empty())
+                {
+                    Some(KeyScope::Layout(name.to_string()))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+    pub fn label(&self) -> String {
+        match self {
+            KeyScope::Global => "global".into(),
+            KeyScope::Terminal => "terminal".into(),
+            KeyScope::Prefix => "prefix".into(),
+            KeyScope::Mod(n) => format!("mod:{n}"),
+            KeyScope::Layout(n) => format!("layout:{n}"),
+        }
+    }
+    fn specificity(&self) -> u8 {
+        match self {
+            KeyScope::Global => 0,
+            KeyScope::Layout(_) => 1,
+            KeyScope::Mod(_) => 2,
+            KeyScope::Terminal => 3,
+            KeyScope::Prefix => 4,
+        }
+    }
+    fn applies(&self, pane_focus: bool, mod_name: Option<&str>, layout: Option<&str>) -> bool {
+        match self {
+            KeyScope::Global | KeyScope::Prefix => true,
+            KeyScope::Terminal => pane_focus,
+            KeyScope::Mod(n) => mod_name == Some(n.as_str()),
+            KeyScope::Layout(n) => layout == Some(n.as_str()),
+        }
+    }
+}
+
+/// One user keys.json binding with its scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyBinding {
+    pub scope: KeyScope,
+    pub chord: Chord,
+    pub action: Action,
+    /// Raw command text as written (for --check/help).
+    pub raw: String,
+}
+
+/// Settings `start_focus` (#163 PR2): default Pane (PR1
+/// behavior), Sidebar allowed. Invalid values reported,
+/// fall back to Pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StartFocus {
+    #[default]
+    Pane,
+    Sidebar,
+}
+
 /// Cell palette resolved from theme + colors overrides.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Palette {
@@ -722,10 +1018,19 @@ pub struct Config {
     pub default_mod: Option<PathBuf>,
     pub session: Option<String>,
     pub socket: Option<PathBuf>,
-    /// Prefix chord (legacy style), default ctrl+b.
+    /// Prefix chord (legacy style), default ctrl+b. Must be
+    /// a ctrl/alt/cmd chord; invalid values fall back to
+    /// ctrl+b and are reported (#163 PR2).
     pub prefix: Chord,
-    /// chord -> action, later layers win.
-    pub bindings: BTreeMap<Chord, Action>,
+    /// User keys.json bindings with real scopes (#163 PR2).
+    pub key_bindings: Vec<KeyBinding>,
+    /// Active layout name from settings `layout`, for
+    /// `layout:<name>` key scope.
+    pub layout_name: Option<String>,
+    /// Settings `start_focus`: pane (default) or sidebar.
+    pub start_focus: StartFocus,
+    /// Settings `start_locked`: start locked in Pane focus.
+    pub start_locked: bool,
     /// Mod hotkeys disabled by config (`hotkeys: false` or
     /// `hotkeys: {"disable": [...]}` / remap entries).
     pub hotkeys_enabled: bool,
@@ -755,7 +1060,10 @@ impl Default for Config {
             session: None,
             socket: None,
             prefix: parse_chord("ctrl+b").unwrap(),
-            bindings: BTreeMap::new(),
+            key_bindings: Vec::new(),
+            layout_name: None,
+            start_focus: StartFocus::Pane,
+            start_locked: false,
             hotkeys_enabled: true,
             hotkey_remap: BTreeMap::new(),
             mods: Vec::new(),
@@ -868,7 +1176,7 @@ const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
     "show_tab_bar", "show_status_bar", "show_sidebar", "main_split",
-    "layout_version",
+    "layout_version", "start_focus", "start_locked",
     "auto_launch_hc", "hc_path",
 ];
 const RECOGNIZED_KEYS: &[&str] = &[
@@ -1665,6 +1973,7 @@ impl Config {
         };
         let mut layout_colors: Option<Map<String, Value>> = None;
         if let Some(layout) = settings.get("layout").and_then(|v| v.as_str()) {
+            self.layout_name = Some(layout.to_string());
             // layouts/<name>.json in rtui home only (#132).
             let path = self.rtui_home.join("layouts").join(format!("{layout}.json"));
             let mut report = Report::default();
@@ -1817,10 +2126,61 @@ impl Config {
                 ),
             }
         }
-        if let Some(p) = settings.get("prefix").and_then(|v| v.as_str()) {
-            match parse_chord(p) {
-                Ok(c) => self.prefix = c,
-                Err(e) => self.report.errors.push(format!("prefix: {e}")),
+        // Prefix validation (#163 PR2): must be a ctrl/alt/cmd
+        // chord. A plain printable prefix would steal typing;
+        // invalid values fall back to ctrl+b, reported here
+        // (--check fails) and in the status hint at startup.
+        if let Some(v) = settings.get("prefix") {
+            match v.as_str() {
+                Some(p) => match parse_chord(p) {
+                    Ok(c) if !c.prefix && (c.ctrl || c.alt || c.cmd) => {
+                        self.prefix = c;
+                    }
+                    Ok(c) => {
+                        self.prefix = parse_chord("ctrl+b").unwrap();
+                        self.report.errors.push(format!(
+                            "prefix {p:?} ({}) is not a ctrl/alt/cmd chord; falling back to ctrl+b — set e.g. \"prefix\": \"ctrl+a\"",
+                            c.describe()
+                        ));
+                    }
+                    Err(e) => {
+                        self.prefix = parse_chord("ctrl+b").unwrap();
+                        self.report.errors.push(format!(
+                            "prefix: {e}; falling back to ctrl+b"
+                        ));
+                    }
+                },
+                None => {
+                    self.prefix = parse_chord("ctrl+b").unwrap();
+                    self.report.errors.push(
+                        "prefix must be a string chord like \"ctrl+b\"; falling back to ctrl+b"
+                            .into(),
+                    );
+                }
+            }
+        }
+        if let Some(v) = settings.get("start_focus") {
+            match v.as_str() {
+                Some("pane") => self.start_focus = StartFocus::Pane,
+                Some("sidebar") => self.start_focus = StartFocus::Sidebar,
+                _ => {
+                    self.start_focus = StartFocus::Pane;
+                    self.report.errors.push(format!(
+                        "start_focus {v} must be \"pane\" or \"sidebar\"; falling back to pane"
+                    ));
+                }
+            }
+        }
+        if let Some(v) = settings.get("start_locked") {
+            match v.as_bool() {
+                Some(b) => self.start_locked = b,
+                None => {
+                    self.start_locked = false;
+                    self.report.errors.push(
+                        "start_locked must be a boolean (true|false); falling back to false"
+                            .into(),
+                    );
+                }
             }
         }
         match settings.get("hotkeys") {
@@ -1832,7 +2192,7 @@ impl Config {
                 if let Some(Value::Object(remap)) = map.get("remap") {
                     for (k, v) in remap {
                         if let Some(v) = v.as_str() {
-                            // "prefix+q": "refresh" remaps, "": disables.
+                            // "prefix+c": "refresh" remaps, "": disables.
                             self.hotkey_remap.insert(k.clone(), v.to_string());
                         }
                     }
@@ -1845,39 +2205,61 @@ impl Config {
             }
             _ => {}
         }
+        // Trap-proofing (#163 PR2): remap/disable of an
+        // essential prefix key is refused + reported; the
+        // essential action stays. Optional keys remap freely.
+        let essential_specs: Vec<String> = self
+            .hotkey_remap
+            .keys()
+            .filter(|spec| {
+                parse_chord(spec)
+                    .ok()
+                    .and_then(|c| essential_prefix_action(&c))
+                    .is_some()
+            })
+            .cloned()
+            .collect();
+        for spec in essential_specs {
+            let v = self.hotkey_remap.remove(&spec).unwrap_or_default();
+            self.report.errors.push(format!(
+                "hotkeys remap/disable of essential {spec} -> {v:?} refused: prefix entry, focus, quit, locked and help always work; bind another chord instead"
+            ));
+        }
     }
 
     fn apply_keys(&mut self, keys: &Map<String, Value>) {
-        // global first, then terminal/layout/mod sections override
-        // (rtui has one surface; specificity order documented).
+        // Real scoping (#163 PR2, refs #105): sections keep
+        // their scope; unknown sections are ignored and
+        // reported, never flattened into global (they used
+        // to win). Specificity at lookup: prefix > terminal
+        // > mod > layout > global.
         let mut sections: Vec<&String> = keys.keys().collect();
-        sections.sort_by_key(|s| match s.as_str() {
-            "global" => 0,
-            _ if s.starts_with("layout:") => 1,
-            _ if s.starts_with("mod:") => 2,
-            "terminal" => 3,
-            _ => 4,
-        });
+        sections.sort();
         for section in sections {
+            let Some(scope) = KeyScope::parse(section) else {
+                let n = keys
+                    .get(section)
+                    .and_then(|v| v.as_object())
+                    .map(|o| o.len())
+                    .unwrap_or(0);
+                self.report.bindings_ignored.push(format!(
+                    "{section}: unknown keys.json section ignored ({n} binding(s)); known: global, terminal, prefix, mod:<name>, layout:<name>"
+                ));
+                continue;
+            };
             let Some(Value::Object(bindings)) = keys.get(section) else {
+                self.report
+                    .bindings_ignored
+                    .push(format!("{section}: section is not an object; ignored"));
                 continue;
             };
             for (spec, value) in bindings {
-                let cmd = match value {
-                    Value::String(s) => s.clone(),
-                    Value::Object(o) => match o.get("command").and_then(|v| v.as_str()) {
-                        Some(c) => c.to_string(),
-                        None => {
-                            self.report
-                                .bindings_ignored
-                                .push(format!("{section} {spec}: object without command"));
-                            continue;
-                        }
-                    },
-                    _ => {
+                let cmd = match command_from_value(value) {
+                    Ok(c) => c,
+                    Err(e) => {
                         self.report
                             .bindings_ignored
-                            .push(format!("{section} {spec}: not a string/object action"));
+                            .push(format!("{section} {spec}: {e}"));
                         continue;
                     }
                 };
@@ -1885,25 +2267,65 @@ impl Config {
                 // is consumed and reported `unsupported: …` at
                 // press time instead of falling through to the
                 // built-in handler (`q -> app.palette` must not
-                // quit). `--check` lists them as ignored (no
-                // rtui equivalent) below.
-                let action = if cmd == "terminal" || cmd.starts_with("send:") {
+                // quit). `--check` lists them as ignored.
+                let action = if cmd == "terminal" {
                     Action::Unsupported(cmd.clone())
                 } else {
                     action_for_command(&cmd)
                 };
                 match parse_chord(spec) {
-                    Ok(chord) => {
-                        if matches!(action, Action::Unsupported(_)) {
-                            self.report
-                                .bindings_ignored
-                                .push(format!("{section} {spec} -> {cmd} (no rtui equivalent)"));
-                        } else {
-                            self.report
-                                .bindings
-                                .push(format!("{section} {} -> {}", chord.describe(), action.name()));
+                    Ok(mut chord) => {
+                        // Prefix section: bare specs mean the
+                        // prefix sequence (`"tab"` = prefix+Tab).
+                        if scope == KeyScope::Prefix {
+                            chord.prefix = true;
                         }
-                        self.bindings.insert(chord, action);
+                        // Trap-proofing: binding the prefix
+                        // chord itself would steal prefix
+                        // entry; overriding an essential
+                        // prefix key would trap focus/quit/
+                        // locked/help. Refuse + report.
+                        if !chord.prefix && chord == self.prefix {
+                            self.report.errors.push(format!(
+                                "{section} {spec} -> {cmd}: binding the prefix chord itself refused (prefix entry always works); bind prefix+<key> instead"
+                            ));
+                            continue;
+                        }
+                        if let Some(essential) = essential_prefix_action(&chord) {
+                            if action != essential {
+                                self.report.errors.push(format!(
+                                    "{section} {} -> {cmd}: overriding essential {} refused (focus/quit/locked/help always work); bind another chord instead",
+                                    chord.describe(),
+                                    essential.name()
+                                ));
+                                continue;
+                            }
+                        }
+                        if matches!(action, Action::Unsupported(_)) {
+                            self.report.bindings_ignored.push(format!(
+                                "{section} {spec} -> {cmd} (no rtui equivalent; key consumed, reported at press)"
+                            ));
+                        } else if action == Action::Disabled {
+                            self.report.bindings.push(format!(
+                                "{section} {} -> disabled (user)",
+                                chord.describe()
+                            ));
+                        } else {
+                            self.report.bindings.push(format!(
+                                "{section} {} -> {}",
+                                chord.describe(),
+                                action.name()
+                            ));
+                        }
+                        // Same scope+chord later wins.
+                        self.key_bindings
+                            .retain(|b| !(b.scope == scope && b.chord == chord));
+                        self.key_bindings.push(KeyBinding {
+                            scope: scope.clone(),
+                            chord,
+                            action,
+                            raw: cmd,
+                        });
                     }
                     Err(e) => self
                         .report
@@ -1913,6 +2335,38 @@ impl Config {
             }
         }
     }
+
+    /// User binding for a chord in the current context:
+    /// most specific applicable scope wins.
+    pub fn lookup_binding(
+        &self,
+        chord: &Chord,
+        pane_focus: bool,
+        mod_name: Option<&str>,
+        layout: Option<&str>,
+    ) -> Option<Action> {
+        self.key_bindings
+            .iter()
+            .filter(|b| {
+                &b.chord == chord
+                    && b.scope.applies(pane_focus, mod_name, layout)
+            })
+            .max_by_key(|b| b.scope.specificity())
+            .map(|b| b.action.clone())
+    }
+
+    /// Any-scope user binding (help/shadow reporting).
+    pub fn lookup_binding_any(&self, chord: &Chord) -> Option<&KeyBinding> {
+        self.key_bindings
+            .iter()
+            .filter(|b| &b.chord == chord)
+            .max_by_key(|b| b.scope.specificity())
+    }
+
+    pub fn has_user_binding(&self, chord: &Chord) -> bool {
+        self.key_bindings.iter().any(|b| &b.chord == chord)
+    }
+
 
     /// Resolve mod-registered hotkeys against config
     /// enable/disable/remap. Returns (bindings, conflicts/ignored).
@@ -1925,7 +2379,7 @@ impl Config {
         let mut notes = Vec::new();
         if !self.hotkeys_enabled {
             if !mod_hotkeys.is_empty() {
-                notes.push("mod hotkeys disabled by config (hotkeys: false)".into());
+                notes.push("mod hotkeys disabled by config (hotkeys: false; essential core prefix keys still work)".into());
             }
             return (out, notes);
         }
@@ -1954,7 +2408,7 @@ impl Config {
                         self.hotkeys_enabled,
                         &self.hotkey_remap,
                     ) {
-                        if self.bindings.contains_key(&chord) {
+                        if self.has_user_binding(&chord) {
                             notes.push(format!(
                                 "{} -> {}: shadowed by keys.json binding",
                                 chord.describe(),
@@ -1968,7 +2422,7 @@ impl Config {
                                 core.name()
                             ));
                         }
-                    } else if self.bindings.contains_key(&chord) {
+                    } else if self.has_user_binding(&chord) {
                         notes.push(format!(
                             "{} -> {}: shadowed by keys.json binding",
                             chord.describe(),
@@ -2018,6 +2472,119 @@ impl Config {
         Ok(path)
     }
 
+    /// Effective key table for `--check` (#163 PR2): grouped
+    /// by Prefix core / user scopes / mod / Locked, each row
+    /// naming its source (user/core/mod) and shadowed,
+    /// disabled, ignored, or unknown state. Config table
+    /// only — full mod verification is #167.
+    pub fn effective_key_table(
+        &self,
+        mod_bindings: &BTreeMap<Chord, Action>,
+        mod_notes: &[String],
+    ) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let _ = writeln!(
+            out,
+            "keys effective table (prefix {}; hr ships no chord defaults):",
+            self.prefix.describe()
+        );
+        let _ = writeln!(out, "  [Prefix core — user > core > mod]");
+        for spec in CORE_PREFIX_SPECS {
+            let chord = parse_chord(spec).unwrap();
+            let essential = essential_prefix_action(&chord);
+            let core = builtin_prefix_action(&chord, self.hotkeys_enabled, &self.hotkey_remap);
+            let user = self.lookup_binding_any(&chord);
+            let row = if let Some(u) = user {
+                if u.action == Action::Disabled {
+                    format!("{spec} -> disabled (user, {} scope)", u.scope.label())
+                } else {
+                    format!(
+                        "{spec} -> {} (user, {} scope; core shadowed)",
+                        u.action.name(),
+                        u.scope.label()
+                    )
+                }
+            } else if let Some(a) = core {
+                let remapped = self
+                    .hotkey_remap
+                    .get(*spec)
+                    .is_some_and(|v| !v.is_empty());
+                format!(
+                    "{spec} -> {} (core{}{})",
+                    a.name(),
+                    if essential.is_some() { ", essential" } else { "" },
+                    if remapped { ", remapped in settings" } else { "" }
+                )
+            } else if !self.hotkeys_enabled {
+                format!("{spec} -> disabled (hotkeys: false; optional core key)")
+            } else {
+                format!("{spec} -> disabled (settings remap/disable)")
+            };
+            let _ = writeln!(out, "    {row}");
+        }
+        // User scopes in specificity order.
+        for scope_label in ["global", "layout", "mod", "terminal", "prefix"] {
+            let rows: Vec<&KeyBinding> = self
+                .key_bindings
+                .iter()
+                .filter(|b| {
+                    let l = b.scope.label();
+                    l == scope_label || l.starts_with(&format!("{scope_label}:"))
+                })
+                .collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let applies = match scope_label {
+                "terminal" => " (Pane focus only)",
+                "mod" => " (loaded mod only, not focus-gated)",
+                "layout" => " (active layout only)",
+                "prefix" => " (hr extension)",
+                _ => "",
+            };
+            let _ = writeln!(out, "  [User {scope_label}{applies}]");
+            for b in rows {
+                let state = if b.action == Action::Disabled {
+                    "disabled (user)"
+                } else if matches!(b.action, Action::Unsupported(_)) {
+                    "unsupported (consumed, reported at press)"
+                } else {
+                    "user"
+                };
+                let _ = writeln!(
+                    out,
+                    "    {} {} -> {} ({state})",
+                    b.scope.label(),
+                    b.chord.describe(),
+                    b.action.name()
+                );
+            }
+        }
+        if !mod_bindings.is_empty() || !mod_notes.is_empty() {
+            let _ = writeln!(out, "  [Mod hotkeys — loaded mod]");
+            for (chord, action) in mod_bindings {
+                let _ = writeln!(out, "    {} -> {} (mod)", chord.describe(), action.name());
+            }
+            for n in mod_notes {
+                let _ = writeln!(out, "    shadowed/ignored: {n}");
+            }
+        }
+        let _ = writeln!(out, "  [Locked]");
+        let _ = writeln!(
+            out,
+            "    prefix+g ({} then g) -> locked_toggle (core, essential; only sequence intercepted while locked)",
+            self.prefix.describe()
+        );
+        if !self.report.bindings_ignored.is_empty() {
+            let _ = writeln!(out, "  [Ignored / unknown / unsupported]");
+            for b in &self.report.bindings_ignored {
+                let _ = writeln!(out, "    {b}");
+            }
+        }
+        out
+    }
+
     pub fn report_text(&self) -> String {
         use std::fmt::Write as _;
         let mut out = String::new();
@@ -2034,7 +2601,17 @@ impl Config {
             "config: theme {} bg {} fg {} accent {}",
             self.palette.name, self.palette.background, self.palette.foreground, self.palette.accent
         );
-        let _ = writeln!(out, "config: prefix {}", self.prefix.describe());
+        let _ = writeln!(
+            out,
+            "config: prefix {} start_focus {} start_locked {} layout {}",
+            self.prefix.describe(),
+            match self.start_focus {
+                StartFocus::Pane => "pane",
+                StartFocus::Sidebar => "sidebar",
+            },
+            self.start_locked,
+            self.layout_name.as_deref().unwrap_or("-")
+        );
         let _ = writeln!(out, 
             "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} sidebar_width {} main_split {} auto_launch_hc {} hc_path {} border {} focus {}",
             self.border_style.name(),
@@ -2170,16 +2747,16 @@ mod tests {
         assert!(cfg.report.recognized.contains(&"font".to_string()));
         assert!(cfg.report.unknown.contains(&"bogus_key".to_string()));
         assert_eq!(
-            cfg.bindings.get(&parse_chord("alt-down").unwrap()),
-            Some(&Action::SelectPrev),
+            cfg.lookup_binding(&parse_chord("alt-down").unwrap(), false, None, None),
+            Some(Action::SelectPrev),
             "#132: rtui keys only; app keys ignored"
         );
         assert!(cfg.report.bindings_ignored.iter().any(|b| b.contains("app.palette")));
         // #83: unsupported still binds, so the key is consumed
         // (reported unsupported) instead of falling through.
         assert_eq!(
-            cfg.bindings.get(&parse_chord("ctrl-shift-p").unwrap()),
-            Some(&Action::Unsupported("app.palette".into()))
+            cfg.lookup_binding(&parse_chord("ctrl-shift-p").unwrap(), false, None, None),
+            Some(Action::Unsupported("app.palette".into()))
         );
         assert_eq!(cfg.mods.len(), 1);
         assert!(
@@ -2188,7 +2765,7 @@ mod tests {
         );
         assert!(cfg.mods[0].focusable);
         assert!(cfg.default_mod.as_ref().unwrap().ends_with("mods/panel/main.js"));
-        assert_eq!(cfg.bindings.get(&parse_chord("alt-up").unwrap()), None);
+        assert_eq!(cfg.lookup_binding(&parse_chord("alt-up").unwrap(), false, None, None), None);
         let importable: Vec<_> = cfg
             .report
             .sources
@@ -2422,7 +2999,12 @@ mod tests {
     #[test]
     fn mod_hotkey_resolution() {
         let mut cfg = Config::default();
-        cfg.bindings.insert(parse_chord("prefix+q").unwrap(), Action::Refresh);
+        cfg.key_bindings.push(KeyBinding {
+            scope: KeyScope::Global,
+            chord: parse_chord("prefix+q").unwrap(),
+            action: Action::Refresh,
+            raw: "refresh".into(),
+        });
         cfg.hotkey_remap.insert("prefix+n".into(), "refresh".into());
         cfg.hotkey_remap.insert("prefix+p".into(), String::new());
         let (bound, notes) = cfg.resolve_mod_hotkeys(&[
@@ -2458,6 +3040,130 @@ mod tests {
         cfg.hotkeys_enabled = false;
         let (bound, _) = cfg.resolve_mod_hotkeys(&[("prefix+q".into(), "quit".into())]);
         assert!(bound.is_empty());
+    }
+
+
+    #[test]
+    fn keys_scoping_unknown_object_send_trap_163() {
+        let app = tmp("scope-app");
+        let rtui = tmp("scope-rtui");
+        write(
+            &rtui.join("settings.json"),
+            r#"{"layout":"dev","prefix":"x","start_focus":"bogus","start_locked":true,"hotkeys":{"disable":["prefix+q","prefix+c"]}}"#,
+        );
+        write(
+            &rtui.join("keys.json"),
+            r#"{
+              "global": {"alt-j": "agent.next", "ctrl-b": "refresh",
+                         "prefix+q": "", "prefix+c": ""},
+              "terminal": {"ctrl-w": "send:ctrl-w",
+                           "alt-b": "send:\\u001bb",
+                           "ctrl-x": "send:tab"},
+              "mod:panel": {"alt-j": "refresh"},
+              "mod:other": {"alt-k": "refresh"},
+              "layout:dev": {"alt-1": {"command": "tab.select", "args": {"index": 2}}},
+              "layout:nope": {"alt-2": "tab.select:3"},
+              "prefix": {"down": "select_next"},
+              "bogus": {"alt-j": "quit"}
+            }"#,
+        );
+        let cfg = Config::load(&Overrides {
+            app_home: Some(app),
+            rtui_home: Some(rtui),
+            ..Default::default()
+        });
+        // Prefix validation: plain x refused, fallback ctrl+b.
+        assert_eq!(cfg.prefix, parse_chord("ctrl+b").unwrap());
+        assert!(cfg.report.errors.iter().any(|e| e.contains("not a ctrl/alt/cmd chord")), "{:?}", cfg.report.errors);
+        // start_focus invalid reported + pane fallback; locked kept.
+        assert_eq!(cfg.start_focus, StartFocus::Pane);
+        assert!(cfg.start_locked);
+        // Trap-proof: essential disable/remap/override refused.
+        assert!(cfg.report.errors.iter().any(|e| e.contains("essential prefix+q")), "{:?}", cfg.report.errors);
+        assert_eq!(
+            builtin_prefix_action(&parse_chord("prefix+q").unwrap(), false, &cfg.hotkey_remap),
+            Some(Action::Quit)
+        );
+        assert_eq!(
+            builtin_prefix_action(&parse_chord("prefix+g").unwrap(), false, &cfg.hotkey_remap),
+            Some(Action::LockedToggle)
+        );
+        // Optional core key disabled via keys.json "".
+        assert_eq!(
+            cfg.lookup_binding(&parse_chord("prefix+c").unwrap(), true, None, None),
+            Some(Action::Disabled)
+        );
+        // Prefix chord itself cannot be bound.
+        assert!(cfg.report.errors.iter().any(|e| e.contains("prefix chord itself refused")));
+        // Unknown section ignored, never wins over global/mod.
+        assert!(cfg.report.bindings_ignored.iter().any(|b| b.contains("bogus: unknown")));
+        // Scoping: mod scope beats global only for loaded mod.
+        let alt_j = parse_chord("alt-j").unwrap();
+        assert_eq!(cfg.lookup_binding(&alt_j, false, Some("panel"), None), Some(Action::Refresh));
+        assert_eq!(cfg.lookup_binding(&alt_j, false, Some("other"), None), Some(Action::SelectNext));
+        assert_eq!(
+            cfg.lookup_binding(&parse_chord("alt-k").unwrap(), false, Some("panel"), None),
+            None
+        );
+        // Terminal scope only in Pane; send: draft mapping.
+        let ctrl_w = parse_chord("ctrl-w").unwrap();
+        assert_eq!(
+            cfg.lookup_binding(&ctrl_w, true, None, None),
+            Some(Action::Draft(DraftAction::WordDeleteBefore))
+        );
+        assert_eq!(cfg.lookup_binding(&ctrl_w, false, None, None), None);
+        assert_eq!(
+            cfg.lookup_binding(&parse_chord("alt-b").unwrap(), true, None, None),
+            Some(Action::Draft(DraftAction::WordLeft))
+        );
+        // Unknown send: unsupported + reported.
+        assert!(matches!(
+            cfg.lookup_binding(&parse_chord("ctrl-x").unwrap(), true, None, None),
+            Some(Action::Unsupported(_))
+        ));
+        assert!(cfg.report.bindings_ignored.iter().any(|b| b.contains("send:tab")));
+        // Layout scope + object args honoured.
+        assert_eq!(
+            cfg.lookup_binding(&parse_chord("alt-1").unwrap(), false, None, Some("dev")),
+            Some(Action::TabSelect(1))
+        );
+        assert_eq!(
+            cfg.lookup_binding(&parse_chord("alt-1").unwrap(), false, None, Some("nope")),
+            None
+        );
+        assert_eq!(
+            cfg.lookup_binding(&parse_chord("alt-2").unwrap(), false, None, Some("dev")),
+            None
+        );
+        // Prefix section bare spec = prefix sequence.
+        assert_eq!(
+            cfg.lookup_binding(&parse_chord("prefix+down").unwrap(), true, None, None),
+            Some(Action::SelectNext)
+        );
+        // Effective table groups + sources + essential.
+        let table = cfg.effective_key_table(&BTreeMap::new(), &[]);
+        assert!(table.contains("[Prefix core"), "{table}");
+        assert!(table.contains("prefix+q -> quit (core, essential)"), "{table}");
+        assert!(table.contains("[User terminal (Pane focus only)]"), "{table}");
+        assert!(table.contains("[Locked]"), "{table}");
+        assert!(table.contains("[Ignored / unknown / unsupported]"), "{table}");
+    }
+
+    #[test]
+    fn send_and_object_args_shapes() {
+        assert_eq!(action_for_send("send:\\u0017"), Action::Draft(DraftAction::WordDeleteBefore));
+        assert_eq!(action_for_send("send:enter"), Action::Draft(DraftAction::Submit));
+        assert_eq!(
+            action_for_send("send:hello"),
+            Action::Draft(DraftAction::Insert("hello".into()))
+        );
+        assert!(matches!(action_for_send("send:tab"), Action::Unsupported(_)));
+        let v: Value = serde_json::json!({"action": "space.select", "args": [3]});
+        assert_eq!(command_from_value(&v).unwrap(), "space.select:3");
+        let v: Value = serde_json::json!({"command": "pane.go", "args": {"direction": "down"}});
+        assert_eq!(command_from_value(&v).unwrap(), "pane.go:down");
+        let v: Value = serde_json::json!({"command": "tab.select", "args": {"bogus": 1}});
+        assert!(command_from_value(&v).is_err());
     }
 
     #[test]
@@ -2856,14 +3562,19 @@ mod tests {
         let mut remap = std::collections::BTreeMap::new();
         remap.insert("prefix+c".to_string(), String::new());
         assert_eq!(builtin_prefix_action(&parse_chord("prefix+c").unwrap(), true, &remap), None);
-        // #151: prefix+q off when hotkeys disabled or remapped
-        // away; plain q is not a prefix built-in.
-        assert_eq!(builtin_prefix_action(&parse_chord("prefix+q").unwrap(), false, &none), None);
+        // #163 PR2 trap-proof: essential prefix+q/g/?/Tab/
+        // Esc/Enter survive hotkeys off and remap attempts;
+        // plain q is not a prefix built-in.
+        assert_eq!(
+            builtin_prefix_action(&parse_chord("prefix+q").unwrap(), false, &none),
+            Some(Action::Quit)
+        );
         let mut remap_q = std::collections::BTreeMap::new();
         remap_q.insert("prefix+q".to_string(), "refresh".to_string());
         assert_eq!(
             builtin_prefix_action(&parse_chord("prefix+q").unwrap(), true, &remap_q),
-            Some(Action::Refresh));
+            Some(Action::Quit)
+        );
         assert_eq!(builtin_prefix_action(&parse_chord("c").unwrap(), true, &none), None);
         assert_eq!(builtin_prefix_action(&parse_chord("q").unwrap(), true, &none), None);
     }
