@@ -158,6 +158,9 @@ pub enum Action {
     ReloadConfig,
     /// Copy prefilled report-issue URL + open it in browser.
     ReportIssue,
+    /// Open the TUI mod picker overlay (#175, core
+    /// `prefix+m`): switch mods without restart.
+    ModPicker,
     /// New terminal pane: spawn a shell terminal, select +
     /// focus it in the current tab (full terminal pane).
     NewTerminal,
@@ -327,6 +330,7 @@ impl Action {
             Action::Help => "help".into(),
             Action::ReloadConfig => "reload_config".into(),
             Action::ReportIssue => "report_issue".into(),
+            Action::ModPicker => "mod_picker".into(),
             Action::NewTerminal => "new_terminal".into(),
             Action::NewTab => "new_tab".into(),
             Action::TabNext => "tab_next".into(),
@@ -379,6 +383,7 @@ pub fn action_for_command(cmd: &str) -> Action {
         "help" => Action::Help,
         "reload_config" | "reload" => Action::ReloadConfig,
         "report_issue" | "report.issue" => Action::ReportIssue,
+        "mod_picker" | "mod.picker" | "mods.picker" => Action::ModPicker,
         "new_terminal" | "pane.new" | "terminal.new" => Action::NewTerminal,
         "new_tab" | "tab.new" => Action::NewTab,
         "tab_next" | "tab.next" => Action::TabNext,
@@ -504,7 +509,7 @@ pub const CORE_PREFIX_SPECS: &[&str] = &[
     "prefix+1", "prefix+2", "prefix+3", "prefix+4",
     "prefix+5", "prefix+6", "prefix+7", "prefix+8",
     "prefix+9", "prefix+x", "prefix+shift+x", "prefix+v",
-    "prefix+-", "prefix+i", "prefix+shift+r",
+    "prefix+-", "prefix+i", "prefix+shift+r", "prefix+m",
 ];
 
 /// Core prefix table (#78/#97/#151/#152/#163). Precedence:
@@ -557,6 +562,10 @@ pub fn builtin_prefix_action(
         // or keys.json binding for prefix+i still wins (this is
         // only consulted when nothing else binds the chord).
         "i" if !chord.shift => Some(Action::ReportIssue),
+        // #175: prefix+m opens the mod picker. Plain `m` in
+        // the sidebar stays select-machine; only the prefix
+        // sequence is claimed here.
+        "m" if !chord.shift => Some(Action::ModPicker),
         "v" if !chord.shift => Some(Action::SplitVertical),
         "-" if !chord.shift => Some(Action::SplitHorizontal),
         // #152: Ctrl+B ? shows the keyboard-shortcut help
@@ -942,9 +951,28 @@ pub fn preset_palette(name: &str) -> Option<Palette> {
     })
 }
 
+/// Where a discovered mod lives (#175 picker groups):
+/// shipped beside the binary, or installed in the rtui home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModSourceKind {
+    Bundled,
+    #[default]
+    Installed,
+}
+
+impl ModSourceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ModSourceKind::Bundled => "bundled",
+            ModSourceKind::Installed => "installed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ModInfo {
     pub name: String,
+    pub source: ModSourceKind,
     pub dir: PathBuf,
     pub main: Option<PathBuf>,
     pub place: Option<String>,
@@ -1222,12 +1250,20 @@ fn merge_into(dst: &mut Map<String, Value>, src: Map<String, Value>) {
 }
 
 fn discover_mods(home: &Path) -> Vec<ModInfo> {
+    discover_mods_in(home, ModSourceKind::Installed)
+}
+
+/// Discover mods under `<root>/mods/` (#175): each child dir
+/// with a `main.js`/`mod.js` entry (main.js wins, #132) or a
+/// `mod.json` manifest. `root` is the rtui home (installed)
+/// or a bundled root next to the binary. An empty root never
+/// discovers anything (#120: no cwd fallback).
+fn discover_mods_in(root: &Path, source: ModSourceKind) -> Vec<ModInfo> {
     let mut out = Vec::new();
-    if home.as_os_str().is_empty() {
-        // Empty home (#120): never discover mods under the cwd.
+    if root.as_os_str().is_empty() {
         return out;
     }
-    let Ok(entries) = std::fs::read_dir(home.join("mods")) else {
+    let Ok(entries) = std::fs::read_dir(root.join("mods")) else {
         return out;
     };
     let mut dirs: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
@@ -1246,6 +1282,7 @@ fn discover_mods(home: &Path) -> Vec<ModInfo> {
         }
         let mut info = ModInfo {
             name,
+            source,
             main,
             dir: dir.clone(),
             ..Default::default()
@@ -1263,6 +1300,47 @@ fn discover_mods(home: &Path) -> Vec<ModInfo> {
         out.push(info);
     }
     out
+}
+
+/// Every mod the picker / `--list-mods` can offer (#175):
+/// bundled mods from `<exe_dir>/mods/` then
+/// `<exe_dir>/../mods/` (archive/npm/unkernel layout, first
+/// root wins per name), then installed mods from the rtui
+/// home. Dedupe by name: an installed mod shadows a bundled
+/// one of the same name (the user's copy is the one they
+/// edited; note `--mod <name>` resolution historically
+/// prefers bundled — the picker list is explicit, so the
+/// shadow is visible in the grouping). Never the cwd
+/// (#120); the herdr-app home is import-only and never
+/// listed as runnable (#132). Order: bundled group sorted
+/// by name, then installed group sorted by name.
+pub fn picker_mods(exe_dir: Option<&Path>, rtui_home: &Path) -> Vec<ModInfo> {
+    let installed = discover_mods(rtui_home);
+    let installed_names: std::collections::HashSet<&str> =
+        installed.iter().map(|m| m.name.as_str()).collect();
+    let mut bundled: Vec<ModInfo> = Vec::new();
+    if let Some(dir) = exe_dir {
+        let mut roots = vec![dir.to_path_buf()];
+        if let Some(parent) = dir.parent() {
+            if parent != dir {
+                roots.push(parent.to_path_buf());
+            }
+        }
+        for root in roots {
+            for info in discover_mods_in(&root, ModSourceKind::Bundled) {
+                if !installed_names.contains(info.name.as_str())
+                    && !bundled.iter().any(|m: &ModInfo| m.name == info.name)
+                {
+                    bundled.push(info);
+                }
+            }
+        }
+    }
+    bundled.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut installed = installed;
+    installed.sort_by(|a, b| a.name.cmp(&b.name));
+    bundled.extend(installed);
+    bundled
 }
 
 /// A mod installed by `--install-mod` (#75).
@@ -2446,6 +2524,29 @@ impl Config {
     /// human reason) when there is no writable config path —
     /// the caller keeps the resize for the session only.
     pub fn persist_layout(&self, sidebar_width: u16, main_split: u16) -> Result<PathBuf, String> {
+        self.persist_settings(&[
+            ("sidebar_width", Value::from(sidebar_width)),
+            ("main_split", Value::from(main_split)),
+            // Stamp so the #70 old-default migration runs once.
+            ("layout_version", Value::from(2)),
+        ])
+    }
+
+    /// Persist the picker choice as the default mod (#175
+    /// Shift+S): merge `"mod": "<name>"` into the settings
+    /// file at `persist_path` (the `--config` file if given,
+    /// else rtui-home settings.json), preserving every other
+    /// key. Err when there is no writable config path
+    /// (`--no-config`): the switch stays session-only.
+    pub fn persist_default_mod(&self, name: &str) -> Result<PathBuf, String> {
+        self.persist_settings(&[("mod", Value::from(name))])
+    }
+
+    /// Merge keys into the settings JSON object at
+    /// `persist_path`, preserving unrelated keys; a missing
+    /// file is created, a non-object file is an error (never
+    /// clobbered).
+    fn persist_settings(&self, entries: &[(&str, Value)]) -> Result<PathBuf, String> {
         let path = self
             .persist_path
             .clone()
@@ -2458,10 +2559,9 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         };
-        map.insert("sidebar_width".into(), Value::from(sidebar_width));
-        map.insert("main_split".into(), Value::from(main_split));
-        // Stamp so the #70 old-default migration runs once.
-        map.insert("layout_version".into(), Value::from(2));
+        for (key, value) in entries {
+            map.insert((*key).into(), value.clone());
+        }
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -3535,6 +3635,7 @@ mod tests {
             ("prefix+minus", Action::SplitHorizontal),
             ("prefix+-", Action::SplitHorizontal),
             ("prefix+i", Action::ReportIssue),
+            ("prefix+m", Action::ModPicker),
             ("prefix+b", Action::ToggleSidebar),
             // #151: quit is built in, not legacy-mod-only.
             ("prefix+q", Action::Quit),
@@ -3578,4 +3679,84 @@ mod tests {
         assert_eq!(builtin_prefix_action(&parse_chord("c").unwrap(), true, &none), None);
         assert_eq!(builtin_prefix_action(&parse_chord("q").unwrap(), true, &none), None);
     }
+    #[test]
+    fn picker_discovery_bundled_installed_dedupe_175() {
+        // #175: bundled next to exe (+ parent root), installed
+        // in rtui home; installed shadows bundled by name;
+        // main.js wins; mod.json placement read; cwd/app-home
+        // never consulted (no such roots are even passed).
+        let exe = tmp("picker-exe");
+        let home = tmp("picker-home");
+        write(&exe.join("mods/example-clock/mod.js"), "export default {}");
+        write(&exe.join("mods/example-clock/mod.json"), r#"{"place":"right","size":32,"focusable":false}"#);
+        write(&exe.join("mods/shared/mod.js"), "bundled");
+        write(&exe.join("mods/both/main.js"), "main");
+        write(&exe.join("mods/both/mod.js"), "legacy");
+        write(&home.join("mods/shared/mod.js"), "installed");
+        write(&home.join("mods/my-mod/main.js"), "mine");
+        // Parent root: exe in bin/, mods sibling of bin/.
+        let root = tmp("picker-root");
+        write(&root.join("mods/from-parent/mod.js"), "parent");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+
+        let mods = picker_mods(Some(&exe), &home);
+        let names: Vec<(&str, ModSourceKind)> =
+            mods.iter().map(|m| (m.name.as_str(), m.source)).collect();
+        assert_eq!(
+            names,
+            vec![
+                ("both", ModSourceKind::Bundled),
+                ("example-clock", ModSourceKind::Bundled),
+                ("my-mod", ModSourceKind::Installed),
+                ("shared", ModSourceKind::Installed),
+            ],
+            "bundled group then installed, installed shadows bundled"
+        );
+        let clock = mods.iter().find(|m| m.name == "example-clock").unwrap();
+        assert_eq!(clock.place.as_deref(), Some("right"));
+        assert_eq!(clock.size, Some(32.0));
+        let both = mods.iter().find(|m| m.name == "both").unwrap();
+        assert!(both.main.as_ref().unwrap().ends_with("main.js"), "main.js wins");
+        let shared = mods.iter().find(|m| m.name == "shared").unwrap();
+        assert!(shared.dir.starts_with(&home), "installed copy wins: {:?}", shared.dir);
+
+        let parent_mods = picker_mods(Some(&root.join("bin")), &home);
+        assert!(
+            parent_mods.iter().any(|m| m.name == "from-parent"
+                && m.source == ModSourceKind::Bundled),
+            "{parent_mods:?}"
+        );
+        // Empty home + no exe: nothing discovered (no cwd).
+        assert!(picker_mods(None, Path::new("")).is_empty());
+    }
+
+    #[test]
+    fn persist_default_mod_preserves_settings_175() {
+        // #175 Shift+S: merge "mod" into settings.json,
+        // preserving other keys; no-config errors honestly.
+        let home = tmp("picker-persist");
+        let settings = home.join("settings.json");
+        write(&settings, r#"{"theme":"moss","sidebar_width":24}"#);
+        let mut cfg = Config::default();
+        cfg.rtui_home = home.clone();
+        cfg.persist_path = Some(settings.clone());
+        let path = cfg.persist_default_mod("example-clock").unwrap();
+        assert_eq!(path, settings);
+        let value: Value =
+            serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(value["mod"], "example-clock");
+        assert_eq!(value["theme"], "moss", "other keys preserved");
+        assert_eq!(value["sidebar_width"], 24);
+        // Missing file is created.
+        let fresh = tmp("picker-persist-fresh").join("settings.json");
+        cfg.persist_path = Some(fresh.clone());
+        cfg.persist_default_mod("herdr").unwrap();
+        let value: Value =
+            serde_json::from_str(&fs::read_to_string(&fresh).unwrap()).unwrap();
+        assert_eq!(value["mod"], "herdr");
+        // --no-config: no persist path, error, nothing written.
+        cfg.persist_path = None;
+        assert!(cfg.persist_default_mod("herdr").is_err());
+    }
+
 }

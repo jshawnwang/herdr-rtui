@@ -467,7 +467,8 @@ offset。在 TUI 中（#163）：Focus（Pane/Sidebar/Mod/Overlay）
 Tab/Shift-Tab/Esc 屬於程式（保留，raw attach 前不遞送）；
 plain Tab 只在 Sidebar/Mod 循環 focus；`prefix+Tab`/
 `prefix+h/j/k/l`/`prefix+Esc`/`prefix+Enter` 移動 focus，
-`prefix+g` 切換 locked，打字編輯行緩衝、Enter 送出行、
+`prefix+g` 切換 locked，`prefix+m` 開啟 mod picker
+（bundled + installed mods，打字篩選，Enter 直接切換不用重啟），打字編輯行緩衝、Enter 送出行、
 Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。滑鼠點擊聚焦 pane；
 點擊側邊欄選取。滑鼠：點擊 mod 按鈕；左拖在畫面上選取
 文字、放開時透過 OSC 52 複製（狀態列顯示

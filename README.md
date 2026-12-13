@@ -483,6 +483,8 @@ Tab/Shift-Tab/Esc belong to the program (reserved, not
 delivered until raw attach); plain Tab cycles focus in
 Sidebar/Mod only; `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc`/
 `prefix+Enter` move focus, `prefix+g` toggles locked,
+`prefix+m` opens the mod picker (bundled + installed mods,
+type to filter, Enter switches without restart),
 typing edits a line buffer, Enter submits the line,
 Ctrl+B q (`prefix+q`) quits; plain q does not. Mouse click focuses a pane; sidebar click selects.
 Mouse: click mod buttons; left-drag selects text over the frame
