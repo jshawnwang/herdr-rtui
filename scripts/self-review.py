@@ -358,6 +358,7 @@ MOD_MARKERS = {
     "example-json": ["JSON mod", "t1 working", "t2 blocked"],
     "example-layout": ["left (w1)", "middle (w3)", "right (w1)"],
     "example-monitor": ["monitor", "selected: t1", "pty: t1"],
+    "example-stdlib": ["standard modules", "sha256(herdr)", "aGVyZHItcnR1aQ==", "gzip roundtrip"],
     "example-theme": ["theme tokens", "background", "accent", "idle"],
     "files-diff": ["demo-workspace", "diff --git", "[diff] preview"],
     "layout-1998": ["1998", "my agents", "[ Start ]"],

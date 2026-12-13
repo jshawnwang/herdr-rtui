@@ -25,6 +25,7 @@ Edit a mod file while herdr-rtui runs and it hot-reloads.
 | [example-async](example-async/mod.js) | Async basics: clock + counter, timers survive refresh | `--mod mods/example-async/mod.js` |
 | [example-imports](example-imports/mod.js) | ES imports + relative `./helper.js`, hot reload of helpers | `--mod mods/example-imports/mod.js` |
 | [example-compat](example-compat/mod.js) | herdr-app-style mod (View, fluent chains) running in cells | `--mod mods/example-compat/mod.js` |
+| [example-stdlib](example-stdlib/mod.js) | Real LLRT standard modules: `crypto`/`buffer`/`zlib`/`path`/`url` (same as herdr-app, #165) | `--mod mods/example-stdlib/mod.js` |
 | [example-json](example-json/mod.js) | JSON-tree mod, works without QuickJS (`--no-default-features`) | `--mod mods/example-json/mod.js` |
 | [example-convert](example-convert/input.js) | Converter fixture: `convert-mod` report input | `cargo run -p convert-mod -- mods/example-convert/input.js` |
 | [legacy-hotkeys](legacy-hotkeys/mod.js) | Legacy prefix (`ctrl+b`) hotkeys as a mod | `--mod mods/legacy-hotkeys/mod.js` |
