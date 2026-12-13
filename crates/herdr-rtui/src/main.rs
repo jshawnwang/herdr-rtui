@@ -126,8 +126,8 @@ RUN:
 
 MODS:
   --install-mod <path|name>
-                    install a mod directory (mod.js or
-                    main.js; mod.js wins if both), a single
+                    install a mod directory (main.js or
+                    mod.js; main.js wins if both), a single
                     .js file, or a bundled mod name into
                     ~/.config/herdr-rtui/mods/<name>/
                     ($HERDR_RTUI_HOME/mods/<name>/ if set).
@@ -137,8 +137,8 @@ MODS:
                     "mod": "<name>" in settings.json
   --force           with --install-mod: replace an existing
                     install of the same name
-  --list-mods       list discovered mods (rtui + app homes)
-                    with their entry file, and exit
+  --list-mods       list discovered mods (rtui home only;
+                    app home import-only) with entry, exit
 
 CONFIG:
   --config <path>   settings.json override file (above both homes)
@@ -254,7 +254,7 @@ impl Args {
     /// as-is (a missing explicit path still errors, so typos are
     /// visible); `--mod <name>` and the config/discovered default
     /// resolve through cwd, `<exe_dir>/mods/` (npm/archive
-    /// layout), `<exe_dir>/../mods/`, then the config homes.
+    /// layout), `<exe_dir>/../mods/`, then the rtui home only (#132).
     /// The plain default is the example mod through the same
     /// search, and if nothing exists anywhere the embedded
     /// example mod is used instead of crashing on a missing
@@ -268,7 +268,6 @@ impl Args {
                 &cwd,
                 exe.as_deref(),
                 &self.cfg.rtui_home,
-                &self.cfg.app_home,
             )
             .map(|found| {
                 // Keep cwd hits relative (mods/example/mod.js)
@@ -1520,11 +1519,11 @@ fn install_mod_cmd(args: &Args, src: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `--list-mods` (#75): discovered mods in both homes, with
-/// the entry file that will actually load (mod.js wins).
+/// `--list-mods` (#132): discovered mods in the rtui home
+/// only (app import-only); entry that will load (main.js wins).
 fn list_mods_cmd(args: &Args) -> Result<(), String> {
     let mut out = format!(
-        "mods discovered ({}): rtui home {}, app home {}\n",
+        "mods discovered ({}): rtui home {} (herdr-app home {} is import-only)\n",
         args.cfg.mods.len(),
         args.cfg.rtui_home.display(),
         args.cfg.app_home.display(),

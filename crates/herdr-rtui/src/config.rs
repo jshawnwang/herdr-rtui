@@ -27,7 +27,7 @@
 //! - `mods/<name>/mod.js` (rtui) or `mods/<name>/main.js`
 //!   (herdr-app style) + `mod.json` (`place`, `size`,
 //!   `focusable`, `palette`, `link_handlers`, `overlay`).
-//!   When both entry files exist, `mod.js` wins (#75).
+//!   When both entry files exist, `main.js` wins (#132).
 //!
 //! Legacy herdr (herdrdev/herdr, the TUI) verified separately:
 //! `~/.config/herdr/config.toml`, `[keys]` with a tmux-like prefix
@@ -67,11 +67,11 @@ pub fn exe_dir() -> Option<PathBuf> {
         .and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
-/// Mod entry files, in precedence order (#75): rtui mods use
-/// `mod.js`, herdr-app-style installed mods use `main.js`.
+/// Mod entry files, in precedence order (#132): `main.js` is the
+/// upstream canonical entry; `mod.js` is a legacy transition name.
 /// Discovery, named resolution, and `--install-mod` all accept
-/// both; when a directory has both, `mod.js` wins.
-pub const MOD_ENTRIES: [&str; 2] = ["mod.js", "main.js"];
+/// both; when a directory has both, `main.js` wins.
+pub const MOD_ENTRIES: [&str; 2] = ["main.js", "mod.js"];
 
 /// First existing entry file in a mod directory, if any.
 pub fn mod_entry(dir: &Path) -> Option<PathBuf> {
@@ -85,14 +85,14 @@ pub fn mod_entry(dir: &Path) -> Option<PathBuf> {
 /// order: cwd checkout (`mods/<name>/`), next to the binary
 /// (`<exe_dir>/mods/<name>/`, the npm/archive layout), one level
 /// up (`<exe_dir>/../mods/<name>/`, e.g. `bin/` + `mods/`
-/// siblings), then the config homes (rtui home wins). Both
-/// entry names are tried per root, `mod.js` first.
+/// siblings), then the rtui home only (#132): the herdr-app
+/// home is an import source, never an implicit root. Both
+/// entry names are tried per root, `main.js` first.
 pub fn named_mod_candidates(
     name: &str,
     cwd: &Path,
     exe_dir: Option<&Path>,
     rtui_home: &Path,
-    app_home: &Path,
 ) -> Vec<PathBuf> {
     let mut roots = vec![cwd.to_path_buf()];
     if let Some(dir) = exe_dir {
@@ -102,7 +102,6 @@ pub fn named_mod_candidates(
         }
     }
     roots.push(rtui_home.to_path_buf());
-    roots.push(app_home.to_path_buf());
     let mut out: Vec<PathBuf> = Vec::new();
     for root in roots {
         for entry in MOD_ENTRIES {
@@ -121,9 +120,8 @@ pub fn resolve_named_mod(
     cwd: &Path,
     exe_dir: Option<&Path>,
     rtui_home: &Path,
-    app_home: &Path,
 ) -> Option<PathBuf> {
-    named_mod_candidates(name, cwd, exe_dir, rtui_home, app_home)
+    named_mod_candidates(name, cwd, exe_dir, rtui_home)
         .into_iter()
         .find(|c| c.exists())
 }
@@ -850,8 +848,8 @@ fn discover_mods(home: &Path) -> Vec<ModInfo> {
         if name.starts_with('.') {
             continue;
         }
-        // #75: a mod.js-only installed mod must not be
-        // silently ignored; mod.js wins over main.js.
+        // #132: a main.js-only installed mod must not be
+        // silently ignored; main.js wins over mod.js.
         let main = mod_entry(&dir);
         let manifest = dir.join("mod.json");
         if main.is_none() && !manifest.is_file() {
@@ -955,7 +953,6 @@ pub fn install_mod(
             &cwd,
             exe_dir().as_deref(),
             &cfg.rtui_home,
-            &cfg.app_home,
         )
         .ok_or_else(|| {
             format!(
@@ -1146,12 +1143,9 @@ impl Config {
             }
         }
         cfg.apply_keys(&keys);
-        // Mod discovery: rtui home wins on name clash.
-        let mut mods = discover_mods(&cfg.app_home);
-        for m in discover_mods(&cfg.rtui_home) {
-            mods.retain(|x| x.name != m.name);
-            mods.push(m);
-        }
+        // Mod discovery: rtui home only (#132). Mods in the
+        // herdr-app home are importable, never auto-run.
+        let mut mods = discover_mods(&cfg.rtui_home);
         mods.sort_by(|a, b| a.name.cmp(&b.name));
         cfg.mods = mods;
         if cfg.default_mod.is_none() {
@@ -1438,8 +1432,8 @@ impl Config {
             } else {
                 // Named mod: cwd checkout, mods/ next to the
                 // binary (npm/archive layout, issue #62), one
-                // level up, then config homes. If none exists,
-                // keep the config-home path as the label; the
+                // level up, then the rtui home only (#132). If
+                // none exists, keep the rtui-home path as the label; the
                 // host falls back to the embedded example mod
                 // instead of crashing on a missing file.
                 let cwd = std::env::current_dir().unwrap_or_default();
@@ -1448,7 +1442,6 @@ impl Config {
                     &cwd,
                     exe_dir().as_deref(),
                     &self.rtui_home,
-                    &self.app_home,
                 )
                 .unwrap_or_else(|| {
                     self.rtui_home.join("mods").join(m).join("mod.js")
@@ -1867,8 +1860,11 @@ mod tests {
         write(&rtui.join("settings.json"), r##"{"theme":"moss","colors":{"accent":"#222222"},"sidebar_width":24,"session":"work"}"##);
         write(&app.join("keys.json"), r#"{"global":{"alt-down":"agent.next","ctrl-shift-p":"app.palette"}}"#);
         write(&rtui.join("keys.json"), r#"{"global":{"alt-down":"agent.prev"}}"#);
-        write(&app.join("mods/panel/main.js"), "export default v_flex([])");
-        write(&app.join("mods/panel/mod.json"), r#"{"place":"right","size":320,"focusable":true}"#);
+        write(&rtui.join("mods/panel/main.js"), "export default v_flex([])");
+        write(&rtui.join("mods/panel/mod.json"), r#"{"place":"right","size":320,"focusable":true}"#);
+        // #132: an app-home-only mod is import-only — never
+        // discovered or auto-run.
+        write(&app.join("mods/app-only/main.js"), "export default v_flex([])");
         let over = Overrides { app_home: Some(app), rtui_home: Some(rtui), ..Default::default() };
         let cfg = Config::load(&over);
         assert_eq!(cfg.palette.name, "moss", "rtui settings beat app settings");
@@ -1890,6 +1886,10 @@ mod tests {
             Some(&Action::Unsupported("app.palette".into()))
         );
         assert_eq!(cfg.mods.len(), 1);
+        assert!(
+            cfg.mods.iter().all(|m| m.name != "app-only"),
+            "#132: app-home mods are import-only, never discovered"
+        );
         assert!(cfg.mods[0].focusable);
         assert!(cfg.default_mod.as_ref().unwrap().ends_with("mods/panel/main.js"));
         // CLI beats config.
@@ -2269,28 +2269,27 @@ mod tests {
     #[test]
     fn named_mod_resolution_order() {
         // #62: cwd, then mods/ next to the binary (npm vendor
-        // layout), then exe_dir/../mods, then config homes.
+        // layout), then exe_dir/../mods, then rtui home only (#132).
         let dir = tmp("named-mod");
         let cwd = dir.join("cwd");
         let exe = dir.join("vendor/target");
         let rtui = dir.join("rtui");
         let app = dir.join("app");
         let resolve = |name: &str| {
-            resolve_named_mod(name, &cwd, Some(&exe), &rtui, &app)
+            resolve_named_mod(name, &cwd, Some(&exe), &rtui)
         };
         assert_eq!(resolve("example"), None);
-        // Config home (main.js) is the last resort.
+        // #132: an app-home example is import-only — never
+        // silently resolved.
         write(&app.join("mods/example/main.js"), "// app");
-        assert_eq!(
-            resolve("example"),
-            Some(app.join("mods/example/main.js"))
-        );
+        assert_eq!(resolve("example"), None);
+        // Rtui home (main.js) is the last resort.
         write(&rtui.join("mods/example/main.js"), "// rtui");
         assert_eq!(
             resolve("example"),
             Some(rtui.join("mods/example/main.js"))
         );
-        // exe_dir/../mods beats config homes.
+        // exe_dir/../mods beats the rtui home.
         write(&dir.join("vendor/mods/example/mod.js"), "// up");
         assert_eq!(
             resolve("example"),
@@ -2318,8 +2317,8 @@ mod tests {
 
     #[test]
     fn discover_mod_js_only_and_precedence() {
-        // #75: mod.js-only installed mod is discovered (was
-        // silently ignored); mod.js beats main.js in one dir.
+        // #132: mod.js-only installed mod is discovered (legacy
+        // transition); main.js (canonical) beats mod.js in one dir.
         let dir = tmp("discover-mod-js");
         let rtui = dir.join("rtui");
         write(&rtui.join("mods/only-mod/mod.js"), "export default {}");
@@ -2336,7 +2335,7 @@ mod tests {
                 .and_then(|m| m.main.clone())
         };
         assert_eq!(entry("only-mod"), Some(rtui.join("mods/only-mod/mod.js")));
-        assert_eq!(entry("both"), Some(rtui.join("mods/both/mod.js")));
+        assert_eq!(entry("both"), Some(rtui.join("mods/both/main.js")));
         assert_eq!(entry("legacy"), Some(rtui.join("mods/legacy/main.js")));
         // First docked discovered mod becomes the default.
         assert!(cfg.default_mod.is_some(), "{:?}", cfg.default_mod);

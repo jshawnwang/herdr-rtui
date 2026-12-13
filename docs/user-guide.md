@@ -577,15 +577,18 @@ gallery.
 
 ### Mod discovery
 
-Mods are discovered in both homes' `mods/` directories (rtui home wins
-a name clash). A mod directory needs `mod.js` or `main.js` (`mod.js` wins if both exist) and/or `mod.json`
+Mods are discovered in the rtui home's `mods/` directory only
+(#132). Mods in the herdr-app home are an import source, never
+auto-run or silently resolved. A mod directory needs `main.js`
+(upstream canonical; wins if both exist) or legacy `mod.js`,
+and/or `mod.json`
 (`place`, `size`, `focusable`, `palette`, `link_handlers`, `overlay`).
 Default mod choice: `--mod` flag, else `mod` setting (name or path),
 else the first docked (`place` != `none`) discovered mod with a view,
 else the example mod searched in the cwd, `mods/` next to the
 binary (the npm `vendor/<target>/mods/` and release-archive
 layout, so it works from any directory), `<exe_dir>/../mods/`,
-then the config homes — and if no mod file exists anywhere, an
+then the rtui home — and if no mod file exists anywhere, an
 embedded copy of the example mod, so a bare binary still starts.
 `--mod <name>` (e.g. `--mod report-issue`) and a config
 `"mod": "<name>"` resolve through the same search. `--check`
