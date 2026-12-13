@@ -2347,6 +2347,48 @@ fn sidebar_rows(snap: &hc::Snapshot, app: &App) -> Vec<SidebarRow> {
     rows
 }
 
+/// Rows that fit `height`, windowed so the selected row stays
+/// visible when there are more rows than the sidebar is tall (#108).
+fn sidebar_window<'a>(rows: &'a [SidebarRow], app: &App, height: usize) -> &'a [SidebarRow] {
+    if height == 0 {
+        return &[];
+    }
+    if rows.len() <= height {
+        return rows;
+    }
+    let selected = app
+        .selected_machine
+        .and_then(|m| {
+            rows.iter()
+                .position(|r| matches!(r, SidebarRow::Machine(i) if *i == m))
+        })
+        .or_else(|| {
+            rows.iter()
+                .position(|r| matches!(r, SidebarRow::Terminal(i) if *i == app.selected))
+        })
+        .unwrap_or(0);
+    let start = selected
+        .saturating_sub(height / 2)
+        .min(rows.len() - height);
+    &rows[start..start + height]
+}
+
+fn windowed_sidebar_rows(snap: &hc::Snapshot, app: &App, height: usize) -> Vec<SidebarRow> {
+    sidebar_window(&sidebar_rows(snap, app), app, height).to_vec()
+}
+
+/// Sidebar rows that fit: title/border row on top, plus the bottom
+/// border when bordered; vertical padding is zero (#108).
+fn sidebar_inner_height(geo: &Geometry, cfg: &config::Config) -> usize {
+    geo.sidebar.height.saturating_sub(
+        if cfg.border_style.border_type().is_some() {
+            2
+        } else {
+            1
+        },
+    ) as usize
+}
+
 /// What a sidebar click selected (#71).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidebarHit {
@@ -2761,19 +2803,28 @@ fn draw_input_row(
     // PS1 prompt (#96), left-truncated on narrow panes so
     // the $/# and typing room survive: …@host:~$
     let max_prompt = ((area.width as usize) / 2).max(2);
-    let prompt_chars: Vec<char> = prompt.chars().collect();
-    let shown_prompt: String = if prompt_chars.len() > max_prompt {
-        let keep = max_prompt.saturating_sub(1);
-        std::iter::once('\u{2026}')
-            .chain(prompt_chars[prompt_chars.len() - keep..].iter().copied())
-            .collect()
+    let shown_prompt: String = if display_width(prompt) > max_prompt {
+    truncate_left(prompt, max_prompt)
+        // tail kept within max_prompt cells (#108)
+        //
+            //
+            //
     } else {
         prompt.to_string()
     };
-    let prompt_width = shown_prompt.chars().count();
+    let prompt_width = display_width(&shown_prompt);
     // Cells available for text+cursor after the prompt.
     let avail = (area.width as usize).saturating_sub(prompt_width).max(1);
-    let start = if cursor >= avail { cursor + 1 - avail } else { 0 };
+    let mut start = cursor;
+    let mut before_width = 0;
+    while start > 0 {
+        let w = char_width(chars[start - 1]);
+        if before_width + w >= avail {
+            break;
+        }
+        before_width += w;
+        start -= 1;
+    }
     let mut spans = vec![Span::styled(shown_prompt, prompt_style)];
     if chars.is_empty() {
         // Normal shell: prompt + cursor, no placeholder (#96).
@@ -2802,7 +2853,16 @@ fn draw_input_row(
             Style::default().fg(color(&cfg.palette.dim)).bg(bg)
         },
     ));
-    let after_end = (start + avail).min(chars.len());
+    let mut after_end = (cursor + 1).min(chars.len());
+    let mut used_width = before_width + char_width(cursor_char);
+    while after_end < chars.len() {
+        let w = char_width(chars[after_end]);
+        if used_width + w > avail {
+            break;
+        }
+        used_width += w;
+        after_end += 1;
+    }
     if cursor + 1 < after_end {
         let after: String = chars[cursor + 1..after_end].iter().collect();
         spans.push(Span::styled(after, text_style));
@@ -2811,7 +2871,7 @@ fn draw_input_row(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(bg)),
         area,
     );
-    focused.then_some((area.x + prompt_width as u16 + (cursor - start) as u16, area.y))
+    focused.then_some((area.x + prompt_width as u16 + before_width as u16, area.y))
 }
 
 /// First meaningful text in a mod tree (DFS): text/title,
@@ -2862,23 +2922,109 @@ fn strip_summary(watcher: &ModWatcher, width: usize) -> String {
     let first = first_mod_text(&watcher.node).unwrap_or_else(|| "mod".into());
     let hint = "  (} expand)";
     let mut line = format!("\u{25b8} {name}: {first}");
-    if line.chars().count() + hint.chars().count() > width && width > hint.chars().count() + 1 {
-        let keep = width - hint.chars().count() - 1;
-        line = line.chars().take(keep).collect::<String>() + "\u{2026}";
+    if display_width(&line) + display_width(hint) > width && width > display_width(hint) + 1 {
+        let keep = width - display_width(hint);
+        line = ellipsize(&line, keep);
     }
     line + hint
+}
+
+/// Terminal cell width of one char (#108): CJK/fullwidth glyphs take
+/// two cells, combining/zero-width marks and controls take none.
+fn char_width(c: char) -> usize {
+    let cp = c as u32;
+    if cp < 0x20 || (0x7f..0xa0).contains(&cp) {
+        return 0;
+    }
+    if matches!(
+        cp,
+        0x0300..=0x036f
+            | 0x0483..=0x0489
+            | 0x0591..=0x05bd
+            | 0x0610..=0x061a
+            | 0x064b..=0x065f
+            | 0x0670
+            | 0x06d6..=0x06dc
+            | 0x0e31
+            | 0x0e34..=0x0e3a
+            | 0x0e47..=0x0e4e
+            | 0x1ab0..=0x1aff
+            | 0x1dc0..=0x1dff
+            | 0x200b..=0x200f
+            | 0x20d0..=0x20f0
+            | 0xfe00..=0xfe0f
+            | 0xfe20..=0xfe2f
+            | 0xfeff
+    ) {
+        return 0;
+    }
+    if matches!(
+        cp,
+        0x1100..=0x115f
+            | 0x2e80..=0x303e
+            | 0x3041..=0x33ff
+            | 0x3400..=0x4dbf
+            | 0x4e00..=0x9fff
+            | 0xa000..=0xa4cf
+            | 0xac00..=0xd7a3
+            | 0xf900..=0xfaff
+            | 0xfe10..=0xfe19
+            | 0xfe30..=0xfe6f
+            | 0xff00..=0xff60
+            | 0xffe0..=0xffe6
+            | 0x1f300..=0x1f64f
+            | 0x1f900..=0x1f9ff
+            | 0x20000..=0x2fffd
+            | 0x30000..=0x3fffd
+    ) {
+        return 2;
+    }
+    1
+}
+
+fn display_width(text: &str) -> usize {
+    text.chars().map(char_width).sum()
+}
+
+/// Keep the tail of `text` within `width` cells, prefixing an ellipsis (#108).
+fn truncate_left(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let mut kept: Vec<char> = Vec::new();
+    let mut used = 0;
+    for c in text.chars().rev() {
+        let w = char_width(c);
+        if used + w > width - 1 {
+            break;
+        }
+        kept.push(c);
+        used += w;
+    }
+    kept.reverse();
+    std::iter::once('…').chain(kept).collect()
 }
 
 /// Truncate to `width` cells with a trailing ellipsis, so text
 /// never jams mid-word against a border (self-review nonsense).
 fn ellipsize(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
+    if display_width(text) <= width {
         return text.to_string();
     }
     if width == 0 {
         return String::new();
     }
-    text.chars().take(width - 1).collect::<String>() + "\u{2026}"
+    let mut out = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let w = char_width(c);
+        if used + w > width - 1 {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    out + "…"
 }
 
 /// Display name for the configured prefix chord (#152):
@@ -3249,7 +3395,11 @@ fn draw(
         .bg(color(&cfg.palette.selection))
         .add_modifier(Modifier::BOLD);
     let dim_style = Style::default().fg(color(&cfg.palette.dim));
-    let items: Vec<Line> = sidebar_rows(snap, app)
+    let items: Vec<Line> = windowed_sidebar_rows(
+        snap,
+        app,
+        cols[0].height.saturating_sub(if bordered { 2 } else { 1 }) as usize,
+    )
         .into_iter()
         .map(|row| match row {
             SidebarRow::SpaceHeader => Line::from(Span::styled(
@@ -5137,7 +5287,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         &args.cfg,
                                         mouse.column,
                                         mouse.row,
-                                        &sidebar_rows(&snap, &app),
+                                        &windowed_sidebar_rows(&snap, &app, sidebar_inner_height(&geo, &args.cfg)),
                                     ) {
                                         app.focus_pane = pane;
                                         match hit {
@@ -5265,7 +5415,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         &args.cfg,
                                         sel.anchor.0,
                                         sel.anchor.1,
-                                        &sidebar_rows(&snap, &app),
+                                        &windowed_sidebar_rows(&snap, &app, sidebar_inner_height(&geo, &args.cfg)),
                                     ) {
                                         app.focus_pane = pane;
                                         match hit {
@@ -5736,6 +5886,26 @@ mod tests {
         let mut bare = snap.clone();
         bare.machines.clear();
         assert!(sidebar_rows(&bare, &app).contains(&SidebarRow::MachineEmpty));
+        // #108: 30 terminals in a short sidebar: rows window to
+        // the height and the selected row stays visible.
+        let many: Vec<SidebarRow> = (0..30).map(SidebarRow::Terminal).collect();
+        app.selected = 29;
+        let window = sidebar_window(&many, &app, 10);
+        assert_eq!(window.len(), 10);
+        assert!(window.contains(&SidebarRow::Terminal(29)), "{window:?}");
+        app.selected = 0;
+        assert_eq!(sidebar_window(&many, &app, 10)[0], SidebarRow::Terminal(0));
+        app.selected = 15;
+        let window = sidebar_window(&many, &app, 10);
+        assert!(window.contains(&SidebarRow::Terminal(15)), "{window:?}");
+        assert_eq!(sidebar_window(&many, &app, 40).len(), 30);
+        assert!(sidebar_window(&many, &app, 0).is_empty());
+        let mut rows = many.clone();
+        rows.push(SidebarRow::Machine(0));
+        app.selected_machine = Some(0);
+        let window = sidebar_window(&rows, &app, 10);
+        assert!(window.contains(&SidebarRow::Machine(0)), "{window:?}");
+        app.selected_machine = None;
     }
 
     #[test]
@@ -5855,6 +6025,43 @@ mod tests {
         assert_eq!(app.input, "a中");
         assert_eq!(app.submit().unwrap(), "a中");
         assert_eq!(app.input_cursor, 0);
+        // #108: CJK = 2 cells, combining = 0, in ellipsize and
+        // the prompt/cursor math (cursor must not land in a glyph).
+        assert_eq!(char_width('中'), 2);
+        assert_eq!(char_width('a'), 1);
+        let combining = char::from_u32(0x301).unwrap();
+        assert_eq!(char_width(combining), 0);
+        assert_eq!(display_width(&format!("e{combining}中")), 3);
+        assert_eq!(ellipsize("你好世界", 5), "你好…");
+        assert_eq!(ellipsize("你好世界", 4), "你…");
+        assert_eq!(ellipsize("hello", 5), "hello");
+        assert_eq!(truncate_left("你好世界> ", 5), "…界> ");
+        let cfg = config::Config::default();
+        let cursor_at = |app: &App, prompt: &str| {
+            let mut term =
+                Terminal::new(ratatui::backend::TestBackend::new(20, 1)).unwrap();
+            let mut cur = None;
+            term.draw(|f| {
+                cur = draw_input_row(
+                    f,
+                    ratatui::layout::Rect::new(0, 0, 20, 1),
+                    app,
+                    &cfg,
+                    prompt,
+                );
+            })
+            .unwrap();
+            cur
+        };
+        app.input = "你好".into();
+        app.input_cursor = 2;
+        assert_eq!(cursor_at(&app, "> "), Some((6, 0)), "prompt 2 + two wide glyphs");
+        app.input = format!("e{combining}");
+        app.input_cursor = 2;
+        assert_eq!(cursor_at(&app, "> "), Some((3, 0)), "combining adds no cell");
+        app.input = "a".into();
+        app.input_cursor = 1;
+        assert_eq!(cursor_at(&app, "你好> "), Some((7, 0)), "wide prompt");
     }
 
     #[test]
