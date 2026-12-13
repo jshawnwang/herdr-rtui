@@ -73,6 +73,34 @@ jobs:
           hc_sha=$(python3 -c "import json;print(json.load(open('/tmp/hc-manifest.json'))['targets']['linux-aarch64']['sha256'])")
           curl -fsSL "$hc_url" -o _site/try/herdr-core-linux-aarch64.tar.gz
           echo "$hc_sha  _site/try/herdr-core-linux-aarch64.tar.gz" | sha256sum -c -
+          # Alpine/Debian distro images for the try-page picker (#205).
+          # Same-origin so the browser can Range-read them lazily
+          # (fetchDistro is Node-only; release assets have no CORS).
+          # Pinned to the unkernel SDK version try.html loads — keep
+          # the two in sync (self-review checks). Verified against
+          # the release distros.json size + sha256; never committed.
+          unkernel_ver="0.3.0-261211-8c60aa6"
+          distro_base="https://github.com/pithings/unkernel/releases/download/v${unkernel_ver}"
+          curl -fsSL "$distro_base/distros.json" -o /tmp/distros.json
+          python3 - "$distro_base" <<'PY'
+          import hashlib, json, sys, urllib.request
+          base = sys.argv[1]
+          index = json.load(open("/tmp/distros.json"))
+          for name in ("alpine", "debian"):
+              entry = next((d for d in index["distros"] if d["name"] == name), None)
+              if entry is None:
+                  sys.exit(f"distros.json has no {name} image")
+              url = f"{base}/{entry['file']}"
+              dest = f"_site/try/{entry['file']}"
+              print(f"fetching {url} -> {dest}")
+              data = urllib.request.urlopen(url, timeout=300).read()
+              sha = hashlib.sha256(data).hexdigest()
+              if len(data) != entry["size"] or sha != entry["sha256"]:
+                  sys.exit(f"{name}: got {len(data)} bytes sha256 {sha}, "
+                           f"distros.json says {entry['size']} bytes {entry['sha256']}")
+              open(dest, "wb").write(data)
+              print(f"{name}: {len(data)} bytes sha256 verified")
+          PY
           ls -lh _site/try/
 
       - uses: actions/configure-pages@v5
