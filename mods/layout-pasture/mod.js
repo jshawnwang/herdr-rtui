@@ -51,6 +51,6 @@ export default function render() {
           { fg: t.muted })]),
     paragraph("╪═╪═╪═ fence ╪═╪═╪═  " + (live() ? "hc live" : source()) +
       " · j/k picks a sheep", { fg: t.dim }),
-    h_flex([button("Refresh (r)", "refresh"), button("Quit (q)", "quit")], { gap: 2 }),
+    h_flex([button("Refresh (r)", "refresh"), button("Quit (Ctrl+B q)", "quit")], { gap: 2 }),
   ], { gap: 1 });
 }

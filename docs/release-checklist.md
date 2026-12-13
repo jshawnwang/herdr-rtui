@@ -79,7 +79,7 @@ never touches other terminals. Expected, in order:
       `echo sent-from-rtui`, Enter submits. The pane shows the
       echoed line within a few seconds (`terminal.send`; it
       waits for draft/quiet, so a delay is normal). Esc
-      unfocuses, q quits, terminal restored cleanly.
+      unfocuses (never quits), Ctrl+B q quits, terminal restored cleanly.
 - [ ] Live events: with the TUI open, in another shell run
       `hc run --bg --name rtui-check-2 sleep 60` — the sidebar
       gains the terminal without pressing `r`, and the status

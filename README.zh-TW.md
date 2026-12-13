@@ -114,7 +114,7 @@ keys.example.json       example keys.json (herdr-app format)
 因為 rquickjs 會編譯 QuickJS。
 
 ```sh
-cargo run -p herdr-rtui              # TUI: j/k select, Enter focus pane, q quit
+cargo run -p herdr-rtui              # TUI: j/k select, Enter focus pane, Ctrl+B q quit
 cargo run -p herdr-rtui -- --check   # no TTY: probe hc, load mod, print tree
 cargo run -p herdr-rtui -- --snapshot --demo  # one frame as plain text
 cargo run -p herdr-rtui -- --demo    # force demo sidebar data
@@ -460,7 +460,8 @@ pending 計時器）是載入錯誤，不是 hang。仍然沒有 async
 offset。在 TUI 中：j/k 或 Up/Down 選取、Enter 聚焦
 pane、打字編輯行緩衝（顯示在狀態列）、Tab/Shift-Tab
 切換 pane（側邊欄/mod/PTY）、Enter 聚焦終端機、Enter
-送出行、Esc 返回、側邊欄中 q 離開。滑鼠點擊聚焦 pane；
+送出行、Esc 返回（永遠不離開）、Ctrl+B q（`prefix+q`）離開；
+單獨 q 不離開。滑鼠點擊聚焦 pane；
 點擊側邊欄選取。滑鼠：點擊 mod 按鈕；左拖在畫面上選取
 文字、放開時透過 OSC 52 複製（狀態列顯示
 `copied N chars`；Ctrl+C/y 重新複製選取、Esc 清除；
