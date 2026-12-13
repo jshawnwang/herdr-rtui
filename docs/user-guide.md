@@ -347,7 +347,8 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `Ctrl+B b` (`prefix+b`) | Hide/show the left spaces/machines sidebar; the terminal pane takes the full width. Works with the default mod (built-in), keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
 | `Esc` (MOD/PANE) | Back to the sidebar (mod pane when the sidebar is hidden) |
 | `r` | Refresh snapshot + mod data |
-| `q` / `Esc` (sidebar) | Quit |
+| `Esc` (sidebar) | Clear the machine/space filter; never quits (#151) |
+| `q` (sidebar) | Quit |
 | Mouse click | Focus the clicked pane; sidebar click also selects that terminal; mod buttons (`refresh`, `quit`, `.on_click`) still click |
 | Mouse left-drag | Select text over the frame; copies on release (OSC 52) |
 | Mouse drag separator | Drag the sidebar/main border to resize the sidebar (16 cells minimum, at most half the frame width, leaving the main pane at least 20 cells when the frame allows); drag the horizontal border of a split main area to resize the split (15–80%, drag to the top for the one-line strip). One cell of grab tolerance; release saves to settings.json |
@@ -1055,7 +1056,7 @@ Numbered walkthroughs for each feature above. Demo mode needs no
    `"ratatui-shell"`, and `./helper.js`.
 3. Edit `helper.js` and save — the TUI hot-reloads (imported files
    are watched); break it on purpose and the last good tree stays,
-   with the error in the status bar. `Esc`/`q` quits.
+   with the error in the status bar. `Esc` clears the sidebar filter, `q` quits.
 
 ### #2 PTY pane
 1. Run `herdr-rtui --demo` (or plain `herdr-rtui` against live hc).

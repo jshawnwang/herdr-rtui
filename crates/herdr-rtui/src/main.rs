@@ -3,7 +3,7 @@
 //!
 //! Keys: Tab/Shift-Tab cycles sidebar -> mod -> PTY pane,
 //! Up/Down or j/k select a terminal, Enter focuses its PTY
-//! pane, Esc goes back to the sidebar (Esc/q quit there), r refresh.
+//! pane, Esc goes back to the sidebar (q quits there; Esc clears the machine/space filter), r refresh.
 //! Mouse click focuses the clicked pane (sidebar click selects).
 //! While focused, typing edits a line buffer and Enter submits it
 //! with `terminal.send` (paste + Enter — hc has no raw-keystroke
@@ -191,7 +191,7 @@ DIAGNOSTICS:
 
 KEYS: Tab/Shift-Tab switch pane (sidebar/mod/PTY), j/k or
 Up/Down select, Enter focus PTY pane, typing + Enter submits
-a line, Esc back to sidebar, r refresh, q/Esc quit in sidebar.
+a line, Esc back to sidebar, r refresh, Esc clears machine/space filter, q quits in sidebar.
 Ctrl+B b hide/show the left sidebar; Ctrl+B c new tab,
 Ctrl+B n/p switch tab.
 Mouse click focuses a pane / selects a terminal / clicks mod
@@ -736,6 +736,14 @@ impl App {
         };
         let name = spaces[idx].name.clone();
         self.select_space(snap, &name)
+    }
+    /// Esc in the sidebar (#151): clear the machine/space filter, never
+    /// quit. Returns true if a filter was set.
+    fn clear_sidebar_filter(&mut self) -> bool {
+        let had_filter = self.machine_filter || self.active_space.is_some();
+        self.machine_filter = false;
+        self.active_space = None;
+        had_filter
     }
     /// Terminal indices shown in the sidebar, in nested
     /// order (each space's terminals under it, #110): all,
@@ -4327,7 +4335,20 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     app.unfocus_to(args.cfg.sidebar_visible);
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
-                                KeyCode::Char('q') | KeyCode::Esc => break,
+                                KeyCode::Char('q') => break,
+                                // #151: Esc is back/cancel only, never quit: it
+                                // clears the machine/space filter (plain q
+                                // still quits; that decision is unchanged).
+                                KeyCode::Esc => {
+                                    let cleared = app.clear_sidebar_filter();
+                                    refresh_output(&mut snap, app.selected);
+                                    last_action = Some(if cleared {
+                                        "filter cleared — q quits".into()
+                                    } else {
+                                        "Esc does not quit — q quits".into()
+                                    });
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
                                 KeyCode::Char('r') => refresh_all!(),
                                 // #71 machine selection: m cycles
                                 // machines (then none), j/k move
@@ -4902,6 +4923,20 @@ mod tests {
             ev(KeyCode::Down, KeyModifiers::ALT),
             config::parse_chord("alt-down").unwrap()
         );
+    }
+
+    #[test]
+    fn esc_clears_sidebar_filter_151() {
+        // #151: sidebar Esc clears the machine/space filter
+        // instead of quitting; with no filter it is a no-op.
+        let mut app = App::default();
+        assert!(!app.clear_sidebar_filter());
+        app.machine_filter = true;
+        app.active_space = Some("ws-1".into());
+        assert!(app.clear_sidebar_filter());
+        assert!(!app.machine_filter);
+        assert_eq!(app.active_space, None);
+        assert!(!app.clear_sidebar_filter(), "second Esc is a no-op");
     }
 
     #[test]

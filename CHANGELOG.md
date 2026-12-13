@@ -9,6 +9,7 @@
 - Bundled herdr-core (#127): release/dev archives (Linux, macOS) and npm installs now include a pinned, unmodified herdr-core binary beside herdr-rtui, so a plain first run is real with no separate install and no network. herdr-core is Apache-2.0; its LICENSE + THIRD-PARTY-NOTICES ship in licenses/herdr-core/ with version + SHA-256 matching the upstream manifest. A user-installed hc/herdr-core still wins. Windows/Android archives remain notify-only (no verified transport/upstream target).
 
 ### Fixed
+- Esc never quits (#151): in the spaces sidebar Esc is back/cancel only — it clears the machine/space filter (or shows a `q` hint when no filter is set) instead of exiting `hr`; plain `q` still quits.
 - Release/CI hardening (#86, part 1): full releases require a strict `vX.Y.Z` tag and a manual full run must be dispatched from that tag ref with a matching tag input, so artifacts are bound to the checked-out tag; every workflow checkout sets `persist-credentials: false`; the release build no longer uses rust-cache; cargo test/build/zigbuild run with `--locked`.
 - Host effects are gesture-bound (#121): `copyText`/`openUrl` queue only synchronously inside a click handler (max 4 per click); load-time, timer, and async-after-return calls are dropped, so an effect cannot be stashed to ride a later click.
 - Cwd mods never auto-run (#120): named mods resolve only
