@@ -1,15 +1,36 @@
 name: upstream-sync
 
-# Daily canary for the vendored herdr-shell (refs #193): notice
-# when upstream crates/herdr-shell moves, and whether
-# patches/herdr-shell/*.patch still apply to it. This workflow
-# never opens a sync PR and never pushes anything; on drift it
-# creates or updates one tracking issue for a human to do the
-# sync. Quiet (no relevant drift) means no issue, no noise.
+# Daily sync of the vendored herdr-shell against upstream
+# herdr-app master (refs #193).
 #
-# Action refs follow the existing repo style (major-version tags,
-# e.g. actions/checkout@v4 in test.yml). SHA-pinning actions and
-# the toolchain is the known follow-up in #86; pin here too when
+#   clean drift  -> ONE updating sync PR (fixed branch
+#                   bot/upstream-sync-herdr-shell), regenerated
+#                   from current main each run. A human reviews,
+#                   dispatches the full matrix, and merges. The
+#                   pin advance lives in that PR diff only: no
+#                   silent pin advance, no auto-merge.
+#   broken drift -> patch stack / guard / check / size failed:
+#                   no PR update (last-good sync PR stays), ONE
+#                   updating drift issue for a human patch rebase.
+#   no drift     -> quiet; a now-moot open sync PR is closed.
+#
+# Least privilege: the sync diff is allowlisted to
+# vendor/herdr-shell/** + Cargo.lock and validated before commit.
+# The bot never pushes .github/workflows/**, scripts/**, or
+# patches/**, so its token never needs workflow-file permission;
+# upstream workflow changes are reported as a manual path in the
+# PR body / drift issue, never applied.
+#
+# Token: set secret UPSTREAM_SYNC_TOKEN to a fine-grained PAT or
+# GitHub App token scoped to this repo with contents +
+# pull-requests + issues write (NO workflow scope) so sync PRs
+# trigger pull_request CI. Without it, github.token is used and
+# the sync PR will NOT auto-run CI (GitHub suppresses workflow
+# triggers for GITHUB_TOKEN-created PRs); dispatch test.yml on
+# the sync branch manually before merging.
+#
+# Action refs follow the existing repo style (major-version
+# tags). SHA-pinning actions/toolchain is #86; pin here too when
 # that lands, do not half-pin one workflow.
 
 on:
@@ -19,7 +40,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+  pull-requests: write
   issues: write
 
 concurrency:
@@ -27,16 +49,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  canary:
-    name: herdr-shell upstream canary
+  sync:
+    name: herdr-shell upstream sync
+    # Sync PRs are always based on main; dispatching this
+    # workflow from another branch must not sync onto it.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       REPORT: upstream-sync-report.md
       ISSUE_TITLE: "upstream sync drift: herdr-shell"
+      SYNC_BRANCH: bot/upstream-sync-herdr-shell
+      PR_TITLE: "chore: sync vendored herdr-shell to upstream (refs #193)"
     steps:
+      # No persisted credentials: steps that execute upstream
+      # code (cargo check/test/size on the synced vendor tree)
+      # run without a write token in the checkout or env. The
+      # token appears only in the publish steps below.
       - uses: actions/checkout@v4
         with:
+          ref: main
           persist-credentials: false
 
       - name: Install stable Rust
@@ -47,31 +79,69 @@ jobs:
         with:
           key: upstream-sync-herdr-shell
 
-      # Exit codes (scripts/upstream-sync-canary.sh):
-      #   0 no relevant drift   -> quiet, job green, no issue
-      #   2 drift, patches apply + guard/check pass
-      #   3 drift, patch/guard/check broken
-      #   1 operational error   -> job fails, no drift issue
-      # 2/3 are findings, not job failures: capture the code, let
-      # the issue step below act on it, keep the job green.
-      - name: Run upstream sync canary
-        id: canary
-        env:
-          HR_CANARY_RUN_GUARD: "1"
-          # Standalone vendor check would fresh-resolve crypto pins
-          # and break llrt_crypto; sync-PR automation must check via
-          # the proof crate layout first (follow-up on #193).
-          HR_CANARY_RUN_CHECK: "0"
+      # Exit codes (scripts/upstream-sync-apply.sh):
+      #   0 no relevant drift -> quiet, close moot sync PR
+      #   2 clean drift synced into working tree -> checks, PR
+      #   3 drift, patch stack broken -> drift issue
+      #   1 operational error -> job fails, no issue/PR noise
+      - name: Apply upstream sync to working tree
+        id: apply
         run: |
           set +e
-          sh scripts/upstream-sync-canary.sh "$REPORT"
+          sh scripts/upstream-sync-apply.sh "$REPORT"
           rc=$?
-          echo "canary exit code: $rc"
+          echo "apply exit code: $rc"
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           if [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || [ "$rc" -eq 3 ]; then
             exit 0
           fi
           exit "$rc"
+
+      # Clean drift only: refresh the lockfile for the synced
+      # vendor tree, then guard + check + headless tests + size.
+      # Any failure reclassifies the drift as broken (drift
+      # issue, no PR update). Full workspace tests and the full
+      # platform matrix are PR CI / human-dispatched, not daily.
+      - name: Guard, check, test, size the synced tree
+        id: checks
+        if: steps.apply.outputs.rc == '2'
+        run: |
+          set +e
+          {
+            echo ""
+            echo "## Automation checks (pre-PR)"
+            echo ""
+          } >> "$REPORT"
+          fail=0
+          run_check() {
+            name=$1; shift
+            echo "== $name: $*"
+            if "$@" > check.log 2>&1; then
+              echo "- OK $name" >> "$REPORT"
+              tail -n 5 check.log
+            else
+              echo "- BROKEN $name:" >> "$REPORT"
+              echo '```' >> "$REPORT"
+              tail -n 60 check.log >> "$REPORT"
+              echo '```' >> "$REPORT"
+              tail -n 60 check.log
+              fail=1
+            fi
+          }
+          run_check "cargo update (vendor scope)" \
+            cargo update -p herdr-shell -p herdr-shell-headless
+          if [ "$fail" -eq 0 ]; then
+            run_check "forbidden-deps guard" \
+              env HR_CHECK_LOCKED=1 sh scripts/check-forbidden-deps.sh
+            run_check "cargo check --locked --workspace" \
+              cargo check --locked --workspace
+            run_check "cargo test --locked -p herdr-shell-headless" \
+              cargo test --locked -p herdr-shell-headless
+            run_check "vendor size budget" \
+              sh scripts/check-vendor-size.sh
+          fi
+          echo "fail=$fail" >> "$GITHUB_OUTPUT"
+          exit 0
 
       - name: Add report to job summary
         if: always()
@@ -79,10 +149,10 @@ jobs:
           if [ -f "$REPORT" ]; then
             cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
           else
-            echo "upstream-sync-canary produced no report" >> "$GITHUB_STEP_SUMMARY"
+            echo "upstream-sync produced no report" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload canary report
+      - name: Upload sync report
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -91,19 +161,102 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      # One open drift issue, updated in place: comment on the
-      # existing issue with this exact title instead of filing a
-      # new one every day. A human closes it after the sync PR;
-      # if drift recurs after that, a fresh issue is created.
-      - name: Create or update drift issue
-        if: steps.canary.outputs.rc == '2' || steps.canary.outputs.rc == '3'
+      # Clean drift + checks pass: validate the diff allowlist,
+      # commit, force-with-lease the fixed sync branch, and
+      # create or update the one sync PR. Never merges.
+      - name: Create or update sync PR
+        if: steps.apply.outputs.rc == '2' && steps.checks.outputs.fail == '0'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          # Allowlist: vendor/herdr-shell/** + Cargo.lock only.
+          # Anything else (workflows, scripts, patches, root
+          # manifest) means the automation is out of its lane:
+          # fail loudly instead of committing it.
+          changed="$( { git diff --name-only; \
+                        git ls-files --others --exclude-standard; } \
+                      | grep -v "^$REPORT\$" | grep -v '^check\.log$' \
+                      | sort -u )"
+          echo "changed paths:"; echo "$changed"
+          bad="$(echo "$changed" | grep -Ev '^(vendor/herdr-shell/|Cargo\.lock$)' || true)"
+          if [ -n "$bad" ]; then
+            echo "REFUSING: sync diff outside allowlist:" >&2
+            echo "$bad" >&2
+            exit 1
+          fi
+          {
+            echo ""
+            echo "## Human merge checklist"
+            echo ""
+            echo "- [ ] Review vendor diff + UPSTREAM.toml pin fields (latest_release_*, crate_version, quickjs/stdlib revs)"
+            echo "- [ ] Dispatch test.yml full=true (macOS/Windows/Android matrix) on this branch; green before merge"
+            echo "- [ ] Squash-merge; then verify/close the drift issue if open"
+            echo ""
+            echo "UNVERIFIED by automation: full matrix, live hc, macOS/Windows/Termux geometry."
+            echo ""
+            echo "Refs #193. Generated by upstream-sync workflow; regenerated daily from main until merged."
+          } >> "$REPORT"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add vendor/herdr-shell Cargo.lock
+          if git diff --cached --quiet; then
+            echo "synced tree identical to main; nothing to PR"
+            exit 0
+          fi
+          git commit -m "$PR_TITLE"
+          git remote set-url origin \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          expected="$(git ls-remote origin "refs/heads/$SYNC_BRANCH" | cut -f1)"
+          if [ -n "$expected" ]; then
+            git push --force-with-lease="refs/heads/$SYNC_BRANCH:$expected" \
+              origin "HEAD:refs/heads/$SYNC_BRANCH"
+          else
+            git push origin "HEAD:refs/heads/$SYNC_BRANCH"
+          fi
+          existing="$(gh pr list --state open --head "$SYNC_BRANCH" \
+            --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            echo "updating sync PR #$existing"
+            gh pr edit "$existing" --title "$PR_TITLE" --body-file "$REPORT"
+          else
+            gh pr create --base main --head "$SYNC_BRANCH" \
+              --title "$PR_TITLE" --body-file "$REPORT"
+          fi
+
+      # No drift: an open sync PR is moot (main caught up).
+      - name: Close moot sync PR
+        if: steps.apply.outputs.rc == '0'
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          existing="$(gh pr list --state open --head "$SYNC_BRANCH" \
+            --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh pr close "$existing" --delete-branch \
+              --comment "Upstream sync: no relevant drift against current main; closing this moot sync PR. A fresh one opens if drift recurs. Refs #193."
+          else
+            echo "no drift, no open sync PR; quiet"
+          fi
+
+      # Broken drift (patch stack, or guard/check/test/size):
+      # one open drift issue, updated in place. Last-good sync
+      # PR, if any, is left untouched and noted as stale.
+      - name: Create or update drift issue
+        if: steps.apply.outputs.rc == '3' || steps.checks.outputs.fail == '1'
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
         run: |
           set -euo pipefail
           if [ ! -f "$REPORT" ]; then
-            printf 'upstream-sync-canary exited %s but produced no report; see the workflow run.\n' \
-              "${{ steps.canary.outputs.rc }}" > "$REPORT"
+            printf 'upstream-sync failed checks but produced no report; see the workflow run.\n' > "$REPORT"
+          fi
+          existing_pr="$(gh pr list --state open --head "$SYNC_BRANCH" \
+            --json number --jq '.[0].number // empty')"
+          if [ -n "$existing_pr" ]; then
+            printf '\nNote: sync PR #%s is the last clean sync and is now stale; it was not updated with this broken drift.\n' \
+              "$existing_pr" >> "$REPORT"
           fi
           existing="$(gh issue list \
             --state open \
