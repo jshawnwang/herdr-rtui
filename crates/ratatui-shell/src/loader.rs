@@ -298,6 +298,7 @@ globalThis.__rtui_click_seq = 0;
 globalThis.__rtui_dirty = false;
 globalThis.__rtui_shared = new Map();
 globalThis.__rtui_effects = [];
+globalThis.__rtui_gesture = false;
 globalThis.platform = "rtui";
 // herdr-app mods use web-style localStorage for small UI state
 // (pins, folded groups, panel choices). In-memory per mod
@@ -909,14 +910,14 @@ globalThis.herdr = (() => {
       globalThis.__rtui_click_handlers.set(String(name), fn);
       return null;
     },
-    // Host effects: queued, executed by the host after the
-    // click/hotkey that requested them (https validated there).
+    // Host effects: gesture-bound -- queued only synchronously
+    // inside a click handler (max 4); load/timer/async calls drop.
     copyText: (text) => {
-      globalThis.__rtui_effects.push(["copy", String(text ?? "")]);
+      if (globalThis.__rtui_gesture && globalThis.__rtui_effects.length < 4) globalThis.__rtui_effects.push(["copy", String(text ?? "")]);
       return null;
     },
     openUrl: (url) => {
-      globalThis.__rtui_effects.push(["open", String(url ?? "")]);
+      if (globalThis.__rtui_gesture && globalThis.__rtui_effects.length < 4) globalThis.__rtui_effects.push(["open", String(url ?? "")]);
       return null;
     },
     // Host-computed diagnostics + prefilled issue URL.
@@ -1201,6 +1202,8 @@ globalThis.__rtui_hotkeys_json = () => {
   globalThis.__rtui_click = (action) => {
     const fn = globalThis.__rtui_click_handlers.get(action);
     if (!fn) return JSON.stringify({ handled: false });
+  globalThis.__rtui_effects = [];
+  globalThis.__rtui_gesture = true;
     try {
       const r = fn({ click_count: 1,
                      modifiers: { shift: false, control: false,
@@ -1212,7 +1215,10 @@ globalThis.__rtui_hotkeys_json = () => {
       return JSON.stringify({ handled: true });
     } catch (e) {
       return JSON.stringify({ handled: true, error: errText(e) });
-    }
+  } finally {
+    // Async continuations after the handler returns are not a gesture.
+    globalThis.__rtui_gesture = false;
+  }
   };
 })();
 "#;
@@ -2575,6 +2581,7 @@ mod tests {
         std::fs::write(&p, concat!(
             "import { action, copyText, openUrl, reportIssue } from \"herdr\";\n",
             "import { button } from \"ratatui-shell\";\n",
+            "copyText('load-time'); setTimeout(() => copyText('timer'), 0);\n",
             "action(\"go\", () => { const r = reportIssue();",
             " copyText(r.url); openUrl(r.url);",
             " openUrl(\"http://example.com/\");",
@@ -2587,7 +2594,9 @@ mod tests {
             ..Default::default()
         };
         let mut w = ModWatcher::new_with(p, data).unwrap();
-        assert!(w.take_effects().is_empty(), "snapshot/load queues nothing");
+        // Load-time and timer effects drop: only a click is a gesture.
+        w.tick_after(Duration::from_millis(10));
+        assert!(w.take_effects().is_empty(), "load/timer queue nothing");
         assert!(w.click("go"));
         assert_eq!(w.take_effects(), vec![
             crate::HostEffect::CopyText(
