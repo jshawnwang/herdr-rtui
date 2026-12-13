@@ -5,7 +5,8 @@ Every PR should carry an asciinema cast as evidence (see AGENTS.md).
 This drives the real TUI in a PTY at a fixed 100x30 with demo data
 only -- no live hc, no auto-launch, no user config -- and sends a
 fixed key script: Tab (switch pane), Enter (focus terminal),
-Esc (back), q (quit).
+Esc (back), Esc (sidebar: hint, no quit), q (no quit),
+Ctrl+C (no quit), Ctrl+B q (quit) — #151.
 
 If the `asciinema` CLI is available it does the recording; otherwise
 this script captures the PTY itself and writes asciicast v2 JSON
@@ -38,7 +39,11 @@ KEY_SCRIPT = [
     (0.8, b"\t", "Tab"),
     (1.4, b"\r", "Enter"),
     (2.0, b"\x1b", "Esc"),
-    (2.6, b"q", "q"),
+    (2.8, b"\x1b", "Esc"),
+    (3.6, b"q", "q"),
+    (4.2, b"\x03", "Ctrl+C"),
+    (4.8, b"\x02", "Ctrl+B"),
+    (5.4, b"q", "q"),
 ]
 TIMEOUT = 15.0
 
@@ -159,7 +164,7 @@ def main():
     parser.add_argument("--output", default="herdr-rtui.cast")
     parser.add_argument("--cols", type=int, default=100)
     parser.add_argument("--rows", type=int, default=30)
-    parser.add_argument("--title", default="herdr-rtui --demo (Tab/Enter/Esc/q)")
+    parser.add_argument("--title", default="herdr-rtui --demo (Tab/Enter/Esc/Esc/q/Ctrl+C/Ctrl+B q)")
     parser.add_argument(
         "--no-asciinema",
         action="store_true",
@@ -197,7 +202,7 @@ def main():
 
     if exit_code != 0:
         raise SystemExit(
-            f"recorded process exited {exit_code} (expected 0 via q); "
+            f"recorded process exited {exit_code} (expected 0 via Ctrl+B q); "
             f"cast kept at {args.output}"
         )
     total, outputs = validate_cast(args.output, args.cols, args.rows)

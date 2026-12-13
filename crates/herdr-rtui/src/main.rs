@@ -3,7 +3,9 @@
 //!
 //! Keys: Tab/Shift-Tab cycles sidebar -> mod -> PTY pane,
 //! Up/Down or j/k select a terminal, Enter focuses its PTY
-//! pane, Esc goes back to the sidebar (q quits there; Esc clears the machine/space filter), r refresh.
+//! pane, Esc goes back to the sidebar (never quits; in the sidebar
+//! it clears the machine/space filter), r refresh,
+//! Ctrl+B q (prefix+q) quits.
 //! Mouse click focuses the clicked pane (sidebar click selects).
 //! While focused, typing edits a line buffer and Enter submits it
 //! with `terminal.send` (paste + Enter — hc has no raw-keystroke
@@ -191,7 +193,8 @@ DIAGNOSTICS:
 
 KEYS: Tab/Shift-Tab switch pane (sidebar/mod/PTY), j/k or
 Up/Down select, Enter focus PTY pane, typing + Enter submits
-a line, Esc back to sidebar, r refresh, Esc clears machine/space filter, q quits in sidebar.
+a line, Esc back to sidebar (never quits; clears machine/space
+filter there), r refresh, Ctrl+B q (prefix+q) quits; plain q does not.
 Ctrl+B b hide/show the left sidebar; Ctrl+B c new tab,
 Ctrl+B n/p switch tab.
 Mouse click focuses a pane / selects a terminal / clicks mod
@@ -3254,7 +3257,7 @@ fn draw(
                 if app.selected_machine.is_some() {
                     " j/k machine · Enter new · y copy · f filter · m next ".to_string()
                 } else {
-                    " Tab pane · j/k select · s space · m machine · Enter · Ctrl+B b · q quit ".to_string()
+                    " Tab pane · j/k select · s space · m machine · Enter · Ctrl+B b · Ctrl+B q quit ".to_string()
                 },
             )
         };
@@ -3398,7 +3401,7 @@ fn chord_for_key(key: &crossterm::event::KeyEvent) -> Option<config::Chord> {
 
 /// What one keypress means (#83): a dispatched binding always
 /// consumes the key — it must never also run the built-in
-/// handler, the selection keys, or Ctrl+C-quit.
+/// handler or the selection keys.
 #[derive(Debug, PartialEq)]
 enum KeyDispatch {
     /// Run this action; skip every other handler.
@@ -3861,7 +3864,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         // legacy prefix sequences) dispatch first
                         // and consume the key (#83): a bound key
                         // must never also run the selection keys,
-                        // Ctrl+C-quit, or the built-in handler
+                        // selection-copy, or the built-in handler
                         // (alt-down moved twice, q->help quit,
                         // prefix+] resized the sidebar). Only an
                         // unbound key falls through below. While
@@ -3938,7 +3941,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             // it, Esc clears it; any other keypress
                             // clears it and is then handled by the
                             // built-in keys below. Without a
-                            // selection Ctrl+C still quits.
+                            // selection Ctrl+C does not quit
+                            // either (#151: only prefix+q quits
+                            // built-in); it hints instead.
                             let ctrl_c = key.code == KeyCode::Char('c')
                                 && key.modifiers.contains(KeyModifiers::CONTROL);
                             if ctrl_c {
@@ -3951,7 +3956,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         ));
                                         continue;
                                     }
-                                    None => break,
+                                    None => {
+                                        last_action = Some(format!(
+                                            "Ctrl+C: copy only — {} q quits",
+                                            args.cfg.prefix.describe()
+                                        ));
+                                        continue;
+                                    }
                                 }
                             }
                             if selection.is_some() && !prefix_pending {
@@ -4072,7 +4083,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     keys.sort();
                                     keys.dedup();
                                     last_action = Some(format!(
-                                        "keys: Tab/Shift-Tab switch pane, q quit, r refresh, j/k select, s space, m machine, Enter terminal, Esc back, [ ] sidebar width, prefix+b hide/show sidebar, {{ }} split, prefix+c new tab, prefix+n/p tabs, prefix+x close, prefix+v split vertical, prefix+- split horizontal{}",
+                                        "keys: Tab/Shift-Tab switch pane, prefix+q quit, r refresh, j/k select, s space, m machine, Enter terminal, Esc back, [ ] sidebar width, prefix+b hide/show sidebar, {{ }} split, prefix+c new tab, prefix+n/p tabs, prefix+x close, prefix+v split vertical, prefix+- split horizontal{}",
                                         if keys.is_empty() {
                                             String::new()
                                         } else {
@@ -4400,19 +4411,32 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     app.unfocus_to(args.cfg.sidebar_visible);
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
-                                KeyCode::Char('q') => break,
-                                // #151: Esc is back/cancel only, never quit: it
-                                // clears the machine/space filter (plain q
-                                // still quits; that decision is unchanged).
+                                // #151: Esc is back/cancel only, never
+                                // quit: it clears the machine/space
+                                // filter, else hints how to quit.
                                 KeyCode::Esc => {
                                     let cleared = app.clear_sidebar_filter();
                                     refresh_output(&mut snap, app.selected);
                                     last_action = Some(if cleared {
-                                        "filter cleared — q quits".into()
+                                        format!(
+                                            "filter cleared — {} q quits",
+                                            args.cfg.prefix.describe()
+                                        )
                                     } else {
-                                        "Esc does not quit — q quits".into()
+                                        format!(
+                                            "Esc does not quit — {} q quits",
+                                            args.cfg.prefix.describe()
+                                        )
                                     });
                                     watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                // #151: plain q does not quit;
+                                // only prefix+q (Ctrl+B q) does.
+                                KeyCode::Char('q') => {
+                                    last_action = Some(format!(
+                                        "q does not quit — {} q quits",
+                                        args.cfg.prefix.describe()
+                                    ));
                                 }
                                 KeyCode::Char('r') => refresh_all!(),
                                 // #71 machine selection: m cycles
@@ -4947,7 +4971,7 @@ mod tests {
         assert_eq!(resolve("alt-j", false, false), KeyDispatch::Action(Action::SelectNext));
         assert_eq!(resolve("q", false, false), KeyDispatch::Action(Action::Help));
         assert_eq!(resolve("enter", false, false), KeyDispatch::Action(Action::Refresh));
-        // Ctrl+C remap wins over quit/selection-copy.
+        // Ctrl+C remap wins over selection-copy.
         assert_eq!(resolve("ctrl-c", false, false), KeyDispatch::Action(Action::Help));
         assert_eq!(resolve("ctrl-c", false, true), KeyDispatch::Action(Action::Help));
         // Prefix sequences consume, bound or not.

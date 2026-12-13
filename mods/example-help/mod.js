@@ -12,11 +12,11 @@ export default v_flex([
       ["j / k, up / down", "select terminal"],
       ["s / m", "space / machine"],
       ["Enter", "focus pty pane"],
-      ["Esc", "unfocus / quit"],
+      ["Esc", "unfocus / back (never quit)"],
       ["type + Enter", "send line"],
       ["} / {", "expand mod"],
       ["r", "refresh snapshot"],
-      ["q", "quit"],
+      ["ctrl+b q", "quit (only quit key)"],
       ["mouse click", "mod buttons"],
     ])], { title: " built-in ", padding: 0, weight: 1 }),
     div([table([
