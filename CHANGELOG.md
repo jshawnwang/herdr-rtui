@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- QuickJS runtime aligned with upstream (#165): mods now run on `quickjs-jit` + `quickjs-jit-stdlib` at the same pinned revs as herdr-app (interpreter only, no JIT runtime), replacing rquickjs 0.8. `buffer`/`crypto`/`path`/`url`/`zlib` are real LLRT standard modules instead of fake stubs (real sha256, Buffer, gzip); `node:` spellings resolve to the same modules. Binary grows (~+7 MB stripped) and transitive pins match herdr-app's lock.
 - Report issue by default: **[ Report issue ]** button always in the tab bar (any mod) and in the default mod; click copies the prefilled issue URL with diagnostics and opens it. `Ctrl+B i` unchanged; mod buttons with action `report_issue` are host-handled.
 - Keyboard-shortcut help overlay (#152): `Ctrl+B ?` (`prefix+?`, configurable legacy prefix) opens grouped shortcuts + your bindings; `Esc`/`q`/`?` closes without quitting. Mods get the same host-built data via `herdr.helpSections()` / `herdr.prefix()`; `example-help` renders it instead of hard-coding keys or Ctrl+B; rows reflect your prefix, binding overrides, and remap/disable.
 - Docs: mod trust is upstream-aligned with no capability grants (#119): `docs/project-goal.md` and `docs/upstream-alignment.md` now record the owner decision — mods in hr's own home are trusted code, the herdr-app home is import-only (#132), landed protections are #120/#121/#122, `run`/`exec` stay denied, and remaining gaps stay tracked in #103/#132.

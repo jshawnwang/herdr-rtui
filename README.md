@@ -87,7 +87,7 @@ and [feature tour](docs/user-guide.md#feature-tour-step-by-step).
 
 ```
 crates/ratatui-shell/   declarative UiNode tree -> Ratatui cells,
-                        QuickJS mod loader (rquickjs), hot reload
+                        QuickJS mod loader (quickjs-jit + stdlib, same revs as herdr-app), hot reload
 crates/herdr-rtui/      the binary: sidebar + mod panel + status bar,
                         hc socket adapter with demo fallback
 crates/convert-mod/     herdr-app mod -> ratatui-shell mod converter

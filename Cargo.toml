@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = ["crates/ratatui-shell", "crates/herdr-rtui", "crates/convert-mod"]
+exclude = ["crates/rquickjs-compat"]
 
 [workspace.package]
 edition = "2021"
@@ -17,3 +18,10 @@ serde_json = "1"
 # this workspace. That is the whole point for headless / no-GPU machines.
 [profile.release]
 opt-level = 2
+
+# LLRT crates (via quickjs-jit-stdlib) name crates.io `rquickjs`;
+# route them to the same quickjs-jit rev the host uses, through
+# the local facade, so there is one VM and one set of types.
+# Same pattern as herdr-app's workspace root.
+[patch.crates-io]
+rquickjs = { path = "crates/rquickjs-compat" }
