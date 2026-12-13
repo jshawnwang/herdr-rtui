@@ -28,6 +28,13 @@ FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
     "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
 ]
+# Braille (example-clock face) is missing from the mono fonts
+# above and renders as tofu; draw U+2800..U+28FF with a symbol
+# font when one is present.
+BRAILLE_FONT_CANDIDATES = [
+    "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+]
 SIZE = 14
 BG = (14, 19, 31)
 FG = (232, 236, 244)
@@ -86,6 +93,10 @@ def main():
     if not font_path:
         sys.exit("no monospace font found; tried " + ", ".join(FONT_CANDIDATES))
     font = ImageFont.truetype(font_path, SIZE)
+    braille_path = next((p for p in BRAILLE_FONT_CANDIDATES
+                         if os.path.isfile(p)), None)
+    braille_font = (ImageFont.truetype(braille_path, SIZE)
+                    if braille_path else None)
     cw, ch = font.getlength("M"), SIZE + 5
     out_dir = os.path.join(ROOT, "assets/gallery")
     os.makedirs(out_dir, exist_ok=True)
@@ -109,8 +120,11 @@ def main():
         for row, line in enumerate(lines):
             x, y = pad, pad + row * ch
             for text, color in colorize(line):
-                draw.text((x, y), text, font=font, fill=color)
-                x += cw * len(text)
+                for glyph in text:
+                    f = (braille_font if braille_font
+                         and 0x2800 <= ord(glyph) <= 0x28FF else font)
+                    draw.text((x, y), glyph, font=f, fill=color)
+                    x += cw
         path = os.path.join(out_dir, name + ".png")
         img.save(path, optimize=True)
         print(f"{name}: {cols}x{len(lines)} -> assets/gallery/{name}.png "
