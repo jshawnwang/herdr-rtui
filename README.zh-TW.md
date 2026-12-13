@@ -5,7 +5,8 @@
 <p align="center"><img src="assets/logo.png" alt="herdr-rtui logo" width="220"></p>
 
 一個以字元格呈現的 **herdr-core（`hc`）前端**：以 Ratatui 撰寫的
-終端機用戶端，專為 **herdr-app 太慢**的機器而做：GPUI/wgpu 渲染在無頭（headless）／
+終端機用戶端，專為 **herdr-app 太慢**的機器而做：GPUI/wgpu
+渲染在無頭（headless）／
 無 GPU 的機器上會退回軟體渲染（llvmpipe）。這個用戶端只畫字元格
 （character cells）——不用 GPUI、不用 wgpu、不用 X11/Wayland——
 而且可以透過 SSH 使用。即時狀態（終端機、agents）留在無頭的
@@ -58,7 +59,8 @@ agent skill：`herdr-rtui --skill`
 狀態：**v0.2.7。** 側邊欄 + mod 面板，採 Zellij 風格的連通邊框、
 分頁列與狀態列；mods 支援 ES module imports、PTY pane、async mods、
 透過 `events.subscribe` 的即時更新、給 herdr-app 風格 mods 的
-gpui-shell 相容層、會報告 supported / converted / approximated / not supported
+gpui-shell 相容層、會報告 supported / converted /
+approximated / not supported
 的 `convert-mod` 工具、herdr-app 風格設定、舊版 prefix 熱鍵、
 滑鼠選取複製、六種版面預設、檔案 + git diff 檢視器、應用內
 changelog 檢視器、回報問題指南（`--report-issue` 診斷資訊 +
@@ -601,7 +603,8 @@ settings.json 中 `"prefix": "ctrl+b"`、`"hotkeys": false`，
 預設——prefix `ctrl+b`（對照 herdrdev/herdr master
 `src/config/model.rs` 驗證）：`prefix+q` quit（detach）、
 `prefix+n/p` 下一個／上一個、`prefix+1..9` 選取、
-`prefix+h/j/k/l` unfocus/next/prev/focus、`prefix+tab`／`prefix+shift+tab` 循環、`prefix+b` 切換側邊欄、
+`prefix+h/j/k/l` unfocus/next/prev/focus、`prefix+tab`／
+`prefix+shift+tab` 循環、`prefix+b` 切換側邊欄、
 `prefix+?` help、`prefix+shift+r` reload config，以及新 pane／分頁
 （#78、#97）：`prefix+c` 新分頁、`prefix+v` 垂直分割（旁邊）、
 `prefix+minus` 水平分割（下方）、`prefix+x`／`prefix+shift+x`
@@ -730,7 +733,7 @@ Socket adapter 本身只連到既有 socket，讀取 timeout 800 ms。
 - [pairmux](https://github.com/treeleaves30760/pairmux) —— 給 AI
   coding agent 的持久終端機，支援人類接手與交還，出自一位同事
   兼好友。它的交接設計（觀看、接手、附註交還；永不自動回答
-  密碼提示）是我們學習的靈感——見
+機密提示）是我們學習的靈感——見
   [docs/pairmux-learning.md](docs/pairmux-learning.md)。謝謝你
   公開地打造它。
 
