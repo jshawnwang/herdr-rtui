@@ -2999,10 +2999,23 @@ mod tests {
                 .collect()
         };
         let before = texts(&w);
-        // Unreleased may precede the current release entry.
+        // Unreleased, or the next patch's release-prep section
+        // (version lines sync only after it ships), may precede
+        // the current release entry.
         let first = before[0].split(',').next().unwrap_or_default();
+        let next_patch = {
+            let mut parts = crate::changelog::CURRENT_VERSION.split('.');
+            let (major, minor, patch) = (
+                parts.next().unwrap_or("0"),
+                parts.next().unwrap_or("0"),
+                parts.next().unwrap_or("0").parse::<u64>().unwrap_or(0),
+            );
+            format!("{major}.{minor}.{}", patch + 1)
+        };
         assert!(
-            first == crate::changelog::CURRENT_VERSION || first == "Unreleased",
+            first == crate::changelog::CURRENT_VERSION
+                || first == "Unreleased"
+                || first == next_patch,
             "{before:?}"
         );
         assert!(before[0].contains(crate::changelog::CURRENT_VERSION), "{before:?}");

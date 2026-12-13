@@ -364,8 +364,9 @@ def check_install_and_no_hc(binary, outdir):
 MOD_MARKERS = {
     "herdr": ["demo —", "terminal", "Ctrl+B then: c", "[ Report issue ]"],
     # Fixed is paginated below Added in the first frame as
-    # Unreleased grows; Added is the visible first section.
-    "changelog": ["[ > Unreleased ]", "== Added =="],
+    # the newest section grows; Added is the visible first
+    # section. Update the version marker at each release prep.
+    "changelog": ["[ > 0.2.8 ]", "== Added =="],
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
     "example-async": ["clock:", "ticks:", "t3 shell"],

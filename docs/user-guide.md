@@ -55,7 +55,7 @@ archive) or a repo checkout (`cargo run -p herdr-rtui -- ...`).
 | #18 | Zellij-style borders + tight padding | [Configuration](#configuration) | `herdr-rtui --demo --border-style rounded --padding 0` |
 | #19 | Termux (Android arm64) | [Termux](#termux-android) | in Termux: `sh scripts/install-termux.sh` |
 
-Current release: **v0.2.7** (`herdr-rtui --version`). 28 mods ship in
+Current release: **v0.2.7** (`herdr-rtui --version`). 29 mods ship in
 `mods/`; each is snapshotted in CI and previewed in the gallery.
 
 ## Install
@@ -758,7 +758,7 @@ submitted lines echo into it.
 
 A mod is a real ES module default-exporting a tree — or a render
 function for async/stateful mods. Start from the examples:
-[`mods/README.md`](../mods/README.md) indexes 28 mods (27 runnable
+[`mods/README.md`](../mods/README.md) indexes 29 mods (28 runnable
 plus the converter fixture)
 (clock, canvas, agents dashboard, monitor, help, theme, layout, flowchart, counter,
 imports, async, compat, legacy hotkeys, …).

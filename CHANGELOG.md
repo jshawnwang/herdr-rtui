@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.8 — 2026-12-13
 
 ### Added
 - Homepage live-try promotion (#183): the GitHub Pages homepage (EN + 繁體中文) now leads with a primary "Try live in browser" button and a section right after the preview showing the unkernel path (Launch shell → `herdr-rtui` → `Ctrl+B m` → `example-clock`), with the analog clock gallery image as the mod-power showcase and the JSPI browser requirement stated. Real herdr-rtui + herdr-core, not demo data.
@@ -169,8 +169,6 @@
   invite/exec bindings honestly reject unverified params,
   #74 terminal.read keep-last-good, blank-tail trim,
   off-thread polling with backoff, agent status badges.
-  PowerShell install quoting (#87 remainder) still pending
-  approval to edit the flagged installer script.
 - convert-mod can no longer destroy or corrupt (#85): `-o` /
   `--report` refuse same-file input/output/report (incl.
   symlinks/hard links), writes are atomic temp+rename,

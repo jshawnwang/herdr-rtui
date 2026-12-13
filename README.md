@@ -115,7 +115,7 @@ keys.example.json       example keys.json (herdr-app format)
 ## Build & run
 
 Needs a Rust toolchain; the default build also needs a C compiler
-(gcc/clang) because rquickjs compiles QuickJS.
+(gcc/clang) because quickjs-jit compiles QuickJS.
 
 ```sh
 cargo run -p herdr-rtui              # TUI: j/k select, Enter focus pane, Ctrl+B q quit
