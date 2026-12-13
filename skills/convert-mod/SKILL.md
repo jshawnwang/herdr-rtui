@@ -27,7 +27,8 @@ Full recipe: `docs/convert-recipe.md`. Evidence:
 5. Triage `TODO(convert-mod)` markers: visual-only
    (`.rounded/.hover/.cursor_pointer/.tooltip/.opacity`,
    absolute positioning) stays removed; host actions
-   (`run/exec/nextCommand/notify/openOverlay/hc/watchFolder`)
+   (`run/exec/nextCommand/notify/hc/watchFolder`; `openOverlay`
+   works since #192, gesture-bound, no `spec.layout`)
    have no rtui equivalent — keep the TODO and report the
    behavior loss, never fake it; key/focus handlers become
    hotkeys or button `on_click` where possible.

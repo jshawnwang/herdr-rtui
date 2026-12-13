@@ -35,6 +35,7 @@
 
 mod config;
 mod hc;
+mod overlay;
 
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -362,6 +363,11 @@ impl Args {
                 }
             }
         };
+        // #192: an overlay-declaring mod floats; it never
+        // docks, even when explicitly enabled.
+        if manifest.overlay.is_some() {
+            return LayoutState::from_cfg(&self.cfg);
+        }
         LayoutState::docked(&self.cfg, &name, &manifest)
     }
 
@@ -396,6 +402,58 @@ impl Args {
             ),
         }
     }
+    /// Explicit `--mod` naming a mod whose manifest declares
+    /// `overlay:{...}` (#192): it opens as an overlay over
+    /// the default frame instead of docking.
+    /// Returns the discovered entry for the resolved path.
+    fn explicit_overlay(&self) -> Option<config::ModInfo> {
+        self.mod_path.as_ref()?;
+        let path = match self.mod_source() {
+            ModSource::File(p) => p,
+            ModSource::Embedded => return None,
+        };
+        let dir = path.parent()?.to_path_buf();
+        let text = std::fs::read_to_string(dir.join("mod.json")).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+        let overlay = config::OverlaySpec::parse(v.get("overlay")?).ok()?;
+        Some(config::ModInfo {
+            name: dir
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "mod".into()),
+            source: config::ModSourceKind::Bundled,
+            dir,
+            main: Some(path),
+            place: v.get("place").and_then(|x| x.as_str()).map(str::to_string),
+            size: v.get("size").and_then(|x| x.as_f64()),
+            focusable: v
+                .get("focusable")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false),
+            title: v.get("title").and_then(|x| x.as_str()).map(str::to_string),
+            overlay: Some(overlay),
+            manifest_error: None,
+        })
+    }
+
+    /// The default underlying mod (herdr dashboard, else example,
+    /// else embedded) — what runs underneath an explicit
+    /// overlay mod (#192).
+    fn default_watcher(&self, data: HerdrData) -> Result<ModWatcher, String> {
+        let exe = config::exe_dir();
+        let named = |name: &str| {
+            config::resolve_named_mod(name, exe.as_deref(), &self.cfg.rtui_home)
+        };
+        match named("herdr").or_else(|| named("example")) {
+            Some(found) => ModWatcher::new_with(found, data),
+            None => ModWatcher::new_embedded(
+                PathBuf::from("mods/herdr/mod.js (embedded)"),
+                EMBEDDED_EXAMPLE_MOD,
+                data,
+            ),
+        }
+    }
+
     /// Plain probe: --check / --snapshot. Never launches hc.
     fn snapshot(&self) -> hc::Snapshot {
         hc::snapshot_with(
@@ -582,6 +640,7 @@ fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
         prefix: prefix_spec(&cfg.prefix),
         prefix_label: prefix_label(&cfg.prefix),
         help_sections: help_sections(cfg, &std::collections::BTreeMap::new()),
+        props: serde_json::Value::Null,
     }
 }
 
@@ -878,6 +937,7 @@ fn draw_picker(
     cfg: &config::Config,
     picker: &ModPicker,
     current_name: &str,
+    overlay_names: &[String],
 ) {
     let mod_enabled = picker.mod_enabled;
     let area = f.area();
@@ -937,16 +997,24 @@ fn draw_picker(
                 let chosen = !picker.selected_is_none()
                     && *fi == picker.selected - usize::from(picker.none_visible());
                 let marker = if chosen { "▸ " } else { "  " };
-                let current = if mod_enabled && entry.name == current_name {
+                // ● = enabled dock mod (#195) or a mod open
+                // as overlay (#192).
+                let current = if (mod_enabled && entry.name == current_name)
+                    || overlay_names.iter().any(|n| n == &entry.name)
+                {
                     " ●"
                 } else {
                     ""
                 };
-                let place = entry
-                    .place
-                    .as_deref()
-                    .map(|p| format!("  [{p}]"))
-                    .unwrap_or_default();
+                let place = match &entry.overlay {
+                    // #192: overlay mods float; label the kind.
+                    Some(o) => format!("  [overlay:{}]", o.kind_or_default().label()),
+                    None => entry
+                        .place
+                        .as_deref()
+                        .map(|p| format!("  [{p}]"))
+                        .unwrap_or_default(),
+                };
                 let broken = if entry.main.is_none() {
                     "  (no entry file)"
                 } else if entry.manifest_error.is_some() {
@@ -989,7 +1057,7 @@ fn draw_picker(
     )));
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" mods — open docked, None closes ")
+        .title(" mods — dock or float, None closes dock ")
         .border_style(accent)
         .style(
             Style::default()
@@ -1955,6 +2023,12 @@ fn execute_effects(
                 Ok(()) => msgs.push("opened issue page in browser".into()),
                 Err(e) => msgs.push(e),
             },
+            // Overlay effects (#192) need the stack + mod data;
+            // the TUI loop intercepts them before this runs.
+            ratatui_shell::HostEffect::OpenOverlay { .. }
+            | ratatui_shell::HostEffect::CloseOverlay(_) => {
+                msgs.push("overlay effect outside TUI loop (dropped)".into());
+            }
         }
     }
     if msgs.is_empty() { None } else { Some(msgs.join("; ")) }
@@ -2232,7 +2306,7 @@ fn list_mods_cmd(args: &Args) -> Result<(), String> {
         ));
         for m in group {
             out.push_str(&format!(
-                "  {} entry={} dir={}{}{}\n",
+                "  {} entry={} dir={}{}{}{}\n",
                 m.name,
                 m.main
                     .as_ref()
@@ -2243,6 +2317,10 @@ fn list_mods_cmd(args: &Args) -> Result<(), String> {
                 m.place
                     .as_deref()
                     .map(|p| format!(" place={p}"))
+                    .unwrap_or_default(),
+                m.overlay
+                    .as_ref()
+                    .map(|o| format!(" {}", o.describe()))
                     .unwrap_or_default(),
                 m.manifest_error
                     .as_ref()
@@ -2268,6 +2346,28 @@ fn check(args: &Args) -> Result<(), String> {
     let (hotkeys, notes) = args.cfg.resolve_mod_hotkeys(&watcher.hotkeys);
     out.push_str(&args.cfg.effective_key_table(&hotkeys, &notes));
     let _ = writeln!(out, "hc: {}", snap.source);
+    // #192: overlay declaration of the resolved mod + kept
+    // windows are reported, never silently ignored.
+    match args.explicit_overlay() {
+        Some(entry) => {
+            let _ = writeln!(
+                out,
+                "overlay: {} {} (explicit --mod opens as overlay over the default frame)",
+                entry.name,
+                entry.overlay.as_ref().map(|o| o.describe()).unwrap_or_default()
+            );
+        }
+        None => {
+            let _ = writeln!(out, "overlay: none declared by the resolved mod");
+        }
+    }
+    for kept in &args.cfg.overlay_windows {
+        let _ = writeln!(
+            out,
+            "overlay: kept window {} key={} at {},{} (reopens at TUI startup)",
+            kept.mod_name, kept.key, kept.x, kept.y
+        );
+    }
     // --check reports auto-launch, it never launches.
     let _ = writeln!(out, 
         "auto-launch: {} (TUI startup only; --check/--snapshot/--demo never launch)",
@@ -4037,8 +4137,8 @@ fn help_sections(
                 g("i", "report issue", &[
                     e("prefix+i", "i", "report issue", "report_issue"),
                 ]),
-                g("m", "mod picker (open docked / None closes)", &[
-                    e("prefix+m", "m", "mod picker (open docked / None closes)", "mod_picker"),
+                g("m", "mod picker (dock or float / None closes dock)", &[
+                    e("prefix+m", "m", "mod picker (dock or float / None closes dock)", "mod_picker"),
                 ]),
                 g("Shift+l", "switch layout (next; session only)", &[
                     e("prefix+shift+l", "Shift+l", "switch layout (next; session only)", "layout_switch"),
@@ -4185,6 +4285,7 @@ fn draw(
     cfg: &config::Config,
     selection: Option<&Selection>,
     layout: &LayoutState,
+    overlays: &mut overlay::OverlayStack,
 ) {
     hitboxes.clear();
     // Zellij-style chrome: tab bar (top), connected pane frame
@@ -4592,6 +4693,8 @@ fn draw(
             )
         } else if app.picker.is_some() {
             ("Overlay ".into(), " mods · j/k move · Enter switch · Esc cancel ".into())
+        } else if overlays.top_modal().is_some() {
+            ("Overlay ".into(), " mod overlay · Esc close ".into())
         } else if app.help.is_some() {
             ("Overlay ".into(), " help · Esc/q/? close · j/k scroll ".into())
         } else if app.focused() {
@@ -4681,13 +4784,22 @@ fn draw(
     if let Some(sel) = selection.filter(|s| s.is_drag()) {
         highlight_selection(f.buffer_mut(), sel);
     }
+    // Mod overlays (#192) over the panes; built-in help /
+    // picker still draw above them.
+    overlays.draw(f, cfg);
     // Help overlay last: over panes, bars and selection (#152).
     if let Some(lines) = &app.help {
         draw_help(f, cfg, lines, app.help_scroll);
     }
     // Mod picker overlay (#175): modal over everything.
     if let Some(picker) = &app.picker {
-        draw_picker(f, cfg, picker, &mod_short_name(&watcher.path));
+        draw_picker(
+            f,
+            cfg,
+            picker,
+            &mod_short_name(&watcher.path),
+            &overlays.names(),
+        );
     }
 }
 
@@ -4700,7 +4812,26 @@ fn snapshot(args: &Args) -> Result<(), String> {
     let layout = args.initial_layout();
     app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown());
     refresh_output(&mut snap, app.selected);
-    let watcher = args.watcher(herdr_data(&snap, &app, &args))?;
+    // #192: an explicit overlay mod snapshots floating over
+    // the default frame (#195: no mod strip); the dock layout
+    // stays Hidden for it (initial_layout overlay-wins).
+    let explicit_overlay = args.explicit_overlay();
+    let data = herdr_data(&snap, &app, &args);
+    let watcher = if explicit_overlay.is_some() {
+        args.default_watcher(data.clone())?
+    } else {
+        args.watcher(data.clone())?
+    };
+    let mut overlays = overlay::OverlayStack::default();
+    if let Some(entry) = &explicit_overlay {
+        overlays.open_entry(
+            entry,
+            config::OverlaySpec::default(),
+            serde_json::json!({}),
+            &data,
+            &args.cfg,
+        )?;
+    }
     // COLUMNS/LINES override the 100x30 snapshot frame (#195:
     // docked wide mods need a wider frame to prove markers).
     let env_dim = |name: &str, default: u16, lo: u16, hi: u16| {
@@ -4717,7 +4848,7 @@ fn snapshot(args: &Args) -> Result<(), String> {
     let mut terminal = Terminal::new(backend).map_err(|e| e.to_string())?;
     let mut hitboxes = Vec::new();
     terminal
-        .draw(|f| draw(f, &snap, &watcher, &mut hitboxes, None, &app, events_label(&snap, None), &args.cfg, None, &layout))
+        .draw(|f| draw(f, &snap, &watcher, &mut hitboxes, None, &app, events_label(&snap, None), &args.cfg, None, &layout, &mut overlays))
         .map_err(|e| e.to_string())?;
     let buffer = terminal.backend().buffer().clone();
     let mut out = String::new();
@@ -5000,17 +5131,89 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     let mut layout = args.initial_layout();
     app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown());
     refresh_output(&mut snap, app.selected);
-    let mut watcher = args.watcher(herdr_data(&snap, &app, &args))?;
+    // #192: explicit --mod of an overlay-declaring mod opens
+    // as an overlay over the default frame; kept windows
+    // (keep:true) reopen where they were dropped.
+    // Explicit --mod overlay, or the settings default mod
+    // (picker Shift+S) declaring an overlay: both open
+    // floating over the default frame (#192).
+    let explicit_overlay = args.explicit_overlay().or_else(|| {
+        if args.mod_path.is_some() {
+            return None;
+        }
+        let name = args
+            .cfg
+            .default_mod
+            .as_ref()?
+            .parent()?
+            .file_name()?
+            .to_str()?
+            .to_string();
+        config::picker_mods(config::exe_dir().as_deref(), &args.cfg.rtui_home)
+            .into_iter()
+            .find(|m| m.name == name && m.overlay.is_some())
+    });
+    let mut overlays = overlay::OverlayStack::default();
+    overlays.seed_remembered(&args.cfg.overlay_windows);
+    let init_data = herdr_data(&snap, &app, &args);
+    let mut watcher = if explicit_overlay.is_some() {
+        args.default_watcher(init_data.clone())?
+    } else {
+        args.watcher(init_data.clone())?
+    };
+    let mut overlay_notice: Option<String> = None;
+    if let Some(entry) = &explicit_overlay {
+        match overlays.open_entry(
+            entry,
+            config::OverlaySpec::default(),
+            serde_json::json!({}),
+            &init_data,
+            &args.cfg,
+        ) {
+            Ok(msg) => overlay_notice = Some(msg),
+            Err(e) => overlay_notice = Some(format!("overlay failed: {e}")),
+        }
+    }
+    for kept in args.cfg.overlay_windows.clone() {
+        if explicit_overlay
+            .as_ref()
+            .is_some_and(|e| e.name == kept.mod_name)
+        {
+            continue;
+        }
+        let entries = config::picker_mods(
+            config::exe_dir().as_deref(),
+            &args.cfg.rtui_home,
+        );
+        if let Some(entry) = entries.iter().find(|m| m.name == kept.mod_name) {
+            let spec = config::OverlaySpec {
+                kind: Some(config::OverlayKind::Window),
+                key: Some(kept.key.clone()),
+                keep: true,
+                ..Default::default()
+            };
+            if let Err(e) = overlays.open_entry(
+                entry,
+                spec,
+                serde_json::json!({}),
+                &init_data,
+                &args.cfg,
+            ) {
+                overlay_notice = Some(format!("kept overlay {} failed: {e}", kept.mod_name));
+            }
+        }
+    }
     let mut hitboxes: Vec<Hitbox> = Vec::new();
     // Config errors (invalid prefix, trap attempts, bad
     // start_*) surface in the status bar at startup, not
     // only in --check (#163 PR2).
-    let mut last_action: Option<String> = args
-        .cfg
-        .report
-        .errors
-        .first()
-        .map(|e| format!("config error: {e}"));
+    let mut last_action: Option<String> = overlay_notice.or_else(|| {
+        args.cfg
+            .report
+            .errors
+            .first()
+            .map(|e| format!("config error: {e}"))
+    });
     // terminal.send results arrive here (sent off-thread: hc may
     // wait seconds for a draft/quiet period before delivering).
     let (send_tx, send_rx) = std::sync::mpsc::channel::<String>();
@@ -5182,9 +5385,65 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 );
             }};
         }
-        // Close the enabled mod (#195 picker None / toggle):
-        // full-width terminal again; focus never stays on the
-        // vanished mod pane.
+        // Persist kept overlay windows (#192) after open /
+        // drag / close; session-only note when unwritable.
+        // Deferred to after the next draw so a just-opened
+        // window persists its real rect, not (0,0).
+        let mut kept_dirty = false;
+        macro_rules! persist_kept {
+            () => {{
+                kept_dirty = true;
+            }};
+        }
+        // Host effects from any mod session (#121/#192):
+        // copy/open execute; openOverlay/closeOverlay drive
+        // the stack. Returns a status message if any.
+        macro_rules! handle_effects {
+            ($effects:expr) => {{
+                let mut msgs: Vec<String> = Vec::new();
+                let mut plain: Vec<ratatui_shell::HostEffect> = Vec::new();
+                for effect in $effects {
+                    match effect {
+                        ratatui_shell::HostEffect::OpenOverlay { id, spec } => {
+                            match overlays.open_from_spec(
+                                id,
+                                &spec,
+                                &herdr_data(&snap, &app, &args),
+                                &args.cfg,
+                            ) {
+                                Ok(msg) => {
+                                    persist_kept!();
+                                    msgs.push(msg);
+                                }
+                                Err(e) => msgs.push(format!("openOverlay failed: {e}")),
+                            }
+                        }
+                        ratatui_shell::HostEffect::CloseOverlay(id) => {
+                            if let Some((name, _, keep)) = overlays.close(&id) {
+                                if keep {
+                                    persist_kept!();
+                                }
+                                msgs.push(format!("overlay closed: {name}"));
+                            }
+                        }
+                        other => plain.push(other),
+                    }
+                }
+                if let Some(msg) = execute_effects(&mut terminal, plain) {
+                    msgs.push(msg);
+                }
+                if msgs.is_empty() {
+                    None
+                } else {
+                    Some(msgs.join("; "))
+                }
+            }};
+        }
+        // Close the enabled dock mod (#195 picker None /
+        // toggle): full-width terminal again; focus never
+        // stays on the vanished mod pane. Open overlay
+        // windows (#192) are untouched: None closes the
+        // dock, kept windows keep/reopen as declared.
         macro_rules! close_mod {
             ($why:expr) => {{
                 let name = layout
@@ -5206,17 +5465,39 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 watcher.set_data(herdr_data(&snap, &app, &args));
             }};
         }
-        // Open a picker entry docked by place/size (#195), or
-        // toggle it off when it is the enabled mod. Failure
-        // keeps the old mod and reports in the overlay;
-        // success closes the picker and focuses Mod only when
-        // the mod is focusable and actually shows a pane —
-        // a non-focusable mod (clock) never steals typing.
+        // Open a picker entry (#175): overlay-declaring mods
+        // float (#192, dock untouched); other mods dock by
+        // place/size (#195), or toggle off when re-selected.
+        // Failure keeps the old mod and reports in the
+        // overlay; success closes the picker and focuses Mod
+        // only when the mod is focusable and actually shows
+        // a pane — a non-focusable mod never steals typing.
         // Session only: settings change only via Shift+S.
         macro_rules! picker_choose {
             ($entry:expr) => {{
                 let entry: config::ModInfo = $entry;
-                if layout.mod_dock != ModDock::Hidden
+                if entry.overlay.is_some() {
+                    match overlays.open_entry(
+                        &entry,
+                        config::OverlaySpec::default(),
+                        serde_json::json!({}),
+                        &herdr_data(&snap, &app, &args),
+                        &args.cfg,
+                    ) {
+                        Ok(msg) => {
+                            app.picker = None;
+                            persist_kept!();
+                            last_action = Some(msg);
+                        }
+                        Err(e) => {
+                            if let Some(picker) = &mut app.picker {
+                                picker.error = Some(e.clone());
+                                picker.notice = None;
+                            }
+                            last_action = Some(format!("overlay failed: {e}"));
+                        }
+                    }
+                } else if layout.mod_dock != ModDock::Hidden
                     && layout.mod_name.as_deref() == Some(entry.name.as_str())
                 {
                     close_mod!("re-selected");
@@ -5267,6 +5548,18 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         // the selected terminal before anything is drawn or handled.
         app.sync_input_draft(&snap);
         watcher.poll();
+            // Overlay sessions tick beside the dock mod
+            // (#192); queued self-close/open effects drain
+            // here (timer openOverlay is gesture-dropped in
+            // JS, self-close is allowed).
+            {
+                let data = herdr_data(&snap, &app, &args);
+                let mut effects = watcher.take_effects();
+                effects.extend(overlays.poll(&data));
+                if let Some(msg) = handle_effects!(effects) {
+                    last_action = Some(msg);
+                }
+            }
             tick += 1;
             let _ = tick;
             // Poll terminal output off-thread (#74): selected
@@ -5376,14 +5669,24 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         &args.cfg,
                         selection.as_ref(),
                         &layout,
+                        &mut overlays,
                     );
                     last_frame = Some(f.buffer_mut().clone());
                 })
                 .map_err(|e| e.to_string())?;
+            if kept_dirty {
+                kept_dirty = false;
+                let _ = args
+                    .cfg
+                    .persist_overlay_windows(&overlays.kept_windows());
+            }
             // Wake for the next mod timer deadline (bounded, so
             // input/clicks/PTY polling are never starved).
             let poll_timeout = watcher
                 .next_timer_in()
+                .into_iter()
+                .chain(overlays.next_timer_in())
+                .min()
                 .map(|d| d.clamp(Duration::from_millis(5), Duration::from_millis(250)))
                 .unwrap_or(Duration::from_millis(250));
             if event::poll(poll_timeout).map_err(|e| e.to_string())? {
@@ -5655,6 +5958,19 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 }
                                 continue;
                             }
+                        }
+                        // Mod dialog/popup is modal (#192):
+                        // Esc closes the top one. Windows are
+                        // non-modal: Esc falls through to
+                        // normal handling, never closes them.
+                        if overlays.top_modal().is_some()
+                            && key.code == KeyCode::Esc
+                            && key.modifiers.is_empty()
+                        {
+                            if let Some(msg) = overlays.esc_close() {
+                                last_action = Some(msg);
+                            }
+                            continue;
                         }
                         // Config keybindings + mod hotkeys (incl.
                         // legacy prefix sequences) dispatch first
@@ -6470,8 +6786,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         last_action = Some(format!(
                                             "unsupported: {name} (mod registered no handler)"
                                         ));
-                                    } else if let Some(msg) = execute_effects(
-                                        &mut terminal, watcher.take_effects()) {
+                                    } else if let Some(msg) =
+                                        handle_effects!(watcher.take_effects())
+                                    {
                                         last_action = Some(msg);
                                     }
                                 }
@@ -6908,6 +7225,16 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         // click-vs-drag decision is made on
                         // release, so a drag starting on a
                         // button never triggers it.
+                        MouseEventKind::Down(MouseButton::Left)
+                            if overlays.mouse_down(mouse.column, mouse.row)
+                                != overlay::OverlayMouse::Pass =>
+                        {
+                            // #192: press inside an overlay (or
+                            // dismissing a dialog/popup beside
+                            // it) never reaches the panes.
+                            selection = None;
+                            persist_kept!();
+                        }
                         MouseEventKind::Down(MouseButton::Left) => {
                             // Separator grab wins over click /
                             // text-select: drag-resize instead.
@@ -7011,6 +7338,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 }
                             }
                         }
+                        MouseEventKind::Drag(MouseButton::Left)
+                            if overlays.mouse_drag(mouse.column, mouse.row)
+                                != overlay::OverlayMouse::Pass =>
+                        {
+                            // #192: dragging a window title bar.
+                            selection = None;
+                        }
                         MouseEventKind::Drag(MouseButton::Left) => {
                             if let Some(drag) = resize_drag {
                                 let frame = last_frame
@@ -7032,6 +7366,49 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 });
                             } else if let Some(sel) = &mut selection {
                                 sel.head = (mouse.column, mouse.row);
+                            }
+                        }
+                        MouseEventKind::Up(MouseButton::Left)
+                            if !matches!(
+                                overlays.mouse_up(mouse.column, mouse.row),
+                                overlay::OverlayMouse::Pass
+                            ) =>
+                        {
+                            // #192: overlay release — persist
+                            // drags/closes, dispatch button
+                            // clicks into that overlay's mod.
+                            selection = None;
+                            persist_kept!();
+                            if let Some((id, action)) =
+                                overlays.take_pending_click()
+                            {
+                                last_action = Some(action.clone());
+                                match action.as_str() {
+                                    "quit" => break,
+                                    "refresh" => refresh_all!(),
+                                    "report_issue" => {
+                                        last_action = execute_effects(
+                                            &mut terminal,
+                                            report_issue_effects(&args, &snap),
+                                        );
+                                    }
+                                    _ => {
+                                        if let Some(w) =
+                                            overlays.watcher_mut(&id)
+                                        {
+                                            w.click(&action);
+                                        }
+                                        let effects = overlays
+                                            .watcher_mut(&id)
+                                            .map(|w| w.take_effects())
+                                            .unwrap_or_default();
+                                        if let Some(msg) =
+                                            handle_effects!(effects)
+                                        {
+                                            last_action = Some(msg);
+                                        }
+                                    }
+                                }
                             }
                         }
                         MouseEventKind::Up(MouseButton::Left) => {
@@ -7176,9 +7553,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             // the mod itself.
                                             _ => {
                                                 watcher.click(&action);
-                                                if let Some(msg) = execute_effects(
-                                                    &mut terminal,
-                                                    watcher.take_effects()) {
+                                                if let Some(msg) =
+                                                    handle_effects!(watcher.take_effects())
+                                                {
                                                     last_action = Some(msg);
                                                 }
                                             }
@@ -7191,7 +7568,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         _ => {}
                     },
                     // Paste never lands under the help overlay.
-                    Event::Paste(_) if app.help.is_some() || app.picker.is_some() || app.locked => {}
+                    Event::Paste(_) if app.help.is_some() || app.picker.is_some() || app.locked || overlays.top_modal().is_some() => {}
                     Event::Paste(text) => {
                         // Bracketed paste (#84): text, never
                         // keys — no submit/focus/selection
@@ -8311,7 +8688,7 @@ mod tests {
         let mut hitboxes = Vec::new();
         let cfg = config::Config::default();
         term.draw(|f| {
-            draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg))
+            draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default())
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -8372,7 +8749,7 @@ mod tests {
                 Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
             let mut hitboxes = Vec::new();
             term.draw(|f| {
-                draw(f, &snap, &watcher, &mut hitboxes, None, app, "events: demo", cfg, None, layout)
+                draw(f, &snap, &watcher, &mut hitboxes, None, app, "events: demo", cfg, None, layout, &mut overlay::OverlayStack::default())
             })
             .unwrap();
             let buf = term.backend().buffer();
@@ -8890,7 +9267,8 @@ mod tests {
         let mut term = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         let mut hitboxes = Vec::new();
         term.draw(|f| draw(f, &snap, &watcher, &mut hitboxes, None, &app,
-            "events: demo", &cfg, None, &layout)).unwrap();
+            "events: demo", &cfg, None, &layout,
+            &mut overlay::OverlayStack::default())).unwrap();
         let buf = term.backend().buffer();
         let text = (0..buf.area.height).map(|y| (0..buf.area.width)
             .map(|x| buf[(x, y)].symbol()).collect::<String>())
@@ -9102,12 +9480,12 @@ mod tests {
         // change the claim like every other core key.
         let cfg = config::Config::default();
         let text = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
-        assert!(text.contains("mod picker (open docked / None closes)"), "{text}");
+        assert!(text.contains("mod picker (dock or float / None closes dock)"), "{text}");
         let mut cfg = config::Config::default();
         cfg.hotkey_remap.insert("prefix+m".into(), String::new());
         let text = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
         assert!(text.contains("disabled in settings"), "{text}");
-        assert!(!text.contains("mod picker (open docked"), "{text}");
+        assert!(!text.contains("mod picker (dock or float"), "{text}");
         // Drawn overlay: groups, current marker, footer.
         let snap = hc::demo_snapshot("demo data (--demo)");
         let mod_dir = std::env::temp_dir().join(format!(
@@ -9136,7 +9514,7 @@ mod tests {
             Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         let mut hitboxes = Vec::new();
         term.draw(|f| {
-            draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg))
+            draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default())
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -9148,7 +9526,7 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(frame.contains("mods — open docked, None closes"), "{frame}");
+        assert!(frame.contains("mods — dock or float, None closes dock"), "{frame}");
         assert!(frame.contains("(none — close mod)"), "none row: {frame}");
         assert!(frame.contains("Bundled"), "{frame}");
         assert!(frame.contains("Installed"), "{frame}");

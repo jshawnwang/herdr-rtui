@@ -299,6 +299,7 @@ globalThis.__rtui_dirty = false;
 globalThis.__rtui_shared = new Map();
 globalThis.__rtui_effects = [];
 globalThis.__rtui_gesture = false;
+globalThis.__rtui_overlay_seq = 0;
 globalThis.platform = "rtui";
 // herdr-app mods use web-style localStorage for small UI state
 // (pins, folded groups, panel choices). In-memory per mod
@@ -1224,7 +1225,11 @@ globalThis.herdr = (() => {
       url: String(d.report_url ?? ""),
     }),
     checking: () => false,
-    props: () => ({}),
+    // Per-instance props (#192): openOverlay spec props plus
+    // overlay=<id> for overlay mods; {} for the strip mod.
+    // Deep copy, like helpSections(), so a mod cannot mutate
+    // the host snapshot for the next render.
+    props: () => JSON.parse(JSON.stringify(d.props || {})),
     agents: () => terminals().map((t, i) => ({
       address: t.address || t.label, pane: "", space: t.space || "main",
       space_name: t.space || "main", tab: String(i + 1),
@@ -1302,7 +1307,36 @@ globalThis.herdr = (() => {
     setBadge: () => null,
     playSound: () => null,
     setAgentOrder: () => null,
-    closeOverlay: () => null,
+    // Overlay host effects (#192, upstream OverlaySpec):
+    // openOverlay is gesture-bound like copyText/openUrl
+    // (#121) -- a click/hotkey handler may open one, timer/
+    // render/load code may not spam windows. It returns the
+    // id synchronously, minted here; the host validates the
+    // spec and owns the window. closeOverlay is allowed for
+    // the mod's own overlay (props().overlay) from anywhere
+    // (a timer closing its own dialog is upstream-shaped),
+    // and for any id inside a gesture.
+    openOverlay: (spec) => {
+      if (!spec || typeof spec !== "object" || Array.isArray(spec))
+        throw new TypeError("herdr.openOverlay(spec): spec must be an object");
+      if (spec.layout !== undefined)
+        throw new Error("herdr.openOverlay: layout overlays are not supported in herdr-rtui yet (#192); pass {mod: \"<name>\"}");
+      if (!globalThis.__rtui_gesture)
+        throw new Error("herdr.openOverlay is gesture-bound in herdr-rtui (#121): call it from a click/hotkey handler, not a timer/render/load");
+      if (globalThis.__rtui_effects.length >= 4)
+        throw new Error("herdr.openOverlay: too many host effects in one gesture (max 4)");
+      const id = "overlay-" + (++globalThis.__rtui_overlay_seq);
+      globalThis.__rtui_effects.push(["openOverlay", id, JSON.stringify(spec)]);
+      return id;
+    },
+    closeOverlay: (id) => {
+      const own = d.props && d.props.overlay;
+      if (globalThis.__rtui_gesture || String(id) === String(own)) {
+        if (globalThis.__rtui_effects.length < 4)
+          globalThis.__rtui_effects.push(["closeOverlay", String(id ?? "")]);
+      }
+      return null;
+    },
     workdir: () => hostCall("workdir"),
     files: (dir) => hostCall("files", dir),
     readFile: (path) => hostCall("readFile", path),
@@ -1319,7 +1353,6 @@ globalThis.herdr = (() => {
     knownAgents: unsupported("knownAgents"),
     pickFolder: unsupportedAsync("pickFolder"),
     pickFiles: unsupportedAsync("pickFiles"),
-    openOverlay: unsupported("openOverlay"),
     notify: unsupported("notify"),
     nextCommand: unsupportedAsync("nextCommand"),
     watchFolder: unsupportedAsync("watchFolder"),
@@ -2378,14 +2411,22 @@ impl ModSession {
         let json = self.eval_string(
             "JSON.stringify(globalThis.__rtui_effects.splice(0))")
             .unwrap_or_else(|_| "[]".into());
-        let rows: Vec<(String, String)> =
+        let rows: Vec<Vec<String>> =
             serde_json::from_str(&json).unwrap_or_default();
-        rows.into_iter().filter_map(|(kind, value)| match kind.as_str() {
-            "copy" if value.len() <= 65536 =>
-                Some(crate::HostEffect::CopyText(value)),
-            "open" if crate::validate_open_url(&value).is_ok() =>
-                Some(crate::HostEffect::OpenUrl(value)),
-            _ => None,
+        rows.into_iter().filter_map(|row| {
+            let kind = row.first().map(String::as_str).unwrap_or("");
+            let value = row.get(1).cloned().unwrap_or_default();
+            match kind {
+                "copy" if value.len() <= 65536 =>
+                    Some(crate::HostEffect::CopyText(value)),
+                "open" if crate::validate_open_url(&value).is_ok() =>
+                    Some(crate::HostEffect::OpenUrl(value)),
+                "openOverlay" => row.get(2).cloned().map(|spec| {
+                    crate::HostEffect::OpenOverlay { id: value, spec }
+                }),
+                "closeOverlay" => Some(crate::HostEffect::CloseOverlay(value)),
+                _ => None,
+            }
         }).collect()
     }
 
@@ -2931,6 +2972,62 @@ mod tests {
         assert!(crate::validate_open_url("https://example.com/x").is_ok());
         assert!(crate::validate_open_url("https://exa mple.com/").is_err());
         assert!(crate::validate_open_url("file:///etc/passwd").is_err());
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn overlay_effects_gesture_bound_and_props_192() {
+        // #192: openOverlay queues only inside a gesture and
+        // returns its id; timer/load calls throw; layout
+        // overlays throw clearly; props() carries spec props
+        // + overlay id; self-close queues from anywhere.
+        let dir = temp_dir("overlay-effects");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, concat!(
+            "import { action, openOverlay, closeOverlay, props } from \"herdr\";\n",
+            "import { text, button } from \"ratatui-shell\";\n",
+            "let log = 'props=' + JSON.stringify(props());\n",
+            "try { openOverlay({mod: 'x'}); log += ' load-opened'; }\n",
+            "catch (e) { log += ' load-threw'; }\n",
+            "setTimeout(() => { try { openOverlay({mod: 'x'}); }\n",
+            "  catch (e) { log += ' timer-threw'; } }, 0);\n",
+            "action(\"open\", () => {\n",
+            "  const id = openOverlay({mod: 'example-clock', kind: 'window', props: {a: 1}});\n",
+            "  log += ' opened=' + id;\n",
+            "  try { openOverlay({layout: []}); } catch (e) { log += ' layout-threw'; }\n",
+            "});\n",
+            "action(\"close-self\", () => closeOverlay(props().overlay));\n",
+            "export default () => text(log);\n",
+        )).unwrap();
+        let data = HerdrData {
+            props: serde_json::json!({"overlay": "overlay-9", "a": 1}),
+            ..Default::default()
+        };
+        let mut w = ModWatcher::new_with(p, data).unwrap();
+        assert_eq!(
+            w.node.text.as_deref(),
+            Some("props={\"a\":1,\"overlay\":\"overlay-9\"} load-threw")
+        );
+        w.tick_after(Duration::from_millis(10));
+        assert!(w.take_effects().is_empty(), "timer queues nothing");
+        assert!(w.click("open"));
+        let effects = w.take_effects();
+        assert_eq!(effects.len(), 1, "{effects:?}");
+        match &effects[0] {
+            crate::HostEffect::OpenOverlay { id, spec } => {
+                assert!(id.starts_with("overlay-"), "{id}");
+                assert!(spec.contains("example-clock"), "{spec}");
+            }
+            other => panic!("expected OpenOverlay, got {other:?}"),
+        }
+        assert!(w.node.text.as_deref().unwrap().contains("timer-threw"));
+        assert!(w.node.text.as_deref().unwrap().contains("layout-threw"));
+        assert!(w.click("close-self"));
+        assert_eq!(
+            w.take_effects(),
+            vec![crate::HostEffect::CloseOverlay("overlay-9".into())]
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
 #[cfg(feature = "quickjs")]

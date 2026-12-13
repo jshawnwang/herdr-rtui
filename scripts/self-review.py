@@ -376,7 +376,9 @@ MOD_MARKERS = {
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
     "example-async": ["clock:", "ticks:", "t3 shell"],
-    "example-clock": ["local time", "uptime", "ticks"],
+    # Overlay window (#192): host frame title + x over the
+    # pane, face + digital inside; no strip expansion.
+    "example-clock": ["Clock", "×", "local time"],
     "example-canvas": ["canvas scene", "line/circle/rect/points", "ticks"],
     "example-paint": ["paint scene", "PathBuilder + paint_path", "ticks"],
     "example-compat": ["herdr-app style", "3 agent(s)", "[ Count (click me) ]"],
@@ -416,7 +418,11 @@ def check_mods(binary, outdir):
         if rc != 0 or not snap.strip():
             bad.append(f"{mod.name} rc={rc} {err.strip()[:60]}")
             continue
-        if "(} expand)" in snap:
+        # Overlay mods (#192) float over the default frame
+        # mod, which legitimately stays a 1-line strip.
+        manifest = mod / "mod.json"
+        is_overlay = manifest.exists() and '"overlay"' in manifest.read_text()
+        if "(} expand)" in snap and not is_overlay:
             bad.append(f"{mod.name} explicit --mod still 1-line strip")
         for marker in MOD_MARKERS.get(mod.name, []):
             if marker not in snap:

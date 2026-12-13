@@ -89,9 +89,13 @@ Search `TODO(convert-mod)`. Top unsupported across 160 mods
 - Visual-only (rounded, hover, cursor, tooltip, opacity,
   absolute/relative): leave removed. Cells have no hover.
 - Host actions (`run()`, `exec()`, `nextCommand()`, `notify()`,
-  `openOverlay()`, `hc()`, `watchFolder()`): no rtui equivalent
-  yet. Keep the TODO, surface the loss in your report; if the
-  mod's core purpose is that action, say so — don't fake it.
+  `hc()`, `watchFolder()`): no rtui equivalent yet. Keep the
+  TODO, surface the loss in your report; if the mod's core
+  purpose is that action, say so — don't fake it.
+  `openOverlay()`/`closeOverlay()` work since #192
+  (dialog/popup/window in cells, gesture-bound, px→cells;
+  `spec.layout` still unsupported) — convert-mod reports them
+  Approximated/Supported, not TODO.
 - Input (`on_key_down`, `track_focus`, `on_mouse_down`): use
   mod hotkeys / button `on_click` instead where possible.
 - Node builtins: `path`/`buffer` approximate; `fs` reads degrade

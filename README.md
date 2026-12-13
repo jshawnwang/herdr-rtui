@@ -395,10 +395,24 @@ directory (labelled process-cwd fallback; demo fixture in
 capped at 64 KiB — see `mods/files-diff/`. Compat
 `readTextFile` resolves through the same guard. Host APIs
 with no rtui equivalent — `exec`, `hc`, `run` (app commands),
-`openOverlay`, `notify`, file pickers, `writeTextFile`,
+`notify`, file pickers, `writeTextFile`,
 `nextCommand`, `watchFolder`, `terminalRows` — throw a clear
 "not supported in herdr-rtui" error if called, never silently
 pretend.
+
+Mod overlays (#192, upstream `openOverlay` semantics): a mod can
+float above the panes as a dialog (centered, dims, Esc closes), a
+popup (at the pointer or top, Esc/click-beside closes), or a
+window (non-modal, drag its title bar, × closes, never steals the
+keyboard). Declare `place:"none"` + `overlay:{kind,key,keep}` in
+`mod.json` (example-clock is a kept window: picker or explicit
+`--mod` opens it floating, position remembered, reopens next
+start), or call `openOverlay({mod, kind, props})` from a
+click/hotkey handler — gesture-bound like `copyText` (#121); the
+overlay mod reads `props()` (spec props + `overlay` id) and
+closes itself with `closeOverlay(props().overlay)`. Sizes are px
+(~8px/cell) or ≤1 = share of the frame; small terminals clamp.
+Layout-block overlays are not supported yet and throw clearly.
 
 ### convert-mod: audit a herdr-app mod
 

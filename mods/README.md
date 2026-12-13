@@ -14,7 +14,7 @@ Edit a mod file while herdr-rtui runs and it hot-reloads.
 | --- | --- | --- |
 | [herdr](herdr/mod.js) | Dashboard mod: live hc status, agent counts/table, key hints — not shown by default (#195); docks right at 52 cols when opened | picker `prefix+m` / `--mod herdr` |
 | [example](example/mod.js) | The tour: imports, `terminals()`, clickable buttons, list — type in the host terminal pane below | `--mod mods/example/mod.js` |
-| [example-clock](example-clock/mod.js) | Analog clock: braille face + digital time, render function, `setInterval`, uptime | `--mod mods/example-clock/mod.js` |
+| [example-clock](example-clock/mod.js) | Analog clock in a floating window overlay (#192): braille face + digital time, render function, `setInterval`; drag title bar, × closes, kept across restarts | `--mod mods/example-clock/mod.js` |
 | [example-canvas](example-canvas/mod.js) | Canvas shapes: `canvas()` line/circle/rect/points in braille, per-shape color (rtui extension, not GPUI API) — the beautiful path: declarative, finer control in cells | `--mod mods/example-canvas/mod.js` |
 | [example-paint](example-paint/mod.js) | GPUI painting: `PathBuilder` fill/stroke + `window.paint_path` auto-routed to braille — the convenient path: upstream-shaped, herdr-app mods port unchanged | `--mod mods/example-paint/mod.js` |
 | [example-agents](example-agents/mod.js) | Agents dashboard: `agents()`, status counts + theme colors, table | `--mod mods/example-agents/mod.js` |
@@ -43,8 +43,11 @@ Edit a mod file while herdr-rtui runs and it hot-reloads.
 | [layout-report-issue](layout-report-issue/mod.js) | Report-issue layout preset | `--mod mods/layout-report-issue/mod.js` (pairs with `layouts/report-issue.json`) |
 
 Each `example-*` directory also has a `mod.json` manifest
-(`place` / `size` / `focusable` / `title`, herdr-app format) so the
-mod can be dropped into a config mods directory as-is.
+(`place` / `size` / `focusable` / `title` / `overlay`, herdr-app
+format) so the mod can be dropped into a config mods directory
+as-is. A manifest `overlay:{kind:"dialog"|"popup"|"window",...}`
+with `place:"none"` makes the mod open as an overlay from the
+picker / explicit `--mod` instead of docking (#192).
 
 Writing your own: start from `example-clock` (async) or
 `example-agents` (data), import builders from `"ratatui-shell"`

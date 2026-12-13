@@ -350,7 +350,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | typing + `Enter` (Pane) | Submit a line to the terminal (demo: echoes, labelled not sent) |
 | `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (Pane) | Edit the input line inside the pane |
 | `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix; rows are dynamic — binding overrides, settings remap/disable, and `hotkeys: false` replace the default claim instead of contradicting it. Built in, works with no mod open; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
-| `Ctrl+B m` (`prefix+m`) / click docked mod title | Mod picker (#175/#195): modal overlay listing a `(none — close mod)` row first, then bundled (mods next to the binary) + installed (rtui home) mods grouped, current marked `●`; type to filter, `j`/`k` (filter empty) or arrows move, `Enter`/click opens the mod docked by its manifest `place`/`size` (right split at `size` columns by default; `bottom`/`left`/`top` dock on that side, `main` replaces the main area for layout presets, `none` shows no pane) without restart; choosing None or re-selecting the current mod closes it and restores the full-width terminal. Opening a non-focusable mod (e.g. example-clock) does not steal typing; a focusable mod takes Focus=Mod. `prefix+h`/`l` moves terminal ↔ right dock. `Esc` cancels, `Shift+S` saves highlighted mod as settings default (on None: clears the saved default). Opening is session-only otherwise; load failure keeps the old mod and shows the error. Never lists cwd mods (#120) or herdr-app home mods (#132 import-only); installed shadows bundled by name |
+| `Ctrl+B m` (`prefix+m`) / click docked mod title | Mod picker (#175/#195): modal overlay listing a `(none — close mod)` row first, then bundled (mods next to the binary) + installed (rtui home) mods grouped, current marked `●`; type to filter, `j`/`k` (filter empty) or arrows move, `Enter`/click opens the mod without restart: overlay-declaring mods (`overlay:{...}`, e.g. example-clock) float as overlays (#192), other mods dock by manifest `place`/`size` (right split at `size` columns by default; `bottom`/`left`/`top` dock on that side, `main` replaces the main area for layout presets, `none` shows no pane). Choosing None or re-selecting the current dock mod closes the dock and restores the full-width terminal; open overlay windows stay. Opening a non-focusable mod does not steal typing; a focusable mod takes Focus=Mod. `prefix+h`/`l` moves terminal ↔ right dock. `Esc` cancels, `Shift+S` saves highlighted mod as settings default (on None: clears the saved default). Opening is session-only otherwise; load failure keeps the old mod and shows the error. Never lists cwd mods (#120) or herdr-app home mods (#132 import-only); installed shadows bundled by name |
 | `Ctrl+B L` (`prefix+shift+l`) | Switch layout (#194/#195): cycles the six bundled presets + rtui-home `layouts/*.json` (`main` first, then alphabetical, wrapping; rtui-home shadows a preset of the same name), applying the root theme/colors and switching to the referenced mod docked by its manifest `place`/`size` without restart — layout presets are `place: main` and fill the main area, a layout referencing a `place: right` mod opens its right dock, and a layout with no referenced mod is look-only (the current dock is left as-is). Session-only — settings.json is never rewritten, restart/reload returns to the settings layout/mod. Load failure (broken layout JSON, missing/broken mod) keeps the old layout/mod/dock/palette and reports in the status bar. `prefix+l` stays spatial focus-right (#163); plain Ctrl+L stays with the program. Upstream parity: `layout.switch` in your keys.json (e.g. upstream's `ctrl-shift-l`) does the same, `layout.switch:<name>` / `{command:"layout.switch",args:{name:"board"}}` switches to a named layout; hr ships no chord defaults. Never reads cwd layouts or the herdr-app home (#120/#132) |
 | `Ctrl+B b` (`prefix+b`) | Hide/show the left spaces/machines sidebar; the terminal pane takes the full width. Built in, keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
 | `Esc` (Mod) | Back to the sidebar; Esc never quits — in the sidebar it clears the machine/space filter; in Pane Esc is reserved for the program (`prefix+Esc` backs out) |
@@ -928,12 +928,40 @@ pixel→cell style mapping (~8 px/cell, hex colors on cells, semibold =
 bold). Unknown/GPU-only methods (hover, rounded, shadow, absolute,
 mouse-move/key/scroll handlers) are no-ops — degrade, never crash.
 `agents()`/`spaces()`/`panes()` are synthesized from the terminal
-snapshot; `props()` is `{}`; `theme()` is a fixed rtui palette with
-herdr-app token names; `platform()` returns `"rtui"` so mods can
-branch. Host APIs with no equivalent (`exec`, `hc`, `run`,
-`openOverlay`, `notify`, file pickers/IO, `nextCommand`,
-`watchFolder`, `terminalRows`) throw a clear "not supported in
-herdr-rtui" error.
+snapshot; `props()` is `{}` for the dock mod and the spec props
+plus `overlay` id for an overlay mod; `theme()` is a fixed rtui
+palette with herdr-app token names; `platform()` returns `"rtui"`
+so mods can branch. Host APIs with no equivalent (`exec`, `hc`,
+`run`, `notify`, file pickers/IO, `nextCommand`, `watchFolder`,
+`terminalRows`) throw a clear "not supported in herdr-rtui" error.
+
+Mod overlays (#192) follow upstream `openOverlay` semantics in
+cells. Kinds: `dialog` (centered, dims the frame, Esc closes,
+`modal:true` = click beside does not close), `popup` (at
+`at:"pointer"` by default or `at:"top"` + `offset`, Esc or
+click-beside closes), `window` (non-modal floating: stays until
+closed, click beside does not close, drag by title bar and it
+stays where dropped, `key` remembers the position and reopening
+the same key replaces it in place, `keep:true` reopens next
+start via settings `overlay_windows`, never takes the keyboard
+on open, content-sized unless `width`/`height`). Width/height
+are px (~8px/cell, ~16px/row) or ≤1 = share of the frame; small
+terminals clamp the rect, never panic. Declare defaults in
+`mod.json` (`place:"none"`, `overlay:{kind,width,height,modal,at,offset,key,keep}`)
+— picker choice and explicit `--mod` then open the mod as an
+overlay floating over the panes (example-clock is a kept
+window; overlay declaration wins over docking) — or call `openOverlay({mod, kind, props})` from a
+click/hotkey handler. Opening is gesture-bound (#121): timer,
+render, and load-time calls throw instead of spamming windows.
+The overlay mod is its own session (timers tick, hot-reloads),
+reads `props()`, and closes itself with
+`closeOverlay(props().overlay)`. `--check` and `--list-mods`
+report the overlay declaration; a bad `overlay` object is a
+manifest error, never silently ignored. Deferred, honestly:
+layout-block overlays (`spec.layout`) throw, drag is title-bar
+only (not any-press), and Esc is not delivered into a window
+mod (no keystroke path into JS yet) — it falls through to
+normal handling and never closes the window.
 
 Tested against the real thing: all 24 mods shipped in herdr-app's
 `defaults/mods/` load and snapshot in rtui — see
@@ -1180,8 +1208,8 @@ Numbered walkthroughs for each feature above. Demo mode needs no
 1. Run `herdr-rtui --demo --mod mods/example-compat/mod.js` — a
    herdr-app-style `View` + fluent chains mod, in cells.
 2. Point `--mod` at a herdr-app mod; GPU-only calls (hover, rounded)
-   degrade as no-ops, unsupported host APIs (`exec`, `run`,
-   `openOverlay`) throw a clear error instead of crashing.
+   degrade as no-ops, unsupported host APIs (`exec`, `run`)
+   throw a clear error instead of crashing.
 
 ### #6 Live events
 1. With hc running, run `herdr-rtui`; status bar shows `events: live`.

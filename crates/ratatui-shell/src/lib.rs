@@ -408,6 +408,13 @@ pub struct HerdrData {
     /// the built-in `prefix+?` overlay renders.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub help_sections: Vec<HelpSection>,
+    /// Per-instance props (`herdr.props()`, #192): for an
+    /// overlay mod this is the `openOverlay` spec's `props`
+    /// plus `overlay` = the overlay id, so the mod can close
+    /// itself with `closeOverlay(props().overlay)` exactly
+    /// like upstream. Empty object for the strip/dock mod.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub props: serde_json::Value,
 }
 
 fn one() -> u16 {
@@ -747,6 +754,13 @@ pub use render::{
 pub enum HostEffect {
     CopyText(String),
     OpenUrl(String),
+    /// `herdr.openOverlay(spec)` (#192): gesture-bound like
+    /// copy/open. `id` is minted in JS so the call can return
+    /// it synchronously (upstream returns the id); `spec` is
+    /// the JSON spec object, validated by the host.
+    OpenOverlay { id: String, spec: String },
+    /// `herdr.closeOverlay(id)` (#192).
+    CloseOverlay(String),
 }
 
 /// Validate a mod-requested URL before the host hands it to an

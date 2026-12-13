@@ -1,29 +1,26 @@
-// example-clock — analog clock face with date and uptime.
-// Shows: render-function mod, setInterval, module state that
-// survives host refreshes, herdr live/source status. The face
-// is drawn in JS as braille text rows (2x4 dots per cell) and
-// rendered with the existing text() API — no host canvas node,
-// so the mod stays plain ratatui-shell vocabulary. One fg per
-// text row is the limit: hands share the face color.
+// example-clock — analog clock face in a floating window
+// overlay (#192). mod.json declares place:"none" +
+// overlay:{kind:"window", key, keep}, so the picker and an
+// explicit --mod open it as a non-modal window over the
+// pane (drag its title bar, × closes, position remembered,
+// reopens next start) instead of expanding the mod strip.
+// Shows: render-function mod, setInterval ticking in an
+// overlay session, module state that survives host
+// refreshes. The face is drawn in JS as braille text rows
+// (2x4 dots per cell) with the existing text() API — no
+// host canvas node. One fg per text row: hands share the
+// face color.
 // Run: cargo run -p herdr-rtui -- --mod mods/example-clock/mod.js
-import { source, live } from "herdr";
-import { v_flex, h_flex, div, text, paragraph, button } from "ratatui-shell";
+import { v_flex, div, text } from "ratatui-shell";
 
-const started = Date.now();
-let ticks = 0;
-setInterval(() => { ticks++; }, 1000);
+setInterval(() => {}, 1000);
 
 const pad = (n) => String(n).padStart(2, "0");
-function uptime(s) {
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
-  return h > 0 ? `${h}h ${pad(m)}m ${pad(s % 60)}s` : `${m}m ${pad(s % 60)}s`;
-}
 
-// Analog face: 20x10 cells = 40x40 braille dots, so the rim is
-// round in a pane whose cells are about twice as tall as wide.
-// Sized to fit unshrunk in the expanded snapshot pane (face +
-// digital + date/uptime/hc/buttons = 17 rows) and the 32-wide
-// right pane (mod.json) with the div border.
+// Analog face: 20x10 cells = 40x40 braille dots, so the rim
+// is round in cells about twice as tall as wide. Face +
+// digital + div border = 22x12 content; the host overlay
+// frame adds its border/title/× around that.
 const COLS = 20, ROWS = 10, R = 19, C = 19.5;
 const BITS = [[0, 0, 0x01], [0, 1, 0x02], [0, 2, 0x04], [1, 0, 0x08],
               [1, 1, 0x10], [1, 2, 0x20], [0, 3, 0x40], [1, 3, 0x80]];
@@ -73,9 +70,5 @@ export default function render() {
       ...face(now).map((row) => text(row, { fg: "#00d4ff" })),
       text(" ".repeat(6) + clock, { bold: true, fg: "#39ff14" }),
     ], { title: " local time " }),
-    paragraph(now.toDateString()),
-    paragraph(`uptime ${uptime(Math.floor((Date.now() - started) / 1000))}  ticks ${ticks}`),
-    paragraph(live() ? "hc: live" : "hc: demo (" + source() + ")"),
-    h_flex([button("Refresh (r)", "refresh"), button("Quit (Ctrl+B q)", "quit")], { gap: 2 }),
-  ], { gap: 1 });
+  ]);
 }

@@ -1017,6 +1017,205 @@ impl ModSourceKind {
     }
 }
 
+
+/// Overlay kind (#192, upstream herdr-app `OverlaySpec.kind`):
+/// dialog = centered, dims, Esc closes; popup = at pointer/top,
+/// Esc/click-beside closes; window = non-modal floating, stays
+/// until closed, draggable, never steals the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OverlayKind {
+    #[default]
+    Dialog,
+    Popup,
+    Window,
+}
+
+impl OverlayKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            OverlayKind::Dialog => "dialog",
+            OverlayKind::Popup => "popup",
+            OverlayKind::Window => "window",
+        }
+    }
+    /// Modal kinds take Focus=Overlay and Esc closes the top
+    /// one; windows are non-modal (#192).
+    pub fn is_modal(self) -> bool {
+        matches!(self, OverlayKind::Dialog | OverlayKind::Popup)
+    }
+}
+
+/// Where a popup/window opens (#192): `at:"pointer"` (default
+/// for popup), `at:"top"` + `offset` px (manifest picker
+/// shape), or `at:{x,y}` window-relative px. Cells are
+/// derived at draw time (~8px/cell, existing convention).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OverlayAt {
+    Pointer,
+    Top,
+    Point { x: f64, y: f64 },
+}
+
+/// One overlay declaration (#192): a mod.json `overlay:{...}`
+/// host-open default, or the fields of an `openOverlay(spec)`
+/// call merged over it. Width/height are px, or <= 1 = share
+/// of the frame (upstream). `key` names a window whose
+/// position is remembered; `keep` reopens it next start.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OverlaySpec {
+    pub kind: Option<OverlayKind>,
+    pub width: Option<f64>,
+    pub height: Option<f64>,
+    pub modal: bool,
+    pub at: Option<OverlayAt>,
+    pub offset: Option<f64>,
+    pub key: Option<String>,
+    pub keep: bool,
+    /// `frame:"none"` — no host border/title; the mod draws
+    /// its own chrome (upstream). Parsed and honoured as
+    /// frameless; pixel fidelity is out of scope (#192).
+    pub frame_none: bool,
+}
+
+impl OverlaySpec {
+    /// Parse an `overlay` object (manifest or openOverlay
+    /// spec fields). Unknown keys and bad kinds are errors,
+    /// never silently dropped (maintenance rule).
+    pub fn parse(v: &Value) -> Result<OverlaySpec, String> {
+        let obj = v
+            .as_object()
+            .ok_or_else(|| "overlay must be an object".to_string())?;
+        let mut spec = OverlaySpec::default();
+        for (k, val) in obj {
+            match k.as_str() {
+                // openOverlay-only fields, handled by the caller.
+                "mod" | "props" | "layout" => {}
+                "kind" => {
+                    spec.kind = Some(match val.as_str() {
+                        Some("dialog") => OverlayKind::Dialog,
+                        Some("popup") => OverlayKind::Popup,
+                        Some("window") => OverlayKind::Window,
+                        _ => {
+                            return Err(format!(
+                                "overlay.kind must be dialog|popup|window, got {val}"
+                            ))
+                        }
+                    });
+                }
+                "width" => spec.width = Some(num_field("overlay.width", val)?),
+                "height" => spec.height = Some(num_field("overlay.height", val)?),
+                "offset" => spec.offset = Some(num_field("overlay.offset", val)?),
+                "modal" => {
+                    spec.modal = val
+                        .as_bool()
+                        .ok_or_else(|| "overlay.modal must be a boolean".to_string())?;
+                }
+                "keep" => {
+                    spec.keep = val
+                        .as_bool()
+                        .ok_or_else(|| "overlay.keep must be a boolean".to_string())?;
+                }
+                "key" => {
+                    spec.key = Some(
+                        val.as_str()
+                            .filter(|s| !s.is_empty() && s.len() <= 128)
+                            .ok_or_else(|| {
+                                "overlay.key must be a non-empty string".to_string()
+                            })?
+                            .to_string(),
+                    );
+                }
+                "frame" => match val.as_str() {
+                    Some("none") => spec.frame_none = true,
+                    _ => return Err(format!("overlay.frame must be \"none\", got {val}")),
+                },
+                "at" => {
+                    spec.at = Some(match val {
+                        Value::String(s) if s == "pointer" => OverlayAt::Pointer,
+                        Value::String(s) if s == "top" => OverlayAt::Top,
+                        Value::Object(pt) => OverlayAt::Point {
+                            x: num_field(
+                                "overlay.at.x",
+                                pt.get("x").ok_or("overlay.at needs x and y")?,
+                            )?,
+                            y: num_field(
+                                "overlay.at.y",
+                                pt.get("y").ok_or("overlay.at needs x and y")?,
+                            )?,
+                        },
+                        _ => {
+                            return Err(format!(
+                                "overlay.at must be \"pointer\"|\"top\"|{{x,y}}, got {val}"
+                            ))
+                        }
+                    });
+                }
+                other => return Err(format!("unknown overlay field {other:?}")),
+            }
+        }
+        Ok(spec)
+    }
+
+    /// `self` (openOverlay spec) wins over `defaults`
+    /// (manifest `overlay:{...}`), field by field.
+    pub fn merged_over(&self, defaults: &OverlaySpec) -> OverlaySpec {
+        OverlaySpec {
+            kind: self.kind.or(defaults.kind),
+            width: self.width.or(defaults.width),
+            height: self.height.or(defaults.height),
+            modal: self.modal || defaults.modal,
+            at: self.at.or(defaults.at),
+            offset: self.offset.or(defaults.offset),
+            key: self.key.clone().or_else(|| defaults.key.clone()),
+            keep: self.keep || defaults.keep,
+            frame_none: self.frame_none || defaults.frame_none,
+        }
+    }
+
+    pub fn kind_or_default(&self) -> OverlayKind {
+        self.kind.unwrap_or_default()
+    }
+
+    /// One-line summary for --check / --list-mods.
+    pub fn describe(&self) -> String {
+        let mut out = format!("overlay kind={}", self.kind_or_default().label());
+        if let Some(w) = self.width {
+            out.push_str(&format!(" width={w}"));
+        }
+        if let Some(h) = self.height {
+            out.push_str(&format!(" height={h}"));
+        }
+        if self.modal {
+            out.push_str(" modal");
+        }
+        if let Some(key) = &self.key {
+            out.push_str(&format!(" key={key}"));
+        }
+        if self.keep {
+            out.push_str(" keep");
+        }
+        out
+    }
+}
+
+fn num_field(name: &str, v: &Value) -> Result<f64, String> {
+    v.as_f64()
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .ok_or_else(|| format!("{name} must be a non-negative number, got {v}"))
+}
+
+/// A kept overlay window (#192 `keep:true`): persisted in
+/// settings.json `overlay_windows` so it reopens next start
+/// where it was dropped. Closing it removes the entry
+/// (upstream: a kept window closed stays closed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptWindow {
+    pub mod_name: String,
+    pub key: String,
+    pub x: u16,
+    pub y: u16,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ModInfo {
     pub name: String,
@@ -1026,6 +1225,13 @@ pub struct ModInfo {
     pub place: Option<String>,
     pub size: Option<f64>,
     pub focusable: bool,
+    /// Manifest `title` (upstream field; host overlay frame
+    /// and picker label).
+    pub title: Option<String>,
+    /// Manifest `overlay:{...}` host-open defaults (#192).
+    /// A mod with this opens as an overlay from the picker /
+    /// explicit `--mod`, not in the mod strip.
+    pub overlay: Option<OverlaySpec>,
     pub manifest_error: Option<String>,
 }
 
@@ -1128,6 +1334,9 @@ pub struct Config {
     pub hotkeys_enabled: bool,
     pub hotkey_remap: BTreeMap<String, String>,
     pub mods: Vec<ModInfo>,
+    /// Kept overlay windows from settings `overlay_windows`
+    /// (#192); reopened at TUI startup.
+    pub overlay_windows: Vec<KeptWindow>,
     pub report: Report,
 }
 
@@ -1164,6 +1373,7 @@ impl Default for Config {
             hotkeys_enabled: true,
             hotkey_remap: BTreeMap::new(),
             mods: Vec::new(),
+            overlay_windows: Vec::new(),
             report: Report::default(),
         }
     }
@@ -1273,7 +1483,7 @@ const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
     "show_tab_bar", "show_status_bar", "show_sidebar", "main_split", "mod_sizes",
-    "layout_version", "start_focus", "start_locked",
+    "layout_version", "start_focus", "start_locked", "overlay_windows",
     "auto_launch_hc", "hc_path",
 ];
 const RECOGNIZED_KEYS: &[&str] = &[
@@ -1362,7 +1572,8 @@ fn discover_mods_in(root: &Path, source: ModSourceKind) -> Vec<ModInfo> {
     out
 }
 
-/// Read `place` / `size` / `focusable` from a mod.json into
+/// Read `place` / `size` / `focusable` / `title` / `overlay`
+/// (#192) from a mod.json into
 /// `info` (missing file = all defaults; broken JSON is
 /// reported on the entry, never silently treated as valid).
 fn apply_manifest(info: &mut ModInfo, manifest: &Path) {
@@ -1372,6 +1583,19 @@ fn apply_manifest(info: &mut ModInfo, manifest: &Path) {
                 info.place = v.get("place").and_then(|x| x.as_str()).map(str::to_string);
                 info.size = v.get("size").and_then(|x| x.as_f64());
                 info.focusable = v.get("focusable").and_then(|x| x.as_bool()).unwrap_or(false);
+                info.title = v.get("title").and_then(|x| x.as_str()).map(str::to_string);
+                // #192: overlay defaults are parsed and
+                // reported, never silently ignored; a bad
+                // overlay object is a manifest error.
+                if let Some(ov) = v.get("overlay") {
+                    match OverlaySpec::parse(ov) {
+                        Ok(spec) => info.overlay = Some(spec),
+                        Err(e) => {
+                            info.manifest_error =
+                                Some(format!("mod.json: {e}"));
+                        }
+                    }
+                }
             }
             Err(e) => info.manifest_error = Some(format!("mod.json: {e}")),
         }
@@ -2445,6 +2669,35 @@ impl Config {
                 })
             });
         }
+        // Kept overlay windows (#192): [{mod,key,x,y}]; bad
+        // entries are reported and skipped, never fatal.
+        if let Some(v) = settings.get("overlay_windows") {
+            match v.as_array() {
+                Some(rows) => {
+                    for row in rows {
+                        let kept = (|| {
+                            Some(KeptWindow {
+                                mod_name: row.get("mod")?.as_str()?.to_string(),
+                                key: row.get("key")?.as_str()?.to_string(),
+                                x: u16::try_from(row.get("x")?.as_u64()?).ok()?,
+                                y: u16::try_from(row.get("y")?.as_u64()?).ok()?,
+                            })
+                        })();
+                        match kept {
+                            Some(k) => self.overlay_windows.push(k),
+                            None => self.report.errors.push(
+                                "overlay_windows entry must be {mod,key,x,y}; skipped"
+                                    .into(),
+                            ),
+                        }
+                    }
+                }
+                None => self
+                    .report
+                    .errors
+                    .push("overlay_windows must be an array; ignored".into()),
+            }
+        }
         self.session = settings.get("session").and_then(|v| v.as_str()).map(str::to_string);
         self.socket = settings.get("socket").and_then(|v| v.as_str()).map(PathBuf::from);
         if let Some(b) = settings.get("border_style").and_then(|v| v.as_str()) {
@@ -2961,6 +3214,23 @@ impl Config {
             .map_err(|e| e.to_string())?;
         std::fs::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(path)
+    }
+
+    /// Persist kept overlay windows (#192) into settings
+    /// `overlay_windows`, preserving every other key.
+    pub fn persist_overlay_windows(
+        &self,
+        windows: &[KeptWindow],
+    ) -> Result<PathBuf, String> {
+        let rows: Vec<Value> = windows
+            .iter()
+            .map(|w| {
+                serde_json::json!({
+                    "mod": w.mod_name, "key": w.key, "x": w.x, "y": w.y,
+                })
+            })
+            .collect();
+        self.persist_settings(&[("overlay_windows", Value::Array(rows))])
     }
 
     /// Merge keys into the settings JSON object at
@@ -4381,7 +4651,7 @@ mod tests {
         let exe = tmp("picker-exe");
         let home = tmp("picker-home");
         write(&exe.join("mods/example-clock/mod.js"), "export default {}");
-        write(&exe.join("mods/example-clock/mod.json"), r#"{"place":"right","size":32,"focusable":false}"#);
+        write(&exe.join("mods/example-clock/mod.json"), r#"{"place":"none","focusable":false,"title":"Clock","overlay":{"kind":"window","key":"example-clock","keep":true}}"#);
         write(&exe.join("mods/shared/mod.js"), "bundled");
         write(&exe.join("mods/both/main.js"), "main");
         write(&exe.join("mods/both/mod.js"), "legacy");
@@ -4406,8 +4676,12 @@ mod tests {
             "bundled group then installed, installed shadows bundled"
         );
         let clock = mods.iter().find(|m| m.name == "example-clock").unwrap();
-        assert_eq!(clock.place.as_deref(), Some("right"));
-        assert_eq!(clock.size, Some(32.0));
+        assert_eq!(clock.place.as_deref(), Some("none"));
+        assert_eq!(clock.title.as_deref(), Some("Clock"));
+        let ov = clock.overlay.as_ref().expect("overlay parsed (#192)");
+        assert_eq!(ov.kind, Some(OverlayKind::Window));
+        assert_eq!(ov.key.as_deref(), Some("example-clock"));
+        assert!(ov.keep);
         let both = mods.iter().find(|m| m.name == "both").unwrap();
         assert!(both.main.as_ref().unwrap().ends_with("main.js"), "main.js wins");
         let shared = mods.iter().find(|m| m.name == "shared").unwrap();
@@ -4458,6 +4732,59 @@ mod tests {
         cfg.persist_path = None;
         assert!(cfg.persist_default_mod("herdr").is_err());
         assert!(cfg.persist_no_default_mod().is_err());
+    }
+
+    #[test]
+    fn overlay_manifest_and_kept_windows_192() {
+        // Bad overlay object = manifest error, not silent.
+        let home = tmp("overlay-manifest");
+        write(&home.join("mods/bad/mod.js"), "export default {}");
+        write(
+            &home.join("mods/bad/mod.json"),
+            r#"{"place":"none","overlay":{"kind":"float"}}"#,
+        );
+        write(&home.join("mods/good/mod.js"), "export default {}");
+        write(
+            &home.join("mods/good/mod.json"),
+            r#"{"place":"none","overlay":{"kind":"popup","at":"top","offset":40,"width":640,"height":0.8}}"#,
+        );
+        let mods = discover_mods(&home);
+        let bad = mods.iter().find(|m| m.name == "bad").unwrap();
+        assert!(bad.overlay.is_none());
+        assert!(
+            bad.manifest_error.as_deref().unwrap_or("").contains("overlay.kind"),
+            "{:?}",
+            bad.manifest_error
+        );
+        let good = mods.iter().find(|m| m.name == "good").unwrap();
+        let ov = good.overlay.as_ref().unwrap();
+        assert_eq!(ov.kind, Some(OverlayKind::Popup));
+        assert_eq!(ov.at, Some(OverlayAt::Top));
+        assert_eq!(ov.describe(), "overlay kind=popup width=640 height=0.8");
+        // Kept windows persist + reload through settings.
+        let settings = home.join("settings.json");
+        write(&settings, r#"{"theme":"moss"}"#);
+        let mut cfg = Config::default();
+        cfg.rtui_home = home.clone();
+        cfg.persist_path = Some(settings.clone());
+        cfg.persist_overlay_windows(&[KeptWindow {
+            mod_name: "example-clock".into(),
+            key: "example-clock".into(),
+            x: 40,
+            y: 8,
+        }])
+        .unwrap();
+        let value: Value =
+            serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(value["theme"], "moss", "other keys preserved");
+        assert_eq!(value["overlay_windows"][0]["mod"], "example-clock");
+        let mut cfg2 = Config::default();
+        cfg2.rtui_home = home.clone();
+        let mut map = Map::new();
+        map.insert("overlay_windows".into(), value["overlay_windows"].clone());
+        cfg2.apply_settings(&map);
+        assert_eq!(cfg2.overlay_windows.len(), 1);
+        assert_eq!((cfg2.overlay_windows[0].x, cfg2.overlay_windows[0].y), (40, 8));
     }
 
 }

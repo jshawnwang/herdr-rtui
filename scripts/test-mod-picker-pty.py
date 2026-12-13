@@ -5,9 +5,11 @@ Copies the binary into a temp dir with `mods/` symlinked
 beside it (the archive/unkernel layout, so bundled discovery
 sees the shipped mods), runs --demo in a PTY, then:
 default frame has no mod pane (#195), prefix+m opens the
-picker (None row first), typing "clock" filters, Enter docks
-example-clock right without restart, re-selecting it toggles
-it off, reopen + Shift+S sets the default mod in
+picker (None row first), typing "clock" filters, Enter opens
+example-clock as a floating window overlay (#192, not docked)
+without restart, re-selecting it replaces it in place, the
+None row closes the dock but leaves the overlay window,
+reopen + Shift+S sets the default mod in
 settings.json, prefix+q quits.
 
 Usage: python3 scripts/test-mod-picker-pty.py [path-to-herdr-rtui]
@@ -126,7 +128,7 @@ check("default frame no mod pane", "mod:" not in text and "terminal:" in text)
 
 send(b"\x02m")  # prefix+m
 text = resize()
-check("picker opens", "mods — open docked, None closes" in text
+check("picker opens", "mods — dock or float, None closes dock" in text
       and "(none — close mod)" in text
       and "Bundled" in text and "example-clock" in text)
 
@@ -138,33 +140,41 @@ check("filter narrows to clock", "filter: clock" in text
 
 send(b"\r", 1.2)
 text = resize()
-check("enter docks example-clock right",
-      "local time" in text
-      and re.search(r"\b\d{2}:\d{2}:\d{2}\b", text) is not None,
-      "(digital time visible)")
+check("enter floats example-clock overlay",
+      "Clock" in text and "×" in text
+      and re.search(r"\b\d{2}:\d{2}:\d{2}\b", text) is not None
+      and "mod:" not in text,
+      "(floating window, no dock pane)")
 
-text = send(b"\x02m")
+send(b"\x02m")
+text = resize()
 check("picker reopens on clock", "example-clock ●" in text)
-# Re-selecting the current mod toggles it off (#195).
+# Re-selecting an overlay mod replaces it in place (#192
+# same-key window), it does not toggle off like a dock mod.
 send(b"\r", 1.2)
 text = resize()
-check("re-select toggles clock off",
-      "mod:" not in text and "local time" not in text
-      and "terminal:" in text)
-# Reopen it for the Shift+S default check.
+check("re-select keeps clock floating",
+      "Clock" in text and "terminal:" in text)
+# None row closes the dock (#195) but leaves overlay
+# windows open (#192 keep behavior).
+send(b"\x02m")
+text = resize()
+send(b"\x1b[A")  # up to the None row (first row)
+send(b"\r", 1.2)
+text = resize()
+check("none closes dock, clock stays floating",
+      "Clock" in text and "terminal:" in text)
+
 send(b"\x02m")
 send(b"clock")
-send(b"\r", 1.2)
-text = resize()
-check("clock docks again", "local time" in text)
-
-send(b"\x02m")
 text = send(b"S")
 saved = json.loads(settings.read_text())
 check("shift+s sets default",
       "default mod: example-clock" in text
       and saved.get("mod") == "example-clock"
-      and saved.get("sidebar_width") == 22,
+      and saved.get("sidebar_width") == 22
+      and any(w.get("mod") == "example-clock"
+              for w in saved.get("overlay_windows", [])),
       f"settings={saved}")
 send(b"\x1b")
 
@@ -184,7 +194,7 @@ with CAST.open("w") as f:
     f.write(json.dumps({
         "version": 2, "width": 120, "height": 30,
         "timestamp": int(started),
-        "title": "herdr-rtui mod picker dock/toggle prefix+m (demo, refs #195)",
+        "title": "herdr-rtui mod picker dock/float prefix+m (demo, refs #192 #195)",
         "env": {"TERM": "xterm-256color"},
     }) + "\n")
     for event in cast_events:
