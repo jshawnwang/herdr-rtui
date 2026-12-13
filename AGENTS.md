@@ -34,7 +34,7 @@ For hr repo work, just run it — do not ask for approval first:
 
 - **Muse details:** side-chat topology (one side chat per PR,
   topic side chats, main-chat coordination) and Muse evidence /
-  handoff conventions live in `docs/Agents/Muse.md`.
+  handoff conventions live in `docs/Agents/MUSE.md`.
 - **Browser mode, auto-run.** Apply changes, open PRs, watch CI,
   and squash-merge when green, without waiting for a yes. Ask only
   when a product decision is genuinely the owner's (scope, UX
