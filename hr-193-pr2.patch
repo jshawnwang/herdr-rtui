@@ -1,0 +1,2679 @@
+diff --git a/crates/herdr-shell-headless/src/main.rs b/crates/herdr-shell-headless/src/main.rs
+index bcb5e76..36c3724 100644
+--- a/crates/herdr-shell-headless/src/main.rs
++++ b/crates/herdr-shell-headless/src/main.rs
+@@ -1,13 +1,12 @@
+ //! Headless vendored herdr-shell proof (refs #193).
+ //!
+-//! Honest scope: only the leaf subset of upstream herdr-shell
+-//! compiles headless today (capability, error, host_modules,
+-//! metrics, policy, process, storage). Engine/materialize/spec/
+-//! snapshot/typings/component registry are GPUI-coupled upstream
+-//! and cfg'd out in the vendor patch. This binary proves the
+-//! patch process avoids GPUI/wgpu/Wayland/X11/font-kit/Cranelift
+-//! and keeps binary size small on every matrix platform; it is
+-//! not yet hr's mod runtime integration.
++//! Honest scope: leaf subset + semantic spec/snapshot + headless
++//! QuickJS runtime seam (refs #193 PR2). A real mod
++//! (mods/example-counter) loads, renders into SpecArena, and
++//! click dispatch re-renders through cx.notify(). Engine/
++//! materialize/typings/component registry remain GPUI-coupled
++//! upstream and cfg'd out; unknown APIs error, never no-op.
++//! Not yet hr's ratatui-shell runtime integration.
+ 
+ fn main() {
+     herdr_shell::set_capabilities(herdr_shell::Capabilities::new());
+@@ -25,6 +24,30 @@ fn main() {
+     #[cfg(not(feature = "quickjs"))]
+     let value = 42;
+     assert_eq!(value, 42);
++    #[cfg(feature = "quickjs")]
++    {
++        use herdr_shell::headless_runtime::{HeadlessHost, HeadlessRuntime};
++        let mut runtime = HeadlessRuntime::new(HeadlessHost {
++            name: "headless-proof".into(),
++        })
++        .expect("headless runtime");
++        let source = include_str!("../../../mods/example-counter/mod.js");
++        let snapshot = runtime
++            .load("example-counter/mod.js", source)
++            .expect("load example-counter");
++        assert!(snapshot.debug_tree().contains("0 click(s) this session"));
++        runtime.click("counter-inc").expect("click inc");
++        runtime.click("counter-inc").expect("click inc again");
++        let snapshot = runtime.click("counter-dec").expect("click dec");
++        assert!(snapshot.debug_tree().contains("3 click(s) this session"));
++        println!(
++            "headless-counter ok generation={} nodes={} renders={}",
++            runtime.generation(),
++            snapshot.len(),
++            runtime.renders().expect("renders")
++        );
++        println!("{}", snapshot.debug_tree());
++    }
+     println!(
+         "headless-subset ok value={} renders={} module={} reserved={}",
+         value,
+@@ -36,6 +59,34 @@ fn main() {
+ 
+ #[cfg(test)]
+ mod tests {
++    #[cfg(feature = "quickjs")]
++    #[test]
++    fn counter_mod_clicks_through_headless_runtime() {
++        use herdr_shell::headless_runtime::{HeadlessHost, HeadlessRuntime};
++        let mut runtime = HeadlessRuntime::new(HeadlessHost::default()).unwrap();
++        let source = include_str!("../../../mods/example-counter/mod.js");
++        let snapshot = runtime.load("example-counter/mod.js", source).unwrap();
++        assert!(snapshot.debug_tree().contains("0 click(s) this session"));
++        runtime.click("counter-inc").unwrap();
++        let snapshot = runtime.click("counter-reset").unwrap();
++        assert!(snapshot.debug_tree().contains("2 click(s) this session"));
++        assert!(runtime.click("missing").is_err());
++    }
++
++    #[cfg(feature = "quickjs")]
++    #[test]
++    fn unknown_api_errors_not_noops() {
++        use herdr_shell::headless_runtime::{HeadlessHost, HeadlessRuntime};
++        let mut runtime = HeadlessRuntime::new(HeadlessHost::default()).unwrap();
++        let err = match runtime
++            .load("bad.js", "import { Input } from \"gpui-base\"; export default class V {}")
++        {
++            Ok(_) => panic!("unknown export must error"),
++            Err(e) => e.to_string(),
++        };
++        assert!(!err.is_empty());
++    }
++
+     #[test]
+     fn leaf_subset_api_is_present() {
+         let module = herdr_shell::HostModule::new("test");
+diff --git a/patches/herdr-shell/0004-runtime-seams.patch b/patches/herdr-shell/0004-runtime-seams.patch
+new file mode 100644
+index 0000000..ec26ce2
+--- /dev/null
++++ b/patches/herdr-shell/0004-runtime-seams.patch
+@@ -0,0 +1,1291 @@
++diff --git a/vendor/herdr-shell/README.md b/vendor/herdr-shell/README.md
++index a2f58dd..2b377c1 100644
++--- a/vendor/herdr-shell/README.md
+++++ b/vendor/herdr-shell/README.md
++@@ -20,7 +20,8 @@ beside this crate and `THIRD-PARTY-NOTICES` at the repository root.
++ This copy is vendored into herdr-rtui from herdr-app
++ `crates/herdr-shell` at the pin in `UPSTREAM.toml`, with the local
++ patch stack in `patches/herdr-shell/`. hr builds it headless:
++-GPUI/JIT features off, GPUI-coupled modules cfg'd out (source kept
++-for sync, not compiled/linked). Daily upstream sync canary:
+++GPUI/JIT features off; leaf + semantic spec/snapshot + headless
+++QuickJS runtime seam compile, GPUI-coupled engine/materialize/
+++typings cfg'd out (source kept for sync, not compiled/linked). Daily upstream sync canary:
++ `.github/workflows/upstream-sync.yml`. Do not edit this tree
++ without updating the patch stack.
++diff --git a/vendor/herdr-shell/src/core_types.rs b/vendor/herdr-shell/src/core_types.rs
++new file mode 100644
++index 0000000..11498a8
++--- /dev/null
+++++ b/vendor/herdr-shell/src/core_types.rs
++@@ -0,0 +1,192 @@
+++//! Renderer-neutral core types (refs #193 PR2).
+++//!
+++//! Semantic modules (`spec`, `snapshot`, `value`) must not name GPUI
+++//! types directly: the same description arena is the seam a GPUI
+++//! materializer and a Ratatui/headless adapter both consume. With
+++//! `--features gpui` these are the real GPUI types, so upstream
+++//! behavior is unchanged; headless they are small owned equivalents
+++//! with the same shape the semantic layer uses.
+++
+++use std::{any::Any, fmt, sync::Arc};
+++
+++/// Script-visible retained-state handle. The store that owns the
+++/// state is adapter-specific; the handle itself is just a number.
+++pub type EntityHandle = u64;
+++
+++#[cfg(feature = "gpui")]
+++pub use gpui::{Axis, Hsla, Pixels, SharedString, Size};
+++
+++#[cfg(not(feature = "gpui"))]
+++#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+++pub struct SharedString(std::rc::Rc<str>);
+++
+++#[cfg(not(feature = "gpui"))]
+++impl SharedString {
+++    pub fn as_bytes(&self) -> &[u8] {
+++        self.0.as_bytes()
+++    }
+++}
+++
+++#[cfg(not(feature = "gpui"))]
+++impl std::ops::Deref for SharedString {
+++    type Target = str;
+++    fn deref(&self) -> &str {
+++        &self.0
+++    }
+++}
+++
+++#[cfg(not(feature = "gpui"))]
+++impl From<&str> for SharedString {
+++    fn from(value: &str) -> Self {
+++        Self(std::rc::Rc::from(value))
+++    }
+++}
+++
+++#[cfg(not(feature = "gpui"))]
+++impl From<String> for SharedString {
+++    fn from(value: String) -> Self {
+++        Self(std::rc::Rc::from(value.as_str()))
+++    }
+++}
+++
+++#[cfg(not(feature = "gpui"))]
+++impl fmt::Display for SharedString {
+++    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+++        formatter.write_str(&self.0)
+++    }
+++}
+++
+++#[cfg(not(feature = "gpui"))]
+++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+++pub enum Axis {
+++    Horizontal,
+++    Vertical,
+++}
+++
+++#[cfg(not(feature = "gpui"))]
+++#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
+++pub struct Pixels(pub f32);
+++
+++#[cfg(not(feature = "gpui"))]
+++impl From<Pixels> for f32 {
+++    fn from(value: Pixels) -> f32 {
+++        value.0
+++    }
+++}
+++
+++#[cfg(not(feature = "gpui"))]
+++#[derive(Clone, Copy, Debug, Default, PartialEq)]
+++pub struct Size<T> {
+++    pub width: T,
+++    pub height: T,
+++}
+++
+++#[cfg(not(feature = "gpui"))]
+++#[derive(Clone, Copy, Debug, Default, PartialEq)]
+++pub struct Hsla {
+++    pub h: f32,
+++    pub s: f32,
+++    pub l: f32,
+++    pub a: f32,
+++}
+++
+++/// Registered-component identity, shared by spec and registry.
+++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+++pub struct ComponentId(u32);
+++
+++impl ComponentId {
+++    pub fn new(raw: u32) -> Self {
+++        Self(raw)
+++    }
+++    pub fn as_u32(self) -> u32 {
+++        self.0
+++    }
+++}
+++
+++/// Opaque adapter payload carried through a description.
+++#[derive(Clone)]
+++pub struct ComponentPayload(Arc<dyn Any + Send + Sync>);
+++
+++impl ComponentPayload {
+++    pub fn new<T: Any + Send + Sync>(value: T) -> Self {
+++        Self(Arc::new(value))
+++    }
+++    pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
+++        self.0.downcast_ref()
+++    }
+++}
+++
+++impl fmt::Debug for ComponentPayload {
+++    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+++        formatter.debug_tuple("ComponentPayload").finish()
+++    }
+++}
+++
+++impl PartialEq for ComponentPayload {
+++    fn eq(&self, other: &Self) -> bool {
+++        Arc::ptr_eq(&self.0, &other.0)
+++    }
+++}
+++
+++/// One recorded registered-component method call.
+++#[derive(Clone, Debug, PartialEq)]
+++pub struct RecordedComponentMethod {
+++    name: &'static str,
+++    payload: ComponentPayload,
+++}
+++
+++impl RecordedComponentMethod {
+++    pub(crate) fn new(name: &'static str, payload: ComponentPayload) -> Self {
+++        Self { name, payload }
+++    }
+++    pub fn name(&self) -> &'static str {
+++        self.name
+++    }
+++    pub fn payload(&self) -> &ComponentPayload {
+++        &self.payload
+++    }
+++}
+++
+++/// Application incarnation identity (moved from runtime.rs so
+++/// semantic modules can name it headless).
+++pub(crate) struct ApplicationGeneration {
+++    id: u64,
+++    active: std::cell::Cell<bool>,
+++    pub(crate) close_deadline: std::cell::Cell<Option<std::time::Instant>>,
+++}
+++
+++impl ApplicationGeneration {
+++    pub(crate) fn new(id: u64) -> std::rc::Rc<Self> {
+++        std::rc::Rc::new(Self {
+++            id,
+++            active: std::cell::Cell::new(true),
+++            close_deadline: std::cell::Cell::new(None),
+++        })
+++    }
+++    pub(crate) fn id(&self) -> u64 {
+++        self.id
+++    }
+++    pub(crate) fn is_active(&self) -> bool {
+++        self.active.get()
+++    }
+++    pub(crate) fn retire(&self) {
+++        tracing::trace!(
+++            application_generation = self.id,
+++            "retiring shell application generation"
+++        );
+++        self.active.set(false);
+++    }
+++}
+++
+++/// Debug name for a nullary style index. GPUI builds use the
+++/// reflection table; headless has no table, so it says so.
+++pub(crate) fn nullary_style_name(index: u16) -> String {
+++    #[cfg(feature = "gpui")]
+++    {
+++        crate::style::nullary_name(index).to_string()
+++    }
+++    #[cfg(not(feature = "gpui"))]
+++    {
+++        format!("<headless style {index}>")
+++    }
+++}
++diff --git a/vendor/herdr-shell/src/headless_runtime.rs b/vendor/herdr-shell/src/headless_runtime.rs
++new file mode 100644
++index 0000000..7481957
++--- /dev/null
+++++ b/vendor/herdr-shell/src/headless_runtime.rs
++@@ -0,0 +1,553 @@
+++//! Headless QuickJS runtime seam (refs #193 PR2).
+++//!
+++//! This is the first runtime slice that runs a real herdr-app-style
+++//! mod without GPUI: QuickJS loads the module, a `View` subclass
+++//! renders through a small explicit builder surface, and the result
+++//! is recorded into the upstream semantic [`SpecArena`] and frozen
+++//! as a [`RenderSnapshot`]. Click dispatch goes through the
+++//! snapshot generation's callback table; `cx.notify()` re-renders.
+++//!
+++//! Honest scope: only the builder/theme surface implemented in the
+++//! prelude below exists. Unknown modules, exports, methods, theme
+++//! tokens, async render/init/handlers, and stale callback ids are
+++//! errors, never silent no-ops. Engine/materialize/typings remain
+++//! cfg'd out; this seam is where they attach next.
+++
+++use std::{
+++    cell::Cell,
+++    collections::HashMap,
+++    rc::Rc,
+++    time::{Duration, Instant},
+++};
+++
+++use anyhow::{anyhow, bail, Result};
+++use rquickjs::CatchResultExt;
+++use serde_json::Value as Json;
+++use smallvec::SmallVec;
+++
+++use crate::{
+++    snapshot::RenderSnapshot,
+++    spec::{CallbackId, Component, SpecArena, SpecId, SpecOp},
+++    value::Bridged,
+++};
+++
+++const LOAD_BUDGET: Duration = Duration::from_millis(1000);
+++const CLICK_BUDGET: Duration = Duration::from_millis(250);
+++const MAX_JOBS: usize = 1000;
+++const JS_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
+++const JS_STACK_LIMIT: usize = 1024 * 1024;
+++const MAX_SOURCE: usize = 1024 * 1024;
+++const MAX_TREE_JSON: usize = 4 * 1024 * 1024;
+++
+++const PRELUDE: &str = r##"
+++globalThis.__headless = (() => {
+++  const state = { view: null, dirty: false, handlers: new Map(), pending: null, renders: 0 };
+++  const cx = { notify() { state.dirty = true; } };
+++  const themeTokens = Object.freeze({
+++    background: "#101216", raised: "#1c1f26", foreground: "#e6e8ee",
+++    muted: "#9aa3b2", accent: "#7cc7ff", blocked: "#ff7a7a",
+++    working: "#ffd479", hover: "#262b36", border: "#2c313c",
+++  });
+++  function theme() { return themeTokens; }
+++  function needNumber(name, v) {
+++    if (typeof v !== "number" || !Number.isFinite(v)) throw new TypeError(name + " expects a finite number");
+++    return v;
+++  }
+++  function needColor(name, v) {
+++    if (typeof v !== "string" || !/^#[0-9a-fA-F]{3,8}$/.test(v)) throw new TypeError(name + " expects a #hex color (theme token missing?)");
+++    return v;
+++  }
+++  class El {
+++    constructor(kind, id) {
+++      this.kind = kind; this.id = id || null;
+++      this.props = {}; this.children = []; this.handler = null;
+++    }
+++    child(c) {
+++      if (typeof c === "string" || typeof c === "number") this.children.push({kind:"text", text:String(c), props:{}, children:[]});
+++      else if (c instanceof El) this.children.push(c);
+++      else throw new TypeError("child expects string, number, or element");
+++      return this;
+++    }
+++    children(list) {
+++      if (!Array.isArray(list)) throw new TypeError("children expects an array");
+++      for (const c of list) this.child(c);
+++      return this;
+++    }
+++    p(v){ this.props.p = needNumber("p", v); return this; }
+++    px(v){ this.props.px = needNumber("px", v); return this; }
+++    py(v){ this.props.py = needNumber("py", v); return this; }
+++    gap(v){ this.props.gap = needNumber("gap", v); return this; }
+++    size(v){ this.props.size = needNumber("size", v); return this; }
+++    text_size(v){ this.props.text_size = needNumber("text_size", v); return this; }
+++    rounded(v){ this.props.rounded = needNumber("rounded", v); return this; }
+++    bg(v){ this.props.bg = needColor("bg", v); return this; }
+++    text_color(v){ this.props.text_color = needColor("text_color", v); return this; }
+++    font_semibold(){ this.props.font_semibold = true; return this; }
+++    flex_1(){ this.props.flex_1 = true; return this; }
+++    flex_none(){ this.props.flex_none = true; return this; }
+++    truncate(){ this.props.truncate = true; return this; }
+++    items_center(){ this.props.items_center = true; return this; }
+++    cursor_pointer(){ this.props.cursor_pointer = true; return this; }
+++    hover(fn){
+++      if (typeof fn !== "function") throw new TypeError("hover expects a function");
+++      const probe = new El("hover-probe"); fn(probe);
+++      this.props.hover = probe.props; return this;
+++    }
+++    when(cond, fn){
+++      if (typeof fn !== "function") throw new TypeError("when expects a function");
+++      if (cond) fn(this);
+++      return this;
+++    }
+++    on_click(fn){
+++      if (typeof fn !== "function") throw new TypeError("on_click expects a function");
+++      if (this.handler) throw new Error("duplicate on_click on " + (this.id || this.kind));
+++      this.handler = fn; return this;
+++    }
+++    toJSON(){
+++      const out = {kind:this.kind, props:this.props, children:this.children.map(c => c.toJSON ? c.toJSON() : c)};
+++      if (this.id) out.id = this.id;
+++      if (this.text !== undefined) out.text = this.text;
+++      if (this.handler) out.on_click = this.id;
+++      return out;
+++    }
+++  }
+++  class View {
+++    constructor(props){ this.props = props || {}; }
+++    render(){ throw new Error("View subclass must implement render(cx)"); }
+++  }
+++  const div = () => new El("div");
+++  const v_flex = () => new El("v_flex");
+++  const h_flex = () => new El("h_flex");
+++  const Button = { new(id){
+++    if (typeof id !== "string" || !id) throw new TypeError("Button.new expects a non-empty string id");
+++    return new El("Button", id);
+++  }};
+++  function collectHandlers(node, map){
+++    if (node.handler) {
+++      if (!node.id) throw new Error("on_click element needs an id for headless dispatch");
+++      if (map.has(node.id)) throw new Error("duplicate button id " + node.id);
+++      map.set(node.id, node.handler);
+++    }
+++    for (const c of node.children) if (c instanceof El) collectHandlers(c, map);
+++  }
+++  function renderOnce(){
+++    state.renders++;
+++    const tree = state.view.render(cx);
+++    if (tree && typeof tree.then === "function") throw new Error("async render unsupported in headless runtime");
+++    if (!(tree instanceof El)) throw new TypeError("render(cx) must return an element");
+++    const pending = new Map();
+++    collectHandlers(tree, pending);
+++    const json = JSON.stringify(tree);
+++    state.pending = pending;
+++    return json;
+++  }
+++  return {
+++    View, div, v_flex, h_flex, Button, theme,
+++    mount(DefaultExport){
+++      if (typeof DefaultExport !== "function" || !(DefaultExport.prototype instanceof View))
+++        throw new Error("headless runtime expects a default-exported View subclass");
+++      state.view = new DefaultExport({});
+++      if (state.view.init) {
+++        const r = state.view.init({}, cx);
+++        if (r && typeof r.then === "function") throw new Error("async init unsupported in headless runtime");
+++      }
+++      state.dirty = false;
+++      const json = renderOnce();
+++      state.handlers = state.pending; state.pending = null;
+++      return json;
+++    },
+++    click(id){
+++      const fn = state.handlers.get(id);
+++      if (!fn) throw new Error("no handler " + JSON.stringify(id) + " in current generation");
+++      state.dirty = false;
+++      const event = {click_count:1, modifiers:{shift:false,control:false,alt:false,platform:false,function:false}};
+++      const r = fn(event, cx);
+++      if (r && typeof r.then === "function") throw new Error("async handler unsupported in headless runtime");
+++      if (!state.dirty) return JSON.stringify({rerendered:false});
+++      let json = null;
+++      for (let i = 0; i < 8 && state.dirty; i++) {
+++        state.dirty = false;
+++        json = renderOnce();
+++      }
+++      if (state.dirty) throw new Error("notify loop exceeded 8 renders");
+++      state.handlers = state.pending; state.pending = null;
+++      return JSON.stringify({rerendered:true, tree:JSON.parse(json)});
+++    },
+++    renders(){ return state.renders; },
+++  };
+++})();
+++"##;
+++
+++const GPUI_KIT_MODULE: &str = "export const View = globalThis.__headless.View; export const div = globalThis.__headless.div;";
+++const GPUI_BASE_MODULE: &str = "export const v_flex = globalThis.__headless.v_flex; export const h_flex = globalThis.__headless.h_flex; export const Button = globalThis.__headless.Button;";
+++const HERDR_MODULE: &str = "export const theme = globalThis.__headless.theme;";
+++
+++struct Resolver;
+++impl rquickjs::loader::Resolver for Resolver {
+++    fn resolve<'js>(
+++        &mut self,
+++        _ctx: &rquickjs::Ctx<'js>,
+++        base: &str,
+++        name: &str,
+++        _attributes: Option<rquickjs::loader::ImportAttributes<'js>>,
+++    ) -> rquickjs::Result<String> {
+++        match name {
+++            "gpui-kit" | "gpui-base" | "herdr" => Ok(name.to_string()),
+++            _ => Err(rquickjs::Error::new_resolving_message(
+++                base,
+++                name,
+++                format!(
+++                    "unknown module \"{name}\" in headless runtime; available: \"gpui-kit\", \"gpui-base\", \"herdr\" (relative imports unsupported in this seam)"
+++                ),
+++            )),
+++        }
+++    }
+++}
+++
+++struct Loader;
+++impl rquickjs::loader::Loader for Loader {
+++    fn load<'js>(
+++        &mut self,
+++        ctx: &rquickjs::Ctx<'js>,
+++        name: &str,
+++        _attributes: Option<rquickjs::loader::ImportAttributes<'js>>,
+++    ) -> rquickjs::Result<rquickjs::Module<'js, rquickjs::module::Declared>> {
+++        let source = match name {
+++            "gpui-kit" => GPUI_KIT_MODULE,
+++            "gpui-base" => GPUI_BASE_MODULE,
+++            "herdr" => HERDR_MODULE,
+++            _ => {
+++                return Err(rquickjs::Error::new_loading_message(
+++                    name,
+++                    "unknown module in headless runtime",
+++                ))
+++            }
+++        };
+++        rquickjs::Module::declare(ctx.clone(), name, source)
+++    }
+++}
+++
+++/// Host context seam: what the adapter supplies instead of GPUI
+++/// `Window`/`App`. Today: identity + callback retirement hook.
+++#[derive(Clone, Default)]
+++pub struct HeadlessHost {
+++    pub name: String,
+++}
+++
+++/// One headless mod runtime: QuickJS + spec/snapshot + callbacks.
+++pub struct HeadlessRuntime {
+++    // Context before runtime: drop order matters to QuickJS.
+++    context: rquickjs::Context,
+++    runtime: rquickjs::Runtime,
+++    deadline: Rc<Cell<Option<Instant>>>,
+++    generation: u64,
+++    callbacks: HashMap<String, CallbackId>,
+++    next_callback: CallbackId,
+++    retired: Rc<Cell<u64>>,
+++    snapshot: Option<RenderSnapshot>,
+++    pub host: HeadlessHost,
+++}
+++
+++impl HeadlessRuntime {
+++    pub fn new(host: HeadlessHost) -> Result<Self> {
+++        let runtime = rquickjs::Runtime::new().map_err(|e| anyhow!("quickjs runtime: {e}"))?;
+++        runtime.set_memory_limit(JS_MEMORY_LIMIT);
+++        runtime.set_max_stack_size(JS_STACK_LIMIT);
+++        let deadline = Rc::new(Cell::new(None));
+++        let handler_deadline = deadline.clone();
+++        runtime.set_interrupt_handler(Some(Box::new(move || {
+++            handler_deadline
+++                .get()
+++                .map(|d| Instant::now() >= d)
+++                .unwrap_or(false)
+++        })));
+++        runtime.set_loader(Resolver, Loader);
+++        let context =
+++            rquickjs::Context::full(&runtime).map_err(|e| anyhow!("quickjs context: {e}"))?;
+++        context
+++            .with(|ctx| quickjs_jit_stdlib::init(&ctx))
+++            .map_err(|e| anyhow!("quickjs stdlib init: {e}"))?;
+++        let this = Self {
+++            context,
+++            runtime,
+++            deadline,
+++            generation: 0,
+++            callbacks: HashMap::new(),
+++            next_callback: 1,
+++            retired: Rc::new(Cell::new(0)),
+++            snapshot: None,
+++            host,
+++        };
+++        this.set_deadline(LOAD_BUDGET);
+++        this.eval_unit(PRELUDE)?;
+++        Ok(this)
+++    }
+++
+++    fn set_deadline(&self, budget: Duration) {
+++        self.deadline.set(Some(Instant::now() + budget));
+++    }
+++
+++    fn eval_unit(&self, code: &str) -> Result<()> {
+++        self.context.with(|ctx| {
+++            ctx.eval::<(), _>(code)
+++                .catch(&ctx)
+++                .map_err(|e| anyhow!("headless JS error: {e}"))
+++        })
+++    }
+++
+++    fn eval_string(&self, code: &str) -> Result<String> {
+++        self.context.with(|ctx| {
+++            ctx.eval::<String, _>(code)
+++                .catch(&ctx)
+++                .map_err(|e| anyhow!("headless JS error: {e}"))
+++        })
+++    }
+++
+++    fn pump_jobs(&self) -> Result<()> {
+++        for _ in 0..MAX_JOBS {
+++            match self.runtime.execute_pending_job() {
+++                Ok(true) => {}
+++                Ok(false) => return Ok(()),
+++                Err(e) => bail!("headless JS job error: {e:?}"),
+++            }
+++        }
+++        bail!("headless JS job budget exceeded ({MAX_JOBS})")
+++    }
+++
+++    /// Load a mod module source and render its first snapshot.
+++    pub fn load(&mut self, name: &str, source: &str) -> Result<RenderSnapshot> {
+++        if source.len() > MAX_SOURCE {
+++            bail!("mod source exceeds {MAX_SOURCE} bytes");
+++        }
+++        self.set_deadline(LOAD_BUDGET);
+++        self.context.with(|ctx| -> Result<()> {
+++            let module = rquickjs::Module::declare(ctx.clone(), name, source)
+++                .catch(&ctx)
+++                .map_err(|e| anyhow!("headless JS error: {e}"))?;
+++            let (module, promise) = module
+++                .eval()
+++                .catch(&ctx)
+++                .map_err(|e| anyhow!("headless JS error: {e}"))?;
+++            let ns = module
+++                .namespace()
+++                .catch(&ctx)
+++                .map_err(|e| anyhow!("headless JS error: {e}"))?;
+++            ctx.globals()
+++                .set("__headless_ns", ns)
+++                .catch(&ctx)
+++                .map_err(|e| anyhow!("headless JS error: {e}"))?;
+++            ctx.globals()
+++                .set("__headless_promise", promise)
+++                .catch(&ctx)
+++                .map_err(|e| anyhow!("headless JS error: {e}"))?;
+++            ctx.eval::<(), _>(
+++                "globalThis.__headless_module = {done:false,error:null};\
+++                 globalThis.__headless_promise.then(\
+++                   () => { globalThis.__headless_module.done = true; },\
+++                   (e) => { globalThis.__headless_module.done = true;\
+++                            globalThis.__headless_module.error = String(e) + ((e && e.stack) ? '\\n' + e.stack : ''); });",
+++            )
+++            .catch(&ctx)
+++            .map_err(|e| anyhow!("headless JS error: {e}"))?;
+++            Ok(())
+++        })?;
+++        self.pump_jobs()?;
+++        let status = self.eval_string(
+++            "JSON.stringify({done:globalThis.__headless_module.done,error:globalThis.__headless_module.error})",
+++        )?;
+++        let status: Json = serde_json::from_str(&status)?;
+++        if status["done"] != Json::Bool(true) {
+++            bail!("async module load unsupported in headless runtime");
+++        }
+++        if let Some(error) = status["error"].as_str() {
+++            bail!("headless JS error: {error}");
+++        }
+++        let tree_json = self.eval_string(
+++            "globalThis.__headless.mount(globalThis.__headless_ns.default)",
+++        )?;
+++        self.freeze(tree_json)
+++    }
+++
+++    /// Dispatch a click to the current generation's handler.
+++    pub fn click(&mut self, button_id: &str) -> Result<RenderSnapshot> {
+++        if !self.callbacks.contains_key(button_id) {
+++            bail!(
+++                "no handler {button_id:?} in generation {}",
+++                self.generation
+++            );
+++        }
+++        self.set_deadline(CLICK_BUDGET);
+++        let id_json = serde_json::to_string(button_id)?;
+++        let out = self.eval_string(&format!("globalThis.__headless.click({id_json})"))?;
+++        self.pump_jobs()?;
+++        let out: Json = serde_json::from_str(&out)?;
+++        if out["rerendered"] != Json::Bool(true) {
+++            return self
+++                .snapshot
+++                .clone()
+++                .ok_or_else(|| anyhow!("click before load"));
+++        }
+++        let tree_json = serde_json::to_string(&out["tree"])?;
+++        self.freeze(tree_json)
+++    }
+++
+++    pub fn snapshot(&self) -> Option<RenderSnapshot> {
+++        self.snapshot.clone()
+++    }
+++
+++    pub fn generation(&self) -> u64 {
+++        self.generation
+++    }
+++
+++    pub fn retired_generations(&self) -> u64 {
+++        self.retired.get()
+++    }
+++
+++    pub fn renders(&self) -> Result<u32> {
+++        self.set_deadline(CLICK_BUDGET);
+++        Ok(self
+++            .eval_string("String(globalThis.__headless.renders())")?
+++            .parse()?)
+++    }
+++
+++    fn freeze(&mut self, tree_json: String) -> Result<RenderSnapshot> {
+++        if tree_json.len() > MAX_TREE_JSON {
+++            bail!("render tree exceeds {MAX_TREE_JSON} bytes");
+++        }
+++        let tree: Json = serde_json::from_str(&tree_json)?;
+++        let mut arena = SpecArena::new();
+++        let mut callbacks = HashMap::new();
+++        let root = self.record(&mut arena, &tree, &mut callbacks)?;
+++        self.generation += 1;
+++        let generation = self.generation;
+++        let retired = self.retired.clone();
+++        let snapshot = RenderSnapshot::new_headless(
+++            generation,
+++            root,
+++            arena,
+++            Some(Rc::new(move |_gen| retired.set(retired.get() + 1))),
+++        );
+++        self.callbacks = callbacks;
+++        self.snapshot = Some(snapshot.clone());
+++        Ok(snapshot)
+++    }
+++
+++    fn record(
+++        &mut self,
+++        arena: &mut SpecArena,
+++        node: &Json,
+++        callbacks: &mut HashMap<String, CallbackId>,
+++    ) -> Result<SpecId> {
+++        let kind = node["kind"]
+++            .as_str()
+++            .ok_or_else(|| anyhow!("render node missing kind"))?;
+++        let component = match kind {
+++            "div" => Component::Div,
+++            "v_flex" => Component::VFlex,
+++            "h_flex" => Component::HFlex,
+++            "text" => Component::Text(
+++                node["text"].as_str().unwrap_or_default().to_string(),
+++            ),
+++            "Button" => Component::Button(
+++                node["id"]
+++                    .as_str()
+++                    .ok_or_else(|| anyhow!("Button node missing id"))?
+++                    .to_string(),
+++            ),
+++            other => bail!("unsupported element kind {other:?} in headless runtime"),
+++        };
+++        let id = arena.push(component);
+++        if let Some(props) = node["props"].as_object() {
+++            for (name, value) in props {
+++                let bridged = match value {
+++                    Json::Number(n) => Bridged::Number(n.as_f64().unwrap_or_default()),
+++                    Json::String(s) => Bridged::Str(s.clone()),
+++                    Json::Bool(b) => Bridged::Bool(*b),
+++                    Json::Object(_) => Bridged::Str(value.to_string()),
+++                    _ => bail!("unsupported prop {name:?} value in headless runtime"),
+++                };
+++                // Method names are a closed set from the prelude;
+++                // leak is bounded by that set, matching SpecOp's
+++                // &'static str contract.
+++                let name: &'static str = match name.as_str() {
+++                    "p" => "p",
+++                    "px" => "px",
+++                    "py" => "py",
+++                    "gap" => "gap",
+++                    "size" => "size",
+++                    "text_size" => "text_size",
+++                    "rounded" => "rounded",
+++                    "bg" => "bg",
+++                    "text_color" => "text_color",
+++                    "font_semibold" => "font_semibold",
+++                    "flex_1" => "flex_1",
+++                    "flex_none" => "flex_none",
+++                    "truncate" => "truncate",
+++                    "items_center" => "items_center",
+++                    "cursor_pointer" => "cursor_pointer",
+++                    "hover" => "hover",
+++                    other => bail!("unsupported prop {other:?} in headless runtime"),
+++                };
+++                let mut args = SmallVec::new();
+++                args.push(bridged);
+++                arena
+++                    .push_op(id, SpecOp::ParamStyle(name, args))
+++                    .map_err(|e| anyhow!("spec record: {e:?}"))?;
+++            }
+++        }
+++        if let Some(button_id) = node["on_click"].as_str() {
+++            let callback = self.next_callback;
+++            self.next_callback += 1;
+++            callbacks.insert(button_id.to_string(), callback);
+++            arena
+++                .push_op(id, SpecOp::Callback("on_click", callback))
+++                .map_err(|e| anyhow!("spec record: {e:?}"))?;
+++        }
+++        if let Some(children) = node["children"].as_array() {
+++            for child in children {
+++                let child_id = self.record(arena, child, callbacks)?;
+++                arena
+++                    .attach(id, child_id)
+++                    .map_err(|e| anyhow!("spec attach: {e:?}"))?;
+++            }
+++        }
+++        Ok(id)
+++    }
+++}
+++
+++#[cfg(test)]
+++mod tests {
+++    use super::*;
+++
+++    const COUNTER: &str = include_str!("../../../mods/example-counter/mod.js");
+++
+++    #[test]
+++    fn counter_mod_renders_and_clicks_headless() {
+++        let mut rt = HeadlessRuntime::new(HeadlessHost::default()).unwrap();
+++        let snap = rt.load("example-counter/mod.js", COUNTER).unwrap();
+++        let tree = snap.debug_tree();
+++        assert!(tree.contains("counter"), "{tree}");
+++        assert!(tree.contains("0 click(s) this session"), "{tree}");
+++        let snap = rt.click("counter-inc").unwrap();
+++        assert!(snap.debug_tree().contains("1 click(s) this session"));
+++        let snap = rt.click("counter-inc").unwrap();
+++        assert!(snap.debug_tree().contains("2 click(s) this session"));
+++        let snap = rt.click("counter-reset").unwrap();
+++        let tree = snap.debug_tree();
+++        assert!(tree.contains("3 click(s) this session"), "{tree}");
+++        assert_eq!(rt.generation(), 4);
+++    }
+++
+++    #[test]
+++    fn unknown_module_and_stale_click_error_honestly() {
+++        let mut rt = HeadlessRuntime::new(HeadlessHost::default()).unwrap();
+++        let err = rt
+++            .load("bad.js", "import { x } from \"nope\"; export default class V {}")
+++            .unwrap_err()
+++            .to_string();
+++        assert!(err.contains("unknown module"), "{err}");
+++        let mut rt = HeadlessRuntime::new(HeadlessHost::default()).unwrap();
+++        rt.load("example-counter/mod.js", COUNTER).unwrap();
+++        assert!(rt.click("nope").unwrap_err().to_string().contains("no handler"));
+++    }
+++}
++diff --git a/vendor/herdr-shell/src/lib.rs b/vendor/herdr-shell/src/lib.rs
++index 1cd072b..2d9b777 100644
++--- a/vendor/herdr-shell/src/lib.rs
+++++ b/vendor/herdr-shell/src/lib.rs
++@@ -12,6 +12,8 @@
++ //! With `--features gpui`, the original upstream crate root
++ //! (`lib_gpui.rs`) is included unchanged.
++ 
+++pub mod core_types;
+++
++ #[cfg(feature = "gpui")]
++ include!("lib_gpui.rs");
++ 
++@@ -29,6 +31,17 @@ pub mod policy;
++ pub(crate) mod process;
++ #[cfg(not(feature = "gpui"))]
++ pub(crate) mod storage;
+++#[cfg(not(feature = "gpui"))]
+++#[allow(dead_code)] // semantic layer ahead of materializer
+++pub mod snapshot;
+++#[cfg(not(feature = "gpui"))]
+++#[allow(dead_code)] // semantic layer ahead of materializer
+++pub mod spec;
+++#[cfg(not(feature = "gpui"))]
+++#[allow(dead_code)] // semantic layer ahead of materializer
+++pub mod value;
+++#[cfg(all(not(feature = "gpui"), feature = "quickjs"))]
+++pub mod headless_runtime;
++ 
++ #[cfg(not(feature = "gpui"))]
++ pub use anyhow;
++@@ -42,6 +55,10 @@ pub use host_modules::{
++ };
++ #[cfg(not(feature = "gpui"))]
++ pub use metrics::RuntimeMetrics;
+++#[cfg(not(feature = "gpui"))]
+++pub use core_types::{ComponentId, ComponentPayload, EntityHandle, RecordedComponentMethod};
+++#[cfg(not(feature = "gpui"))]
+++pub use snapshot::RenderSnapshot;
++ 
++ #[cfg(not(feature = "gpui"))]
++ pub fn set_capabilities(capabilities: Capabilities) {
++diff --git a/vendor/herdr-shell/src/runtime.rs b/vendor/herdr-shell/src/runtime.rs
++index b93d40b..f3393d3 100644
++--- a/vendor/herdr-shell/src/runtime.rs
+++++ b/vendor/herdr-shell/src/runtime.rs
++@@ -198,37 +198,7 @@ Applications found below this directory:",
++ /// code belongs to. Reload keeps the policy but replaces this identity. The
++ /// explicit liveness bit lets every retained entry point reject work from a
++ /// superseded or rolled-back incarnation without guessing from creation time.
++-pub(crate) struct ApplicationGeneration {
++-    id: u64,
++-    active: Cell<bool>,
++-    pub(crate) close_deadline: Cell<Option<std::time::Instant>>,
++-}
++-
++-impl ApplicationGeneration {
++-    pub(crate) fn new(id: u64) -> Rc<Self> {
++-        Rc::new(Self {
++-            id,
++-            active: Cell::new(true),
++-            close_deadline: Cell::new(None),
++-        })
++-    }
++-
++-    pub(crate) fn id(&self) -> u64 {
++-        self.id
++-    }
++-
++-    pub(crate) fn is_active(&self) -> bool {
++-        self.active.get()
++-    }
++-
++-    pub(crate) fn retire(&self) {
++-        tracing::trace!(
++-            application_generation = self.id,
++-            "retiring shell application generation"
++-        );
++-        self.active.set(false);
++-    }
++-}
+++pub(crate) use crate::core_types::ApplicationGeneration;
++ 
++ /// A script callback together with the view it was registered from. The view is
++ /// what a later notify has to reach.
++diff --git a/vendor/herdr-shell/src/snapshot.rs b/vendor/herdr-shell/src/snapshot.rs
++index f13b7cc..7fc4fb2 100644
++--- a/vendor/herdr-shell/src/snapshot.rs
+++++ b/vendor/herdr-shell/src/snapshot.rs
++@@ -48,12 +48,13 @@
++ //! repaints through script. [`crate::materialize`] states the exception in
++ //! full, along with the three things that confine it.
++ 
++-use std::rc::{Rc, Weak};
+++use std::rc::Rc;
+++#[cfg(feature = "gpui")]
+++use std::rc::Weak;
++ 
++-use crate::{
++-    engine::ShellRuntime,
++-    spec::{SpecArena, SpecId, StructureFingerprint},
++-};
+++use crate::spec::{SpecArena, SpecId, StructureFingerprint};
+++#[cfg(feature = "gpui")]
+++use crate::engine::ShellRuntime;
++ 
++ /// One frozen description of a script view's interface.
++ ///
++@@ -72,18 +73,48 @@ struct SnapshotInner {
++     arena: SpecArena,
++     /// Weak so a snapshot never keeps the VM alive; a snapshot outliving its
++     /// runtime has nothing to retire, and says so by failing to upgrade.
+++    #[cfg(feature = "gpui")]
++     runtime: Weak<ShellRuntime>,
++-    application: Option<Rc<crate::runtime::ApplicationGeneration>>,
+++    #[cfg(feature = "gpui")]
+++    application: Option<Rc<crate::core_types::ApplicationGeneration>>,
+++    #[cfg(feature = "gpui")]
++     view: Option<gpui::WeakEntity<crate::ScriptView>>,
+++    /// Headless owner seam: retire this generation's callbacks on drop.
+++    #[cfg(not(feature = "gpui"))]
+++    retire: Option<Rc<dyn Fn(u64)>>,
++ }
++ 
++ impl RenderSnapshot {
+++    /// Headless constructor: no GPUI runtime/view owner. `retire`
+++    /// is called once with the generation when the snapshot drops.
+++    #[cfg(not(feature = "gpui"))]
+++    pub fn new_headless(
+++        generation: u64,
+++        root: SpecId,
+++        arena: SpecArena,
+++        retire: Option<Rc<dyn Fn(u64)>>,
+++    ) -> Self {
+++        Self {
+++            inner: Rc::new(SnapshotInner {
+++                generation,
+++                root,
+++                arena,
+++                retire,
+++            }),
+++        }
+++    }
+++
+++    pub fn generation(&self) -> u64 {
+++        self.inner.generation
+++    }
+++
+++    #[cfg(feature = "gpui")]
++     pub(crate) fn new(
++         runtime: &Rc<ShellRuntime>,
++         generation: u64,
++         root: SpecId,
++         arena: SpecArena,
++-        application: Option<Rc<crate::runtime::ApplicationGeneration>>,
+++        application: Option<Rc<crate::core_types::ApplicationGeneration>>,
++         view: Option<gpui::WeakEntity<crate::ScriptView>>,
++     ) -> Self {
++         Self {
++@@ -98,10 +129,11 @@ impl RenderSnapshot {
++         }
++     }
++ 
+++    #[cfg(feature = "gpui")]
++     pub(crate) fn application_owner(
++         &self,
++     ) -> Option<(
++-        Rc<crate::runtime::ApplicationGeneration>,
+++        Rc<crate::core_types::ApplicationGeneration>,
++         gpui::WeakEntity<crate::ScriptView>,
++     )> {
++         Some((self.inner.application.clone()?, self.inner.view.clone()?))
++@@ -141,6 +173,7 @@ impl RenderSnapshot {
++         self.inner.arena.is_empty()
++     }
++ 
+++    #[cfg(feature = "gpui")]
++     pub(crate) fn belongs_to(&self, runtime: &Rc<ShellRuntime>) -> bool {
++         self.inner.runtime.ptr_eq(&Rc::downgrade(runtime))
++     }
++@@ -150,8 +183,13 @@ impl RenderSnapshot {
++ /// rather than to a frame or to a global render counter.
++ impl Drop for SnapshotInner {
++     fn drop(&mut self) {
+++        #[cfg(feature = "gpui")]
++         if let Some(runtime) = self.runtime.upgrade() {
++             runtime.retire_callbacks(self.generation);
++         }
+++        #[cfg(not(feature = "gpui"))]
+++        if let Some(retire) = &self.retire {
+++            retire(self.generation);
+++        }
++     }
++ }
++diff --git a/vendor/herdr-shell/src/spec.rs b/vendor/herdr-shell/src/spec.rs
++index a22ebe7..a6c41b6 100644
++--- a/vendor/herdr-shell/src/spec.rs
+++++ b/vendor/herdr-shell/src/spec.rs
++@@ -15,7 +15,7 @@
++ 
++ use std::{collections::HashSet, rc::Rc};
++ 
++-use gpui::SharedString;
+++use crate::core_types::{Axis, EntityHandle, Pixels, SharedString, Size};
++ use smallvec::SmallVec;
++ 
++ use crate::HostValue;
++@@ -255,28 +255,28 @@ pub(crate) enum Component {
++     Scrollbar(String),
++     /// A text input, addressed by its entity handle rather than by an id: the
++     /// state is what identifies it, and the state outlives the description.
++-    Input(crate::entities::EntityHandle),
+++    Input(EntityHandle),
++     /// Multi-line text, addressed by its entity handle for the same reason as
++     /// [`Component::Input`]. A separate variant rather than a flag on that one,
++     /// because `TextareaState` is a different Rust type: the store cannot hand
++     /// out one where the other was asked for, and `Textarea::new` will not take
++     /// an `InputState`.
++-    Textarea(crate::entities::EntityHandle),
+++    Textarea(EntityHandle),
++     // HERDR: source-code editor element, backed by retained EditorState.
++-    Editor(crate::entities::EntityHandle),
+++    Editor(EntityHandle),
++ 
++     /// A spinbutton frame over the same `InputState` a [`Component::Input`]
++     /// holds: there is no numeric state type, only a text state carrying a
++     /// step, a range and a numeric mask. So the handle identifies it exactly as
++     /// it identifies an input, and the element carries only what a step button
++     /// looks like and what happens when one is pressed.
++-    NumberInput(crate::entities::EntityHandle),
+++    NumberInput(EntityHandle),
++     /// A fixed-length one-time code, addressed by its entity handle exactly as
++     /// [`Component::Input`] is. Unlike every other bound component, its cells
++     /// are not described by the script: base draws none, and a described cell
++     /// would be frozen at the digit the last script render saw. See
++     /// `materialize::components::otp_input`.
++-    OtpInput(crate::entities::EntityHandle),
+++    OtpInput(EntityHandle),
++     /// A vector image, loaded from the application's own directory.
++     Svg(String),
++     /// An accordion root: a group, and nothing else on screen.
++@@ -343,15 +343,15 @@ pub(crate) enum Component {
++     /// reason [`Component::Input`] is: the state is what identifies it, and it
++     /// outlives the description. It draws nothing at all — the three parts
++     /// below are the whole of what is on screen — and announces the value.
++-    Slider(crate::entities::EntityHandle),
+++    Slider(EntityHandle),
++     /// The press and drag surface of a [`Component::Slider`].
++-    SliderTrack(crate::entities::EntityHandle),
+++    SliderTrack(EntityHandle),
++     /// The groove, and the one part that records the box every pointer
++     /// position is measured against. A slider without one cannot be moved.
++-    SliderIndicator(crate::entities::EntityHandle),
+++    SliderIndicator(EntityHandle),
++     /// The knob. Its position along the axis is read from the state while it
++     /// is materialized, never described by the script.
++-    SliderThumb(crate::entities::EntityHandle),
+++    SliderThumb(EntityHandle),
++     /// One option in a radio group. It reports only *becoming* checked: base
++     /// drops the handler once the radio is checked or disabled, because a
++     /// radio cannot deselect itself.
++@@ -385,7 +385,7 @@ pub(crate) enum Component {
++     /// constructor chose. The axis is part of what the node *is*: base decides
++     /// it in `h_resizable` / `v_resizable` and every panel inside reads it, so
++     /// there is no builder to change it afterwards.
++-    Resizable(String, gpui::Axis),
+++    Resizable(String, Axis),
++     /// One pane of a [`Component::Resizable`]. It has no id of its own: base
++     /// numbers the panels by their position in the group, which is also how the
++     /// group's stored sizes are addressed.
++@@ -419,7 +419,7 @@ pub(crate) enum Component {
++     /// keyboard through. The handle is a constructor argument because base's
++     /// `DatePicker::new` requires it: a picker without one has no trigger the
++     /// keyboard can reach. It holds no date — the calendar does.
++-    DatePicker(String, crate::entities::EntityHandle),
+++    DatePicker(String, EntityHandle),
++     /// A dockable layout, addressed by its entity handle for the same reason
++     /// [`Component::Input`] is: the layout is the state, it outlives every
++     /// description, and the user changes it without a script render.
++@@ -427,7 +427,7 @@ pub(crate) enum Component {
++     /// Nothing under it is described. Its panels are entities the script handed
++     /// it, and its chrome is drawn by handlers this node carries — see
++     /// [`crate::dock`] — so the node itself is the whole of the description.
++-    DockArea(crate::entities::EntityHandle),
+++    DockArea(EntityHandle),
++     /// Where a dock's own content goes inside the chrome the script drew
++     /// around it.
++     ///
++@@ -485,22 +485,30 @@ impl RegisteredComponentSpec {
++ /// frame lease: materialization never looks the handle up again.
++ #[derive(Clone)]
++ pub struct ChildViewSpec {
++-    handle: crate::entities::EntityHandle,
+++    handle: EntityHandle,
+++    #[cfg(feature = "gpui")]
++     view: gpui::Entity<crate::view::ScriptView>,
++ }
++ 
++ impl ChildViewSpec {
+++    #[cfg(feature = "gpui")]
++     pub(crate) fn new(
++-        handle: crate::entities::EntityHandle,
+++        handle: EntityHandle,
++         view: gpui::Entity<crate::view::ScriptView>,
++     ) -> Self {
++         Self { handle, view }
++     }
++ 
++-    pub(crate) fn handle(&self) -> crate::entities::EntityHandle {
+++    #[cfg(not(feature = "gpui"))]
+++    pub fn new(handle: EntityHandle) -> Self {
+++        Self { handle }
+++    }
+++
+++    pub(crate) fn handle(&self) -> EntityHandle {
++         self.handle
++     }
++ 
+++    #[cfg(feature = "gpui")]
++     pub(crate) fn view(&self) -> &gpui::Entity<crate::view::ScriptView> {
++         &self.view
++     }
++@@ -536,8 +544,8 @@ impl PartialEq for ChildViewSpec {
++ #[derive(Clone, Debug, PartialEq)]
++ pub struct VirtualListSpec {
++     id: String,
++-    axis: gpui::Axis,
++-    sizes: Rc<Vec<gpui::Size<gpui::Pixels>>>,
+++    axis: Axis,
+++    sizes: Rc<Vec<Size<Pixels>>>,
++     get_key: CallbackId,
++     render_items: CallbackId,
++ }
++@@ -545,8 +553,8 @@ pub struct VirtualListSpec {
++ impl VirtualListSpec {
++     pub fn new(
++         id: String,
++-        axis: gpui::Axis,
++-        sizes: Rc<Vec<gpui::Size<gpui::Pixels>>>,
+++        axis: Axis,
+++        sizes: Rc<Vec<Size<Pixels>>>,
++         get_key: CallbackId,
++         render_items: CallbackId,
++     ) -> Self {
++@@ -564,12 +572,12 @@ impl VirtualListSpec {
++         &self.id
++     }
++ 
++-    pub fn axis(&self) -> gpui::Axis {
+++    pub fn axis(&self) -> Axis {
++         self.axis
++     }
++ 
++     /// One extent per item. Its length is the item count.
++-    pub fn sizes(&self) -> &Rc<Vec<gpui::Size<gpui::Pixels>>> {
+++    pub fn sizes(&self) -> &Rc<Vec<Size<Pixels>>> {
++         &self.sizes
++     }
++ 
++@@ -728,8 +736,8 @@ impl Component {
++             Component::DockContent => "dock_content",
++             // Named after the constructor rather than the type, because the
++             // axis is not a call a reader of the dump could otherwise see.
++-            Component::Resizable(_, gpui::Axis::Horizontal) => "h_resizable",
++-            Component::Resizable(_, gpui::Axis::Vertical) => "v_resizable",
+++            Component::Resizable(_, Axis::Horizontal) => "h_resizable",
+++            Component::Resizable(_, Axis::Vertical) => "v_resizable",
++             Component::ResizablePanel => "resizable_panel",
++             Component::Collapsible => "Collapsible",
++             Component::Popover(_) => "Popover",
++@@ -741,8 +749,8 @@ impl Component {
++             // Named after the constructor, as `Resizable` is: the axis is not
++             // a call a reader of the dump could otherwise see.
++             Component::VirtualList(spec) => match spec.axis() {
++-                gpui::Axis::Vertical => "v_virtual_list",
++-                gpui::Axis::Horizontal => "h_virtual_list",
+++                Axis::Vertical => "v_virtual_list",
+++                Axis::Horizontal => "h_virtual_list",
++             },
++             Component::List(spec) => match spec.kind() {
++                 ListKind::Measured => "list",
++@@ -975,7 +983,7 @@ pub(crate) struct Template {
++     /// generation lets the same release that retires an application's callbacks
++     /// and tasks drop its templates too. `None` only for a runtime that has no
++     /// application generation at all, which is a test.
++-    application: Option<Rc<crate::runtime::ApplicationGeneration>>,
+++    application: Option<Rc<crate::core_types::ApplicationGeneration>>,
++ }
++ 
++ impl Template {
++@@ -984,7 +992,7 @@ impl Template {
++         root: SpecId,
++         slots: Vec<Slot>,
++         arity: usize,
++-        application: Option<Rc<crate::runtime::ApplicationGeneration>>,
+++        application: Option<Rc<crate::core_types::ApplicationGeneration>>,
++     ) -> Self {
++         Self {
++             arena,
++@@ -998,7 +1006,7 @@ impl Template {
++     /// Whether this template belongs to the application generation given.
++     pub(crate) fn belongs_to(
++         &self,
++-        application: &Rc<crate::runtime::ApplicationGeneration>,
+++        application: &Rc<crate::core_types::ApplicationGeneration>,
++     ) -> bool {
++         self.application
++             .as_ref()
++@@ -1038,7 +1046,7 @@ pub struct SpecArena {
++     claimed: Vec<bool>,
++     /// Retained view handles already described in this snapshot. GPUI cannot
++     /// mount one entity at two positions in the same tree.
++-    mounted_views: HashSet<crate::entities::EntityHandle>,
+++    mounted_views: HashSet<EntityHandle>,
++     /// The shape of everything recorded so far. See [`StructureFingerprint`].
++     structure: u64,
++ }
++@@ -1116,7 +1124,7 @@ impl SpecArena {
++     /// come from one store and no id is reused.
++     pub(crate) fn push_dock_area(
++         &mut self,
++-        handle: crate::entities::EntityHandle,
+++        handle: EntityHandle,
++     ) -> Result<SpecId, SpecError> {
++         if !self.mounted_views.insert(handle) {
++             return Err(SpecError::DuplicateChildView);
++@@ -1399,7 +1407,7 @@ impl SpecArena {
++         for op in node.ops() {
++             match op {
++                 SpecOp::NullaryStyle(index) => {
++-                    out.push_str(&format!(" .{}", crate::style::nullary_name(*index)))
+++                    out.push_str(&format!(" .{}", crate::core_types::nullary_style_name(*index)))
++                 }
++                 SpecOp::ParamStyle(name, args) => out.push_str(&format!(" .{name}{args:?}")),
++                 SpecOp::Method("transition", args) => {
++@@ -1446,7 +1454,7 @@ impl SpecArena {
++                                 match op {
++                                     SpecOp::NullaryStyle(index) => out.push_str(&format!(
++                                         ".{}",
++-                                        crate::style::nullary_name(*index)
+++                                        crate::core_types::nullary_style_name(*index)
++                                     )),
++                                     SpecOp::ParamStyle(name, args) => {
++                                         out.push_str(&format!(".{name}{args:?}"))
++diff --git a/vendor/herdr-shell/src/value.rs b/vendor/herdr-shell/src/value.rs
++index 28e2277..bddcd70 100644
++--- a/vendor/herdr-shell/src/value.rs
+++++ b/vendor/herdr-shell/src/value.rs
++@@ -6,7 +6,7 @@
++ //! written as literals.
++ 
++ use crate::error::{Result as ShellResult, ShellError};
++-use gpui::{Hsla, Pixels, px, rgba};
+++use crate::core_types::{Hsla, Pixels};
++ use std::sync::atomic::{AtomicU32, Ordering};
++ 
++ // HERDR: one app-wide zoom applied to every pixel length a script writes, so
++@@ -23,7 +23,14 @@ pub(crate) fn pixel_scale() -> f32 {
++ }
++ 
++ pub(crate) fn scaled_px(value: f32) -> Pixels {
++-    px(value * pixel_scale())
+++    #[cfg(feature = "gpui")]
+++    {
+++        gpui::px(value * pixel_scale())
+++    }
+++    #[cfg(not(feature = "gpui"))]
+++    {
+++        Pixels(value * pixel_scale())
+++    }
++ }
++ 
++ // HERDR: the reverse, for a length handed back to a script: what it would have
++@@ -129,7 +136,35 @@ fn parse_hex(hex: &str) -> Option<Hsla> {
++         _ => return None,
++     };
++ 
++-    Some(rgba(rgba_value).into())
+++    #[cfg(feature = "gpui")]
+++    {
+++        Some(gpui::rgba(rgba_value).into())
+++    }
+++    #[cfg(not(feature = "gpui"))]
+++    {
+++        let r = ((rgba_value >> 24) & 0xff) as f32 / 255.0;
+++        let g = ((rgba_value >> 16) & 0xff) as f32 / 255.0;
+++        let b = ((rgba_value >> 8) & 0xff) as f32 / 255.0;
+++        let a = (rgba_value & 0xff) as f32 / 255.0;
+++        let max = r.max(g).max(b);
+++        let min = r.min(g).min(b);
+++        let l = (max + min) / 2.0;
+++        let (h, s) = if (max - min).abs() < f32::EPSILON {
+++            (0.0, 0.0)
+++        } else {
+++            let d = max - min;
+++            let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+++            let h = if max == r {
+++                (g - b) / d + if g < b { 6.0 } else { 0.0 }
+++            } else if max == g {
+++                (b - r) / d + 2.0
+++            } else {
+++                (r - g) / d + 4.0
+++            } / 6.0;
+++            (h, s)
+++        };
+++        Some(Hsla { h, s, l, a })
+++    }
++ }
++ 
++ /// Reads the positional arguments of a bound method.
++@@ -180,7 +215,7 @@ mod tests {
++ 
++     #[test]
++     fn number_arguments_are_pixels() {
++-        assert_eq!(Bridged::Number(12.0).as_pixels().unwrap(), px(12.));
+++        assert_eq!(f32::from(Bridged::Number(12.0).as_pixels().unwrap()), 12.0);
++     }
++ 
++     #[test]
+diff --git a/vendor/herdr-shell/README.md b/vendor/herdr-shell/README.md
+index a2f58dd..2b377c1 100644
+--- a/vendor/herdr-shell/README.md
++++ b/vendor/herdr-shell/README.md
+@@ -20,7 +20,8 @@ beside this crate and `THIRD-PARTY-NOTICES` at the repository root.
+ This copy is vendored into herdr-rtui from herdr-app
+ `crates/herdr-shell` at the pin in `UPSTREAM.toml`, with the local
+ patch stack in `patches/herdr-shell/`. hr builds it headless:
+-GPUI/JIT features off, GPUI-coupled modules cfg'd out (source kept
+-for sync, not compiled/linked). Daily upstream sync canary:
++GPUI/JIT features off; leaf + semantic spec/snapshot + headless
++QuickJS runtime seam compile, GPUI-coupled engine/materialize/
++typings cfg'd out (source kept for sync, not compiled/linked). Daily upstream sync canary:
+ `.github/workflows/upstream-sync.yml`. Do not edit this tree
+ without updating the patch stack.
+diff --git a/vendor/herdr-shell/src/core_types.rs b/vendor/herdr-shell/src/core_types.rs
+new file mode 100644
+index 0000000..11498a8
+--- /dev/null
++++ b/vendor/herdr-shell/src/core_types.rs
+@@ -0,0 +1,192 @@
++//! Renderer-neutral core types (refs #193 PR2).
++//!
++//! Semantic modules (`spec`, `snapshot`, `value`) must not name GPUI
++//! types directly: the same description arena is the seam a GPUI
++//! materializer and a Ratatui/headless adapter both consume. With
++//! `--features gpui` these are the real GPUI types, so upstream
++//! behavior is unchanged; headless they are small owned equivalents
++//! with the same shape the semantic layer uses.
++
++use std::{any::Any, fmt, sync::Arc};
++
++/// Script-visible retained-state handle. The store that owns the
++/// state is adapter-specific; the handle itself is just a number.
++pub type EntityHandle = u64;
++
++#[cfg(feature = "gpui")]
++pub use gpui::{Axis, Hsla, Pixels, SharedString, Size};
++
++#[cfg(not(feature = "gpui"))]
++#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
++pub struct SharedString(std::rc::Rc<str>);
++
++#[cfg(not(feature = "gpui"))]
++impl SharedString {
++    pub fn as_bytes(&self) -> &[u8] {
++        self.0.as_bytes()
++    }
++}
++
++#[cfg(not(feature = "gpui"))]
++impl std::ops::Deref for SharedString {
++    type Target = str;
++    fn deref(&self) -> &str {
++        &self.0
++    }
++}
++
++#[cfg(not(feature = "gpui"))]
++impl From<&str> for SharedString {
++    fn from(value: &str) -> Self {
++        Self(std::rc::Rc::from(value))
++    }
++}
++
++#[cfg(not(feature = "gpui"))]
++impl From<String> for SharedString {
++    fn from(value: String) -> Self {
++        Self(std::rc::Rc::from(value.as_str()))
++    }
++}
++
++#[cfg(not(feature = "gpui"))]
++impl fmt::Display for SharedString {
++    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
++        formatter.write_str(&self.0)
++    }
++}
++
++#[cfg(not(feature = "gpui"))]
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++pub enum Axis {
++    Horizontal,
++    Vertical,
++}
++
++#[cfg(not(feature = "gpui"))]
++#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
++pub struct Pixels(pub f32);
++
++#[cfg(not(feature = "gpui"))]
++impl From<Pixels> for f32 {
++    fn from(value: Pixels) -> f32 {
++        value.0
++    }
++}
++
++#[cfg(not(feature = "gpui"))]
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub struct Size<T> {
++    pub width: T,
++    pub height: T,
++}
++
++#[cfg(not(feature = "gpui"))]
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++pub struct Hsla {
++    pub h: f32,
++    pub s: f32,
++    pub l: f32,
++    pub a: f32,
++}
++
++/// Registered-component identity, shared by spec and registry.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++pub struct ComponentId(u32);
++
++impl ComponentId {
++    pub fn new(raw: u32) -> Self {
++        Self(raw)
++    }
++    pub fn as_u32(self) -> u32 {
++        self.0
++    }
++}
++
++/// Opaque adapter payload carried through a description.
++#[derive(Clone)]
++pub struct ComponentPayload(Arc<dyn Any + Send + Sync>);
++
++impl ComponentPayload {
++    pub fn new<T: Any + Send + Sync>(value: T) -> Self {
++        Self(Arc::new(value))
++    }
++    pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
++        self.0.downcast_ref()
++    }
++}
++
++impl fmt::Debug for ComponentPayload {
++    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
++        formatter.debug_tuple("ComponentPayload").finish()
++    }
++}
++
++impl PartialEq for ComponentPayload {
++    fn eq(&self, other: &Self) -> bool {
++        Arc::ptr_eq(&self.0, &other.0)
++    }
++}
++
++/// One recorded registered-component method call.
++#[derive(Clone, Debug, PartialEq)]
++pub struct RecordedComponentMethod {
++    name: &'static str,
++    payload: ComponentPayload,
++}
++
++impl RecordedComponentMethod {
++    pub(crate) fn new(name: &'static str, payload: ComponentPayload) -> Self {
++        Self { name, payload }
++    }
++    pub fn name(&self) -> &'static str {
++        self.name
++    }
++    pub fn payload(&self) -> &ComponentPayload {
++        &self.payload
++    }
++}
++
++/// Application incarnation identity (moved from runtime.rs so
++/// semantic modules can name it headless).
++pub(crate) struct ApplicationGeneration {
++    id: u64,
++    active: std::cell::Cell<bool>,
++    pub(crate) close_deadline: std::cell::Cell<Option<std::time::Instant>>,
++}
++
++impl ApplicationGeneration {
++    pub(crate) fn new(id: u64) -> std::rc::Rc<Self> {
++        std::rc::Rc::new(Self {
++            id,
++            active: std::cell::Cell::new(true),
++            close_deadline: std::cell::Cell::new(None),
++        })
++    }
++    pub(crate) fn id(&self) -> u64 {
++        self.id
++    }
++    pub(crate) fn is_active(&self) -> bool {
++        self.active.get()
++    }
++    pub(crate) fn retire(&self) {
++        tracing::trace!(
++            application_generation = self.id,
++            "retiring shell application generation"
++        );
++        self.active.set(false);
++    }
++}
++
++/// Debug name for a nullary style index. GPUI builds use the
++/// reflection table; headless has no table, so it says so.
++pub(crate) fn nullary_style_name(index: u16) -> String {
++    #[cfg(feature = "gpui")]
++    {
++        crate::style::nullary_name(index).to_string()
++    }
++    #[cfg(not(feature = "gpui"))]
++    {
++        format!("<headless style {index}>")
++    }
++}
+diff --git a/vendor/herdr-shell/src/headless_runtime.rs b/vendor/herdr-shell/src/headless_runtime.rs
+new file mode 100644
+index 0000000..7481957
+--- /dev/null
++++ b/vendor/herdr-shell/src/headless_runtime.rs
+@@ -0,0 +1,553 @@
++//! Headless QuickJS runtime seam (refs #193 PR2).
++//!
++//! This is the first runtime slice that runs a real herdr-app-style
++//! mod without GPUI: QuickJS loads the module, a `View` subclass
++//! renders through a small explicit builder surface, and the result
++//! is recorded into the upstream semantic [`SpecArena`] and frozen
++//! as a [`RenderSnapshot`]. Click dispatch goes through the
++//! snapshot generation's callback table; `cx.notify()` re-renders.
++//!
++//! Honest scope: only the builder/theme surface implemented in the
++//! prelude below exists. Unknown modules, exports, methods, theme
++//! tokens, async render/init/handlers, and stale callback ids are
++//! errors, never silent no-ops. Engine/materialize/typings remain
++//! cfg'd out; this seam is where they attach next.
++
++use std::{
++    cell::Cell,
++    collections::HashMap,
++    rc::Rc,
++    time::{Duration, Instant},
++};
++
++use anyhow::{anyhow, bail, Result};
++use rquickjs::CatchResultExt;
++use serde_json::Value as Json;
++use smallvec::SmallVec;
++
++use crate::{
++    snapshot::RenderSnapshot,
++    spec::{CallbackId, Component, SpecArena, SpecId, SpecOp},
++    value::Bridged,
++};
++
++const LOAD_BUDGET: Duration = Duration::from_millis(1000);
++const CLICK_BUDGET: Duration = Duration::from_millis(250);
++const MAX_JOBS: usize = 1000;
++const JS_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
++const JS_STACK_LIMIT: usize = 1024 * 1024;
++const MAX_SOURCE: usize = 1024 * 1024;
++const MAX_TREE_JSON: usize = 4 * 1024 * 1024;
++
++const PRELUDE: &str = r##"
++globalThis.__headless = (() => {
++  const state = { view: null, dirty: false, handlers: new Map(), pending: null, renders: 0 };
++  const cx = { notify() { state.dirty = true; } };
++  const themeTokens = Object.freeze({
++    background: "#101216", raised: "#1c1f26", foreground: "#e6e8ee",
++    muted: "#9aa3b2", accent: "#7cc7ff", blocked: "#ff7a7a",
++    working: "#ffd479", hover: "#262b36", border: "#2c313c",
++  });
++  function theme() { return themeTokens; }
++  function needNumber(name, v) {
++    if (typeof v !== "number" || !Number.isFinite(v)) throw new TypeError(name + " expects a finite number");
++    return v;
++  }
++  function needColor(name, v) {
++    if (typeof v !== "string" || !/^#[0-9a-fA-F]{3,8}$/.test(v)) throw new TypeError(name + " expects a #hex color (theme token missing?)");
++    return v;
++  }
++  class El {
++    constructor(kind, id) {
++      this.kind = kind; this.id = id || null;
++      this.props = {}; this.children = []; this.handler = null;
++    }
++    child(c) {
++      if (typeof c === "string" || typeof c === "number") this.children.push({kind:"text", text:String(c), props:{}, children:[]});
++      else if (c instanceof El) this.children.push(c);
++      else throw new TypeError("child expects string, number, or element");
++      return this;
++    }
++    children(list) {
++      if (!Array.isArray(list)) throw new TypeError("children expects an array");
++      for (const c of list) this.child(c);
++      return this;
++    }
++    p(v){ this.props.p = needNumber("p", v); return this; }
++    px(v){ this.props.px = needNumber("px", v); return this; }
++    py(v){ this.props.py = needNumber("py", v); return this; }
++    gap(v){ this.props.gap = needNumber("gap", v); return this; }
++    size(v){ this.props.size = needNumber("size", v); return this; }
++    text_size(v){ this.props.text_size = needNumber("text_size", v); return this; }
++    rounded(v){ this.props.rounded = needNumber("rounded", v); return this; }
++    bg(v){ this.props.bg = needColor("bg", v); return this; }
++    text_color(v){ this.props.text_color = needColor("text_color", v); return this; }
++    font_semibold(){ this.props.font_semibold = true; return this; }
++    flex_1(){ this.props.flex_1 = true; return this; }
++    flex_none(){ this.props.flex_none = true; return this; }
++    truncate(){ this.props.truncate = true; return this; }
++    items_center(){ this.props.items_center = true; return this; }
++    cursor_pointer(){ this.props.cursor_pointer = true; return this; }
++    hover(fn){
++      if (typeof fn !== "function") throw new TypeError("hover expects a function");
++      const probe = new El("hover-probe"); fn(probe);
++      this.props.hover = probe.props; return this;
++    }
++    when(cond, fn){
++      if (typeof fn !== "function") throw new TypeError("when expects a function");
++      if (cond) fn(this);
++      return this;
++    }
++    on_click(fn){
++      if (typeof fn !== "function") throw new TypeError("on_click expects a function");
++      if (this.handler) throw new Error("duplicate on_click on " + (this.id || this.kind));
++      this.handler = fn; return this;
++    }
++    toJSON(){
++      const out = {kind:this.kind, props:this.props, children:this.children.map(c => c.toJSON ? c.toJSON() : c)};
++      if (this.id) out.id = this.id;
++      if (this.text !== undefined) out.text = this.text;
++      if (this.handler) out.on_click = this.id;
++      return out;
++    }
++  }
++  class View {
++    constructor(props){ this.props = props || {}; }
++    render(){ throw new Error("View subclass must implement render(cx)"); }
++  }
++  const div = () => new El("div");
++  const v_flex = () => new El("v_flex");
++  const h_flex = () => new El("h_flex");
++  const Button = { new(id){
++    if (typeof id !== "string" || !id) throw new TypeError("Button.new expects a non-empty string id");
++    return new El("Button", id);
++  }};
++  function collectHandlers(node, map){
++    if (node.handler) {
++      if (!node.id) throw new Error("on_click element needs an id for headless dispatch");
++      if (map.has(node.id)) throw new Error("duplicate button id " + node.id);
++      map.set(node.id, node.handler);
++    }
++    for (const c of node.children) if (c instanceof El) collectHandlers(c, map);
++  }
++  function renderOnce(){
++    state.renders++;
++    const tree = state.view.render(cx);
++    if (tree && typeof tree.then === "function") throw new Error("async render unsupported in headless runtime");
++    if (!(tree instanceof El)) throw new TypeError("render(cx) must return an element");
++    const pending = new Map();
++    collectHandlers(tree, pending);
++    const json = JSON.stringify(tree);
++    state.pending = pending;
++    return json;
++  }
++  return {
++    View, div, v_flex, h_flex, Button, theme,
++    mount(DefaultExport){
++      if (typeof DefaultExport !== "function" || !(DefaultExport.prototype instanceof View))
++        throw new Error("headless runtime expects a default-exported View subclass");
++      state.view = new DefaultExport({});
++      if (state.view.init) {
++        const r = state.view.init({}, cx);
++        if (r && typeof r.then === "function") throw new Error("async init unsupported in headless runtime");
++      }
++      state.dirty = false;
++      const json = renderOnce();
++      state.handlers = state.pending; state.pending = null;
++      return json;
++    },
++    click(id){
++      const fn = state.handlers.get(id);
++      if (!fn) throw new Error("no handler " + JSON.stringify(id) + " in current generation");
++      state.dirty = false;
++      const event = {click_count:1, modifiers:{shift:false,control:false,alt:false,platform:false,function:false}};
++      const r = fn(event, cx);
++      if (r && typeof r.then === "function") throw new Error("async handler unsupported in headless runtime");
++      if (!state.dirty) return JSON.stringify({rerendered:false});
++      let json = null;
++      for (let i = 0; i < 8 && state.dirty; i++) {
++        state.dirty = false;
++        json = renderOnce();
++      }
++      if (state.dirty) throw new Error("notify loop exceeded 8 renders");
++      state.handlers = state.pending; state.pending = null;
++      return JSON.stringify({rerendered:true, tree:JSON.parse(json)});
++    },
++    renders(){ return state.renders; },
++  };
++})();
++"##;
++
++const GPUI_KIT_MODULE: &str = "export const View = globalThis.__headless.View; export const div = globalThis.__headless.div;";
++const GPUI_BASE_MODULE: &str = "export const v_flex = globalThis.__headless.v_flex; export const h_flex = globalThis.__headless.h_flex; export const Button = globalThis.__headless.Button;";
++const HERDR_MODULE: &str = "export const theme = globalThis.__headless.theme;";
++
++struct Resolver;
++impl rquickjs::loader::Resolver for Resolver {
++    fn resolve<'js>(
++        &mut self,
++        _ctx: &rquickjs::Ctx<'js>,
++        base: &str,
++        name: &str,
++        _attributes: Option<rquickjs::loader::ImportAttributes<'js>>,
++    ) -> rquickjs::Result<String> {
++        match name {
++            "gpui-kit" | "gpui-base" | "herdr" => Ok(name.to_string()),
++            _ => Err(rquickjs::Error::new_resolving_message(
++                base,
++                name,
++                format!(
++                    "unknown module \"{name}\" in headless runtime; available: \"gpui-kit\", \"gpui-base\", \"herdr\" (relative imports unsupported in this seam)"
++                ),
++            )),
++        }
++    }
++}
++
++struct Loader;
++impl rquickjs::loader::Loader for Loader {
++    fn load<'js>(
++        &mut self,
++        ctx: &rquickjs::Ctx<'js>,
++        name: &str,
++        _attributes: Option<rquickjs::loader::ImportAttributes<'js>>,
++    ) -> rquickjs::Result<rquickjs::Module<'js, rquickjs::module::Declared>> {
++        let source = match name {
++            "gpui-kit" => GPUI_KIT_MODULE,
++            "gpui-base" => GPUI_BASE_MODULE,
++            "herdr" => HERDR_MODULE,
++            _ => {
++                return Err(rquickjs::Error::new_loading_message(
++                    name,
++                    "unknown module in headless runtime",
++                ))
++            }
++        };
++        rquickjs::Module::declare(ctx.clone(), name, source)
++    }
++}
++
++/// Host context seam: what the adapter supplies instead of GPUI
++/// `Window`/`App`. Today: identity + callback retirement hook.
++#[derive(Clone, Default)]
++pub struct HeadlessHost {
++    pub name: String,
++}
++
++/// One headless mod runtime: QuickJS + spec/snapshot + callbacks.
++pub struct HeadlessRuntime {
++    // Context before runtime: drop order matters to QuickJS.
++    context: rquickjs::Context,
++    runtime: rquickjs::Runtime,
++    deadline: Rc<Cell<Option<Instant>>>,
++    generation: u64,
++    callbacks: HashMap<String, CallbackId>,
++    next_callback: CallbackId,
++    retired: Rc<Cell<u64>>,
++    snapshot: Option<RenderSnapshot>,
++    pub host: HeadlessHost,
++}
++
++impl HeadlessRuntime {
++    pub fn new(host: HeadlessHost) -> Result<Self> {
++        let runtime = rquickjs::Runtime::new().map_err(|e| anyhow!("quickjs runtime: {e}"))?;
++        runtime.set_memory_limit(JS_MEMORY_LIMIT);
++        runtime.set_max_stack_size(JS_STACK_LIMIT);
++        let deadline = Rc::new(Cell::new(None));
++        let handler_deadline = deadline.clone();
++        runtime.set_interrupt_handler(Some(Box::new(move || {
++            handler_deadline
++                .get()
++                .map(|d| Instant::now() >= d)
++                .unwrap_or(false)
++        })));
++        runtime.set_loader(Resolver, Loader);
++        let context =
++            rquickjs::Context::full(&runtime).map_err(|e| anyhow!("quickjs context: {e}"))?;
++        context
++            .with(|ctx| quickjs_jit_stdlib::init(&ctx))
++            .map_err(|e| anyhow!("quickjs stdlib init: {e}"))?;
++        let this = Self {
++            context,
++            runtime,
++            deadline,
++            generation: 0,
++            callbacks: HashMap::new(),
++            next_callback: 1,
++            retired: Rc::new(Cell::new(0)),
++            snapshot: None,
++            host,
++        };
++        this.set_deadline(LOAD_BUDGET);
++        this.eval_unit(PRELUDE)?;
++        Ok(this)
++    }
++
++    fn set_deadline(&self, budget: Duration) {
++        self.deadline.set(Some(Instant::now() + budget));
++    }
++
++    fn eval_unit(&self, code: &str) -> Result<()> {
++        self.context.with(|ctx| {
++            ctx.eval::<(), _>(code)
++                .catch(&ctx)
++                .map_err(|e| anyhow!("headless JS error: {e}"))
++        })
++    }
++
++    fn eval_string(&self, code: &str) -> Result<String> {
++        self.context.with(|ctx| {
++            ctx.eval::<String, _>(code)
++                .catch(&ctx)
++                .map_err(|e| anyhow!("headless JS error: {e}"))
++        })
++    }
++
++    fn pump_jobs(&self) -> Result<()> {
++        for _ in 0..MAX_JOBS {
++            match self.runtime.execute_pending_job() {
++                Ok(true) => {}
++                Ok(false) => return Ok(()),
++                Err(e) => bail!("headless JS job error: {e:?}"),
++            }
++        }
++        bail!("headless JS job budget exceeded ({MAX_JOBS})")
++    }
++
++    /// Load a mod module source and render its first snapshot.
++    pub fn load(&mut self, name: &str, source: &str) -> Result<RenderSnapshot> {
++        if source.len() > MAX_SOURCE {
++            bail!("mod source exceeds {MAX_SOURCE} bytes");
++        }
++        self.set_deadline(LOAD_BUDGET);
++        self.context.with(|ctx| -> Result<()> {
++            let module = rquickjs::Module::declare(ctx.clone(), name, source)
++                .catch(&ctx)
++                .map_err(|e| anyhow!("headless JS error: {e}"))?;
++            let (module, promise) = module
++                .eval()
++                .catch(&ctx)
++                .map_err(|e| anyhow!("headless JS error: {e}"))?;
++            let ns = module
++                .namespace()
++                .catch(&ctx)
++                .map_err(|e| anyhow!("headless JS error: {e}"))?;
++            ctx.globals()
++                .set("__headless_ns", ns)
++                .catch(&ctx)
++                .map_err(|e| anyhow!("headless JS error: {e}"))?;
++            ctx.globals()
++                .set("__headless_promise", promise)
++                .catch(&ctx)
++                .map_err(|e| anyhow!("headless JS error: {e}"))?;
++            ctx.eval::<(), _>(
++                "globalThis.__headless_module = {done:false,error:null};\
++                 globalThis.__headless_promise.then(\
++                   () => { globalThis.__headless_module.done = true; },\
++                   (e) => { globalThis.__headless_module.done = true;\
++                            globalThis.__headless_module.error = String(e) + ((e && e.stack) ? '\\n' + e.stack : ''); });",
++            )
++            .catch(&ctx)
++            .map_err(|e| anyhow!("headless JS error: {e}"))?;
++            Ok(())
++        })?;
++        self.pump_jobs()?;
++        let status = self.eval_string(
++            "JSON.stringify({done:globalThis.__headless_module.done,error:globalThis.__headless_module.error})",
++        )?;
++        let status: Json = serde_json::from_str(&status)?;
++        if status["done"] != Json::Bool(true) {
++            bail!("async module load unsupported in headless runtime");
++        }
++        if let Some(error) = status["error"].as_str() {
++            bail!("headless JS error: {error}");
++        }
++        let tree_json = self.eval_string(
++            "globalThis.__headless.mount(globalThis.__headless_ns.default)",
++        )?;
++        self.freeze(tree_json)
++    }
++
++    /// Dispatch a click to the current generation's handler.
++    pub fn click(&mut self, button_id: &str) -> Result<RenderSnapshot> {
++        if !self.callbacks.contains_key(button_id) {
++            bail!(
++                "no handler {button_id:?} in generation {}",
++                self.generation
++            );
++        }
++        self.set_deadline(CLICK_BUDGET);
++        let id_json = serde_json::to_string(button_id)?;
++        let out = self.eval_string(&format!("globalThis.__headless.click({id_json})"))?;
++        self.pump_jobs()?;
++        let out: Json = serde_json::from_str(&out)?;
++        if out["rerendered"] != Json::Bool(true) {
++            return self
++                .snapshot
++                .clone()
++                .ok_or_else(|| anyhow!("click before load"));
++        }
++        let tree_json = serde_json::to_string(&out["tree"])?;
++        self.freeze(tree_json)
++    }
++
++    pub fn snapshot(&self) -> Option<RenderSnapshot> {
++        self.snapshot.clone()
++    }
++
++    pub fn generation(&self) -> u64 {
++        self.generation
++    }
++
++    pub fn retired_generations(&self) -> u64 {
++        self.retired.get()
++    }
++
++    pub fn renders(&self) -> Result<u32> {
++        self.set_deadline(CLICK_BUDGET);
++        Ok(self
++            .eval_string("String(globalThis.__headless.renders())")?
++            .parse()?)
++    }
++
++    fn freeze(&mut self, tree_json: String) -> Result<RenderSnapshot> {
++        if tree_json.len() > MAX_TREE_JSON {
++            bail!("render tree exceeds {MAX_TREE_JSON} bytes");
++        }
++        let tree: Json = serde_json::from_str(&tree_json)?;
++        let mut arena = SpecArena::new();
++        let mut callbacks = HashMap::new();
++        let root = self.record(&mut arena, &tree, &mut callbacks)?;
++        self.generation += 1;
++        let generation = self.generation;
++        let retired = self.retired.clone();
++        let snapshot = RenderSnapshot::new_headless(
++            generation,
++            root,
++            arena,
++            Some(Rc::new(move |_gen| retired.set(retired.get() + 1))),
++        );
++        self.callbacks = callbacks;
++        self.snapshot = Some(snapshot.clone());
++        Ok(snapshot)
++    }
++
++    fn record(
++        &mut self,
++        arena: &mut SpecArena,
++        node: &Json,
++        callbacks: &mut HashMap<String, CallbackId>,
++    ) -> Result<SpecId> {
++        let kind = node["kind"]
++            .as_str()
++            .ok_or_else(|| anyhow!("render node missing kind"))?;
++        let component = match kind {
++            "div" => Component::Div,
++            "v_flex" => Component::VFlex,
++            "h_flex" => Component::HFlex,
++            "text" => Component::Text(
++                node["text"].as_str().unwrap_or_default().to_string(),
++            ),
++            "Button" => Component::Button(
++                node["id"]
++                    .as_str()
++                    .ok_or_else(|| anyhow!("Button node missing id"))?
++                    .to_string(),
++            ),
++            other => bail!("unsupported element kind {other:?} in headless runtime"),
++        };
++        let id = arena.push(component);
++        if let Some(props) = node["props"].as_object() {
++            for (name, value) in props {
++                let bridged = match value {
++                    Json::Number(n) => Bridged::Number(n.as_f64().unwrap_or_default()),
++                    Json::String(s) => Bridged::Str(s.clone()),
++                    Json::Bool(b) => Bridged::Bool(*b),
++                    Json::Object(_) => Bridged::Str(value.to_string()),
++                    _ => bail!("unsupported prop {name:?} value in headless runtime"),
++                };
++                // Method names are a closed set from the prelude;
++                // leak is bounded by that set, matching SpecOp's
++                // &'static str contract.
++                let name: &'static str = match name.as_str() {
++                    "p" => "p",
++                    "px" => "px",
++                    "py" => "py",
++                    "gap" => "gap",
++                    "size" => "size",
++                    "text_size" => "text_size",
++                    "rounded" => "rounded",
++                    "bg" => "bg",
++                    "text_color" => "text_color",
++                    "font_semibold" => "font_semibold",
++                    "flex_1" => "flex_1",
++                    "flex_none" => "flex_none",
++                    "truncate" => "truncate",
++                    "items_center" => "items_center",
++                    "cursor_pointer" => "cursor_pointer",
++                    "hover" => "hover",
++                    other => bail!("unsupported prop {other:?} in headless runtime"),
++                };
++                let mut args = SmallVec::new();
++                args.push(bridged);
++                arena
++                    .push_op(id, SpecOp::ParamStyle(name, args))
++                    .map_err(|e| anyhow!("spec record: {e:?}"))?;
++            }
++        }
++        if let Some(button_id) = node["on_click"].as_str() {
++            let callback = self.next_callback;
++            self.next_callback += 1;
++            callbacks.insert(button_id.to_string(), callback);
++            arena
++                .push_op(id, SpecOp::Callback("on_click", callback))
++                .map_err(|e| anyhow!("spec record: {e:?}"))?;
++        }
++        if let Some(children) = node["children"].as_array() {
++            for child in children {
++                let child_id = self.record(arena, child, callbacks)?;
++                arena
++                    .attach(id, child_id)
++                    .map_err(|e| anyhow!("spec attach: {e:?}"))?;
++            }
++        }
++        Ok(id)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const COUNTER: &str = include_str!("../../../mods/example-counter/mod.js");
++
++    #[test]
++    fn counter_mod_renders_and_clicks_headless() {
++        let mut rt = HeadlessRuntime::new(HeadlessHost::default()).unwrap();
++        let snap = rt.load("example-counter/mod.js", COUNTER).unwrap();
++        let tree = snap.debug_tree();
++        assert!(tree.contains("counter"), "{tree}");
++        assert!(tree.contains("0 click(s) this session"), "{tree}");
++        let snap = rt.click("counter-inc").unwrap();
++        assert!(snap.debug_tree().contains("1 click(s) this session"));
++        let snap = rt.click("counter-inc").unwrap();
++        assert!(snap.debug_tree().contains("2 click(s) this session"));
++        let snap = rt.click("counter-reset").unwrap();
++        let tree = snap.debug_tree();
++        assert!(tree.contains("3 click(s) this session"), "{tree}");
++        assert_eq!(rt.generation(), 4);
++    }
++
++    #[test]
++    fn unknown_module_and_stale_click_error_honestly() {
++        let mut rt = HeadlessRuntime::new(HeadlessHost::default()).unwrap();
++        let err = rt
++            .load("bad.js", "import { x } from \"nope\"; export default class V {}")
++            .unwrap_err()
++            .to_string();
++        assert!(err.contains("unknown module"), "{err}");
++        let mut rt = HeadlessRuntime::new(HeadlessHost::default()).unwrap();
++        rt.load("example-counter/mod.js", COUNTER).unwrap();
++        assert!(rt.click("nope").unwrap_err().to_string().contains("no handler"));
++    }
++}
+diff --git a/vendor/herdr-shell/src/lib.rs b/vendor/herdr-shell/src/lib.rs
+index 1cd072b..2d9b777 100644
+--- a/vendor/herdr-shell/src/lib.rs
++++ b/vendor/herdr-shell/src/lib.rs
+@@ -12,6 +12,8 @@
+ //! With `--features gpui`, the original upstream crate root
+ //! (`lib_gpui.rs`) is included unchanged.
+ 
++pub mod core_types;
++
+ #[cfg(feature = "gpui")]
+ include!("lib_gpui.rs");
+ 
+@@ -29,6 +31,17 @@ pub mod policy;
+ pub(crate) mod process;
+ #[cfg(not(feature = "gpui"))]
+ pub(crate) mod storage;
++#[cfg(not(feature = "gpui"))]
++#[allow(dead_code)] // semantic layer ahead of materializer
++pub mod snapshot;
++#[cfg(not(feature = "gpui"))]
++#[allow(dead_code)] // semantic layer ahead of materializer
++pub mod spec;
++#[cfg(not(feature = "gpui"))]
++#[allow(dead_code)] // semantic layer ahead of materializer
++pub mod value;
++#[cfg(all(not(feature = "gpui"), feature = "quickjs"))]
++pub mod headless_runtime;
+ 
+ #[cfg(not(feature = "gpui"))]
+ pub use anyhow;
+@@ -42,6 +55,10 @@ pub use host_modules::{
+ };
+ #[cfg(not(feature = "gpui"))]
+ pub use metrics::RuntimeMetrics;
++#[cfg(not(feature = "gpui"))]
++pub use core_types::{ComponentId, ComponentPayload, EntityHandle, RecordedComponentMethod};
++#[cfg(not(feature = "gpui"))]
++pub use snapshot::RenderSnapshot;
+ 
+ #[cfg(not(feature = "gpui"))]
+ pub fn set_capabilities(capabilities: Capabilities) {
+diff --git a/vendor/herdr-shell/src/runtime.rs b/vendor/herdr-shell/src/runtime.rs
+index b93d40b..f3393d3 100644
+--- a/vendor/herdr-shell/src/runtime.rs
++++ b/vendor/herdr-shell/src/runtime.rs
+@@ -198,37 +198,7 @@ Applications found below this directory:",
+ /// code belongs to. Reload keeps the policy but replaces this identity. The
+ /// explicit liveness bit lets every retained entry point reject work from a
+ /// superseded or rolled-back incarnation without guessing from creation time.
+-pub(crate) struct ApplicationGeneration {
+-    id: u64,
+-    active: Cell<bool>,
+-    pub(crate) close_deadline: Cell<Option<std::time::Instant>>,
+-}
+-
+-impl ApplicationGeneration {
+-    pub(crate) fn new(id: u64) -> Rc<Self> {
+-        Rc::new(Self {
+-            id,
+-            active: Cell::new(true),
+-            close_deadline: Cell::new(None),
+-        })
+-    }
+-
+-    pub(crate) fn id(&self) -> u64 {
+-        self.id
+-    }
+-
+-    pub(crate) fn is_active(&self) -> bool {
+-        self.active.get()
+-    }
+-
+-    pub(crate) fn retire(&self) {
+-        tracing::trace!(
+-            application_generation = self.id,
+-            "retiring shell application generation"
+-        );
+-        self.active.set(false);
+-    }
+-}
++pub(crate) use crate::core_types::ApplicationGeneration;
+ 
+ /// A script callback together with the view it was registered from. The view is
+ /// what a later notify has to reach.
+diff --git a/vendor/herdr-shell/src/snapshot.rs b/vendor/herdr-shell/src/snapshot.rs
+index f13b7cc..7fc4fb2 100644
+--- a/vendor/herdr-shell/src/snapshot.rs
++++ b/vendor/herdr-shell/src/snapshot.rs
+@@ -48,12 +48,13 @@
+ //! repaints through script. [`crate::materialize`] states the exception in
+ //! full, along with the three things that confine it.
+ 
+-use std::rc::{Rc, Weak};
++use std::rc::Rc;
++#[cfg(feature = "gpui")]
++use std::rc::Weak;
+ 
+-use crate::{
+-    engine::ShellRuntime,
+-    spec::{SpecArena, SpecId, StructureFingerprint},
+-};
++use crate::spec::{SpecArena, SpecId, StructureFingerprint};
++#[cfg(feature = "gpui")]
++use crate::engine::ShellRuntime;
+ 
+ /// One frozen description of a script view's interface.
+ ///
+@@ -72,18 +73,48 @@ struct SnapshotInner {
+     arena: SpecArena,
+     /// Weak so a snapshot never keeps the VM alive; a snapshot outliving its
+     /// runtime has nothing to retire, and says so by failing to upgrade.
++    #[cfg(feature = "gpui")]
+     runtime: Weak<ShellRuntime>,
+-    application: Option<Rc<crate::runtime::ApplicationGeneration>>,
++    #[cfg(feature = "gpui")]
++    application: Option<Rc<crate::core_types::ApplicationGeneration>>,
++    #[cfg(feature = "gpui")]
+     view: Option<gpui::WeakEntity<crate::ScriptView>>,
++    /// Headless owner seam: retire this generation's callbacks on drop.
++    #[cfg(not(feature = "gpui"))]
++    retire: Option<Rc<dyn Fn(u64)>>,
+ }
+ 
+ impl RenderSnapshot {
++    /// Headless constructor: no GPUI runtime/view owner. `retire`
++    /// is called once with the generation when the snapshot drops.
++    #[cfg(not(feature = "gpui"))]
++    pub fn new_headless(
++        generation: u64,
++        root: SpecId,
++        arena: SpecArena,
++        retire: Option<Rc<dyn Fn(u64)>>,
++    ) -> Self {
++        Self {
++            inner: Rc::new(SnapshotInner {
++                generation,
++                root,
++                arena,
++                retire,
++            }),
++        }
++    }
++
++    pub fn generation(&self) -> u64 {
++        self.inner.generation
++    }
++
++    #[cfg(feature = "gpui")]
+     pub(crate) fn new(
+         runtime: &Rc<ShellRuntime>,
+         generation: u64,
+         root: SpecId,
+         arena: SpecArena,
+-        application: Option<Rc<crate::runtime::ApplicationGeneration>>,
++        application: Option<Rc<crate::core_types::ApplicationGeneration>>,
+         view: Option<gpui::WeakEntity<crate::ScriptView>>,
+     ) -> Self {
+         Self {
+@@ -98,10 +129,11 @@ impl RenderSnapshot {
+         }
+     }
+ 
++    #[cfg(feature = "gpui")]
+     pub(crate) fn application_owner(
+         &self,
+     ) -> Option<(
+-        Rc<crate::runtime::ApplicationGeneration>,
++        Rc<crate::core_types::ApplicationGeneration>,
+         gpui::WeakEntity<crate::ScriptView>,
+     )> {
+         Some((self.inner.application.clone()?, self.inner.view.clone()?))
+@@ -141,6 +173,7 @@ impl RenderSnapshot {
+         self.inner.arena.is_empty()
+     }
+ 
++    #[cfg(feature = "gpui")]
+     pub(crate) fn belongs_to(&self, runtime: &Rc<ShellRuntime>) -> bool {
+         self.inner.runtime.ptr_eq(&Rc::downgrade(runtime))
+     }
+@@ -150,8 +183,13 @@ impl RenderSnapshot {
+ /// rather than to a frame or to a global render counter.
+ impl Drop for SnapshotInner {
+     fn drop(&mut self) {
++        #[cfg(feature = "gpui")]
+         if let Some(runtime) = self.runtime.upgrade() {
+             runtime.retire_callbacks(self.generation);
+         }
++        #[cfg(not(feature = "gpui"))]
++        if let Some(retire) = &self.retire {
++            retire(self.generation);
++        }
+     }
+ }
+diff --git a/vendor/herdr-shell/src/spec.rs b/vendor/herdr-shell/src/spec.rs
+index a22ebe7..a6c41b6 100644
+--- a/vendor/herdr-shell/src/spec.rs
++++ b/vendor/herdr-shell/src/spec.rs
+@@ -15,7 +15,7 @@
+ 
+ use std::{collections::HashSet, rc::Rc};
+ 
+-use gpui::SharedString;
++use crate::core_types::{Axis, EntityHandle, Pixels, SharedString, Size};
+ use smallvec::SmallVec;
+ 
+ use crate::HostValue;
+@@ -255,28 +255,28 @@ pub(crate) enum Component {
+     Scrollbar(String),
+     /// A text input, addressed by its entity handle rather than by an id: the
+     /// state is what identifies it, and the state outlives the description.
+-    Input(crate::entities::EntityHandle),
++    Input(EntityHandle),
+     /// Multi-line text, addressed by its entity handle for the same reason as
+     /// [`Component::Input`]. A separate variant rather than a flag on that one,
+     /// because `TextareaState` is a different Rust type: the store cannot hand
+     /// out one where the other was asked for, and `Textarea::new` will not take
+     /// an `InputState`.
+-    Textarea(crate::entities::EntityHandle),
++    Textarea(EntityHandle),
+     // HERDR: source-code editor element, backed by retained EditorState.
+-    Editor(crate::entities::EntityHandle),
++    Editor(EntityHandle),
+ 
+     /// A spinbutton frame over the same `InputState` a [`Component::Input`]
+     /// holds: there is no numeric state type, only a text state carrying a
+     /// step, a range and a numeric mask. So the handle identifies it exactly as
+     /// it identifies an input, and the element carries only what a step button
+     /// looks like and what happens when one is pressed.
+-    NumberInput(crate::entities::EntityHandle),
++    NumberInput(EntityHandle),
+     /// A fixed-length one-time code, addressed by its entity handle exactly as
+     /// [`Component::Input`] is. Unlike every other bound component, its cells
+     /// are not described by the script: base draws none, and a described cell
+     /// would be frozen at the digit the last script render saw. See
+     /// `materialize::components::otp_input`.
+-    OtpInput(crate::entities::EntityHandle),
++    OtpInput(EntityHandle),
+     /// A vector image, loaded from the application's own directory.
+     Svg(String),
+     /// An accordion root: a group, and nothing else on screen.
+@@ -343,15 +343,15 @@ pub(crate) enum Component {
+     /// reason [`Component::Input`] is: the state is what identifies it, and it
+     /// outlives the description. It draws nothing at all — the three parts
+     /// below are the whole of what is on screen — and announces the value.
+-    Slider(crate::entities::EntityHandle),
++    Slider(EntityHandle),
+     /// The press and drag surface of a [`Component::Slider`].
+-    SliderTrack(crate::entities::EntityHandle),
++    SliderTrack(EntityHandle),
+     /// The groove, and the one part that records the box every pointer
+     /// position is measured against. A slider without one cannot be moved.
+-    SliderIndicator(crate::entities::EntityHandle),
++    SliderIndicator(EntityHandle),
+     /// The knob. Its position along the axis is read from the state while it
+     /// is materialized, never described by the script.
+-    SliderThumb(crate::entities::EntityHandle),
++    SliderThumb(EntityHandle),
+     /// One option in a radio group. It reports only *becoming* checked: base
+     /// drops the handler once the radio is checked or disabled, because a
+     /// radio cannot deselect itself.
+@@ -385,7 +385,7 @@ pub(crate) enum Component {
+     /// constructor chose. The axis is part of what the node *is*: base decides
+     /// it in `h_resizable` / `v_resizable` and every panel inside reads it, so
+     /// there is no builder to change it afterwards.
+-    Resizable(String, gpui::Axis),
++    Resizable(String, Axis),
+     /// One pane of a [`Component::Resizable`]. It has no id of its own: base
+     /// numbers the panels by their position in the group, which is also how the
+     /// group's stored sizes are addressed.
+@@ -419,7 +419,7 @@ pub(crate) enum Component {
+     /// keyboard through. The handle is a constructor argument because base's
+     /// `DatePicker::new` requires it: a picker without one has no trigger the
+     /// keyboard can reach. It holds no date — the calendar does.
+-    DatePicker(String, crate::entities::EntityHandle),
++    DatePicker(String, EntityHandle),
+     /// A dockable layout, addressed by its entity handle for the same reason
+     /// [`Component::Input`] is: the layout is the state, it outlives every
+     /// description, and the user changes it without a script render.
+@@ -427,7 +427,7 @@ pub(crate) enum Component {
+     /// Nothing under it is described. Its panels are entities the script handed
+     /// it, and its chrome is drawn by handlers this node carries — see
+     /// [`crate::dock`] — so the node itself is the whole of the description.
+-    DockArea(crate::entities::EntityHandle),
++    DockArea(EntityHandle),
+     /// Where a dock's own content goes inside the chrome the script drew
+     /// around it.
+     ///
+@@ -485,22 +485,30 @@ impl RegisteredComponentSpec {
+ /// frame lease: materialization never looks the handle up again.
+ #[derive(Clone)]
+ pub struct ChildViewSpec {
+-    handle: crate::entities::EntityHandle,
++    handle: EntityHandle,
++    #[cfg(feature = "gpui")]
+     view: gpui::Entity<crate::view::ScriptView>,
+ }
+ 
+ impl ChildViewSpec {
++    #[cfg(feature = "gpui")]
+     pub(crate) fn new(
+-        handle: crate::entities::EntityHandle,
++        handle: EntityHandle,
+         view: gpui::Entity<crate::view::ScriptView>,
+     ) -> Self {
+         Self { handle, view }
+     }
+ 
+-    pub(crate) fn handle(&self) -> crate::entities::EntityHandle {
++    #[cfg(not(feature = "gpui"))]
++    pub fn new(handle: EntityHandle) -> Self {
++        Self { handle }
++    }
++
++    pub(crate) fn handle(&self) -> EntityHandle {
+         self.handle
+     }
+ 
++    #[cfg(feature = "gpui")]
+     pub(crate) fn view(&self) -> &gpui::Entity<crate::view::ScriptView> {
+         &self.view
+     }
+@@ -536,8 +544,8 @@ impl PartialEq for ChildViewSpec {
+ #[derive(Clone, Debug, PartialEq)]
+ pub struct VirtualListSpec {
+     id: String,
+-    axis: gpui::Axis,
+-    sizes: Rc<Vec<gpui::Size<gpui::Pixels>>>,
++    axis: Axis,
++    sizes: Rc<Vec<Size<Pixels>>>,
+     get_key: CallbackId,
+     render_items: CallbackId,
+ }
+@@ -545,8 +553,8 @@ pub struct VirtualListSpec {
+ impl VirtualListSpec {
+     pub fn new(
+         id: String,
+-        axis: gpui::Axis,
+-        sizes: Rc<Vec<gpui::Size<gpui::Pixels>>>,
++        axis: Axis,
++        sizes: Rc<Vec<Size<Pixels>>>,
+         get_key: CallbackId,
+         render_items: CallbackId,
+     ) -> Self {
+@@ -564,12 +572,12 @@ impl VirtualListSpec {
+         &self.id
+     }
+ 
+-    pub fn axis(&self) -> gpui::Axis {
++    pub fn axis(&self) -> Axis {
+         self.axis
+     }
+ 
+     /// One extent per item. Its length is the item count.
+-    pub fn sizes(&self) -> &Rc<Vec<gpui::Size<gpui::Pixels>>> {
++    pub fn sizes(&self) -> &Rc<Vec<Size<Pixels>>> {
+         &self.sizes
+     }
+ 
+@@ -728,8 +736,8 @@ impl Component {
+             Component::DockContent => "dock_content",
+             // Named after the constructor rather than the type, because the
+             // axis is not a call a reader of the dump could otherwise see.
+-            Component::Resizable(_, gpui::Axis::Horizontal) => "h_resizable",
+-            Component::Resizable(_, gpui::Axis::Vertical) => "v_resizable",
++            Component::Resizable(_, Axis::Horizontal) => "h_resizable",
++            Component::Resizable(_, Axis::Vertical) => "v_resizable",
+             Component::ResizablePanel => "resizable_panel",
+             Component::Collapsible => "Collapsible",
+             Component::Popover(_) => "Popover",
+@@ -741,8 +749,8 @@ impl Component {
+             // Named after the constructor, as `Resizable` is: the axis is not
+             // a call a reader of the dump could otherwise see.
+             Component::VirtualList(spec) => match spec.axis() {
+-                gpui::Axis::Vertical => "v_virtual_list",
+-                gpui::Axis::Horizontal => "h_virtual_list",
++                Axis::Vertical => "v_virtual_list",
++                Axis::Horizontal => "h_virtual_list",
+             },
+             Component::List(spec) => match spec.kind() {
+                 ListKind::Measured => "list",
+@@ -975,7 +983,7 @@ pub(crate) struct Template {
+     /// generation lets the same release that retires an application's callbacks
+     /// and tasks drop its templates too. `None` only for a runtime that has no
+     /// application generation at all, which is a test.
+-    application: Option<Rc<crate::runtime::ApplicationGeneration>>,
++    application: Option<Rc<crate::core_types::ApplicationGeneration>>,
+ }
+ 
+ impl Template {
+@@ -984,7 +992,7 @@ impl Template {
+         root: SpecId,
+         slots: Vec<Slot>,
+         arity: usize,
+-        application: Option<Rc<crate::runtime::ApplicationGeneration>>,
++        application: Option<Rc<crate::core_types::ApplicationGeneration>>,
+     ) -> Self {
+         Self {
+             arena,
+@@ -998,7 +1006,7 @@ impl Template {
+     /// Whether this template belongs to the application generation given.
+     pub(crate) fn belongs_to(
+         &self,
+-        application: &Rc<crate::runtime::ApplicationGeneration>,
++        application: &Rc<crate::core_types::ApplicationGeneration>,
+     ) -> bool {
+         self.application
+             .as_ref()
+@@ -1038,7 +1046,7 @@ pub struct SpecArena {
+     claimed: Vec<bool>,
+     /// Retained view handles already described in this snapshot. GPUI cannot
+     /// mount one entity at two positions in the same tree.
+-    mounted_views: HashSet<crate::entities::EntityHandle>,
++    mounted_views: HashSet<EntityHandle>,
+     /// The shape of everything recorded so far. See [`StructureFingerprint`].
+     structure: u64,
+ }
+@@ -1116,7 +1124,7 @@ impl SpecArena {
+     /// come from one store and no id is reused.
+     pub(crate) fn push_dock_area(
+         &mut self,
+-        handle: crate::entities::EntityHandle,
++        handle: EntityHandle,
+     ) -> Result<SpecId, SpecError> {
+         if !self.mounted_views.insert(handle) {
+             return Err(SpecError::DuplicateChildView);
+@@ -1399,7 +1407,7 @@ impl SpecArena {
+         for op in node.ops() {
+             match op {
+                 SpecOp::NullaryStyle(index) => {
+-                    out.push_str(&format!(" .{}", crate::style::nullary_name(*index)))
++                    out.push_str(&format!(" .{}", crate::core_types::nullary_style_name(*index)))
+                 }
+                 SpecOp::ParamStyle(name, args) => out.push_str(&format!(" .{name}{args:?}")),
+                 SpecOp::Method("transition", args) => {
+@@ -1446,7 +1454,7 @@ impl SpecArena {
+                                 match op {
+                                     SpecOp::NullaryStyle(index) => out.push_str(&format!(
+                                         ".{}",
+-                                        crate::style::nullary_name(*index)
++                                        crate::core_types::nullary_style_name(*index)
+                                     )),
+                                     SpecOp::ParamStyle(name, args) => {
+                                         out.push_str(&format!(".{name}{args:?}"))
+diff --git a/vendor/herdr-shell/src/value.rs b/vendor/herdr-shell/src/value.rs
+index 28e2277..bddcd70 100644
+--- a/vendor/herdr-shell/src/value.rs
++++ b/vendor/herdr-shell/src/value.rs
+@@ -6,7 +6,7 @@
+ //! written as literals.
+ 
+ use crate::error::{Result as ShellResult, ShellError};
+-use gpui::{Hsla, Pixels, px, rgba};
++use crate::core_types::{Hsla, Pixels};
+ use std::sync::atomic::{AtomicU32, Ordering};
+ 
+ // HERDR: one app-wide zoom applied to every pixel length a script writes, so
+@@ -23,7 +23,14 @@ pub(crate) fn pixel_scale() -> f32 {
+ }
+ 
+ pub(crate) fn scaled_px(value: f32) -> Pixels {
+-    px(value * pixel_scale())
++    #[cfg(feature = "gpui")]
++    {
++        gpui::px(value * pixel_scale())
++    }
++    #[cfg(not(feature = "gpui"))]
++    {
++        Pixels(value * pixel_scale())
++    }
+ }
+ 
+ // HERDR: the reverse, for a length handed back to a script: what it would have
+@@ -129,7 +136,35 @@ fn parse_hex(hex: &str) -> Option<Hsla> {
+         _ => return None,
+     };
+ 
+-    Some(rgba(rgba_value).into())
++    #[cfg(feature = "gpui")]
++    {
++        Some(gpui::rgba(rgba_value).into())
++    }
++    #[cfg(not(feature = "gpui"))]
++    {
++        let r = ((rgba_value >> 24) & 0xff) as f32 / 255.0;
++        let g = ((rgba_value >> 16) & 0xff) as f32 / 255.0;
++        let b = ((rgba_value >> 8) & 0xff) as f32 / 255.0;
++        let a = (rgba_value & 0xff) as f32 / 255.0;
++        let max = r.max(g).max(b);
++        let min = r.min(g).min(b);
++        let l = (max + min) / 2.0;
++        let (h, s) = if (max - min).abs() < f32::EPSILON {
++            (0.0, 0.0)
++        } else {
++            let d = max - min;
++            let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
++            let h = if max == r {
++                (g - b) / d + if g < b { 6.0 } else { 0.0 }
++            } else if max == g {
++                (b - r) / d + 2.0
++            } else {
++                (r - g) / d + 4.0
++            } / 6.0;
++            (h, s)
++        };
++        Some(Hsla { h, s, l, a })
++    }
+ }
+ 
+ /// Reads the positional arguments of a bound method.
+@@ -180,7 +215,7 @@ mod tests {
+ 
+     #[test]
+     fn number_arguments_are_pixels() {
+-        assert_eq!(Bridged::Number(12.0).as_pixels().unwrap(), px(12.));
++        assert_eq!(f32::from(Bridged::Number(12.0).as_pixels().unwrap()), 12.0);
+     }
+ 
+     #[test]
