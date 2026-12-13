@@ -48,12 +48,13 @@
 //! repaints through script. [`crate::materialize`] states the exception in
 //! full, along with the three things that confine it.
 
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
+#[cfg(feature = "gpui")]
+use std::rc::Weak;
 
-use crate::{
-    engine::ShellRuntime,
-    spec::{SpecArena, SpecId, StructureFingerprint},
-};
+use crate::spec::{SpecArena, SpecId, StructureFingerprint};
+#[cfg(feature = "gpui")]
+use crate::engine::ShellRuntime;
 
 /// One frozen description of a script view's interface.
 ///
@@ -72,18 +73,48 @@ struct SnapshotInner {
     arena: SpecArena,
     /// Weak so a snapshot never keeps the VM alive; a snapshot outliving its
     /// runtime has nothing to retire, and says so by failing to upgrade.
+    #[cfg(feature = "gpui")]
     runtime: Weak<ShellRuntime>,
-    application: Option<Rc<crate::runtime::ApplicationGeneration>>,
+    #[cfg(feature = "gpui")]
+    application: Option<Rc<crate::core_types::ApplicationGeneration>>,
+    #[cfg(feature = "gpui")]
     view: Option<gpui::WeakEntity<crate::ScriptView>>,
+    /// Headless owner seam: retire this generation's callbacks on drop.
+    #[cfg(not(feature = "gpui"))]
+    retire: Option<Rc<dyn Fn(u64)>>,
 }
 
 impl RenderSnapshot {
+    /// Headless constructor: no GPUI runtime/view owner. `retire`
+    /// is called once with the generation when the snapshot drops.
+    #[cfg(not(feature = "gpui"))]
+    pub fn new_headless(
+        generation: u64,
+        root: SpecId,
+        arena: SpecArena,
+        retire: Option<Rc<dyn Fn(u64)>>,
+    ) -> Self {
+        Self {
+            inner: Rc::new(SnapshotInner {
+                generation,
+                root,
+                arena,
+                retire,
+            }),
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.inner.generation
+    }
+
+    #[cfg(feature = "gpui")]
     pub(crate) fn new(
         runtime: &Rc<ShellRuntime>,
         generation: u64,
         root: SpecId,
         arena: SpecArena,
-        application: Option<Rc<crate::runtime::ApplicationGeneration>>,
+        application: Option<Rc<crate::core_types::ApplicationGeneration>>,
         view: Option<gpui::WeakEntity<crate::ScriptView>>,
     ) -> Self {
         Self {
@@ -98,10 +129,11 @@ impl RenderSnapshot {
         }
     }
 
+    #[cfg(feature = "gpui")]
     pub(crate) fn application_owner(
         &self,
     ) -> Option<(
-        Rc<crate::runtime::ApplicationGeneration>,
+        Rc<crate::core_types::ApplicationGeneration>,
         gpui::WeakEntity<crate::ScriptView>,
     )> {
         Some((self.inner.application.clone()?, self.inner.view.clone()?))
@@ -141,6 +173,7 @@ impl RenderSnapshot {
         self.inner.arena.is_empty()
     }
 
+    #[cfg(feature = "gpui")]
     pub(crate) fn belongs_to(&self, runtime: &Rc<ShellRuntime>) -> bool {
         self.inner.runtime.ptr_eq(&Rc::downgrade(runtime))
     }
@@ -150,8 +183,13 @@ impl RenderSnapshot {
 /// rather than to a frame or to a global render counter.
 impl Drop for SnapshotInner {
     fn drop(&mut self) {
+        #[cfg(feature = "gpui")]
         if let Some(runtime) = self.runtime.upgrade() {
             runtime.retire_callbacks(self.generation);
+        }
+        #[cfg(not(feature = "gpui"))]
+        if let Some(retire) = &self.retire {
+            retire(self.generation);
         }
     }
 }

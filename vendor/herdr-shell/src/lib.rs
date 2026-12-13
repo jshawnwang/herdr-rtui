@@ -12,6 +12,8 @@
 //! With `--features gpui`, the original upstream crate root
 //! (`lib_gpui.rs`) is included unchanged.
 
+pub mod core_types;
+
 #[cfg(feature = "gpui")]
 include!("lib_gpui.rs");
 
@@ -29,6 +31,17 @@ pub mod policy;
 pub(crate) mod process;
 #[cfg(not(feature = "gpui"))]
 pub(crate) mod storage;
+#[cfg(not(feature = "gpui"))]
+#[allow(dead_code)] // semantic layer ahead of materializer
+pub mod snapshot;
+#[cfg(not(feature = "gpui"))]
+#[allow(dead_code)] // semantic layer ahead of materializer
+pub mod spec;
+#[cfg(not(feature = "gpui"))]
+#[allow(dead_code)] // semantic layer ahead of materializer
+pub mod value;
+#[cfg(all(not(feature = "gpui"), feature = "quickjs"))]
+pub mod headless_runtime;
 
 #[cfg(not(feature = "gpui"))]
 pub use anyhow;
@@ -42,6 +55,10 @@ pub use host_modules::{
 };
 #[cfg(not(feature = "gpui"))]
 pub use metrics::RuntimeMetrics;
+#[cfg(not(feature = "gpui"))]
+pub use core_types::{ComponentId, ComponentPayload, EntityHandle, RecordedComponentMethod};
+#[cfg(not(feature = "gpui"))]
+pub use snapshot::RenderSnapshot;
 
 #[cfg(not(feature = "gpui"))]
 pub fn set_capabilities(capabilities: Capabilities) {

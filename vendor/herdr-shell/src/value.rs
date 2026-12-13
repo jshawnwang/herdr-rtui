@@ -6,7 +6,7 @@
 //! written as literals.
 
 use crate::error::{Result as ShellResult, ShellError};
-use gpui::{Hsla, Pixels, px, rgba};
+use crate::core_types::{Hsla, Pixels};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 // HERDR: one app-wide zoom applied to every pixel length a script writes, so
@@ -23,7 +23,14 @@ pub(crate) fn pixel_scale() -> f32 {
 }
 
 pub(crate) fn scaled_px(value: f32) -> Pixels {
-    px(value * pixel_scale())
+    #[cfg(feature = "gpui")]
+    {
+        gpui::px(value * pixel_scale())
+    }
+    #[cfg(not(feature = "gpui"))]
+    {
+        Pixels(value * pixel_scale())
+    }
 }
 
 // HERDR: the reverse, for a length handed back to a script: what it would have
@@ -129,7 +136,35 @@ fn parse_hex(hex: &str) -> Option<Hsla> {
         _ => return None,
     };
 
-    Some(rgba(rgba_value).into())
+    #[cfg(feature = "gpui")]
+    {
+        Some(gpui::rgba(rgba_value).into())
+    }
+    #[cfg(not(feature = "gpui"))]
+    {
+        let r = ((rgba_value >> 24) & 0xff) as f32 / 255.0;
+        let g = ((rgba_value >> 16) & 0xff) as f32 / 255.0;
+        let b = ((rgba_value >> 8) & 0xff) as f32 / 255.0;
+        let a = (rgba_value & 0xff) as f32 / 255.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let l = (max + min) / 2.0;
+        let (h, s) = if (max - min).abs() < f32::EPSILON {
+            (0.0, 0.0)
+        } else {
+            let d = max - min;
+            let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+            let h = if max == r {
+                (g - b) / d + if g < b { 6.0 } else { 0.0 }
+            } else if max == g {
+                (b - r) / d + 2.0
+            } else {
+                (r - g) / d + 4.0
+            } / 6.0;
+            (h, s)
+        };
+        Some(Hsla { h, s, l, a })
+    }
 }
 
 /// Reads the positional arguments of a bound method.
@@ -180,7 +215,7 @@ mod tests {
 
     #[test]
     fn number_arguments_are_pixels() {
-        assert_eq!(Bridged::Number(12.0).as_pixels().unwrap(), px(12.));
+        assert_eq!(f32::from(Bridged::Number(12.0).as_pixels().unwrap()), 12.0);
     }
 
     #[test]
