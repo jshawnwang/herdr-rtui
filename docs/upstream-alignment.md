@@ -155,3 +155,47 @@ local changes in `patches/herdr-shell/*.patch`). The daily
   detect-and-report half; `scripts/upstream-sync-apply.sh` is
   the write half the workflow uses (fixture-tested by
   `scripts/test-upstream-sync-apply.sh`).
+
+### Sync token setup (`UPSTREAM_SYNC_TOKEN`)
+
+The workflow publishes the sync PR / drift issue with the
+`UPSTREAM_SYNC_TOKEN` repository secret when set, and falls back
+to the default `github.token` when it is not. The fallback works,
+but GitHub suppresses `pull_request` workflow triggers for PRs
+created with `github.token`, so a fallback sync PR gets no
+automatic CI and needs a manual `test.yml` dispatch before merge.
+Setting the secret makes sync PR CI run automatically. Create it
+once, as the repo owner:
+
+1. Create a fine-grained personal access token: GitHub profile
+   picture -> **Settings** -> **Developer settings** ->
+   **Personal access tokens** -> **Fine-grained tokens** ->
+   **Generate new token**
+   (<https://github.com/settings/personal-access-tokens/new>).
+   - Token name: `herdr-rtui upstream-sync`
+   - Expiration: 90 days is a reasonable balance; rotate before
+     it expires (GitHub emails a reminder). An expired token
+     still occupies the secret, so publish steps fail loudly on
+     the next drift instead of falling back — a failed daily
+     run is the signal to rotate.
+   - Resource owner: the account that owns this repo.
+   - Repository access: **Only select repositories** -> this
+     repo only.
+   - Repository permissions, exactly these and nothing else:
+     **Contents** read and write (push the sync branch),
+     **Pull requests** read and write (open/update the sync PR),
+     **Issues** read and write (drift issue), **Metadata**
+     read-only (auto-selected). **Workflows** stays **No
+     access** on purpose: the bot must never modify workflow
+     files, matching the sync diff allowlist above.
+2. Store it as a repository secret: repo **Settings** ->
+   **Secrets and variables** -> **Actions** -> **New repository
+   secret**, name `UPSTREAM_SYNC_TOKEN`, value the token
+   (shown once at creation, starts with `github_pat_`). Never
+   paste the token into chat, issues, or commits.
+3. Verify: dispatch the `upstream-sync` workflow manually on
+   `main`. With no upstream drift it finishes quiet and green,
+   which proves the workflow runs but not the token (publish
+   steps only run on drift). Full proof is the first real drift:
+   a sync PR authored by the token owner with CI already
+   running. Until then, token validity is honestly unverified.
