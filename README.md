@@ -275,8 +275,8 @@ Virtual modules provided by the host:
   tree never caches a stale snapshot; render-function mods keep
   their runtime (state/timers) and just see the new snapshot.
 - `"ratatui-shell"` — the builders (`v_flex`, `h_flex`, `div`,
-  `text`, `paragraph`, `button`, `list`, `table`, `pty_pane`) as
-  named exports,
+  `text`, `paragraph`, `button`, `list`, `table`, `pty_pane`,
+  `canvas`) as named exports,
   plus a default export object with all of them.
 - `"gpui-kit"`, `"gpui-base"`, and `"gpui"` — herdr-app compat
   aliases: fluent builders, `View`, `cx`, gpui-base components
@@ -303,9 +303,12 @@ fluent `.on_click(fn)` handlers registered by the mod run with
 `(event, cx)`, and keyboard `r`/`q` keep working.
 
 Nodes: `v_flex`, `h_flex`, `div`, `text`, `paragraph`, `button`,
-`list`, `table`, `pty_pane`. `gap`/`padding` are cells, not pixels.
-Unknown node types render as a visible placeholder instead of
-crashing.
+`list`, `table`, `pty_pane`, `canvas`. `gap`/`padding` are cells,
+not pixels. Unknown node types render as a visible placeholder
+instead of crashing. `canvas(shapes, {height})` is an rtui
+extension (not herdr-app API): line/circle/rect/points in
+normalized 0..1 coords (y down), per-shape `fg`, braille-rendered;
+see `mods/example-canvas/`.
 
 ### gpui-shell compatibility (herdr-app mods)
 

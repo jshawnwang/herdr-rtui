@@ -120,7 +120,7 @@ applied/recognized/unknown lines. Examples: `config.example.json`,
 
 ```js
 import { terminals, machines, source, live, selected, focused } from "herdr";
-import { v_flex, h_flex, div, text, paragraph, button, list, table, pty_pane } from "ratatui-shell";
+import { v_flex, h_flex, div, text, paragraph, button, list, table, pty_pane, canvas } from "ratatui-shell";
 export default v_flex([text(source()), table([["terminal","detail"],
   ...terminals().map(t => [t.label, t.detail])]), button("Refresh","refresh")]);
 ```
@@ -132,6 +132,9 @@ export default v_flex([text(source()), table([["terminal","detail"],
   top-level `await` work (host-ticked, bounded: ≤64 timers, ≥50 ms).
   Static-tree mods re-evaluate on refresh; render-function mods keep
   state/timers. No fetch/async host APIs.
+- `canvas(shapes, {height, title})` is an rtui extension (not
+  herdr-app/GPUI API): line/circle/rect/points, normalized 0..1
+  coords (y down), per-shape `fg`, braille; see example-canvas.
 - Hotkeys: `export const hotkeys = {"prefix+q":"quit"}` or
   `hotkey(key, action)` from `"herdr"`. Host actions: `quit`,
   `refresh`, `select_next`, `select_prev`, `select_index:<n>`,

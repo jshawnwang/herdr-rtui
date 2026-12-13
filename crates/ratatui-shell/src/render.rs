@@ -2,9 +2,11 @@
 //! Unknown node types render as a visible placeholder, never a panic:
 //! a mod written for herdr-app should degrade, not crash the client.
 
-use crate::UiNode;
+use crate::{CanvasShape, UiNode, DEFAULT_CANVAS_HEIGHT};
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
+use ratatui::symbols::Marker;
+use ratatui::widgets::canvas::{Canvas, Circle, Line, Points, Rectangle};
 use ratatui::widgets::{Block, BorderType, Borders, List, Paragraph, Row, Table, Wrap};
 use ratatui::Frame;
 
@@ -169,7 +171,7 @@ fn is_bordered(node: &UiNode, pane: &PaneStyle) -> bool {
     match node.kind.as_str() {
         "pty_pane" => true,
         "div" => node.title.is_some() || node.padding > 0,
-        "list" | "table" => node.title.is_some(),
+        "list" | "table" | "canvas" => node.title.is_some(),
         _ => false,
     }
 }
@@ -361,31 +363,33 @@ pub fn action_at<'a>(hitboxes: &'a [Hitbox], x: u16, y: u16) -> Option<&'a str> 
     hitboxes.iter().rev().find(|h| h.contains(x, y)).map(|h| h.action.as_str())
 }
 
+/// Parse a `#rgb` / `#rrggbb` / `#rrggbbaa` color (alpha ignored).
+fn hex_color(s: &str) -> Option<Color> {
+    let h = s.strip_prefix('#')?;
+    let v = u32::from_str_radix(h, 16).ok()?;
+    match h.len() {
+        3 => Some(Color::Rgb(
+            ((v >> 8) & 0xf) as u8 * 17,
+            ((v >> 4) & 0xf) as u8 * 17,
+            (v & 0xf) as u8 * 17,
+        )),
+        6 | 8 => Some(Color::Rgb(
+            (v >> 16) as u8,
+            (v >> 8) as u8,
+            v as u8,
+        )),
+        _ => None,
+    }
+}
+
 /// Cell style from a node's compat style fields (`#rrggbb` fg/bg,
 /// bold/dim/italic/underline). Unparseable colors are ignored.
 fn node_style(node: &UiNode) -> Style {
-    fn hex(s: &str) -> Option<Color> {
-        let h = s.strip_prefix('#')?;
-        let v = u32::from_str_radix(h, 16).ok()?;
-        match h.len() {
-            3 => Some(Color::Rgb(
-                ((v >> 8) & 0xf) as u8 * 17,
-                ((v >> 4) & 0xf) as u8 * 17,
-                (v & 0xf) as u8 * 17,
-            )),
-            6 | 8 => Some(Color::Rgb(
-                (v >> 16) as u8,
-                (v >> 8) as u8,
-                v as u8,
-            )),
-            _ => None,
-        }
-    }
     let mut style = Style::default();
-    if let Some(c) = node.fg.as_deref().and_then(hex) {
+    if let Some(c) = node.fg.as_deref().and_then(hex_color) {
         style = style.fg(c);
     }
-    if let Some(c) = node.bg.as_deref().and_then(hex) {
+    if let Some(c) = node.bg.as_deref().and_then(hex_color) {
         style = style.bg(c);
     }
     if node.bold {
@@ -401,6 +405,108 @@ fn node_style(node: &UiNode) -> Style {
         style = style.add_modifier(Modifier::UNDERLINED);
     }
     style
+}
+
+/// Paint a `canvas` node's shapes into `area` with Ratatui's
+/// Canvas widget (Braille marker: 2x4 dots per cell).
+///
+/// Normalized mod coords (x right, y down, 0..=1) map onto dot
+/// space: bounds are `[0, 2*width]` x `[0, 4*height]`, so one
+/// bound unit is one braille dot. Braille dots are ~square (cell
+/// ~1:2, dot = cell_w/2 by cell_h/4), so a circle whose radius
+/// is a fraction of the smaller dot dimension renders round.
+/// Out-of-range coords clamp to the edge (a line endpoint past
+/// the edge would otherwise make Ratatui drop the whole line);
+/// shapes missing coordinates or with an unknown type are
+/// skipped. One fg per braille cell: last shape painted wins
+/// a shared cell's color.
+fn render_canvas(frame: &mut Frame, area: Rect, node: &UiNode) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let dot_w = f64::from(area.width) * 2.0;
+    let dot_h = f64::from(area.height) * 4.0;
+    let clamp01 = |v: f64| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+    let mx = |x: f64| clamp01(x) * dot_w;
+    // Canvas y grows up; mod y grows down.
+    let my = |y: f64| (1.0 - clamp01(y)) * dot_h;
+    let node_fg = node.fg.as_deref().and_then(hex_color);
+    let color = |shape: &CanvasShape| {
+        shape
+            .fg
+            .as_deref()
+            .and_then(hex_color)
+            .or(node_fg)
+            .unwrap_or(Color::Reset)
+    };
+    // Points coords must outlive the paint closure.
+    let points: Vec<Vec<(f64, f64)>> = node
+        .shapes
+        .iter()
+        .map(|s| s.points.iter().map(|p| (mx(p[0]), my(p[1]))).collect())
+        .collect();
+    let mut widget = Canvas::default()
+        .marker(Marker::Braille)
+        .x_bounds([0.0, dot_w])
+        .y_bounds([0.0, dot_h])
+        .paint(|ctx| {
+            for (shape, pts) in node.shapes.iter().zip(points.iter()) {
+                let c = color(shape);
+                match shape.kind.as_str() {
+                    "line" => {
+                        if let (Some(x1), Some(y1), Some(x2), Some(y2)) =
+                            (shape.x1, shape.y1, shape.x2, shape.y2)
+                        {
+                            ctx.draw(&Line {
+                                x1: mx(x1), y1: my(y1),
+                                x2: mx(x2), y2: my(y2),
+                                color: c,
+                            });
+                        }
+                    }
+                    "circle" => {
+                        if let (Some(cx), Some(cy), Some(r)) = (shape.cx, shape.cy, shape.r) {
+                            ctx.draw(&Circle {
+                                x: mx(cx),
+                                y: my(cy),
+                                radius: clamp01(r) * dot_w.min(dot_h),
+                                color: c,
+                            });
+                        }
+                    }
+                    "rect" => {
+                        if let (Some(x), Some(y), Some(w), Some(h)) =
+                            (shape.x, shape.y, shape.w, shape.h)
+                        {
+                            let x = clamp01(x);
+                            let y = clamp01(y);
+                            // Clamp size to the remaining area so
+                            // every edge endpoint stays in bounds.
+                            let w = clamp01(w).min(1.0 - x);
+                            let h = clamp01(h).min(1.0 - y);
+                            ctx.draw(&Rectangle {
+                                x: mx(x),
+                                // Rectangle anchors at bottom-left.
+                                y: my(y + h),
+                                width: w * dot_w,
+                                height: h * dot_h,
+                                color: c,
+                            });
+                        }
+                    }
+                    "points" => {
+                        if !pts.is_empty() {
+                            ctx.draw(&Points { coords: pts, color: c });
+                        }
+                    }
+                    _ => {} // unknown shape: degrade, not crash
+                }
+            }
+        });
+    if let Some(bg) = node.bg.as_deref().and_then(hex_color) {
+        widget = widget.background_color(bg);
+    }
+    frame.render_widget(widget, area);
 }
 
 pub fn render(frame: &mut Frame, area: Rect, node: &UiNode) {
@@ -628,6 +734,21 @@ fn render_node(
                     .collect();
             frame.render_widget(Paragraph::new(visible.join("\n")), inner);
         }
+        "canvas" => {
+            // rtui extension: braille shape list (see
+            // CanvasShape). Optional title = bordered pane,
+            // same pattern as list/table.
+            match &node.title {
+                Some(t) => {
+                    let rect = if is_bordered(node, pane) { expand_flush(area, flush, limit) } else { area };
+                    let block = pane.block(t, node.focused);
+                    let inner = pane.inner_area(&block, rect);
+                    frame.render_widget(block, rect);
+                    render_canvas(frame, inner, node);
+                }
+                None => render_canvas(frame, area, node),
+            }
+        }
         other => {
             frame.render_widget(
                 Paragraph::new(format!("<unsupported mod node: {other}>")),
@@ -672,6 +793,10 @@ fn desired_height(node: &UiNode, width: u16, depth: usize) -> u16 {
             .saturating_add(if node.title.is_some() { 2 } else { 0 })
             .max(1),
         "pty_pane" => 6,
+        "canvas" => {
+            let rows = if node.height > 0 { node.height } else { DEFAULT_CANVAS_HEIGHT };
+            rows.saturating_add(if node.title.is_some() { 2 } else { 0 })
+        }
         "h_flex" => {
             // Each child gets roughly its weight share of width.
             let total_w: u32 = node.children.iter().map(|c| c.weight.max(1) as u32).sum::<u32>().max(1);
@@ -897,7 +1022,7 @@ fn flex(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{button, div, h_flex, list, pty_pane, table, text, v_flex};
+    use crate::{button, canvas, div, h_flex, list, pty_pane, table, text, v_flex, CanvasShape};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
@@ -1232,5 +1357,104 @@ mod tests {
             .collect();
         assert_eq!(text[0].trim_end(), "││  ──", "parallel lines untouched");
         assert_eq!(text[3], "╭─╮    ", "rounded corners kept");
+    }
+
+    fn braille_cells(term: &Terminal<TestBackend>) -> Vec<(u16, u16)> {
+        let buf = term.backend().buffer();
+        let mut out = Vec::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                let sym = buf[(x, y)].symbol();
+                if sym.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)) {
+                    out.push((x, y));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn canvas_renders_braille_shapes_with_color() {
+        let tree = canvas(vec![
+            CanvasShape::circle(0.5, 0.5, 0.45).fg("#39ff14"),
+            CanvasShape::line(0.5, 0.5, 0.5, 0.1).fg("#ff0000"),
+            CanvasShape::rect(0.05, 0.05, 0.9, 0.9).fg("#00d4ff"),
+            CanvasShape::points(vec![[0.5, 0.5]]).fg("#ffc440"),
+        ]);
+        let mut term = Terminal::new(TestBackend::new(30, 15)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        assert!(!braille_cells(&term).is_empty(), "braille drawn:\n{}", buffer_text(&term));
+        let buf = term.backend().buffer();
+        let fgs: Vec<Color> = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| buf[(x, y)].fg))
+            .collect();
+        assert!(fgs.contains(&Color::Rgb(255, 0, 0)), "red hand color present");
+        assert!(fgs.contains(&Color::Rgb(0x39, 0xff, 0x14)), "green circle color present");
+    }
+
+    #[test]
+    fn canvas_circle_is_round_in_dot_space() {
+        // 40x10 cells = 80x40 dots; r=0.45 of the smaller dot
+        // dimension (40) => 36-dot diameter both ways:
+        // ~18 cells wide, ~9 rows tall. In dots those match.
+        let tree = canvas(vec![CanvasShape::circle(0.5, 0.5, 0.45)]);
+        let mut term = Terminal::new(TestBackend::new(40, 10)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        let cells = braille_cells(&term);
+        let (min_x, max_x) = (cells.iter().map(|c| c.0).min().unwrap(), cells.iter().map(|c| c.0).max().unwrap());
+        let (min_y, max_y) = (cells.iter().map(|c| c.1).min().unwrap(), cells.iter().map(|c| c.1).max().unwrap());
+        let w_dots = i32::from(max_x - min_x + 1) * 2;
+        let h_dots = i32::from(max_y - min_y + 1) * 4;
+        assert!((w_dots - h_dots).abs() <= 4, "round: {w_dots} vs {h_dots} dots\n{}", buffer_text(&term));
+        assert!(w_dots >= 32, "diameter ~36 dots, got {w_dots}");
+    }
+
+    #[test]
+    fn canvas_y_grows_down_and_coords_clamp() {
+        // Point at y=0 is the top row, y=1 the bottom row.
+        let tree = canvas(vec![CanvasShape::points(vec![[0.5, 0.0], [0.5, 1.0]])]);
+        let mut term = Terminal::new(TestBackend::new(10, 5)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        let cells = braille_cells(&term);
+        assert!(cells.iter().any(|c| c.1 == 0), "top point:\n{}", buffer_text(&term));
+        assert!(cells.iter().any(|c| c.1 == 4), "bottom point:\n{}", buffer_text(&term));
+        // Out-of-range endpoints clamp instead of dropping the line.
+        let tree = canvas(vec![CanvasShape::line(-1.0, -1.0, 2.0, 2.0)]);
+        let mut term = Terminal::new(TestBackend::new(20, 10)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        assert!(braille_cells(&term).len() > 5, "clamped diagonal:\n{}", buffer_text(&term));
+    }
+
+    #[test]
+    fn canvas_unknown_shape_degrades_and_height_is_honored() {
+        let mut bogus = CanvasShape::default();
+        bogus.kind = "star".into();
+        let tree = v_flex(vec![
+            canvas(vec![bogus, CanvasShape::circle(0.5, 0.5, 0.4)]).height(5),
+            text("after"),
+        ]);
+        let mut term = Terminal::new(TestBackend::new(20, 12)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        let buf = buffer_text(&term);
+        assert!(!braille_cells(&term).is_empty(), "circle still drawn:\n{buf}");
+        let after_row = buf.lines().position(|l| l.contains("after")).unwrap();
+        assert_eq!(after_row, 5, "canvas took its 5 rows:\n{buf}");
+    }
+
+    #[test]
+    fn canvas_caps_and_finite_coords_validated() {
+        use crate::{MAX_CANVAS_HEIGHT, MAX_CANVAS_POINTS, MAX_CANVAS_SHAPES};
+        let many = canvas(vec![CanvasShape::points(vec![[0.5, 0.5]]); MAX_CANVAS_SHAPES + 1]);
+        assert!(many.validate().unwrap_err().contains("shapes"), "shape cap");
+        let pts = canvas(vec![CanvasShape::points(vec![[0.5, 0.5]; MAX_CANVAS_POINTS + 1])]);
+        assert!(pts.validate().unwrap_err().contains("points"), "points cap");
+        let nan = canvas(vec![CanvasShape::circle(f64::NAN, 0.5, 0.4)]);
+        assert!(nan.validate().unwrap_err().contains("not finite"), "NaN rejected");
+        let inf = canvas(vec![CanvasShape::line(0.0, 0.0, f64::INFINITY, 1.0)]);
+        assert!(inf.validate().unwrap_err().contains("not finite"), "inf rejected");
+        let tall = canvas(vec![]).height(MAX_CANVAS_HEIGHT + 1);
+        assert!(tall.validate().unwrap_err().contains("height"), "height cap");
+        // Out-of-range but finite is fine (clamped at render).
+        assert!(canvas(vec![CanvasShape::line(-1.0, 0.0, 2.0, 1.0)]).validate().is_ok());
     }
 }

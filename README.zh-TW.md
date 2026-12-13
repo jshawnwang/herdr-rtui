@@ -268,8 +268,9 @@ Host 提供的虛擬模組：
   snapshot；render-function mods 保留 runtime（狀態／
   計時器），只看到新 snapshot。
 - `"ratatui-shell"` —— builders（`v_flex`、`h_flex`、`div`、
-  `text`、`paragraph`、`button`、`list`、`table`、`pty_pane`）
-  作為 named exports，外加一個包含全部的 default export 物件。
+  `text`、`paragraph`、`button`、`list`、`table`、`pty_pane`、
+  `canvas`）作為 named exports，外加一個包含全部的 default
+export 物件。
 - `"gpui-kit"`、`"gpui-base"` 與 `"gpui"` —— herdr-app 相容
   別名：fluent builders、`View`、`cx`、gpui-base 元件
   （`Button.new(id)`、`TextView`、…）。見相容章節。
@@ -293,9 +294,13 @@ issue URL），mod 註冊的 fluent `.on_click(fn)`
 handlers 以 `(event, cx)` 執行，鍵盤 `r`/`q` 繼續能用。
 
 節點：`v_flex`、`h_flex`、`div`、`text`、`paragraph`、
-`button`、`list`、`table`、`pty_pane`。`gap`/`padding`
-是格（cells），不是像素。未知節點類型渲染為可見的
-placeholder，而不是當機。
+`button`、`list`、`table`、`pty_pane`、`canvas`。
+`gap`/`padding` 是格（cells），不是像素。未知節點類型
+渲染為可見的 placeholder，而不是當機。
+`canvas(shapes, {height})` 是 rtui extension（不是
+herdr-app API）：line/circle/rect/points、normalized
+0..1 座標（y 向下）、per-shape `fg`、braille 渲染；
+見 `mods/example-canvas/`。
 
 ### gpui-shell 相容性（herdr-app mods）
 

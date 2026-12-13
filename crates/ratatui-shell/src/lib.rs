@@ -4,7 +4,11 @@
 //! The node vocabulary deliberately mirrors the gpui-shell / gpui-kit
 //! builder names herdr-app mods already use (`v_flex`, `h_flex`, `div`,
 //! `text`, `button`, `list`, `table`), plus `pty_pane` for a
-//! terminal-output pane. The gpui-shell compatibility layer in
+//! terminal-output pane and `canvas` (an rtui extension, not a
+//! GPUI API: a serializable shape list rasterized with Ratatui's
+//! Canvas widget in braille; route B will auto-route GPUI
+//! `PathBuilder`/`paint_path` onto this backend). The gpui-shell
+//! compatibility layer in
 //! `loader` runs herdr-app-style fluent mods (`View` subclass,
 //! `.child()` chains, pixel styles) in cells: pixel-ish values
 //! (`padding`, `gap`) map to terminal cells here.
@@ -42,7 +46,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiNode {
     /// v_flex | h_flex | div | text | paragraph | button | list |
-    /// table | pty_pane
+    /// table | pty_pane | canvas (rtui extension)
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,6 +102,116 @@ pub struct UiNode {
     pub italic: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub underline: bool,
+    /// Shapes for a `canvas` node (rtui extension; see
+    /// [`CanvasShape`]). Empty for every other kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shapes: Vec<CanvasShape>,
+    /// Explicit height in rows for a `canvas` node; 0 = default
+    /// ([`DEFAULT_CANVAS_HEIGHT`]). Flex layout may still shrink
+    /// it when the pane is shorter.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub height: u16,
+}
+
+/// One shape in a `canvas` node (rtui extension, not a GPUI API).
+///
+/// Coordinates are normalized `0.0..=1.0` over the canvas area:
+/// `x` grows right, `y` grows **down** (screen convention, as mod
+/// authors expect). Values outside the range are clamped at
+/// render; non-finite values are rejected by [`UiNode::validate`]
+/// (from JS they arrive as `null` via JSON and the shape is
+/// skipped). `r` is a fraction of the smaller canvas dimension
+/// in braille dots, so a circle stays round in cells (a cell is
+/// ~1:2, its 2x4 braille dots are ~square). `fg` is `#rrggbb`;
+/// absent = the canvas node's `fg`, else the terminal default.
+/// A braille cell carries one foreground color, so where shapes
+/// share a cell the last shape painted wins that cell's color.
+///
+/// Serialised forms:
+/// ```json
+/// { "type": "line",   "x1": 0.5, "y1": 0.5, "x2": 0.5, "y2": 0.1, "fg": "#ff5555" }
+/// { "type": "circle", "cx": 0.5, "cy": 0.5, "r": 0.45, "fg": "#39ff14" }
+/// { "type": "rect",   "x": 0.1, "y": 0.1, "w": 0.8, "h": 0.8 }
+/// { "type": "points", "points": [[0.2, 0.8], [0.8, 0.8]] }
+/// ```
+/// Unknown shape types are ignored at render (degrade, not crash),
+/// like unknown node kinds.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CanvasShape {
+    /// line | circle | rect | points
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x1: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y1: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x2: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y2: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cx: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cy: Option<f64>,
+    /// Circle radius, fraction of the smaller dot dimension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r: Option<f64>,
+    /// Rect top-left + size, normalized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub w: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<f64>,
+    /// `[x, y]` pairs for `points`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<[f64; 2]>,
+    /// Foreground color, `#rrggbb`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fg: Option<String>,
+}
+
+impl CanvasShape {
+    pub fn line(x1: f64, y1: f64, x2: f64, y2: f64) -> Self {
+        CanvasShape {
+            kind: "line".into(),
+            x1: Some(x1), y1: Some(y1), x2: Some(x2), y2: Some(y2),
+            ..Default::default()
+        }
+    }
+    pub fn circle(cx: f64, cy: f64, r: f64) -> Self {
+        CanvasShape {
+            kind: "circle".into(),
+            cx: Some(cx), cy: Some(cy), r: Some(r),
+            ..Default::default()
+        }
+    }
+    pub fn rect(x: f64, y: f64, w: f64, h: f64) -> Self {
+        CanvasShape {
+            kind: "rect".into(),
+            x: Some(x), y: Some(y), w: Some(w), h: Some(h),
+            ..Default::default()
+        }
+    }
+    pub fn points(points: Vec<[f64; 2]>) -> Self {
+        CanvasShape { kind: "points".into(), points, ..Default::default() }
+    }
+    pub fn fg(mut self, fg: impl Into<String>) -> Self {
+        self.fg = Some(fg.into());
+        self
+    }
+    /// Every coordinate the shape carries (for validation).
+    fn coords(&self) -> impl Iterator<Item = f64> + '_ {
+        [
+            self.x1, self.y1, self.x2, self.y2, self.cx, self.cy,
+            self.r, self.x, self.y, self.w, self.h,
+        ]
+        .into_iter()
+        .flatten()
+        .chain(self.points.iter().flat_map(|p| [p[0], p[1]]))
+    }
 }
 
 /// Resource caps for mod-supplied UI trees (#82). Generous vs
@@ -109,6 +223,15 @@ pub const MAX_TREE_STRING: usize = 64 * 1024;
 pub const MAX_TREE_STRING_TOTAL: usize = 2 * 1024 * 1024;
 pub const MAX_TREE_ROWS: usize = 2_000;
 pub const MAX_TREE_COLS: usize = 64;
+/// Canvas caps (same #82 spirit): shapes per canvas node, total
+/// shapes across the tree (node cap alone would not bound them),
+/// points per `points` shape, and explicit canvas height in rows.
+pub const MAX_CANVAS_SHAPES: usize = 512;
+pub const MAX_CANVAS_SHAPES_TOTAL: usize = 8_192;
+pub const MAX_CANVAS_POINTS: usize = 4_096;
+pub const MAX_CANVAS_HEIGHT: u16 = 200;
+/// Rows a `canvas` asks for when the mod sets no `height`.
+pub const DEFAULT_CANVAS_HEIGHT: u16 = 10;
 
 /// Iterative drop (#82): the derived recursive drop of a deeply
 /// nested tree (however constructed) would overflow the host
@@ -276,6 +399,8 @@ impl UiNode {
             dim: false,
             italic: false,
             underline: false,
+            shapes: Vec::new(),
+            height: 0,
         }
     }
     fn container(kind: &str, children: Vec<UiNode>) -> Self {
@@ -300,6 +425,8 @@ impl UiNode {
             dim: false,
             italic: false,
             underline: false,
+            shapes: Vec::new(),
+            height: 0,
         }
     }
     pub fn title(mut self, t: impl Into<String>) -> Self {
@@ -320,6 +447,11 @@ impl UiNode {
     }
     pub fn on_click(mut self, name: impl Into<String>) -> Self {
         self.on_click = Some(name.into());
+        self
+    }
+    /// Explicit canvas height in rows (0 = default).
+    pub fn height(mut self, h: u16) -> Self {
+        self.height = h;
         self
     }
     /// Total node count, for --check output and tests.
@@ -343,6 +475,7 @@ impl UiNode {
     pub fn validate(&self) -> Result<(), String> {
         let mut nodes = 0usize;
         let mut strings = 0usize;
+        let mut shapes_total = 0usize;
         let mut stack: Vec<(&UiNode, usize)> = vec![(self, 1)];
         while let Some((node, depth)) = stack.pop() {
             if depth > MAX_TREE_DEPTH {
@@ -398,6 +531,41 @@ impl UiNode {
                 }
                 for s in row {
                     check(s)?;
+                }
+            }
+            if node.height > MAX_CANVAS_HEIGHT {
+                return Err(format!(
+                    "mod: canvas height over {MAX_CANVAS_HEIGHT} rows (rejected, #82)"
+                ));
+            }
+            if node.shapes.len() > MAX_CANVAS_SHAPES {
+                return Err(format!(
+                    "mod: canvas over {MAX_CANVAS_SHAPES} shapes (rejected, #82)"
+                ));
+            }
+            shapes_total += node.shapes.len();
+            if shapes_total > MAX_CANVAS_SHAPES_TOTAL {
+                return Err(format!(
+                    "mod: UI tree over {MAX_CANVAS_SHAPES_TOTAL} canvas shapes total (rejected, #82)"
+                ));
+            }
+            for shape in &node.shapes {
+                check(&shape.kind)?;
+                if let Some(fg) = &shape.fg {
+                    check(fg)?;
+                }
+                if shape.points.len() > MAX_CANVAS_POINTS {
+                    return Err(format!(
+                        "mod: canvas points shape over {MAX_CANVAS_POINTS} points (rejected, #82)"
+                    ));
+                }
+                // Finite only: NaN/inf would poison the dot
+                // mapping. (From JS, JSON turns them into null
+                // and the coordinate is simply absent.)
+                if shape.coords().any(|v| !v.is_finite()) {
+                    return Err(
+                        "mod: canvas shape coordinate is not finite (rejected, #82)".into(),
+                    );
                 }
             }
             for child in &node.children {
@@ -502,6 +670,14 @@ pub fn pane_window(lines: &[String], height: usize, width: usize) -> Vec<String>
 pub fn table(rows: Vec<Vec<String>>) -> UiNode {
     let mut n = UiNode::container("table", Vec::new());
     n.rows = rows;
+    n
+}
+/// A braille canvas of normalized-coordinate shapes (rtui
+/// extension, not a GPUI API; see [`CanvasShape`]). Set rows
+/// with `.height(n)`; 0 asks for [`DEFAULT_CANVAS_HEIGHT`].
+pub fn canvas(shapes: Vec<CanvasShape>) -> UiNode {
+    let mut n = UiNode::container("canvas", Vec::new());
+    n.shapes = shapes;
     n
 }
 
