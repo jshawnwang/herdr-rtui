@@ -305,7 +305,7 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("agents", Category::Approximated, "derived from terminals; pane/space/tab synthesized"),
     ("spaces", Category::Approximated, "one synthetic space; terminals as tabs"),
     ("panes", Category::Approximated, "derived from terminals; cwd/branch null"),
-    ("props", Category::Approximated, "always {} in rtui"),
+    ("props", Category::Approximated, "overlay spec props + overlay id for overlay mods; {} for the strip mod"),
     ("theme", Category::Approximated, "fixed rtui palette, same token names"),
     ("platform", Category::Supported, "returns \"rtui\"; branch on it"),
     ("focused", Category::Approximated, "bool in rtui, object|null in herdr-app"),
@@ -331,8 +331,8 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("knownAgents", Category::NotSupported, "use agents()"),
     ("pickFolder", Category::NotSupported, "no file picker in a terminal client"),
     ("pickFiles", Category::NotSupported, "no file picker in a terminal client"),
-    ("openOverlay", Category::NotSupported, "no overlays; render inline"),
-    ("closeOverlay", Category::Approximated, "no-op"),
+    ("openOverlay", Category::Approximated, "dialog/popup/window overlays in cells (#192); gesture-bound (click/hotkey handler), px sizes map ~8px/cell, spec.layout not supported yet"),
+    ("closeOverlay", Category::Supported, "closes by id; mods close themselves via closeOverlay(props().overlay)"),
     ("notify", Category::NotSupported, "no toasts; render status inline"),
     ("playSound", Category::Approximated, "no-op"),
     ("nextCommand", Category::NotSupported, "host owns keys"),
@@ -2130,14 +2130,15 @@ export default class M extends View {\n\
 
     #[test]
     fn multiline_unsupported_call_fully_commented() {
-        // Gallery mods: openOverlay({ ... }) spanning lines.
-        let src = "import { openOverlay } from \"herdr\";\n\
-            openOverlay({ mod: \"x\", props: {\n\
+        // Gallery mods: unsupported calls spanning lines.
+        // (openOverlay is supported since #192; exec is not.)
+        let src = "import { exec } from \"herdr\";\n\
+            exec({ cmd: \"x\", props: {\n\
               title: \"Delete?\",\n\
             } });\n\
             export default div().child(\"ok\");\n";
         let conv = convert(src, "g.js");
-        assert!(conv.output.contains("(void 0 /* TODO(convert-mod): openOverlay()"),
+        assert!(conv.output.contains("(void 0 /* TODO(convert-mod): exec()"),
             "{}", conv.output);
         assert!(conv.output.contains("title:"), "{}", conv.output);
         assert!(conv.output.contains("} }) */);"), "{}", conv.output);

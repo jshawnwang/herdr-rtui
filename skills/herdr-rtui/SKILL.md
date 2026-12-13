@@ -180,9 +180,14 @@ export default v_flex([text(source()), table([["terminal","detail"],
 Compat aliases `gpui-kit`/`gpui-base`/`gpui`: fluent chains, `View`
 + `init(props,cx)`/`render(cx)`, `cx.notify()`, pixel→cell styles,
 unknown/GPU methods no-op. `agents()`/`spaces()`/`panes()` synthesized
-from terminals; `props()` is `{}`; `platform()` is `"rtui"`.
-Unsupported host APIs (`exec`, `hc`, `run`, `openOverlay`, `notify`,
-file IO/pickers, `watchFolder`, `terminalRows`) throw clearly.
+from terminals; `props()` is `{}` for the dock mod, spec props +
+`overlay` id for an overlay mod; `platform()` is `"rtui"`.
+`openOverlay({mod,kind,props})`/`closeOverlay(id)` work (#192:
+dialog/popup/window, gesture-bound, manifest `overlay:{...}`
+defaults, kept windows persist in settings `overlay_windows`;
+`spec.layout` throws). Unsupported host APIs (`exec`, `hc`, `run`,
+`notify`, file IO/pickers, `watchFolder`, `terminalRows`) throw
+clearly.
 
 Audit before porting — report is the deliverable, nothing silently
 dropped:

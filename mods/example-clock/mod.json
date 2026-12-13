@@ -1,6 +1,6 @@
 {
-  "place": "right",
-  "size": 32,
+  "place": "none",
   "focusable": false,
-  "title": "Clock"
+  "title": "Clock",
+  "overlay": { "kind": "window", "key": "example-clock", "keep": true }
 }

@@ -383,10 +383,23 @@ snapshot 解析；pane/space/tab 合成），`spaces()` 是一個
 路徑被守衛在 workdir/config homes 內，讀取上限 64 KiB——
 見 `mods/files-diff/`。相容 `readTextFile` 透過同一守衛
 解析。沒有 rtui 等價物的 host APIs——`exec`、`hc`、
-`run`（app 指令）、`openOverlay`、`notify`、檔案選擇器、
+`run`（app 指令）、`notify`、檔案選擇器、
 `writeTextFile`、`nextCommand`、`watchFolder`、
 `terminalRows`——被呼叫時拋出清楚的
 "not supported in herdr-rtui" 錯誤，永遠不默默假裝。
+
+Mod overlays（#192，上游 `openOverlay` 語意）：mod 可以浮在
+pane 上方——dialog（置中、變暗、Esc 關閉）、popup（在指標或
+頂部、Esc／點旁邊關閉）、或 window（非 modal、拖標題列、
+× 關閉、永不搶鍵盤）。在 `mod.json` 宣告 `place:"none"` +
+`overlay:{kind,key,keep}`（example-clock 是 kept window：
+picker 或明確 `--mod` 以浮動視窗開啟、記住位置、下次啟動
+重開），或在 click/hotkey handler 呼叫
+`openOverlay({mod, kind, props})`——跟 `copyText` 一樣
+gesture-bound（#121）；overlay mod 讀 `props()`（spec props +
+`overlay` id），用 `closeOverlay(props().overlay)` 關閉自己。
+尺寸是 px（約 8px/cell）或 ≤1 = frame 比例；小終端機會
+clamp。Layout-block overlays 尚未支援，會清楚拋錯。
 
 ### convert-mod：稽核 herdr-app mod
 

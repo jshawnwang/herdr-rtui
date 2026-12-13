@@ -52,12 +52,32 @@ KEY_SCRIPT = [
 ]
 TIMEOUT = 15.0
 
+# Overlay scenario (#192): --mod example-clock opens as a
+# floating window over the demo panes (100x30: window at
+# cols 39-62, rows 9-22, 1-based). Drag its title bar,
+# Esc (window stays — non-modal), click beside (passes to
+# the pane), close with x, quit. SGR mouse sequences.
+def _sgr(btn, x, y, release=False):
+    return f"\x1b[<{btn};{x};{y}{'m' if release else 'M'}".encode()
+
+OVERLAY_SCRIPT = [
+    (1.2, _sgr(0, 45, 9), "press clock title bar"),
+    (1.8, _sgr(32, 55, 12), "drag clock window"),
+    (2.4, _sgr(0, 55, 12, release=True), "drop clock window"),
+    (3.2, b"\x1b", "Esc (window stays, non-modal)"),
+    (4.0, _sgr(0, 5, 5), "click beside window"),
+    (4.4, _sgr(0, 5, 5, release=True), "release beside"),
+    (5.2, _sgr(0, 70, 12), "press x close"),
+    (5.8, _sgr(0, 70, 12, release=True), "release x (closed)"),
+    (6.6, b"\x02q", "prefix+q quit"),
+]
+
 
 def set_winsize(fd, cols, rows):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
 
-def drive_pty(argv, cols, rows, env):
+def drive_pty(argv, cols, rows, env, script=KEY_SCRIPT):
     """Run argv in a PTY, send KEY_SCRIPT, return (exit_code, events)."""
     master, slave = pty.openpty()
     set_winsize(slave, cols, rows)
@@ -75,7 +95,7 @@ def drive_pty(argv, cols, rows, env):
     events = []
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     start = time.monotonic()
-    pending = list(KEY_SCRIPT)
+    pending = list(script)
     exit_code = None
     while True:
         now = time.monotonic() - start
@@ -171,6 +191,12 @@ def main():
     parser.add_argument("--rows", type=int, default=30)
     parser.add_argument("--title", default="herdr-rtui --demo (Tab/Enter/Esc/Esc/q/Ctrl+C/Ctrl+B q)")
     parser.add_argument(
+        "--scenario",
+        choices=["keys", "overlay"],
+        default="keys",
+        help="keys: #163 key script; overlay: #192 clock window drag/Esc/close",
+    )
+    parser.add_argument(
         "--no-asciinema",
         action="store_true",
         help="force the built-in PTY capture even if asciinema exists",
@@ -184,6 +210,10 @@ def main():
 
     # Demo data only: deterministic, no live hc, no user config.
     tui_argv = [args.binary, "--demo", "--no-config", "--no-auto-launch"]
+    script = KEY_SCRIPT
+    if args.scenario == "overlay":
+        tui_argv += ["--mod", "mods/example-clock/mod.js"]
+        script = OVERLAY_SCRIPT
     env = dict(os.environ, TERM="xterm-256color")
 
     asciinema = None if args.no_asciinema else shutil.which("asciinema")
@@ -198,10 +228,10 @@ def main():
             "--command", shlex.join(tui_argv),
             args.output,
         ]
-        exit_code, _events = drive_pty(argv, args.cols, args.rows, env)
+        exit_code, _events = drive_pty(argv, args.cols, args.rows, env, script)
         method = f"asciinema ({asciinema})"
     else:
-        exit_code, events = drive_pty(tui_argv, args.cols, args.rows, env)
+        exit_code, events = drive_pty(tui_argv, args.cols, args.rows, env, script)
         write_cast(args.output, args.cols, args.rows, args.title, events)
         method = "built-in PTY capture (asciinema not found)"
 
@@ -216,7 +246,7 @@ def main():
         f"cast: {args.output} ({size} bytes, {args.cols}x{args.rows}, "
         f"{total} events, {outputs} output, via {method})"
     )
-    print("keys: " + " ".join(label for _, _, label in KEY_SCRIPT))
+    print("keys: " + " ".join(label for _, _, label in script))
     return 0
 
 
