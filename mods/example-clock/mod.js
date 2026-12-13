@@ -26,6 +26,6 @@ export default function render() {
     paragraph(`uptime ${uptime(Math.floor((Date.now() - started) / 1000))}  ticks ${ticks}`),
     text(`[${bar}]`, { fg: "#00d4ff" }),
     paragraph(live() ? "hc: live" : "hc: demo (" + source() + ")"),
-    h_flex([button("Refresh (r)", "refresh"), button("Quit (q)", "quit")], { gap: 2 }),
+    h_flex([button("Refresh (r)", "refresh"), button("Quit (Ctrl+B q)", "quit")], { gap: 2 }),
   ], { gap: 1 });
 }
