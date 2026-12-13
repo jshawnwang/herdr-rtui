@@ -562,14 +562,20 @@ pub fn decode_read_result(result: &Value) -> Result<Vec<String>, String> {
             .take(MAX_OUTPUT_LINES)
             .map(|l| truncate_chars(&l, 8192))
             .collect();
-        // #74 alt-screen agent TUIs (OpenCode): the screen
-        // text ends in a long blank tail, which pushed the
-        // real content out of the pane / made it look blank.
-        // Trim trailing blank lines; an all-blank screen
-        // decodes to empty so the caller keeps last-good.
+        // #74 alt-screen agent TUIs (OpenCode): a bg terminal
+        // defaults to 200x120 in hc, so the agent centers its
+        // UI in a sea of blank screen — long blank head and
+        // tail around the real content. Trim both; an
+        // all-blank screen decodes to empty so the caller
+        // keeps last-good. Interior blanks stay (layout).
         while lines.last().is_some_and(|l| l.trim().is_empty()) {
             lines.pop();
         }
+        let first = lines
+            .iter()
+            .position(|l| !l.trim().is_empty())
+            .unwrap_or(lines.len());
+        lines.drain(..first);
         lines
     };
     if let Some(text) = result.get("text").and_then(Value::as_str) {
@@ -594,7 +600,14 @@ pub fn decode_read_result(result: &Value) -> Result<Vec<String>, String> {
 /// `terminal.read` reply deadline (#74). 800 ms was too
 /// short for a busy live agent TUI (EAGAIN / timed-out reads
 /// blanked the pane); 2 s, and the TUI polls off-thread with
-/// backoff so this never freezes the UI.
+/// backoff so this never freezes the UI. The request itself
+/// is screen-only (`lines: 0`): `lines` counts history above
+/// the screen, and asking for any makes hc stitch alt-screen
+/// history — measured ~25 s while an agent is working
+/// (OpenCode 1.19.6, hc 0.1.23), so every poll timed out and
+/// the pane showed "read failed". Screen-only returns in
+/// milliseconds; scrollback beyond the screen is the attach
+/// stream's job, not this poll's.
 pub const READ_TIMEOUT_MS: u64 = 2000;
 
 pub fn read_terminal(snap: &Snapshot, address: &str) -> Result<Vec<String>, String> {
@@ -613,7 +626,7 @@ pub fn read_terminal_socket(path: &PathBuf, address: &str) -> Result<Vec<String>
         let result = rpc_call(
             path,
             "terminal.read",
-            json!({"terminal": address, "lines": 100}),
+            json!({"terminal": address, "lines": 0}),
             READ_TIMEOUT_MS,
         )?;
         return decode_read_result(&result);
@@ -1588,6 +1601,13 @@ mod tests {
         assert_eq!(lines, vec!["agent output"]);
         assert!(decode_read_result(&json!({"text":"\n \n\n"})).unwrap().is_empty());
         assert!(decode_read_result(&json!({"lines":["x","",""]})).unwrap() == vec!["x"]);
+        // #74 centered agent UI: blank head trimmed too,
+        // interior blanks (layout) preserved.
+        let lines = decode_read_result(
+            &json!({"text":"\n\n  logo\n\n  Ask anything\n\n\n","how":"screen"}),
+        )
+        .unwrap();
+        assert_eq!(lines, vec!["  logo", "", "  Ask anything"]);
     }
 
     #[test]
@@ -1681,7 +1701,9 @@ use std::io::{BufReader, Write};
         send_line(&path, "t7", "echo hi").unwrap();
         let requests = server.join().unwrap();
         assert_eq!(requests[0]["params"]["terminal"], "t7");
-        assert_eq!(requests[0]["params"]["lines"], 100);
+        // Screen-only (#74): lines > 0 makes hc stitch
+        // alt-screen history (~25 s while an agent works).
+        assert_eq!(requests[0]["params"]["lines"], 0);
         assert_eq!(requests[1]["params"]["terminal"], "t7");
         assert_eq!(requests[1]["params"]["text"], "echo hi");
         std::fs::remove_dir_all(&dir).ok();

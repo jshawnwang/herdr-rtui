@@ -696,13 +696,19 @@ remap via `prefix` / `hotkeys` in settings.json instead.
 scrolls up from the tail.
 
 Honest mechanics: this is **read polling, not attach streaming**. The
-host polls `terminal.read` about once a second for the selected
+host polls `terminal.read {terminal, lines: 0}` (screen only —
+history lines make hc stitch alt-screen scrollback, ~25 s while
+an agent works, #74) about once a second for the selected
 terminal and submits whole lines with `terminal.send` (paste + Enter,
 off the UI thread — hc may wait for a draft or ~3 s of quiet, and
 refuses a blocked program; the status bar shows `sending…` / `sent` /
 `send failed: …`). There are no raw keystrokes in plain-mode RPC.
 Raw `terminal.attach` streaming needs a VT emulator, which is future
-work. In demo mode the pane shows labelled simulated output and
+work. A screen larger than the pane (hc bg terminals default to
+200x120, agent TUIs center their UI) is cropped to its content:
+tail-following for shells/streaming, densest window dedented for
+centered agent UIs (#74); an explicit `scroll` pins the window.
+In demo mode the pane shows labelled simulated output and
 submitted lines echo into it.
 
 ## Mods

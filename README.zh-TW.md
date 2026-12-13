@@ -460,7 +460,9 @@ Shift+拖曳是 OSC 52 關閉時你終端機自己的選取 fallback）。
 
 它如何跟 hc 說話，誠實版：這是**讀取輪詢，不是 attach
 串流**。Host 大約每秒為選取終端機輪詢
-`terminal.read {terminal, lines: 100}`，並以
+`terminal.read {terminal, lines: 0}`（只讀畫面——要求
+歷史行會讓 hc 拼接 alt-screen scrollback，agent 工作時
+約 25 秒，#74），並以
 `terminal.send {terminal, text}` 送出整行（不在 UI
 thread 上；hc 可能等人的 draft 或約 3 秒安靜才遞送，
 並拒絕被 block 的程式）。這符合 plain-mode RPCs：
@@ -470,7 +472,11 @@ thread 上；hc 可能等人的 draft 或約 3 秒安靜才遞送，
 帶終端機 bytes），但渲染它需要 VT emulator／cell buffer，
 這個用戶端還沒有；那是真 attach pane 誠實的下一步，
 連同 resize（RESIZE frames）與超出 `terminal.read`
-回傳的 scrollback。Demo 模式下 pane 顯示清楚標示的模擬
+回傳的 scrollback。在那之前，pane 會把大於 pane 的畫面
+裁切到內容（#74）：shell／串流輸出跟隨尾端，置中的
+agent UI 則顯示最密集的視窗並去除共同縮排（否則
+200x120 的 hc 終端機會渲染成一片空白）。Demo 模式下
+pane 顯示清楚標示的模擬
 輸出，送出的行 echo 進去，所以互動可以離線測試。
 
 ### 即時更新
