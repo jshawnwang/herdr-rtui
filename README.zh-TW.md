@@ -178,6 +178,12 @@ tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
 ./herdr-rtui-v*/herdr-rtui --version   # 例如 herdr-rtui 0.2.8-pr111-12122229
 ```
 
+版本排序為 `0.2.8` > `0.2.8-prNNN` > `0.2.7`：連字號使 dev
+版本戳記成為下一個 patch（`0.2.8`）的 semver prerelease，因此它
+排在上一個正式版（`0.2.7`）之後、`0.2.8` 本身之前。波浪號
+（`0.2.8~prNNN`）是 Debian 式的排序，不是 semver；點號形式則會
+排在 `0.2.8` 之後，因此兩者都不採用。
+
 平台說明，誠實版：macOS 透過與 Linux 相同的 Unix socket 與
 `hc` 通訊。Windows 上還沒有驗證過的 `hc` 傳輸（named pipe /
 TCP 未驗證），所以 Windows 建置在那之前以清楚標示的 demo
