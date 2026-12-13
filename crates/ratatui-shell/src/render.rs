@@ -610,14 +610,22 @@ fn render_node(
                 );
                 return;
             }
-            // Tail view: last `height` lines, shifted up by scroll.
+            // Content-cropped view (#74): follow the tail,
+            // unless the tail is blank screen around a centered
+            // agent UI — then show the densest window. An
+            // explicit scroll pins the window (crop/dedent only).
             let height = inner.height as usize;
             let end = node.lines.len().saturating_sub(node.scroll as usize);
-            let start = end.saturating_sub(height);
-            let visible: Vec<String> = node.lines[start..end]
-                .iter()
-                .map(|l| l.chars().take(inner.width as usize).collect())
-                .collect();
+            let upto = if node.scroll > 0 {
+                &node.lines[end.saturating_sub(height)..end]
+            } else {
+                &node.lines[..end]
+            };
+            let visible: Vec<String> =
+                crate::pane_window(upto, height, inner.width as usize)
+                    .iter()
+                    .map(|l| l.chars().take(inner.width as usize).collect())
+                    .collect();
             frame.render_widget(Paragraph::new(visible.join("\n")), inner);
         }
         other => {
