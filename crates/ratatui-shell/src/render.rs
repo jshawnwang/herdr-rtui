@@ -924,7 +924,7 @@ mod tests {
         let tree = v_flex(vec![
             text("hi"),
             button("Refresh (r)").on_click("refresh"),
-            button("Quit (q)").on_click("quit"),
+            button("Quit (Ctrl+B q)").on_click("quit"),
             button("No action"),
         ]);
         let mut term = Terminal::new(TestBackend::new(40, 12)).unwrap();
