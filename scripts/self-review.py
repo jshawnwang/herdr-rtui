@@ -148,6 +148,33 @@ def check_demo_labelled(binary, outdir):
                "try page not on dev build / version not shown "
                f"(dev_asset={dev_asset} version_shown={version_shown})")
 
+    # Distro picker (#205): BusyBox default + Alpine/Debian choices
+    # must stay wired end to end — radio values, same-origin erofs
+    # URLs passed as createKernel distro, honest sizes, no-network
+    # honesty, and Pages fetching both images verified against
+    # distros.json for the exact SDK version try.html pins. A picker
+    # whose images 404 (or drift from the SDK) is a broken promise.
+    sdk = re.search(r"unkernel@([0-9A-Za-z.-]+)/dist/web\.mjs", try_html)
+    picker_missing = [n for n in (
+        'name="distro" value="busybox" checked',
+        'name="distro" value="alpine"',
+        'name="distro" value="debian"',
+        "try/alpine.erofs", "try/debian.erofs",
+        "distro:distro.url", "3.86 MiB", "74.2 MiB",
+        "Networking is off",
+    ) if n not in try_html]
+    pages_missing = [n for n in (
+        "distros.json", '"alpine", "debian"', "sha256",
+    ) if n not in pages_yml]
+    if not sdk or sdk.group(1) not in pages_yml:
+        pages_missing.append("pinned SDK version")
+    report("PASS" if not picker_missing and not pages_missing
+           else "FAIL", "demo/try-distro-picker",
+           "try page BusyBox/Alpine/Debian picker wired + Pages "
+           "fetches SHA-verified images for the pinned SDK"
+           if not picker_missing and not pages_missing else
+           f"picker missing {picker_missing}, pages missing {pages_missing}")
+
     # Dev version must name its PR and be a prerelease of the
     # NEXT patch (<next-patch>-pr<PR>-<MMDDHHMM>, e.g. last
     # release 0.2.8 -> 0.2.9-pr111-12122229): semver sorts
