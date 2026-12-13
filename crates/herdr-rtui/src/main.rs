@@ -3819,7 +3819,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             if events_changed {
                 refresh_all!();
             }
-            while let Ok(msg) = send_rx.try_recv() {
+            // #104: a refresh above may have moved the selection to
+        // another terminal; re-sync so its draft is what is drawn
+        // and what Enter would submit.
+        app.sync_input_draft(&snap);
+        while let Ok(msg) = send_rx.try_recv() {
                 last_action = Some(msg);
                 if refresh_output(&mut snap, app.selected) {
                     watcher.set_data(herdr_data(&snap, &app, &args));
@@ -4984,6 +4988,45 @@ mod tests {
             ev(KeyCode::Down, KeyModifiers::ALT),
             config::parse_chord("alt-down").unwrap()
         );
+    }
+
+    #[test]
+    fn input_draft_per_terminal_104() {
+        // #104: a draft typed for one terminal must never be submitted
+        // to another; switching away stashes it, switching back
+        // restores it (with its cursor).
+        let snap = hc::demo_snapshot("test");
+        assert!(snap.terminals.len() >= 2);
+        let mut app = App::default();
+        app.selected = 0;
+        app.sync_input_draft(&snap);
+        assert!(app.focus(snap.terminals.len()));
+        app.input = "echo for t1".into();
+        app.input_cursor = app.input.chars().count();
+        // Selection moves to the second terminal (click / j / refresh):
+        // the t1 draft is stashed, t2 starts empty, Enter sends nothing.
+        app.selected = 1;
+        app.sync_input_draft(&snap);
+        assert_eq!(app.input, "");
+        assert_eq!(app.submit(), Some(String::new()));
+        app.input = "ls".into();
+        app.input_cursor = 2;
+        // Back to t1: its own draft and cursor return, not t2's.
+        app.selected = 0;
+        app.sync_input_draft(&snap);
+        assert_eq!(app.input, "echo for t1");
+        assert_eq!(app.input_cursor, "echo for t1".chars().count());
+        // t2 kept its own draft, and submitting it sends only that.
+        app.selected = 1;
+        app.sync_input_draft(&snap);
+        assert_eq!(app.input, "ls");
+        assert_eq!(app.submit().as_deref(), Some("ls"));
+        // A submitted draft does not resurrect on switching back.
+        app.selected = 0;
+        app.sync_input_draft(&snap);
+        app.selected = 1;
+        app.sync_input_draft(&snap);
+        assert_eq!(app.input, "");
     }
 
     #[test]
