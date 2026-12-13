@@ -296,6 +296,12 @@ pub fn builtin_prefix_action(
         };
     }
     match chord.key.as_str() {
+// #151: Ctrl+B q quits built-in (legacy detach), so
+        // quitting never needs a mod; Esc is back/cancel,
+        // never exit. A keys.json/mod binding for
+        // prefix+q still wins (consulted before this), and
+        // hotkeys off / remap / disable turn it off above.
+        "q" if !chord.shift => Some(Action::Quit),
         "c" if !chord.shift => Some(Action::NewTab),
         // Hide/show the left sidebar (spaces/machines) with
         // the default mod too, not only legacy-hotkeys:
@@ -2712,6 +2718,8 @@ mod tests {
             ("prefix+-", Action::SplitHorizontal),
             ("prefix+i", Action::ReportIssue),
             ("prefix+b", Action::ToggleSidebar),
+            // #151: quit is built in, not legacy-mod-only.
+            ("prefix+q", Action::Quit),
         ] {
             assert_eq!(
                 builtin_prefix_action(&parse_chord(spec).unwrap(), true, &none),
@@ -2723,7 +2731,15 @@ mod tests {
         let mut remap = std::collections::BTreeMap::new();
         remap.insert("prefix+c".to_string(), String::new());
         assert_eq!(builtin_prefix_action(&parse_chord("prefix+c").unwrap(), true, &remap), None);
-        assert_eq!(builtin_prefix_action(&parse_chord("prefix+q").unwrap(), true, &none), None);
+        // #151: prefix+q off when hotkeys disabled or remapped
+        // away; plain q is not a prefix built-in.
+        assert_eq!(builtin_prefix_action(&parse_chord("prefix+q").unwrap(), false, &none), None);
+        let mut remap_q = std::collections::BTreeMap::new();
+        remap_q.insert("prefix+q".to_string(), "refresh".to_string());
+        assert_eq!(
+            builtin_prefix_action(&parse_chord("prefix+q").unwrap(), true, &remap_q),
+            Some(Action::Refresh));
         assert_eq!(builtin_prefix_action(&parse_chord("c").unwrap(), true, &none), None);
+        assert_eq!(builtin_prefix_action(&parse_chord("q").unwrap(), true, &none), None);
     }
 }
