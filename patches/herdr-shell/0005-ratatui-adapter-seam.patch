@@ -1,0 +1,102 @@
+diff --git a/vendor/herdr-shell/src/lib.rs b/vendor/herdr-shell/src/lib.rs
+index 2d9b777..19272b6 100644
+--- a/vendor/herdr-shell/src/lib.rs
++++ b/vendor/herdr-shell/src/lib.rs
+@@ -1,13 +1,13 @@
+ //! Vendored herdr-shell (refs #193).
+ //!
+-//! Headless build (default in hr): leaf runtime modules only —
+-//! capability, error, host_modules, metrics, policy, process,
+-//! storage. GPUI-coupled modules (engine, materialize, root, dock,
+-//! view, entities, component registry, typings, snapshot/spec) are
+-//! cfg'd out, NOT stubbed: their source stays in tree for upstream
+-//! sync, but they do not compile or link in hr's headless graph.
+-//! This is not full runtime compatibility yet; ratatui-shell
+-//! integration is a follow-up PR on #193.
++//! Headless build (default in hr): leaf runtime modules plus
++//! semantic spec/snapshot/value and the headless QuickJS runtime
++//! seam. GPUI-coupled modules (engine, materialize, root, dock,
++//! view, entities, component registry, typings) are cfg'd out,
++//! NOT stubbed: their source stays in tree for upstream sync,
++//! but they do not compile or link in hr's headless graph. This
++//! is not full runtime compatibility yet; ratatui-shell consumes
++//! the semantic seam for a simple mod path (refs #193 PR3).
+ //!
+ //! With `--features gpui`, the original upstream crate root
+ //! (`lib_gpui.rs`) is included unchanged.
+diff --git a/vendor/herdr-shell/src/snapshot.rs b/vendor/herdr-shell/src/snapshot.rs
+index 7fc4fb2..735493a 100644
+--- a/vendor/herdr-shell/src/snapshot.rs
++++ b/vendor/herdr-shell/src/snapshot.rs
+@@ -139,11 +139,13 @@ impl RenderSnapshot {
+         Some((self.inner.application.clone()?, self.inner.view.clone()?))
+     }
+ 
+-    pub(crate) fn root(&self) -> SpecId {
++    /// Root node id for adapter materializers (refs #193 PR3).
++    pub fn root(&self) -> SpecId {
+         self.inner.root
+     }
+ 
+-    pub(crate) fn arena(&self) -> &SpecArena {
++    /// Description arena for adapter materializers (refs #193 PR3).
++    pub fn arena(&self) -> &SpecArena {
+         &self.inner.arena
+     }
+ 
+diff --git a/vendor/herdr-shell/src/spec.rs b/vendor/herdr-shell/src/spec.rs
+index a6c41b6..b3bced8 100644
+--- a/vendor/herdr-shell/src/spec.rs
++++ b/vendor/herdr-shell/src/spec.rs
+@@ -657,6 +657,17 @@ impl ListSpec {
+     }
+ }
+ 
++/// Semantic node kind exposed to non-GPUI adapters.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub enum SemanticKind {
++    Div,
++    VFlex,
++    HFlex,
++    Text(String),
++    Button(String),
++    Unsupported(&'static str),
++}
++
+ impl Component {
+     /// What this node contributes to a [`StructureFingerprint`]: which
+     /// constructor produced it, and nothing it carries.
+@@ -677,6 +688,21 @@ impl Component {
+         }
+     }
+ 
++    /// Renderer-neutral kind for adapter materializers
++    /// (refs #193 PR3). Unsupported constructors keep their
++    /// upstream name so adapters error explicitly instead of
++    /// silently dropping the node.
++    pub fn semantic_kind(&self) -> SemanticKind {
++        match self {
++            Component::Div => SemanticKind::Div,
++            Component::VFlex => SemanticKind::VFlex,
++            Component::HFlex => SemanticKind::HFlex,
++            Component::Text(text) => SemanticKind::Text(text.clone()),
++            Component::Button(id) => SemanticKind::Button(id.clone()),
++            other => SemanticKind::Unsupported(other.name()),
++        }
++    }
++
+     pub fn name(&self) -> &'static str {
+         match self {
+             Component::Div => "div",
+@@ -855,6 +881,11 @@ impl SpecNode {
+         self.component.as_ref()
+     }
+ 
++    /// Semantic kind for adapter materializers (refs #193 PR3).
++    pub fn semantic_kind(&self) -> Option<SemanticKind> {
++        self.component.as_ref().map(|c| c.semantic_kind())
++    }
++
+     /// The builder calls recorded on it, in the order the script made them.
+     pub fn ops(&self) -> &[SpecOp] {
+         &self.ops

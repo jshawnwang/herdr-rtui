@@ -16,10 +16,10 @@ default = ["quickjs"]
 # compiler at build time (gcc/clang). For a compiler-free build:
 #   cargo build --no-default-features
 # (then mods are the documented JSON-tree subset only).
-quickjs = ["dep:rquickjs", "dep:quickjs-jit-stdlib"]
+quickjs = ["dep:rquickjs", "dep:quickjs-jit-stdlib", "herdr-shell/quickjs"]
 # Generate QuickJS bindings at build time (needed on targets
 # without pre-generated bindings, e.g. aarch64-linux-android).
-bindgen = ["quickjs", "rquickjs/bindgen"]
+bindgen = ["quickjs", "rquickjs/bindgen", "herdr-shell/bindgen"]
 
 # Same QuickJS binding + stdlib facade, at the same pinned
 # revs, as upstream herdr-app (crates/herdr-shell). Interpreter
@@ -42,3 +42,10 @@ version = "0.12.7"
 git = "https://github.com/longbridge/quickjs-jit"
 rev = "605da483611a3548edb8c33fdff602e3f5f42076"
 optional = true
+
+# Vendored upstream semantic seam (refs #193 PR3): adapter
+# materializes herdr-shell spec/snapshot into UiNode cells.
+# Headless only: GPUI/JIT/fetch features stay off.
+[dependencies.herdr-shell]
+path = "../../vendor/herdr-shell"
+default-features = false

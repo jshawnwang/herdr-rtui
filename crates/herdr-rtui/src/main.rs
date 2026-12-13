@@ -4744,7 +4744,13 @@ fn draw(
                 .last_error
                 .as_ref()
                 .map(|e| format!("mod error: {e} · "))
-                .unwrap_or_default(),
+                .unwrap_or_else(|| {
+                    watcher
+                        .adapter_warnings
+                        .first()
+                        .map(|w| format!("{w} · "))
+                        .unwrap_or_default()
+                }),
             events_label,
             watcher.reloads,
             source,

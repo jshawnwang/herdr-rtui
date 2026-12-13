@@ -657,6 +657,17 @@ impl ListSpec {
     }
 }
 
+/// Semantic node kind exposed to non-GPUI adapters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SemanticKind {
+    Div,
+    VFlex,
+    HFlex,
+    Text(String),
+    Button(String),
+    Unsupported(&'static str),
+}
+
 impl Component {
     /// What this node contributes to a [`StructureFingerprint`]: which
     /// constructor produced it, and nothing it carries.
@@ -674,6 +685,21 @@ impl Component {
         match self {
             Component::Registered(component) => mix(59, u64::from(component.id().as_u32())),
             _ => hashed(&std::mem::discriminant(self)),
+        }
+    }
+
+    /// Renderer-neutral kind for adapter materializers
+    /// (refs #193 PR3). Unsupported constructors keep their
+    /// upstream name so adapters error explicitly instead of
+    /// silently dropping the node.
+    pub fn semantic_kind(&self) -> SemanticKind {
+        match self {
+            Component::Div => SemanticKind::Div,
+            Component::VFlex => SemanticKind::VFlex,
+            Component::HFlex => SemanticKind::HFlex,
+            Component::Text(text) => SemanticKind::Text(text.clone()),
+            Component::Button(id) => SemanticKind::Button(id.clone()),
+            other => SemanticKind::Unsupported(other.name()),
         }
     }
 
@@ -853,6 +879,11 @@ impl SpecNode {
     /// pushed, which a reader should treat as absent.
     pub fn component(&self) -> Option<&Component> {
         self.component.as_ref()
+    }
+
+    /// Semantic kind for adapter materializers (refs #193 PR3).
+    pub fn semantic_kind(&self) -> Option<SemanticKind> {
+        self.component.as_ref().map(|c| c.semantic_kind())
     }
 
     /// The builder calls recorded on it, in the order the script made them.
