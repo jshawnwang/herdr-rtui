@@ -62,6 +62,15 @@ jobs:
         run: |
           "./target/$TARGET/debug/herdr-rtui" --check --demo
           "./target/$TARGET/debug/herdr-rtui" --version
+          "./target/$TARGET/debug/herdr-shell-headless"
+
+      # Vendored herdr-shell headless patch stack (refs #193):
+      # no GPUI/wgpu/Wayland/X11/font-kit/Cranelift in the graph,
+      # and the proof binary stays under the size budget.
+      - name: Forbidden-dep guard + vendor size
+        run: |
+          HR_CHECK_LOCKED=1 sh scripts/check-forbidden-deps.sh
+          HR_VENDOR_TARGET="$TARGET" sh scripts/check-vendor-size.sh
 
       # Compiler-free / JSON-mod path must keep working too
       # (this is the fallback for a machine without a C compiler).
@@ -119,6 +128,11 @@ jobs:
           "./target/debug/herdr-rtui${ext}" --version
           "./target/debug/herdr-rtui${ext}" --check --demo
           "./target/debug/convert-mod${ext}" --help
+          "./target/debug/herdr-shell-headless${ext}"
+
+      - name: Forbidden-dep guard (vendor headless)
+        shell: bash
+        run: HR_CHECK_LOCKED=1 sh scripts/check-forbidden-deps.sh
 
       # After smoke: the no-QuickJS build overwrites target/debug,
       # and its binary cannot load import-syntax mods.
@@ -151,7 +165,9 @@ jobs:
           key: aarch64-linux-android
 
       - name: Check without QuickJS
-        run: cargo check --workspace --no-default-features --target aarch64-linux-android
+        run: |
+          cargo check --workspace --no-default-features --target aarch64-linux-android
+          cargo check -p herdr-shell-headless --no-default-features --target aarch64-linux-android
 
       - name: Set up NDK clang for QuickJS
         shell: bash
@@ -183,4 +199,4 @@ jobs:
       # scripts/install-termux.sh.
       - name: Check with QuickJS (NDK clang + bindgen, informational)
         continue-on-error: true
-        run: cargo check --workspace --features herdr-rtui/bindgen --target aarch64-linux-android
+        run: cargo check --workspace --features herdr-rtui/bindgen,herdr-shell-headless/bindgen --target aarch64-linux-android
