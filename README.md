@@ -66,8 +66,9 @@ that reports supported / converted / approximated /
 not supported, herdr-app-like
 config, legacy prefix hotkeys, mouse select-and-copy, six layout
 presets, a files + git-diff viewer, an in-app changelog viewer, a
-report-issue guide (`--report-issue` diagnostics + prefilled issue
-URL), and 24 example/layout mods, each snapshotted in CI and previewed in the
+a default **[ Report issue ]** button in the tab bar (plus
+`Ctrl+B i` and `--report-issue` diagnostics + prefilled issue
+URL, no mod to load), and 24 example/layout mods, each snapshotted in CI and previewed in the
 gallery. Builds for Linux (glibc + musl), macOS (Apple Silicon +
 Intel), Windows x86_64, and Android arm64 (Termux; prebuilt archive
 is the no-QuickJS JSON-mod build, native build for full JS).
@@ -296,7 +297,8 @@ JSON object as the default export also works — that JSON-tree form
 is the only one supported in `--no-default-features` builds,
 where imports report that they need the quickjs feature. Buttons
 record hitboxes while rendering; clicking one dispatches its
-`on_click` action — the host handles `refresh` and `quit`,
+`on_click` action — the host handles `refresh`, `quit`, and
+`report_issue` (copy + open the prefilled issue URL),
 fluent `.on_click(fn)` handlers registered by the mod run with
 `(event, cx)`, and keyboard `r`/`q` keep working.
 
@@ -658,7 +660,9 @@ mod (a keys.json or mod binding for the same chord wins;
 the grouped keys plus your own bindings, naming the
 configured prefix (legacy-herdr prefix, `"prefix"` in
 settings.json, default `ctrl+b`); `Esc`/`q`/`?` closes it
-without quitting (#152). Legacy bindings with no rtui
+without quitting (#152). Mods get the same host-built data
+via `herdr.helpSections()` / `herdr.prefix()` —
+`example-help` renders it, so no mod hard-codes keys; the table is dynamic under your config (prefix, binding overrides, remap/disable). Legacy bindings with no rtui
 equivalent yet (zoom, pickers, resize, settings, scrollback,
 copy mode) are
 listed in the mod's panel, not registered.

@@ -47,7 +47,7 @@ use ratatui::text::{Line, Span};
 use ratatui::layout::Margin;
 use ratatui::widgets::{Block, Borders, Clear, List, Paragraph};
 use ratatui::{Frame, Terminal};
-use ratatui_shell::{HerdrData, HerdrEntry, Hitbox, ModWatcher, PaneStyle};
+use ratatui_shell::{HelpSection, HerdrData, HerdrEntry, Hitbox, ModWatcher, PaneStyle};
 use std::io::{Stdout, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -519,6 +519,14 @@ fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
             .filter(|p| !p.as_os_str().is_empty())
             .map(|p| p.to_string_lossy().into_owned())
             .collect(),
+        // #152: configured prefix + host help sections, so mods
+        // (example-help) render the same truth as the overlay
+        // instead of hard-coding Ctrl+B / a key list. Bindings
+        // here are keys.json's; the overlay additionally chains
+        // the loaded mod's own hotkeys at open time.
+        prefix: prefix_spec(&cfg.prefix),
+        prefix_label: prefix_label(&cfg.prefix),
+        help_sections: help_sections(cfg, &cfg.bindings),
     }
 }
 
@@ -1274,6 +1282,22 @@ fn open_url(url: &str) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("open browser failed: {e}"))
+}
+
+/// Copy + open the prefilled report-issue URL for this
+/// session (diagnostics included, home redacted). Shared by
+/// built-in `prefix+i`, the tab-bar `[ Report issue ]`
+/// button, and any mod button with action `report_issue`.
+fn report_issue_effects(
+    args: &Args,
+    snap: &hc::Snapshot,
+) -> Vec<ratatui_shell::HostEffect> {
+    let home = std::env::var("HOME").ok();
+    let url = report_issue_url(&report_markdown(args, snap, home.as_deref()));
+    vec![
+        ratatui_shell::HostEffect::CopyText(url.clone()),
+        ratatui_shell::HostEffect::OpenUrl(url),
+    ]
 }
 
 /// Execute host effects queued by a mod click/hotkey:
@@ -2437,10 +2461,64 @@ fn tab_at(width: u16, app: &App, right_len: usize, x: u16) -> Option<usize> {
         .map(|(_, _, i)| i)
 }
 
+/// Default report-issue button in the host chrome: always
+/// visible in the tab bar (no mod needs loading, the one-line
+/// mod strip need not expand), so a user who just hit a bug
+/// can file it with diagnostics in one click. Same action as
+/// built-in `prefix+i` / `--report-issue`: copy the prefilled
+/// issue URL + open it; nothing is sent automatically.
+const REPORT_ISSUE_BUTTON: &str = "[ Report issue ]";
+
+fn tab_bar_right(snap: &hc::Snapshot) -> &'static str {
+    if snap.live {
+        "\u{25cf} hc live "
+    } else if snap.hc_missing {
+        "\u{25cb} demo \u{2014} hc not found "
+    } else {
+        "\u{25cb} demo "
+    }
+}
+
+/// Column span of the report-issue button: left of the
+/// live/demo marker with a one-cell gap. `None` on narrow
+/// terminals where it would crowd out brand + tabs.
+fn report_issue_button_region(width: u16, snap: &hc::Snapshot) -> Option<(u16, u16)> {
+    let right_len = tab_bar_right(snap).chars().count();
+    let btn_len = REPORT_ISSUE_BUTTON.chars().count();
+    let end = (width as usize).checked_sub(right_len + 1)?;
+    let start = end.checked_sub(btn_len)?;
+    // Keep brand (13 cells) + at least one tab clear.
+    (start >= 24).then_some((start as u16, end as u16))
+}
+
+/// Cells reserved at the tab bar's right end: button + gap
+/// + live/demo marker. Draw and tab click share this so a
+/// tab can never hide under (or be clicked through) the
+/// button.
+fn tab_bar_right_len(width: u16, snap: &hc::Snapshot) -> usize {
+    tab_bar_right(snap).chars().count()
+        + report_issue_button_region(width, snap)
+            .map_or(0, |(a, b)| (b - a) as usize + 1)
+}
+
+fn report_issue_button_at(
+    cfg: &config::Config,
+    snap: &hc::Snapshot,
+    width: u16,
+    x: u16,
+    y: u16,
+) -> bool {
+    cfg.show_tab_bar
+        && y == 0
+        && report_issue_button_region(width, snap)
+            .is_some_and(|(a, b)| x >= a && x < b)
+}
+
 /// Zellij-style top tab bar (#97 real tabs): brand, rounded
 /// accent active tab, dim inactive tabs — click a tab or
 /// prefix+n/p/1..9 to switch, prefix+c new tab, prefix+x
-/// close. Live/demo marker at the right.
+/// close. `[ Report issue ]` button + live/demo marker at
+/// the right.
 fn draw_tab_bar(
     f: &mut Frame,
     area: ratatui::layout::Rect,
@@ -2454,15 +2532,11 @@ fn draw_tab_bar(
     let chrome = color(&cfg.palette.chrome);
     let accent = color(&cfg.palette.accent);
     let dim = Style::default().fg(color(&cfg.palette.dim)).bg(chrome);
-    let right = if snap.live {
-        "\u{25cf} hc live "
-    } else if snap.hc_missing {
-        "\u{25cb} demo \u{2014} hc not found "
-    } else {
-        "\u{25cb} demo "
-    };
+    let right = tab_bar_right(snap);
+    let button = report_issue_button_region(area.width, snap);
+    let right_len = tab_bar_right_len(area.width, snap);
     let labels = tab_labels(app);
-    let regions = tab_regions(area.width, app, right.chars().count());
+    let regions = tab_regions(area.width, app, right_len);
     let mut spans = vec![Span::styled(
         " herdr-rtui  ",
         Style::default().fg(accent).bg(chrome).add_modifier(Modifier::BOLD),
@@ -2492,8 +2566,15 @@ fn draw_tab_bar(
         }
         used += label.chars().count();
     }
-    let pad = (area.width as usize).saturating_sub(used + right.chars().count());
+    let pad = (area.width as usize).saturating_sub(used + right_len);
     spans.push(Span::styled(" ".repeat(pad), Style::default().bg(chrome)));
+    if button.is_some() {
+        spans.push(Span::styled(
+            REPORT_ISSUE_BUTTON,
+            Style::default().fg(accent).bg(chrome).add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(" ", Style::default().bg(chrome)));
+    }
     spans.push(Span::styled(
         right,
         if snap.live {
@@ -2736,6 +2817,27 @@ fn ellipsize(text: &str, width: usize) -> String {
 /// is configurable (`"prefix"` in settings.json, default
 /// ctrl+b), so hints/help must name the configured chord,
 /// never a hard-coded Ctrl+B.
+/// Config-form prefix spec (`ctrl+b`), as written in
+/// settings.json — `describe()` spells it `ctrl-b`, which is
+/// display text, not a settings value mods can compare.
+fn prefix_spec(prefix: &config::Chord) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if prefix.ctrl {
+        parts.push("ctrl");
+    }
+    if prefix.alt {
+        parts.push("alt");
+    }
+    if prefix.shift {
+        parts.push("shift");
+    }
+    if prefix.cmd {
+        parts.push("cmd");
+    }
+    parts.push(&prefix.key);
+    parts.join("+")
+}
+
 fn prefix_label(prefix: &config::Chord) -> String {
     prefix
         .describe()
@@ -2751,51 +2853,240 @@ fn prefix_label(prefix: &config::Chord) -> String {
         .join("+")
 }
 
-/// Keyboard-shortcut help lines (#152), built when the overlay
-/// opens so the configured prefix and the user's own
-/// keys.json/mod bindings are named — a static list would lie
-/// after a remap. `bindings` is sorted `chord = action` text.
-fn help_lines(prefix: &config::Chord, hotkeys_enabled: bool, bindings: &[String]) -> Vec<String> {
-    let pretty = prefix_label(prefix);
-    let row = |key: &str, what: &str| format!("  {key:<22}{what}");
-    let mut lines = vec![
-        "Move / focus".to_string(),
-        row("Tab / Shift-Tab", "switch pane: sidebar / mod / terminal"),
-        row("j/k or Down/Up", "select terminal (sidebar)"),
-        row("s / m", "switch space / select machine"),
-        row("Enter", "focus the selected terminal pane"),
-        row("Esc", "back to the sidebar"),
-        row("r", "refresh"),
-        String::new(),
-        if hotkeys_enabled {
-            format!("Prefix: {pretty}, then")
-        } else {
-            format!("Prefix: {pretty}, then (hotkeys disabled in settings)")
+/// One built-in shortcut in the help table: chord spec (for
+/// config lookup), display key, default description, and the
+/// default action name ("" when no single action owns it).
+struct HelpEntry {
+    spec: &'static str,
+    key: &'static str,
+    what: &'static str,
+    action: &'static str,
+}
+
+/// Effective description for a built-in shortcut under the
+/// user's config: a keys.json/mod binding for the chord wins,
+/// then settings remap/disable, then `hotkeys: false` for
+/// prefix keys, else the default. The table must never claim
+/// a key does what the user configured away.
+fn effective_what(
+    cfg: &config::Config,
+    bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
+    e: &HelpEntry,
+) -> String {
+    if let Ok(chord) = config::parse_chord(e.spec) {
+        if let Some(a) = bindings.get(&chord) {
+            if a.name() == e.action {
+                return e.what.into();
+            }
+            return format!("{} (your binding)", a.name());
+        }
+    }
+    if e.spec.starts_with("prefix+") {
+        if let Some(v) = cfg.hotkey_remap.get(e.spec) {
+            if v.is_empty() {
+                return "disabled in settings".into();
+            }
+            if v == e.action {
+                return e.what.into();
+            }
+            return format!("{v} (remapped in settings)");
+        }
+        if !cfg.hotkeys_enabled {
+            return "disabled (hotkeys: false)".into();
+        }
+    }
+    e.what.into()
+}
+
+/// Rows for one group of related keys: one combined row while
+/// every key still does its default, per-key rows once the
+/// user configures any of them.
+fn help_group(
+    cfg: &config::Config,
+    bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
+    combined_key: &str,
+    combined_what: &str,
+    entries: &[HelpEntry],
+) -> Vec<[String; 2]> {
+    let effective: Vec<String> =
+        entries.iter().map(|e| effective_what(cfg, bindings, e)).collect();
+    if entries
+        .iter()
+        .zip(&effective)
+        .all(|(e, w)| w == e.what)
+    {
+        return vec![[combined_key.into(), combined_what.into()]];
+    }
+    entries
+        .iter()
+        .zip(effective)
+        .map(|(e, w)| [e.key.into(), w])
+        .collect()
+}
+
+/// Keyboard-shortcut help sections (#152): the single source
+/// for the built-in `prefix+?` overlay and for mods
+/// (`herdr.helpSections()`), built from the configured prefix,
+/// remap/disable, and the user's own bindings — a hard-coded
+/// list in a mod would lie after a remap and drift from the
+/// built-ins. `bindings` is the effective keys.json (+ mod,
+/// where known) map; it also fills the last section.
+fn help_sections(
+    cfg: &config::Config,
+    bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
+) -> Vec<HelpSection> {
+    let pretty = prefix_label(&cfg.prefix);
+    let e = |spec, key, what, action| HelpEntry { spec, key, what, action };
+    let section = |title: String, groups: Vec<Vec<[String; 2]>>| HelpSection {
+        title,
+        rows: groups.into_iter().flatten().collect(),
+    };
+    let g = |key: &str, what: &str, entries: &[HelpEntry]| {
+        help_group(cfg, bindings, key, what, entries)
+    };
+    vec![
+        section(
+            "Move / focus".into(),
+            vec![
+                g(
+                    "Tab / Shift-Tab",
+                    "switch pane: sidebar / mod / terminal",
+                    &[
+                        e("tab", "Tab", "switch pane: sidebar / mod / terminal", ""),
+                        e("shift+tab", "Shift-Tab", "switch pane: terminal / mod / sidebar", ""),
+                    ],
+                ),
+                g(
+                    "j/k or Down/Up",
+                    "select terminal (sidebar)",
+                    &[
+                        e("j", "j", "select next terminal (sidebar)", "select_next"),
+                        e("k", "k", "select previous terminal (sidebar)", "select_prev"),
+                        e("down", "Down", "select next terminal (sidebar)", "select_next"),
+                        e("up", "Up", "select previous terminal (sidebar)", "select_prev"),
+                    ],
+                ),
+                g(
+                    "s / m",
+                    "switch space / select machine",
+                    &[
+                        e("s", "s", "switch space", "space_next"),
+                        e("m", "m", "select machine", ""),
+                    ],
+                ),
+                g("Enter", "focus the selected terminal pane", &[
+                    e("enter", "Enter", "focus the selected terminal pane", "focus"),
+                ]),
+                g("Esc", "back to the sidebar", &[
+                    e("esc", "Esc", "back to the sidebar", "unfocus"),
+                ]),
+                g("r", "refresh", &[e("r", "r", "refresh", "refresh")]),
+            ],
+        ),
+        section(
+            if cfg.hotkeys_enabled {
+                format!("Prefix: {pretty}, then")
+            } else {
+                format!("Prefix: {pretty}, then (hotkeys disabled in settings)")
+            },
+            vec![
+                g("?", "this help (toggle)", &[
+                    e("prefix+?", "?", "this help (toggle)", "help"),
+                ]),
+                g("q", "quit", &[e("prefix+q", "q", "quit", "quit")]),
+                g("b", "hide/show the sidebar", &[
+                    e("prefix+b", "b", "hide/show the sidebar", "toggle_sidebar"),
+                ]),
+                g(
+                    "c / x",
+                    "new tab / close split pane, else tab",
+                    &[
+                        e("prefix+c", "c", "new tab", "new_tab"),
+                        e("prefix+x", "x", "close split pane, else tab", "close_tab"),
+                    ],
+                ),
+                g(
+                    "n/p, 1..9",
+                    "next/previous tab, select tab",
+                    &[
+                        e("prefix+n", "n", "next tab", "tab_next"),
+                        e("prefix+p", "p", "previous tab", "tab_prev"),
+                        e("prefix+1", "1..9", "select tab by index", ""),
+                    ],
+                ),
+                g(
+                    "v / -",
+                    "split vertical (beside) / horizontal (below)",
+                    &[
+                        e("prefix+v", "v", "split vertical (beside)", "split_vertical"),
+                        e("prefix+-", "-", "split horizontal (below)", "split_horizontal"),
+                    ],
+                ),
+                g("i", "report issue", &[
+                    e("prefix+i", "i", "report issue", "report_issue"),
+                ]),
+            ],
+        ),
+        section(
+            "Terminal pane".into(),
+            vec![
+                g("typing + Enter", "send a line to the terminal", &[]),
+                g("Ctrl+A/E/U/K/W", "line editing (also arrows, Home/End)", &[]),
+                g("Tab / Esc", "back to the sidebar", &[]),
+            ],
+        ),
+        section(
+            "Resize / mouse".into(),
+            vec![
+                g("[ ] / { }", "sidebar width / mod pane height", &[]),
+                g("drag separator", "resize pane (saved)", &[]),
+                g("drag text", "select + copy (OSC 52); Esc clears", &[]),
+            ],
+        ),
+        HelpSection {
+            title: "Your bindings (keys.json / mod)".into(),
+            rows: {
+                let rows = binding_rows(bindings.iter());
+                if rows.is_empty() {
+                    vec![["(none)".into(), "built-ins above only".into()]]
+                } else {
+                    rows
+                }
+            },
         },
-        row("?", "this help (toggle)"),
-        row("q", "quit"),
-        row("b", "hide/show the sidebar"),
-        row("c / x", "new tab / close split pane, else tab"),
-        row("n/p, 1..9", "next/previous tab, select tab"),
-        row("v / -", "split vertical (beside) / horizontal (below)"),
-        row("i", "report issue"),
-        String::new(),
-        "Terminal pane".to_string(),
-        row("typing + Enter", "send a line to the terminal"),
-        row("Ctrl+A/E/U/K/W", "line editing (also arrows, Home/End)"),
-        row("Tab / Esc", "back to the sidebar"),
-        String::new(),
-        "Resize / mouse".to_string(),
-        row("[ ] / { }", "sidebar width / mod pane height"),
-        row("drag separator", "resize pane (saved)"),
-        row("drag text", "select + copy (OSC 52); Esc clears"),
-        String::new(),
-        "Your bindings (keys.json / mod)".to_string(),
-    ];
-    if bindings.is_empty() {
-        lines.push(row("(none)", "built-ins above only"));
-    } else {
-        lines.extend(bindings.iter().map(|b| format!("  {b}")));
+    ]
+}
+
+/// Sorted `[chord, action]` rows for the help sections, from
+/// keys.json bindings chained with mod bindings where known.
+fn binding_rows<'a>(
+    bindings: impl Iterator<Item = (&'a config::Chord, &'a config::Action)>,
+) -> Vec<[String; 2]> {
+    let mut rows: Vec<[String; 2]> = bindings
+        .map(|(c, a)| [c.describe(), a.name()])
+        .collect();
+    rows.sort();
+    rows.dedup();
+    rows
+}
+
+/// Overlay text lines, derived from `help_sections` so the
+/// overlay and mods can never disagree.
+fn help_lines(
+    cfg: &config::Config,
+    bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (i, s) in help_sections(cfg, bindings).iter().enumerate() {
+        if i > 0 {
+            lines.push(String::new());
+        }
+        lines.push(s.title.clone());
+        lines.extend(
+            s.rows
+                .iter()
+                .map(|[key, what]| format!("  {key:<22}{what}")),
+        );
     }
     lines
 }
@@ -4132,24 +4423,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         last_action =
                                             Some("help closed".into());
                                     } else {
-                                        let mut keys: Vec<String> = args
-                                            .cfg
-                                            .bindings
-                                            .iter()
-                                            .chain(mod_bindings.iter())
-                                            .map(|(c, a)| {
-                                                format!(
-                                                    "{} = {}",
-                                                    c.describe(),
-                                                    a.name()
-                                                )
-                                            })
-                                            .collect();
-                                        keys.sort();
-                                        keys.dedup();
+                                        let mut keys = args.cfg.bindings.clone();
+                                        for (c, a) in &mod_bindings {
+                                            keys.entry(c.clone())
+                                                .or_insert_with(|| a.clone());
+                                        }
                                         app.help = Some(help_lines(
-                                            &args.cfg.prefix,
-                                            args.cfg.hotkeys_enabled,
+                                            &args.cfg,
                                             &keys,
                                         ));
                                         app.help_scroll = 0;
@@ -4169,13 +4449,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     refresh_all!();
                                 }
                                 config::Action::ReportIssue => {
-                                    let home = std::env::var("HOME").ok();
-                                    let url = report_issue_url(
-                                        &report_markdown(&args, &snap, home.as_deref()));
-                                    last_action = execute_effects(&mut terminal, vec![
-                                        ratatui_shell::HostEffect::CopyText(url.clone()),
-                                        ratatui_shell::HostEffect::OpenUrl(url),
-                                    ]);
+                                    last_action = execute_effects(
+                                        &mut terminal,
+                                        report_issue_effects(&args, &snap),
+                                    );
                                 }
                                 config::Action::TabNext
                                 | config::Action::TabPrev
@@ -4717,7 +4994,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         && tab_at(
                                             frame.width,
                                             &app,
-                                            if snap.live { 10 } else if snap.hc_missing { 22 } else { 7 },
+                                            tab_bar_right_len(frame.width, &snap),
                                             mouse.column,
                                         )
                                         .is_some_and(|i| app.switch_tab(i, &snap))
@@ -4848,7 +5125,18 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         .map(|b| b.area)
                                         .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
                                     let geo = pane_geometry(frame, &args.cfg, &layout);
-                                    if ratatui_shell::action_at(&hitboxes, sel.anchor.0, sel.anchor.1)
+                                    if report_issue_button_at(
+                                        &args.cfg, &snap, frame.width,
+                                        sel.anchor.0, sel.anchor.1,
+                                    ) {
+                                        // Host-chrome button:
+                                        // same gesture-bound
+                                        // copy+open as prefix+i.
+                                        last_action = execute_effects(
+                                            &mut terminal,
+                                            report_issue_effects(&args, &snap),
+                                        );
+                                    } else if ratatui_shell::action_at(&hitboxes, sel.anchor.0, sel.anchor.1)
                                         == Some(ratatui_shell::PTY_PANE_ACTION)
                                         && !snap.terminals.is_empty()
                                     {
@@ -4912,6 +5200,18 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         match action.as_str() {
                                             "quit" => break,
                                             "refresh" => refresh_all!(),
+                                            // Host-owned like
+                                            // refresh/quit, so
+                                            // the default mod's
+                                            // [ Report issue ]
+                                            // button works with
+                                            // no mod handler.
+                                            "report_issue" => {
+                                                last_action = execute_effects(
+                                                    &mut terminal,
+                                                    report_issue_effects(&args, &snap),
+                                                );
+                                            }
                                             // Compat .on_click(fn)
                                             // handlers registered by
                                             // the mod itself.
@@ -5793,13 +6093,47 @@ mod tests {
         assert_eq!(prefix_label(&prefix), "Ctrl+B");
         let alt = config::parse_chord("ctrl+a").unwrap();
         assert_eq!(prefix_label(&alt), "Ctrl+A");
-        let lines = help_lines(&prefix, true, &["alt-j = select_next".to_string()]);
+        let mut cfg = config::Config::default();
+        cfg.bindings.insert(
+            config::parse_chord("alt-j").unwrap(),
+            config::Action::SelectNext,
+        );
+        let lines = help_lines(&cfg, &cfg.bindings.clone());
         let text = lines.join("\n");
         assert!(text.contains("Prefix: Ctrl+B, then"), "{text}");
         assert!(text.contains("this help (toggle)"), "{text}");
-        assert!(text.contains("alt-j = select_next"), "{text}");
-        let off = help_lines(&alt, false, &[]).join("\n");
+        assert!(text.contains("alt-j"), "{text}");
+        assert!(text.contains("select_next"), "{text}");
+        // Dynamic table: user config changes the rows, not
+        // just the last section. Binding override, remap, and
+        // disable each replace the default claim.
+        let mut cfg = config::Config::default();
+        cfg.bindings.insert(
+            config::parse_chord("prefix+c").unwrap(),
+            config::Action::Quit,
+        );
+        cfg.bindings.insert(
+            config::parse_chord("r").unwrap(),
+            config::Action::Quit,
+        );
+        cfg.hotkey_remap.insert("prefix+n".into(), "refresh".into());
+        cfg.hotkey_remap.insert("prefix+p".into(), String::new());
+        let dyn_text = help_lines(&cfg, &cfg.bindings.clone()).join("\n");
+        assert!(dyn_text.contains("quit (your binding)"), "{dyn_text}");
+        assert!(!dyn_text.contains("new tab / close"), "{dyn_text}");
+        assert!(
+            dyn_text.contains("refresh (remapped in settings)"),
+            "{dyn_text}"
+        );
+        assert!(dyn_text.contains("disabled in settings"), "{dyn_text}");
+        assert!(!dyn_text.contains("next/previous tab"), "{dyn_text}");
+        // Hotkeys off + remapped prefix: prefix rows say so.
+        let mut cfg = config::Config::default();
+        cfg.prefix = alt.clone();
+        cfg.hotkeys_enabled = false;
+        let off = help_lines(&cfg, &cfg.bindings.clone()).join("\n");
         assert!(off.contains("Prefix: Ctrl+A, then (hotkeys disabled"), "{off}");
+        assert!(off.contains("disabled (hotkeys: false)"), "{off}");
         assert!(off.contains("(none)"), "{off}");
         // Drawn overlay covers the frame centre with its title.
         let snap = hc::demo_snapshot("demo data (--demo)");
@@ -5897,6 +6231,14 @@ mod tests {
         let text = draw_text(&cfg, &App::default());
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines[0].contains("╭ 1 main ╮"), "tab bar: {}", lines[0]);
+        // Default report-issue button: in the host chrome,
+        // visible with any mod / one-line strip, left of the
+        // live/demo marker.
+        assert!(lines[0].contains("[ Report issue ]"), "tab bar: {}", lines[0]);
+        assert!(
+            lines[0].find("[ Report issue ]") < lines[0].find("○ demo"),
+            "button left of demo marker: {}", lines[0]
+        );
         assert!(!lines[0].contains("terminals"), "no label tabs: {}", lines[0]);
         assert!(lines[1].contains('┬'), "sidebar/mod top junction: {}", lines[1]);
         assert!(lines[28].contains('┴'), "bottom junction: {}", lines[28]);
@@ -5975,6 +6317,35 @@ mod tests {
     }
 
     #[test]
+    fn report_issue_button_default_chrome() {
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let cfg = config::Config::default();
+        let (a, b) = report_issue_button_region(100, &snap).unwrap();
+        assert_eq!((b - a) as usize, REPORT_ISSUE_BUTTON.chars().count());
+        assert!(report_issue_button_at(&cfg, &snap, 100, a, 0));
+        assert!(report_issue_button_at(&cfg, &snap, 100, b - 1, 0));
+        assert!(!report_issue_button_at(&cfg, &snap, 100, b, 0), "gap/marker");
+        assert!(!report_issue_button_at(&cfg, &snap, 100, a, 1), "tab row only");
+        // Narrow terminal: omitted rather than overlapping.
+        assert_eq!(report_issue_button_region(40, &snap), None);
+        // Tab bar hidden by config: no phantom click target
+        // (prefix+i / --report-issue still work).
+        let cfg = config::Config { show_tab_bar: false, ..cfg };
+        assert!(!report_issue_button_at(&cfg, &snap, 100, a, 0));
+        // Effects: copy + open the prefilled diagnostics URL.
+        let args = Args { demo: true, ..Args::default() };
+        let effects = report_issue_effects(&args, &snap);
+        assert_eq!(effects.len(), 2);
+        match &effects[1] {
+            ratatui_shell::HostEffect::OpenUrl(url) => assert!(
+                url.starts_with("https://github.com/shawn111/herdr-rtui/issues/new"),
+                "{url}"
+            ),
+            other => panic!("expected OpenUrl, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn herdr_data_carries_selection_and_output() {
         let snap = hc::demo_snapshot("test");
         let mut app = App::default();
@@ -5988,6 +6359,34 @@ mod tests {
         assert!(data.focused);
         assert_eq!(data.terminals[0].address, "t1");
         assert!(!data.terminals[0].output.is_empty());
+        // #152: default prefix + host help sections for mods.
+        assert_eq!(data.prefix, "ctrl+b");
+        assert_eq!(data.prefix_label, "Ctrl+B");
+        assert!(data
+            .help_sections
+            .iter()
+            .any(|s| s.title == "Prefix: Ctrl+B, then"));
+    }
+
+    #[test]
+    fn herdr_data_help_follows_configured_prefix_152() {
+        // Remapped prefix: mod-facing help names Ctrl+A and
+        // never claims Ctrl+B (example-help hard-coded it).
+        let snap = hc::demo_snapshot("test");
+        let app = App::default();
+        let mut cfg = config::Config::default();
+        cfg.prefix = config::parse_chord("ctrl+a").unwrap();
+        let args = Args { demo: true, cfg, ..Args::default() };
+        let data = herdr_data(&snap, &app, &args);
+        assert_eq!(data.prefix, "ctrl+a");
+        assert_eq!(data.prefix_label, "Ctrl+A");
+        let titles: Vec<&str> =
+            data.help_sections.iter().map(|s| s.title.as_str()).collect();
+        assert!(titles.contains(&"Prefix: Ctrl+A, then"), "{titles:?}");
+        assert!(
+            !titles.iter().any(|t| t.contains("Ctrl+B")),
+            "{titles:?}"
+        );
     }
     #[test]
     fn resize_hit_test_and_clamps() {

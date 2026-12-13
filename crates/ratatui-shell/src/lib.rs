@@ -172,6 +172,18 @@ impl HerdrEntry {
     }
 }
 
+/// One grouped section of the host's keyboard-shortcut help
+/// (#152): a title plus `[key, action]` rows. The host builds
+/// these from the configured prefix + the user's bindings, so
+/// mods render them (`herdr.helpSections()`) instead of
+/// hard-coding a key list that drifts from the built-ins.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HelpSection {
+    pub title: String,
+    #[serde(default)]
+    pub rows: Vec<[String; 2]>,
+}
+
 /// Snapshot of herdr-core state handed to mods on load/reload/refresh.
 ///
 /// In JS this is exposed as:
@@ -221,6 +233,20 @@ pub struct HerdrData {
     /// Extra read-only roots for file bindings (config homes).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_roots: Vec<String>,
+    /// Configured legacy prefix chord, describe form (`ctrl+b`;
+    /// `herdr.settings().prefix`). Empty when the host did not
+    /// supply one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
+    /// Display label for `prefix` (`Ctrl+B`; `herdr.prefix()`).
+    /// Mods naming the prefix must use this, never a hard-coded
+    /// Ctrl+B — the prefix is configurable in settings.json.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix_label: String,
+    /// Host-built shortcut help sections (#152), the same data
+    /// the built-in `prefix+?` overlay renders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub help_sections: Vec<HelpSection>,
 }
 
 fn one() -> u16 {

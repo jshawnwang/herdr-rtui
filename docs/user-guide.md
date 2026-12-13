@@ -344,7 +344,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `Enter` | Focus the selected terminal's PTY pane |
 | typing + `Enter` (PANE) | Submit a line to the terminal (demo: echoes, labelled not sent) |
 | `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (PANE) | Edit the input line inside the pane |
-| `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix. Built in, works with the default mod; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
+| `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix; rows are dynamic — binding overrides, settings remap/disable, and `hotkeys: false` replace the default claim instead of contradicting it. Built in, works with the default mod; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
 | `Ctrl+B b` (`prefix+b`) | Hide/show the left spaces/machines sidebar; the terminal pane takes the full width. Works with the default mod (built-in), keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
 | `Esc` (MOD/PANE) | Back to the sidebar (mod pane when the sidebar is hidden) |
 | `r` | Refresh snapshot + mod data |
@@ -919,16 +919,26 @@ Something broken? Step by step:
 The report contains no terminal contents, no environment
 variables, and no secrets (home paths are shortened to `~`), and
 nothing is sent automatically — you review and paste it yourself.
-In-app: `herdr-rtui --mod mods/report-issue/mod.js` (or the
-`layouts/report-issue.json` preset / `mods/layout-report-issue`)
-shows this session's version/status with buttons —
-**[ Report issue ]** copies the prefilled issue URL and opens
-it in your browser, **[ Copy diagnostics ]** copies just the
-markdown. `prefix+i` (`ctrl+b`, then `i`) does the same from
-the report mod or legacy-hotkeys. Host bindings for mod
+In-app, by default — no mod to load: the tab bar always shows
+a **[ Report issue ]** button (whatever mod is loaded, even
+with the one-line mod strip), the default mod's expanded view
+has the same button, and `prefix+i` (`ctrl+b`, then `i`) is a
+built-in binding. All three copy the prefilled issue URL
+(diagnostics included) and open it in your browser; review,
+add what happened, and submit it yourself. For the fuller
+guide page, `herdr-rtui --mod mods/report-issue/mod.js` (or
+the `layouts/report-issue.json` preset /
+`mods/layout-report-issue`) shows this session's
+version/status with **[ Report issue ]**, **[ Copy
+diagnostics ]** (markdown only), and a privacy note. Host bindings for mod
 authors: `herdr.reportIssue()` → `{markdown, url}`,
 `herdr.copyText(text)` (OSC 52), `herdr.openUrl(url)`
-(https only, validated by the host).
+(https only, validated by the host). For help panels,
+`herdr.helpSections()` returns the host-built shortcut
+sections behind the `prefix+?` overlay (configured prefix +
+your keys.json bindings) and `herdr.prefix()` its display
+label — render those (as `mods/example-help` does) instead
+of hard-coding a key list or Ctrl+B in a mod.
 
 ## Troubleshooting
 

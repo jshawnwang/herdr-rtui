@@ -63,8 +63,9 @@ gpui-shell 相容層、會報告 supported / converted /
 approximated / not supported
 的 `convert-mod` 工具、herdr-app 風格設定、舊版 prefix 熱鍵、
 滑鼠選取複製、六種版面預設、檔案 + git diff 檢視器、應用內
-changelog 檢視器、回報問題指南（`--report-issue` 診斷資訊 +
-預填好的 issue URL），以及 24 個範例／版面 mods，每個都在 CI 中
+changelog 檢視器、分頁列上預設的 **[ Report issue ]** 按鈕
+（另有 `Ctrl+B i` 與 `--report-issue` 診斷資訊 + 預填好的
+issue URL，不必載入 mod），以及 24 個範例／版面 mods，每個都在 CI 中
 snapshot 並在畫廊預覽。提供 Linux（glibc + musl）、macOS
 （Apple Silicon + Intel）、Windows x86_64 與 Android arm64
 （Termux；預先編譯封存檔是無 QuickJS 的 JSON-mod 版本，
@@ -287,7 +288,8 @@ JSON 物件也可以——該 JSON-tree 形式是
 `--no-default-features` 建置唯一支援的形式，在那裡
 imports 會報告需要 quickjs feature。按鈕在渲染時記錄
 hitboxes；點擊會派發其 `on_click` 動作——host 處理
-`refresh` 與 `quit`，mod 註冊的 fluent `.on_click(fn)`
+`refresh`、`quit` 與 `report_issue`（複製並開啟預填好的
+issue URL），mod 註冊的 fluent `.on_click(fn)`
 handlers 以 `(event, cx)` 執行，鍵盤 `r`/`q` 繼續能用。
 
 節點：`v_flex`、`h_flex`、`div`、`text`、`paragraph`、
@@ -631,7 +633,9 @@ pane 選取；最多兩個 pane，再分割會取代較舊的那個）；demo �
 開啟鍵盤快捷鍵說明 overlay，列出分組按鍵與你自己的綁定，並
 標示目前設定的 prefix（legacy herdr 的 prefix，settings.json
 的 `"prefix"`，預設 `ctrl+b`）；`Esc`/`q`/`?` 關閉且不會退出
-（#152）。還沒有 rtui 等價物的舊版綁定（zoom、
+（#152）。Mod 也能透過 `herdr.helpSections()` /
+`herdr.prefix()` 取得同一份 host 產生的資料——
+`example-help` 直接渲染它，不再 hard-code 按鍵；表格會依你的設定（prefix、綁定覆寫、remap/disable）動態更新。還沒有 rtui 等價物的舊版綁定（zoom、
 pickers、resize、settings、scrollback、copy mode）列在 mod
 面板中，不註冊。
 

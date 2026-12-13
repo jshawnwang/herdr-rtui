@@ -24,6 +24,8 @@ jobs:
       CC_x86_64_unknown_linux_musl: musl-gcc
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -47,7 +49,7 @@ jobs:
           asciinema --version
 
       - name: Build
-        run: cargo build --workspace --target "$TARGET"
+        run: cargo build --locked --workspace --target "$TARGET"
 
       - name: Text snapshot (no TTY)
         run: |

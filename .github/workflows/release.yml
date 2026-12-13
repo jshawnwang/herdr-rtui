@@ -19,12 +19,13 @@ name: release
 #   and npm is untouched: "latest" stays the last
 #   human-approved full release.
 #     wget https://github.com/shawn111/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-# - Full (manual run with full=true + tag, or pushing a v* tag):
+# - Full (manual run with full=true dispatched from the vX.Y.Z tag ref
+#   with a matching tag input, or pushing a vX.Y.Z tag):
 #   all platforms (Linux gnu+musl, macOS arm64+x86_64, Windows,
 #   Android/Termux, aarch64-musl) published as a GitHub Release.
 #   Only run this when a human says ready. npm publish is a
 #   separate manual workflow after that (npm-publish.yml).
-# Re-running full with an existing tag replaces/adds assets on
+# Re-running full from an existing tag ref replaces/adds assets on
 # that release (softprops upserts files).
 
 on:
@@ -41,7 +42,7 @@ on:
         type: boolean
         default: false
       tag:
-        description: "Full release tag (e.g. v0.2.8); required when full=true, ignored for dev"
+        description: "Full release tag (strict vX.Y.Z, e.g. v0.2.8); required when full=true and must match the tag ref this run is dispatched from, ignored for dev"
         required: false
         type: string
       pr_number:
@@ -70,6 +71,8 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Plan dev vs full
         id: plan
         env:
@@ -83,9 +86,15 @@ jobs:
           set -euo pipefail
           if { [ "$EVENT" = "push" ] && [ "$REF_TYPE" = "tag" ]; } || [ "$INPUT_FULL" = "true" ]; then
             full=true
-            tag="${INPUT_TAG:-$REF_NAME}"
-            if [ -z "$tag" ] || [ "$tag" = "main" ]; then
-              echo "::error::full release needs a tag input (e.g. v0.2.8)"
+            # Bind the release to the checked-out tag: a manual full run must
+            # be dispatched from that tag ref, not a branch naming any tag.
+            if [ "$EVENT" = "workflow_dispatch" ] && { [ "$REF_TYPE" != "tag" ] || [ "$INPUT_TAG" != "$REF_NAME" ]; }; then
+              echo "::error::full workflow_dispatch must run from the tag ref matching the tag input (got ref $REF_NAME, input $INPUT_TAG)"
+              exit 1
+            fi
+            tag="$REF_NAME"
+            if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::full release tag must be strict vX.Y.Z (e.g. v0.2.8), got: $tag"
               exit 1
             fi
             version="${tag#v}"
@@ -164,16 +173,13 @@ jobs:
       matrix: ${{ fromJson(needs.setup.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.target }}
 
       - name: Install musl tools
         if: matrix.musl && !matrix.zigbuild
@@ -195,7 +201,7 @@ jobs:
         # Full: gnu leg covers the suite, musl build-only.
         # Dev (musl only): the musl leg runs the suite.
         if: ${{ !matrix.android && !matrix.cross && (!matrix.musl || needs.setup.outputs.full == 'false') }}
-        run: cargo test --workspace --target ${{ matrix.target }}
+        run: cargo test --locked --workspace --target ${{ matrix.target }}
 
       - name: Set up NDK clang (Android/Termux)
         if: matrix.android
@@ -238,11 +244,11 @@ jobs:
           HERDR_RTUI_BUILD_VERSION: ${{ needs.setup.outputs.version }}
         run: |
           if [ "${{ matrix.zigbuild }}" = "true" ]; then
-            cargo zigbuild --release --workspace --target ${{ matrix.target }}
+            cargo zigbuild --locked --release --workspace --target ${{ matrix.target }}
           elif [ "${{ matrix.android }}" = "true" ]; then
-            cargo build --release --workspace --no-default-features --target ${{ matrix.target }} # prebuilt Termux = JSON mods; full JS via install-termux.sh
+            cargo build --locked --release --workspace --no-default-features --target ${{ matrix.target }} # prebuilt Termux = JSON mods; full JS via install-termux.sh
           else
-            cargo build --release --workspace --target ${{ matrix.target }}
+            cargo build --locked --release --workspace --target ${{ matrix.target }}
           fi
 
       - name: Smoke test native binary
@@ -313,6 +319,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Download archives
         uses: actions/download-artifact@v4

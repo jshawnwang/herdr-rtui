@@ -342,7 +342,7 @@ def check_install_and_no_hc(binary, outdir):
 # shares squeezed tables/clocks/theme rows out. Every mod is
 # now checked expanded, marker by marker.
 MOD_MARKERS = {
-    "herdr": ["demo —", "terminal", "Ctrl+B c new"],
+    "herdr": ["demo —", "terminal", "Ctrl+B c new", "[ Report issue ]"],
     "changelog": ["[ > Unreleased ]", "== Added =="],
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
@@ -351,7 +351,7 @@ MOD_MARKERS = {
     "example-compat": ["herdr-app style", "3 agent(s)", "[ Count (click me) ]"],
     "example-counter": ["counter", "0 click(s)", "[ reset ]"],
     "example-flowchart": ["[ Prompt", "Blocked?", "release pipeline"],
-    "example-help": ["built-in", "help overlay", "toggle sidebar"],
+    "example-help": ["Move / focus", "Prefix: Ctrl+B, then", "this help (toggle)"],
     "example-imports": ["helper.js", "t3 shell"],
     "example-json": ["JSON mod", "t1 working", "t2 blocked"],
     "example-layout": ["left (w1)", "middle (w3)", "right (w1)"],

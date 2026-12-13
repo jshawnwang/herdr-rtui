@@ -331,7 +331,7 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("commands", Category::Approximated, "always []"),
     ("keys", Category::Approximated, "always []"),
     ("fonts", Category::Approximated, "always []"),
-    ("settings", Category::Approximated, "always {}"),
+    ("settings", Category::Approximated, "only {prefix} in rtui"),
     ("home", Category::Approximated, "always empty string"),
     ("appHome", Category::Approximated, "always empty string"),
 ];
