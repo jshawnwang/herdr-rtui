@@ -30,7 +30,7 @@ BIN = sys.argv[1] if len(sys.argv) > 1 else str(ROOT / "target/debug/herdr-rtui"
 FAILURES = []
 
 
-def run_case(name, keys, sends, mod=None):
+def run_case(name, keys, sends, mod=None, settings=None):
     """Run the TUI in a PTY with a temp config home; return
     (alive_after_sends, stripped_output, settings_dict)."""
     home = pathlib.Path(f"/tmp/rtui-keybindings-{name}")
@@ -38,7 +38,8 @@ def run_case(name, keys, sends, mod=None):
     cfg = home / ".config/herdr-rtui"
     cfg.mkdir(parents=True)
     (cfg / "keys.json").write_text(json.dumps({"global": keys}))
-    (cfg / "settings.json").write_text(json.dumps({"sidebar_width": 22}))
+    (cfg / "settings.json").write_text(
+        json.dumps({"sidebar_width": 22, **(settings or {})}))
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
     env = {**os.environ, "HOME": str(home), "TERM": "xterm-256color"}
@@ -91,7 +92,9 @@ def check(name, condition, detail=""):
 
 
 def last_selected(text):
-    found = re.findall(r">t(\d)", text)
+    # Selected row: ">[working] t1 ..." (badge since #71/#74),
+    # older frames were ">t1".
+    found = re.findall(r">(?:\[[^\]]+\] )?t(\d)", text)
     return found[-1] if found else None
 
 
@@ -108,7 +111,7 @@ check("alt-j moves one", alive and last_selected(text) == "2",
 
 # q -> app.help: help runs, app does not quit.
 alive, text, _ = run_case("q-help", {"q": "app.help"}, [b"q"])
-check("q remap does not quit", alive and "keys:" in text)
+check("q remap does not quit", alive and "keyboard shortcuts" in text)
 
 # q -> unsupported command: consumed + reported, no quit.
 alive, text, _ = run_case("q-unsupported", {"q": "app.palette"}, [b"q"])
@@ -117,7 +120,7 @@ check("q unsupported does not quit",
 
 # ctrl-c -> app.help: binding wins over Ctrl+C-quit.
 alive, text, _ = run_case("ctrl-c", {"ctrl-c": "app.help"}, [b"\x03"])
-check("ctrl-c remap does not quit", alive and "keys:" in text)
+check("ctrl-c remap does not quit", alive and "keyboard shortcuts" in text)
 
 # enter -> refresh: refresh only, pane not focused (NORMAL).
 alive, text, _ = run_case("enter", {"enter": "refresh"}, [b"\r"])
@@ -143,12 +146,12 @@ check("prefix+j moves one", alive and last_selected(text) == "2",
 for name, keys in [("brace", {"}": "app.help"}),
                    ("shift-bracket", {"shift-]": "app.help"})]:
     alive, text, settings = run_case(name, keys, [b"}"])
-    check(f"{name} binding wins", alive and "keys:" in text
+    check(f"{name} binding wins", alive and "keyboard shortcuts" in text
           and "main_split" not in settings, f"settings={settings}")
 
 # Q (shift-q) -> app.help: uppercase implies shift.
 alive, text, _ = run_case("shift-q", {"shift-q": "app.help"}, [b"Q"])
-check("shift-q binding wins", alive and "keys:" in text)
+check("shift-q binding wins", alive and "keyboard shortcuts" in text)
 
 # Esc bound, with a mouse selection active: binding wins over
 # selection-clear. Drag-select, release (copy), then Esc.
@@ -156,6 +159,28 @@ drag = [b"\x1b[<0;10;5M", b"\x1b[<32;20;5M", b"\x1b[<0;20;5m"]
 alive, text, _ = run_case("esc-selection", {"esc": "refresh"}, drag + [b"\x1b"])
 check("esc binding beats selection-clear",
       alive and "selection cleared" not in text)
+
+# #152: Ctrl+B ? opens the shortcut help overlay with the
+# default mod (built-in prefix binding, legacy-herdr prefix).
+alive, text, _ = run_case("help-default", {}, [b"\x02?"])
+check("ctrl+b ? opens help", alive and "keyboard shortcuts" in text
+      and "Move / focus" in text)
+
+# Esc closes help, does not exit hr.
+alive, text, _ = run_case("help-esc-close", {}, [b"\x02?", b"\x1b"])
+check("esc closes help, no exit", alive and "keyboard shortcuts" in text)
+
+# q closes help, does not quit.
+alive, text, _ = run_case("help-q-close", {}, [b"\x02?", b"q"])
+check("q closes help, no quit", alive and "keyboard shortcuts" in text)
+
+# Configurable prefix: settings "prefix": "ctrl+a" moves help
+# to Ctrl+A ?, and the overlay names the configured prefix.
+alive, text, _ = run_case(
+    "help-custom-prefix", {}, [b"\x01?"], settings={"prefix": "ctrl+a"})
+check("custom prefix opens help", alive
+      and "keyboard shortcuts" in text and "Ctrl+A" in text)
+
 
 if FAILURES:
     print(f"keybindings PTY: FAIL ({', '.join(FAILURES)})")
