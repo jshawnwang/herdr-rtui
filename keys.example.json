@@ -9,6 +9,13 @@
   },
   "terminal": {
     "ctrl-shift-c": "terminal.copy",
-    "ctrl-shift-v": "terminal.paste"
+    "ctrl-shift-v": "terminal.paste",
+    "ctrl-w": "send:ctrl-w",
+    "alt-b": "send:alt-b",
+    "alt-f": "send:alt-f"
+  },
+  "prefix": {
+    "down": "select_next",
+    "up": "select_prev"
   }
 }

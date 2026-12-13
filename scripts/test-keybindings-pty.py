@@ -31,14 +31,15 @@ BIN = sys.argv[1] if len(sys.argv) > 1 else str(ROOT / "target/debug/herdr-rtui"
 FAILURES = []
 
 
-def run_case(name, keys, sends, mod=None, settings=None):
+def run_case(name, keys, sends, mod=None, settings=None, expect_quit=False):
     """Run the TUI in a PTY with a temp config home; return
     (alive_after_sends, stripped_output, settings_dict)."""
     home = pathlib.Path(f"/tmp/rtui-keybindings-{name}")
     shutil.rmtree(home, ignore_errors=True)
     cfg = home / ".config/herdr-rtui"
     cfg.mkdir(parents=True)
-    (cfg / "keys.json").write_text(json.dumps({"global": keys}))
+    sections = keys if keys and all(isinstance(v, dict) for v in keys.values()) else {"global": keys}
+    (cfg / "keys.json").write_text(json.dumps(sections))
     (cfg / "settings.json").write_text(
         json.dumps({"sidebar_width": 22, **(settings or {})}))
     master, slave = pty.openpty()
@@ -75,6 +76,12 @@ def run_case(name, keys, sends, mod=None, settings=None):
     for data in sends:
         os.write(master, data)
         drain(0.9)
+    # Quit can lag under CPU throttling; quit cases wait
+    # for exit instead of judging on a fixed drain.
+    if expect_quit:
+        deadline = time.time() + 4
+        while proc.poll() is None and time.time() < deadline:
+            drain(0.2)
     alive = proc.poll() is None
     if alive:
         os.write(master, b"\x02q")  # prefix+q quits (#151; Ctrl+C does not)
@@ -176,12 +183,14 @@ alive, text, _ = run_case("plain-q", {}, [b"\x02\x1b", b"q"])
 check("plain q does not quit", alive and "quit" in text)  # diff-rendered fragment
 alive, text, _ = run_case("ctrl-c-noquit", {}, [b"\x03"])
 check("ctrl+c without selection does not quit", alive)
-alive, text, _ = run_case("prefix-q", {}, [b"\x02", b"q"])
+alive, text, _ = run_case("prefix-q", {}, [b"\x02", b"q"], expect_quit=True)
 check("prefix+q quits built-in", not alive)
-alive, text, _ = run_case("prefix-q-pane", {}, [b"\x02", b"q"])
+alive, text, _ = run_case("prefix-q-pane", {}, [b"\x02", b"q"], expect_quit=True)
 check("prefix+q quits from pane focus", not alive)
-alive, text, _ = run_case("prefix-q-remap", {"prefix+q": "refresh"}, [b"\x02", b"q"])
-check("prefix+q binding wins over built-in quit", alive)
+# #163 PR2 trap-proof: essential prefix+q cannot be remapped
+# away; the binding is refused and quit still works.
+alive, text, _ = run_case("prefix-q-remap", {"prefix+q": "refresh"}, [b"\x02", b"q"], expect_quit=True)
+check("prefix+q essential, remap refused, quits", not alive)
 
 # #152: Ctrl+B ? opens the shortcut help overlay with the
 # default mod (built-in prefix binding, legacy-herdr prefix).
@@ -224,6 +233,47 @@ check("locked toggle + flush + unlock", alive and "Locked" in text and "unlocked
 # Locked lone prefix flushes after timeout (drain 0.9s > 500ms).
 alive, text, _ = run_case("locked-timeout", {}, [b"\x02g", b"\x02"])
 check("locked prefix timeout flush", alive and "reserved for program" in text)
+
+# #163 PR2 modifier fallthrough: unbound Alt+]/Alt+j/Ctrl+q
+# in Sidebar never run plain ]/j/q.
+alive, text, settings = run_case(
+    "fallthrough", {}, [b"\x02\x1b", b"\x1b]", b"\x1bj", b"\x11"])
+check("alt-]/alt-j/ctrl-q no fallthrough",
+      alive and settings.get("sidebar_width") == 22
+      and last_selected(text) in (None, "1") and "no binding" in text,
+      f"settings={settings} selected=t{last_selected(text)}")
+# Alt+Tab in Pane does not cycle focus like plain Tab.
+alive, text, _ = run_case("alt-tab-pane", {}, [b"\x1b[9;3u"])
+check("alt+tab no cycle in pane", alive and "nobinding" in text.replace(" ", ""))
+# Terminal-scope send:ctrl-w deletes draft word in Pane only.
+alive, text, _ = run_case(
+    "send-ctrl-w",
+    {"terminal": {"ctrl-w": "send:ctrl-w"}},
+    [b"hello world", b"\x17"])
+check("terminal send:ctrl-w draft word-delete",
+      alive and "hello" in text)
+# Unknown keys.json section ignored, never wins.
+alive, text, _ = run_case(
+    "unknown-section", {"bogus": {"alt-j": "quit"}}, [b"\x1bj"])
+check("unknown section ignored", alive and last_selected(text) in (None, "1"))
+# Object args honoured: agent.select index 2.
+alive, text, _ = run_case(
+    "object-args",
+    {"global": {"alt-j": {"command": "agent.select", "args": {"index": 2}}}},
+    [b"\x1bj"])
+check("object args index honoured", alive and last_selected(text) == "2",
+      f"selected=t{last_selected(text)}")
+# Trap-proof: hotkeys:false still prefix+Tab cycles and
+# prefix+q quits (run_case final send).
+alive, text, _ = run_case(
+    "hotkeys-off-essential", {}, [b"\x02\t"], settings={"hotkeys": False})
+check("hotkeys:false essential prefix+tab works",
+      alive and "Sidebar" in text)
+# Invalid plain prefix falls back to ctrl+b (help opens).
+alive, text, _ = run_case(
+    "bad-prefix", {}, [b"\x02?"], settings={"prefix": "x"})
+check("invalid prefix falls back to ctrl+b",
+      alive and "keyboard shortcuts" in text)
 
 if FAILURES:
     print(f"keybindings PTY: FAIL ({', '.join(FAILURES)})")

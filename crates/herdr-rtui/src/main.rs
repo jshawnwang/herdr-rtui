@@ -196,8 +196,12 @@ KEYS: (#163) start in Pane; Pane Tab/Esc belong to the
 program, plain Tab cycles in Sidebar/Mod only, prefix+Tab/
 hjkl/Esc/Enter move focus, prefix+g locked toggle, j/k select
 in Sidebar, typing + Enter submits a line, prefix+q quits;
-plain q does not. Prefix (default Ctrl+B) is configurable;
-hr ships no chord defaults.
+plain q does not. Prefix (default Ctrl+B, must be a
+ctrl/alt/cmd chord) is configurable; essential prefix
+keys always work (hotkeys/remap cannot trap you);
+keys.json scopes global/terminal/mod:/layout:/prefix are
+real, unknown sections ignored+reported; hr ships no
+chord defaults. --check prints the effective key table.
 Mouse click focuses a pane / selects a terminal / clicks mod
 buttons; left-drag selects text
 and copies on release (OSC 52), Ctrl+C/y re-copy a selection,
@@ -530,7 +534,7 @@ fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
         // the loaded mod's own hotkeys at open time.
         prefix: prefix_spec(&cfg.prefix),
         prefix_label: prefix_label(&cfg.prefix),
-        help_sections: help_sections(cfg, &cfg.bindings),
+        help_sections: help_sections(cfg, &std::collections::BTreeMap::new()),
     }
 }
 
@@ -1016,14 +1020,31 @@ impl App {
     }
     /// #163: start Focus = Pane when a terminal exists,
     /// Sidebar when none (first run / machine selection).
+    #[cfg(test)]
     fn start_focus(&mut self, sidebar_visible: bool, count: usize) {
-        if count > 0 {
+        self.start_focus_pref(sidebar_visible, count, config::StartFocus::Pane, false);
+    }
+    /// #163 PR2 settings start_focus/start_locked: Sidebar
+    /// start is allowed; locked only ever with Pane focus
+    /// (pill shows the unlock sequence).
+    fn start_focus_pref(
+        &mut self,
+        sidebar_visible: bool,
+        count: usize,
+        pref: config::StartFocus,
+        start_locked: bool,
+    ) {
+        if count > 0 && pref == config::StartFocus::Pane {
             self.focus_pane = FocusPane::Pane;
         } else if sidebar_visible {
             self.focus_pane = FocusPane::Sidebar;
+        } else if count > 0 {
+            self.focus_pane = FocusPane::Pane;
         } else {
             self.focus_pane = FocusPane::Mod;
         }
+        self.locked = start_locked && self.focus_pane == FocusPane::Pane;
+        self.locked_prefix_since = None;
     }
     /// #163 spatial focus: h/l across Sidebar <-> Mod <->
     /// Pane, j/k Mod <-> Pane (and split panes handled by
@@ -1216,6 +1237,50 @@ impl App {
             .chain(chars[self.input_cursor..].iter())
             .collect();
         self.input_cursor = start;
+    }
+    /// send:alt-b / alt-f word motion in the draft.
+    fn move_word(&mut self, forward: bool) {
+        if !self.focused() {
+            return;
+        }
+        self.clamp_cursor();
+        let chars: Vec<char> = self.input.chars().collect();
+        let mut i = self.input_cursor;
+        if forward {
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+            while i < chars.len() && !chars[i].is_whitespace() {
+                i += 1;
+            }
+        } else {
+            while i > 0 && chars[i - 1].is_whitespace() {
+                i -= 1;
+            }
+            while i > 0 && !chars[i - 1].is_whitespace() {
+                i -= 1;
+            }
+        }
+        self.input_cursor = i;
+    }
+    /// send:alt-d: delete the word after the cursor.
+    fn delete_word_after(&mut self) {
+        if !self.focused() {
+            return;
+        }
+        self.clamp_cursor();
+        let chars: Vec<char> = self.input.chars().collect();
+        let mut end = self.input_cursor;
+        while end < chars.len() && chars[end].is_whitespace() {
+            end += 1;
+        }
+        while end < chars.len() && !chars[end].is_whitespace() {
+            end += 1;
+        }
+        self.input = chars[..self.input_cursor]
+            .iter()
+            .chain(chars[end..].iter())
+            .collect();
     }
     /// Enter while focused: take the buffered line (possibly
     /// empty). The caller sends it live, or echoes it in demo.
@@ -1732,12 +1797,7 @@ fn check(args: &Args) -> Result<(), String> {
     let _ = writeln!(out, "herdr-rtui {VERSION} --check");
     out.push_str(&args.cfg.report_text());
     let (hotkeys, notes) = args.cfg.resolve_mod_hotkeys(&watcher.hotkeys);
-    for (chord, action) in &hotkeys {
-        let _ = writeln!(out, "mod hotkey: {} -> {}", chord.describe(), action.name());
-    }
-    for n in &notes {
-        let _ = writeln!(out, "mod hotkey ignored: {n}");
-    }
+    out.push_str(&args.cfg.effective_key_table(&hotkeys, &notes));
     let _ = writeln!(out, "hc: {}", snap.source);
     // --check reports auto-launch, it never launches.
     let _ = writeln!(out, 
@@ -3136,15 +3196,29 @@ struct HelpEntry {
 /// a key does what the user configured away.
 fn effective_what(
     cfg: &config::Config,
-    bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
+    mod_bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
     e: &HelpEntry,
 ) -> String {
     if let Ok(chord) = config::parse_chord(e.spec) {
-        if let Some(a) = bindings.get(&chord) {
+        // Essential prefix keys always work (#163 PR2):
+        // config cannot disable/remap/override them.
+        if config::essential_prefix_action(&chord).is_some() {
+            return e.what.into();
+        }
+        if let Some(b) = cfg.lookup_binding_any(&chord) {
+            if b.action == config::Action::Disabled {
+                return "disabled (your binding)".into();
+            }
+            if b.action.name() == e.action {
+                return e.what.into();
+            }
+            return format!("{} (your {} binding)", b.action.name(), b.scope.label());
+        }
+        if let Some(a) = mod_bindings.get(&chord) {
             if a.name() == e.action {
                 return e.what.into();
             }
-            return format!("{} (your binding)", a.name());
+            return format!("{} (mod binding)", a.name());
         }
     }
     if e.spec.starts_with("prefix+") {
@@ -3158,7 +3232,7 @@ fn effective_what(
             return format!("{v} (remapped in settings)");
         }
         if !cfg.hotkeys_enabled {
-            return "disabled (hotkeys: false)".into();
+            return "disabled (hotkeys: false; essential keys still work)".into();
         }
     }
     e.what.into()
@@ -3169,13 +3243,13 @@ fn effective_what(
 /// user configures any of them.
 fn help_group(
     cfg: &config::Config,
-    bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
+    mod_bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
     combined_key: &str,
     combined_what: &str,
     entries: &[HelpEntry],
 ) -> Vec<[String; 2]> {
     let effective: Vec<String> =
-        entries.iter().map(|e| effective_what(cfg, bindings, e)).collect();
+        entries.iter().map(|e| effective_what(cfg, mod_bindings, e)).collect();
     if entries
         .iter()
         .zip(&effective)
@@ -3199,7 +3273,7 @@ fn help_group(
 /// where known) map; it also fills the last section.
 fn help_sections(
     cfg: &config::Config,
-    bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
+    mod_bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
 ) -> Vec<HelpSection> {
     let pretty = prefix_label(&cfg.prefix);
     let e = |spec, key, what, action| HelpEntry { spec, key, what, action };
@@ -3208,7 +3282,7 @@ fn help_sections(
         rows: groups.into_iter().flatten().collect(),
     };
     let g = |key: &str, what: &str, entries: &[HelpEntry]| {
-        help_group(cfg, bindings, key, what, entries)
+        help_group(cfg, mod_bindings, key, what, entries)
     };
     vec![
         section(
@@ -3253,7 +3327,7 @@ fn help_sections(
             if cfg.hotkeys_enabled {
                 format!("Prefix: {pretty}, then")
             } else {
-                format!("Prefix: {pretty}, then (hotkeys disabled in settings)")
+                format!("Prefix: {pretty}, then (optional keys off; essential always work)")
             },
             vec![
                 g("?", "this help (toggle)", &[
@@ -3345,7 +3419,7 @@ fn help_sections(
         HelpSection {
             title: "Your bindings (keys.json / mod)".into(),
             rows: {
-                let rows = binding_rows(bindings.iter());
+                let rows = binding_rows(cfg, mod_bindings);
                 if rows.is_empty() {
                     vec![["(none)".into(), "built-ins above only".into()]]
                 } else {
@@ -3358,11 +3432,24 @@ fn help_sections(
 
 /// Sorted `[chord, action]` rows for the help sections, from
 /// keys.json bindings chained with mod bindings where known.
-fn binding_rows<'a>(
-    bindings: impl Iterator<Item = (&'a config::Chord, &'a config::Action)>,
+fn binding_rows(
+    cfg: &config::Config,
+    mod_bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
 ) -> Vec<[String; 2]> {
-    let mut rows: Vec<[String; 2]> = bindings
-        .map(|(c, a)| [c.describe(), a.name()])
+    let mut rows: Vec<[String; 2]> = cfg
+        .key_bindings
+        .iter()
+        .map(|b| {
+            [
+                format!("{} {}", b.scope.label(), b.chord.describe()),
+                b.action.name(),
+            ]
+        })
+        .chain(
+            mod_bindings
+                .iter()
+                .map(|(c, a)| [format!("mod {}", c.describe()), a.name()]),
+        )
         .collect();
     rows.sort();
     rows.dedup();
@@ -3373,10 +3460,10 @@ fn binding_rows<'a>(
 /// overlay and mods can never disagree.
 fn help_lines(
     cfg: &config::Config,
-    bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
+    mod_bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
-    for (i, s) in help_sections(cfg, bindings).iter().enumerate() {
+    for (i, s) in help_sections(cfg, mod_bindings).iter().enumerate() {
         if i > 0 {
             lines.push(String::new());
         }
@@ -3920,7 +4007,7 @@ fn draw(
 fn snapshot(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
-    app.start_focus(args.cfg.sidebar_visible, snap.terminals.len());
+    app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked);
     refresh_output(&mut snap, app.selected);
     let watcher = args.watcher(herdr_data(&snap, &app, &args))?;
     let backend = ratatui::backend::TestBackend::new(100, 30);
@@ -4207,11 +4294,19 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     }
     let mut app = App::default();
     app.clamp(snap.terminals.len());
-    app.start_focus(args.cfg.sidebar_visible, snap.terminals.len());
+    app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked);
     refresh_output(&mut snap, app.selected);
     let mut watcher = args.watcher(herdr_data(&snap, &app, &args))?;
     let mut hitboxes: Vec<Hitbox> = Vec::new();
-    let mut last_action: Option<String> = None;
+    // Config errors (invalid prefix, trap attempts, bad
+    // start_*) surface in the status bar at startup, not
+    // only in --check (#163 PR2).
+    let mut last_action: Option<String> = args
+        .cfg
+        .report
+        .errors
+        .first()
+        .map(|e| format!("config error: {e}"));
     // terminal.send results arrive here (sent off-thread: hc may
     // wait seconds for a draft/quiet period before delivering).
     let (send_tx, send_rx) = std::sync::mpsc::channel::<String>();
@@ -4500,16 +4595,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             let chord = chord_for_key(&key);
                             if app.locked_prefix_since.is_some() {
                                 app.locked_prefix_since = None;
+                                // Essential prefix+g always
+                                // unlocks (trap-proofing): no
+                                // config can override it.
                                 let unlock = chord.as_ref().is_some_and(|c| {
                                     let mut pc = c.clone();
                                     pc.prefix = true;
-                                    args.cfg.bindings.get(&pc).cloned().or_else(|| {
-                                        config::builtin_prefix_action(
-                                            &pc,
-                                            args.cfg.hotkeys_enabled,
-                                            &args.cfg.hotkey_remap,
-                                        )
-                                    }) == Some(config::Action::LockedToggle)
+                                    config::essential_prefix_action(&pc)
+                                        == Some(config::Action::LockedToggle)
                                 });
                                 if unlock {
                                     app.locked = false;
@@ -4545,8 +4638,17 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         // Ctrl+C falls through to selection-copy
                         // handling (#151: it does not quit).
                         if app.help.is_some() {
+                            // Exact modifiers: Alt+j must not
+                            // scroll like plain j, Ctrl+q must
+                            // not close like plain q.
                             let ctrl_c = key.code == KeyCode::Char('c')
-                                && key.modifiers.contains(KeyModifiers::CONTROL);
+                                && key.modifiers == KeyModifiers::CONTROL;
+                            if key.modifiers.intersects(
+                                KeyModifiers::ALT | KeyModifiers::SUPER | KeyModifiers::META,
+                            ) || (key.modifiers.contains(KeyModifiers::CONTROL) && !ctrl_c)
+                            {
+                                continue;
+                            }
                             if !ctrl_c {
                                 let line_count =
                                     app.help.as_ref().map_or(0, |l| l.len());
@@ -4631,11 +4733,15 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         if let Some(chord) = chord_for_key(&key) {
                             // #163 precedence: user keys.json
                             // > core prefix table > mod.
+                            let loaded_mod = mod_short_name(&watcher.path);
                             let lookup = |c: &config::Chord| {
                                 args.cfg
-                                    .bindings
-                                    .get(c)
-                                    .cloned()
+                                    .lookup_binding(
+                                        c,
+                                        app.focused(),
+                                        Some(loaded_mod.as_str()),
+                                        args.cfg.layout_name.as_deref(),
+                                    )
                                     .or_else(|| {
                                         config::builtin_prefix_action(
                                             c,
@@ -4645,13 +4751,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     })
                                     .or_else(|| mod_bindings.get(c).cloned())
                             };
-                            let has_prefix_bindings = args.cfg.hotkeys_enabled
-                                || args
-                                    .cfg
-                                    .bindings
-                                    .keys()
-                                    .chain(mod_bindings.keys())
-                                    .any(|c| c.prefix);
+                            // Prefix entry always works
+                            // (essential keys are trap-proof),
+                            // even with hotkeys: false.
+                            let has_prefix_bindings = true;
                             match resolve_key_dispatch(
                                 &chord,
                                 app.prefix_pending,
@@ -4691,6 +4794,41 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 KeyDispatch::Fallthrough => {}
                             }
                         }
+                        // Modifier fallthrough fix (#163 PR2):
+                        // an unbound ctrl/alt/cmd chord must
+                        // never run its plain key (Alt+] widen,
+                        // Ctrl+q hint, Alt+j select, Ctrl+Tab
+                        // cycle). Exact matching everywhere.
+                        // Pane draft editing chords are the
+                        // only ctrl fallthrough allowed.
+                        if action.is_none() && !consumed {
+                            if let Some(chord) = chord_for_key(&key) {
+                                let draft_chord = app.focused()
+                                    && chord.ctrl
+                                    && !chord.alt
+                                    && !chord.cmd
+                                    && matches!(
+                                        chord.key.as_str(),
+                                        "a" | "e" | "u" | "k" | "w"
+                                    );
+                                let exact_ctrl_c = chord.ctrl
+                                    && !chord.alt
+                                    && !chord.cmd
+                                    && !chord.shift
+                                    && chord.key == "c";
+                                if (chord.ctrl || chord.alt || chord.cmd)
+                                    && !draft_chord
+                                    && !exact_ctrl_c
+                                {
+                                    consumed = true;
+                                    last_action = Some(format!(
+                                        "unbound chord {} — no binding ({} ? help)",
+                                        chord.describe(),
+                                        prefix_label(&args.cfg.prefix)
+                                    ));
+                                }
+                            }
+                        }
                         if action.is_none() && !consumed {
                             // Mouse selection keys, unbound keys
                             // only: Ctrl+C / y (unfocused) copy
@@ -4701,7 +4839,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             // either (#151: only prefix+q quits
                             // built-in); it hints instead.
                             let ctrl_c = key.code == KeyCode::Char('c')
-                                && key.modifiers.contains(KeyModifiers::CONTROL);
+                                && key.modifiers == KeyModifiers::CONTROL;
                             if ctrl_c {
                                 match selection.filter(|s| s.is_drag()) {
                                     Some(sel) => {
@@ -4722,7 +4860,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 }
                             }
                             if selection.is_some() && !app.prefix_pending {
-                                if key.code == KeyCode::Esc {
+                                if key.code == KeyCode::Esc
+                                    && key.modifiers.is_empty()
+                                {
                                     selection = None;
                                     last_action =
                                         Some("selection cleared".into());
@@ -4927,14 +5067,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         last_action =
                                             Some("help closed".into());
                                     } else {
-                                        let mut keys = args.cfg.bindings.clone();
-                                        for (c, a) in &mod_bindings {
-                                            keys.entry(c.clone())
-                                                .or_insert_with(|| a.clone());
-                                        }
                                         app.help = Some(help_lines(
                                             &args.cfg,
-                                            &keys,
+                                            &mod_bindings,
                                         ));
                                         app.help_scroll = 0;
                                         last_action = Some(
@@ -5148,6 +5283,61 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     watcher.set_data(herdr_data(
                                         &snap, &app, &args,
                                     ));
+                                }
+                                config::Action::Disabled => {
+                                    last_action =
+                                        Some("disabled (your binding)".into());
+                                }
+                                config::Action::Draft(draft) => {
+                                    // send: draft-editor mapping
+                                    // until raw attach. Submit
+                                    // reuses the Enter path by
+                                    // synthesizing it below via
+                                    // draft_submit flag handling:
+                                    // here we only edit the draft.
+                                    use config::DraftAction as D;
+                                    match draft {
+                                        D::WordDeleteBefore => app.delete_word_before(),
+                                        D::WordLeft => app.move_word(false),
+                                        D::WordRight => app.move_word(true),
+                                        D::WordDeleteAfter => app.delete_word_after(),
+                                        D::Home => app.cursor_home(),
+                                        D::End => app.cursor_end(),
+                                        D::KillLine => app.kill_line(),
+                                        D::KillToEnd => app.kill_to_end(),
+                                        D::Backspace => app.backspace(),
+                                        D::Delete => app.delete(),
+                                        D::Left => app.move_cursor(-1),
+                                        D::Right => app.move_cursor(1),
+                                        D::Insert(text) => {
+                                            for c in text.chars() {
+                                                app.type_char(c);
+                                            }
+                                        }
+                                        D::Submit => {
+                                            if let Some(line) = app.submit() {
+                                                if snap.live {
+                                                    if let (Some(socket), Some(address)) = (
+                                                        snap.socket.clone(),
+                                                        app.selected_address(&snap),
+                                                    ) {
+                                                        last_action = Some(format!("sending to {address}…"));
+                                                        let tx = send_tx.clone();
+                                                        std::thread::spawn(move || {
+                                                            let msg = match hc::send_line(&socket, &address, &line) {
+                                                                Ok(()) => format!("sent to {address}"),
+                                                                Err(e) => format!("send failed: {e}"),
+                                                            };
+                                                            let _ = tx.send(msg);
+                                                        });
+                                                    }
+                                                } else {
+                                                    demo_echo(&mut snap, app.selected, &line);
+                                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                                 config::Action::Mod(name) => {
                                     // Mod-registered named
@@ -6798,11 +6988,13 @@ mod tests {
         let alt = config::parse_chord("ctrl+a").unwrap();
         assert_eq!(prefix_label(&alt), "Ctrl+A");
         let mut cfg = config::Config::default();
-        cfg.bindings.insert(
-            config::parse_chord("alt-j").unwrap(),
-            config::Action::SelectNext,
-        );
-        let lines = help_lines(&cfg, &cfg.bindings.clone());
+        cfg.key_bindings.push(config::KeyBinding {
+            scope: config::KeyScope::Global,
+            chord: config::parse_chord("alt-j").unwrap(),
+            action: config::Action::SelectNext,
+            raw: "agent.next".into(),
+        });
+        let lines = help_lines(&cfg, &std::collections::BTreeMap::new());
         let text = lines.join("\n");
         assert!(text.contains("Prefix: Ctrl+B, then"), "{text}");
         assert!(text.contains("this help (toggle)"), "{text}");
@@ -6812,18 +7004,18 @@ mod tests {
         // just the last section. Binding override, remap, and
         // disable each replace the default claim.
         let mut cfg = config::Config::default();
-        cfg.bindings.insert(
-            config::parse_chord("prefix+c").unwrap(),
-            config::Action::Quit,
-        );
-        cfg.bindings.insert(
-            config::parse_chord("r").unwrap(),
-            config::Action::Quit,
-        );
+        for spec in ["prefix+c", "r"] {
+            cfg.key_bindings.push(config::KeyBinding {
+                scope: config::KeyScope::Global,
+                chord: config::parse_chord(spec).unwrap(),
+                action: config::Action::Quit,
+                raw: "quit".into(),
+            });
+        }
         cfg.hotkey_remap.insert("prefix+n".into(), "refresh".into());
         cfg.hotkey_remap.insert("prefix+p".into(), String::new());
-        let dyn_text = help_lines(&cfg, &cfg.bindings.clone()).join("\n");
-        assert!(dyn_text.contains("quit (your binding)"), "{dyn_text}");
+        let dyn_text = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
+        assert!(dyn_text.contains("quit (your global binding)"), "{dyn_text}");
         assert!(!dyn_text.contains("new tab / close"), "{dyn_text}");
         assert!(
             dyn_text.contains("refresh (remapped in settings)"),
@@ -6835,9 +7027,11 @@ mod tests {
         let mut cfg = config::Config::default();
         cfg.prefix = alt.clone();
         cfg.hotkeys_enabled = false;
-        let off = help_lines(&cfg, &cfg.bindings.clone()).join("\n");
-        assert!(off.contains("Prefix: Ctrl+A, then (hotkeys disabled"), "{off}");
-        assert!(off.contains("disabled (hotkeys: false)"), "{off}");
+        let off = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
+        assert!(off.contains("Prefix: Ctrl+A, then (optional keys off"), "{off}");
+        assert!(off.contains("disabled (hotkeys: false; essential keys still work)"), "{off}");
+        // Essential rows never claim disabled (#163 PR2).
+        assert!(off.contains("quit"), "{off}");
         assert!(off.contains("(none)"), "{off}");
         // Drawn overlay covers the frame centre with its title.
         let snap = hc::demo_snapshot("demo data (--demo)");
