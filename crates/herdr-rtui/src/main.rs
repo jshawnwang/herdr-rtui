@@ -84,7 +84,7 @@ const EMBEDDED_EXAMPLE_MOD: &str = r#"export default {
   "gap": 1,
   "children": [
     { "type": "text", "text": "herdr — default dashboard (embedded)" },
-    { "type": "paragraph", "text": "No mods/herdr/ found next to the binary or in a config home; showing the embedded default. prefix+Tab focus, Enter terminal, prefix+Esc back." },
+    { "type": "paragraph", "text": "No mods/herdr/ found next to the binary or in a config home; showing the embedded default. prefix+Tab focus, Enter terminal, prefix+Esc back, prefix+m mods." },
     { "type": "paragraph", "text": "The terminal pane below is where you type: click a terminal (left) or that pane, type, Enter sends." }
   ]
 };"#;
@@ -105,7 +105,7 @@ USAGE:
   herdr-rtui --snapshot [OPTIONS]   one 100x30 frame as text, exit
   herdr-rtui --install-mod <path|name> [--force] [--dry-run]
                                     install a mod, exit
-  herdr-rtui --list-mods            list installed mods, exit
+  herdr-rtui --list-mods            list bundled + installed mods, exit
 
 RUN:
   --mod <path|name> mod.js to render, or a bundled/installed mod
@@ -145,8 +145,9 @@ MODS:
                     review and exit; no validation (the entry
                     never runs) and nothing is copied.
                     Dry-run untrusted mods first
-  --list-mods       list discovered mods (rtui home only;
-                    app home import-only) with entry, exit
+  --list-mods       list bundled mods (next to the binary)
+                    + installed mods (rtui home; app home
+                    import-only), grouped, with entry, exit
 
 CONFIG:
   --config <path>   settings.json override file (above rtui home)
@@ -622,6 +623,300 @@ impl TabState {
     }
 }
 
+
+/// One row in the mod picker overlay (#175): a group header
+/// or an entry (index into `ModPicker::filtered`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PickerRow {
+    Header(config::ModSourceKind),
+    Entry(usize),
+    Empty,
+}
+
+/// TUI mod picker state (#175): modal overlay listing
+/// bundled + installed mods, type-to-filter, Enter switches
+/// without restart. Pure state transitions (no TTY) so
+/// filter/navigation are unit-testable; the TUI loop owns
+/// the actual watcher swap.
+#[derive(Debug, Clone)]
+struct ModPicker {
+    entries: Vec<config::ModInfo>,
+    filter: String,
+    /// Index into `filtered()`, not `entries`.
+    selected: usize,
+    /// First visible row index into `rows()` (scroll window).
+    scroll: usize,
+    /// Last switch/set-default error, shown in the overlay;
+    /// the old mod keeps running on a failed switch.
+    error: Option<String>,
+    /// Transient confirmation (e.g. default saved).
+    notice: Option<String>,
+}
+
+impl ModPicker {
+    fn new(entries: Vec<config::ModInfo>, current_name: &str) -> Self {
+        let mut picker = ModPicker {
+            entries,
+            filter: String::new(),
+            selected: 0,
+            scroll: 0,
+            error: None,
+            notice: None,
+        };
+        // Start on the running mod so Enter is a no-op and
+        // the current marker is in view.
+        if let Some(i) = picker
+            .filtered()
+            .iter()
+            .position(|&ei| picker.entries[ei].name == current_name)
+        {
+            picker.selected = i;
+        }
+        picker
+    }
+
+    /// Entry indices matching the filter (case-insensitive
+    /// substring on the mod name), group order preserved.
+    fn filtered(&self) -> Vec<usize> {
+        let needle = self.filter.to_lowercase();
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| needle.is_empty() || m.name.to_lowercase().contains(&needle))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Display rows: Bundled header + entries, then
+    /// Installed header + entries (empty groups omitted;
+    /// one Empty row when nothing matches).
+    fn rows(&self) -> Vec<PickerRow> {
+        let filtered = self.filtered();
+        if filtered.is_empty() {
+            return vec![PickerRow::Empty];
+        }
+        let mut rows = Vec::new();
+        for source in [config::ModSourceKind::Bundled, config::ModSourceKind::Installed] {
+            let group: Vec<usize> = filtered
+                .iter()
+                .enumerate()
+                .filter(|(_, &ei)| self.entries[ei].source == source)
+                .map(|(fi, _)| fi)
+                .collect();
+            if !group.is_empty() {
+                rows.push(PickerRow::Header(source));
+                rows.extend(group.into_iter().map(PickerRow::Entry));
+            }
+        }
+        rows
+    }
+
+    fn selected_entry(&self) -> Option<&config::ModInfo> {
+        self.filtered()
+            .get(self.selected)
+            .map(|&ei| &self.entries[ei])
+    }
+
+    fn move_sel(&mut self, delta: i32) {
+        let count = self.filtered().len();
+        if count == 0 {
+            self.selected = 0;
+            return;
+        }
+        self.selected = (self.selected as i32 + delta).clamp(0, count as i32 - 1) as usize;
+    }
+
+    fn push_filter(&mut self, c: char) {
+        self.filter.push(c);
+        self.selected = 0;
+        self.scroll = 0;
+        self.error = None;
+    }
+
+    fn pop_filter(&mut self) {
+        self.filter.pop();
+        self.selected = 0;
+        self.scroll = 0;
+        self.error = None;
+    }
+
+    /// Keep the selected row inside a `visible`-row window.
+    fn ensure_visible(&mut self, visible: usize) {
+        if visible == 0 {
+            return;
+        }
+        let rows = self.rows();
+        let sel_row = rows
+            .iter()
+            .position(|r| *r == PickerRow::Entry(self.selected))
+            .unwrap_or(0);
+        if sel_row < visible {
+            self.scroll = 0;
+        } else if sel_row < self.scroll {
+            self.scroll = sel_row;
+        } else if sel_row >= self.scroll + visible {
+            self.scroll = sel_row + 1 - visible;
+        }
+        self.scroll = self.scroll.min(rows.len().saturating_sub(visible));
+    }
+}
+
+/// Overlay rect for the picker: centered, wide enough for
+/// mod names + place, tall enough for the list up to the
+/// frame. Shared by draw and mouse hit-testing.
+fn picker_rect(area: ratatui::layout::Rect, row_count: usize) -> ratatui::layout::Rect {
+    let width = 68.min(area.width.saturating_sub(4)).max(10);
+    // border(2) + filter(1) + rows + footer(2)
+    let height = ((row_count + 5) as u16)
+        .min(area.height.saturating_sub(2))
+        .max(7)
+        .min(area.height.max(1));
+    ratatui::layout::Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    }
+}
+
+/// List rows visible inside a picker of `row_count` rows on
+/// a frame `frame_height` tall.
+fn picker_visible_rows(frame_height: u16, row_count: usize) -> usize {
+    let rect = picker_rect(
+        ratatui::layout::Rect::new(0, 0, 100, frame_height),
+        row_count,
+    );
+    rect.height.saturating_sub(5) as usize
+}
+
+/// Centered mod picker overlay (#175), drawn last like the
+/// help overlay. Click a row to switch to it; Esc cancels.
+fn draw_picker(
+    f: &mut Frame,
+    cfg: &config::Config,
+    picker: &ModPicker,
+    current_name: &str,
+) {
+    let area = f.area();
+    if area.width < 10 || area.height < 5 {
+        return;
+    }
+    let rows = picker.rows();
+    let rect = picker_rect(area, rows.len());
+    let visible = rect.height.saturating_sub(5) as usize;
+    let scroll = picker.scroll.min(rows.len().saturating_sub(visible));
+    let accent = Style::default().fg(color(&cfg.palette.accent));
+    let dim = Style::default().fg(color(&cfg.palette.dim));
+    let sel_style = Style::default()
+        .fg(color(&cfg.palette.accent))
+        .bg(color(&cfg.palette.selection))
+        .add_modifier(Modifier::BOLD);
+    let mut lines: Vec<Line> = Vec::new();
+    lines.push(Line::from(vec![
+        Span::styled("filter: ", dim),
+        Span::styled(
+            if picker.filter.is_empty() {
+                "(type to filter)".to_string()
+            } else {
+                picker.filter.clone()
+            },
+            accent,
+        ),
+    ]));
+    for row in rows.iter().skip(scroll).take(visible) {
+        match row {
+            PickerRow::Header(source) => lines.push(Line::from(Span::styled(
+                match source {
+                    config::ModSourceKind::Bundled => "Bundled",
+                    config::ModSourceKind::Installed => "Installed",
+                },
+                accent.add_modifier(Modifier::BOLD),
+            ))),
+            PickerRow::Empty => lines.push(Line::from(Span::styled(
+                "  (no mods match — Esc cancels)",
+                dim,
+            ))),
+            PickerRow::Entry(fi) => {
+                let entry = &picker.entries[picker.filtered()[*fi]];
+                let marker = if *fi == picker.selected { "▸ " } else { "  " };
+                let current = if entry.name == current_name { " ●" } else { "" };
+                let place = entry
+                    .place
+                    .as_deref()
+                    .map(|p| format!("  [{p}]"))
+                    .unwrap_or_default();
+                let broken = if entry.main.is_none() {
+                    "  (no entry file)"
+                } else if entry.manifest_error.is_some() {
+                    "  (mod.json error)"
+                } else {
+                    ""
+                };
+                let text = format!("{marker}{}{current}{place}{broken}", entry.name);
+                lines.push(Line::from(Span::styled(
+                    text,
+                    if *fi == picker.selected {
+                        sel_style
+                    } else {
+                        Style::default().fg(color(&cfg.palette.foreground))
+                    },
+                )));
+            }
+        }
+    }
+    // Pad to the footer so it sits at the overlay bottom.
+    while lines.len() < visible + 1 {
+        lines.push(Line::from(""));
+    }
+    if let Some(error) = &picker.error {
+        lines.push(Line::from(Span::styled(
+            format!("error: {error}"),
+            Style::default().fg(color("#ff5555")),
+        )));
+    } else if let Some(notice) = &picker.notice {
+        lines.push(Line::from(Span::styled(notice.clone(), accent)));
+    } else {
+        lines.push(Line::from(Span::styled(
+            "● = current · click row switches",
+            dim,
+        )));
+    }
+    lines.push(Line::from(Span::styled(
+        "j/k move · Enter switch · Shift+S set default · Esc cancel",
+        dim,
+    )));
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(" mods — switch without restart ")
+        .border_style(accent)
+        .style(
+            Style::default()
+                .fg(color(&cfg.palette.foreground))
+                .bg(color(&cfg.palette.background)),
+        );
+    f.render_widget(Clear, rect);
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// Switch the running mod to a picker entry (#175): build
+/// the new watcher first; only replace the old one on
+/// success, so a broken mod never blanks the pane. Returns
+/// the switched-to mod name.
+fn switch_mod(
+    watcher: &mut ModWatcher,
+    entry: &config::ModInfo,
+    data: HerdrData,
+) -> Result<String, String> {
+    let path = entry
+        .main
+        .clone()
+        .ok_or_else(|| format!("{} has no main.js/mod.js entry", entry.name))?;
+    let new_watcher = ModWatcher::new_with(path, data)
+        .map_err(|e| format!("{} failed to load: {e}", entry.name))?;
+    *watcher = new_watcher;
+    Ok(entry.name.clone())
+}
+
 #[derive(Debug)]
 struct App {
     /// Real tabs (#97), default one `main` tab. The fields
@@ -659,6 +954,9 @@ struct App {
     /// far it is scrolled. None = closed.
     help: Option<Vec<String>>,
     help_scroll: u16,
+    /// Mod picker overlay (#175): Some while open (modal,
+    /// like help). None = closed.
+    picker: Option<ModPicker>,
     /// #163 flags: prefix one-shot pending, and locked
     /// (only prefix+g intercepted; keys reserved for the
     /// program until raw attach). Locked prefix buffering:
@@ -686,6 +984,7 @@ impl Default for App {
             input_cursor: 0,
             help: None,
             help_scroll: 0,
+            picker: None,
             prefix_pending: false,
             locked: false,
             locked_prefix_since: None,
@@ -1747,40 +2046,58 @@ fn install_mod_cmd(args: &Args, src: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `--list-mods` (#132): discovered mods in the rtui home
-/// only (app import-only); entry that will load (main.js wins).
+/// `--list-mods` (#132/#175): bundled mods next to the
+/// binary + installed mods in the rtui home, grouped — the
+/// same discovery the TUI picker offers. The herdr-app home
+/// is import-only and never listed as runnable.
 fn list_mods_cmd(args: &Args) -> Result<(), String> {
+    let mods = config::picker_mods(config::exe_dir().as_deref(), &args.cfg.rtui_home);
     let mut out = format!(
-        "mods discovered ({}): rtui home {} (herdr-app home {} is import-only)\n",
-        args.cfg.mods.len(),
+        "mods discovered ({}): bundled next to the binary + installed in rtui home {} (herdr-app home {} is import-only; installed shadows bundled by name)\n",
+        mods.len(),
         args.cfg.rtui_home.display(),
         args.cfg.app_home.display(),
     );
-    if args.cfg.mods.is_empty() {
+    if mods.is_empty() {
         out.push_str(&format!(
             "  (none — install one: herdr-rtui --install-mod <path|name>, into {}/mods/<name>/)\n",
             args.cfg.rtui_home.display()
         ));
     }
-    for m in &args.cfg.mods {
+    for source in [config::ModSourceKind::Bundled, config::ModSourceKind::Installed] {
+        let group: Vec<&config::ModInfo> =
+            mods.iter().filter(|m| m.source == source).collect();
+        if group.is_empty() {
+            continue;
+        }
         out.push_str(&format!(
-            "  {} entry={} dir={}{}{}\n",
-            m.name,
-            m.main
-                .as_ref()
-                .and_then(|p| p.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "- (no mod.js/main.js)".into()),
-            m.dir.display(),
-            m.place
-                .as_deref()
-                .map(|p| format!(" place={p}"))
-                .unwrap_or_default(),
-            m.manifest_error
-                .as_ref()
-                .map(|e| format!(" error: {e}"))
-                .unwrap_or_default(),
+            "{} ({}):\n",
+            match source {
+                config::ModSourceKind::Bundled => "bundled",
+                config::ModSourceKind::Installed => "installed",
+            },
+            group.len()
         ));
+        for m in group {
+            out.push_str(&format!(
+                "  {} entry={} dir={}{}{}\n",
+                m.name,
+                m.main
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "- (no mod.js/main.js)".into()),
+                m.dir.display(),
+                m.place
+                    .as_deref()
+                    .map(|p| format!(" place={p}"))
+                    .unwrap_or_default(),
+                m.manifest_error
+                    .as_ref()
+                    .map(|e| format!(" error: {e}"))
+                    .unwrap_or_default(),
+            ));
+        }
     }
     print_text(out.trim_end());
     Ok(())
@@ -3397,6 +3714,9 @@ fn help_sections(
                 g("i", "report issue", &[
                     e("prefix+i", "i", "report issue", "report_issue"),
                 ]),
+                g("m", "mod picker (switch mods)", &[
+                    e("prefix+m", "m", "mod picker (switch mods)", "mod_picker"),
+                ]),
             ],
         ),
         section(
@@ -3909,6 +4229,8 @@ fn draw(
                 "Prefix… ".into(),
                 format!(" {pretty} then one key · Esc back · ? help · q quit · g locked "),
             )
+        } else if app.picker.is_some() {
+            ("Overlay ".into(), " mods · j/k move · Enter switch · Esc cancel ".into())
         } else if app.help.is_some() {
             ("Overlay ".into(), " help · Esc/q/? close · j/k scroll ".into())
         } else if app.focused() {
@@ -3998,6 +4320,10 @@ fn draw(
     // Help overlay last: over panes, bars and selection (#152).
     if let Some(lines) = &app.help {
         draw_help(f, cfg, lines, app.help_scroll);
+    }
+    // Mod picker overlay (#175): modal over everything.
+    if let Some(picker) = &app.picker {
+        draw_picker(f, cfg, picker, &mod_short_name(&watcher.path));
     }
 }
 
@@ -4453,6 +4779,63 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 });
             }};
         }
+        // Open the mod picker (#175) over the current mod.
+        macro_rules! open_picker {
+            () => {{
+                app.help = None;
+                let entries = config::picker_mods(
+                    config::exe_dir().as_deref(),
+                    &args.cfg.rtui_home,
+                );
+                let current = mod_short_name(&watcher.path);
+                app.picker = Some(ModPicker::new(entries, &current));
+                last_action = Some(
+                    "mod picker: j/k move, type to filter, Enter switch, Esc cancel"
+                        .into(),
+                );
+            }};
+        }
+        // Switch to a picker entry (#175). Failure keeps the
+        // old mod and reports in the overlay; success closes
+        // the picker, expands a one-line strip (explicit
+        // choice, like --mod), focuses Mod when the mod is
+        // focusable, else keeps the previous focus. Session
+        // only: settings change only via Shift+S.
+        macro_rules! picker_choose {
+            ($entry:expr) => {{
+                let entry: config::ModInfo = $entry;
+                match switch_mod(
+                    &mut watcher,
+                    &entry,
+                    herdr_data(&snap, &app, &args),
+                ) {
+                    Ok(name) => {
+                        args.mod_path = entry.main.clone();
+                        app.picker = None;
+                        if layout.main_split == 0 {
+                            layout.main_split = 65;
+                        }
+                        if entry.focusable {
+                            app.focus_pane = FocusPane::Mod;
+                        }
+                        last_action = Some(format!(
+                            "mod: {name} ({}; {} m picker)",
+                            entry.source.label(),
+                            prefix_label(&args.cfg.prefix)
+                        ));
+                        watcher.set_data(herdr_data(&snap, &app, &args));
+                    }
+                    Err(e) => {
+                        if let Some(picker) = &mut app.picker {
+                            picker.error = Some(e.clone());
+                            picker.notice = None;
+                        }
+                        last_action =
+                            Some(format!("mod switch failed: {e}"));
+                    }
+                }
+            }};
+        }
         ensure_feed!();
         loop {
             // #104: at the loop top, make the live input draft belong to
@@ -4630,6 +5013,117 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 ));
                             }
                             continue;
+                        }
+                        // Mod picker is modal (#175): Esc
+                        // cancels, Enter switches, arrows move,
+                        // printable chars filter (j/k move only
+                        // while the filter is empty, so typing
+                        // "clock" still works), Backspace edits
+                        // the filter, Shift+S sets the default.
+                        // Ctrl+C falls through to copy handling.
+                        if app.picker.is_some() {
+                            let ctrl_c = key.code == KeyCode::Char('c')
+                                && key.modifiers.contains(KeyModifiers::CONTROL);
+                            if !ctrl_c {
+                                let frame_h = last_frame
+                                    .as_ref()
+                                    .map_or(30, |b| b.area.height);
+                                let mut choose: Option<config::ModInfo> = None;
+                                if let Some(picker) = &mut app.picker {
+                                    let visible = picker_visible_rows(
+                                        frame_h,
+                                        picker.rows().len(),
+                                    );
+                                    match key.code {
+                                        KeyCode::Esc => {
+                                            app.picker = None;
+                                            last_action = Some(
+                                                "mod picker cancelled".into(),
+                                            );
+                                        }
+                                        KeyCode::Enter => {
+                                            choose = picker
+                                                .selected_entry()
+                                                .cloned();
+                                        }
+                                        KeyCode::Down => {
+                                            picker.move_sel(1);
+                                        }
+                                        KeyCode::Up => {
+                                            picker.move_sel(-1);
+                                        }
+                                        KeyCode::PageDown => {
+                                            picker.move_sel(10);
+                                        }
+                                        KeyCode::PageUp => {
+                                            picker.move_sel(-10);
+                                        }
+                                        KeyCode::Backspace => {
+                                            picker.pop_filter();
+                                        }
+                                        KeyCode::Char('S')
+                                            if key.modifiers.contains(
+                                                KeyModifiers::SHIFT,
+                                            ) =>
+                                        {
+                                            if let Some(entry) =
+                                                picker.selected_entry().cloned()
+                                            {
+                                                match args
+                                                    .cfg
+                                                    .persist_default_mod(
+                                                        &entry.name,
+                                                    )
+                                                {
+                                                    Ok(path) => {
+                                                        picker.notice = Some(format!(
+                                                            "default mod: {} (saved to {})",
+                                                            entry.name,
+                                                            path.display()
+                                                        ));
+                                                        picker.error = None;
+                                                    }
+                                                    Err(e) => {
+                                                        picker.error = Some(format!(
+                                                            "set default failed: {e}"
+                                                        ));
+                                                        picker.notice = None;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        KeyCode::Char('j')
+                                            if picker.filter.is_empty()
+                                                && key.modifiers.is_empty() =>
+                                        {
+                                            picker.move_sel(1);
+                                        }
+                                        KeyCode::Char('k')
+                                            if picker.filter.is_empty()
+                                                && key.modifiers.is_empty() =>
+                                        {
+                                            picker.move_sel(-1);
+                                        }
+                                        KeyCode::Char(c)
+                                            if !key.modifiers.contains(
+                                                KeyModifiers::CONTROL,
+                                            ) && !key.modifiers.contains(
+                                                KeyModifiers::ALT,
+                                            ) =>
+                                        {
+                                            picker.push_filter(c);
+                                        }
+                                        _ => {}
+                                    }
+                                    if let Some(picker) = &mut app.picker {
+                                        picker.ensure_visible(visible);
+                                    }
+                                }
+                                if let Some(entry) = choose {
+                                    picker_choose!(entry);
+                                }
+                                continue;
+                            }
                         }
                         // Help overlay is modal (#152): Esc/q/?
                         // (or prefix+? again) closes it without
@@ -5076,6 +5570,16 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             "keyboard shortcuts (Esc/q/? close)"
                                                 .into(),
                                         );
+                                    }
+                                }
+                                config::Action::ModPicker => {
+                                    if app.picker.is_some() {
+                                        app.picker = None;
+                                        last_action = Some(
+                                            "mod picker closed".into(),
+                                        );
+                                    } else {
+                                        open_picker!();
                                     }
                                 }
                                 config::Action::ReloadConfig => {
@@ -5669,6 +6173,82 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     // Help overlay (#152): click closes it,
                     // wheel scrolls; nothing reaches the panes.
                     Event::Mouse(_) if app.locked => {}
+                    // Mod picker (#175): click a row switches
+                    // to it, click outside cancels, wheel
+                    // moves the selection. Nothing reaches
+                    // the panes underneath.
+                    Event::Mouse(mouse) if app.picker.is_some() => {
+                        match mouse.kind {
+                            MouseEventKind::Down(MouseButton::Left) => {
+                                let frame = last_frame
+                                    .as_ref()
+                                    .map(|b| b.area)
+                                    .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                                let mut choose: Option<config::ModInfo> = None;
+                                let mut cancel = false;
+                                if let Some(picker) = &app.picker {
+                                    let rows = picker.rows();
+                                    let rect = picker_rect(frame, rows.len());
+                                    let inside = mouse.column >= rect.x
+                                        && mouse.column < rect.x + rect.width
+                                        && mouse.row >= rect.y
+                                        && mouse.row < rect.y + rect.height;
+                                    if !inside {
+                                        cancel = true;
+                                    } else {
+                                        // Inner rows start after
+                                        // border + filter line.
+                                        let row_idx = mouse.row
+                                            .saturating_sub(rect.y + 2)
+                                            as usize
+                                            + picker.scroll;
+                                        if let Some(PickerRow::Entry(fi)) =
+                                            rows.get(row_idx)
+                                        {
+                                            choose = picker
+                                                .filtered()
+                                                .get(*fi)
+                                                .map(|&ei| picker.entries[ei].clone());
+                                        }
+                                    }
+                                }
+                                if cancel {
+                                    app.picker = None;
+                                    last_action =
+                                        Some("mod picker cancelled".into());
+                                } else if let Some(entry) = choose {
+                                    picker_choose!(entry);
+                                }
+                            }
+                            MouseEventKind::ScrollDown => {
+                                if let Some(picker) = &mut app.picker {
+                                    picker.move_sel(1);
+                                    let frame_h = last_frame
+                                        .as_ref()
+                                        .map_or(30, |b| b.area.height);
+                                    let visible = picker_visible_rows(
+                                        frame_h,
+                                        picker.rows().len(),
+                                    );
+                                    picker.ensure_visible(visible);
+                                }
+                            }
+                            MouseEventKind::ScrollUp => {
+                                if let Some(picker) = &mut app.picker {
+                                    picker.move_sel(-1);
+                                    let frame_h = last_frame
+                                        .as_ref()
+                                        .map_or(30, |b| b.area.height);
+                                    let visible = picker_visible_rows(
+                                        frame_h,
+                                        picker.rows().len(),
+                                    );
+                                    picker.ensure_visible(visible);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     Event::Mouse(mouse) if app.help.is_some() => {
                         match mouse.kind {
                             MouseEventKind::Down(MouseButton::Left) => {
@@ -5852,7 +6432,21 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         .map(|b| b.area)
                                         .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
                                     let geo = pane_geometry(frame, &args.cfg, &layout);
-                                    if report_issue_button_at(
+                                    if sel.anchor.1 == geo.main.y
+                                        && sel.anchor.0 > geo.main.x
+                                        && (sel.anchor.0 as usize)
+                                            < geo.main.x as usize
+                                                + 2
+                                                + display_width(&format!(
+                                                    "mod: {}",
+                                                    mod_short_name(&watcher.path)
+                                                ))
+                                    {
+                                        // Click the mod strip
+                                        // title (#175): open the
+                                        // mod picker.
+                                        open_picker!();
+                                    } else if report_issue_button_at(
                                         &args.cfg, &snap, frame.width,
                                         sel.anchor.0, sel.anchor.1,
                                     ) {
@@ -5959,7 +6553,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         _ => {}
                     },
                     // Paste never lands under the help overlay.
-                    Event::Paste(_) if app.help.is_some() || app.locked => {}
+                    Event::Paste(_) if app.help.is_some() || app.picker.is_some() || app.locked => {}
                     Event::Paste(text) => {
                         // Bracketed paste (#84): text, never
                         // keys — no submit/focus/selection
@@ -7534,6 +8128,193 @@ mod tests {
         assert!(text.contains("typing here"), "new pane focused:\n{text}");
         assert!(!text.contains("type command"), "no placeholder:\n{text}");
     }
+
+    fn picker_entry(
+        name: &str,
+        source: config::ModSourceKind,
+        main: Option<PathBuf>,
+    ) -> config::ModInfo {
+        config::ModInfo {
+            name: name.into(),
+            source,
+            dir: PathBuf::from(format!("/mods/{name}")),
+            main,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn picker_filter_and_navigation_175() {
+        // #175: grouped rows, current preselected, filter
+        // narrows + resets selection, navigation clamps,
+        // scroll window follows the selected row.
+        use config::ModSourceKind::{Bundled, Installed};
+        let entries = vec![
+            picker_entry("example-clock", Bundled, None),
+            picker_entry("example-counter", Bundled, None),
+            picker_entry("herdr", Bundled, None),
+            picker_entry("my-mod", Installed, None),
+        ];
+        let mut picker = ModPicker::new(entries, "herdr");
+        assert_eq!(picker.selected_entry().unwrap().name, "herdr");
+        assert_eq!(
+            picker.rows(),
+            vec![
+                PickerRow::Header(Bundled),
+                PickerRow::Entry(0),
+                PickerRow::Entry(1),
+                PickerRow::Entry(2),
+                PickerRow::Header(Installed),
+                PickerRow::Entry(3),
+            ]
+        );
+        picker.move_sel(1);
+        assert_eq!(picker.selected_entry().unwrap().name, "my-mod");
+        picker.move_sel(5);
+        assert_eq!(picker.selected_entry().unwrap().name, "my-mod", "clamps at end");
+        picker.move_sel(-99);
+        assert_eq!(picker.selected_entry().unwrap().name, "example-clock");
+        for c in "clock".chars() {
+            picker.push_filter(c);
+        }
+        assert_eq!(picker.filtered().len(), 1);
+        assert_eq!(picker.selected_entry().unwrap().name, "example-clock");
+        picker.push_filter('z');
+        assert_eq!(picker.rows(), vec![PickerRow::Empty]);
+        assert!(picker.selected_entry().is_none());
+        picker.pop_filter();
+        assert_eq!(picker.selected_entry().unwrap().name, "example-clock");
+        // Scroll: many entries, small window.
+        let many: Vec<config::ModInfo> = (0..30)
+            .map(|i| picker_entry(&format!("mod-{i:02}"), Bundled, None))
+            .collect();
+        let mut picker = ModPicker::new(many, "mod-00");
+        picker.move_sel(29);
+        picker.ensure_visible(10);
+        assert!(picker.scroll > 0, "window followed selection");
+        assert!(picker.scroll + 10 >= 31, "selected row visible: scroll {}", picker.scroll);
+        picker.move_sel(-29);
+        picker.ensure_visible(10);
+        assert_eq!(picker.scroll, 0);
+    }
+
+    #[test]
+    fn picker_switch_success_and_failure_keeps_old_175() {
+        // #175: switch replaces the watcher only on success;
+        // a broken mod keeps the old one running (path +
+        // node untouched), never a blank pane.
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-picker-switch-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("good")).unwrap();
+        std::fs::create_dir_all(dir.join("bad")).unwrap();
+        std::fs::create_dir_all(dir.join("next")).unwrap();
+        std::fs::write(
+            dir.join("good/mod.js"),
+            r#"export default {"type":"text","text":"good mod"};"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("bad/mod.js"), "export default {{{").unwrap();
+        std::fs::write(
+            dir.join("next/mod.js"),
+            r#"export default {"type":"text","text":"next mod"};"#,
+        )
+        .unwrap();
+        let mut watcher = ModWatcher::new_with(
+            dir.join("good/mod.js"),
+            HerdrData::default(),
+        )
+        .unwrap();
+        let bad = picker_entry(
+            "bad",
+            config::ModSourceKind::Installed,
+            Some(dir.join("bad/mod.js")),
+        );
+        let err = switch_mod(&mut watcher, &bad, HerdrData::default())
+            .expect_err("broken mod must fail");
+        assert!(err.contains("bad failed to load"), "{err}");
+        assert_eq!(watcher.path, dir.join("good/mod.js"), "old mod kept");
+        // No entry file: honest error, old mod kept.
+        let no_entry = picker_entry("ghost", config::ModSourceKind::Bundled, None);
+        assert!(switch_mod(&mut watcher, &no_entry, HerdrData::default()).is_err());
+        assert_eq!(watcher.path, dir.join("good/mod.js"));
+        // Success swaps path + tree.
+        let next = picker_entry(
+            "next",
+            config::ModSourceKind::Bundled,
+            Some(dir.join("next/mod.js")),
+        );
+        assert_eq!(
+            switch_mod(&mut watcher, &next, HerdrData::default()).unwrap(),
+            "next"
+        );
+        assert_eq!(watcher.path, dir.join("next/mod.js"));
+        assert_eq!(watcher.node.text.as_deref(), Some("next mod"));
+    }
+
+    #[test]
+    fn picker_in_help_sections_and_draw_175() {
+        // #175: prefix+m is a core table entry, so help
+        // overlay + helpSections() list it; remap/disable
+        // change the claim like every other core key.
+        let cfg = config::Config::default();
+        let text = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
+        assert!(text.contains("mod picker (switch mods)"), "{text}");
+        let mut cfg = config::Config::default();
+        cfg.hotkey_remap.insert("prefix+m".into(), String::new());
+        let text = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
+        assert!(text.contains("disabled in settings"), "{text}");
+        assert!(!text.contains("mod picker (switch mods)"), "{text}");
+        // Drawn overlay: groups, current marker, footer.
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let mod_dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-picker-draw-test-{}/herdr",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        let mod_path = mod_dir.join("mod.js");
+        std::fs::write(
+            &mod_path,
+            r#"export default {"type":"text","text":"header"};"#,
+        )
+        .unwrap();
+        let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+        let entries = vec![
+            picker_entry("example-clock", config::ModSourceKind::Bundled, None),
+            picker_entry("herdr", config::ModSourceKind::Bundled, None),
+            picker_entry("my-mod", config::ModSourceKind::Installed, None),
+        ];
+        let app = App {
+            picker: Some(ModPicker::new(entries, "herdr")),
+            ..App::default()
+        };
+        let cfg = config::Config::default();
+        let mut term =
+            Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let mut hitboxes = Vec::new();
+        term.draw(|f| {
+            draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg))
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let frame = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(frame.contains("mods — switch without restart"), "{frame}");
+        assert!(frame.contains("Bundled"), "{frame}");
+        assert!(frame.contains("Installed"), "{frame}");
+        assert!(frame.contains("herdr ●"), "current marked: {frame}");
+        assert!(frame.contains("Shift+S set default"), "{frame}");
+        assert!(frame.contains("Overlay"), "status pill: {frame}");
+    }
+
 }
 
 fn main() {

@@ -196,7 +196,7 @@ rtui; see `docs/compat-test-report.md`.
 lines); `pty_pane("t1")`, `pty_pane({terminal, scroll})` pin/scroll.
 Keys: `j`/`k`/arrows select, `Enter` focus, typing + `Enter` submits a
 whole line via `terminal.send` (paste+Enter, may wait seconds, refuses
-blocked programs), `prefix+Esc` unfocus (Pane Esc is the program's, never quits), `r` refresh, `Ctrl+B q` (`prefix+q`) quits; plain `q` does not.
+blocked programs), `prefix+Esc` unfocus (Pane Esc is the program's, never quits), `prefix+m` mod picker (bundled+installed, filter, Enter switches, Shift+S set default), `r` refresh, `Ctrl+B q` (`prefix+q`) quits; plain `q` does not.
 No raw keystrokes; no attach/VT streaming yet. Live sidebar updates
 via `events.subscribe` when connected; demo never subscribes.
 

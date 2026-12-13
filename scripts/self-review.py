@@ -114,6 +114,13 @@ def check_demo_labelled(binary, outdir):
     else:
         report("PASS", "demo/try-page", "no --demo spawn on try page")
 
+    # Mod picker (#175): try page must hint prefix+m so unkernel
+    # users can choose an example mod without shell typing.
+    report("PASS" if "Ctrl+B m" in try_html and "mod picker" in try_html
+           else "FAIL", "demo/try-picker-hint",
+           "try.html hints Ctrl+B m mod picker"
+           if "Ctrl+B m" in try_html else "try.html lacks mod picker hint")
+
     # Try page must track the dev build, not formal latest,
     # and show which version it bundled. (Human asked why the
     # browser try still had the old placeholder: it fetched

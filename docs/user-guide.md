@@ -348,6 +348,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | typing + `Enter` (Pane) | Submit a line to the terminal (demo: echoes, labelled not sent) |
 | `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (Pane) | Edit the input line inside the pane |
 | `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix; rows are dynamic — binding overrides, settings remap/disable, and `hotkeys: false` replace the default claim instead of contradicting it. Built in, works with the default mod; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
+| `Ctrl+B m` (`prefix+m`) / click mod strip title | Mod picker (#175): modal overlay listing bundled (mods next to the binary) + installed (rtui home) mods grouped, current marked `●`; type to filter, `j`/`k` (filter empty) or arrows move, `Enter`/click switches without restart, `Esc` cancels, `Shift+S` saves highlighted mod as settings default. Switching is session-only otherwise; load failure keeps the old mod and shows the error. Never lists cwd mods (#120) or herdr-app home mods (#132 import-only); installed shadows bundled by name |
 | `Ctrl+B b` (`prefix+b`) | Hide/show the left spaces/machines sidebar; the terminal pane takes the full width. Works with the default mod (built-in), keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
 | `Esc` (Mod) | Back to the sidebar; Esc never quits — in the sidebar it clears the machine/space filter; in Pane Esc is reserved for the program (`prefix+Esc` backs out) |
 | `r` | Refresh snapshot + mod data |
@@ -631,7 +632,11 @@ including manifest errors.
 Install a mod: `herdr-rtui --install-mod <path|name> [--force]`
 copies a mod directory, a single `.js` file, or a bundled mod name
 into `<rtui_home>/mods/<name>/` after validating it loads;
-`herdr-rtui --list-mods` lists discovered mods with their entry file.
+`herdr-rtui --list-mods` lists bundled + installed mods grouped
+with their entry file — the same discovery as the `prefix+m`
+mod picker. In the TUI, `prefix+m` switches mods without
+restart; `Shift+S` in the picker saves the highlighted mod as
+the settings default, otherwise switching is session-only.
 
 Machines: click a machine row or press `m` to select it, `f`
 filters terminals to that machine, `y` copies its address, Enter
