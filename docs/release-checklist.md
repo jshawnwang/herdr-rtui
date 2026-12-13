@@ -5,13 +5,13 @@
 - Dev: push/PR CI is Linux musl only. Every push to `main`
   (merged PR) auto-builds a musl-only dev build stamped
   `<next-patch>-pr<PR>-<MMDDHHMM>` (e.g. last release
-  `0.2.7` in `Cargo.toml` -> `0.2.8-pr111-12122229`; semver
-  prerelease of the next patch, so it sorts after `0.2.7`
-  and before `0.2.8` — `0.2.7-pr...` would sort before the
-  released `0.2.7`. Ordering: `0.2.8` > `0.2.8-prNNN` > `0.2.7`
+  `0.2.8` in `Cargo.toml` -> `0.2.9-pr111-12122229`; semver
+  prerelease of the next patch, so it sorts after `0.2.8`
+  and before `0.2.9` — `0.2.8-pr...` would sort before the
+  released `0.2.8`. Ordering: `0.2.9` > `0.2.9-prNNN` > `0.2.8`
   (owner decision, #135: keep the hyphen semver stamp — do not change
-  it; tilde `0.2.8~prNNN` is Debian-style, not semver, and a dot form
-  would sort after `0.2.8`). PR number from the merge commit; `pr0`
+  it; tilde `0.2.9~prNNN` is Debian-style, not semver, and a dot form
+  would sort after `0.2.9`). PR number from the merge commit; `pr0`
   if none) and publishes
   it to the rolling `dev` prerelease, replacing the previous
   asset. Download it with plain `wget` — no GitHub login
@@ -31,7 +31,7 @@
 - Full, only when a human says ready: manual `test` run
   `full=true` (all platforms), manual `release` run
   `full=true` + tag (the next patch the dev builds were
-  prereleases of, e.g. `v0.2.8`), verify assets, then manual
+  prereleases of, e.g. `v0.2.9`), verify assets, then manual
   `npm-publish` run. npm never auto-publishes on release.
   After it ships, sync `Cargo.toml` / npm / status lines to
   that release so dev stamps roll to the following patch;
