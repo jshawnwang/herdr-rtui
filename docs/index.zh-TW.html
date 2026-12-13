@@ -22,6 +22,8 @@
   .buttons a { display:inline-block; margin:.25rem; padding:.55rem 1.1rem; border:1px solid var(--green); border-radius:8px; color:var(--green); text-decoration:none; }
   .buttons a.alt { border-color:var(--cyan); color:var(--cyan); }
   .preview { width:100%; border-radius:12px; border:1px solid #26324d; }
+  .steps { color:var(--muted); }
+  .caption { color:var(--muted); font-size:.92rem; }
   h2 { margin-top:2.4rem; color:var(--cyan); }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:1rem; }
   .card { background:var(--card); border-radius:12px; padding:1rem 1.1rem; }
@@ -41,8 +43,8 @@
   <p class="tag"><span class="prompt">&gt;_</span> herdr-core 的 Ratatui 終端機用戶端 — 字元格、無 GPU、可透過 SSH 使用</p>
 
   <div class="buttons">
-    <a href="https://github.com/shawn111/herdr-rtui">GitHub</a>
-    <a class="alt" href="try.html">在瀏覽器試用（英文）</a>
+    <a href="try.html">▶ 在瀏覽器即時試用（英文）</a>
+    <a class="alt" href="https://github.com/shawn111/herdr-rtui">GitHub</a>
     <a class="alt" href="gallery.html">Mod 畫廊（英文）</a>
     <a class="alt" href="https://github.com/shawn111/herdr-rtui/blob/main/docs/user-guide.md">使用者指南（英文）</a>
     <a class="alt" href="https://asciinema.org/a/CNOACekh3KRor9i0">看它運行</a>
@@ -50,6 +52,25 @@
   </div>
 
   <a href="https://asciinema.org/a/CNOACekh3KRor9i0"><img class="preview" src="assets/preview.gif" alt="herdr-rtui 預覽"></a>
+
+  <h2>即時試用 — 在瀏覽器裡跑真的 herdr-rtui</h2>
+  <p><a href="https://github.com/pithings/unkernel">unkernel</a>（編譯成
+  WASM 的真實 Linux kernel）直接在你的瀏覽器裡跑真的 herdr-rtui +
+  真的 herdr-core — 不是 demo、不是假資料，也不用安裝任何東西：</p>
+  <ol class="steps">
+    <li>開啟<a href="try.html">試用頁（英文）</a></li>
+    <li>點 <strong>Launch shell</strong>，等 shell 提示字元出現</li>
+    <li>輸入 <code>herdr-rtui</code> 後按 Enter</li>
+    <li>按 <code>Ctrl+B m</code>，輸入 <code>clock</code> 後按 Enter —
+    mod picker 會開啟 <code>example-clock</code></li>
+  </ol>
+  <a href="try.html"><img class="preview" src="assets/gallery/example-clock.png" alt="example-clock mod：braille 類比時鐘面與數位時間"></a>
+  <p class="caption">這個時鐘是 <code>example-clock</code>，一個 JavaScript
+  mod：braille 類比鐘面、會走的秒針、計時器與按鈕 — 全部是字元格，
+  不用 GPU。這就是 mods 在這裡能做的事；27 個 mods 見
+  <a href="gallery.html">Mod 畫廊（英文）</a>。</p>
+  <p class="caption">需要 JSPI：Chrome/Edge 137+、Firefox 153+ 或
+  Safari 27+ — 詳見<a href="try.html">試用頁（英文）</a>。</p>
 
   <h2>為什麼</h2>
   <p>GPU 終端機 app 在無頭／無 GPU 的機器上會退回軟體渲染，

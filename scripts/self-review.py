@@ -121,6 +121,19 @@ def check_demo_labelled(binary, outdir):
            "try.html hints Ctrl+B m mod picker"
            if "Ctrl+B m" in try_html else "try.html lacks mod picker hint")
 
+    # Homepage promotion (#183): both index pages lead with the
+    # unkernel try path + clock showcase, EN/zh-TW parity.
+    home_missing = []
+    for rel in ("docs/index.html", "docs/index.zh-TW.html"):
+        text = read(rel)
+        for needle in ('href="try.html"',
+                       "assets/gallery/example-clock.png", "Ctrl+B m"):
+            if needle not in text:
+                home_missing.append(f"{rel}: no {needle}")
+    report("PASS" if not home_missing else "FAIL", "demo/homepage-try",
+           "both homepages link try + clock image + Ctrl+B m"
+           if not home_missing else "; ".join(home_missing))
+
     # Try page must track the dev build, not formal latest,
     # and show which version it bundled. (Human asked why the
     # browser try still had the old placeholder: it fetched
