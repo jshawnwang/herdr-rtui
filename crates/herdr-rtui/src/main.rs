@@ -100,7 +100,7 @@ USAGE:
   herdr-rtui [OPTIONS]              run the TUI
   herdr-rtui --check [OPTIONS]      diagnose, no TTY, exit
   herdr-rtui --snapshot [OPTIONS]   one 100x30 frame as text, exit
-  herdr-rtui --install-mod <path|name> [--force]
+  herdr-rtui --install-mod <path|name> [--force] [--dry-run]
                                     install a mod, exit
   herdr-rtui --list-mods            list installed mods, exit
 
@@ -131,12 +131,17 @@ MODS:
                     .js file, or a bundled mod name into
                     ~/.config/herdr-rtui/mods/<name>/
                     ($HERDR_RTUI_HOME/mods/<name>/ if set).
-                    Validates the mod loads first; refuses
+                    Prints a static review (files, API tokens)
+                    before validating the mod loads; refuses
                     to overwrite unless --force. Then run
                     herdr-rtui --mod <name>, or set
                     "mod": "<name>" in settings.json
   --force           with --install-mod: replace an existing
                     install of the same name
+  --dry-run         with --install-mod: print the static
+                    review and exit; no validation (the entry
+                    never runs) and nothing is copied.
+                    Dry-run untrusted mods first
   --list-mods       list discovered mods (rtui home only;
                     app home import-only) with entry, exit
 
@@ -239,6 +244,7 @@ struct Args {
     install_mod: Option<PathBuf>,
     list_mods: bool,
     force: bool,
+    dry_run: bool,
     overrides: config::Overrides,
     /// Resolved after config load.
     cfg: config::Config,
@@ -370,6 +376,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         install_mod: None,
         list_mods: false,
         force: false,
+        dry_run: false,
         overrides: config::Overrides::default(),
         cfg: config::Config::default(),
     };
@@ -402,6 +409,7 @@ fn parse_args() -> Result<Option<Args>, String> {
             }
             "--list-mods" => a.list_mods = true,
             "--force" => a.force = true,
+            "--dry-run" => a.dry_run = true,
             "--demo" => a.demo = true,
             "--mod" => {
                 a.mod_path = Some(PathBuf::from(it.next().ok_or("--mod needs a path")?));
@@ -1491,12 +1499,27 @@ fn events_label<'a>(snap: &hc::Snapshot, feed_state: Option<&'a str>) -> &'a str
     }
 }
 
-/// `--install-mod <path|name>` (#75): validate the mod loads,
-/// copy it into the rtui home, and say how to run it.
+/// `--install-mod <path|name>` (#75): print the static
+/// review (#122), validate the mod loads, copy it into the
+/// rtui home, and say how to run it. With `--dry-run`,
+/// return after the review: no validation, no copy.
 fn install_mod_cmd(args: &Args, src: &std::path::Path) -> Result<(), String> {
-    let installed = config::install_mod(&args.cfg, src, args.force, &|entry| {
-        ModWatcher::new_with(entry.to_path_buf(), HerdrData::default()).map(|_| ())
-    })?;
+    let installed = config::install_mod(
+        &args.cfg,
+        src,
+        args.force,
+        args.dry_run,
+        // The static review prints before validation loads
+        // (executes) the candidate entry (#122).
+        &|report| print_text(report),
+        &|entry| {
+            ModWatcher::new_with(entry.to_path_buf(), HerdrData::default()).map(|_| ())
+        },
+    )?;
+    if args.dry_run {
+        print_text("dry run: reviewed only; nothing validated or installed");
+        return Ok(());
+    }
     print_text(&format!(
         "installed mod {:?} -> {}\nrun it: herdr-rtui --mod {}\nmake it the default: \"mod\": {:?} in {}/settings.json\nlist installed: herdr-rtui --list-mods",
         installed.name,
@@ -5170,6 +5193,7 @@ mod tests {
             install_mod: None,
             list_mods: false,
             force: false,
+            dry_run: false,
             overrides: config::Overrides::default(),
             cfg,
         };
@@ -5196,6 +5220,7 @@ mod tests {
             install_mod: None,
             list_mods: false,
             force: false,
+            dry_run: false,
             overrides: config::Overrides { no_config: true, ..Default::default() },
             cfg: cfg.clone(),
         };
@@ -5220,6 +5245,7 @@ mod tests {
             install_mod: None,
             list_mods: false,
             force: false,
+            dry_run: false,
             overrides: config::Overrides { no_config: true, ..Default::default() },
             cfg: config::Config::default(),
         };
@@ -5263,6 +5289,7 @@ mod tests {
             install_mod: None,
             list_mods: false,
             force: false,
+            dry_run: false,
             overrides: config::Overrides { no_config: true, ..Default::default() },
             cfg,
         };
@@ -5282,6 +5309,7 @@ mod tests {
             install_mod: None,
             list_mods: false,
             force: false,
+            dry_run: false,
                 overrides: config::Overrides {
                     no_config: true,
                     ..Default::default()
@@ -5303,6 +5331,7 @@ mod tests {
             "--install-mod",
             "--list-mods",
             "--force",
+            "--dry-run",
             "CONFIG:",
             "DIAGNOSTICS:",
             "KEYS:",
@@ -5373,6 +5402,7 @@ mod tests {
             install_mod: None,
             list_mods: false,
             force: false,
+            dry_run: false,
             overrides: config::Overrides { no_config: true, ..Default::default() },
             cfg: config::Config::default(),
         };
@@ -5918,8 +5948,8 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let result = if args.force && args.install_mod.is_none() {
-        Err("--force only applies to --install-mod".to_string())
+    let result = if (args.force || args.dry_run) && args.install_mod.is_none() {
+        Err("--force and --dry-run only apply to --install-mod".to_string())
     } else if let Some(src) = &args.install_mod {
         install_mod_cmd(&args, src)
     } else if args.list_mods {

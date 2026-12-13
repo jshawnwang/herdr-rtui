@@ -951,6 +951,150 @@ fn copy_mod_tree(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Static pre-install review of a candidate mod (#122).
+///
+/// Validation loads (executes) the entry, so the review runs
+/// first and never executes candidate code: it walks the tree
+/// that would be copied (hidden entries skipped, symlinks
+/// refused, bounded to 512 files / 16 MiB) and scans file
+/// text for known API tokens. The token scan is a heuristic
+/// for a human reviewer, not a sandbox or a capability proof:
+/// tokens can be built dynamically and innocuous text can
+/// mention them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModReview {
+    pub files: Vec<(String, u64)>,
+    pub total_bytes: u64,
+    pub apis: Vec<&'static str>,
+}
+
+impl ModReview {
+    /// Human-readable report handed to the install callback
+    /// before any validation executes candidate code.
+    pub fn report(&self, name: &str, entry_name: &str) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let _ = writeln!(out, "install review: {name} (entry {entry_name})");
+        let _ = writeln!(
+            out,
+            "  files: {} ({} bytes total)",
+            self.files.len(),
+            self.total_bytes
+        );
+        for (path, bytes) in &self.files {
+            let _ = writeln!(out, "    {path} ({bytes} bytes)");
+        }
+        if self.apis.is_empty() {
+            let _ = writeln!(out, "  API tokens found: none");
+        } else {
+            let _ = writeln!(out, "  API tokens found: {}", self.apis.join(", "));
+        }
+        let _ = writeln!(
+            out,
+            "  token scan is a heuristic, not a sandbox; review the source before installing"
+        );
+        out.pop();
+        out
+    }
+}
+
+const REVIEW_MAX_FILES: usize = 512;
+const REVIEW_MAX_BYTES: u64 = 16 * 1024 * 1024;
+const REVIEW_API_TOKENS: &[&str] = &[
+    "readFile", "files", "gitDiff", "openUrl", "copyText", "hotkey", "run", "exec", "hc",
+    "terminal", "timers",
+];
+
+/// Walk `root` (a mod directory, or a single entry file)
+/// without executing anything in it. See [`ModReview`].
+pub fn review_mod_tree(root: &Path) -> Result<ModReview, String> {
+    let root_meta =
+        std::fs::symlink_metadata(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    if root_meta.file_type().is_symlink() {
+        return Err(format!(
+            "{}: symlinks are not installed; copy the real file into the mod directory",
+            root.display()
+        ));
+    }
+    let root_is_file = root_meta.is_file();
+    let mut files: Vec<(String, u64)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+    let mut found: Vec<&'static str> = Vec::new();
+    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "{}: symlinks are not installed; copy the real file into the mod directory",
+                path.display()
+            ));
+        }
+        if meta.is_dir() {
+            let mut children: Vec<PathBuf> = Vec::new();
+            for entry in
+                std::fs::read_dir(&path).map_err(|e| format!("{}: {e}", path.display()))?
+            {
+                let entry = entry.map_err(|e| format!("{}: {e}", path.display()))?;
+                if entry.file_name().to_string_lossy().starts_with('.') {
+                    continue; // hidden: not copied, not reviewed
+                }
+                children.push(entry.path());
+            }
+            children.sort();
+            stack.extend(children.into_iter().rev());
+            continue;
+        }
+        if !meta.is_file() {
+            return Err(format!("{}: not a regular file", path.display()));
+        }
+        if files.len() >= REVIEW_MAX_FILES {
+            return Err(format!(
+                "{}: too many files to review (over {REVIEW_MAX_FILES}); refusing to install",
+                root.display()
+            ));
+        }
+        total_bytes = total_bytes.saturating_add(meta.len());
+        if total_bytes > REVIEW_MAX_BYTES {
+            return Err(format!(
+                "{}: too large to review (over {REVIEW_MAX_BYTES} bytes); refusing to install",
+                root.display()
+            ));
+        }
+        let rel = if root_is_file {
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        } else {
+            path.strip_prefix(root)
+                .unwrap_or(&path)
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/")
+        };
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = String::from_utf8_lossy(&bytes);
+        for &token in REVIEW_API_TOKENS {
+            if text.contains(token) && !found.contains(&token) {
+                found.push(token);
+            }
+        }
+        files.push((rel, meta.len()));
+    }
+    files.sort();
+    let apis = REVIEW_API_TOKENS
+        .iter()
+        .copied()
+        .filter(|token| found.contains(token))
+        .collect();
+    Ok(ModReview {
+        files,
+        total_bytes,
+        apis,
+    })
+}
+
 /// Install a mod into `<rtui_home>/mods/<name>/` (#75).
 ///
 /// `src` is a mod directory (containing `mod.js` or
@@ -958,13 +1102,18 @@ fn copy_mod_tree(src: &Path, dst: &Path) -> Result<(), String> {
 /// `.js` file (installed as `mods/<stem>/mod.js`, or under
 /// its parent directory's name for `mod.js`/`main.js`), or a
 /// bare bundled/installed mod name resolved like `--mod`.
-/// The entry is validated by `validate` (the caller loads it)
+/// A static [`review_mod_tree`] report is handed to
+/// `report` before `validate` loads (executes) the entry,
 /// and `mod.json` must parse, before anything is copied.
-/// An existing install is refused unless `force`.
+/// With `dry_run`, install returns right after the report:
+/// no validation, no copy. An existing install is refused
+/// unless `force`.
 pub fn install_mod(
     cfg: &Config,
     src: &Path,
     force: bool,
+    dry_run: bool,
+    report: &dyn Fn(&str),
     validate: &dyn Fn(&Path) -> Result<(), String>,
 ) -> Result<InstalledMod, String> {
     // Resolve the source: existing path, else bare name.
@@ -1046,7 +1195,11 @@ pub fn install_mod(
             "invalid mod name {name:?} (allowed: [A-Za-z0-9][A-Za-z0-9._-]*, max 64)"
         ));
     }
-    // Validate before copying: entry loads, manifest parses.
+    // Static review first (#122): bounded, symlink-refusing,
+    // and nothing in the candidate tree executes. The report
+    // goes out before validation loads the entry below.
+    let review = review_mod_tree(copy_dir.as_deref().unwrap_or(&entry_src))?;
+    // Then the other static checks: entry non-empty, manifest parses.
     let entry_text = std::fs::read_to_string(&entry_src)
         .map_err(|e| format!("{}: {e}", entry_src.display()))?;
     if entry_text.trim().is_empty() {
@@ -1060,6 +1213,15 @@ pub fn install_mod(
             serde_json::from_str::<Value>(&text)
                 .map_err(|e| format!("{}: invalid mod.json: {e}", manifest.display()))?;
         }
+    }
+    report(&review.report(&name, &entry_name));
+    if dry_run {
+        // Reviewed only: no validation (which would execute
+        // the entry) and nothing copied.
+        return Ok(InstalledMod {
+            name,
+            entry: entry_src,
+        });
     }
     validate(&entry_src)
         .map_err(|e| format!("{}: mod does not load: {e}", entry_src.display()))?;
@@ -2408,6 +2570,73 @@ mod tests {
     }
 
     #[test]
+    fn install_mod_dry_run_reviews_without_validating_or_copying() {
+        // #122: a broken candidate (it would throw if loaded)
+        // dry-runs fine: the static review is reported, the
+        // validator never runs, and nothing is copied.
+        let dir = tmp("install-dry-run");
+        let rtui = dir.join("rtui");
+        let cfg = Config::load(&Overrides {
+            app_home: Some(dir.join("app")),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        });
+        let src = dir.join("src/broken");
+        write(
+            &src.join("main.js"),
+            "import { exec, readFile } from 'herdr'; throw new Error('boom');",
+        );
+        write(&src.join("helper.js"), "export const open = openUrl;");
+        write(&src.join(".hidden"), "exec");
+        let reported = std::cell::RefCell::new(String::new());
+        let bad = |_: &Path| Err("validator must not run".to_string());
+        let installed = install_mod(
+            &cfg,
+            &src,
+            false,
+            true,
+            &|text| reported.borrow_mut().push_str(text),
+            &bad,
+        )
+        .unwrap();
+        assert_eq!(installed.name, "broken");
+        {
+            let report = reported.borrow();
+            assert!(report.contains("main.js"), "{report}");
+            assert!(report.contains("helper.js"), "{report}");
+            assert!(report.contains("exec"), "{report}");
+            assert!(report.contains("readFile"), "{report}");
+            assert!(report.contains("openUrl"), "{report}");
+            assert!(!report.contains(".hidden"), "{report}");
+        }
+        assert!(!rtui.join("mods/broken").exists());
+        // A normal install reports before validation executes
+        // the entry: the validator sees the report already out.
+        reported.borrow_mut().clear();
+        let bad = |_: &Path| {
+            assert!(!reported.borrow().is_empty());
+            Err("does not load".to_string())
+        };
+        let err = install_mod(
+            &cfg,
+            &src,
+            false,
+            false,
+            &|text| reported.borrow_mut().push_str(text),
+            &bad,
+        )
+        .unwrap_err();
+        assert!(err.contains("does not load"), "{err}");
+        assert!(!rtui.join("mods/broken").exists());
+        // Symlinks in the tree are refused by the review.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(src.join("main.js"), src.join("link.js")).unwrap();
+            assert!(review_mod_tree(&src).is_err());
+        }
+    }
+
+    #[test]
     fn install_mod_dir_file_force_and_validation() {
         // #75: install copies to rtui home, refuses overwrite
         // without --force, validates before copying.
@@ -2423,7 +2652,7 @@ mod tests {
         write(&dir.join("src/hello/mod.js"), "export default {}");
         write(&dir.join("src/hello/helper.js"), "export const x = 1;");
         write(&dir.join("src/hello/mod.json"), r#"{"place":"right"}"#);
-        let installed = install_mod(&cfg, &dir.join("src/hello"), false, &ok).unwrap();
+        let installed = install_mod(&cfg, &dir.join("src/hello"), false, false, &|_| {}, &ok).unwrap();
         assert_eq!(installed.name, "hello");
         assert_eq!(installed.entry, rtui.join("mods/hello/mod.js"));
         assert!(rtui.join("mods/hello/helper.js").is_file());
@@ -2437,29 +2666,29 @@ mod tests {
         assert!(cfg2.mods.iter().any(|m| m.name == "hello"
             && m.main.as_deref() == Some(rtui.join("mods/hello/mod.js").as_path())));
         // Overwrite refused, then --force replaces.
-        let err = install_mod(&cfg, &dir.join("src/hello"), false, &ok).unwrap_err();
+        let err = install_mod(&cfg, &dir.join("src/hello"), false, false, &|_| {}, &ok).unwrap_err();
         assert!(err.contains("--force"), "{err}");
-        install_mod(&cfg, &dir.join("src/hello"), true, &ok).unwrap();
+        install_mod(&cfg, &dir.join("src/hello"), true, false, &|_| {}, &ok).unwrap();
         // Single .js file installs as mods/<stem>/mod.js.
         write(&dir.join("solo.js"), "export default {}");
-        let installed = install_mod(&cfg, &dir.join("solo.js"), false, &ok).unwrap();
+        let installed = install_mod(&cfg, &dir.join("solo.js"), false, false, &|_| {}, &ok).unwrap();
         assert_eq!(installed.entry, rtui.join("mods/solo/mod.js"));
         // main.js-only directory installs too.
         write(&dir.join("src/legacy/main.js"), "export default {}");
-        let installed = install_mod(&cfg, &dir.join("src/legacy"), false, &ok).unwrap();
+        let installed = install_mod(&cfg, &dir.join("src/legacy"), false, false, &|_| {}, &ok).unwrap();
         assert_eq!(installed.entry, rtui.join("mods/legacy/main.js"));
         // Validation failure / bad manifest / no entry: no copy.
         write(&dir.join("src/broken/mod.js"), "export default {}");
         let bad = |_: &Path| Err("syntax error".to_string());
-        assert!(install_mod(&cfg, &dir.join("src/broken"), false, &bad).is_err());
+        assert!(install_mod(&cfg, &dir.join("src/broken"), false, false, &|_| {}, &bad).is_err());
         assert!(!rtui.join("mods/broken").exists());
         write(&dir.join("src/badjson/mod.js"), "export default {}");
         write(&dir.join("src/badjson/mod.json"), "{nope");
-        assert!(install_mod(&cfg, &dir.join("src/badjson"), false, &ok).is_err());
+        assert!(install_mod(&cfg, &dir.join("src/badjson"), false, false, &|_| {}, &ok).is_err());
         assert!(!rtui.join("mods/badjson").exists());
         write(&dir.join("src/empty/readme.txt"), "hi");
-        assert!(install_mod(&cfg, &dir.join("src/empty"), false, &ok).is_err());
-        assert!(install_mod(&cfg, Path::new("no-such-mod-xyz"), false, &ok).is_err());
+        assert!(install_mod(&cfg, &dir.join("src/empty"), false, false, &|_| {}, &ok).is_err());
+        assert!(install_mod(&cfg, Path::new("no-such-mod-xyz"), false, false, &|_| {}, &ok).is_err());
     }
     #[test]
     fn new_pane_actions_and_builtin_prefix() {
