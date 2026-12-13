@@ -1268,6 +1268,22 @@ fn open_url(url: &str) -> Result<(), String> {
         .map_err(|e| format!("open browser failed: {e}"))
 }
 
+/// Copy + open the prefilled report-issue URL for this
+/// session (diagnostics included, home redacted). Shared by
+/// built-in `prefix+i`, the tab-bar `[ Report issue ]`
+/// button, and any mod button with action `report_issue`.
+fn report_issue_effects(
+    args: &Args,
+    snap: &hc::Snapshot,
+) -> Vec<ratatui_shell::HostEffect> {
+    let home = std::env::var("HOME").ok();
+    let url = report_issue_url(&report_markdown(args, snap, home.as_deref()));
+    vec![
+        ratatui_shell::HostEffect::CopyText(url.clone()),
+        ratatui_shell::HostEffect::OpenUrl(url),
+    ]
+}
+
 /// Execute host effects queued by a mod click/hotkey:
 /// copy via OSC 52, open https URLs. Returns status message.
 fn execute_effects(
@@ -2429,10 +2445,64 @@ fn tab_at(width: u16, app: &App, right_len: usize, x: u16) -> Option<usize> {
         .map(|(_, _, i)| i)
 }
 
+/// Default report-issue button in the host chrome: always
+/// visible in the tab bar (no mod needs loading, the one-line
+/// mod strip need not expand), so a user who just hit a bug
+/// can file it with diagnostics in one click. Same action as
+/// built-in `prefix+i` / `--report-issue`: copy the prefilled
+/// issue URL + open it; nothing is sent automatically.
+const REPORT_ISSUE_BUTTON: &str = "[ Report issue ]";
+
+fn tab_bar_right(snap: &hc::Snapshot) -> &'static str {
+    if snap.live {
+        "\u{25cf} hc live "
+    } else if snap.hc_missing {
+        "\u{25cb} demo \u{2014} hc not found "
+    } else {
+        "\u{25cb} demo "
+    }
+}
+
+/// Column span of the report-issue button: left of the
+/// live/demo marker with a one-cell gap. `None` on narrow
+/// terminals where it would crowd out brand + tabs.
+fn report_issue_button_region(width: u16, snap: &hc::Snapshot) -> Option<(u16, u16)> {
+    let right_len = tab_bar_right(snap).chars().count();
+    let btn_len = REPORT_ISSUE_BUTTON.chars().count();
+    let end = (width as usize).checked_sub(right_len + 1)?;
+    let start = end.checked_sub(btn_len)?;
+    // Keep brand (13 cells) + at least one tab clear.
+    (start >= 24).then_some((start as u16, end as u16))
+}
+
+/// Cells reserved at the tab bar's right end: button + gap
+/// + live/demo marker. Draw and tab click share this so a
+/// tab can never hide under (or be clicked through) the
+/// button.
+fn tab_bar_right_len(width: u16, snap: &hc::Snapshot) -> usize {
+    tab_bar_right(snap).chars().count()
+        + report_issue_button_region(width, snap)
+            .map_or(0, |(a, b)| (b - a) as usize + 1)
+}
+
+fn report_issue_button_at(
+    cfg: &config::Config,
+    snap: &hc::Snapshot,
+    width: u16,
+    x: u16,
+    y: u16,
+) -> bool {
+    cfg.show_tab_bar
+        && y == 0
+        && report_issue_button_region(width, snap)
+            .is_some_and(|(a, b)| x >= a && x < b)
+}
+
 /// Zellij-style top tab bar (#97 real tabs): brand, rounded
 /// accent active tab, dim inactive tabs — click a tab or
 /// prefix+n/p/1..9 to switch, prefix+c new tab, prefix+x
-/// close. Live/demo marker at the right.
+/// close. `[ Report issue ]` button + live/demo marker at
+/// the right.
 fn draw_tab_bar(
     f: &mut Frame,
     area: ratatui::layout::Rect,
@@ -2446,15 +2516,11 @@ fn draw_tab_bar(
     let chrome = color(&cfg.palette.chrome);
     let accent = color(&cfg.palette.accent);
     let dim = Style::default().fg(color(&cfg.palette.dim)).bg(chrome);
-    let right = if snap.live {
-        "\u{25cf} hc live "
-    } else if snap.hc_missing {
-        "\u{25cb} demo \u{2014} hc not found "
-    } else {
-        "\u{25cb} demo "
-    };
+    let right = tab_bar_right(snap);
+    let button = report_issue_button_region(area.width, snap);
+    let right_len = tab_bar_right_len(area.width, snap);
     let labels = tab_labels(app);
-    let regions = tab_regions(area.width, app, right.chars().count());
+    let regions = tab_regions(area.width, app, right_len);
     let mut spans = vec![Span::styled(
         " herdr-rtui  ",
         Style::default().fg(accent).bg(chrome).add_modifier(Modifier::BOLD),
@@ -2484,8 +2550,15 @@ fn draw_tab_bar(
         }
         used += label.chars().count();
     }
-    let pad = (area.width as usize).saturating_sub(used + right.chars().count());
+    let pad = (area.width as usize).saturating_sub(used + right_len);
     spans.push(Span::styled(" ".repeat(pad), Style::default().bg(chrome)));
+    if button.is_some() {
+        spans.push(Span::styled(
+            REPORT_ISSUE_BUTTON,
+            Style::default().fg(accent).bg(chrome).add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(" ", Style::default().bg(chrome)));
+    }
     spans.push(Span::styled(
         right,
         if snap.live {
@@ -3944,13 +4017,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     refresh_all!();
                                 }
                                 config::Action::ReportIssue => {
-                                    let home = std::env::var("HOME").ok();
-                                    let url = report_issue_url(
-                                        &report_markdown(&args, &snap, home.as_deref()));
-                                    last_action = execute_effects(&mut terminal, vec![
-                                        ratatui_shell::HostEffect::CopyText(url.clone()),
-                                        ratatui_shell::HostEffect::OpenUrl(url),
-                                    ]);
+                                    last_action = execute_effects(
+                                        &mut terminal,
+                                        report_issue_effects(&args, &snap),
+                                    );
                                 }
                                 config::Action::TabNext
                                 | config::Action::TabPrev
@@ -4473,7 +4543,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         && tab_at(
                                             frame.width,
                                             &app,
-                                            if snap.live { 10 } else if snap.hc_missing { 22 } else { 7 },
+                                            tab_bar_right_len(frame.width, &snap),
                                             mouse.column,
                                         )
                                         .is_some_and(|i| app.switch_tab(i, &snap))
@@ -4604,7 +4674,18 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         .map(|b| b.area)
                                         .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
                                     let geo = pane_geometry(frame, &args.cfg, &layout);
-                                    if ratatui_shell::action_at(&hitboxes, sel.anchor.0, sel.anchor.1)
+                                    if report_issue_button_at(
+                                        &args.cfg, &snap, frame.width,
+                                        sel.anchor.0, sel.anchor.1,
+                                    ) {
+                                        // Host-chrome button:
+                                        // same gesture-bound
+                                        // copy+open as prefix+i.
+                                        last_action = execute_effects(
+                                            &mut terminal,
+                                            report_issue_effects(&args, &snap),
+                                        );
+                                    } else if ratatui_shell::action_at(&hitboxes, sel.anchor.0, sel.anchor.1)
                                         == Some(ratatui_shell::PTY_PANE_ACTION)
                                         && !snap.terminals.is_empty()
                                     {
@@ -4668,6 +4749,18 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         match action.as_str() {
                                             "quit" => break,
                                             "refresh" => refresh_all!(),
+                                            // Host-owned like
+                                            // refresh/quit, so
+                                            // the default mod's
+                                            // [ Report issue ]
+                                            // button works with
+                                            // no mod handler.
+                                            "report_issue" => {
+                                                last_action = execute_effects(
+                                                    &mut terminal,
+                                                    report_issue_effects(&args, &snap),
+                                                );
+                                            }
                                             // Compat .on_click(fn)
                                             // handlers registered by
                                             // the mod itself.
@@ -5597,6 +5690,14 @@ mod tests {
         let text = draw_text(&cfg, &App::default());
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines[0].contains("╭ 1 main ╮"), "tab bar: {}", lines[0]);
+        // Default report-issue button: in the host chrome,
+        // visible with any mod / one-line strip, left of the
+        // live/demo marker.
+        assert!(lines[0].contains("[ Report issue ]"), "tab bar: {}", lines[0]);
+        assert!(
+            lines[0].find("[ Report issue ]") < lines[0].find("○ demo"),
+            "button left of demo marker: {}", lines[0]
+        );
         assert!(!lines[0].contains("terminals"), "no label tabs: {}", lines[0]);
         assert!(lines[1].contains('┬'), "sidebar/mod top junction: {}", lines[1]);
         assert!(lines[28].contains('┴'), "bottom junction: {}", lines[28]);
@@ -5672,6 +5773,35 @@ mod tests {
             text.lines().nth(1).unwrap()
         );
         assert!(text.contains("terminal: t1"), "{text}");
+    }
+
+    #[test]
+    fn report_issue_button_default_chrome() {
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let cfg = config::Config::default();
+        let (a, b) = report_issue_button_region(100, &snap).unwrap();
+        assert_eq!((b - a) as usize, REPORT_ISSUE_BUTTON.chars().count());
+        assert!(report_issue_button_at(&cfg, &snap, 100, a, 0));
+        assert!(report_issue_button_at(&cfg, &snap, 100, b - 1, 0));
+        assert!(!report_issue_button_at(&cfg, &snap, 100, b, 0), "gap/marker");
+        assert!(!report_issue_button_at(&cfg, &snap, 100, a, 1), "tab row only");
+        // Narrow terminal: omitted rather than overlapping.
+        assert_eq!(report_issue_button_region(40, &snap), None);
+        // Tab bar hidden by config: no phantom click target
+        // (prefix+i / --report-issue still work).
+        let cfg = config::Config { show_tab_bar: false, ..cfg };
+        assert!(!report_issue_button_at(&cfg, &snap, 100, a, 0));
+        // Effects: copy + open the prefilled diagnostics URL.
+        let args = Args { demo: true, ..Args::default() };
+        let effects = report_issue_effects(&args, &snap);
+        assert_eq!(effects.len(), 2);
+        match &effects[1] {
+            ratatui_shell::HostEffect::OpenUrl(url) => assert!(
+                url.starts_with("https://github.com/shawn111/herdr-rtui/issues/new"),
+                "{url}"
+            ),
+            other => panic!("expected OpenUrl, got {other:?}"),
+        }
     }
 
     #[test]

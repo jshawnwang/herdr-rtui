@@ -915,13 +915,18 @@ Something broken? Step by step:
 The report contains no terminal contents, no environment
 variables, and no secrets (home paths are shortened to `~`), and
 nothing is sent automatically — you review and paste it yourself.
-In-app: `herdr-rtui --mod mods/report-issue/mod.js` (or the
-`layouts/report-issue.json` preset / `mods/layout-report-issue`)
-shows this session's version/status with buttons —
-**[ Report issue ]** copies the prefilled issue URL and opens
-it in your browser, **[ Copy diagnostics ]** copies just the
-markdown. `prefix+i` (`ctrl+b`, then `i`) does the same from
-the report mod or legacy-hotkeys. Host bindings for mod
+In-app, by default — no mod to load: the tab bar always shows
+a **[ Report issue ]** button (whatever mod is loaded, even
+with the one-line mod strip), the default mod's expanded view
+has the same button, and `prefix+i` (`ctrl+b`, then `i`) is a
+built-in binding. All three copy the prefilled issue URL
+(diagnostics included) and open it in your browser; review,
+add what happened, and submit it yourself. For the fuller
+guide page, `herdr-rtui --mod mods/report-issue/mod.js` (or
+the `layouts/report-issue.json` preset /
+`mods/layout-report-issue`) shows this session's
+version/status with **[ Report issue ]**, **[ Copy
+diagnostics ]** (markdown only), and a privacy note. Host bindings for mod
 authors: `herdr.reportIssue()` → `{markdown, url}`,
 `herdr.copyText(text)` (OSC 52), `herdr.openUrl(url)`
 (https only, validated by the host).
