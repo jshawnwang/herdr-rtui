@@ -1,0 +1,121 @@
+name: upstream-sync
+
+# Daily canary for the vendored herdr-shell (refs #193): notice
+# when upstream crates/herdr-shell moves, and whether
+# patches/herdr-shell/*.patch still apply to it. This workflow
+# never opens a sync PR and never pushes anything; on drift it
+# creates or updates one tracking issue for a human to do the
+# sync. Quiet (no relevant drift) means no issue, no noise.
+#
+# Action refs follow the existing repo style (major-version tags,
+# e.g. actions/checkout@v4 in test.yml). SHA-pinning actions and
+# the toolchain is the known follow-up in #86; pin here too when
+# that lands, do not half-pin one workflow.
+
+on:
+  schedule:
+    # Daily, off the top of the hour (GitHub queues those hardest).
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  canary:
+    name: herdr-shell upstream canary
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      REPORT: upstream-sync-report.md
+      ISSUE_TITLE: "upstream sync drift: herdr-shell"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: upstream-sync-herdr-shell
+
+      # Exit codes (scripts/upstream-sync-canary.sh):
+      #   0 no relevant drift   -> quiet, job green, no issue
+      #   2 drift, patches apply + guard/check pass
+      #   3 drift, patch/guard/check broken
+      #   1 operational error   -> job fails, no drift issue
+      # 2/3 are findings, not job failures: capture the code, let
+      # the issue step below act on it, keep the job green.
+      - name: Run upstream sync canary
+        id: canary
+        env:
+          HR_CANARY_RUN_GUARD: "1"
+          # Standalone vendor check would fresh-resolve crypto pins
+          # and break llrt_crypto; sync-PR automation must check via
+          # the proof crate layout first (follow-up on #193).
+          HR_CANARY_RUN_CHECK: "0"
+        run: |
+          set +e
+          sh scripts/upstream-sync-canary.sh "$REPORT"
+          rc=$?
+          echo "canary exit code: $rc"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          if [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || [ "$rc" -eq 3 ]; then
+            exit 0
+          fi
+          exit "$rc"
+
+      - name: Add report to job summary
+        if: always()
+        run: |
+          if [ -f "$REPORT" ]; then
+            cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "upstream-sync-canary produced no report" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload canary report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-sync-report
+          path: ${{ env.REPORT }}
+          if-no-files-found: warn
+          retention-days: 30
+
+      # One open drift issue, updated in place: comment on the
+      # existing issue with this exact title instead of filing a
+      # new one every day. A human closes it after the sync PR;
+      # if drift recurs after that, a fresh issue is created.
+      - name: Create or update drift issue
+        if: steps.canary.outputs.rc == '2' || steps.canary.outputs.rc == '3'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ ! -f "$REPORT" ]; then
+            printf 'upstream-sync-canary exited %s but produced no report; see the workflow run.\n' \
+              "${{ steps.canary.outputs.rc }}" > "$REPORT"
+          fi
+          existing="$(gh issue list \
+            --state open \
+            --search "in:title \"$ISSUE_TITLE\"" \
+            --limit 20 \
+            --json number,title \
+            --jq '.[] | select(.title == "upstream sync drift: herdr-shell") | .number' \
+            | head -n 1)"
+          if [ -n "$existing" ]; then
+            echo "updating existing drift issue #$existing"
+            gh issue comment "$existing" --body-file "$REPORT"
+          else
+            echo "creating drift issue: $ISSUE_TITLE"
+            gh issue create --title "$ISSUE_TITLE" --body-file "$REPORT"
+          fi
