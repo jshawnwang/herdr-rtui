@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/ratatui-shell", "crates/herdr-rtui", "crates/convert-mod"]
-exclude = ["crates/rquickjs-compat"]
+members = ["crates/ratatui-shell", "crates/herdr-rtui", "crates/convert-mod", "crates/herdr-shell-headless"]
+exclude = ["vendor/herdr-shell", "vendor/herdr-shell/rquickjs-compat"]
 
 [workspace.package]
 edition = "2021"
@@ -20,8 +20,9 @@ serde_json = "1"
 opt-level = 2
 
 # LLRT crates (via quickjs-jit-stdlib) name crates.io `rquickjs`;
-# route them to the same quickjs-jit rev the host uses, through
-# the local facade, so there is one VM and one set of types.
-# Same pattern as herdr-app's workspace root.
+# route them through herdr-app's own rquickjs-compat facade at the
+# vendored pin (vendor/herdr-shell/UPSTREAM.toml, refs #193), so
+# there is one VM and one set of types. The facade pins the same
+# quickjs-jit rev ratatui-shell uses; bump both together.
 [patch.crates-io]
-rquickjs = { path = "crates/rquickjs-compat" }
+rquickjs = { git = "https://github.com/herdrdev/herdr-app", rev = "3b155aa71d8945d8fc3c5fbeb2be9ac711ce7885" }
