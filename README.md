@@ -650,10 +650,15 @@ close pane/tab (the terminal keeps running) — live mode spawns a
 shell via `hc run --bg`, selects and focuses it, splits keep
 the previous terminal visible (click either pane to select;
 two panes max, splitting again replaces the older one); demo
-mode adds a labelled demo pane. The new-pane keys are also
-built in, so they work with the default mod (a keys.json or
-mod binding for the same chord wins; `hotkeys: false` or a
-remap/disable turns them off). Legacy bindings with no rtui
+mode adds a labelled demo pane. The new-pane keys and
+`prefix+?` are also built in, so they work with the default
+mod (a keys.json or mod binding for the same chord wins;
+`hotkeys: false` or a remap/disable turns them off):
+`Ctrl+B ?` opens a keyboard-shortcut help overlay listing
+the grouped keys plus your own bindings, naming the
+configured prefix (legacy-herdr prefix, `"prefix"` in
+settings.json, default `ctrl+b`); `Esc`/`q`/`?` closes it
+without quitting (#152). Legacy bindings with no rtui
 equivalent yet (zoom, pickers, resize, settings, scrollback,
 copy mode) are
 listed in the mod's panel, not registered.

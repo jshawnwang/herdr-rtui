@@ -625,9 +625,13 @@ settings.json 中 `"prefix": "ctrl+b"`、`"hotkeys": false`，
 關閉 pane／分頁（終端機繼續運行）——即時模式透過 `hc run --bg`
 啟動 shell、選取並聚焦它，分割保留前一個終端機可見（點擊任一
 pane 選取；最多兩個 pane，再分割會取代較舊的那個）；demo 模式
-加上標示 demo 的 pane。新 pane 按鍵也是內建的，所以預設 mod 下
-就能用（keys.json 或 mod 對同一 chord 的綁定優先；`hotkeys: false`
-或 remap/disable 可關閉）。還沒有 rtui 等價物的舊版綁定（zoom、
+加上標示 demo 的 pane。新 pane 按鍵與 `prefix+?` 也是內建的，
+所以預設 mod 下就能用（keys.json 或 mod 對同一 chord 的綁定
+優先；`hotkeys: false` 或 remap/disable 可關閉）：`Ctrl+B ?`
+開啟鍵盤快捷鍵說明 overlay，列出分組按鍵與你自己的綁定，並
+標示目前設定的 prefix（legacy herdr 的 prefix，settings.json
+的 `"prefix"`，預設 `ctrl+b`）；`Esc`/`q`/`?` 關閉且不會退出
+（#152）。還沒有 rtui 等價物的舊版綁定（zoom、
 pickers、resize、settings、scrollback、copy mode）列在 mod
 面板中，不註冊。
 
