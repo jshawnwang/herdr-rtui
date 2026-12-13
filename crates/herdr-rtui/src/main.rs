@@ -3883,10 +3883,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         continue;
                                     }
                                     None => {
-                                        last_action = Some(
-                                            "Ctrl+C: copy only \u{2014} Ctrl+B q quits"
-                                                .into(),
-                                        );
+                                        last_action = Some(format!(
+                                            "Ctrl+C: copy only — {} q quits",
+                                            args.cfg.prefix.describe()
+                                        ));
                                         continue;
                                     }
                                 }
@@ -4343,18 +4343,18 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 // to go, so say how to quit
                                 // instead of exiting.
                                 KeyCode::Esc => {
-                                    last_action = Some(
-                                        "Esc: back only \u{2014} Ctrl+B q quits"
-                                            .into(),
-                                    );
+                                    last_action = Some(format!(
+                                        "Esc: back only — {} q quits",
+                                        args.cfg.prefix.describe()
+                                    ));
                                 }
                                 // #151: plain q does not quit;
                                 // only prefix+q (Ctrl+B q) does.
                                 KeyCode::Char('q') => {
-                                    last_action = Some(
-                                        "q does not quit \u{2014} Ctrl+B q quits"
-                                            .into(),
-                                    );
+                                    last_action = Some(format!(
+                                        "q does not quit — {} q quits",
+                                        args.cfg.prefix.describe()
+                                    ));
                                 }
                                 KeyCode::Char('r') => refresh_all!(),
                                 // #71 machine selection: m cycles
