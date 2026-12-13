@@ -1,0 +1,515 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index d733a5e..7aa7564 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -3,6 +3,7 @@
+ ## Unreleased
+ 
+ ### Added
++- Upstream sync automation (#193): the daily `upstream-sync` workflow now opens one updating sync PR when vendored herdr-shell drift is clean (patch stack applies; forbidden-deps guard, workspace check, headless tests, vendor size budget pass), and files/updates one drift issue when it is broken. Pin advances only inside that PR for human merge after the full matrix; bot diff allowlisted to `vendor/herdr-shell/**` + `Cargo.lock`, never workflow files. `scripts/upstream-sync-apply.sh` + fixture tests; canary remains read-only detection.
+ - Layout switching (#194): `prefix+L` (`prefix+shift+l`) cycles layouts without restart — the six bundled presets (embedded in the binary) plus rtui-home `layouts/*.json` (`main` first, then alphabetical, wrapping; rtui-home shadows a preset), applying the root theme/colors and switching to the referenced mod; load failure keeps the old layout/mod/palette. Session-only, settings.json untouched. Upstream parity: `layout.switch` command in keys.json (upstream `ctrl-shift-l` works as written, `layout.switch:<name>` for a named layout); hr still ships no chord defaults, `prefix+l` stays spatial focus-right, plain Ctrl+L stays with the program. Settings `layout` may now name a bundled preset directly.
+ - Mod overlays (#192): upstream `openOverlay`/`closeOverlay` in cells — dialog (centered, dims, Esc closes, `modal` click-beside rule), popup (pointer/top, Esc/click-beside closes), window (non-modal floating, title-bar drag, `key` position memory, `keep` reopens next start via settings `overlay_windows`, never steals keyboard). Manifest `overlay:{...}` defaults are parsed and reported in `--check`/`--list-mods` (bad objects are manifest errors); picker choice, explicit `--mod`, and a settings default open overlay-declaring mods floating over the panes (overlay declaration wins over docking). Opening is gesture-bound (#121); overlay mods get `props()` = spec props + `overlay` id and tick/hot-reload as their own session. example-clock is now a kept window overlay (face + digital, no buttons) instead of docking. Deferred: layout-block overlays, drag-by-any-press, Esc delivery into window mods.
+ 
+diff --git a/docs/upstream-alignment.md b/docs/upstream-alignment.md
+index 3900019..87866c6 100644
+--- a/docs/upstream-alignment.md
++++ b/docs/upstream-alignment.md
+@@ -127,3 +127,31 @@ Remaining gaps, tracked honestly rather than papered over:
+   own-home structure work) is not built yet; until it lands, importing is
+   a manual copy into hr's own home, which is itself the trust decision.
+ 
++
++## Vendored herdr-shell sync automation (#193)
++
++`vendor/herdr-shell/` is a pinned, patched copy of upstream
++`crates/herdr-shell` (pin in `vendor/herdr-shell/UPSTREAM.toml`,
++local changes in `patches/herdr-shell/*.patch`). The daily
++`upstream-sync` workflow keeps it current without silent drift:
++
++- Clean drift (patch stack applies, forbidden-deps guard,
++  workspace check, headless tests, and vendor size budget pass):
++  one updating sync PR on `bot/upstream-sync-herdr-shell`,
++  regenerated from `main` daily. The `pin_rev` advance is visible
++  in that PR and lands only on human squash-merge, after the
++  human-dispatched full platform matrix is green.
++- Broken drift (patch, guard, check, test, or size failure): no
++  PR update; one updating `upstream sync drift: herdr-shell`
++  issue carries the report for a human patch-stack rebase.
++- No relevant drift (upstream moved outside the vendored crate
++  and its manifests): quiet, pin not advanced, moot sync PR
++  closed.
++- The bot diff is allowlisted to `vendor/herdr-shell/**` +
++  `Cargo.lock`. It never pushes workflow files, scripts, or
++  patches, so its token needs no workflow permission; upstream
++  workflow changes are flagged in the PR/issue as a manual path.
++- `scripts/upstream-sync-canary.sh` remains the read-only
++  detect-and-report half; `scripts/upstream-sync-apply.sh` is
++  the write half the workflow uses (fixture-tested by
++  `scripts/test-upstream-sync-apply.sh`).
+diff --git a/scripts/test-upstream-sync-apply.sh b/scripts/test-upstream-sync-apply.sh
+new file mode 100755
+index 0000000..5f50023
+--- /dev/null
++++ b/scripts/test-upstream-sync-apply.sh
+@@ -0,0 +1,139 @@
++#!/bin/sh
++# Fixture tests for scripts/upstream-sync-apply.sh (refs #193).
++# Builds a fake upstream repo (crates/herdr-shell) and a fake hr
++# root (vendor/herdr-shell + patches/herdr-shell + UPSTREAM.toml)
++# in a temp dir; no network, no cargo. Cases:
++#   1. no drift            -> exit 0, vendor untouched
++#   2. irrelevant drift    -> exit 0, pin not advanced
++#   3. clean relevant drift-> exit 2, vendor = pristine + patch,
++#                             pin_rev advanced to upstream tip
++#   4. broken patch        -> exit 3, vendor + pin untouched
++#   5. upstream workflow change on clean drift -> exit 2 and the
++#      report carries the manual-path note (never applied)
++#
++# Usage: sh scripts/test-upstream-sync-apply.sh
++set -u
++
++script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
++apply="$script_dir/upstream-sync-apply.sh"
++[ -f "$apply" ] || { echo "FAIL: $apply not found" >&2; exit 1; }
++
++tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/hr-test-upstream-sync-apply.XXXXXX") || exit 1
++if [ "${HR_TEST_KEEP_TMP:-0}" = 1 ]; then
++    echo "keeping fixture dir: $tmpdir"
++else
++    trap 'rm -rf "$tmpdir"' EXIT
++fi
++fail=0
++check() { # check <name> <status>
++    if [ "$2" -eq 0 ]; then echo "PASS $1"; else echo "FAIL $1"; fail=1; fi
++}
++
++export GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
++export GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
++export GIT_CONFIG_NOSYSTEM=1 HOME="$tmpdir/home"
++mkdir -p "$HOME"
++
++# --- fake upstream ------------------------------------------------
++upstream="$tmpdir/upstream"
++mkdir -p "$upstream/crates/herdr-shell/src" "$upstream/.github/workflows"
++cd "$upstream" || exit 1
++git init -q -b master .
++printf '[package]\nname = "herdr-shell"\nversion = "0.1.0"\n' > crates/herdr-shell/Cargo.toml
++printf 'pub fn value() -> u32 { 1 }\n' > crates/herdr-shell/src/lib.rs
++printf 'name: ci\n' > .github/workflows/ci.yml
++printf '# upstream\n' > README.md
++git add -A && git commit -qm "upstream v1"
++pin_rev=$(git rev-parse HEAD)
++
++# --- fake hr root ---------------------------------------------------
++make_root() { # make_root <dir>: vendor = pristine v1 + patch stack
++    root=$1
++    mkdir -p "$root/vendor" "$root/patches/herdr-shell" "$root/scripts"
++    # Vendor starts at the pinned rev, not current upstream tip.
++    git -C "$upstream" archive "$pin_rev" crates/herdr-shell \
++        | tar -x -C "$root" --strip-components=1
++    mv "$root/herdr-shell" "$root/vendor/herdr-shell"
++    # Patch: headless marker in lib.rs + UPSTREAM.toml creation,
++    # mirroring patches/herdr-shell/0001 + 0003 shape.
++    cat > "$root/patches/herdr-shell/0001-headless.patch" <<'PATCH'
++diff --git a/vendor/herdr-shell/src/lib.rs b/vendor/herdr-shell/src/lib.rs
++--- a/vendor/herdr-shell/src/lib.rs
+++++ b/vendor/herdr-shell/src/lib.rs
++@@ -1 +1,2 @@
++ pub fn value() -> u32 { 1 }
+++pub fn headless() -> bool { true }
++PATCH
++    cat > "$root/patches/herdr-shell/0002-pin.patch" <<PATCH
++diff --git a/vendor/herdr-shell/UPSTREAM.toml b/vendor/herdr-shell/UPSTREAM.toml
++new file mode 100644
++--- /dev/null
+++++ b/vendor/herdr-shell/UPSTREAM.toml
++@@ -0,0 +1,4 @@
+++# Vendored herdr-shell pin (refs #193).
+++repo = "$upstream"
+++path = "crates/herdr-shell"
+++pin_rev = "$pin_rev"
++PATCH
++    # Installed vendor tree = patched pristine, as in the real repo.
++    git -C "$root" init -q .
++    git -C "$root" apply patches/herdr-shell/0001-headless.patch
++    git -C "$root" apply patches/herdr-shell/0002-pin.patch
++    git -C "$root" add -A && git -C "$root" commit -qm "vendored at pin"
++}
++
++run_apply() { # run_apply <root> -> exit code; report at $root/report.md
++    HR_REPO_ROOT=$1 sh "$apply" "$1/report.md" >/dev/null 2>&1
++    echo $?
++}
++
++# Case 1: no drift.
++root="$tmpdir/root-nodrift"; make_root "$root"
++rc=$(run_apply "$root")
++[ "$rc" -eq 0 ] && grep -q "pin_rev = \"$pin_rev\"" "$root/vendor/herdr-shell/UPSTREAM.toml"
++check "no drift: exit 0, pin unchanged" $?
++
++# Case 2: irrelevant drift (upstream README only).
++printf '# upstream v2\n' > "$upstream/README.md"
++git -C "$upstream" commit -qam "docs only"
++root="$tmpdir/root-irrelevant"; make_root "$root"
++rc=$(run_apply "$root")
++[ "$rc" -eq 0 ] && grep -q "pin_rev = \"$pin_rev\"" "$root/vendor/herdr-shell/UPSTREAM.toml" \
++    && grep -q 'no relevant drift' "$root/report.md"
++check "irrelevant drift: exit 0, pin not advanced" $?
++
++# Case 3+5: clean relevant drift + upstream workflow change.
++printf 'pub fn extra() -> u32 { 2 }\n' \
++    > "$upstream/crates/herdr-shell/src/extra.rs"
++printf 'name: ci\n# v2\n' > "$upstream/.github/workflows/ci.yml"
++git -C "$upstream" add -A && git -C "$upstream" commit -qm "shell extra + workflow"
++tip_rev=$(git -C "$upstream" rev-parse HEAD)
++root="$tmpdir/root-clean"; make_root "$root"
++rc=$(run_apply "$root")
++# Patch context is the value() line, still present: applies after it.
++[ "$rc" -eq 2 ] \
++    && grep -q "pin_rev = \"$tip_rev\"" "$root/vendor/herdr-shell/UPSTREAM.toml" \
++    && grep -q 'pub fn extra' "$root/vendor/herdr-shell/src/extra.rs" \
++    && grep -q 'pub fn headless' "$root/vendor/herdr-shell/src/lib.rs" \
++    && grep -q 'Manual path: upstream workflow changes' "$root/report.md" \
++    && [ ! -e "$root/.github" ]
++check "clean drift: exit 2, vendor synced, pin advanced, workflow manual-path only" $?
++
++# Case 4: broken patch (upstream rewrites the patched line).
++printf 'pub fn value() -> u32 { 99 }\n' > "$upstream/crates/herdr-shell/src/lib.rs"
++git -C "$upstream" commit -qam "shell rewrite"
++root="$tmpdir/root-broken"; make_root "$root"
++before=$(cat "$root/vendor/herdr-shell/src/lib.rs")
++rc=$(run_apply "$root")
++[ "$rc" -eq 3 ] \
++    && [ "$(cat "$root/vendor/herdr-shell/src/lib.rs")" = "$before" ] \
++    && grep -q "pin_rev = \"$pin_rev\"" "$root/vendor/herdr-shell/UPSTREAM.toml" \
++    && grep -q 'drift, broken' "$root/report.md"
++check "broken patch: exit 3, vendor + pin untouched" $?
++
++if [ "$fail" -eq 0 ]; then
++    echo "test-upstream-sync-apply: all cases pass"
++else
++    echo "test-upstream-sync-apply: FAILURES" >&2
++fi
++exit "$fail"
+diff --git a/scripts/upstream-sync-apply.sh b/scripts/upstream-sync-apply.sh
+new file mode 100755
+index 0000000..2602a53
+--- /dev/null
++++ b/scripts/upstream-sync-apply.sh
+@@ -0,0 +1,316 @@
++#!/bin/sh
++# upstream-sync-apply: materialize a clean upstream sync of the
++# vendored herdr-shell into this working tree (refs #193).
++#
++# Companion to scripts/upstream-sync-canary.sh (detect + report,
++# never writes). This script is the write half used by
++# .github/workflows/upstream-sync.yml to build the one updating
++# sync PR:
++#
++#   1. Read repo / path / pin_rev from
++#      vendor/herdr-shell/UPSTREAM.toml.
++#   2. Fetch upstream branch tip + pinned rev (shallow, same
++#      fallback as the canary).
++#   3. Path-filter pin..tip to the vendored crate plus upstream
++#      Cargo.toml / Cargo.lock. No relevant change: exit 0,
++#      working tree untouched.
++#   4. On relevant drift, stage pristine upstream crate as
++#      vendor/herdr-shell in a temp repo root and apply
++#      patches/herdr-shell/*.patch in name order. Any patch
++#      failure: exit 3, working tree untouched (broken drift is
++#      a human patch-stack rebase, never a bot guess).
++#   5. On clean apply, replace vendor/herdr-shell with the
++#      patched tree and advance pin_rev in UPSTREAM.toml to the
++#      fetched tip. That pin advance is visible in the sync PR
++#      diff and only lands when a human merges it: no silent pin
++#      advance. Exit 2 = synced tree ready in the working copy.
++#
++# This script writes ONLY under vendor/herdr-shell/. It never
++# touches .github/workflows/, scripts/, patches/, Cargo.toml, or
++# Cargo.lock; the workflow validates the resulting diff against
++# that allowlist (plus Cargo.lock, which cargo itself updates)
++# before committing. Upstream workflow changes are reported as a
++# manual-path note, never vendored or applied.
++#
++# Usage: sh scripts/upstream-sync-apply.sh [report-file]
++#
++# Env overrides (all optional, mirroring the canary):
++#   HR_REPO_ROOT       repo root (default: parent of scripts/)
++#   HR_UPSTREAM_TOML   pin file
++#   HR_UPSTREAM_REPO   upstream git URL/path (default: pin file)
++#   HR_UPSTREAM_PATH   vendored path upstream
++#   HR_UPSTREAM_BRANCH upstream branch (default: master)
++#   HR_PATCH_DIR       patch dir (default: patches/herdr-shell)
++#   HR_REPORT_FILE     report path if no argument is given
++#   HR_SYNC_ALLOW_DIRTY=1
++#                      proceed even if vendor/herdr-shell has
++#                      uncommitted changes (default: refuse, so a
++#                      local run cannot clobber human edits)
++#
++# Exit codes (same as the canary):
++#   0  no relevant drift; working tree untouched
++#   2  clean drift synced into the working tree; ready to commit
++#   3  drift, broken (patch stack does not apply); untouched
++#   1  operational error; untouched, not drift evidence
++set -u
++
++report_arg=${1:-}
++case "$report_arg" in
++    -h|--help)
++        sed -n '2,58p' "$0" | sed 's/^# \{0,1\}//'
++        exit 0 ;;
++    -*)
++        echo "upstream-sync-apply: unknown argument: $report_arg" >&2
++        exit 1 ;;
++esac
++[ "$#" -le 1 ] || { echo "upstream-sync-apply: too many arguments" >&2; exit 1; }
++
++script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
++repo_root=${HR_REPO_ROOT:-$(dirname -- "$script_dir")}
++upstream_toml=${HR_UPSTREAM_TOML:-"$repo_root/vendor/herdr-shell/UPSTREAM.toml"}
++patch_dir=${HR_PATCH_DIR:-"$repo_root/patches/herdr-shell"}
++branch=${HR_UPSTREAM_BRANCH:-master}
++allow_dirty=${HR_SYNC_ALLOW_DIRTY:-0}
++report_file=${report_arg:-${HR_REPORT_FILE:-"$repo_root/upstream-sync-report.md"}}
++vendor_dir="$repo_root/vendor/herdr-shell"
++
++report_dir=$(dirname -- "$report_file")
++mkdir -p "$report_dir" 2>/dev/null || {
++    echo "upstream-sync-apply: cannot create report directory: $report_dir" >&2
++    exit 1
++}
++: > "$report_file" 2>/dev/null || {
++    echo "upstream-sync-apply: cannot write report file: $report_file" >&2
++    exit 1
++}
++report() { printf '%s\n' "$*" >> "$report_file"; }
++report_block() {
++    block_lines=$(wc -l < "$1" | tr -d ' ')
++    report '```'
++    head -n "${2:-200}" "$1" >> "$report_file"
++    report '```'
++    [ "$block_lines" -gt "${2:-200}" ] && report "($block_lines lines total, first ${2:-200} shown)"
++    return 0
++}
++
++tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/hr-upstream-sync-apply.XXXXXX") || exit 1
++trap 'rm -rf "$tmpdir"' EXIT
++trap 'exit 130' INT
++trap 'exit 143' TERM
++
++die() {
++    report ""
++    report "## Verdict: error (exit 1)"
++    report ""
++    report "$1"
++    report ""
++    report "Operational failure, not drift evidence. Working tree untouched."
++    echo "upstream-sync-apply: error: $1" >&2
++    exit 1
++}
++
++command -v git >/dev/null 2>&1 || die "git not found on PATH"
++[ -f "$upstream_toml" ] || die "pin file not found: $upstream_toml"
++[ -d "$vendor_dir" ] || die "vendor dir not found: $vendor_dir"
++
++toml_get() {
++    value=$(sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$upstream_toml" | head -n 1)
++    [ -n "$value" ] || value=$(sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*'\([^']*\)'.*/\1/p" "$upstream_toml" | head -n 1)
++    printf '%s' "$value"
++}
++
++pin_rev=$(toml_get pin_rev)
++upstream_repo=${HR_UPSTREAM_REPO:-$(toml_get repo)}
++upstream_path=${HR_UPSTREAM_PATH:-$(toml_get path)}
++[ -n "$upstream_path" ] || upstream_path=crates/herdr-shell
++[ -n "$pin_rev" ] || die "no pin_rev in $upstream_toml"
++[ -n "$upstream_repo" ] || die "no repo in $upstream_toml and HR_UPSTREAM_REPO is unset"
++
++# Values from a file become git arguments / paths: refuse anything
++# that could be read as an option or escape the temp tree.
++case "$pin_rev" in
++    -*|*..*|*[[:space:]]*|*[!A-Za-z0-9._/-]*) die "suspicious pin_rev: $pin_rev" ;;
++esac
++case "$branch" in
++    -*|*..*|*[[:space:]]*|*[!A-Za-z0-9._/-]*|'') die "suspicious branch: $branch" ;;
++esac
++case "$upstream_repo" in
++    -*|*[[:space:]]*) die "suspicious upstream repo: $upstream_repo" ;;
++esac
++case "$upstream_path" in
++    /*|-*|..|../*|*/..|*/../*|*[[:space:]]*|'') die "suspicious upstream path: $upstream_path" ;;
++esac
++
++# Refuse to clobber uncommitted vendor edits on a local run. CI
++# checkouts are clean; fixture roots may not be git repos at all.
++if [ "$allow_dirty" != 1 ] && git -C "$repo_root" rev-parse --git-dir >/dev/null 2>&1; then
++    dirty=$(git -C "$repo_root" status --porcelain -- vendor/herdr-shell 2>/dev/null)
++    [ -z "$dirty" ] || die "vendor/herdr-shell has uncommitted changes; refusing to overwrite (HR_SYNC_ALLOW_DIRTY=1 to override)"
++fi
++
++report "# upstream sync: herdr-shell"
++report ""
++report "- generated: $(date -u '+%Y-%m-%dT%H:%M:%SZ') (UTC)"
++report "- upstream repo: \`$upstream_repo\`"
++report "- upstream branch: \`$branch\`"
++report "- vendored path: \`$upstream_path\` -> \`vendor/herdr-shell\`"
++report "- pin_rev (before): \`$pin_rev\`"
++report ""
++
++# --- fetch upstream tip + pin, shallow --------------------------
++upstream_dir="$tmpdir/upstream"
++mkdir -p "$upstream_dir" || die "cannot create temp upstream dir"
++git init -q "$upstream_dir" || die "git init failed in temp dir"
++git -C "$upstream_dir" remote add origin "$upstream_repo" \
++    || die "git remote add failed for $upstream_repo"
++
++git -C "$upstream_dir" fetch -q --depth=1 --no-tags origin "$branch" 2> "$tmpdir/fetch-tip.err" \
++    || { report_block "$tmpdir/fetch-tip.err" 50; die "fetching upstream $branch failed from $upstream_repo"; }
++tip_rev=$(git -C "$upstream_dir" rev-parse FETCH_HEAD) \
++    || die "cannot resolve fetched upstream $branch"
++report "- upstream $branch: \`$tip_rev\`"
++
++pin_full=
++if git -C "$upstream_dir" cat-file -e "$pin_rev^{commit}" 2>/dev/null; then
++    pin_full=$(git -C "$upstream_dir" rev-parse "$pin_rev^{commit}")
++elif git -C "$upstream_dir" fetch -q --depth=1 --no-tags origin "$pin_rev" 2> "$tmpdir/fetch-pin.err" \
++    && git -C "$upstream_dir" cat-file -e "$pin_rev^{commit}" 2>/dev/null; then
++    pin_full=$(git -C "$upstream_dir" rev-parse "$pin_rev^{commit}")
++else
++    report ""
++    report "Note: shallow fetch of pin_rev \`$pin_rev\` failed; fetching full \`$branch\` history."
++    git -C "$upstream_dir" fetch -q --no-tags origin "$branch" 2> "$tmpdir/fetch-full.err" \
++        || { report_block "$tmpdir/fetch-full.err" 50; die "fetching upstream $branch history failed"; }
++    git -C "$upstream_dir" cat-file -e "$pin_rev^{commit}" 2>/dev/null \
++        || die "pin_rev $pin_rev not found in upstream $branch history"
++    pin_full=$(git -C "$upstream_dir" rev-parse "$pin_rev^{commit}")
++fi
++report "- pin resolved: \`$pin_full\`"
++
++if [ "$pin_full" = "$tip_rev" ]; then
++    report ""
++    report "## Verdict: no drift (exit 0)"
++    report ""
++    report "pin_rev is upstream \`$branch\` tip. Nothing to sync."
++    echo "upstream-sync-apply: no drift (pin == $branch $tip_rev); report: $report_file"
++    exit 0
++fi
++
++# --- path-filtered drift -----------------------------------------
++relevant="$tmpdir/relevant.txt"
++git -C "$upstream_dir" diff --name-only "$pin_full" "$tip_rev" -- \
++    "$upstream_path" Cargo.toml Cargo.lock > "$relevant" \
++    || die "git diff pin..$branch failed"
++
++# Upstream workflow changes are never vendored/applied by the bot
++# (it must not need workflow-file permission); surface them as a
++# manual-path note in the report / PR body / drift issue.
++wf_changes="$tmpdir/workflows.txt"
++git -C "$upstream_dir" diff --name-only "$pin_full" "$tip_rev" -- \
++    .github/workflows > "$wf_changes" 2>/dev/null || : > "$wf_changes"
++if [ -s "$wf_changes" ]; then
++    report ""
++    report "## Manual path: upstream workflow changes"
++    report ""
++    report "Upstream changed workflow files since the pin. The sync automation never applies workflow files; a human decides whether hr's workflows follow:"
++    report ""
++    report_block "$wf_changes" 50
++fi
++
++if [ ! -s "$relevant" ]; then
++    report ""
++    report "## Verdict: no relevant drift (exit 0)"
++    report ""
++    report "Upstream \`$branch\` moved (\`$pin_full\` -> \`$tip_rev\`), but nothing under \`$upstream_path\`, \`Cargo.toml\`, or \`Cargo.lock\` changed. Pin not advanced."
++    echo "upstream-sync-apply: no relevant drift ($pin_full -> $tip_rev); report: $report_file"
++    exit 0
++fi
++
++relevant_count=$(wc -l < "$relevant" | tr -d ' ')
++report ""
++report "## Relevant upstream change"
++report ""
++report "$relevant_count file(s) changed under \`$upstream_path\`, \`Cargo.toml\`, or \`Cargo.lock\` between pin \`$pin_full\` and \`$branch\` \`$tip_rev\`:"
++report ""
++report_block "$relevant" 200
++git -C "$upstream_dir" diff --stat "$pin_full" "$tip_rev" -- \
++    "$upstream_path" Cargo.toml Cargo.lock > "$tmpdir/diffstat.txt" 2>/dev/null
++[ -s "$tmpdir/diffstat.txt" ] && { report ""; report_block "$tmpdir/diffstat.txt" 200; }
++
++# --- stage pristine upstream + apply patch stack -----------------
++work_dir="$tmpdir/work"
++stage_dir="$tmpdir/stage"
++mkdir -p "$work_dir/vendor" "$stage_dir" || die "cannot create temp work dirs"
++git -C "$upstream_dir" archive -o "$tmpdir/upstream.tar" "$tip_rev" -- "$upstream_path" \
++    || die "git archive of $upstream_path at $tip_rev failed"
++tar -xf "$tmpdir/upstream.tar" -C "$stage_dir" \
++    || die "extracting pristine upstream $upstream_path failed"
++if [ "$upstream_path" = . ]; then
++    mv "$stage_dir" "$work_dir/vendor/herdr-shell" || die "staging pristine upstream failed"
++else
++    [ -d "$stage_dir/$upstream_path" ] || die "pristine upstream tree has no $upstream_path directory"
++    mv "$stage_dir/$upstream_path" "$work_dir/vendor/herdr-shell" \
++        || die "staging pristine upstream failed"
++fi
++
++report ""
++report "## Patch stack"
++report ""
++broken=0
++patch_count=0
++if [ -d "$patch_dir" ]; then
++    patch_dir_abs=$(CDPATH= cd -- "$patch_dir" && pwd) || patch_dir_abs=$patch_dir
++    for patch in "$patch_dir_abs"/*.patch; do
++        [ -e "$patch" ] || continue
++        patch_count=$((patch_count + 1))
++        patch_name=$(basename -- "$patch")
++        if git -C "$work_dir" apply --check "$patch" > "$tmpdir/patch.log" 2>&1 \
++            && git -C "$work_dir" apply "$patch" >> "$tmpdir/patch.log" 2>&1; then
++            report "- OK \`$patch_name\` applies"
++        else
++            report "- BROKEN \`$patch_name\` does not apply:"
++            report_block "$tmpdir/patch.log" 100
++            broken=1
++            report "- stopping here; later patches may depend on this one"
++            break
++        fi
++    done
++fi
++[ "$patch_count" -eq 0 ] && report "- no patches found in \`$patch_dir\`"
++
++if [ "$broken" -ne 0 ]; then
++    report ""
++    report "## Verdict: drift, broken (exit 3)"
++    report ""
++    report "Patch stack does not carry over to \`$tip_rev\`. Working tree untouched, pin not advanced. A human rebases \`patches/herdr-shell/\` and syncs manually."
++    echo "upstream-sync-apply: drift BROKEN ($pin_full -> $tip_rev); report: $report_file"
++    exit 3
++fi
++
++# --- install synced tree + advance pin (visible in PR diff) ------
++# The patch stack recreates UPSTREAM.toml with the old pin values;
++# advance pin_rev to the fetched tip. Other pin fields
++# (latest_release_*, crate_version, quickjs/stdlib revs) are left
++# for the human reviewer to confirm in the PR.
++new_toml="$work_dir/vendor/herdr-shell/UPSTREAM.toml"
++[ -f "$new_toml" ] || die "patched tree has no vendor/herdr-shell/UPSTREAM.toml; refusing to install"
++sed "s/^[[:space:]]*pin_rev[[:space:]]*=.*/pin_rev = \"$tip_rev\"/" \
++    "$new_toml" > "$tmpdir/UPSTREAM.toml" || die "updating pin_rev failed"
++grep -q "^pin_rev = \"$tip_rev\"\$" "$tmpdir/UPSTREAM.toml" \
++    || die "pin_rev line not found in patched UPSTREAM.toml; refusing to install"
++cp "$tmpdir/UPSTREAM.toml" "$new_toml" || die "writing updated UPSTREAM.toml failed"
++
++# Swap vendor tree last, after every check above passed.
++rm -rf "$vendor_dir" || die "removing old vendor/herdr-shell failed"
++mkdir -p "$(dirname -- "$vendor_dir")" || die "creating vendor parent dir failed"
++cp -RP "$work_dir/vendor/herdr-shell" "$vendor_dir" \
++    || die "installing synced vendor/herdr-shell failed (tree may be partial; restore from git)"
++
++report ""
++report "## Verdict: drift, clean, synced (exit 2)"
++report ""
++report "- pin_rev: \`$pin_full\` -> \`$tip_rev\` (in \`vendor/herdr-shell/UPSTREAM.toml\`; lands only when a human merges the sync PR)"
++report "- \`vendor/herdr-shell/\` replaced with pristine \`$upstream_path\` at \`$tip_rev\` + patch stack ($patch_count patch(es))"
++report "- confirm in review: \`latest_release_*\`, \`crate_version\`, \`quickjs_rev\`, \`stdlib_rev\` in UPSTREAM.toml still match upstream"
++echo "upstream-sync-apply: synced $pin_full -> $tip_rev into vendor/herdr-shell; report: $report_file"
++exit 2
