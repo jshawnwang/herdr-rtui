@@ -372,7 +372,7 @@ MOD_MARKERS = {
     # before) the current release, so the current button is
     # not necessarily the `>` one. Update markers at each
     # release prep.
-    "changelog": ["[ > 0.2.9 ]", "[ 0.2.8 (current) ]", "== Added =="],
+    "changelog": ["[ > Unreleased ]", "[ 0.2.8 (current) ]", "== Added =="],
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
     "example-async": ["clock:", "ticks:", "t3 shell"],
@@ -381,6 +381,7 @@ MOD_MARKERS = {
     "example-clock": ["Clock", "×", "local time"],
     "example-canvas": ["canvas scene", "line/circle/rect/points", "ticks"],
     "example-paint": ["paint scene", "PathBuilder + paint_path", "ticks"],
+    "paint-clock": ["paint clock", "PathBuilder clock", "ticks"],
     "example-compat": ["herdr-app style", "3 agent(s)", "[ Count (click me) ]"],
     "example-counter": ["counter", "0 click(s)", "[ reset ]"],
     "example-flowchart": ["[ Prompt", "Blocked?", "release pipeline"],
@@ -427,9 +428,9 @@ def check_mods(binary, outdir):
         for marker in MOD_MARKERS.get(mod.name, []):
             if marker not in snap:
                 bad.append(f"{mod.name} missing {marker!r}")
-        if mod.name == "example-clock" and not re.search(
+        if mod.name in ("example-clock", "paint-clock") and not re.search(
                 r"\b\d{2}:\d{2}:\d{2}\b", snap):
-            bad.append("example-clock no HH:MM:SS visible")
+            bad.append(f"{mod.name} no HH:MM:SS visible")
     report("PASS" if not bad else "FAIL", "mods/snapshot",
            f"{len(mods)} mods snapshot docked, description markers ok"
            + (f"; bad: {bad}" if bad else ""))

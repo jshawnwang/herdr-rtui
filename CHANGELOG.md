@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `paint-clock` mod (#211): a second clock version written the herdr-app way — GPUI `PathBuilder` + `window.paint_path` from `gpui-kit`, rim/ticks plus hour/minute/second hands in three colors and digital `HH:MM:SS` — so the same mod installs in herdr-app (copy `mods/paint-clock/` to `~/.config/herdr-app/mods/paint-clock/`, rename `mod.js` to `main.js`; native vector art) and in herdr-rtui (bundled, docked right at 32 cells from manifest `size: 320`; braille letterbox approximation, one fg per braille cell). `example-clock` (text-braille floating overlay) is unchanged; `canvas()` was not used because it is an rtui extension that herdr-app cannot run. Herdr-app side is upstream-shaped per `example-paint`/compat docs and was not run in a herdr-app GUI here.
+
 ## 0.2.9 — 2026-12-14
 
 ### Added
