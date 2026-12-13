@@ -342,8 +342,8 @@ def check_install_and_no_hc(binary, outdir):
 # shares squeezed tables/clocks/theme rows out. Every mod is
 # now checked expanded, marker by marker.
 MOD_MARKERS = {
-    "herdr": ["demo —", "terminal", "Ctrl+B c new"],
-    "changelog": ["[ > Unreleased ]", "== Fixed =="],
+    "herdr": ["demo —", "terminal", "Ctrl+B c new", "[ Report issue ]"],
+    "changelog": ["[ > Unreleased ]", "== Added =="],
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
     "example-async": ["clock:", "ticks:", "t3 shell"],
