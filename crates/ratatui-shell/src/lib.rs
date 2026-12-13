@@ -113,19 +113,27 @@ pub struct UiNode {
     pub height: u16,
 }
 
-/// One shape in a `canvas` node (rtui extension, not a GPUI API).
+/// One shape in a `canvas` node (rtui extension, not a GPUI API;
+/// the `path` kind is the captured GPUI form, #172).
 ///
-/// Coordinates are normalized `0.0..=1.0` over the canvas area:
-/// `x` grows right, `y` grows **down** (screen convention, as mod
-/// authors expect). Values outside the range are clamped at
-/// render; non-finite values are rejected by [`UiNode::validate`]
-/// (from JS they arrive as `null` via JSON and the shape is
-/// skipped). `r` is a fraction of the smaller canvas dimension
-/// in braille dots, so a circle stays round in cells (a cell is
-/// ~1:2, its 2x4 braille dots are ~square). `fg` is `#rrggbb`;
-/// absent = the canvas node's `fg`, else the terminal default.
-/// A braille cell carries one foreground color, so where shapes
-/// share a cell the last shape painted wins that cell's color.
+/// `line`/`circle`/`rect`/`points` use normalized `0.0..=1.0`
+/// coordinates over the canvas area: `x` right, `y` **down**.
+/// Out-of-range values clamp at render; non-finite values are
+/// rejected by [`UiNode::validate`]. `r` is a fraction of the
+/// smaller canvas dimension in braille dots, so circles stay
+/// round in cells (cell ~1:2, its 2x4 dots are ~square).
+///
+/// `path` is the captured GPUI `PathBuilder` form (#172):
+/// `points` is one flattened subpath in *source* units (GPUI px,
+/// or percent values 0..=100), `view_w`/`view_h` the source
+/// viewport those points were authored in (percent: 100x100;
+/// px: the path bounding box, origin already subtracted).
+/// Render maps the viewport into the cell box with one uniform
+/// scale, contain + center (letterbox) in braille dot space —
+/// never independent x/y stretch, which would distort geometry
+/// in a wide pane. `fill` selects scanline fill vs stroke;
+/// `width` is stroke width in source units (scaled uniformly).
+/// `closed` joins the last point back to the first (stroke).
 ///
 /// Serialised forms:
 /// ```json
@@ -133,12 +141,16 @@ pub struct UiNode {
 /// { "type": "circle", "cx": 0.5, "cy": 0.5, "r": 0.45, "fg": "#39ff14" }
 /// { "type": "rect",   "x": 0.1, "y": 0.1, "w": 0.8, "h": 0.8 }
 /// { "type": "points", "points": [[0.2, 0.8], [0.8, 0.8]] }
+/// { "type": "path",   "points": [[0, 0], [100, 0]], "view_w": 100, "view_h": 100 }
 /// ```
-/// Unknown shape types are ignored at render (degrade, not crash),
-/// like unknown node kinds.
+/// `fg` is `#rrggbb`; absent = the canvas node's `fg`, else the
+/// terminal default. A braille cell carries one foreground
+/// color, so where shapes share a cell the last shape painted
+/// wins that cell's color. Unknown shape types are ignored at
+/// render (degrade, not crash), like unknown node kinds.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CanvasShape {
-    /// line | circle | rect | points
+    /// line | circle | rect | points | path
     #[serde(rename = "type", default)]
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -165,12 +177,27 @@ pub struct CanvasShape {
     pub w: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub h: Option<f64>,
-    /// `[x, y]` pairs for `points`.
+    /// `[x, y]` pairs for `points` (normalized) / `path`
+    /// (source units, see above).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub points: Vec<[f64; 2]>,
     /// Foreground color, `#rrggbb`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fg: Option<String>,
+    /// `path`: fill the subpath instead of stroking it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fill: bool,
+    /// `path`: stroke joins last point back to first.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub closed: bool,
+    /// `path`: stroke width in source units.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
+    /// `path`: source viewport size the points live in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_w: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_h: Option<f64>,
 }
 
 impl CanvasShape {
@@ -198,6 +225,16 @@ impl CanvasShape {
     pub fn points(points: Vec<[f64; 2]>) -> Self {
         CanvasShape { kind: "points".into(), points, ..Default::default() }
     }
+    /// One captured PathBuilder subpath in source units (#172).
+    pub fn path(points: Vec<[f64; 2]>, view_w: f64, view_h: f64) -> Self {
+        CanvasShape {
+            kind: "path".into(),
+            points,
+            view_w: Some(view_w),
+            view_h: Some(view_h),
+            ..Default::default()
+        }
+    }
     pub fn fg(mut self, fg: impl Into<String>) -> Self {
         self.fg = Some(fg.into());
         self
@@ -207,6 +244,7 @@ impl CanvasShape {
         [
             self.x1, self.y1, self.x2, self.y2, self.cx, self.cy,
             self.r, self.x, self.y, self.w, self.h,
+            self.width, self.view_w, self.view_h,
         ]
         .into_iter()
         .flatten()
@@ -556,7 +594,7 @@ impl UiNode {
                 }
                 if shape.points.len() > MAX_CANVAS_POINTS {
                     return Err(format!(
-                        "mod: canvas points shape over {MAX_CANVAS_POINTS} points (rejected, #82)"
+                        "mod: canvas shape over {MAX_CANVAS_POINTS} points (rejected, #82)"
                     ));
                 }
                 // Finite only: NaN/inf would poison the dot
@@ -565,6 +603,14 @@ impl UiNode {
                 if shape.coords().any(|v| !v.is_finite()) {
                     return Err(
                         "mod: canvas shape coordinate is not finite (rejected, #82)".into(),
+                    );
+                }
+                if shape.width.is_some_and(|v| v < 0.0)
+                    || shape.view_w.is_some_and(|v| v < 0.0)
+                    || shape.view_h.is_some_and(|v| v < 0.0)
+                {
+                    return Err(
+                        "mod: canvas path width/viewport is negative (rejected, #82)".into(),
                     );
                 }
             }

@@ -3,7 +3,13 @@
 // normalized coords (x right, y down, 0..1), per-shape fg,
 // explicit height in rows. canvas is NOT an upstream GPUI API:
 // herdr-app mods draw with PathBuilder/paint_path, which route B
-// will auto-route onto this same backend. Note normalized x/y
+// auto-routes onto this same backend (mods/example-paint).
+// Which example do you want? This one (A) is the beautiful
+// path: declarative per-shape color, normalized coords,
+// aspect-corrected circles, predictable height/title — finer
+// control in cells, preferred for new hr-native mods.
+// example-paint (B) is the convenient path: upstream-shaped,
+// so herdr-app mods port unchanged. Note normalized x/y
 // stretch with the pane; only the circle radius is aspect-
 // corrected (fraction of the smaller dot dimension), so the
 // sun stays round at any pane size while lines/rects stretch.

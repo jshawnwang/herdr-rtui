@@ -813,7 +813,16 @@ Host modules:
   nodes render as a visible placeholder. `canvas(shapes, {height})`
   is an rtui extension (not herdr-app API): line/circle/rect/points
   shapes in normalized 0..1 coords (y down), per-shape `fg`, drawn
-  in braille; see `mods/example-canvas/`.
+  in braille; see `mods/example-canvas/`. GPUI `PathBuilder` +
+  `paint_path` (herdr-app vector art) auto-route onto the same
+  canvas, approximated: uniform-scale letterbox, fill + stroke,
+  gradients degrade to their first color; convert-mod reports
+  the limits; see `mods/example-paint/`. Which to use:
+  `paint_path` is the convenient path (upstream-shaped,
+  herdr-app mods port unchanged); `canvas()` is the beautiful
+  path (declarative per-shape color, aspect-corrected circles,
+  predictable height/title, finer control in cells) — new
+  hr-native mods wanting beauty/control prefer `canvas()`.
 - `"gpui-kit"`, `"gpui-base"`, `"gpui"` — herdr-app compat aliases
   (fluent builders, `View`, `cx`, components). See below.
 

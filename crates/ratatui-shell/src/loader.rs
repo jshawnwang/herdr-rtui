@@ -357,6 +357,19 @@ if (typeof globalThis.localStorage === "undefined") {
     if (Array.isArray(n)) { n.forEach((x) => addChild(t, x)); return; }
     if (t.type === "button" && n.type === "text" && !t.text) { t.text = n.text; return; }
     if (!Array.isArray(t.children)) t.children = [];
+    // Consecutive paint_path siblings overlay in one canvas
+    // node (#172): upstream paints face + hands into the same
+    // element; stacking them as separate flex rows would
+    // misplace every part after the first. Percent paths
+    // share the 100x100 viewport, so they align exactly; px
+    // paths keep their own bbox viewport inside the shared
+    // box (relative position approximate — documented limit).
+    const last = t.children[t.children.length - 1];
+    if (n.__rtui_paint && last && last.__rtui_paint
+        && Array.isArray(last.shapes) && Array.isArray(n.shapes)) {
+      last.shapes = last.shapes.concat(n.shapes).slice(0, 512);
+      return;
+    }
     t.children.push(inherit(t, n));
   };
   const styleKids = (t) => {
@@ -446,6 +459,13 @@ if (typeof globalThis.localStorage === "undefined") {
         }
       }
     },
+    // div().paint_path(path, bg): append the captured canvas
+    // node as a child (#172; window.paint_path is the usual form).
+    paint_path: (t, path, bg) => {
+      if (typeof globalThis.__rtui_paint_path === "function") {
+        addChild(t, globalThis.__rtui_paint_path(path, bg));
+      }
+    },
     // Known gpui methods with no cell equivalent: deliberate
     // no-ops (the converter lists them as approximated / not
     // supported). Handlers other than on_click are not called.
@@ -512,13 +532,9 @@ if (typeof globalThis.localStorage === "undefined") {
   const kids = (children) => {
     if (children === undefined || children === null) return [];
     const arr = Array.isArray(children) ? children : [children];
-    const out = [];
-    for (const c of arr) {
-      const n = normalize(c);
-      if (Array.isArray(n)) out.push(...n);
-      else if (n !== null) out.push(n);
-    }
-    return out;
+    const holder = { type: "div", children: [] };
+    for (const c of arr) addChild(holder, c);
+    return holder.children;
   };
   const container = (kind) => (children, o = {}) => {
     if (children && typeof children === "object" && !Array.isArray(children)
@@ -567,12 +583,13 @@ if (typeof globalThis.localStorage === "undefined") {
     fluent({ type: "table", rows: (rows || []).map((r) => r.map(String)), ...o });
   // canvas(shapes, {height, title, fg, bg}) — rtui extension,
   // NOT an upstream GPUI API (herdr-app mods draw with
-  // PathBuilder/paint_path; route B auto-routes those onto this
-  // backend). Shapes use normalized coords, x right / y down,
-  // 0..1: {type:"line",x1,y1,x2,y2,fg} {type:"circle",cx,cy,r,fg}
-  // {type:"rect",x,y,w,h,fg} {type:"points",points:[[x,y],...],fg}.
-  // Rendered as braille (2x4 dots/cell); r is a fraction of the
-  // smaller dot dimension so circles stay round.
+  // PathBuilder/paint_path, auto-routed onto this same node
+  // kind as "path" shapes, #172). Shapes use normalized
+  // coords, x right / y down, 0..1: {type:"line",x1,y1,x2,y2,fg}
+  // {type:"circle",cx,cy,r,fg} {type:"rect",x,y,w,h,fg}
+  // {type:"points",points:[[x,y],...],fg}. Rendered as braille
+  // (2x4 dots/cell); r is a fraction of the smaller dot
+  // dimension so circles stay round.
   globalThis.canvas = (shapes, o = {}) =>
     fluent({ type: "canvas", shapes: Array.isArray(shapes) ? shapes : [], ...o });
   globalThis.svg = (path) => globalThis.text("[svg: " + String(path) + "]");
@@ -780,30 +797,294 @@ if (typeof globalThis.localStorage === "undefined") {
     }
     return fluent({ type: "v_flex", children: kids.flat ? kids.flat() : kids });
   };
-  // Vector painting (machine-add/sheet-tabs/win98): no cell
-  // equivalent; build() returns an inert path, paint_path an
-  // empty div, gradients/checkerboards degrade to nothing.
-  const pathChain = () => new Proxy({}, {
-    get: (_t, prop) => {
-      if (prop === "build") return () => ({ __rtui_path: true });
-      if (prop === "then") return undefined;
-      return () => pathChain();
-    },
-  });
+  // Vector painting (#172): GPUI PathBuilder/paint_path captured
+  // as data in the UiNode tree and rasterized host-side as
+  // braille (see CanvasShape "path" in lib.rs / path_dots in
+  // render.rs). Commands record into subpaths; curves flatten
+  // here (24 segments); paint_path returns a canvas node at
+  // that spot in the tree. Coordinates may be px numbers or
+  // percent strings ("50%"); percent paths keep a 100x100
+  // viewport, px paths use their bounding box as viewport.
+  // Background gradients/checkerboards degrade to their first
+  // color (solid). Caps mirror the host (#82): 512 subpaths,
+  // 4096 points per subpath; excess is dropped, never thrown.
+  const NAMED_COLORS = {
+    black: "#000000", white: "#ffffff", red: "#ff0000",
+    green: "#008000", blue: "#0000ff", yellow: "#ffff00",
+    cyan: "#00ffff", magenta: "#ff00ff", gray: "#808080",
+    grey: "#808080", orange: "#ffa500", purple: "#800080",
+    pink: "#ffc0cb", transparent: null,
+  };
+  const colorOf = (v, depth = 0) => {
+    if (v === null || v === undefined || depth > 4) return null;
+    if (typeof v === "string") {
+      const s = v.trim().toLowerCase();
+      if (/^#[0-9a-f]{3,8}$/.test(s)) return s;
+      if (s in NAMED_COLORS) return NAMED_COLORS[s];
+      const rgb = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(s);
+      if (rgb) {
+        const hex = (n) => Math.min(255, Number(n)).toString(16).padStart(2, "0");
+        return "#" + hex(rgb[1]) + hex(rgb[2]) + hex(rgb[3]);
+      }
+      return null;
+    }
+    if (typeof v === "number" && Number.isFinite(v)) {
+      return "#" + (v & 0xffffff).toString(16).padStart(6, "0");
+    }
+    if (Array.isArray(v)) {
+      for (const item of v) {
+        const c = colorOf(item, depth + 1);
+        if (c) return c;
+      }
+      return null;
+    }
+    if (typeof v === "object") {
+      for (const key of ["__rtui_bg", "color", "solid", "fill", "stop", "value"]) {
+        if (key in v) {
+          const c = colorOf(v[key], depth + 1);
+          if (c) return c;
+        }
+      }
+      if (["r", "g", "b"].every((k) => typeof v[k] === "number")) {
+        const hex = (n) => Math.max(0, Math.min(255, Math.round(n)))
+          .toString(16).padStart(2, "0");
+        // GPUI Rgba channels are 0..1 floats; >1 means 0..255.
+        const scale = Math.max(v.r, v.g, v.b) <= 1 ? 255 : 1;
+        return "#" + hex(v.r * scale) + hex(v.g * scale) + hex(v.b * scale);
+      }
+    }
+    return null;
+  };
+  const coordOf = (v) => {
+    if (typeof v === "number") return { v, pct: false };
+    if (typeof v === "string") {
+      const s = v.trim();
+      if (s.endsWith("%")) return { v: parseFloat(s), pct: true };
+      return { v: parseFloat(s), pct: false }; // "10px" / "10"
+    }
+    if (v && typeof v === "object") {
+      if ("value" in v) {
+        const inner = coordOf(v.value);
+        return { v: inner.v, pct: inner.pct || v.unit === "%" || v.percent === true };
+      }
+      if ("percent" in v) return { v: Number(v.percent), pct: true };
+      if ("px" in v) return { v: Number(v.px), pct: false };
+    }
+    return { v: Number(v), pct: false };
+  };
+  const pointOf = (a, b) => {
+    let x, y;
+    if (Array.isArray(a)) { [x, y] = a; }
+    else if (a && typeof a === "object" && ("x" in a || "y" in a)) {
+      x = a.x; y = a.y;
+    } else { x = a; y = b; }
+    const cx = coordOf(x), cy = coordOf(y);
+    if (!Number.isFinite(cx.v) || !Number.isFinite(cy.v)) return null;
+    return { x: cx.v, y: cy.v, pct: cx.pct || cy.pct };
+  };
+  const pointsOf = (args) => {
+    // (x, y, x, y, ...) | ({x,y}, {x,y}) | ([x,y], [x,y])
+    const out = [];
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a && typeof a === "object") {
+        const p = pointOf(a);
+        if (p) out.push(p);
+      } else if (i + 1 < args.length) {
+        const p = pointOf(a, args[i + 1]);
+        if (p) out.push(p);
+        i++;
+      }
+    }
+    return out;
+  };
+  const makePath = (mode, widthArg) => {
+    const width = (() => {
+      const w = widthArg && typeof widthArg === "object"
+        ? (widthArg.width ?? widthArg.stroke_width)
+        : widthArg;
+      const n = coordOf(w).v;
+      return Number.isFinite(n) && n > 0 ? n : null;
+    })();
+    const state = { mode, width, percent: false, subpaths: [], cur: null };
+    const push = (p) => {
+      if (!p) return;
+      if (p.pct) state.percent = true;
+      if (!state.cur) {
+        if (state.subpaths.length >= 512) return;
+        state.cur = { points: [], closed: false };
+        state.subpaths.push(state.cur);
+      }
+      if (state.cur.points.length < 4096) {
+        state.cur.points.push([p.x, p.y]);
+      }
+    };
+    const current = () => {
+      const pts = state.cur && state.cur.points;
+      return pts && pts.length ? { x: pts[pts.length - 1][0], y: pts[pts.length - 1][1] } : null;
+    };
+    const flattenQuad = (c, end) => {
+      const start = current() || c;
+      for (let i = 1; i <= 24; i++) {
+        const t = i / 24, u = 1 - t;
+        push({ x: u * u * start.x + 2 * u * t * c.x + t * t * end.x,
+               y: u * u * start.y + 2 * u * t * c.y + t * t * end.y,
+               pct: c.pct || end.pct });
+      }
+    };
+    const flattenCubic = (c1, c2, end) => {
+      const start = current() || c1;
+      for (let i = 1; i <= 24; i++) {
+        const t = i / 24, u = 1 - t;
+        push({ x: u*u*u*start.x + 3*u*u*t*c1.x + 3*u*t*t*c2.x + t*t*t*end.x,
+               y: u*u*u*start.y + 3*u*u*t*c1.y + 3*u*t*t*c2.y + t*t*t*end.y,
+               pct: c1.pct || c2.pct || end.pct });
+      }
+    };
+    const polygon = (pts, closed) => {
+      state.cur = null;
+      for (const p of pts) push(p);
+      if (state.cur) state.cur.closed = closed !== false;
+      state.cur = null;
+      return proxy;
+    };
+    const api = {
+      move_to: (...args) => { state.cur = null; push(pointsOf(args)[0]); return proxy; },
+      line_to: (...args) => { for (const p of pointsOf(args)) push(p); return proxy; },
+      curve_to: (...args) => {
+        const [c, end] = pointsOf(args);
+        if (c && end) flattenQuad(c, end);
+        return proxy;
+      },
+      quad_to: (...args) => api.curve_to(...args),
+      quadratic_curve_to: (...args) => api.curve_to(...args),
+      cubic_to: (...args) => {
+        const [c1, c2, end] = pointsOf(args);
+        if (c1 && c2 && end) flattenCubic(c1, c2, end);
+        return proxy;
+      },
+      cubic_bezier_to: (...args) => api.cubic_to(...args),
+      cubic_curve_to: (...args) => api.cubic_to(...args),
+      bezier_to: (...args) => api.cubic_to(...args),
+      close: () => {
+        if (state.cur) state.cur.closed = true;
+        state.cur = null;
+        return proxy;
+      },
+      close_path: () => api.close(),
+      add_polygon: (pts, closed) => polygon(
+        (Array.isArray(pts) ? pts : []).map((p) => pointOf(p)).filter(Boolean),
+        closed),
+      add_circle: (cx, cy, r) => {
+        const c = pointOf(cx, cy);
+        const radius = coordOf(r).v;
+        if (!c || !Number.isFinite(radius)) return proxy;
+        const pts = [];
+        for (let i = 0; i < 48; i++) {
+          const a = (i / 48) * Math.PI * 2;
+          pts.push({ x: c.x + Math.cos(a) * radius, y: c.y + Math.sin(a) * radius, pct: c.pct });
+        }
+        return polygon(pts, true);
+      },
+      add_ellipse: (cx, cy, rx, ry) => {
+        const c = pointOf(cx, cy);
+        const [a, b] = [coordOf(rx).v, coordOf(ry).v];
+        if (!c || !Number.isFinite(a) || !Number.isFinite(b)) return proxy;
+        const pts = [];
+        for (let i = 0; i < 48; i++) {
+          const t = (i / 48) * Math.PI * 2;
+          pts.push({ x: c.x + Math.cos(t) * a, y: c.y + Math.sin(t) * b, pct: c.pct });
+        }
+        return polygon(pts, true);
+      },
+      add_rect: (x, y, w, h) => {
+        const o = pointOf(x, y);
+        const [ww, hh] = [coordOf(w).v, coordOf(h).v];
+        if (!o || !Number.isFinite(ww) || !Number.isFinite(hh)) return proxy;
+        return polygon([
+          o,
+          { x: o.x + ww, y: o.y, pct: o.pct },
+          { x: o.x + ww, y: o.y + hh, pct: o.pct },
+          { x: o.x, y: o.y + hh, pct: o.pct },
+        ], true);
+      },
+      rect: (...args) => api.add_rect(...args),
+      build: () => ({
+        __rtui_path: true,
+        mode: state.mode,
+        width: state.width,
+        percent: state.percent,
+        subpaths: state.subpaths
+          .filter((sp) => sp.points.length > 0)
+          .map((sp) => ({ points: sp.points.map((p) => [...p]), closed: sp.closed })),
+      }),
+    };
+    const proxy = new Proxy(api, {
+      get(t, prop) {
+        if (typeof prop !== "string") return undefined;
+        if (prop in t) return t[prop];
+        if (prop === "then") return undefined;
+        // Unknown builder verb: no-op, keep the chain alive.
+        return () => proxy;
+      },
+    });
+    return proxy;
+  };
   globalThis.PathBuilder = {
-    fill: () => pathChain(),
-    stroke: () => pathChain(),
-    new: () => pathChain(),
+    fill: () => makePath("fill"),
+    stroke: (width) => makePath("stroke", width),
+    new: (mode, width) => makePath(
+      mode === "stroke" || (mode && mode.stroke !== undefined) ? "stroke" : "fill",
+      width ?? (mode && mode.stroke)),
   };
   globalThis.Background = {
-    linear_gradient: () => ({ __rtui_bg: "gradient" }),
-    checkerboard: () => ({ __rtui_bg: "checkerboard" }),
-    solid: (c) => ({ __rtui_bg: String(c) }),
+    // Gradients/checkerboards degrade to the first color.
+    linear_gradient: (_angle, ...stops) => ({ __rtui_bg: colorOf(stops) }),
+    checkerboard: (a, _b, _size) => ({ __rtui_bg: colorOf(a) }),
+    solid: (c) => ({ __rtui_bg: colorOf(c) ?? String(c) }),
   };
+  const paintPath = (path, background) => {
+    const data = path && typeof path.build === "function" ? path.build() : path;
+    const subpaths = (data && data.subpaths) || [];
+    const fg = colorOf(background);
+    if (!subpaths.length) return fluent({ type: "canvas", shapes: [], __rtui_paint: true });
+    // One viewport for the whole path, so subpaths keep their
+    // relative geometry. Separate paint_path calls each get
+    // their own node/viewport (relative position between calls
+    // is not preserved — documented limitation, #172).
+    let viewW = 100, viewH = 100, originX = 0, originY = 0;
+    if (!data.percent) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const sp of subpaths) {
+        for (const [x, y] of sp.points) {
+          minX = Math.min(minX, x); minY = Math.min(minY, y);
+          maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+        }
+      }
+      originX = minX; originY = minY;
+      viewW = maxX - minX; viewH = maxY - minY;
+    }
+    const shapes = subpaths.slice(0, 512).map((sp) => ({
+      type: "path",
+      points: sp.points.slice(0, 4096)
+        .map(([x, y]) => [x - originX, y - originY]),
+      fill: data.mode !== "stroke",
+      closed: !!sp.closed,
+      ...(data.mode === "stroke"
+        ? { width: data.width ?? 1 }
+        : {}),
+      view_w: viewW,
+      view_h: viewH,
+      ...(fg ? { fg } : {}),
+    }));
+    return fluent({ type: "canvas", shapes, __rtui_paint: true, ...(fg ? { fg } : {}) });
+  };
+  globalThis.paint_path = paintPath;
+  globalThis.__rtui_paint_path = paintPath;
   if (typeof globalThis.window === "undefined") {
-    globalThis.window = {
-      paint_path: () => fluent({ type: "div", children: [] }),
-    };
+    globalThis.window = { paint_path: paintPath };
+  } else if (typeof globalThis.window.paint_path !== "function") {
+    globalThis.window.paint_path = paintPath;
   }
 })();
 "##;
@@ -1335,6 +1616,7 @@ export const uniform_list = globalThis.uniform_list;
 export const table = globalThis.table;
 export const pty_pane = globalThis.pty_pane;
 export const canvas = globalThis.canvas;
+export const paint_path = globalThis.paint_path;
 export const svg = globalThis.svg;
 export const image = globalThis.image;
 export const sleep = globalThis.sleep;
@@ -1372,7 +1654,8 @@ export const SliderIndicator = globalThis.SliderIndicator;
 export const Select = globalThis.Select;
 export const NumberInput = globalThis.NumberInput;
 export default { v_flex, h_flex, div, text, paragraph, button, list,
-  uniform_list, table, pty_pane, canvas, svg, image, sleep, View, cx, platform,
+  uniform_list, table, pty_pane, canvas, paint_path, svg, image, sleep,
+  View, cx, platform,
   Button, Link, Checkbox, Switch, Tabs, Tab, Progress, TextView,
   InputState, Input, EditorState, Editor, ScrollHandle, Scrollbar,
   v_virtual_list, PathBuilder, Background, Popup, HoverCard, Popover,
@@ -3722,5 +4005,74 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("not supported"), "{e}");
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn pathbuilder_clock_fixture_captures_percent_and_px() {
+        // Deterministic PathBuilder clock (#172): percent fill
+        // face (curve), px stroke hands, gradient degrades to
+        // its first stop. Zero mod-code changes from the
+        // upstream shape.
+        let n = parse_mod_source(
+            "import { v_flex, PathBuilder, Background } from \"gpui-kit\";\n\
+             const face = PathBuilder.fill()\n\
+               .move_to(\"50%\", \"5%\")\n\
+               .curve_to(\"95%\", \"5%\", \"95%\", \"50%\")\n\
+               .curve_to(\"95%\", \"95%\", \"50%\", \"95%\")\n\
+               .curve_to(\"5%\", \"95%\", \"5%\", \"50%\")\n\
+               .curve_to(\"5%\", \"5%\", \"50%\", \"5%\")\n\
+               .close().build();\n\
+             const hands = PathBuilder.stroke(3)\n\
+               .move_to(50, 50).line_to(50, 15)\n\
+               .move_to(50, 50).line_to(75, 60).build();\n\
+             export default v_flex()\n\
+               .child(window.paint_path(face,\n\
+                 Background.linear_gradient(90, \"#39ff14\", \"#000000\")))\n\
+               .child(window.paint_path(hands, Background.solid(\"#ff0000\")));",
+        )
+        .unwrap();
+        // Consecutive paint_path siblings overlay in ONE
+        // canvas node (face + hands), not stacked rows.
+        assert_eq!(n.children.len(), 1, "{n:?}");
+        let face = &n.children[0];
+        assert_eq!(face.kind, "canvas");
+        assert_eq!(face.shapes.len(), 3, "face + 2 hand subpaths");
+        let s = &face.shapes[0];
+        assert_eq!(s.kind, "path");
+        assert!(s.fill && s.closed, "fill+closed: {s:?}");
+        assert_eq!(s.view_w, Some(100.0));
+        assert_eq!(s.view_h, Some(100.0));
+        assert_eq!(s.fg.as_deref(), Some("#39ff14"), "gradient first stop");
+        assert!(s.points.len() > 50, "curves flattened: {}", s.points.len());
+        let h = &face.shapes[1];
+        assert!(!h.fill, "stroke");
+        assert_eq!(h.width, Some(3.0));
+        assert_eq!(h.fg.as_deref(), Some("#ff0000"));
+        // px viewport = bounding box of the whole path
+        // (x 50..75, y 15..60), origin subtracted.
+        assert_eq!(h.view_w, Some(25.0));
+        assert_eq!(h.view_h, Some(45.0));
+        assert_eq!(h.points[0], [0.0, 35.0]);
+        assert_eq!(face.shapes[2].points[1], [25.0, 45.0]);
+        assert!(n.validate().is_ok());
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn pathbuilder_caps_and_unknown_verbs_degrade() {
+        // Unknown builder verbs no-op; point cap truncates
+        // instead of rejecting the whole mod.
+        let n = parse_mod_source(
+            "import { PathBuilder } from \"gpui-kit\";\n\
+             const pts = Array.from({length: 5000}, (_, i) => [i % 100, i % 50]);\n\
+             const b = PathBuilder.stroke(2).wobble(1, 2).add_polygon(pts, false);\n\
+             export default window.paint_path(b.build(), \"#00d4ff\");",
+        )
+        .unwrap();
+        assert_eq!(n.kind, "canvas");
+        assert_eq!(n.shapes[0].points.len(), 4096, "point cap");
+        assert_eq!(n.shapes[0].fg.as_deref(), Some("#00d4ff"));
+        assert!(n.validate().is_ok());
     }
 }
