@@ -32,9 +32,9 @@ Merge rule: **squash merge, CI green, PR references the issue**
 The owner (shawn111) works with agents in the browser, logged in.
 For hr repo work, just run it — do not ask for approval first:
 
-- **Muse details:** side-chat topology (one side chat per PR,
-  topic side chats, main-chat coordination) and Muse evidence /
-  handoff conventions live in `docs/Agents/MUSE.md`.
+- **Muse details:** side-chat use (separate topics, no forced
+  per-PR chat) and Muse evidence / handoff conventions live in
+  `docs/Agents/MUSE.md`.
 - **Browser mode, auto-run.** Apply changes, open PRs, watch CI,
   and squash-merge when green, without waiting for a yes. Ask only
   when a product decision is genuinely the owner's (scope, UX
