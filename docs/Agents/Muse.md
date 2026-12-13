@@ -97,6 +97,100 @@ internet. Browser and VM divide the work:
   unknown scripts, pasted commands) is not: inspect first, and
   never put secrets in chat, files, casts, or PR bodies.
 
+## Real testing on the VM (live hc + a real agent TUI)
+
+Demo proof never upgrades a live claim (AGENTS.md). For agent-TUI
+claims (e.g. OpenCode), run the real stack on the VM: real
+`herdr-core`, real agent, real `herdr-rtui` — in that order, so a
+failure is attributable to one layer.
+
+Setup, isolated per topic (never share a checkout with another
+chat): fresh clone under `~/workspace/hr-<topic>/`, plus `home/`,
+`project/` (throwaway git repo with a unique marker file), and
+`evidence/` beside it. Pin versions and record them with the hr
+commit (e.g. `opencode-ai@1.19.6` via a local npm prefix, not
+global; bundled/pinned `hc`). Build hr from current `main`.
+
+Environment traps, all hit in practice:
+
+- Source an `env.sh` that sets `HOME`, `XDG_*`,
+  `HERDR_RTUI_HOME`, `HC_SESSION`, and `PATH` from one absolute
+  `ROOT`. After overriding `HOME`, `~` points into the sandbox —
+  use absolute paths everywhere after that, or commands silently
+  run in the wrong directory.
+- `HC_SESSION` must be short (e.g. `oc1`): the socket path under a
+  deep sandbox `HOME` exceeds the ~107-byte unix-socket limit and
+  hc refuses with a usage error naming the length.
+- Free-tier agent models can be exhausted ("Free usage exceeded,
+  retrying in 21h") and `opencode run` then hangs with no output
+  instead of failing. Always wrap agent runs in `timeout -k`, and
+  check the agent TUI screen (`hc read <t> --lines 0`) for the
+  real reason before blaming hr. A prompt round-trip needs a
+  working provider; render/input/status checks do not.
+
+Sequence:
+
+1. Baseline without hr: agent `--version`, model list, then
+   `hc run --bg --name <t> --cwd <project> <agent> -m <model>`,
+   `hc ls`, `hc read <t> --lines 0`. Note `cols`/`rows` from
+   `hc get` (bg terminals default to 200x120) and `status`
+   (agents may report `null`; hr can only surface what hc knows).
+2. hr read path: `--check --no-config` (must say hc connected and
+   list the terminal), then `--snapshot --no-config`. Grep the
+   snapshot for text that is on the agent screen (from step 1) —
+   a blank pane with rc=0 is a FAIL, not a pass.
+3. hr interactive: drive the live TUI in a PTY (adapt
+   `scripts/record-cast.py`, live not demo, fixed size), focus the
+   pane, and type through hr's own keys — `hc send` bypasses the
+   input path under test. A local slash command (e.g. `/models`)
+   proves input without needing inference. Verify the effect with
+   `hc read --lines 0`, quit hr, and confirm the agent survives in
+   hc and hr can reattach.
+4. Working state: send a real prompt only with a working
+   provider. While it works, capture `hc ls`/`hc get` status and
+   an hr snapshot; compare hr's badge against hc's truth.
+   Known hazard: `terminal.read` with `lines > 0` asks hc to
+   stitch history above an alt-screen; while an agent is working
+   that can take ~25s, far past hr's read deadline, so the pane
+   shows "read failed". `lines: 0` (screen only) returns in
+   milliseconds. Measure both before claiming a read bug is fixed.
+5. Geometry: a 200x120 agent screen centers its UI around
+   line 50+, column 65+. A pane showing the top-left region is
+   blank even when every read succeeds. Snapshot evidence must
+   show the agent's actual UI text, not just hr chrome.
+
+Evidence: upload the PTY cast to asciinema.org (the `asciinema`
+CLI in a venv works unlinked; uploads expire in 7 days) and link
+it with a timestamp, plus snapshots, `hc` JSON, versions/commit,
+and an explicit `UNVERIFIED:` list. Clean up only your named
+terminal (`hc kill`/`hc rm`); never stop a core other chats use.
+
+Multi-agent, no sign-in: agents are useful test fixtures even
+unauthenticated. OpenCode (free tier exhausted) + Antigravity
+CLI `agy` (not signed in) + a shell, three live terminals in one
+hc session, exercised: per-agent screen geometry (centered vs
+top-left anchored), status badges (agy reports
+`status {state: blocked, kind: auth}` and hr surfaces
+`[blocked]` + blocked count; OpenCode reports `status: null`),
+and j/k pane switching with each pane rendering its own agent.
+Drive the PTY across all panes and grep the capture for each
+agent's marker text and zero `read failed`. A model reply is
+the only thing sign-in/provider adds; say so as `UNVERIFIED:`
+instead of blocking the whole test on auth.
+
+Agent fixture matrix (2026-12-13, no sign-in, one hc session,
+all rendered in hr with zero read-failed): OpenCode 1.19.6
+(centered UI, status null), Antigravity agy 1.5.30 (blocked/auth),
+Codex 0.177.4 (sign-in menu, status null; the VM image's bundled
+codex was an incomplete alpha stub — install the packaged CLI),
+Claude Code 2.1.346 (onboarding theme picker, status null; first
+launch can exit on a proxy timeout, retry), Gemini CLI 0.73.0
+(folder-trust dialog, status null, title reports Ready), Qwen
+Code 0.29.10 (blocked/auth, Connect a Provider). Status badges
+only appear for agents that report status to hc (agy, qwen);
+absence is agent/hc-side, not an hr rendering bug. Install each
+agent into a local prefix beside the sandbox, never global.
+
 ## Evidence the human can read
 
 - **TUI behavior:** upload the asciinema cast to asciinema.org
