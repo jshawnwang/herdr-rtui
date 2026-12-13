@@ -371,6 +371,7 @@ MOD_MARKERS = {
     "example-async": ["clock:", "ticks:", "t3 shell"],
     "example-clock": ["local time", "uptime", "ticks"],
     "example-canvas": ["canvas scene", "line/circle/rect/points", "ticks"],
+    "example-paint": ["paint scene", "PathBuilder + paint_path", "ticks"],
     "example-compat": ["herdr-app style", "3 agent(s)", "[ Count (click me) ]"],
     "example-counter": ["counter", "0 click(s)", "[ reset ]"],
     "example-flowchart": ["[ Prompt", "Blocked?", "release pipeline"],
