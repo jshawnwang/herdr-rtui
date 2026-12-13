@@ -231,8 +231,15 @@ pub fn read_file(ctx: &WorkspaceContext, path: &str) -> Result<Value, String> {
     }
     let canon = ctx.resolve_guarded(path)?;
     let meta = std::fs::metadata(&canon).map_err(|e| format!("{path}: {e}"))?;
-    if meta.is_dir() {
-        return Err(format!("{path}: is a directory"));
+    // Reject non-regular files before opening: opening a FIFO with no
+    // writer blocks indefinitely (hanging the host), and devices/sockets
+    // are not readable workspace files either (#107).
+    if !meta.is_file() {
+        return Err(if meta.is_dir() {
+            format!("{path}: is a directory")
+        } else {
+            format!("{path}: not a regular file")
+        });
     }
     let mut buf = Vec::new();
     std::fs::File::open(&canon)
@@ -657,6 +664,30 @@ fn demo_diff(path: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_file_rejects_non_regular_files() {
+        let (dir, ctx) = temp_ctx();
+        // Directories keep their specific error.
+        let err = read_file(&ctx, "src").unwrap_err();
+        assert!(err.contains("is a directory"), "{err}");
+        // A FIFO must be rejected before opening: opening one with no
+        // writer would block indefinitely and hang the host (#107).
+        #[cfg(unix)]
+        {
+            let fifo = dir.join("pipe");
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if made {
+                let err = read_file(&ctx, "pipe").unwrap_err();
+                assert!(err.contains("not a regular file"), "{err}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn temp_ctx() -> (PathBuf, WorkspaceContext) {
         let dir = std::env::temp_dir().join(format!(
