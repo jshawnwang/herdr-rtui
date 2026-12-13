@@ -477,8 +477,10 @@ bar; Ctrl+C/y re-copy a selection, Esc clears it; Shift+drag is
 your terminal's own selection fallback where OSC 52 is off).
 
 How it talks to hc, honestly: this is **read polling, not attach
-streaming**. The host polls `terminal.read {terminal, lines: 100}`
-about once a second for the selected terminal and submits whole
+streaming**. The host polls `terminal.read {terminal, lines: 0}`
+(screen only — asking for history lines makes hc stitch
+alt-screen scrollback, ~25 s while an agent works, #74) about
+once a second for the selected terminal and submits whole
 lines with `terminal.send {terminal, text}` (off the UI thread;
 hc may wait for a person's draft or ~3 s of quiet before
 delivering, and refuses a blocked program). That matches the
@@ -489,7 +491,11 @@ framed connection, DATA frames carrying terminal bytes), but
 rendering it needs a VT emulator / cell buffer, which this
 client does not have yet; that is the honest next step for a
 true attach pane, along with resize (RESIZE frames) and
-scrollback beyond what `terminal.read` returns. In demo mode
+scrollback beyond what `terminal.read` returns. Until then the
+pane crops a larger-than-pane screen to its content (#74): it
+follows the tail for shells/streaming, and shows the densest
+window, dedented, for a centered agent UI (a 200x120 hc
+terminal would otherwise render as blank screen). In demo mode
 the pane shows clearly-labelled simulated output and submitted
 lines echo into it, so the interaction is testable offline.
 

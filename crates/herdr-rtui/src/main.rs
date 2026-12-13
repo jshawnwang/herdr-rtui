@@ -3009,11 +3009,21 @@ fn draw(
             } else {
                 (inner, None)
             };
+            // Content-cropped window (#74): a 200x120 agent
+            // screen centers its UI far from the tail, so the
+            // plain tail window renders blank. pane_window
+            // follows the tail for shells/streaming and crops
+            // to the densest window for centered agent TUIs.
             let lines: Vec<Line> = term
                 .map(|t| {
-                    let keep = output_rows.height as usize;
-                    let start = output_len.saturating_sub(keep);
-                    t.output[start..output_len].iter().map(|l| Line::from(l.clone())).collect()
+                    ratatui_shell::pane_window(
+                        &t.output[..output_len],
+                        output_rows.height as usize,
+                        output_rows.width as usize,
+                    )
+                    .into_iter()
+                    .map(Line::from)
+                    .collect()
                 })
                 .unwrap_or_default();
             f.render_widget(Paragraph::new(lines), output_rows);
