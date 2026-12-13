@@ -58,7 +58,8 @@ presets: Herdr / Terminals / Code / Board / Pasture / 1998) · agent skill: `her
 ([skills/herdr-rtui/SKILL.md](skills/herdr-rtui/SKILL.md)) ·
 `herdr-rtui --help` for grouped flags and examples.
 
-Status: **v0.2.8.** Sidebar + mod panel with Zellij-style connected
+Status: **v0.2.8.** Sidebar + terminal by default (no mod pane until
+one is enabled, docked right by manifest `place`/`size`, #195), Zellij-style connected
 borders, tab bar, and status bar; ES module imports for mods, a PTY
 pane, async mods, live updates via `events.subscribe`, a gpui-shell
 compatibility layer for herdr-app-style mods, a `convert-mod` tool
@@ -88,7 +89,7 @@ and [feature tour](docs/user-guide.md#feature-tour-step-by-step).
 ```
 crates/ratatui-shell/   declarative UiNode tree -> Ratatui cells,
                         QuickJS mod loader (quickjs-jit + stdlib, same revs as herdr-app), hot reload
-crates/herdr-rtui/      the binary: sidebar + mod panel + status bar,
+crates/herdr-rtui/      the binary: sidebar + terminal + optional mod dock,
                         hc socket adapter with demo fallback
 crates/convert-mod/     herdr-app mod -> ratatui-shell mod converter
                         + supported/converted/approximated/not-supported report
@@ -493,11 +494,14 @@ delivered until raw attach); plain Tab cycles focus in
 Sidebar/Mod only; `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc`/
 `prefix+Enter` move focus, `prefix+g` toggles locked,
 `prefix+m` opens the mod picker (bundled + installed mods,
-type to filter, Enter switches without restart),
+type to filter, Enter opens the mod docked by its manifest
+`place`/`size` — right split by default; the None row or
+re-selecting the current mod closes it),
 `prefix+L` (`prefix+shift+l`) cycles layouts (six bundled
 presets + rtui-home `layouts/*.json`, root look + referenced
-mod, session-only; `prefix+l` stays focus-right, plain
-Ctrl+L stays with the program),
+mod docked by its place — layout presets are `place: main`
+and fill the main area; session-only; `prefix+l` stays
+focus-right, plain Ctrl+L stays with the program),
 typing edits a line buffer, Enter submits the line,
 Ctrl+B q (`prefix+q`) quits; plain q does not. Mouse click focuses a pane; sidebar click selects.
 Mouse: click mod buttons; left-drag selects text over the frame
@@ -594,7 +598,8 @@ with herdr-app's palettes, `{light, dark}` pairs with
 named `layout`'s root theme/colors (a bundled preset name
 or rtui-home `layouts/<name>.json`, rtui-home shadows the
 preset), default `mod` (name or
-path; else the first docked mod discovered in the rtui home; herdr-app-home mods are import-only, never auto-run — #132),
+path; docked at startup — without it no mod pane shows, and a
+merely discovered installed mod does not auto-open; herdr-app-home mods are import-only, never auto-run — #132), `mod_sizes` (per-mod dock size saved by resize),
 `session`/`socket` for hc, `sidebar_width`, `prefix`,
 `border_style`/`padding` (below), and
 `hotkeys` enable/disable/remap (below). `keys.json` bindings
@@ -623,7 +628,7 @@ values are reported in `--check` and fall back to rounded).
 Border colors come from theme `colors`: `border` (unfocused)
 and `border_focus` (focused; defaults to `accent`). Margins
 are tight by default: 0 outer margin, no double borders
-(sidebar, mod panel, and flush mod panes share border lines;
+(sidebar, terminal, docked mod, and flush mod panes share border lines;
 a mod's `gap > 0` keeps its authored spacing), 0 vertical
 padding. `"padding": 0 | 1 | 2` (or `--padding <n>`) adds that
 many horizontal cells inside pane borders if you want air.
@@ -637,7 +642,7 @@ same file/format — see the audit table in the user guide.
 Not applied (recognized, reported): fonts/font sizes, sounds,
 zoom, terminal metrics/opacity/scroll speed, clipboard,
 telemetry, updates, worktrees, layout structure itself (rtui
-has one sidebar + mod panel surface, not herdr-app's layout
+has one sidebar + terminal + optional mod dock surface, not herdr-app's layout
 tree), programs.json. Legacy herdr's `~/.config/herdr/config.toml`
 is **not** parsed — its hotkeys ship as a mod instead.
 

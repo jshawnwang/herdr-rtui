@@ -5,8 +5,10 @@ Copies the binary into a temp dir with `mods/` symlinked
 beside it (the archive/unkernel layout, so bundled discovery
 sees the shipped layout mods), runs --demo in a PTY, then:
 prefix+L cycles to the first layout (1998), prefix+L again
-to board, prefix+l still focus-right, prefix+? help lists
-Shift+l, Esc closes help, prefix+q quits. Settings file
+to board (both place:main presets fill the main area, #195
+dock), prefix+l still focus-right, prefix+? help lists
+Shift+l, Esc closes help, picker None closes the layout mod
+back to the no-mod frame, prefix+q quits. Settings file
 must be untouched (session-only switch).
 
 Usage: python3 scripts/test-layout-switch-pty.py [binary] [cast]
@@ -117,21 +119,25 @@ def send(data, wait=0.9):
 
 # Wait for the first frame before sending keys (#151 lesson).
 deadline = time.time() + 10
-while b"mod:" not in segment and time.time() < deadline:
+while b"demo" not in segment and time.time() < deadline:
     drain(0.2)
 drain(0.6)
-take_segment()
+first = take_segment()
 check("tui starts", proc.poll() is None)
+check("default frame has no mod pane (#195)",
+      "mod:" not in first and "demo" in first)
 
 send(b"\x02L")  # prefix+L: first layout in cycle order
 text = resize()
 check("prefix+L switches to 1998",
-      "layout: 1998" in text and "1998 — herdr-rtui" in text)
+      "layout: 1998" in text and "1998 — herdr-rtui" in text
+      and "(layout-1998 main)" in text)
 
 send(b"\x02L")  # prefix+L again: next layout
 text = resize()
 check("prefix+L again switches to board",
-      "layout: board" in text and "Board — agents by status" in text)
+      "layout: board" in text and "Board — agents by status" in text
+      and "(layout-board main)" in text)
 
 text = send(b"\x02l")  # prefix+l: spatial focus, not layout
 check("prefix+l stays focus-right",
@@ -142,6 +148,15 @@ text = resize()
 check("help lists Shift+l switch layout",
       "Shift+l" in text and "switch layout" in text)
 send(b"\x1b")  # Esc closes help
+
+send(b"\x02m")  # prefix+m picker; None row preselected
+text = resize()
+check("picker None row after layout switch",
+      "(none — close mod)" in text)
+send(b"\r")  # Enter on None: close the layout mod
+text = resize()
+check("picker None closes layout mod (#195)",
+      "mod closed: layout-board" in text and "mod:" not in text)
 
 saved = json.loads(settings.read_text())
 check("session-only: settings untouched",

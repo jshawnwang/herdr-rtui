@@ -99,9 +99,11 @@ reported in `--check`, fall back to rounded; colors via
 `colors.border` / `colors.border_focus`, focus defaults to accent),
 `show_tab_bar` / `show_status_bar` (Zellij-style top tab bar /
 bottom mode-help bar, default true; CLI `--no-tab-bar` /
-`--no-status-bar`), `main_split` (0 = one-line mod strip default,
-15-80 = mod pane % of main height, 100 = mod fills main; `{`/`}`
-resize), `layout_version` (written by resize persistence),
+`--no-status-bar`), `mod_sizes` (per-mod dock cells saved by
+`{`/`}`/drag resize; no mod pane by default, enabling a mod docks
+it by manifest place/size), legacy `main_split` (reported ignored
+in --check since #195, never reinterpreted), `layout_version`
+(written by resize persistence, currently 3),
 `auto_launch_hc` (default true; CLI `--no-auto-launch`), `hc_path`.
 `sidebar_width` clamps 16-60 (default 22). Adjacent panes share border lines with tee
 junctions (`├┤┬┴┼`) when gap/padding are 0.
@@ -202,7 +204,7 @@ rtui; see `docs/compat-test-report.md`.
 lines); `pty_pane("t1")`, `pty_pane({terminal, scroll})` pin/scroll.
 Keys: `j`/`k`/arrows select, `Enter` focus, typing + `Enter` submits a
 whole line via `terminal.send` (paste+Enter, may wait seconds, refuses
-blocked programs), `prefix+Esc` unfocus (Pane Esc is the program's, never quits), `prefix+m` mod picker (bundled+installed, filter, Enter switches, Shift+S set default), `prefix+L` (`prefix+shift+l`) cycle layout (bundled presets + rtui-home layouts, session-only; `prefix+l` focus-right, plain Ctrl+L is the program's), `r` refresh, `Ctrl+B q` (`prefix+q`) quits; plain `q` does not.
+blocked programs), `prefix+Esc` unfocus (Pane Esc is the program's, never quits), `prefix+m` mod picker (bundled+installed, filter, Enter opens docked by place/size, None/re-select closes, Shift+S set default), `prefix+L` (`prefix+shift+l`) cycle layout (bundled presets + rtui-home layouts, referenced mod docked by place — presets place:main fill main; session-only; `prefix+l` focus-right, plain Ctrl+L is the program's), `r` refresh, `Ctrl+B q` (`prefix+q`) quits; plain `q` does not.
 No raw keystrokes; no attach/VT streaming yet. Live sidebar updates
 via `events.subscribe` when connected; demo never subscribes.
 

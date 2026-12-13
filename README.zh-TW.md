@@ -56,7 +56,8 @@ agent skill：`herdr-rtui --skill`
 （[skills/herdr-rtui/SKILL.md](skills/herdr-rtui/SKILL.md)）·
 `herdr-rtui --help` 可看分組旗標與範例。
 
-狀態：**v0.2.8。** 側邊欄 + mod 面板，採 Zellij 風格的連通邊框、
+狀態：**v0.2.8。** 預設側邊欄 + 終端機（啟用 mod 前不顯示 mod 面板；
+啟用後依 manifest `place`/`size` dock 在右側，#195），採 Zellij 風格的連通邊框、
 分頁列與狀態列；mods 支援 ES module imports、PTY pane、async mods、
 透過 `events.subscribe` 的即時更新、給 herdr-app 風格 mods 的
 gpui-shell 相容層、會報告 supported / converted /
@@ -84,7 +85,7 @@ socket 回應時，側邊欄資料是 demo 資料並會如此標示。每個功�
 ```
 crates/ratatui-shell/   declarative UiNode tree -> Ratatui cells,
                         QuickJS mod loader (quickjs-jit + stdlib, same revs as herdr-app), hot reload
-crates/herdr-rtui/      the binary: sidebar + mod panel + status bar,
+crates/herdr-rtui/      the binary: sidebar + terminal + optional mod dock,
                         hc socket adapter with demo fallback
 crates/convert-mod/     herdr-app mod -> ratatui-shell mod converter
                         + supported/converted/approximated/not-supported report
@@ -476,10 +477,11 @@ Tab/Shift-Tab/Esc 屬於程式（保留，raw attach 前不遞送）；
 plain Tab 只在 Sidebar/Mod 循環 focus；`prefix+Tab`/
 `prefix+h/j/k/l`/`prefix+Esc`/`prefix+Enter` 移動 focus，
 `prefix+g` 切換 locked，`prefix+m` 開啟 mod picker
-（bundled + installed mods，打字篩選，Enter 直接切換不用重啟），
+（bundled + installed mods，打字篩選，Enter 依 manifest `place`/`size` 開啟 mod 並 dock——預設右側分割；None 列或重選目前 mod 則關閉），
 `prefix+L`（`prefix+shift+l`）循環切換 layout（六個 bundled
 preset + rtui home 的 `layouts/*.json`，root look + 引用的
-mod，只限本次 session；`prefix+l` 仍是 focus-right，單獨
+mod 依其 place dock——layout preset 是 `place: main`，填滿
+main area；只限本次 session；`prefix+l` 仍是 focus-right，單獨
 Ctrl+L 仍屬於程式），打字編輯行緩衝、Enter 送出行、
 Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。滑鼠點擊聚焦 pane；
 點擊側邊欄選取。滑鼠：點擊 mod 按鈕；左拖在畫面上選取
@@ -572,7 +574,7 @@ herdrdev/herdr-app master 驗證：`src/settings.rs`、
 （accent/background/foreground/chrome/selection/border/dim）、
 具名 `layout` 的 root theme/colors（bundled preset 名稱或
 rtui home 的 `layouts/<name>.json`，rtui home 覆蓋 preset）、預設 `mod`（名稱或
-路徑；否則 rtui home 發現的第一個 docked mod；herdr-app home 的 mods 僅供 import，永不自動執行 — #132）、
+路徑；啟動時 dock——沒有它就不顯示 mod 面板，僅被發現的 installed mod 不會自動開啟；herdr-app home 的 mods 僅供 import，永不自動執行 — #132）、`mod_sizes`（resize 保存的 per-mod dock 尺寸）、
 `session`/`socket` 給 hc、`sidebar_width`、`prefix`、
 `border_style`/`padding`（下方）、以及 `hotkeys`
 啟用／停用／remap（下方）。`keys.json` 中 command 有
@@ -599,7 +601,7 @@ pill、按鍵提示、終端機數），以及一個連通的 pane frame
 fallback 到 rounded）。邊框顏色來自 theme `colors`：
 `border`（未聚焦）與 `border_focus`（聚焦；預設
 `accent`）。Margins 預設緊湊：0 外 margin、無雙邊框
-（側邊欄、mod 面板與 flush mod panes 共用邊框線；
+（側邊欄、終端機、docked mod 與 flush mod panes 共用邊框線；
 mod 的 `gap > 0` 保留其作者間距）、0 垂直 padding。
 `"padding": 0 | 1 | 2`（或 `--padding <n>`）在 pane
 邊框內加那麼多水平格，若你想要空氣。`border_style`
@@ -613,7 +615,7 @@ mod 的 `gap > 0` 保留其作者間距）、0 垂直 padding。
 未套用（已辨識、會報告）：fonts/字型大小、sounds、
 zoom、terminal metrics/opacity/scroll speed、clipboard、
 telemetry、updates、worktrees、版面結構本身（rtui 是
-一個側邊欄 + mod 面板介面，不是 herdr-app 的版面樹）、
+一個側邊欄 + 終端機 + 可選 mod dock 介面，不是 herdr-app 的版面樹）、
 programs.json。舊版 herdr 的 `~/.config/herdr/config.toml`
 **不**解析——它的熱鍵改以 mod 形式提供。
 

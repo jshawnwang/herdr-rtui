@@ -4,9 +4,10 @@
 Copies the binary into a temp dir with `mods/` symlinked
 beside it (the archive/unkernel layout, so bundled discovery
 sees the shipped mods), runs --demo in a PTY, then:
-prefix+m opens the picker, typing "clock" filters, Enter
-switches to example-clock without restart, reopen + Esc
-cancels, reopen + Shift+S sets the default mod in
+default frame has no mod pane (#195), prefix+m opens the
+picker (None row first), typing "clock" filters, Enter docks
+example-clock right without restart, re-selecting it toggles
+it off, reopen + Shift+S sets the default mod in
 settings.json, prefix+q quits.
 
 Usage: python3 scripts/test-mod-picker-pty.py [path-to-herdr-rtui]
@@ -115,15 +116,18 @@ def send(data, wait=0.9):
 
 # Wait for the first frame before sending keys (#151 lesson).
 deadline = time.time() + 10
-while b"mod:" not in segment and time.time() < deadline:
+while b"terminal:" not in segment and time.time() < deadline:
     drain(0.2)
 drain(0.6)
 take_segment()
 check("tui starts", proc.poll() is None)
+text = resize()
+check("default frame no mod pane", "mod:" not in text and "terminal:" in text)
 
 send(b"\x02m")  # prefix+m
 text = resize()
-check("picker opens", "mods — switch without restart" in text
+check("picker opens", "mods — open docked, None closes" in text
+      and "(none — close mod)" in text
       and "Bundled" in text and "example-clock" in text)
 
 send(b"clock")
@@ -134,20 +138,27 @@ check("filter narrows to clock", "filter: clock" in text
 
 send(b"\r", 1.2)
 text = resize()
-check("enter switches to example-clock",
+check("enter docks example-clock right",
       "local time" in text
       and re.search(r"\b\d{2}:\d{2}:\d{2}\b", text) is not None,
       "(digital time visible)")
 
 text = send(b"\x02m")
 check("picker reopens on clock", "example-clock ●" in text)
-send(b"\x1b")
+# Re-selecting the current mod toggles it off (#195).
+send(b"\r", 1.2)
 text = resize()
-check("esc cancels, clock stays",
-      "mods — switch" not in text and "local time" in text)
-
+check("re-select toggles clock off",
+      "mod:" not in text and "local time" not in text
+      and "terminal:" in text)
+# Reopen it for the Shift+S default check.
 send(b"\x02m")
 send(b"clock")
+send(b"\r", 1.2)
+text = resize()
+check("clock docks again", "local time" in text)
+
+send(b"\x02m")
 text = send(b"S")
 saved = json.loads(settings.read_text())
 check("shift+s sets default",
@@ -173,7 +184,7 @@ with CAST.open("w") as f:
     f.write(json.dumps({
         "version": 2, "width": 120, "height": 30,
         "timestamp": int(started),
-        "title": "herdr-rtui mod picker prefix+m (demo, refs #175)",
+        "title": "herdr-rtui mod picker dock/toggle prefix+m (demo, refs #195)",
         "env": {"TERM": "xterm-256color"},
     }) + "\n")
     for event in cast_events:

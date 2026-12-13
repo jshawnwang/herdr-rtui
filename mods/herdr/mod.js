@@ -1,7 +1,7 @@
-// herdr — the DEFAULT mod (#112). Not an example/tour: a
-// functional dashboard. The one-line strip (default layout)
-// shows live status; expand with } for agents + keys.
-// The terminal pane below is the one place you type (#68).
+// herdr — functional dashboard mod (#112/#195). Not shown
+// by default: open it from the picker (prefix+m) or with
+// --mod herdr; it docks right (52 cols) beside the terminal.
+// The terminal pane is the one place you type (#68).
 import { agents, terminals, machines, live, source, prefix } from "herdr";
 import { v_flex, h_flex, text, paragraph, table, button } from "ratatui-shell";
 
@@ -19,7 +19,7 @@ export default function render() {
       ...rows.map((a) => [a.title, a.status, a.space_name || a.space || "main"]),
     ]),
     paragraph(
-      "Click a terminal (left) or the pane below, type, Enter sends. " +
+      "Click a terminal (left) or the terminal pane, type, Enter sends. " +
       `${p} then: c new tab · n/p switch tab · b sidebar · ? help · i report issue · q quit`
     ),
     // Report issue is host-handled ("report_issue", like

@@ -5,6 +5,9 @@
 ### Added
 - Layout switching (#194): `prefix+L` (`prefix+shift+l`) cycles layouts without restart — the six bundled presets (embedded in the binary) plus rtui-home `layouts/*.json` (`main` first, then alphabetical, wrapping; rtui-home shadows a preset), applying the root theme/colors and switching to the referenced mod; load failure keeps the old layout/mod/palette. Session-only, settings.json untouched. Upstream parity: `layout.switch` command in keys.json (upstream `ctrl-shift-l` works as written, `layout.switch:<name>` for a named layout); hr still ships no chord defaults, `prefix+l` stays spatial focus-right, plain Ctrl+L stays with the program. Settings `layout` may now name a bundled preset directly.
 
+### Changed
+- Default layout: no mod strip (#195). The default frame is sidebar + terminal at full main height (hc-live/demo status stays in the tab bar); enabling a mod — picker `prefix+m`, explicit `--mod`, a settings `"mod"` default, or `prefix+L` switching to a layout whose referenced mod docks by its place (layout presets are `place: main` and fill the main area) — docks it by manifest `place`/`size`: right split at `size` columns by default (example-clock 32), `bottom`/`left`/`top` on that side, `main` replaces the main area (layout presets), `none` shows no pane. The picker gains a `(none — close mod)` row; re-selecting the current mod toggles it off, restoring the full-width terminal. Opening a non-focusable mod does not steal typing; `prefix+h`/`l` moves terminal ↔ right dock. `{`/`}` and separator drag resize the dock, saved per mod in settings `mod_sizes`. A side dock shrinks so the terminal keeps 40 columns, falling back to a bottom split only when even a 24-column dock would squeeze it. Legacy `main_split` is reported ignored in `--check`, never reinterpreted. The `herdr` dashboard is now a normal openable mod (`place: right`, 52 cols) instead of an always-on strip.
+
 ## 0.2.8 — 2026-12-13
 
 ### Added

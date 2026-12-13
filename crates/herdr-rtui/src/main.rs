@@ -14,7 +14,7 @@
 //! ("refresh" / "quit" actions); left-drag selects text over
 //! the rendered frame and copies it on release via OSC 52
 //! (Ctrl+C / y re-copy a selection, Esc clears it). Dragging a
-//! pane separator resizes instead (sidebar width / main split,
+//! pane separator resizes instead (sidebar width / mod dock,
 //! persisted to settings.json; [ ] and { } are the keyboard
 //! fallback). Mod file
 //! hot-reloads; mods read
@@ -85,7 +85,7 @@ const EMBEDDED_EXAMPLE_MOD: &str = r#"export default {
   "children": [
     { "type": "text", "text": "herdr — default dashboard (embedded)" },
     { "type": "paragraph", "text": "No mods/herdr/ found next to the binary or in a config home; showing the embedded default. prefix+Tab focus, Enter terminal, prefix+Esc back, prefix+m mods." },
-    { "type": "paragraph", "text": "The terminal pane below is where you type: click a terminal (left) or that pane, type, Enter sends." }
+    { "type": "paragraph", "text": "The terminal pane is where you type: click a terminal (left) or that pane, type, Enter sends." }
   ]
 };"#;
 
@@ -208,8 +208,10 @@ buttons; left-drag selects text
 and copies on release (OSC 52), Ctrl+C/y re-copy a selection,
 Esc clears it. Shift+drag uses your terminal's own selection
 where supported. Drag a pane separator to resize (sidebar /
-main split, saved to settings.json); [ ] and { } resize from
-the keyboard. Mod hot-reloads on save.
+mod dock, saved to settings.json); [ ] and { } resize from
+the keyboard. No mod pane by default: prefix+m opens a mod
+docked by its manifest place/size (right split by default),
+None or re-selecting it closes it. Mod hot-reloads on save.
 
 EXAMPLES:
   herdr-rtui --demo
@@ -317,6 +319,50 @@ impl Args {
                 PathBuf::from("mods/herdr/mod.js (embedded)")
             }
         }
+    }
+
+    /// Initial dock layout (#195): no mod pane by default.
+    /// An explicit `--mod` or a settings `"mod"` default is
+    /// the user enabling a mod, so it docks by its manifest
+    /// place/size (saved `mod_sizes` wins). A merely
+    /// discovered installed mod stays closed until picked.
+    fn initial_layout(&self) -> LayoutState {
+        let enabled = self.mod_path.is_some() || self.cfg.default_mod_explicit;
+        if !enabled {
+            return LayoutState::from_cfg(&self.cfg);
+        }
+        let (name, manifest) = match self.mod_source() {
+            ModSource::File(path) => {
+                let m = config::manifest_for_entry(&path);
+                (mod_short_name(&path), m)
+            }
+            // Embedded dashboard: same dock as mods/herdr.
+            // If the user named a different mod that did not
+            // resolve (e.g. settings "mod" in a bare checkout),
+            // keep their name + default dock instead of
+            // silently relabelling it herdr.
+            ModSource::Embedded => {
+                let named = self
+                    .mod_path
+                    .as_ref()
+                    .or(self.cfg.default_mod.as_ref())
+                    .map(|p| mod_short_name(p))
+                    .filter(|n| n != "herdr" && n != "mod");
+                match named {
+                    Some(name) => (name, config::ModInfo::default()),
+                    None => (
+                        "herdr".to_string(),
+                        config::ModInfo {
+                            place: Some("right".into()),
+                            size: Some(52.0),
+                            focusable: true,
+                            ..Default::default()
+                        },
+                    ),
+                }
+            }
+        };
+        LayoutState::docked(&self.cfg, &name, &manifest)
     }
 
     fn watcher(&self, data: HerdrData) -> Result<ModWatcher, String> {
@@ -628,6 +674,8 @@ impl TabState {
 /// or an entry (index into `ModPicker::filtered`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PickerRow {
+    /// "(none — close mod)" row (#195), always first.
+    NoneEntry,
     Header(config::ModSourceKind),
     Entry(usize),
     Empty,
@@ -642,8 +690,14 @@ enum PickerRow {
 struct ModPicker {
     entries: Vec<config::ModInfo>,
     filter: String,
-    /// Index into `filtered()`, not `entries`.
+    /// Choice index: 0 is the None/close row when it is
+    /// visible (filter empty or matching "none"), then the
+    /// `filtered()` entries in order.
     selected: usize,
+    /// Whether a mod is currently enabled (docked or
+    /// place=none); drives the current marker and the
+    /// preselected row.
+    mod_enabled: bool,
     /// First visible row index into `rows()` (scroll window).
     scroll: usize,
     /// Last switch/set-default error, shown in the overlay;
@@ -654,25 +708,45 @@ struct ModPicker {
 }
 
 impl ModPicker {
-    fn new(entries: Vec<config::ModInfo>, current_name: &str) -> Self {
+    fn new(entries: Vec<config::ModInfo>, current_name: &str, mod_enabled: bool) -> Self {
         let mut picker = ModPicker {
             entries,
             filter: String::new(),
             selected: 0,
+            mod_enabled,
             scroll: 0,
             error: None,
             notice: None,
         };
-        // Start on the running mod so Enter is a no-op and
-        // the current marker is in view.
-        if let Some(i) = picker
-            .filtered()
-            .iter()
-            .position(|&ei| picker.entries[ei].name == current_name)
-        {
-            picker.selected = i;
+        // Start on the enabled mod so Enter toggles it off
+        // (#195) and the current marker is in view; with no
+        // mod enabled, start on the None row.
+        if mod_enabled {
+            if let Some(i) = picker
+                .filtered()
+                .iter()
+                .position(|&ei| picker.entries[ei].name == current_name)
+            {
+                picker.selected = i + 1;
+            }
         }
         picker
+    }
+
+    /// The None/close row shows while the filter is empty or
+    /// matches "none"/"close", so filtering to a mod name
+    /// does not leave a stray close row in the way.
+    fn none_visible(&self) -> bool {
+        let f = self.filter.to_lowercase();
+        f.is_empty() || "none".contains(&f) || "close".contains(&f)
+    }
+
+    fn choice_count(&self) -> usize {
+        self.filtered().len() + usize::from(self.none_visible())
+    }
+
+    fn selected_is_none(&self) -> bool {
+        self.none_visible() && self.selected == 0
     }
 
     /// Entry indices matching the filter (case-insensitive
@@ -687,15 +761,19 @@ impl ModPicker {
             .collect()
     }
 
-    /// Display rows: Bundled header + entries, then
-    /// Installed header + entries (empty groups omitted;
-    /// one Empty row when nothing matches).
+    /// Display rows: None/close first (#195), then Bundled
+    /// header + entries, then Installed header + entries
+    /// (empty groups omitted; one Empty row when nothing
+    /// matches and the None row is filtered out).
     fn rows(&self) -> Vec<PickerRow> {
         let filtered = self.filtered();
-        if filtered.is_empty() {
+        if filtered.is_empty() && !self.none_visible() {
             return vec![PickerRow::Empty];
         }
         let mut rows = Vec::new();
+        if self.none_visible() {
+            rows.push(PickerRow::NoneEntry);
+        }
         for source in [config::ModSourceKind::Bundled, config::ModSourceKind::Installed] {
             let group: Vec<usize> = filtered
                 .iter()
@@ -712,13 +790,15 @@ impl ModPicker {
     }
 
     fn selected_entry(&self) -> Option<&config::ModInfo> {
-        self.filtered()
-            .get(self.selected)
-            .map(|&ei| &self.entries[ei])
+        if self.selected_is_none() {
+            return None;
+        }
+        let idx = self.selected - usize::from(self.none_visible());
+        self.filtered().get(idx).map(|&ei| &self.entries[ei])
     }
 
     fn move_sel(&mut self, delta: i32) {
-        let count = self.filtered().len();
+        let count = self.choice_count();
         if count == 0 {
             self.selected = 0;
             return;
@@ -746,10 +826,12 @@ impl ModPicker {
             return;
         }
         let rows = self.rows();
-        let sel_row = rows
-            .iter()
-            .position(|r| *r == PickerRow::Entry(self.selected))
-            .unwrap_or(0);
+        let want = if self.selected_is_none() {
+            PickerRow::NoneEntry
+        } else {
+            PickerRow::Entry(self.selected - usize::from(self.none_visible()))
+        };
+        let sel_row = rows.iter().position(|r| *r == want).unwrap_or(0);
         if sel_row < visible {
             self.scroll = 0;
         } else if sel_row < self.scroll {
@@ -797,6 +879,7 @@ fn draw_picker(
     picker: &ModPicker,
     current_name: &str,
 ) {
+    let mod_enabled = picker.mod_enabled;
     let area = f.area();
     if area.width < 10 || area.height < 5 {
         return;
@@ -836,10 +919,29 @@ fn draw_picker(
                 "  (no mods match — Esc cancels)",
                 dim,
             ))),
+            PickerRow::NoneEntry => {
+                let marker = if picker.selected_is_none() { "▸ " } else { "  " };
+                let current = if mod_enabled { "" } else { " ●" };
+                let text = format!("{marker}(none — close mod){current}");
+                lines.push(Line::from(Span::styled(
+                    text,
+                    if picker.selected_is_none() {
+                        sel_style
+                    } else {
+                        Style::default().fg(color(&cfg.palette.foreground))
+                    },
+                )));
+            }
             PickerRow::Entry(fi) => {
                 let entry = &picker.entries[picker.filtered()[*fi]];
-                let marker = if *fi == picker.selected { "▸ " } else { "  " };
-                let current = if entry.name == current_name { " ●" } else { "" };
+                let chosen = !picker.selected_is_none()
+                    && *fi == picker.selected - usize::from(picker.none_visible());
+                let marker = if chosen { "▸ " } else { "  " };
+                let current = if mod_enabled && entry.name == current_name {
+                    " ●"
+                } else {
+                    ""
+                };
                 let place = entry
                     .place
                     .as_deref()
@@ -855,7 +957,7 @@ fn draw_picker(
                 let text = format!("{marker}{}{current}{place}{broken}", entry.name);
                 lines.push(Line::from(Span::styled(
                     text,
-                    if *fi == picker.selected {
+                    if chosen {
                         sel_style
                     } else {
                         Style::default().fg(color(&cfg.palette.foreground))
@@ -877,17 +979,17 @@ fn draw_picker(
         lines.push(Line::from(Span::styled(notice.clone(), accent)));
     } else {
         lines.push(Line::from(Span::styled(
-            "● = current · click row switches",
+            "● = current · Enter opens, re-select closes",
             dim,
         )));
     }
     lines.push(Line::from(Span::styled(
-        "j/k move · Enter switch · Shift+S set default · Esc cancel",
+        "j/k move · Enter open/close · Shift+S default · Esc cancel",
         dim,
     )));
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" mods — switch without restart ")
+        .title(" mods — open docked, None closes ")
         .border_style(accent)
         .style(
             Style::default()
@@ -1315,13 +1417,13 @@ impl App {
     /// invisible pane). True if focus changed.
     #[cfg(test)]
     fn unfocus(&mut self) -> bool {
-        self.unfocus_to(true)
+        self.unfocus_to(true, true)
     }
     /// #163: start Focus = Pane when a terminal exists,
     /// Sidebar when none (first run / machine selection).
     #[cfg(test)]
     fn start_focus(&mut self, sidebar_visible: bool, count: usize) {
-        self.start_focus_pref(sidebar_visible, count, config::StartFocus::Pane, false);
+        self.start_focus_pref(sidebar_visible, count, config::StartFocus::Pane, false, true);
     }
     /// #163 PR2 settings start_focus/start_locked: Sidebar
     /// start is allowed; locked only ever with Pane focus
@@ -1332,6 +1434,7 @@ impl App {
         count: usize,
         pref: config::StartFocus,
         start_locked: bool,
+        mod_shown: bool,
     ) {
         if count > 0 && pref == config::StartFocus::Pane {
             self.focus_pane = FocusPane::Pane;
@@ -1339,78 +1442,127 @@ impl App {
             self.focus_pane = FocusPane::Sidebar;
         } else if count > 0 {
             self.focus_pane = FocusPane::Pane;
-        } else {
+        } else if mod_shown {
             self.focus_pane = FocusPane::Mod;
+        } else {
+            // Nothing else visible: the (empty) terminal pane.
+            self.focus_pane = FocusPane::Pane;
         }
         self.locked = start_locked && self.focus_pane == FocusPane::Pane;
         self.locked_prefix_since = None;
     }
-    /// #163 spatial focus: h/l across Sidebar <-> Mod <->
-    /// Pane, j/k Mod <-> Pane (and split panes handled by
-    /// the caller, which owns selection). Returns true if
-    /// focus changed; no region in that direction = false.
-    fn focus_spatial(&mut self, dir: FocusDir, sidebar_visible: bool, count: usize) -> bool {
+    /// #163 spatial focus, dock-aware (#195): h/l across
+    /// Sidebar <-> Pane <-> right dock (mirrored for a left
+    /// dock), j/k across Pane <-> bottom/top dock. A hidden
+    /// or place=none mod is skipped entirely; no region in
+    /// that direction = false. `dock` is the effective dock
+    /// (narrow fallback already applied by geometry).
+    fn focus_spatial(
+        &mut self,
+        dir: FocusDir,
+        sidebar_visible: bool,
+        count: usize,
+        dock: ModDock,
+    ) -> bool {
+        use FocusDir::*;
         use FocusPane::*;
-        let next = match (self.focus_pane, dir) {
-            (Pane, FocusDir::Left) => Mod,
-            (Mod, FocusDir::Left) if sidebar_visible => Sidebar,
-            (Sidebar, FocusDir::Right) => Mod,
-            (Mod, FocusDir::Right) if count > 0 => Pane,
-            (Mod, FocusDir::Down) if count > 0 => Pane,
-            (Pane, FocusDir::Up) => Mod,
-            (Sidebar, FocusDir::Down) => Mod,
-            (Mod, FocusDir::Up) if sidebar_visible => Sidebar,
-            (cur, _) => cur,
+        let pane = count > 0;
+        let next = match (dock, self.focus_pane, dir) {
+            // Right dock: Sidebar | Pane | Mod.
+            (ModDock::Right, Pane, Right) => Mod,
+            (ModDock::Right, Mod, Left) if pane => Pane,
+            (ModDock::Right, Pane, Left) if sidebar_visible => Sidebar,
+            (ModDock::Right, Sidebar, Right) if pane => Pane,
+            (ModDock::Right, Sidebar, Right) => Mod,
+            (ModDock::Right, Mod, Left) if sidebar_visible => Sidebar,
+            // Left dock: Sidebar | Mod | Pane.
+            (ModDock::Left, Sidebar, Right) => Mod,
+            (ModDock::Left, Mod, Right) if pane => Pane,
+            (ModDock::Left, Pane, Left) => Mod,
+            (ModDock::Left, Mod, Left) if sidebar_visible => Sidebar,
+            // Bottom dock: Pane over Mod; sidebar spans both.
+            (ModDock::Bottom, Pane, Down) => Mod,
+            (ModDock::Bottom, Mod, Up) if pane => Pane,
+            (ModDock::Bottom, Sidebar, Right) if pane => Pane,
+            (ModDock::Bottom, Sidebar, Right) => Mod,
+            (ModDock::Bottom, Pane, Left) if sidebar_visible => Sidebar,
+            (ModDock::Bottom, Mod, Left) if sidebar_visible => Sidebar,
+            // Top dock: Mod over Pane.
+            (ModDock::Top, Pane, Up) => Mod,
+            (ModDock::Top, Mod, Down) if pane => Pane,
+            (ModDock::Top, Sidebar, Right) if pane => Pane,
+            (ModDock::Top, Sidebar, Right) => Mod,
+            (ModDock::Top, Pane, Left) if sidebar_visible => Sidebar,
+            (ModDock::Top, Mod, Left) if sidebar_visible => Sidebar,
+            // Main-place mod fills the main area (layout
+            // preset; its pty_pane is the Pane).
+            (ModDock::Main, Pane, Left) => Mod,
+            (ModDock::Main, Mod, Right) if pane => Pane,
+            (ModDock::Main, Sidebar, Right) => Mod,
+            (ModDock::Main, Mod, Left) if sidebar_visible => Sidebar,
+            // No mod pane: Sidebar <-> Pane only.
+            (ModDock::Hidden | ModDock::None, Pane, Left) if sidebar_visible => Sidebar,
+            (ModDock::Hidden | ModDock::None, Sidebar, Right) if pane => Pane,
+            (cur_dock, cur, _) => {
+                let _ = cur_dock;
+                cur
+            }
         };
         let changed = next != self.focus_pane;
         self.focus_pane = next;
         changed
     }
-    fn unfocus_to(&mut self, sidebar_visible: bool) -> bool {
+    fn unfocus_to(&mut self, sidebar_visible: bool, mod_shown: bool) -> bool {
         let target = if sidebar_visible {
             FocusPane::Sidebar
-        } else {
+        } else if mod_shown {
             FocusPane::Mod
+        } else {
+            FocusPane::Pane
         };
         let was = self.focus_pane != target;
         self.focus_pane = target;
         was
     }
-    /// Tab / Shift-Tab: cycle sidebar -> mod -> PTY pane.
-    /// With no terminals the PTY pane is skipped; with the
-    /// sidebar hidden (Ctrl+B b) it is skipped too.
+    /// Tab / Shift-Tab: cycle the visible regions in order
+    /// Sidebar -> Mod (only when docked) -> Pane. With no
+    /// terminals the Pane is skipped; with the sidebar
+    /// hidden it is skipped too (#163: plain Tab cycles in
+    /// Sidebar/Mod only; prefix+Tab uses the same cycle).
     #[cfg(test)]
     fn cycle_focus(&mut self, forward: bool, count: usize) {
-        self.cycle_focus_sidebar(forward, count, true)
+        self.cycle_focus_sidebar(forward, count, true, true)
     }
     fn cycle_focus_sidebar(
         &mut self,
         forward: bool,
         count: usize,
         sidebar_visible: bool,
+        mod_shown: bool,
     ) {
         use FocusPane::*;
-        if !sidebar_visible {
-            self.focus_pane = match (self.focus_pane, forward) {
-                (Mod, true) if count > 0 => Pane,
-                (Pane, false) => Mod,
-                (Sidebar, true) => Mod,
-                (Sidebar, false) if count > 0 => Pane,
-                (Sidebar, false) => Mod,
-                (cur, _) => cur,
-            };
+        let mut regions: Vec<FocusPane> = Vec::new();
+        if sidebar_visible {
+            regions.push(Sidebar);
+        }
+        if mod_shown {
+            regions.push(Mod);
+        }
+        if count > 0 {
+            regions.push(Pane);
+        }
+        if regions.is_empty() {
             return;
         }
-        self.focus_pane = match (self.focus_pane, forward) {
-            (Sidebar, true) => Mod,
-            (Mod, true) if count > 0 => Pane,
-            (Mod, true) => Sidebar,
-            (Pane, true) => Sidebar,
-            (Sidebar, false) if count > 0 => Pane,
-            (Sidebar, false) => Mod,
-            (Pane, false) => Mod,
-            (Mod, false) => Sidebar,
+        let pos = regions.iter().position(|r| *r == self.focus_pane);
+        let next = match pos {
+            Some(i) if forward => regions[(i + 1) % regions.len()],
+            Some(i) => regions[(i + regions.len() - 1) % regions.len()],
+            // Focus sat on a now-hidden region: land on the
+            // first visible one instead of staying invisible.
+            None => regions[0],
         };
+        self.focus_pane = next;
     }
     fn cursor_byte(&self) -> usize {
         self.input
@@ -2225,6 +2377,14 @@ fn check(args: &Args) -> Result<(), String> {
     for m in &snap.machines {
         let _ = writeln!(out, "  {} — {}", m.label, m.detail);
     }
+    {
+        let layout = args.initial_layout();
+        let _ = writeln!(
+            out,
+            "mod dock: {} (#195: no mod pane by default; --mod / settings \"mod\" / picker docks by place/size)",
+            layout.dock_label()
+        );
+    }
     let _ = writeln!(out, 
         "mod: {} ({} nodes, root={}, kind={:?}, timers={})",
         mod_path.display(),
@@ -2352,7 +2512,7 @@ fn report_markdown(args: &Args, snap: &hc::Snapshot, home: Option<&str>) -> Stri
         md.push_str(&format!("  - {}\n", redact_home(d, home)));
     }
     md.push_str(&format!(
-        "- config: theme {} border_style {} padding {} tab_bar {} status_bar {} sidebar {} sidebar_width {} main_split {}\n",
+        "- config: theme {} border_style {} padding {} tab_bar {} status_bar {} sidebar {} sidebar_width {} main_split_legacy {}\n",
         cfg.palette.name,
         cfg.border_style.name(),
         cfg.padding,
@@ -2430,42 +2590,178 @@ fn color(hex: &str) -> Color {
     Color::Reset
 }
 
-/// Live pane layout the user can resize with the mouse or
-/// `[` `]` / `{` `}`. Seeded from config; changes persist
-/// back to settings.json (see Config::persist_layout).
+/// Where the enabled mod lives (#195), from its manifest
+/// `place` (upstream herdr-app vocabulary). `Hidden` = no
+/// mod enabled (the default frame: sidebar + terminal only).
+/// `None` = mod enabled with place=none (hotkeys/overlay
+/// style; no pane). `Main` = layout preset replacing the
+/// main area. Left/Top dock on that side of the terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModDock {
+    Hidden,
+    Right,
+    Bottom,
+    Left,
+    Top,
+    Main,
+    None,
+}
+
+impl ModDock {
+    /// Manifest place -> dock. Missing/unknown place docks
+    /// right (terminal stays visible; the picker shows the
+    /// declared place so an unknown value is not silent).
+    fn from_place(place: Option<&str>) -> ModDock {
+        match place {
+            Some("bottom") => ModDock::Bottom,
+            Some("left") => ModDock::Left,
+            Some("top") => ModDock::Top,
+            Some("main") => ModDock::Main,
+            Some("none") => ModDock::None,
+            _ => ModDock::Right,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            ModDock::Hidden => "hidden (no mod enabled)",
+            ModDock::Right => "right",
+            ModDock::Bottom => "bottom",
+            ModDock::Left => "left",
+            ModDock::Top => "top",
+            ModDock::Main => "main",
+            ModDock::None => "none (enabled, no pane)",
+        }
+    }
+    /// A visible mod pane exists (Focus=Mod is reachable).
+    fn shown(self) -> bool {
+        matches!(
+            self,
+            ModDock::Right | ModDock::Bottom | ModDock::Left | ModDock::Top | ModDock::Main
+        )
+    }
+    fn vertical(self) -> bool {
+        matches!(self, ModDock::Right | ModDock::Left)
+    }
+}
+
+/// Terminal minimum width: a right/left dock that would
+/// leave the terminal narrower than this falls back to a
+/// bottom split instead (#195 narrow fallback).
+const MIN_TERMINAL_WIDTH: u16 = 40;
+/// Smallest side dock worth showing; below this a side dock
+/// falls back to the bottom instead of shrinking further.
+const MIN_DOCK_WIDTH: u16 = 24;
+/// Terminal minimum height above a bottom/top dock.
+const MIN_TERMINAL_HEIGHT: u16 = 8;
+/// Fallback bottom-dock height when a side dock does not fit.
+const NARROW_FALLBACK_HEIGHT: u16 = 12;
+
+/// Manifest `size` in cells. Bundled hr mods declare cells
+/// (clock 32, monitor 14); upstream herdr-app declares
+/// pixels (320). Values over 100 are read as pixels at
+/// ~10px per cell so an upstream mod docks at a sane width
+/// instead of swallowing the frame.
+fn dock_size_cells(size: Option<f64>, dock: ModDock) -> u16 {
+    let default = if dock.vertical() { 36 } else { 12 };
+    let raw = size.filter(|v| v.is_finite() && *v > 0.0);
+    let cells = match raw {
+        Some(v) if v > 100.0 => (v / 10.0).round() as u16,
+        Some(v) => v.round() as u16,
+        None => default,
+    };
+    clamp_dock_size(cells, dock)
+}
+
+fn clamp_dock_size(size: u16, dock: ModDock) -> u16 {
+    if dock.vertical() {
+        size.clamp(16, 80)
+    } else {
+        size.clamp(5, 30)
+    }
+}
+
+/// `{` / `}` step (#195): shrink/grow the dock by 2 columns
+/// (side dock) or 1 row (bottom/top), clamped. Hidden,
+/// none and main docks have no separator to resize.
+fn step_dock_size(current: u16, grow: bool, dock: ModDock) -> u16 {
+    let step: i32 = if dock.vertical() { 2 } else { 1 };
+    let next = current as i32 + if grow { step } else { -step };
+    clamp_dock_size(next.max(0) as u16, dock)
+}
+
+/// Live pane layout the user can resize with the mouse or
+/// `[` `]` / `{` `}`. Seeded from config + manifest;
+/// changes persist back to settings.json
+/// (see Config::persist_layout).
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct LayoutState {
     sidebar_width: u16,
-    /// Mod pane size: 0 = one-line strip (#70, default),
-    /// 15..=80 = percent of main height, 100 = no split.
-    main_split: u16,
+    /// Enabled mod's dock (#195); Hidden = default frame.
+    mod_dock: ModDock,
+    /// Dock size in cells: columns for Right/Left, rows for
+    /// Bottom/Top. Unused for Hidden/None/Main.
+    mod_size: u16,
+    /// Enabled mod's short name, for per-mod size persistence.
+    mod_name: Option<String>,
 }
 
 impl LayoutState {
-    #[cfg(test)]
+    /// Default frame (#195): sidebar + terminal, no mod pane.
     fn from_cfg(cfg: &config::Config) -> Self {
-        Self::from_cfg_mod(cfg, false)
-    }
-
-    /// Seed layout; an explicit `--mod <path|name>` means the
-    /// user asked to see that mod, so expand its pane (65%)
-    /// instead of the one-line strip — unless settings saved
-    /// a `main_split` choice, which always wins. Without
-    /// this every example mod looked like a 1-line label.
-    fn from_cfg_mod(cfg: &config::Config, explicit_mod: bool) -> Self {
-        // Normalize stored values into the live ranges so a
-        // size saved on a wider/taller terminal cannot leave
-        // resize stuck in one direction on this frame.
         LayoutState {
             sidebar_width: cfg.sidebar_width.clamp(16, 60),
-            main_split: match cfg.main_split {
-                0 if explicit_mod && !cfg.main_split_explicit => 65,
-                0 => 0,
-                100.. => 100,
-                p => clamp_main_split(p),
-            },
+            mod_dock: ModDock::Hidden,
+            mod_size: 0,
+            mod_name: None,
         }
     }
+
+    /// Dock an enabled mod by manifest place/size; a saved
+    /// per-mod size (`mod_sizes`) wins over the manifest.
+    fn docked(cfg: &config::Config, name: &str, manifest: &config::ModInfo) -> Self {
+        let dock = ModDock::from_place(manifest.place.as_deref());
+        let size = cfg
+            .mod_sizes
+            .get(name)
+            .map(|saved| clamp_dock_size(*saved, dock))
+            .unwrap_or_else(|| dock_size_cells(manifest.size, dock));
+        LayoutState {
+            sidebar_width: cfg.sidebar_width.clamp(16, 60),
+            mod_dock: dock,
+            mod_size: size,
+            mod_name: Some(name.to_string()),
+        }
+    }
+
+    /// Close the mod pane (picker None / re-select toggle):
+    /// back to the full-width terminal. The watcher stays
+    /// loaded so re-opening the same mod is instant, but it
+    /// is no longer enabled (no pane, no mod hotkeys).
+    fn close_mod(&mut self) {
+        self.mod_dock = ModDock::Hidden;
+        self.mod_size = 0;
+        self.mod_name = None;
+    }
+
+    fn mod_shown(&self) -> bool {
+        self.mod_dock.shown()
+    }
+
+    fn dock_label(&self) -> String {
+        match self.mod_dock {
+            ModDock::Hidden | ModDock::None | ModDock::Main => {
+                format!("{} {}", self.mod_name.as_deref().unwrap_or("-"), self.mod_dock.label())
+            }
+            dock => format!(
+                "{} {} {} {}",
+                self.mod_name.as_deref().unwrap_or("-"),
+                dock.label(),
+                self.mod_size,
+                if dock.vertical() { "cols" } else { "rows" }
+            ),
+        }
+    }
+
     /// Bring the stored size in line with what is actually
     /// drawn on this frame (geometry clamps for display).
     fn normalize(&mut self, frame_width: u16) {
@@ -2493,37 +2789,9 @@ fn step_sidebar_width(current: u16, delta: i32, frame_width: u16) -> u16 {
     clamp_sidebar_width((effective + delta).max(0) as u16, frame_width)
 }
 
-/// Split percent clamp while expanded: 15..=80% of the main
-/// height (0 = one-line strip, 100 = closed; both handled
-/// outside this clamp).
-fn clamp_main_split(pct: u16) -> u16 {
-    pct.clamp(15, 80)
-}
-
-/// `{` / `}` step (#70): `}` expands the one-line strip to
-/// 15%, then +5% at a time, past 80% closes the split (mod
-/// fills main); `{` shrinks back down to the strip, and
-/// from closed reopens as the strip.
-fn step_main_split(current: u16, grow: bool) -> u16 {
-    match (current, grow) {
-        (0, true) => 15,
-        (0, false) => 0,
-        (100.., true) => 100,
-        (100.., false) => 0,
-        (p, true) if p >= 80 => 100,
-        (p, true) => clamp_main_split(p + 5),
-        (p, false) if p <= 15 => 0,
-        (p, false) => clamp_main_split(p - 5),
-    }
-}
-
-/// Status-bar label for the split size.
-fn split_label(main_split: u16) -> String {
-    match main_split {
-        0 => "mod 1 line".to_string(),
-        100.. => "split closed".to_string(),
-        p => format!("split {p}%"),
-    }
+/// Status-bar label for the dock size.
+fn dock_label(layout: &LayoutState) -> String {
+    format!("mod {}", layout.dock_label())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2543,11 +2811,19 @@ struct ResizeDrag {
 }
 
 fn start_resize_drag(geo: &Geometry, kind: ResizeKind, x: u16, y: u16) -> ResizeDrag {
-    let sep = match kind {
-        ResizeKind::Sidebar => geo.sidebar.x + geo.sidebar.width.saturating_sub(1),
-        ResizeKind::Split => geo.output.map(|o| o.y).unwrap_or(geo.main.y),
+    let (sep, pointer) = match kind {
+        ResizeKind::Sidebar => (
+            geo.sidebar.x + geo.sidebar.width.saturating_sub(1),
+            x,
+        ),
+        ResizeKind::Split => match geo.dock {
+            ModDock::Right => (geo.main.x, x),
+            ModDock::Left => (geo.main.x + geo.main.width.saturating_sub(1), x),
+            ModDock::Bottom => (geo.main.y, y),
+            ModDock::Top => (geo.main.y + geo.main.height.saturating_sub(1), y),
+            _ => (geo.main.y, y),
+        },
     };
-    let pointer = match kind { ResizeKind::Sidebar => x, ResizeKind::Split => y };
     ResizeDrag { kind, offset: pointer as i32 - sep as i32 }
 }
 
@@ -2559,10 +2835,14 @@ struct Geometry {
     status_bar: ratatui::layout::Rect,
     pane_area: ratatui::layout::Rect,
     sidebar: ratatui::layout::Rect,
-    /// Mod pane (top of the main area when split).
+    /// Mod pane rect; zero-size when no mod pane is shown.
     main: ratatui::layout::Rect,
-    /// Terminal-output pane under the mod pane, when split.
+    /// Terminal-output pane; None only for a main-place mod
+    /// (layout preset fills the main area, pty_pane inside).
     output: Option<ratatui::layout::Rect>,
+    /// Effective dock after the narrow fallback, so focus,
+    /// resize and hit-testing agree with what is drawn.
+    dock: ModDock,
 }
 
 fn pane_geometry(
@@ -2590,7 +2870,7 @@ fn pane_geometry(
             [Constraint::Length(0), Constraint::Min(1)]
         })
         .split(pane_area);
-    // Connected frame: the mod pane overlaps the sidebar's
+    // Connected frame: the main area overlaps the sidebar's
     // right border by one column, sharing that line.
     let bordered = cfg.border_style.border_type().is_some();
     let main_full = if bordered && cfg.sidebar_visible && cols[1].x > pane_area.x {
@@ -2598,29 +2878,82 @@ fn pane_geometry(
     } else {
         cols[1]
     };
-    let (main, output) = if layout.main_split < 100 && main_full.height >= 6 {
-        // #70: main_split 0 = one interior line for the mod
-        // (3 rows incl. borders, sharing the bottom border
-        // with the terminal pane); terminal gets the rest.
-        let top_h = if layout.main_split == 0 {
-            if bordered { 3 } else { 1 }
-        } else {
-            let pct = clamp_main_split(layout.main_split) as u32;
-            (((main_full.height as u32 * pct) + 50) / 100) as u16
-        };
-        let top_h = top_h.clamp(if bordered { 3 } else { 1 }, main_full.height - 3);
-        let main = ratatui::layout::Rect { height: top_h, ..main_full };
-        // Output pane overlaps the mod pane's bottom border by
-        // one row when bordered, so they share that line too.
-        let overlap = if bordered { 1 } else { 0 };
-        let output = ratatui::layout::Rect {
-            y: main_full.y + top_h - overlap,
-            height: main_full.height - top_h + overlap,
-            ..main_full
-        };
-        (main, Some(output))
-    } else {
-        (main_full, None)
+    let overlap = if bordered { 1 } else { 0 };
+    let zero = ratatui::layout::Rect { width: 0, height: 0, ..main_full };
+    // Narrow handling (#195): a side dock first shrinks so
+    // the terminal keeps MIN_TERMINAL_WIDTH; only when even
+    // MIN_DOCK_WIDTH would squeeze the terminal does it fall
+    // back to a bottom split. The saved size is untouched,
+    // so widening the frame restores the declared split.
+    let mut dock = layout.mod_dock;
+    let mut size = layout.mod_size;
+    if dock.vertical() {
+        let fits = main_full
+            .width
+            .saturating_sub(MIN_TERMINAL_WIDTH)
+            .saturating_add(overlap);
+        if clamp_dock_size(size, dock) > fits {
+            if fits >= MIN_DOCK_WIDTH {
+                size = fits;
+            } else if main_full.height >= MIN_TERMINAL_HEIGHT + 4 {
+                dock = ModDock::Bottom;
+                size = NARROW_FALLBACK_HEIGHT;
+            }
+        }
+    }
+    let (main, output) = match dock {
+        ModDock::Hidden | ModDock::None => (zero, Some(main_full)),
+        ModDock::Main => (main_full, None),
+        ModDock::Right => {
+            let w = clamp_dock_size(size, dock)
+                .min(main_full.width.saturating_sub(10).max(3));
+            let main = ratatui::layout::Rect {
+                x: main_full.x + main_full.width - w,
+                width: w,
+                ..main_full
+            };
+            let output = ratatui::layout::Rect {
+                width: main_full.width - w + overlap,
+                ..main_full
+            };
+            (main, Some(output))
+        }
+        ModDock::Left => {
+            let w = clamp_dock_size(size, dock)
+                .min(main_full.width.saturating_sub(10).max(3));
+            let main = ratatui::layout::Rect { width: w, ..main_full };
+            let output = ratatui::layout::Rect {
+                x: main_full.x + w - overlap,
+                width: main_full.width - w + overlap,
+                ..main_full
+            };
+            (main, Some(output))
+        }
+        ModDock::Bottom => {
+            let h = clamp_dock_size(size, dock)
+                .min(main_full.height.saturating_sub(MIN_TERMINAL_HEIGHT).max(3));
+            let main = ratatui::layout::Rect {
+                y: main_full.y + main_full.height - h,
+                height: h,
+                ..main_full
+            };
+            let output = ratatui::layout::Rect {
+                height: main_full.height - h + overlap,
+                ..main_full
+            };
+            (main, Some(output))
+        }
+        ModDock::Top => {
+            let h = clamp_dock_size(size, dock)
+                .min(main_full.height.saturating_sub(MIN_TERMINAL_HEIGHT).max(3));
+            let main = ratatui::layout::Rect { height: h, ..main_full };
+            let output = ratatui::layout::Rect {
+                y: main_full.y + h - overlap,
+                height: main_full.height - h + overlap,
+                ..main_full
+            };
+            (main, Some(output))
+        }
     };
     Geometry {
         tab_bar: rows[0],
@@ -2629,6 +2962,7 @@ fn pane_geometry(
         sidebar: cols[0],
         main,
         output,
+        dock,
     }
 }
 
@@ -2638,14 +2972,30 @@ fn pane_geometry(
 /// meaning (click / text select).
 fn resize_hit(geo: &Geometry, cfg: &config::Config, x: u16, y: u16) -> Option<ResizeKind> {
     let near = |a: u16, b: u16| a.abs_diff(b) <= 1;
-    if let Some(output) = geo.output {
-        if near(y, output.y) && x >= geo.main.x && x < geo.main.x + geo.main.width {
+    let in_pane_y = y >= geo.pane_area.y && y < geo.pane_area.y + geo.pane_area.height;
+    let in_main_x = x >= geo.main.x && x < geo.main.x + geo.main.width;
+    match geo.dock {
+        ModDock::Right if near(x, geo.main.x) && in_pane_y => {
             return Some(ResizeKind::Split);
         }
+        ModDock::Left
+            if near(x, geo.main.x + geo.main.width.saturating_sub(1)) && in_pane_y =>
+        {
+            return Some(ResizeKind::Split);
+        }
+        ModDock::Bottom if near(y, geo.main.y) && in_main_x => {
+            return Some(ResizeKind::Split);
+        }
+        ModDock::Top
+            if near(y, geo.main.y + geo.main.height.saturating_sub(1)) && in_main_x =>
+        {
+            return Some(ResizeKind::Split);
+        }
+        _ => {}
     }
     if cfg.sidebar_visible && geo.sidebar.width > 0 {
         let sep = geo.sidebar.x + geo.sidebar.width - 1;
-        if near(x, sep) && y >= geo.pane_area.y && y < geo.pane_area.y + geo.pane_area.height {
+        if near(x, sep) && in_pane_y {
             return Some(ResizeKind::Sidebar);
         }
     }
@@ -2844,10 +3194,9 @@ fn pane_at(
             return Some((FocusPane::Pane, None));
         }
     }
-    if inside(geo.main) {
-        // Shared sidebar/mod border column counts as the mod
-        // side, so clicking the main pane's left edge focuses
-        // it instead of the sidebar (output handled above).
+    if geo.main.width > 0 && geo.main.height > 0 && inside(geo.main) {
+        // Shared border lines count as the mod side (output
+        // handled above, so the terminal keeps its border).
         return Some((FocusPane::Mod, None));
     }
     if cfg.sidebar_visible && geo.sidebar.width > 0 && inside(geo.sidebar) {
@@ -2872,9 +3221,6 @@ fn pane_at(
             _ => (FocusPane::Sidebar, None),
         });
     }
-    if inside(geo.main) {
-        return Some((FocusPane::Mod, None));
-    }
     None
 }
 
@@ -2892,7 +3238,7 @@ fn selection_bounds(
     };
     let pane = if geo.output.is_some_and(inside) {
         geo.output.unwrap()
-    } else if inside(geo.main) {
+    } else if geo.main.width > 0 && inside(geo.main) {
         geo.main
     } else if cfg.sidebar_visible && inside(geo.sidebar) {
         geo.sidebar
@@ -2934,16 +3280,28 @@ fn apply_resize_drag(
                 clamp_sidebar_width(ex.saturating_sub(geo.pane_area.x) + 1, frame.width);
         }
         ResizeKind::Split => {
-            let total = geo.main.height + geo.output.map(|o| o.height).unwrap_or(0);
-            let total = total.saturating_sub(1).max(1); // shared border row
-            let top = ey.saturating_sub(geo.main.y) + 1;
-            // Dragging up to the strip height (3 rows incl.
-            // borders) collapses back to the one-line mod.
-            layout.main_split = if top <= 3 {
-                0
-            } else {
-                clamp_main_split((((top as u32 * 100) + total as u32 / 2) / total as u32) as u16)
+            // Dock size follows the separator; the effective
+            // dock (incl. narrow fallback) decides the axis.
+            // Resizing a fallback bottom dock saves that
+            // height for the mod (documented in user guide).
+            let size = match geo.dock {
+                ModDock::Right => {
+                    (geo.main.x + geo.main.width).saturating_sub(ex)
+                }
+                ModDock::Left => ex.saturating_sub(geo.main.x) + 1,
+                ModDock::Bottom => {
+                    (geo.main.y + geo.main.height).saturating_sub(ey)
+                }
+                ModDock::Top => ey.saturating_sub(geo.main.y) + 1,
+                _ => layout.mod_size,
             };
+            layout.mod_size = clamp_dock_size(size, geo.dock);
+            if geo.dock == ModDock::Bottom && layout.mod_dock.vertical() {
+                // Narrow fallback resize: remember it as a
+                // bottom height only via mod_size; widening
+                // re-clamps into the side range.
+                layout.mod_size = layout.mod_size.clamp(5, 30);
+            }
         }
     }
 }
@@ -3001,8 +3359,8 @@ fn tab_at(width: u16, app: &App, right_len: usize, x: u16) -> Option<usize> {
 }
 
 /// Default report-issue button in the host chrome: always
-/// visible in the tab bar (no mod needs loading, the one-line
-/// mod strip need not expand), so a user who just hit a bug
+/// visible in the tab bar (no mod needs loading or showing),
+/// so a user who just hit a bug
 /// can file it with diagnostics in one click. Same action as
 /// built-in `prefix+i` / `--report-issue`: copy the prefilled
 /// issue URL + open it; nothing is sent automatically.
@@ -3302,31 +3660,6 @@ fn draw_input_row(
     focused.then_some((area.x + prompt_width as u16 + before_width as u16, area.y))
 }
 
-/// First meaningful text in a mod tree (DFS): text/title,
-/// list items, table cells. Used by the one-line strip (#13),
-/// where rendering the full tree into one row left most mods
-/// blank (their first row is a header/spacer/flex child that
-/// gets zero height).
-fn first_mod_text(node: &ratatui_shell::UiNode) -> Option<String> {
-    let meaningful = |t: &str| {
-        let t = t.trim();
-        t.chars().filter(|c| c.is_alphanumeric()).count() >= 2
-    };
-    for cand in [node.text.as_deref(), node.title.as_deref()].into_iter().flatten() {
-        if meaningful(cand) {
-            return Some(cand.trim().lines().next().unwrap_or("").trim().to_string());
-        }
-    }
-    for item in &node.items {
-        if meaningful(item) { return Some(item.trim().to_string()); }
-    }
-    for row in &node.rows {
-        let joined = row.join(" · ");
-        if meaningful(&joined) { return Some(joined); }
-    }
-    node.children.iter().find_map(first_mod_text)
-}
-
 /// Short mod name for pane titles (#75): the mod directory
 /// name for `mods/<name>/mod.js|main.js`, else the file stem
 /// — never the full path (the path is in `--check`).
@@ -3342,19 +3675,6 @@ fn mod_short_name(path: &std::path::Path) -> String {
     } else {
         name
     }
-}
-
-/// One-line strip summary (#13): "▸ name: first line … } expand".
-fn strip_summary(watcher: &ModWatcher, width: usize) -> String {
-    let name = mod_short_name(&watcher.path);
-    let first = first_mod_text(&watcher.node).unwrap_or_else(|| "mod".into());
-    let hint = "  (} expand)";
-    let mut line = format!("\u{25b8} {name}: {first}");
-    if display_width(&line) + display_width(hint) > width && width > display_width(hint) + 1 {
-        let keep = width - display_width(hint);
-        line = ellipsize(&line, keep);
-    }
-    line + hint
 }
 
 /// Terminal cell width of one char (#108): CJK/fullwidth glyphs take
@@ -3717,8 +4037,8 @@ fn help_sections(
                 g("i", "report issue", &[
                     e("prefix+i", "i", "report issue", "report_issue"),
                 ]),
-                g("m", "mod picker (switch mods)", &[
-                    e("prefix+m", "m", "mod picker (switch mods)", "mod_picker"),
+                g("m", "mod picker (open docked / None closes)", &[
+                    e("prefix+m", "m", "mod picker (open docked / None closes)", "mod_picker"),
                 ]),
                 g("Shift+l", "switch layout (next; session only)", &[
                     e("prefix+shift+l", "Shift+l", "switch layout (next; session only)", "layout_switch"),
@@ -3737,7 +4057,7 @@ fn help_sections(
         section(
             "Resize / mouse".into(),
             vec![
-                g("[ ] / { }", "sidebar width / mod pane height", &[]),
+                g("[ ] / { }", "sidebar width / mod dock size", &[]),
                 g("drag separator", "resize pane (saved)", &[]),
                 g("drag text", "select + copy (OSC 52); Esc clears", &[]),
             ],
@@ -4024,12 +4344,14 @@ fn draw(
     };
     let sidebar_block = pane
         .block(
-            match (snap.live, app.focus_pane) {
-                (true, FocusPane::Pane) => "spaces (hc) [pane focused]",
-                (true, _) => "spaces (hc)",
-                (false, FocusPane::Pane) => "spaces (DEMO) [pane focused]",
-                (false, _) if snap.hc_missing => "spaces (DEMO: no hc)",
-                (false, _) => "spaces (DEMO)",
+            // Focus is the status pill + border accent; the
+            // title stays short enough for the 22-cell sidebar.
+            if snap.live {
+                "spaces (hc)"
+            } else if snap.hc_missing {
+                "spaces (DEMO: no hc)"
+            } else {
+                "spaces (DEMO)"
             },
             app.focus_pane == FocusPane::Sidebar,
         )
@@ -4051,39 +4373,35 @@ fn draw(
     // connected frame with tee junctions, no double borders and
     // no wasted margin. Host padding > 0 is deliberate air and
     // breaks the flush connection on the padded sides.
-    let main_block = pane
-        .block(
-            &format!("mod: {}", mod_short_name(&watcher.path)),
-            app.focus_pane == FocusPane::Mod
-                || (app.focused() && geo.output.is_none()),
-        )
-        .style(Style::default().fg(color(&cfg.palette.foreground)).bg(color(&cfg.palette.background)));
-    let inner = main_block.inner(mod_area);
-    let main_inner = inner;
-    f.render_widget(main_block, mod_area);
-    if layout.main_split == 0 && geo.output.is_some() {
-        // #13: one-line strip — summary, not the full tree
-        // (which rendered blank for most mods at height 1).
-        let summary = strip_summary(watcher, inner.width as usize);
-        f.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                summary,
-                Style::default().fg(color(&cfg.palette.foreground)),
-            ))),
-            inner,
-        );
-    } else if bordered && cfg.padding == 0 {
-        ratatui_shell::render_styled_in_frame(f, inner, mod_area, &watcher.node, hitboxes, &pane);
-    } else {
-        let inner = inner.inner(Margin {
-            horizontal: cfg.padding.min(2),
-            vertical: 0,
-        });
-        ratatui_shell::render_styled(f, inner, &watcher.node, hitboxes, &pane);
+    // #195: no mod pane in the default frame — the mod
+    // block renders only when a mod is docked (zero-size
+    // rect otherwise, terminal takes the full main area).
+    let mut main_inner = ratatui::layout::Rect { width: 0, height: 0, ..mod_area };
+    if mod_area.width > 0 && mod_area.height > 0 {
+        let main_block = pane
+            .block(
+                &format!("mod: {}", mod_short_name(&watcher.path)),
+                app.focus_pane == FocusPane::Mod
+                    || (app.focused() && geo.output.is_none()),
+            )
+            .style(Style::default().fg(color(&cfg.palette.foreground)).bg(color(&cfg.palette.background)));
+        let inner = main_block.inner(mod_area);
+        main_inner = inner;
+        f.render_widget(main_block, mod_area);
+        if bordered && cfg.padding == 0 {
+            ratatui_shell::render_styled_in_frame(f, inner, mod_area, &watcher.node, hitboxes, &pane);
+        } else {
+            let inner = inner.inner(Margin {
+                horizontal: cfg.padding.min(2),
+                vertical: 0,
+            });
+            ratatui_shell::render_styled(f, inner, &watcher.node, hitboxes, &pane);
+        }
     }
-    // Split main area: terminal-output pane under the mod
-    // pane, sharing its bottom border line. Drag that line
-    // (or `{` / `}`) to resize; `}` past 80% closes it.
+    // Terminal-output pane: the full main area by default,
+    // or the area left of/above the mod dock (#195),
+    // sharing the dock's border line. Drag that line (or
+    // `{` / `}`) to resize the dock.
     if let Some(output_area) = geo.output {
         // One terminal pane, or two split sub-panes (#78):
         // previous + new, input in the selected one only.
@@ -4216,6 +4534,43 @@ fn draw(
     // Sidebar/mod shared column (and any other touching
     // borders) become proper ┬/┴/├/┤ junctions.
     ratatui_shell::merge_border_junctions(f.buffer_mut(), pane_area);
+    // Dock separator corners (#195): the shared border cell
+    // is overwritten by the later-drawn pane corner and its
+    // neighbour is a title space, so junction merging cannot
+    // see the tee. Stamp it explicitly.
+    if bordered && geo.main.width > 0 && geo.main.height > 0 {
+        let top = pane_area.y;
+        let bottom = pane_area.y + pane_area.height.saturating_sub(1);
+        let stamps: &[(u16, u16, &str)] = match geo.dock {
+            ModDock::Right => &[(geo.main.x, top, "┬"), (geo.main.x, bottom, "┴")],
+            ModDock::Left => &[
+                (geo.main.x + geo.main.width - 1, top, "┬"),
+                (geo.main.x + geo.main.width - 1, bottom, "┴"),
+            ],
+            ModDock::Bottom => &[
+                (geo.main.x, geo.main.y, "├"),
+                (geo.main.x + geo.main.width - 1, geo.main.y, "┤"),
+            ],
+            ModDock::Top => &[
+                (geo.main.x, geo.main.y + geo.main.height - 1, "├"),
+                (
+                    geo.main.x + geo.main.width - 1,
+                    geo.main.y + geo.main.height - 1,
+                    "┤",
+                ),
+            ],
+            _ => &[],
+        };
+        for (x, y, glyph) in stamps {
+            if *x >= pane_area.x
+                && *x < pane_area.x + pane_area.width
+                && *y >= pane_area.y
+                && *y < pane_area.y + pane_area.height
+            {
+                f.buffer_mut()[(*x, *y)].set_symbol(glyph);
+            }
+        }
+    }
 
     if cfg.show_status_bar {
         // Bottom status/help bar (#163): Focus pill first
@@ -4259,7 +4614,10 @@ fn draw(
                 if app.selected_machine.is_some() {
                     " j/k machine · Enter new · y copy · f filter · m next ".to_string()
                 } else {
-                    format!(" Tab Mod · j/k select · Enter Pane · {pretty} ? help · {pretty} q quit ")
+                    format!(
+                        " Tab {} · j/k select · Enter Pane · {pretty} ? help · {pretty} q quit ",
+                        if layout.mod_shown() { "Mod" } else { "Pane" }
+                    )
                 },
             )
         };
@@ -4339,14 +4697,27 @@ fn draw(
 fn snapshot(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
-    app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked);
+    let layout = args.initial_layout();
+    app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown());
     refresh_output(&mut snap, app.selected);
     let watcher = args.watcher(herdr_data(&snap, &app, &args))?;
-    let backend = ratatui::backend::TestBackend::new(100, 30);
+    // COLUMNS/LINES override the 100x30 snapshot frame (#195:
+    // docked wide mods need a wider frame to prove markers).
+    let env_dim = |name: &str, default: u16, lo: u16, hi: u16| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse::<u16>().ok())
+            .map(|v| v.clamp(lo, hi))
+            .unwrap_or(default)
+    };
+    let backend = ratatui::backend::TestBackend::new(
+        env_dim("COLUMNS", 100, 40, 300),
+        env_dim("LINES", 30, 10, 100),
+    );
     let mut terminal = Terminal::new(backend).map_err(|e| e.to_string())?;
     let mut hitboxes = Vec::new();
     terminal
-        .draw(|f| draw(f, &snap, &watcher, &mut hitboxes, None, &app, events_label(&snap, None), &args.cfg, None, &LayoutState::from_cfg_mod(&args.cfg, args.mod_path.is_some())))
+        .draw(|f| draw(f, &snap, &watcher, &mut hitboxes, None, &app, events_label(&snap, None), &args.cfg, None, &layout))
         .map_err(|e| e.to_string())?;
     let buffer = terminal.backend().buffer().clone();
     let mut out = String::new();
@@ -4626,7 +4997,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     }
     let mut app = App::default();
     app.clamp(snap.terminals.len());
-    app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked);
+    let mut layout = args.initial_layout();
+    app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown());
     refresh_output(&mut snap, app.selected);
     let mut watcher = args.watcher(herdr_data(&snap, &app, &args))?;
     let mut hitboxes: Vec<Hitbox> = Vec::new();
@@ -4664,9 +5036,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     let mut tick: u64 = 0;
     // Mouse text selection (drag to select, copy on release).
     let mut selection: Option<Selection> = None;
-    // Mouse/keyboard pane resize (issue #22): live layout,
-    // seeded from config, persisted on release / keypress.
-    let mut layout = LayoutState::from_cfg_mod(&args.cfg, args.mod_path.is_some());
+    // Mouse/keyboard pane resize (issue #22): live layout
+    // seeded above from config + manifest (#195), persisted
+    // on release / keypress.
     let mut resize_drag: Option<ResizeDrag> = None;
     // Last rendered frame, captured in the draw closure, for
     // selection text extraction (see copy_selection).
@@ -4779,7 +5151,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         // landed, or that it is session-only and why.
         macro_rules! persist_layout {
             ($what:expr) => {{
-                last_action = Some(match args.cfg.persist_layout(layout.sidebar_width, layout.main_split) {
+                last_action = Some(match args.cfg.persist_layout(
+                    layout.sidebar_width,
+                    layout.mod_name.as_deref(),
+                    (layout.mod_shown() && layout.mod_dock != ModDock::Main)
+                        .then_some(layout.mod_size),
+                ) {
                     Ok(path) => format!("{} (saved to {})", $what, path.display()),
                     Err(e) => format!("{} (session only: {e})", $what),
                 });
@@ -4794,50 +5171,92 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     &args.cfg.rtui_home,
                 );
                 let current = mod_short_name(&watcher.path);
-                app.picker = Some(ModPicker::new(entries, &current));
+                app.picker = Some(ModPicker::new(
+                    entries,
+                    &current,
+                    layout.mod_dock != ModDock::Hidden,
+                ));
                 last_action = Some(
-                    "mod picker: j/k move, type to filter, Enter switch, Esc cancel"
+                    "mod picker: j/k move, type to filter, Enter open/close, Esc cancel"
                         .into(),
                 );
             }};
         }
-        // Switch to a picker entry (#175). Failure keeps the
-        // old mod and reports in the overlay; success closes
-        // the picker, expands a one-line strip (explicit
-        // choice, like --mod), focuses Mod when the mod is
-        // focusable, else keeps the previous focus. Session
-        // only: settings change only via Shift+S.
+        // Close the enabled mod (#195 picker None / toggle):
+        // full-width terminal again; focus never stays on the
+        // vanished mod pane.
+        macro_rules! close_mod {
+            ($why:expr) => {{
+                let name = layout
+                    .mod_name
+                    .clone()
+                    .unwrap_or_else(|| mod_short_name(&watcher.path));
+                layout.close_mod();
+                app.picker = None;
+                if app.focus_pane == FocusPane::Mod {
+                    if !app.focus(snap.terminals.len()) {
+                        app.focus_pane = FocusPane::Sidebar;
+                    }
+                }
+                last_action = Some(format!(
+                    "mod closed: {name} ({}) — {} m picker",
+                    $why,
+                    prefix_label(&args.cfg.prefix)
+                ));
+                watcher.set_data(herdr_data(&snap, &app, &args));
+            }};
+        }
+        // Open a picker entry docked by place/size (#195), or
+        // toggle it off when it is the enabled mod. Failure
+        // keeps the old mod and reports in the overlay;
+        // success closes the picker and focuses Mod only when
+        // the mod is focusable and actually shows a pane —
+        // a non-focusable mod (clock) never steals typing.
+        // Session only: settings change only via Shift+S.
         macro_rules! picker_choose {
             ($entry:expr) => {{
                 let entry: config::ModInfo = $entry;
-                match switch_mod(
-                    &mut watcher,
-                    &entry,
-                    herdr_data(&snap, &app, &args),
-                ) {
-                    Ok(name) => {
-                        args.mod_path = entry.main.clone();
-                        app.picker = None;
-                        if layout.main_split == 0 {
-                            layout.main_split = 65;
+                if layout.mod_dock != ModDock::Hidden
+                    && layout.mod_name.as_deref() == Some(entry.name.as_str())
+                {
+                    close_mod!("re-selected");
+                } else {
+                    match switch_mod(
+                        &mut watcher,
+                        &entry,
+                        herdr_data(&snap, &app, &args),
+                    ) {
+                        Ok(name) => {
+                            args.mod_path = entry.main.clone();
+                            app.picker = None;
+                            let sidebar_width = layout.sidebar_width;
+                            layout = LayoutState::docked(&args.cfg, &name, &entry);
+                            layout.sidebar_width = sidebar_width;
+                            if entry.focusable && layout.mod_shown() {
+                                app.focus_pane = FocusPane::Mod;
+                            } else if app.focus_pane == FocusPane::Mod
+                                && !layout.mod_shown()
+                            {
+                                if !app.focus(snap.terminals.len()) {
+                                    app.focus_pane = FocusPane::Sidebar;
+                                }
+                            }
+                            last_action = Some(format!(
+                                "mod: {} ({}; {} m picker)",
+                                layout.dock_label(),
+                                entry.source.label(),
+                                prefix_label(&args.cfg.prefix)
+                            ));
+                            watcher.set_data(herdr_data(&snap, &app, &args));
                         }
-                        if entry.focusable {
-                            app.focus_pane = FocusPane::Mod;
+                        Err(e) => {
+                            if let Some(picker) = &mut app.picker {
+                                picker.error = Some(e.clone());
+                                picker.notice = None;
+                            }
+                            last_action =
+                                Some(format!("mod switch failed: {e}"));
                         }
-                        last_action = Some(format!(
-                            "mod: {name} ({}; {} m picker)",
-                            entry.source.label(),
-                            prefix_label(&args.cfg.prefix)
-                        ));
-                        watcher.set_data(herdr_data(&snap, &app, &args));
-                    }
-                    Err(e) => {
-                        if let Some(picker) = &mut app.picker {
-                            picker.error = Some(e.clone());
-                            picker.notice = None;
-                        }
-                        last_action =
-                            Some(format!("mod switch failed: {e}"));
                     }
                 }
             }};
@@ -5035,6 +5454,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     .as_ref()
                                     .map_or(30, |b| b.area.height);
                                 let mut choose: Option<config::ModInfo> = None;
+                                let mut choose_none = false;
                                 if let Some(picker) = &mut app.picker {
                                     let visible = picker_visible_rows(
                                         frame_h,
@@ -5048,9 +5468,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             );
                                         }
                                         KeyCode::Enter => {
-                                            choose = picker
-                                                .selected_entry()
-                                                .cloned();
+                                            if picker.selected_is_none() {
+                                                choose_none = true;
+                                            } else {
+                                                choose = picker
+                                                    .selected_entry()
+                                                    .cloned();
+                                            }
                                         }
                                         KeyCode::Down => {
                                             picker.move_sel(1);
@@ -5072,7 +5496,23 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                 KeyModifiers::SHIFT,
                                             ) =>
                                         {
-                                            if let Some(entry) =
+                                            if picker.selected_is_none() {
+                                                match args.cfg.persist_no_default_mod() {
+                                                    Ok(path) => {
+                                                        picker.notice = Some(format!(
+                                                            "default mod cleared (saved to {})",
+                                                            path.display()
+                                                        ));
+                                                        picker.error = None;
+                                                    }
+                                                    Err(e) => {
+                                                        picker.error = Some(format!(
+                                                            "clear default failed: {e}"
+                                                        ));
+                                                        picker.notice = None;
+                                                    }
+                                                }
+                                            } else if let Some(entry) =
                                                 picker.selected_entry().cloned()
                                             {
                                                 match args
@@ -5125,7 +5565,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         picker.ensure_visible(visible);
                                     }
                                 }
-                                if let Some(entry) = choose {
+                                if choose_none {
+                                    close_mod!("none");
+                                } else if let Some(entry) = choose {
                                     picker_choose!(entry);
                                 }
                                 continue;
@@ -5228,8 +5670,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         let mut quit = false;
                         let mut consumed = false;
                         let mut action = None;
-                        let (mod_bindings, _) =
-                            args.cfg.resolve_mod_hotkeys(&watcher.hotkeys);
+                        // A closed mod's hotkeys do not fire
+                        // (#195); place=none mods stay enabled.
+                        let (mod_bindings, _) = if layout.mod_dock == ModDock::Hidden {
+                            (std::collections::BTreeMap::new(), Vec::new())
+                        } else {
+                            args.cfg.resolve_mod_hotkeys(&watcher.hotkeys)
+                        };
                         if let Some(chord) = chord_for_key(&key) {
                             // #163 precedence: user keys.json
                             // > core prefix table > mod.
@@ -5436,7 +5883,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     }
                                 }
                                 config::Action::Unfocus => {
-                                    app.unfocus_to(args.cfg.sidebar_visible);
+                                    app.unfocus_to(args.cfg.sidebar_visible, layout.mod_shown());
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::FocusNext
@@ -5445,6 +5892,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         action == config::Action::FocusNext,
                                         snap.terminals.len(),
                                         args.cfg.sidebar_visible,
+                                        layout.mod_shown(),
                                     );
                                     last_action = Some(format!(
                                         "focus {}",
@@ -5487,10 +5935,17 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         }
                                     }
                                     if !moved {
+                                        let dock = last_frame
+                                            .as_ref()
+                                            .map(|b| {
+                                                pane_geometry(b.area, &args.cfg, &layout).dock
+                                            })
+                                            .unwrap_or(layout.mod_dock);
                                         moved = app.focus_spatial(
                                             dir,
                                             args.cfg.sidebar_visible,
                                             snap.terminals.len(),
+                                            dock,
                                         );
                                     }
                                     last_action = Some(if moved {
@@ -5535,7 +5990,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         // Never leave focus on the
                                         // now-invisible sidebar.
                                         if !app.focus(snap.terminals.len()) {
-                                            app.focus_pane = FocusPane::Mod;
+                                            app.focus_pane = if layout.mod_shown() {
+                                                FocusPane::Mod
+                                            } else {
+                                                FocusPane::Pane
+                                            };
                                         }
                                         watcher.set_data(herdr_data(
                                             &snap, &app, &args,
@@ -5644,21 +6103,59 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                             &entry,
                                                             herdr_data(&snap, &app, &args),
                                                         )
-                                                        .map(|_| Some(entry)),
+                                                        .map(|name| {
+                                                            Some((name, entry))
+                                                        }),
                                                     }
                                                 }
                                             };
                                             match switched {
                                                 Ok(entry) => {
-                                                    if let Some(entry) = &entry {
+                                                    if let Some((name, entry)) =
+                                                        &entry
+                                                    {
                                                         args.mod_path =
                                                             entry.main.clone();
-                                                        if layout.main_split == 0 {
-                                                            layout.main_split = 65;
-                                                        }
-                                                        if entry.focusable {
+                                                        // #195: enabling
+                                                        // the layout's mod
+                                                        // docks it by
+                                                        // manifest
+                                                        // place/size (layout
+                                                        // presets are
+                                                        // place:main and
+                                                        // fill the main
+                                                        // area), exactly
+                                                        // like the picker.
+                                                        // A look-only
+                                                        // layout (no mod
+                                                        // referenced) leaves
+                                                        // the current dock
+                                                        // untouched.
+                                                        let sidebar_width =
+                                                            layout.sidebar_width;
+                                                        layout =
+                                                            LayoutState::docked(
+                                                                &args.cfg, name,
+                                                                entry,
+                                                            );
+                                                        layout.sidebar_width =
+                                                            sidebar_width;
+                                                        if entry.focusable
+                                                            && layout.mod_shown()
+                                                        {
                                                             app.focus_pane =
                                                                 FocusPane::Mod;
+                                                        } else if app.focus_pane
+                                                            == FocusPane::Mod
+                                                            && !layout.mod_shown()
+                                                        {
+                                                            if !app.focus(
+                                                                snap.terminals
+                                                                    .len(),
+                                                            ) {
+                                                                app.focus_pane =
+                                                                    FocusPane::Sidebar;
+                                                            }
                                                         }
                                                     }
                                                     let look_errors = args
@@ -5669,7 +6166,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                         info.name,
                                                         info.source.label(),
                                                         match &info.mod_name {
-                                                            Some(m) => format!("mod {m}"),
+                                                            Some(m) => format!(
+                                                                "mod {m} ({})",
+                                                                layout.dock_label()
+                                                            ),
                                                             None => "no mod referenced, look only".into(),
                                                         },
                                                         prefix_label(&args.cfg.prefix)
@@ -5783,9 +6283,6 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     };
                                     let prev_address =
                                         app.selected_address(&snap);
-                                    if layout.main_split >= 100 {
-                                        layout.main_split = 0;
-                                    }
                                     let is_new_tab =
                                         action == config::Action::NewTab;
                                     let finish = |app: &mut App,
@@ -5962,8 +6459,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 config::Action::Mod(name) => {
                                     // Mod-registered named
                                     // action (herdr.action):
-                                    // dispatch like a click.
-                                    if !watcher.click(&name) {
+                                    // dispatch like a click. A
+                                    // closed mod (#195) gets none.
+                                    if layout.mod_dock == ModDock::Hidden {
+                                        last_action = Some(format!(
+                                            "mod closed — {name} not dispatched ({} m opens a mod)",
+                                            prefix_label(&args.cfg.prefix)
+                                        ));
+                                    } else if !watcher.click(&name) {
                                         last_action = Some(format!(
                                             "unsupported: {name} (mod registered no handler)"
                                         ));
@@ -6070,13 +6573,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         key.code == KeyCode::Tab,
                                         snap.terminals.len(),
                                         args.cfg.sidebar_visible,
+                                        layout.mod_shown(),
                                     );
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 KeyCode::Esc
                                     if app.focus_pane == FocusPane::Mod =>
                                 {
-                                    app.unfocus_to(args.cfg.sidebar_visible);
+                                    app.unfocus_to(args.cfg.sidebar_visible, layout.mod_shown());
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 // #151: Esc is back/cancel only, never
@@ -6264,7 +6768,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     }
                                 }
                                 // Keyboard resize fallback:
-                                // [ ] sidebar, { } main split.
+                                // [ ] sidebar, { } mod dock.
                                 KeyCode::Char('[') | KeyCode::Char(']') => {
                                     let frame_w = last_frame
                                         .as_ref()
@@ -6276,11 +6780,21 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     persist_layout!(format!("sidebar {}", layout.sidebar_width));
                                 }
                                 KeyCode::Char('{') | KeyCode::Char('}') => {
-                                    layout.main_split = step_main_split(
-                                        layout.main_split,
-                                        key.code == KeyCode::Char('}'),
-                                    );
-                                    persist_layout!(split_label(layout.main_split));
+                                    if layout.mod_shown()
+                                        && layout.mod_dock != ModDock::Main
+                                    {
+                                        layout.mod_size = step_dock_size(
+                                            layout.mod_size,
+                                            key.code == KeyCode::Char('}'),
+                                            layout.mod_dock,
+                                        );
+                                        persist_layout!(dock_label(&layout));
+                                    } else {
+                                        last_action = Some(format!(
+                                            "no mod dock to resize — {} m opens a mod",
+                                            prefix_label(&args.cfg.prefix)
+                                        ));
+                                    }
                                 }
                                 _ => {}
                             }
@@ -6289,7 +6803,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     // Help overlay (#152): click closes it,
                     // wheel scrolls; nothing reaches the panes.
                     Event::Mouse(_) if app.locked => {}
-                    // Mod picker (#175): click a row switches
+                    // Mod picker (#175/#195): click a row opens/closes
                     // to it, click outside cancels, wheel
                     // moves the selection. Nothing reaches
                     // the panes underneath.
@@ -6301,6 +6815,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     .map(|b| b.area)
                                     .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
                                 let mut choose: Option<config::ModInfo> = None;
+                                let mut choose_none = false;
                                 let mut cancel = false;
                                 if let Some(picker) = &app.picker {
                                     let rows = picker.rows();
@@ -6318,13 +6833,17 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             .saturating_sub(rect.y + 2)
                                             as usize
                                             + picker.scroll;
-                                        if let Some(PickerRow::Entry(fi)) =
-                                            rows.get(row_idx)
-                                        {
-                                            choose = picker
-                                                .filtered()
-                                                .get(*fi)
-                                                .map(|&ei| picker.entries[ei].clone());
+                                        match rows.get(row_idx) {
+                                            Some(PickerRow::NoneEntry) => {
+                                                choose_none = true;
+                                            }
+                                            Some(PickerRow::Entry(fi)) => {
+                                                choose = picker
+                                                    .filtered()
+                                                    .get(*fi)
+                                                    .map(|&ei| picker.entries[ei].clone());
+                                            }
+                                            _ => {}
                                         }
                                     }
                                 }
@@ -6332,6 +6851,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     app.picker = None;
                                     last_action =
                                         Some("mod picker cancelled".into());
+                                } else if choose_none {
+                                    close_mod!("none");
                                 } else if let Some(entry) = choose {
                                     picker_choose!(entry);
                                 }
@@ -6506,7 +7027,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         format!("sidebar {} — release to save", layout.sidebar_width)
                                     }
                                     ResizeKind::Split => {
-                                        format!("{} — release to save", split_label(layout.main_split))
+                                        format!("{} — release to save", dock_label(&layout))
                                     }
                                 });
                             } else if let Some(sel) = &mut selection {
@@ -6523,7 +7044,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         format!("sidebar {}", layout.sidebar_width)
                                     }
                                     ResizeKind::Split => {
-                                        split_label(layout.main_split)
+                                        dock_label(&layout)
                                     }
                                 });
                             } else if let Some(mut sel) = selection {
@@ -6548,7 +7069,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         .map(|b| b.area)
                                         .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
                                     let geo = pane_geometry(frame, &args.cfg, &layout);
-                                    if sel.anchor.1 == geo.main.y
+                                    if geo.main.width > 0
+                                        && sel.anchor.1 == geo.main.y
                                         && sel.anchor.0 > geo.main.x
                                         && (sel.anchor.0 as usize)
                                             < geo.main.x as usize
@@ -6558,7 +7080,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                     mod_short_name(&watcher.path)
                                                 ))
                                     {
-                                        // Click the mod strip
+                                        // Click the mod pane
                                         // title (#175): open the
                                         // mod picker.
                                         open_picker!();
@@ -6804,19 +7326,29 @@ mod tests {
         assert_eq!(app.focus_pane, FocusPane::Sidebar);
         app.start_focus(false, 0);
         assert_eq!(app.focus_pane, FocusPane::Mod);
-        // Spatial hjkl across Sidebar/Mod/Pane.
+        // Spatial hjkl, right dock (#195):
+        // Sidebar | Pane | Mod.
         let mut app = App::default();
         app.start_focus(true, 3);
-        assert!(app.focus_spatial(FocusDir::Left, true, 3));
+        assert!(app.focus_spatial(FocusDir::Right, true, 3, ModDock::Right));
         assert_eq!(app.focus_pane, FocusPane::Mod);
-        assert!(app.focus_spatial(FocusDir::Left, true, 3));
-        assert_eq!(app.focus_pane, FocusPane::Sidebar);
-        assert!(!app.focus_spatial(FocusDir::Left, true, 3));
-        assert!(app.focus_spatial(FocusDir::Right, true, 3));
-        assert!(app.focus_spatial(FocusDir::Down, true, 3));
+        assert!(app.focus_spatial(FocusDir::Left, true, 3, ModDock::Right));
         assert_eq!(app.focus_pane, FocusPane::Pane);
-        assert!(app.focus_spatial(FocusDir::Up, true, 3));
+        assert!(app.focus_spatial(FocusDir::Left, true, 3, ModDock::Right));
+        assert_eq!(app.focus_pane, FocusPane::Sidebar);
+        assert!(!app.focus_spatial(FocusDir::Left, true, 3, ModDock::Right));
+        assert!(app.focus_spatial(FocusDir::Right, true, 3, ModDock::Right));
+        assert_eq!(app.focus_pane, FocusPane::Pane);
+        // No mod dock: Sidebar <-> Pane only, Mod unreachable.
+        assert!(!app.focus_spatial(FocusDir::Right, true, 3, ModDock::Hidden));
+        assert!(app.focus_spatial(FocusDir::Left, true, 3, ModDock::Hidden));
+        assert_eq!(app.focus_pane, FocusPane::Sidebar);
+        // Bottom dock: Pane Down -> Mod, Mod Up -> Pane.
+        app.focus_pane = FocusPane::Pane;
+        assert!(app.focus_spatial(FocusDir::Down, true, 3, ModDock::Bottom));
         assert_eq!(app.focus_pane, FocusPane::Mod);
+        assert!(app.focus_spatial(FocusDir::Up, true, 3, ModDock::Bottom));
+        assert_eq!(app.focus_pane, FocusPane::Pane);
         // Locked prefix buffer expiry (500ms flush).
         let t0 = std::time::Instant::now();
         assert!(!locked_prefix_expired(None, t0));
@@ -7178,18 +7710,23 @@ mod tests {
         // Hidden sidebar (Ctrl+B b): Tab skips it, Esc lands
         // on the mod pane, never on the invisible sidebar.
         let mut app = App::default();
-        app.cycle_focus_sidebar(true, 3, false);
+        app.cycle_focus_sidebar(true, 3, false, true);
         assert_eq!(app.focus_pane, FocusPane::Mod);
-        app.cycle_focus_sidebar(true, 3, false);
+        app.cycle_focus_sidebar(true, 3, false, true);
         assert_eq!(app.focus_pane, FocusPane::Pane);
-        app.cycle_focus_sidebar(true, 3, false);
+        app.cycle_focus_sidebar(true, 3, false, true);
+        assert_eq!(app.focus_pane, FocusPane::Mod, "cycle wraps Mod<->Pane");
+        app.cycle_focus_sidebar(false, 3, false, true);
         assert_eq!(app.focus_pane, FocusPane::Pane);
-        app.cycle_focus_sidebar(false, 3, false);
+        assert!(app.unfocus_to(false, true));
         assert_eq!(app.focus_pane, FocusPane::Mod);
-        assert!(app.unfocus_to(false) == false);
-        app.focus(3);
-        assert!(app.unfocus_to(false));
-        assert_eq!(app.focus_pane, FocusPane::Mod);
+        assert!(!app.unfocus_to(false, true));
+        // No mod dock (#195): Tab skips Mod entirely.
+        let mut app = App::default();
+        app.cycle_focus_sidebar(true, 3, true, false);
+        assert_eq!(app.focus_pane, FocusPane::Pane);
+        app.cycle_focus_sidebar(true, 3, true, false);
+        assert_eq!(app.focus_pane, FocusPane::Sidebar);
         // Selection clamps, pane focus drops with no terminals.
         let mut app = App { selected: 5, focus_pane: FocusPane::Pane, ..App::default() };
         app.clamp(0);
@@ -7304,7 +7841,7 @@ mod tests {
         // mod pane: highlight/copy stay in sidebar interior.
         let cfg = config::Config::default();
         let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
-        let layout = LayoutState { sidebar_width: 28, main_split: 65 };
+        let layout = LayoutState { sidebar_width: 28, mod_dock: ModDock::Bottom, mod_size: 14, mod_name: Some("example-monitor".into()) };
         let geo = pane_geometry(frame, &cfg, &layout);
         let bounds = selection_bounds(&geo, &cfg, 5, 5);
         assert_eq!(bounds.x, 1);
@@ -7830,12 +8367,12 @@ mod tests {
         )
         .unwrap();
         let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
-        let draw_text = |cfg: &config::Config, app: &App| -> String {
+        let draw_text_layout = |cfg: &config::Config, app: &App, layout: &LayoutState| -> String {
             let mut term =
                 Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
             let mut hitboxes = Vec::new();
             term.draw(|f| {
-                draw(f, &snap, &watcher, &mut hitboxes, None, app, "events: demo", cfg, None, &LayoutState::from_cfg(cfg))
+                draw(f, &snap, &watcher, &mut hitboxes, None, app, "events: demo", cfg, None, layout)
             })
             .unwrap();
             let buf = term.backend().buffer();
@@ -7848,12 +8385,15 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n")
         };
+        let draw_text = |cfg: &config::Config, app: &App| -> String {
+            draw_text_layout(cfg, app, &LayoutState::from_cfg(cfg))
+        };
         let cfg = config::Config::default();
         let text = draw_text(&cfg, &App::default());
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines[0].contains("╭ 1 main ╮"), "tab bar: {}", lines[0]);
         // Default report-issue button: in the host chrome,
-        // visible with any mod / one-line strip, left of the
+        // visible with no mod pane (#195), left of the
         // live/demo marker.
         assert!(lines[0].contains("[ Report issue ]"), "tab bar: {}", lines[0]);
         assert!(
@@ -7861,9 +8401,17 @@ mod tests {
             "button left of demo marker: {}", lines[0]
         );
         assert!(!lines[0].contains("terminals"), "no label tabs: {}", lines[0]);
-        assert!(lines[1].contains('┬'), "sidebar/mod top junction: {}", lines[1]);
+        assert!(lines[1].contains('┬'), "sidebar/terminal top junction: {}", lines[1]);
         assert!(lines[28].contains('┴'), "bottom junction: {}", lines[28]);
-        assert!(text.contains('├') && text.contains('┤'), "inner pane tees:\n{text}");
+        // Docked mod: inner bordered panes share tee junctions.
+        let docked = draw_text_layout(
+            &cfg,
+            &App::default(),
+            &LayoutState { sidebar_width: 22, mod_dock: ModDock::Right, mod_size: 40, mod_name: Some("test".into()) },
+        );
+        assert!(docked.contains("mod:"), "docked mod title:\n{docked}");
+        assert!(docked.contains('┤'), "inner pane tee:\n{docked}");
+        assert!(docked.lines().nth(1).unwrap().contains('┬'), "dock top junction:\n{docked}");
         assert!(!text.contains("││"), "no double verticals:\n{text}");
         assert!(lines[29].starts_with("Sidebar"), "status bar: {}", lines[29]);
         assert!(lines[29].contains("j/k select"), "{}", lines[29]);
@@ -7878,17 +8426,16 @@ mod tests {
         // #90: demo PANE hints say echo/not sent, not send.
         assert!(lines[29].contains("Enter echo (demo, not sent)"), "{}", lines[29]);
         assert!(!lines[29].contains("$ ls"), "input not in status bar: {}", lines[29]);
-        // One-line mod strip by default (#70): mod interior
-        // is row 2 only, terminal title on the shared border
-        // row 3, terminal pane gets the rest. Input directly
-        // under the demo output lines, no blank gap (#58).
-        assert!(!lines[2].contains("terminal:"), "mod strip is one interior line: {}", lines[2]);
-        assert!(lines[2].contains("expand)"), "strip not blank, has hint: {}", lines[2]);
-        assert!(lines[3].contains("terminal: t1"), "terminal title: {}", lines[3]);
+        // #195 default: no mod strip/pane; the terminal pane
+        // starts at the top border row and takes the full
+        // main height. Input directly under the demo output
+        // lines, no blank gap (#58).
+        assert!(!text.contains("mod:"), "no mod pane by default:\n{text}");
+        assert!(lines[1].contains("terminal: t1"), "terminal title row 1: {}", lines[1]);
         // #90: demo title + prompt are labelled no-shell/echo.
-        assert!(lines[3].contains("demo, no shell"), "demo title: {}", lines[3]);
-        assert!(lines[22].contains("not sent anywhere"), "last output: {}", lines[22]);
-        assert!(lines[23].contains("demo$ ls"), "labelled demo prompt under output: {}", lines[23]);
+        assert!(lines[1].contains("demo, no shell"), "demo title: {}", lines[1]);
+        assert!(lines[20].contains("not sent anywhere"), "last output: {}", lines[20]);
+        assert!(lines[21].contains("demo$ ls"), "labelled demo prompt under output: {}", lines[21]);
         assert!(!lines[27].contains("$ ls"), "not at pane bottom: {}", lines[27]);
         assert!(lines[28].contains('┴'), "pane bottom border: {}", lines[28]);
         // Empty input: normal shell PS1 + cursor, no
@@ -7897,8 +8444,8 @@ mod tests {
         let text = draw_text(&cfg, &app);
         let lines: Vec<&str> = text.lines().collect();
         assert!(
-            lines[23].contains("$ ") || lines[23].contains("# "),
-            "PS1 under output: {}", lines[23]
+            lines[21].contains("$ ") || lines[21].contains("# "),
+            "PS1 under output: {}", lines[21]
         );
         assert!(!text.contains("type command"), "no placeholder:\n{text}");
         // Bars off: frame fills the height, no chrome rows.
@@ -8013,9 +8560,9 @@ mod tests {
     fn resize_hit_test_and_clamps() {
         let cfg = config::Config::default();
         let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
-        let layout = LayoutState { sidebar_width: 28, main_split: 100 };
+        let layout = LayoutState { sidebar_width: 28, mod_dock: ModDock::Hidden, mod_size: 0, mod_name: None };
         let geo = pane_geometry(frame, &cfg, &layout);
-        // Shared sidebar/mod border is column 27; +-1 grabs it.
+        // Shared sidebar/terminal border is column 27; +-1 grabs it.
         for x in [26, 27, 28] {
             assert_eq!(resize_hit(&geo, &cfg, x, 10), Some(ResizeKind::Sidebar), "x={x}");
         }
@@ -8027,8 +8574,8 @@ mod tests {
         let cfg = config::Config { sidebar_visible: false, ..config::Config::default() };
         let geo = pane_geometry(frame, &cfg, &layout);
         assert_eq!(geo.sidebar.width, 0);
-        assert_eq!(geo.main.x, 0);
-        assert_eq!(geo.main.width, 100);
+        assert_eq!(geo.output.unwrap().x, 0);
+        assert_eq!(geo.output.unwrap().width, 100, "terminal full width, no mod");
         assert_eq!(resize_hit(&geo, &cfg, 0, 10), None);
         assert_eq!(resize_hit(&geo, &cfg, 27, 10), None);
         // Sidebar clamp: floor 16, cap 60% of frame.
@@ -8051,8 +8598,9 @@ mod tests {
     fn click_focuses_pane_and_selects_terminal() {
         let cfg = config::Config::default();
         let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
-        // No split: sidebar rows select, main area is the mod.
-        let layout = LayoutState { sidebar_width: 28, main_split: 100 };
+        // Default (#195): sidebar rows select, main area is
+        // the terminal (no mod pane to click).
+        let layout = LayoutState { sidebar_width: 28, mod_dock: ModDock::Hidden, mod_size: 0, mod_name: None };
         let geo = pane_geometry(frame, &cfg, &layout);
         // Terminal row click selects + focuses terminal pane (#68).
         let rows = [
@@ -8072,75 +8620,170 @@ mod tests {
         assert_eq!(pane_at(&geo, &cfg, 5, geo.sidebar.y + 9, &rows),
                    Some((FocusPane::Sidebar, None)));
         assert_eq!(pane_at(&geo, &cfg, 60, 10, &rows),
-                   Some((FocusPane::Mod, None)));
+                   Some((FocusPane::Pane, None)));
         assert_eq!(pane_at(&geo, &cfg, 60, 0, &rows), None, "tab bar");
-        // Split: output pane click focuses the terminal pane.
-        let layout = LayoutState { sidebar_width: 28, main_split: 50 };
+        // Right dock: dock click focuses Mod, terminal click Pane.
+        let layout = LayoutState { sidebar_width: 28, mod_dock: ModDock::Right, mod_size: 32, mod_name: Some("example-clock".into()) };
         let geo = pane_geometry(frame, &cfg, &layout);
         let out = geo.output.unwrap();
-        assert_eq!(pane_at(&geo, &cfg, 60, out.y + 2, &rows),
+        assert_eq!(pane_at(&geo, &cfg, out.x + 5, out.y + 2, &rows),
                    Some((FocusPane::Pane, None)));
-        assert_eq!(pane_at(&geo, &cfg, 60, geo.main.y + 2, &rows),
+        assert_eq!(pane_at(&geo, &cfg, geo.main.x + 5, geo.main.y + 2, &rows),
                    Some((FocusPane::Mod, None)));
-        // #59: shared border column/row focus the main side.
+        // #59: shared border column focuses the terminal side.
+        assert_eq!(pane_at(&geo, &cfg, out.x, out.y + 2, &rows),
+                   Some((FocusPane::Pane, None)), "sidebar/terminal border -> pane");
         assert_eq!(pane_at(&geo, &cfg, geo.main.x, geo.main.y + 2, &rows),
-                   Some((FocusPane::Mod, None)), "sidebar/mod border -> mod");
-        assert_eq!(pane_at(&geo, &cfg, geo.main.x, out.y + 2, &rows),
-                   Some((FocusPane::Pane, None)), "sidebar/output border -> pane");
-        assert_eq!(pane_at(&geo, &cfg, 60, out.y, &rows),
-                   Some((FocusPane::Pane, None)), "split border -> pane");
-        assert_eq!(pane_at(&geo, &cfg, 5, out.y + 2, &rows),
+                   Some((FocusPane::Pane, None)), "dock border -> pane (output first)");
+        assert_eq!(pane_at(&geo, &cfg, 5, out.y + 9, &rows),
                    Some((FocusPane::Sidebar, None)), "sidebar body -> sidebar");
     }
 
+    fn dock_layout(dock: ModDock, size: u16) -> LayoutState {
+        LayoutState {
+            sidebar_width: 22,
+            mod_dock: dock,
+            mod_size: size,
+            mod_name: Some("test-mod".into()),
+        }
+    }
+
     #[test]
-    fn split_geometry_hit_and_ratio() {
+    fn default_no_mod_geometry_195() {
+        // #195 acceptance 1: sidebar + terminal full main
+        // height, no mod strip/pane, terminal largest.
         let cfg = config::Config::default();
         let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
-        // Closed split: no output pane, no horizontal separator.
-        let layout = LayoutState { sidebar_width: 28, main_split: 100 };
-        assert!(pane_geometry(frame, &cfg, &layout).output.is_none());
-        // 50% split of the 28-row pane area: separator at row 15.
-        let layout = LayoutState { sidebar_width: 28, main_split: 50 };
+        let layout = LayoutState::from_cfg(&cfg);
+        assert_eq!(layout.mod_dock, ModDock::Hidden);
         let geo = pane_geometry(frame, &cfg, &layout);
-        let output = geo.output.expect("split output pane");
-        assert_eq!(geo.main.height + output.height - 1, geo.pane_area.height, "shared border row");
-        for y in [output.y - 1, output.y, output.y + 1] {
-            assert_eq!(resize_hit(&geo, &cfg, 60, y), Some(ResizeKind::Split), "y={y}");
+        assert_eq!(geo.dock, ModDock::Hidden);
+        assert_eq!(geo.main.width, 0, "no mod pane");
+        let output = geo.output.expect("terminal pane");
+        assert_eq!(output.height, geo.pane_area.height, "full main height");
+        assert_eq!(output.y, geo.pane_area.y);
+        assert!(output.width > geo.sidebar.width, "terminal largest");
+        assert_eq!(resize_hit(&geo, &cfg, 60, 10), None, "no dock separator");
+    }
+
+    #[test]
+    fn right_bottom_main_none_placement_195() {
+        // #195 acceptance 2: manifest place decides geometry.
+        let cfg = config::Config::default();
+        let frame = ratatui::layout::Rect::new(0, 0, 120, 40);
+        // Right: new right split at size cols (clock 32).
+        let geo = pane_geometry(frame, &cfg, &dock_layout(ModDock::Right, 32));
+        assert_eq!(geo.dock, ModDock::Right);
+        assert_eq!(geo.main.width, 32);
+        assert_eq!(geo.main.x + geo.main.width, 120, "flush right");
+        assert_eq!(geo.main.height, geo.pane_area.height);
+        let output = geo.output.unwrap();
+        assert!(output.width >= MIN_TERMINAL_WIDTH, "terminal usable: {}", output.width);
+        assert_eq!(output.x + output.width - 1, geo.main.x, "shared border col");
+        // Bottom: bottom split at size rows (monitor 14).
+        let geo = pane_geometry(frame, &cfg, &dock_layout(ModDock::Bottom, 14));
+        assert_eq!(geo.dock, ModDock::Bottom);
+        assert_eq!(geo.main.height, 14);
+        assert_eq!(geo.main.y + geo.main.height, geo.pane_area.y + geo.pane_area.height);
+        let output = geo.output.unwrap();
+        assert_eq!(output.y + output.height - 1, geo.main.y, "shared border row");
+        assert!(output.height >= MIN_TERMINAL_HEIGHT);
+        // Main: layout preset replaces the main area.
+        let geo = pane_geometry(frame, &cfg, &dock_layout(ModDock::Main, 0));
+        assert_eq!(geo.dock, ModDock::Main);
+        assert!(geo.output.is_none(), "no separate terminal pane");
+        assert_eq!(geo.main.height, geo.pane_area.height);
+        // None: enabled, no pane, terminal full area.
+        let geo = pane_geometry(frame, &cfg, &dock_layout(ModDock::None, 0));
+        assert_eq!(geo.dock, ModDock::None);
+        assert_eq!(geo.main.width, 0);
+        assert_eq!(geo.output.unwrap().height, geo.pane_area.height);
+        // Manifest mapping + size conversion (cells vs px).
+        assert_eq!(ModDock::from_place(Some("right")), ModDock::Right);
+        assert_eq!(ModDock::from_place(Some("bottom")), ModDock::Bottom);
+        assert_eq!(ModDock::from_place(Some("main")), ModDock::Main);
+        assert_eq!(ModDock::from_place(Some("none")), ModDock::None);
+        assert_eq!(ModDock::from_place(None), ModDock::Right);
+        assert_eq!(dock_size_cells(Some(32.0), ModDock::Right), 32);
+        assert_eq!(dock_size_cells(Some(320.0), ModDock::Right), 32, "upstream px");
+        assert_eq!(dock_size_cells(Some(14.0), ModDock::Bottom), 14);
+        assert_eq!(dock_size_cells(None, ModDock::Right), 36);
+    }
+
+    #[test]
+    fn toggle_off_restores_full_terminal_195() {
+        // #195 acceptance 3: closing the mod (picker None /
+        // re-select) restores the full-width terminal.
+        let cfg = config::Config::default();
+        let frame = ratatui::layout::Rect::new(0, 0, 120, 40);
+        let mut layout = dock_layout(ModDock::Right, 32);
+        let docked = pane_geometry(frame, &cfg, &layout).output.unwrap();
+        layout.close_mod();
+        assert_eq!(layout.mod_dock, ModDock::Hidden);
+        assert!(layout.mod_name.is_none());
+        let geo = pane_geometry(frame, &cfg, &layout);
+        let output = geo.output.unwrap();
+        assert_eq!(geo.main.width, 0);
+        assert!(output.width > docked.width, "terminal regains dock width");
+        assert_eq!(output.height, geo.pane_area.height);
+    }
+
+    #[test]
+    fn narrow_fallback_bottom_split_195() {
+        // #195 acceptance 5: sidebar 22 + clock 32 on an
+        // 80-col frame would leave a 26-col terminal, under
+        // the 40-col minimum, so the dock falls back to a
+        // bottom split; widening restores the right split
+        // with the saved size untouched.
+        let cfg = config::Config::default();
+        let layout = dock_layout(ModDock::Right, 32);
+        let narrow = ratatui::layout::Rect::new(0, 0, 80, 30);
+        let geo = pane_geometry(narrow, &cfg, &layout);
+        assert_eq!(geo.dock, ModDock::Bottom, "fallback dock");
+        assert_eq!(geo.main.height, NARROW_FALLBACK_HEIGHT);
+        let output = geo.output.unwrap();
+        assert!(output.width >= MIN_TERMINAL_WIDTH, "terminal width kept: {}", output.width);
+        assert!(output.height >= MIN_TERMINAL_HEIGHT, "terminal height kept");
+        assert_eq!(layout.mod_size, 32, "saved right size untouched");
+        let wide = ratatui::layout::Rect::new(0, 0, 120, 30);
+        let geo = pane_geometry(wide, &cfg, &layout);
+        assert_eq!(geo.dock, ModDock::Right, "right split restored");
+        assert_eq!(geo.main.width, 32);
+    }
+
+    #[test]
+    fn dock_resize_hit_drag_and_step_195() {
+        // #195 acceptance 4: separator hit, drag and {/}
+        // stepping resize the dock in cells, clamped.
+        let cfg = config::Config::default();
+        let frame = ratatui::layout::Rect::new(0, 0, 120, 40);
+        let mut layout = dock_layout(ModDock::Right, 32);
+        let geo = pane_geometry(frame, &cfg, &layout);
+        for x in [geo.main.x - 1, geo.main.x, geo.main.x + 1] {
+            assert_eq!(resize_hit(&geo, &cfg, x, 10), Some(ResizeKind::Split), "x={x}");
         }
-        assert_eq!(resize_hit(&geo, &cfg, 60, output.y + 3), None);
-        assert_eq!(resize_hit(&geo, &cfg, 10, output.y), None, "over sidebar: not the split");
-        // Drag ratio follows the pointer, clamped 20..=80.
-        let mut layout = layout;
-        apply_resize_drag(&mut layout, ResizeDrag{kind:ResizeKind::Split,offset:0}, &geo, frame, 60, geo.main.y + 6);
-        assert_eq!(layout.main_split, 25);
-        apply_resize_drag(&mut layout, ResizeDrag{kind:ResizeKind::Split,offset:0}, &geo, frame, 60, 28);
-        assert_eq!(layout.main_split, 80);
-        apply_resize_drag(&mut layout, ResizeDrag{kind:ResizeKind::Split,offset:0}, &geo, frame, 60, geo.main.y);
-        assert_eq!(layout.main_split, 0, "drag to top = one-line strip");
-        // #70 default: one-line mod strip, terminal largest.
-        let layout = LayoutState { sidebar_width: 22, main_split: 0 };
+        assert_eq!(resize_hit(&geo, &cfg, geo.main.x + 5, 10), None);
+        // Drag left grows the dock, right shrinks it.
+        let drag = start_resize_drag(&geo, ResizeKind::Split, geo.main.x, 10);
+        apply_resize_drag(&mut layout, drag, &geo, frame, geo.main.x - 8, 10);
+        assert_eq!(layout.mod_size, 40);
+        apply_resize_drag(&mut layout, drag, &geo, frame, geo.main.x + 8, 10);
+        assert_eq!(layout.mod_size, 24);
+        apply_resize_drag(&mut layout, drag, &geo, frame, 119, 10);
+        assert_eq!(layout.mod_size, 16, "clamped floor");
+        // Bottom dock drag + keyboard steps.
+        let mut layout = dock_layout(ModDock::Bottom, 14);
         let geo = pane_geometry(frame, &cfg, &layout);
-        assert_eq!(geo.main.height, 3, "1 interior line + borders");
-        let output = geo.output.expect("terminal pane under strip");
-        assert_eq!(output.y, geo.main.y + 2, "shared border row");
-        assert!(output.height > geo.pane_area.height - 3, "terminal gets the rest");
-        // Dragging the strip separator down expands the mod.
-        let mut layout = layout;
-        let sep = output.y;
-        let drag = start_resize_drag(&geo, ResizeKind::Split, 60, sep);
-        apply_resize_drag(&mut layout, drag, &geo, frame, 60, sep + 6);
-        assert!(layout.main_split >= 15, "drag down expands: {}", layout.main_split);
-        // Keyboard stepping strip <-> expanded <-> closed.
-        assert_eq!(step_main_split(0, true), 15);
-        assert_eq!(step_main_split(15, false), 0);
-        assert_eq!(step_main_split(0, false), 0);
-        assert_eq!(step_main_split(100, false), 0, "reopen as strip");
-        assert_eq!(step_main_split(80, false), 75);
-        assert_eq!(step_main_split(75, true), 80);
-        assert_eq!(step_main_split(80, true), 100);
-        assert_eq!(clamp_main_split(5), 15);
-        assert_eq!(clamp_main_split(95), 80);
+        assert_eq!(resize_hit(&geo, &cfg, 60, geo.main.y), Some(ResizeKind::Split));
+        let drag = start_resize_drag(&geo, ResizeKind::Split, 60, geo.main.y);
+        apply_resize_drag(&mut layout, drag, &geo, frame, 60, geo.main.y - 4);
+        assert_eq!(layout.mod_size, 18);
+        assert_eq!(step_dock_size(32, true, ModDock::Right), 34);
+        assert_eq!(step_dock_size(32, false, ModDock::Right), 30);
+        assert_eq!(step_dock_size(80, true, ModDock::Right), 80);
+        assert_eq!(step_dock_size(16, false, ModDock::Right), 16);
+        assert_eq!(step_dock_size(14, true, ModDock::Bottom), 15);
+        assert_eq!(step_dock_size(5, false, ModDock::Bottom), 5);
     }
 
     #[test]
@@ -8149,7 +8792,7 @@ mod tests {
         let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
         // Grab sidebar at tolerance edge x=28 (sep 27): no jump,
         // one cell left shrinks, back right grows again.
-        let mut layout = LayoutState { sidebar_width: 28, main_split: 50 };
+        let mut layout = LayoutState { sidebar_width: 28, mod_dock: ModDock::Bottom, mod_size: 14, mod_name: Some("example-monitor".into()) };
         let geo = pane_geometry(frame, &cfg, &layout);
         let drag = start_resize_drag(&geo, ResizeKind::Sidebar, 28, 10);
         apply_resize_drag(&mut layout, drag, &geo, frame, 28, 10);
@@ -8160,24 +8803,24 @@ mod tests {
         assert_eq!(layout.sidebar_width, 30, "drag right grows");
         apply_resize_drag(&mut layout, drag, &geo, frame, 26, 10);
         assert_eq!(layout.sidebar_width, 26, "and back left");
-        // Split: grab one row below separator, move up/down.
+        // Dock: grab one row below separator, move up/down.
         let geo = pane_geometry(frame, &cfg, &layout);
-        let sep = geo.output.unwrap().y;
+        let sep = geo.main.y;
         let drag = start_resize_drag(&geo, ResizeKind::Split, 60, sep + 1);
-        let before = layout.main_split;
+        let before = layout.mod_size;
         apply_resize_drag(&mut layout, drag, &geo, frame, 60, sep + 1);
-        assert_eq!(layout.main_split, before, "split grab must not jump");
+        assert_eq!(layout.mod_size, before, "dock grab must not jump");
         apply_resize_drag(&mut layout, drag, &geo, frame, 60, sep - 2);
-        assert!(layout.main_split < before, "drag up shrinks mod pane");
+        assert!(layout.mod_size > before, "drag up grows bottom dock");
         apply_resize_drag(&mut layout, drag, &geo, frame, 60, sep + 4);
-        assert!(layout.main_split > before, "drag down grows mod pane");
+        assert!(layout.mod_size < before, "drag down shrinks bottom dock");
         // Stored width beyond this frame: keyboard both ways
         // move from the effective width immediately.
         assert_eq!(step_sidebar_width(60, -2, 60), 28);
         assert_eq!(step_sidebar_width(60, 2, 60), 30);
         assert_eq!(step_sidebar_width(16, 2, 100), 18);
         assert_eq!(step_sidebar_width(18, -2, 100), 16);
-        let mut l = LayoutState { sidebar_width: 60, main_split: 50 };
+        let mut l = LayoutState { sidebar_width: 60, mod_dock: ModDock::Right, mod_size: 32, mod_name: None };
         l.normalize(60);
         assert_eq!(l.sidebar_width, 30);
     }
@@ -8284,11 +8927,12 @@ mod tests {
             picker_entry("herdr", Bundled, None),
             picker_entry("my-mod", Installed, None),
         ];
-        let mut picker = ModPicker::new(entries, "herdr");
+        let mut picker = ModPicker::new(entries, "herdr", true);
         assert_eq!(picker.selected_entry().unwrap().name, "herdr");
         assert_eq!(
             picker.rows(),
             vec![
+                PickerRow::NoneEntry,
                 PickerRow::Header(Bundled),
                 PickerRow::Entry(0),
                 PickerRow::Entry(1),
@@ -8301,7 +8945,11 @@ mod tests {
         assert_eq!(picker.selected_entry().unwrap().name, "my-mod");
         picker.move_sel(5);
         assert_eq!(picker.selected_entry().unwrap().name, "my-mod", "clamps at end");
+        // #195: moving to the top lands on None/close.
         picker.move_sel(-99);
+        assert!(picker.selected_is_none());
+        assert!(picker.selected_entry().is_none());
+        picker.move_sel(1);
         assert_eq!(picker.selected_entry().unwrap().name, "example-clock");
         for c in "clock".chars() {
             picker.push_filter(c);
@@ -8317,11 +8965,11 @@ mod tests {
         let many: Vec<config::ModInfo> = (0..30)
             .map(|i| picker_entry(&format!("mod-{i:02}"), Bundled, None))
             .collect();
-        let mut picker = ModPicker::new(many, "mod-00");
+        let mut picker = ModPicker::new(many, "mod-00", true);
         picker.move_sel(29);
         picker.ensure_visible(10);
         assert!(picker.scroll > 0, "window followed selection");
-        assert!(picker.scroll + 10 >= 31, "selected row visible: scroll {}", picker.scroll);
+        assert!(picker.scroll + 10 >= 32, "selected row visible: scroll {}", picker.scroll);
         picker.move_sel(-29);
         picker.ensure_visible(10);
         assert_eq!(picker.scroll, 0);
@@ -8406,18 +9054,60 @@ mod tests {
     }
 
     #[test]
+    fn layout_switch_docks_by_place_194_195() {
+        // #194 x #195: prefix+L enabling a layout's mod docks
+        // it by manifest place/size like the picker (the
+        // handler builds LayoutState::docked from the switched
+        // entry), replacing whatever dock was open; picker
+        // None afterwards closes back to the full terminal.
+        let cfg = config::Config::default();
+        let frame = ratatui::layout::Rect::new(0, 0, 160, 36);
+        let entry = |name: &str, place: &str, size: f64| config::ModInfo {
+            name: name.into(),
+            place: Some(place.into()),
+            size: Some(size),
+            ..Default::default()
+        };
+        // Right dock open (clock), then layout switch to a
+        // place:main preset: dock replaced, main area filled.
+        let mut layout =
+            LayoutState::docked(&cfg, "example-clock", &entry("example-clock", "right", 32.0));
+        assert_eq!(layout.mod_dock, ModDock::Right);
+        assert_eq!(layout.mod_size, 32);
+        layout =
+            LayoutState::docked(&cfg, "layout-board", &entry("layout-board", "main", 64.0));
+        assert_eq!(layout.mod_dock, ModDock::Main);
+        assert_eq!(layout.mod_name.as_deref(), Some("layout-board"));
+        let geo = pane_geometry(frame, &cfg, &layout);
+        assert!(geo.output.is_none(), "preset fills main area");
+        assert_eq!(geo.main.x + geo.main.width, frame.width, "flush right");
+        // Layout referencing a right mod opens its right dock
+        // at manifest size (saved mod_sizes would win).
+        layout = LayoutState::docked(&cfg, "herdr", &entry("herdr", "right", 52.0));
+        assert_eq!(layout.mod_dock, ModDock::Right);
+        assert_eq!(layout.mod_size, 52);
+        assert_eq!(layout.dock_label(), "herdr right 52 cols");
+        // Picker None after a layout switch: full terminal.
+        layout.close_mod();
+        assert_eq!(layout.mod_dock, ModDock::Hidden);
+        let geo = pane_geometry(frame, &cfg, &layout);
+        assert_eq!(geo.main.width, 0);
+        assert_eq!(geo.output.unwrap().height, geo.pane_area.height);
+    }
+
+    #[test]
     fn picker_in_help_sections_and_draw_175() {
         // #175: prefix+m is a core table entry, so help
         // overlay + helpSections() list it; remap/disable
         // change the claim like every other core key.
         let cfg = config::Config::default();
         let text = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
-        assert!(text.contains("mod picker (switch mods)"), "{text}");
+        assert!(text.contains("mod picker (open docked / None closes)"), "{text}");
         let mut cfg = config::Config::default();
         cfg.hotkey_remap.insert("prefix+m".into(), String::new());
         let text = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
         assert!(text.contains("disabled in settings"), "{text}");
-        assert!(!text.contains("mod picker (switch mods)"), "{text}");
+        assert!(!text.contains("mod picker (open docked"), "{text}");
         // Drawn overlay: groups, current marker, footer.
         let snap = hc::demo_snapshot("demo data (--demo)");
         let mod_dir = std::env::temp_dir().join(format!(
@@ -8438,7 +9128,7 @@ mod tests {
             picker_entry("my-mod", config::ModSourceKind::Installed, None),
         ];
         let app = App {
-            picker: Some(ModPicker::new(entries, "herdr")),
+            picker: Some(ModPicker::new(entries, "herdr", true)),
             ..App::default()
         };
         let cfg = config::Config::default();
@@ -8458,11 +9148,12 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(frame.contains("mods — switch without restart"), "{frame}");
+        assert!(frame.contains("mods — open docked, None closes"), "{frame}");
+        assert!(frame.contains("(none — close mod)"), "none row: {frame}");
         assert!(frame.contains("Bundled"), "{frame}");
         assert!(frame.contains("Installed"), "{frame}");
         assert!(frame.contains("herdr ●"), "current marked: {frame}");
-        assert!(frame.contains("Shift+S set default"), "{frame}");
+        assert!(frame.contains("Shift+S default"), "{frame}");
         assert!(frame.contains("Overlay"), "status pill: {frame}");
     }
 

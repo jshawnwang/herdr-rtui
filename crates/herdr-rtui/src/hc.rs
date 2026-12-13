@@ -923,7 +923,7 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                     "  Tab, Enter            focus this pane and type".into(),
                     "  j / k                 select a terminal on the left".into(),
                     "  prefix b              hide/show the left sidebar".into(),
-                    "  }                     expand the one-line mod strip".into(),
+                    "  prefix m              open a mod (docked right); None closes".into(),
                     "  prefix i              report an issue with diagnostics".into(),
                     "  prefix ?              keyboard shortcuts (status bar names your prefix)".into(),
                     "".into(),
