@@ -7,7 +7,8 @@
 import { agents, terminals, selected, source, live } from "herdr";
 import { v_flex, h_flex, div, text, paragraph, list, button, pty_pane } from "ratatui-shell";
 
-export const hotkeys = { "prefix+enter": "focus", "prefix+esc": "unfocus" };
+// #163: prefix+enter/esc are core focus/unfocus.
+export const hotkeys = {};
 
 const TEAL = "#008080", GRAY = "#c0c0c0", NAVY = "#000080", WHITE = "#ffffff";
 const BLACK = "#000000", DARK = "#404040";
@@ -34,7 +35,7 @@ export default function render() {
       div([
         titleBar("Terminal — " + (sel ?? "none")),
         pty_pane({ weight: 6 }),
-        paragraph("Enter focuses · Esc back · type + Enter sends",
+        paragraph("Enter focuses · prefix+Esc back · type + Enter sends",
           { fg: DARK }),
       ], { title: " window ", padding: 1, weight: 3, bg: GRAY, fg: BLACK }),
     ], { gap: 1, weight: 8 }),

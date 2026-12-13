@@ -3,11 +3,12 @@
 // status line. Pair with layouts/herdr.json (root theme/colors
 // + this mod ref); run standalone:
 //   herdr-rtui --demo --mod mods/layout-herdr/mod.js
-// j/k select in the sidebar, Enter focuses the pane, Esc back.
+// j/k select in the sidebar, Enter focuses the pane, prefix+Esc back.
 import { agents, terminals, machines, selected, focused, source, live, theme } from "herdr";
 import { v_flex, h_flex, div, text, paragraph, list, button, pty_pane } from "ratatui-shell";
 
-export const hotkeys = { "prefix+enter": "focus", "prefix+esc": "unfocus" };
+// #163: prefix+enter/esc are core focus/unfocus.
+export const hotkeys = {};
 
 export default function render() {
   const t = theme();

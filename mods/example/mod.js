@@ -18,7 +18,7 @@ import { v_flex, h_flex, text, paragraph, button, list } from "ratatui-shell";
 export default v_flex([
   text("herdr-rtui — character cells, no GPU"),
   paragraph(
-    "Tab switch pane, j/k select, Enter terminal, Esc back. Source: " + source(),
+    "prefix+Tab focus, j/k select in Sidebar, Enter terminal, prefix+Esc back. Source: " + source(),
     { weight: 1 }
   ),
   // No second terminal view here (#68): the ONE terminal pane

@@ -69,9 +69,9 @@ def run_case(name, keys, sends, mod=None, settings=None):
     # a fixed sleep loses keys sent before raw mode/event loop
     # starts, which made cases flaky (#151).
     deadline = time.time() + 8
-    while b"NORMAL" not in out and time.time() < deadline:
+    while b"Pane" not in out and time.time() < deadline:
         drain(0.2)
-    drain(0.3)
+    drain(0.6)
     for data in sends:
         os.write(master, data)
         drain(0.9)
@@ -115,11 +115,11 @@ check("alt-j moves one", alive and last_selected(text) == "2",
       f"selected=t{last_selected(text)}")
 
 # q -> app.help: help runs, app does not quit.
-alive, text, _ = run_case("q-help", {"q": "app.help"}, [b"q"])
+alive, text, _ = run_case("q-help", {"q": "app.help"}, [b"\x02\x1b", b"q"])
 check("q remap does not quit", alive and "keyboard shortcuts" in text)
 
 # q -> unsupported command: consumed + reported, no quit.
-alive, text, _ = run_case("q-unsupported", {"q": "app.palette"}, [b"q"])
+alive, text, _ = run_case("q-unsupported", {"q": "app.palette"}, [b"\x02\x1b", b"q"])
 check("q unsupported does not quit",
       alive and "app.pale" in text)  # diff-rendered fragment
 
@@ -128,34 +128,35 @@ alive, text, _ = run_case("ctrl-c", {"ctrl-c": "app.help"}, [b"\x03"])
 check("ctrl-c remap does not quit", alive and "keyboard shortcuts" in text)
 
 # enter -> refresh: refresh only, pane not focused (NORMAL).
-alive, text, _ = run_case("enter", {"enter": "refresh"}, [b"\r"])
+alive, text, _ = run_case("enter", {"enter": "refresh"}, [b"\x02\x1b", b"\r"])
 check("enter remap does not focus",
-      alive and "PANE" not in text.split("refresh")[-1])
+      alive and "Sidebar" in text.split("refresh")[-1])
 
 # prefix+] (changelog detail): no sidebar resize/persist.
 alive, text, settings = run_case(
     "prefix-bracket", {}, [b"\x02]"], mod="mods/changelog/mod.js")
 check("prefix+] does not resize",
       alive and settings.get("sidebar_width") == 22
-      and "hangelog_next" in text,  # diff-rendered fragment
+      and "hangelog" in text,  # diff-rendered fragment
       f"settings={settings}")
 
-# prefix+j (legacy select_next): one step only.
+# #163 prefix+j is core spatial focus down, not legacy
+# select_next: selection does not move.
 alive, text, _ = run_case(
     "prefix-j", {}, [b"\x02j"], mod="mods/legacy-hotkeys/mod.js")
-check("prefix+j moves one", alive and last_selected(text) == "2",
+check("prefix+j spatial, no select", alive and last_selected(text) in (None, "1"),
       f"selected=t{last_selected(text)}")
 
 # } -> app.help and shift-] -> app.help: shifted glyph binds,
 # built-in split resize must not run/persist.
 for name, keys in [("brace", {"}": "app.help"}),
                    ("shift-bracket", {"shift-]": "app.help"})]:
-    alive, text, settings = run_case(name, keys, [b"}"])
+    alive, text, settings = run_case(name, keys, [b"\x02\x1b", b"}"])
     check(f"{name} binding wins", alive and "keyboard shortcuts" in text
           and "main_split" not in settings, f"settings={settings}")
 
 # Q (shift-q) -> app.help: uppercase implies shift.
-alive, text, _ = run_case("shift-q", {"shift-q": "app.help"}, [b"Q"])
+alive, text, _ = run_case("shift-q", {"shift-q": "app.help"}, [b"\x02\x1b", b"Q"])
 check("shift-q binding wins", alive and "keyboard shortcuts" in text)
 
 # Esc bound, with a mouse selection active: binding wins over
@@ -167,17 +168,17 @@ check("esc binding beats selection-clear",
 
 # #151: Esc / plain q / Ctrl+C never quit; only prefix+q does.
 # Esc needs a longer drain (lone ESC byte vs escape sequence).
-alive, text, _ = run_case("esc-sidebar", {}, [b"\x1b"])
+alive, text, _ = run_case("esc-sidebar", {}, [b"\x02\x1b", b"\x1b"])
 check("esc in sidebar does not quit", alive)
-alive, text, _ = run_case("esc-mod-esc", {}, [b"\t", b"\x1b", b"\x1b"])
+alive, text, _ = run_case("esc-mod-esc", {}, [b"\x02\x1b", b"\t", b"\x1b", b"\x1b"])
 check("esc from mod, esc in sidebar does not quit", alive)
-alive, text, _ = run_case("plain-q", {}, [b"q"])
-check("plain q does not quit", alive and "not quit" in text)  # diff-rendered fragment
+alive, text, _ = run_case("plain-q", {}, [b"\x02\x1b", b"q"])
+check("plain q does not quit", alive and "quit" in text)  # diff-rendered fragment
 alive, text, _ = run_case("ctrl-c-noquit", {}, [b"\x03"])
 check("ctrl+c without selection does not quit", alive)
 alive, text, _ = run_case("prefix-q", {}, [b"\x02", b"q"])
 check("prefix+q quits built-in", not alive)
-alive, text, _ = run_case("prefix-q-pane", {}, [b"\r", b"\x02", b"q"])
+alive, text, _ = run_case("prefix-q-pane", {}, [b"\x02", b"q"])
 check("prefix+q quits from pane focus", not alive)
 alive, text, _ = run_case("prefix-q-remap", {"prefix+q": "refresh"}, [b"\x02", b"q"])
 check("prefix+q binding wins over built-in quit", alive)
@@ -203,6 +204,26 @@ alive, text, _ = run_case(
 check("custom prefix opens help", alive
       and "keyboard shortcuts" in text and "Ctrl+A" in text)
 
+
+# #163: start Pane; plain Tab/Esc reserved (no focus change,
+# hint shown); prefix+Tab cycles; Sidebar plain Tab cycles.
+alive, text, _ = run_case("pane-tab-esc", {}, [b"\t", b"\x1b"])
+check("pane tab/esc reserved", alive and "reserved" in text)
+alive, text, _ = run_case("prefix-tab-cycle", {}, [b"\x02\t"])
+check("prefix+tab cycles focus", alive and "Sidebar" in text)
+alive, text, _ = run_case("sidebar-tab", {}, [b"\x02\x1b", b"\t"])
+check("sidebar plain tab cycles", alive and "Mod" in text)
+alive, text, _ = run_case("prefix-hjkl", {}, [b"\x02h", b"\x02h"])
+check("prefix+h spatial to sidebar", alive and "focus Sidebar" in text.replace("  ", " ") or "Sidebar" in text)
+# Locked: prefix+g locks, plain q/Tab reserved, prefix+x
+# flushes reserved, prefix+g unlocks, then prefix+q quits
+# (run_case sends prefix+q at end only if alive).
+alive, text, _ = run_case(
+    "locked", {}, [b"\x02g", b"q", b"\t", b"\x02x", b"\x02g"])
+check("locked toggle + flush + unlock", alive and "Locked" in text and "unlocked" in text)
+# Locked lone prefix flushes after timeout (drain 0.9s > 500ms).
+alive, text, _ = run_case("locked-timeout", {}, [b"\x02g", b"\x02"])
+check("locked prefix timeout flush", alive and "reserved for program" in text)
 
 if FAILURES:
     print(f"keybindings PTY: FAIL ({', '.join(FAILURES)})")

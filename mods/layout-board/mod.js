@@ -6,7 +6,9 @@
 import { agents, source, live, theme } from "herdr";
 import { v_flex, h_flex, div, text, paragraph, button } from "ratatui-shell";
 
-export const hotkeys = { "prefix+n": "select_next", "prefix+p": "select_prev" };
+// #163: prefix+n/p are core tab next/prev; terminal
+// selection uses unreserved prefix+down/up.
+export const hotkeys = { "prefix+down": "select_next", "prefix+up": "select_prev" };
 
 export default function render() {
   const t = theme();

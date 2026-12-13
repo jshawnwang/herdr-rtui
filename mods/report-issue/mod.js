@@ -7,12 +7,13 @@
 // Nothing is sent automatically — you review and submit.
 // Run: herdr-rtui --mod mods/report-issue/mod.js
 // Layout: layouts/report-issue.json (mods/layout-report-issue)
-// Hotkey: prefix+i (ctrl+b then i) in this mod / legacy-hotkeys.
+// Hotkey: core prefix+i (report issue, #163) — this mod
+// binds nothing; its button opens the same flow.
 import { source, live, terminals, changelog, action,
          copyText, openUrl, reportIssue } from "herdr";
 import { v_flex, h_flex, text, paragraph, button } from "ratatui-shell";
 
-export const hotkeys = { "prefix+i": "report_open" };
+export const hotkeys = {};
 
 let status = "Nothing sent yet. Press [ Report issue ] when ready.";
 let showPrivacy = false;

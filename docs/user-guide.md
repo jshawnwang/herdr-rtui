@@ -325,7 +325,8 @@ tab keeps its own selected terminal, input line, split and
 focus. The right end shows `● hc live`, `○ demo`, or
 `○ demo — hc not found` when no core answered (the status bar then
 also says `demo: hc not found — start hc / set HC_SOCKET`). The
-status bar leads with the mode pill (`NORMAL` sidebar / `MOD` / `PANE`),
+status bar leads with the Focus pill (`Pane` / `Sidebar` / `Mod` /
+`Overlay`, or `Prefix…` / `Locked` while those flags are set, #163),
 key hints only — the input line (prompt + text + cursor) is the last
 row inside the terminal/output pane, and the terminal
 count, then last action/error, event state (`events: live` /
@@ -337,19 +338,21 @@ spaces/machines sidebar with `show_sidebar` (below) or
 
 | Key / action | What it does |
 | --- | --- |
-| `Tab` / `Shift-Tab` | Switch pane: sidebar → mod → terminal (PTY) pane, and back |
+| `Tab` / `Shift-Tab` | Cycle focus in Sidebar/Mod only; in Pane, Tab/Shift-Tab/Esc belong to the program (reserved, not delivered until raw attach). Start Focus is Pane when a terminal exists, Sidebar when none (#163) |
+| `prefix+Tab` / `prefix+Shift+Tab`, `prefix+h/j/k/l`, `prefix+Esc`, `prefix+Enter` | Core prefix focus keys: cycle focus, spatial focus, unfocus, focus Pane. Precedence: user keys.json > core > mod; hr ships no chord defaults |
+| `prefix+g` | Locked toggle both ways: only the prefix+g sequence is intercepted, the prefix key is buffered (other next key flushes both in order, lone prefix flushes after 500 ms); keys are reserved for the program, honestly not delivered until raw attach |
 | `j` / `Down`, `k` / `Up` | Select terminal in the sidebar |
 | `s` / click a space | Switch space (#110): its first terminal is selected; terminals stay nested under their space. Spaces group terminals by record space, else cwd folder, else `main` (hc has no spaces RPC); `space.next`/`space.prev`/`space.select:<n>` in keys.json do the same |
 | `m` / click a machine | Select a machine below the terminals; `f` filters terminals to it, `Enter` new terminal on it, `y` copy address. `(none reported by hc)` when hc lists none |
 | `Enter` | Focus the selected terminal's PTY pane |
-| typing + `Enter` (PANE) | Submit a line to the terminal (demo: echoes, labelled not sent) |
-| `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (PANE) | Edit the input line inside the pane |
+| typing + `Enter` (Pane) | Submit a line to the terminal (demo: echoes, labelled not sent) |
+| `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (Pane) | Edit the input line inside the pane |
 | `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix; rows are dynamic — binding overrides, settings remap/disable, and `hotkeys: false` replace the default claim instead of contradicting it. Built in, works with the default mod; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
 | `Ctrl+B b` (`prefix+b`) | Hide/show the left spaces/machines sidebar; the terminal pane takes the full width. Works with the default mod (built-in), keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
-| `Esc` (MOD/PANE) | Back to the sidebar (mod pane when the sidebar is hidden); Esc never quits — in the sidebar it clears the machine/space filter |
+| `Esc` (Mod) | Back to the sidebar; Esc never quits — in the sidebar it clears the machine/space filter; in Pane Esc is reserved for the program (`prefix+Esc` backs out) |
 | `r` | Refresh snapshot + mod data |
 | `Esc` (sidebar) | Clear the machine/space filter; never quits (#151) |
-| `Ctrl+B` then `q` (`prefix+q`) | Quit (built-in, any focus; configured prefix honored, keys.json/mod binding wins, `hotkeys` remap/disable applies). Plain `q`, `Esc`, and `Ctrl+C` without a selection do not quit (#151) |
+| `Ctrl+B` then `q` (`prefix+q`) | Quit (built-in, any focus; configured prefix honored, user keys.json binding wins over core, mod bindings are shadowed by core, `hotkeys` remap/disable applies). Plain `q`, `Esc`, and `Ctrl+C` without a selection do not quit (#151) |
 | Mouse click | Focus the clicked pane; sidebar click also selects that terminal; mod buttons (`refresh`, `quit`, `.on_click`) still click |
 | Mouse left-drag | Select text over the frame; copies on release (OSC 52) |
 | Mouse drag separator | Drag the sidebar/main border to resize the sidebar (16 cells minimum, at most half the frame width, leaving the main pane at least 20 cells when the frame allows); drag the horizontal border of a split main area to resize the split (15–80%, drag to the top for the one-line strip). One cell of grab tolerance; release saves to settings.json |
@@ -996,11 +999,13 @@ but has no cell equivalent. Malformed JSON is reported with the file
 path and that layer falls back.
 
 **Keys do nothing / typing is stolen.**
-Check the mode pill: `NORMAL` sidebar, `MOD`, `PANE` terminal.
-`Tab`/`Shift-Tab` switch pane, `Enter` jumps to the terminal pane,
-mouse click focuses a pane (sidebar click selects). While `PANE`,
-plain keys type into the line buffer; only prefix and ctrl/alt/cmd
-chords dispatch. `Esc` goes back to the sidebar and never quits; `Ctrl+B` then `q` quits (plain `q` does not). Check `keys.json` conflicts and `hotkeys` disable/remap in
+Check the Focus pill: `Pane`, `Sidebar`, `Mod`, `Overlay`
+(or `Prefix…` / `Locked`). Plain `Tab` cycles in Sidebar/Mod
+only; Pane Tab/Esc belong to the program, `prefix+Tab`/`hjkl`
+move focus, `Enter` jumps to the terminal pane,
+mouse click focuses a pane (sidebar click selects). While Pane focus,
+plain keys type into the line buffer; only prefix and your own
+ctrl/alt/cmd chords dispatch. `prefix+Esc` goes back, Esc never quits; `Ctrl+B` then `q` quits (plain `q` does not). Check `keys.json` conflicts and `hotkeys` disable/remap in
 settings; `--check` lists accepted/ignored bindings and mod hotkeys.
 
 **Send seems slow or fails.**
@@ -1073,11 +1078,12 @@ Numbered walkthroughs for each feature above. Demo mode needs no
 
 ### #2 PTY pane
 1. Run `herdr-rtui --demo` (or plain `herdr-rtui` against live hc).
-2. `j`/`k` select a terminal; `Tab` cycles sidebar → mod → PTY
-   pane (`Shift-Tab` back), `Enter` jumps to the PTY pane, or
-   click a pane (sidebar click selects that terminal).
+2. Start Focus is Pane. `prefix+Esc` to Sidebar, `j`/`k` select
+   a terminal there, plain `Tab` cycles Sidebar/Mod, `Enter`
+   jumps to the Pane, or click a pane (sidebar click selects).
 3. Type a line and press `Enter` to submit it (`terminal.send`:
-   paste + Enter; in demo it echoes). `Esc` back to sidebar (never quits), `Ctrl+B` then `q` quits.
+   paste + Enter; in demo it echoes). Pane Tab/Esc are reserved
+   for the program; `prefix+Esc` back, `Ctrl+B` then `q` quits.
    Pasting (bracketed paste) inserts text into the line — newlines
    and tabs become spaces, nothing is submitted or refocused until
    you press `Enter`; paste outside the pane is ignored with a

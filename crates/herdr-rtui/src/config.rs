@@ -138,6 +138,20 @@ pub enum Action {
     SelectIndex(usize),
     Focus,
     Unfocus,
+    /// Cycle focus Sidebar -> Mod -> Pane (#163 core
+    /// `prefix+Tab`); plain Tab only cycles in Sidebar/Mod.
+    FocusNext,
+    FocusPrev,
+    /// Spatial focus (#163 core `prefix+h/j/k/l`, legacy).
+    FocusLeft,
+    FocusDown,
+    FocusUp,
+    FocusRight,
+    /// Toggle locked (#163 core `prefix+g` both ways).
+    LockedToggle,
+    /// Literal prefix to the Pane (`prefix+prefix`);
+    /// reserved until raw attach, never faked.
+    SendPrefix,
     ToggleSidebar,
     Help,
     /// Reload config files (legacy `prefix+shift+r`).
@@ -188,6 +202,14 @@ impl Action {
             Action::SelectIndex(i) => format!("select_index:{}", i + 1),
             Action::Focus => "focus".into(),
             Action::Unfocus => "unfocus".into(),
+            Action::FocusNext => "focus_next".into(),
+            Action::FocusPrev => "focus_prev".into(),
+            Action::FocusLeft => "focus_left".into(),
+            Action::FocusDown => "focus_down".into(),
+            Action::FocusUp => "focus_up".into(),
+            Action::FocusRight => "focus_right".into(),
+            Action::LockedToggle => "locked_toggle".into(),
+            Action::SendPrefix => "send_prefix".into(),
             Action::ToggleSidebar => "toggle_sidebar".into(),
             Action::Help => "help".into(),
             Action::ReloadConfig => "reload_config".into(),
@@ -224,6 +246,14 @@ pub fn action_for_command(cmd: &str) -> Action {
         "select_prev" | "previous" | "prev" => Action::SelectPrev,
         "focus" => Action::Focus,
         "unfocus" => Action::Unfocus,
+        "focus_next" | "focus.next" => Action::FocusNext,
+        "focus_prev" | "focus.prev" => Action::FocusPrev,
+        "focus_left" | "pane.focus_left" => Action::FocusLeft,
+        "focus_down" | "pane.focus_down" => Action::FocusDown,
+        "focus_up" | "pane.focus_up" => Action::FocusUp,
+        "focus_right" | "pane.focus_right" => Action::FocusRight,
+        "locked_toggle" | "locked.toggle" => Action::LockedToggle,
+        "send_prefix" | "prefix.send" => Action::SendPrefix,
         "toggle_sidebar" | "sidebar.toggle" => Action::ToggleSidebar,
         "help" => Action::Help,
         "reload_config" | "reload" => Action::ReloadConfig,
@@ -261,8 +291,10 @@ pub fn action_for_command(cmd: &str) -> Action {
             .map(|i| Action::SelectIndex(i - 1))
             .unwrap_or_else(|| Action::Unsupported(cmd.into())),
         "pane.go" => match arg {
-            Some("down") | Some("right") => Action::SelectNext,
-            Some("up") | Some("left") => Action::SelectPrev,
+            Some("down") => Action::FocusDown,
+            Some("right") => Action::FocusRight,
+            Some("up") => Action::FocusUp,
+            Some("left") => Action::FocusLeft,
             _ => Action::Unsupported(cmd.into()),
         },
         "pane.focus" | "agent.focus" => Action::Focus,
@@ -272,11 +304,11 @@ pub fn action_for_command(cmd: &str) -> Action {
     }
 }
 
-/// Built-in tab/new-pane prefix bindings (#78/#97), used only when
-/// neither keys.json nor the loaded mod binds the chord — so
-/// `prefix+c`/`v`/`-` work with the default mod, while a mod
-/// binding (e.g. changelog's `prefix+c`) still wins. Returns
-/// None when hotkeys are disabled/remapped by config.
+/// Core prefix table (#78/#97/#151/#152/#163). Precedence:
+/// user keys.json > core > mod hotkeys — a mod binding for a
+/// core chord is shadowed (noted in resolve_mod_hotkeys),
+/// never silently winning. Returns None when hotkeys are
+/// disabled/remapped by config.
 pub fn builtin_prefix_action(
     chord: &Chord,
     hotkeys_enabled: bool,
@@ -321,6 +353,21 @@ pub fn builtin_prefix_action(
         // overlay with the default mod too, not only
         // legacy-hotkeys. `?` normalizes to base `/` + shift.
         "/" if chord.shift => Some(Action::Help),
+        // #163 core prefix table (built-in, mod-independent;
+        // user keys.json wins, mods are shadowed). Plain
+        // Tab/Esc in Pane belong to the program, so focus
+        // movement lives here; locked toggles with g both
+        // ways for consistency with every other prefix key.
+        "g" if !chord.shift => Some(Action::LockedToggle),
+        "tab" if !chord.shift => Some(Action::FocusNext),
+        "tab" if chord.shift => Some(Action::FocusPrev),
+        "h" if !chord.shift => Some(Action::FocusLeft),
+        "j" if !chord.shift => Some(Action::FocusDown),
+        "k" if !chord.shift => Some(Action::FocusUp),
+        "l" if !chord.shift => Some(Action::FocusRight),
+        "esc" if !chord.shift => Some(Action::Unfocus),
+        "enter" if !chord.shift => Some(Action::Focus),
+        "r" if chord.shift => Some(Action::ReloadConfig),
         k if !chord.shift
             && k.len() == 1
             && k.as_bytes()[0].is_ascii_digit()
@@ -1897,7 +1944,26 @@ impl Config {
                         Action::Unsupported(name) => Action::Mod(name),
                         host => host,
                     };
-                    if self.bindings.contains_key(&chord) {
+                    if let Some(core) = builtin_prefix_action(
+                        &chord,
+                        self.hotkeys_enabled,
+                        &self.hotkey_remap,
+                    ) {
+                        if self.bindings.contains_key(&chord) {
+                            notes.push(format!(
+                                "{} -> {}: shadowed by keys.json binding",
+                                chord.describe(),
+                                action.name()
+                            ));
+                        } else {
+                            notes.push(format!(
+                                "{} -> {}: shadowed by core prefix table ({})",
+                                chord.describe(),
+                                action.name(),
+                                core.name()
+                            ));
+                        }
+                    } else if self.bindings.contains_key(&chord) {
                         notes.push(format!(
                             "{} -> {}: shadowed by keys.json binding",
                             chord.describe(),
@@ -2361,19 +2427,29 @@ mod tests {
             ("prefix+n".into(), "select_next".into()),
             ("bogus-key".into(), "quit".into()),
         ]);
-        assert_eq!(bound.len(), 1);
-        assert_eq!(bound.values().next(), Some(&Action::Refresh), "remapped");
+        // #163: prefix+n remapped in settings is core-side;
+        // the mod binding is shadowed, not bound.
+        assert!(bound.is_empty(), "{bound:?}");
         assert!(notes.iter().any(|n| n.contains("shadowed")), "{notes:?}");
         assert!(notes.iter().any(|n| n.contains("disabled")), "{notes:?}");
         // A name with no host equivalent binds as a mod action
         // (herdr.action handler), not dropped as unsupported.
         let (bound, notes) = Config::default()
-            .resolve_mod_hotkeys(&[("prefix+c".into(), "changelog_next".into())]);
+            .resolve_mod_hotkeys(&[("prefix+]".into(), "changelog_next".into())]);
         assert_eq!(
             bound.values().next(),
             Some(&Action::Mod("changelog_next".into()))
         );
         assert!(notes.is_empty(), "{notes:?}");
+        // #163: core beats mods — a mod binding a core chord
+        // is shadowed + noted, never bound.
+        let (bound, notes) = Config::default().resolve_mod_hotkeys(&[
+            ("prefix+tab".into(), "select_next".into()),
+            ("prefix+n".into(), "select_next".into()),
+            ("prefix+i".into(), "report_open".into()),
+        ]);
+        assert!(bound.is_empty(), "{bound:?}");
+        assert_eq!(notes.iter().filter(|n| n.contains("shadowed by core")).count(), 3, "{notes:?}");
         cfg.hotkeys_enabled = false;
         let (bound, _) = cfg.resolve_mod_hotkeys(&[("prefix+q".into(), "quit".into())]);
         assert!(bound.is_empty());
@@ -2725,6 +2801,18 @@ mod tests {
             // #151: quit is built in, not legacy-mod-only.
             ("prefix+q", Action::Quit),
             ("prefix+?", Action::Help),
+            // #163 core table: locked, focus cycle/spatial,
+            // unfocus/focus, reload.
+            ("prefix+g", Action::LockedToggle),
+            ("prefix+tab", Action::FocusNext),
+            ("prefix+shift+tab", Action::FocusPrev),
+            ("prefix+h", Action::FocusLeft),
+            ("prefix+j", Action::FocusDown),
+            ("prefix+k", Action::FocusUp),
+            ("prefix+l", Action::FocusRight),
+            ("prefix+esc", Action::Unfocus),
+            ("prefix+enter", Action::Focus),
+            ("prefix+shift+r", Action::ReloadConfig),
         ] {
             assert_eq!(
                 builtin_prefix_action(&parse_chord(spec).unwrap(), true, &none),

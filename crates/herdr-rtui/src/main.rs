@@ -1,11 +1,12 @@
 //! herdr-rtui: a Ratatui client for herdr-core, for machines where
 //! herdr-app (GPUI/wgpu) is too slow on headless / no-GPU machines.
 //!
-//! Keys: Tab/Shift-Tab cycles sidebar -> mod -> PTY pane,
-//! Up/Down or j/k select a terminal, Enter focuses its PTY
-//! pane, Esc goes back to the sidebar (never quits; in the sidebar
-//! it clears the machine/space filter), r refresh,
-//! Ctrl+B q (prefix+q) quits.
+//! Keys (#163): Focus (Pane/Sidebar/Mod/Overlay) +
+//! prefix_pending + locked. Start in Pane; Pane Tab/Esc
+//! belong to the program, plain Tab cycles in Sidebar/Mod
+//! only, prefix+Tab/hjkl/Esc/Enter move focus, prefix+g
+//! toggles locked, prefix+q quits. Up/Down or j/k select
+//! a terminal in Sidebar, Enter focuses Pane, r refresh.
 //! Mouse click focuses the clicked pane (sidebar click selects).
 //! While focused, typing edits a line buffer and Enter submits it
 //! with `terminal.send` (paste + Enter — hc has no raw-keystroke
@@ -83,7 +84,7 @@ const EMBEDDED_EXAMPLE_MOD: &str = r#"export default {
   "gap": 1,
   "children": [
     { "type": "text", "text": "herdr — default dashboard (embedded)" },
-    { "type": "paragraph", "text": "No mods/herdr/ found next to the binary or in a config home; showing the embedded default. Tab switch pane, Enter terminal, Esc back." },
+    { "type": "paragraph", "text": "No mods/herdr/ found next to the binary or in a config home; showing the embedded default. prefix+Tab focus, Enter terminal, prefix+Esc back." },
     { "type": "paragraph", "text": "The terminal pane below is where you type: click a terminal (left) or that pane, type, Enter sends." }
   ]
 };"#;
@@ -191,12 +192,12 @@ DIAGNOSTICS:
   -h, --help        this help
   -V, --version     version
 
-KEYS: Tab/Shift-Tab switch pane (sidebar/mod/PTY), j/k or
-Up/Down select, Enter focus PTY pane, typing + Enter submits
-a line, Esc back to sidebar (never quits; clears machine/space
-filter there), r refresh, Ctrl+B q (prefix+q) quits; plain q does not.
-Ctrl+B b hide/show the left sidebar; Ctrl+B c new tab,
-Ctrl+B n/p switch tab.
+KEYS: (#163) start in Pane; Pane Tab/Esc belong to the
+program, plain Tab cycles in Sidebar/Mod only, prefix+Tab/
+hjkl/Esc/Enter move focus, prefix+g locked toggle, j/k select
+in Sidebar, typing + Enter submits a line, prefix+q quits;
+plain q does not. Prefix (default Ctrl+B) is configurable;
+hr ships no chord defaults.
 Mouse click focuses a pane / selects a terminal / clicks mod
 buttons; left-drag selects text
 and copies on release (OSC 52), Ctrl+C/y re-copy a selection,
@@ -536,9 +537,11 @@ fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
 /// Sidebar selection + PTY-pane focus/input state. Pure transitions
 /// (no TTY, no socket) so they are unit-testable; the TUI loop
 /// performs the actual hc calls the transitions ask for.
-/// Which pane has keyboard focus. Tab cycles
-/// Sidebar -> Mod -> Pane (the selected terminal's PTY pane);
-/// typing only goes to Pane.
+/// Focus (#163, upstream naming): which region owns plain
+/// keys. Pane = program owns Tab/Esc/Ctrl+C; Sidebar/Mod =
+/// hr/mod plain keys (plain Tab cycles there only); Overlay
+/// (help) is app.help, drawn over every focus. Two flags
+/// complete dispatch: prefix_pending and locked (on App).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum FocusPane {
     #[default]
@@ -546,6 +549,20 @@ enum FocusPane {
     Mod,
     Pane,
 }
+
+impl FocusPane {
+    fn label(self) -> &'static str {
+        match self {
+            FocusPane::Sidebar => "Sidebar",
+            FocusPane::Mod => "Mod",
+            FocusPane::Pane => "Pane",
+        }
+    }
+}
+
+/// Spatial focus direction (#163 prefix+h/j/k/l).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusDir { Left, Down, Up, Right }
 
 /// Split direction for the two visible terminal panes (#78).
 /// Vertical = side by side, Horizontal = stacked.
@@ -638,6 +655,14 @@ struct App {
     /// far it is scrolled. None = closed.
     help: Option<Vec<String>>,
     help_scroll: u16,
+    /// #163 flags: prefix one-shot pending, and locked
+    /// (only prefix+g intercepted; keys reserved for the
+    /// program until raw attach). Locked prefix buffering:
+    /// when the prefix key arrived while locked and waits
+    /// for the next key / flush timeout.
+    prefix_pending: bool,
+    locked: bool,
+    locked_prefix_since: Option<std::time::Instant>,
 }
 
 impl Default for App {
@@ -657,6 +682,9 @@ impl Default for App {
             input_cursor: 0,
             help: None,
             help_scroll: 0,
+            prefix_pending: false,
+            locked: false,
+            locked_prefix_since: None,
         }
     }
 }
@@ -986,15 +1014,37 @@ impl App {
     fn unfocus(&mut self) -> bool {
         self.unfocus_to(true)
     }
-    /// Starting with the sidebar hidden (show_sidebar false /
-    /// --no-sidebar): focus the terminal pane (else mod),
-    /// never the invisible sidebar.
-    fn ensure_visible_focus(&mut self, sidebar_visible: bool, count: usize) {
-        if !sidebar_visible && self.focus_pane == FocusPane::Sidebar {
-            if !self.focus(count) {
-                self.focus_pane = FocusPane::Mod;
-            }
+    /// #163: start Focus = Pane when a terminal exists,
+    /// Sidebar when none (first run / machine selection).
+    fn start_focus(&mut self, sidebar_visible: bool, count: usize) {
+        if count > 0 {
+            self.focus_pane = FocusPane::Pane;
+        } else if sidebar_visible {
+            self.focus_pane = FocusPane::Sidebar;
+        } else {
+            self.focus_pane = FocusPane::Mod;
         }
+    }
+    /// #163 spatial focus: h/l across Sidebar <-> Mod <->
+    /// Pane, j/k Mod <-> Pane (and split panes handled by
+    /// the caller, which owns selection). Returns true if
+    /// focus changed; no region in that direction = false.
+    fn focus_spatial(&mut self, dir: FocusDir, sidebar_visible: bool, count: usize) -> bool {
+        use FocusPane::*;
+        let next = match (self.focus_pane, dir) {
+            (Pane, FocusDir::Left) => Mod,
+            (Mod, FocusDir::Left) if sidebar_visible => Sidebar,
+            (Sidebar, FocusDir::Right) => Mod,
+            (Mod, FocusDir::Right) if count > 0 => Pane,
+            (Mod, FocusDir::Down) if count > 0 => Pane,
+            (Pane, FocusDir::Up) => Mod,
+            (Sidebar, FocusDir::Down) => Mod,
+            (Mod, FocusDir::Up) if sidebar_visible => Sidebar,
+            (cur, _) => cur,
+        };
+        let changed = next != self.focus_pane;
+        self.focus_pane = next;
+        changed
     }
     fn unfocus_to(&mut self, sidebar_visible: bool) -> bool {
         let target = if sidebar_visible {
@@ -1758,7 +1808,7 @@ fn check(args: &Args) -> Result<(), String> {
         let _ = writeln!(out, "     (or --socket <path>, or --session <name> if the session differs)");
         step += 1;
         let _ = writeln!(out, "  {step}. When --check says 'hc connected', run: herdr-rtui");
-        let _ = writeln!(out, "     Tab switches pane, Enter focuses the terminal, Esc goes back.");
+        let _ = writeln!(out, "     Start in Pane; prefix+Tab/hjkl focus, prefix+Esc back, prefix+q quits.");
     }
     {
         let data = herdr_data(&snap, &app, &args);
@@ -2015,6 +2065,7 @@ struct LayoutState {
 }
 
 impl LayoutState {
+    #[cfg(test)]
     fn from_cfg(cfg: &config::Config) -> Self {
         Self::from_cfg_mod(cfg, false)
     }
@@ -3019,10 +3070,10 @@ fn help_sections(
             vec![
                 g(
                     "Tab / Shift-Tab",
-                    "switch pane: sidebar / mod / terminal",
+                    "cycle focus (Sidebar/Mod only; Pane Tab is the program's)",
                     &[
-                        e("tab", "Tab", "switch pane: sidebar / mod / terminal", ""),
-                        e("shift+tab", "Shift-Tab", "switch pane: terminal / mod / sidebar", ""),
+                        e("tab", "Tab", "cycle focus (Sidebar/Mod only)", ""),
+                        e("shift+tab", "Shift-Tab", "cycle focus back (Sidebar/Mod only)", ""),
                     ],
                 ),
                 g(
@@ -3046,8 +3097,8 @@ fn help_sections(
                 g("Enter", "focus the selected terminal pane", &[
                     e("enter", "Enter", "focus the selected terminal pane", "focus"),
                 ]),
-                g("Esc", "back to the sidebar", &[
-                    e("esc", "Esc", "back to the sidebar", "unfocus"),
+                g("Esc", "Sidebar: clear filter · Mod: back", &[
+                    e("esc", "Esc", "Sidebar: clear filter · Mod: back", "unfocus"),
                 ]),
                 g("r", "refresh", &[e("r", "r", "refresh", "refresh")]),
             ],
@@ -3063,6 +3114,38 @@ fn help_sections(
                     e("prefix+?", "?", "this help (toggle)", "help"),
                 ]),
                 g("q", "quit", &[e("prefix+q", "q", "quit", "quit")]),
+                g("g", "locked toggle (keys reserved for program)", &[
+                    e("prefix+g", "g", "locked toggle (keys reserved for program)", "locked_toggle"),
+                ]),
+                g(
+                    "Tab / Shift-Tab",
+                    "cycle focus Sidebar / Mod / Pane",
+                    &[
+                        e("prefix+tab", "Tab", "cycle focus", "focus_next"),
+                        e("prefix+shift+tab", "Shift-Tab", "cycle focus back", "focus_prev"),
+                    ],
+                ),
+                g(
+                    "h/j/k/l",
+                    "spatial focus left/down/up/right",
+                    &[
+                        e("prefix+h", "h", "focus left", "focus_left"),
+                        e("prefix+j", "j", "focus down", "focus_down"),
+                        e("prefix+k", "k", "focus up", "focus_up"),
+                        e("prefix+l", "l", "focus right", "focus_right"),
+                    ],
+                ),
+                g(
+                    "Esc / Enter",
+                    "unfocus to Sidebar/Mod / focus Pane",
+                    &[
+                        e("prefix+esc", "Esc", "unfocus", "unfocus"),
+                        e("prefix+enter", "Enter", "focus Pane", "focus"),
+                    ],
+                ),
+                g("Shift+r", "reload config", &[
+                    e("prefix+shift+r", "Shift+r", "reload config", "reload_config"),
+                ]),
                 g("b", "hide/show the sidebar", &[
                     e("prefix+b", "b", "hide/show the sidebar", "toggle_sidebar"),
                 ]),
@@ -3097,11 +3180,12 @@ fn help_sections(
             ],
         ),
         section(
-            "Terminal pane".into(),
+            "Pane focus (program keys)".into(),
             vec![
                 g("typing + Enter", "send a line to the terminal", &[]),
                 g("Ctrl+A/E/U/K/W", "line editing (also arrows, Home/End)", &[]),
-                g("Tab / Esc", "back to the sidebar", &[]),
+                g("Tab / Shift-Tab / Esc", "reserved for the program (not delivered until raw attach)", &[]),
+                g("Locked", "prefix+g: only prefix+g intercepted, prefix buffered", &[]),
             ],
         ),
         section(
@@ -3571,37 +3655,46 @@ fn draw(
     ratatui_shell::merge_border_junctions(f.buffer_mut(), pane_area);
 
     if cfg.show_status_bar {
-        // Bottom status/help bar, Zellij-style: mode pill first
-        // (NORMAL / PANE), then key hints and terminal count,
-        // then source/events/reloads/action/error detail.
+        // Bottom status/help bar (#163): Focus pill first
+        // (Pane/Sidebar/Mod/Overlay, upstream naming), or
+        // Prefix…/Locked while those flags are set, then
+        // hints naming the configured prefix — never a
+        // hard-coded Ctrl+B, never vim mode labels.
         let chrome = color(&cfg.palette.chrome);
-        let (mode, hints) = if app.focused() {
-            // Hints only — the input line itself is inside
-            // the terminal pane (#58).
+        let pretty = prefix_label(&cfg.prefix);
+        let (mode, hints): (String, String) = if app.locked {
             (
-                "PANE ",
+                "Locked ".into(),
+                format!(" keys reserved for program · {pretty} g unlock "),
+            )
+        } else if app.prefix_pending {
+            (
+                "Prefix… ".into(),
+                format!(" {pretty} then one key · Esc back · ? help · q quit · g locked "),
+            )
+        } else if app.help.is_some() {
+            ("Overlay ".into(), " help · Esc/q/? close · j/k scroll ".into())
+        } else if app.focused() {
+            (
+                "Pane ".into(),
                 if snap.live {
-                    format!(" Enter send · ←/→ edit · Tab/Esc back · {} ? help ", prefix_label(&cfg.prefix))
+                    format!(" Enter send · Tab/Esc program · {pretty} Tab focus · {pretty} ? help ")
                 } else {
-                    format!(" Enter echo (demo, not sent) · ←/→ edit · Tab/Esc back · {} ? help ", prefix_label(&cfg.prefix))
+                    format!(" Enter echo (demo, not sent) · Tab/Esc program · {pretty} Tab focus · {pretty} ? help ")
                 },
             )
         } else if app.focus_pane == FocusPane::Mod {
             (
-                "MOD ",
-                if cfg.sidebar_visible {
-                    format!(" Tab terminal · Shift-Tab sidebar · {0} b hide · {0} ? help ", prefix_label(&cfg.prefix))
-                } else {
-                    format!(" Tab terminal pane · {0} b show sidebar · {0} ? help ", prefix_label(&cfg.prefix))
-                },
+                "Mod ".into(),
+                format!(" Tab Pane · Shift-Tab Sidebar · {pretty} hjkl focus · {pretty} ? help "),
             )
         } else {
             (
-                "NORMAL ",
+                "Sidebar ".into(),
                 if app.selected_machine.is_some() {
                     " j/k machine · Enter new · y copy · f filter · m next ".to_string()
                 } else {
-                    format!(" Tab pane · j/k select · Enter · {0} ? help · {0} q quit ", prefix_label(&cfg.prefix))
+                    format!(" Tab Mod · j/k select · Enter Pane · {pretty} ? help · {pretty} q quit ")
                 },
             )
         };
@@ -3638,7 +3731,7 @@ fn draw(
         );
         let line = Line::from(vec![
             Span::styled(
-                mode,
+                mode.as_str(),
                 Style::default()
                     .fg(color(&cfg.palette.background))
                     .bg(color(&cfg.palette.accent))
@@ -3677,7 +3770,7 @@ fn draw(
 fn snapshot(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
-    app.ensure_visible_focus(args.cfg.sidebar_visible, snap.terminals.len());
+    app.start_focus(args.cfg.sidebar_visible, snap.terminals.len());
     refresh_output(&mut snap, app.selected);
     let watcher = args.watcher(herdr_data(&snap, &app, &args))?;
     let backend = ratatui::backend::TestBackend::new(100, 30);
@@ -3758,9 +3851,20 @@ enum KeyDispatch {
     Prefix,
     /// Prefix sequence with no binding: swallow, report it.
     Consumed(config::Chord),
+    /// Prefix pending + Esc with no unfocus binding: cancel.
+    PrefixCancel,
     /// No binding claimed the key: selection keys, Ctrl+C and
     /// the built-in handler may run.
     Fallthrough,
+}
+
+/// #163 locked prefix buffering: a lone prefix key while
+/// locked flushes (reserved for the program) after this
+/// long instead of waiting forever for the next key.
+const LOCKED_PREFIX_FLUSH: Duration = Duration::from_millis(500);
+
+fn locked_prefix_expired(since: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    since.is_some_and(|t| now.duration_since(t) >= LOCKED_PREFIX_FLUSH)
 }
 
 fn resolve_key_dispatch(
@@ -3772,10 +3876,28 @@ fn resolve_key_dispatch(
     lookup: impl Fn(&config::Chord) -> Option<config::Action>,
 ) -> KeyDispatch {
     if prefix_pending {
+        // prefix+prefix: literal prefix for the Pane,
+        // reserved until raw attach (honest status, the
+        // action handler must not fake delivery). A user
+        // binding for the sequence still wins.
+        if chord == prefix_chord {
+            let mut pc = chord.clone();
+            pc.prefix = true;
+            if let Some(action) = lookup(&pc) {
+                return KeyDispatch::Action(action);
+            }
+            return KeyDispatch::Action(config::Action::SendPrefix);
+        }
         let mut pc = chord.clone();
         pc.prefix = true;
         return match lookup(&pc) {
             Some(action) => KeyDispatch::Action(action),
+            // Esc cancels a pending prefix when no unfocus
+            // binding claims it (core prefix+Esc unfocuses;
+            // in Sidebar that is effectively a cancel).
+            None if chord.key == "esc" && !chord.ctrl && !chord.alt && !chord.cmd => {
+                KeyDispatch::PrefixCancel
+            }
             None => KeyDispatch::Consumed(pc),
         };
     }
@@ -3935,7 +4057,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     }
     let mut app = App::default();
     app.clamp(snap.terminals.len());
-    app.ensure_visible_focus(args.cfg.sidebar_visible, snap.terminals.len());
+    app.start_focus(args.cfg.sidebar_visible, snap.terminals.len());
     refresh_output(&mut snap, app.selected);
     let mut watcher = args.watcher(herdr_data(&snap, &app, &args))?;
     let mut hitboxes: Vec<Hitbox> = Vec::new();
@@ -3963,7 +4085,6 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     )> = None;
     let mut feed_state: Option<String> = None;
     let mut tick: u64 = 0;
-    let mut prefix_pending = false;
     // Mouse text selection (drag to select, copy on release).
     let mut selection: Option<Selection> = None;
     // Mouse/keyboard pane resize (issue #22): live layout,
@@ -4180,6 +4301,15 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     watcher.set_data(herdr_data(&snap, &app, &args));
                 }
             }
+            // #163: lone buffered prefix while locked flushes
+            // after LOCKED_PREFIX_FLUSH (reserved, honest).
+            if app.locked && locked_prefix_expired(app.locked_prefix_since, std::time::Instant::now()) {
+                app.locked_prefix_since = None;
+                last_action = Some(format!(
+                    "locked: {} reserved for program (not delivered until raw attach)",
+                    args.cfg.prefix.describe()
+                ));
+            }
             terminal
                 .draw(|f| {
                     draw(
@@ -4208,6 +4338,56 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     Event::Key(key)
                         if key.kind != crossterm::event::KeyEventKind::Release =>
                     {
+                        // #163 locked gate: only the prefix+g
+                        // sequence is intercepted. The prefix
+                        // key is buffered; g unlocks, any other
+                        // next key flushes prefix+key in order
+                        // (both reserved for the program —
+                        // honestly not delivered until raw
+                        // attach, never typed into the draft).
+                        // Every other key is reserved too.
+                        if app.locked {
+                            let chord = chord_for_key(&key);
+                            if app.locked_prefix_since.is_some() {
+                                app.locked_prefix_since = None;
+                                let unlock = chord.as_ref().is_some_and(|c| {
+                                    let mut pc = c.clone();
+                                    pc.prefix = true;
+                                    args.cfg.bindings.get(&pc).cloned().or_else(|| {
+                                        config::builtin_prefix_action(
+                                            &pc,
+                                            args.cfg.hotkeys_enabled,
+                                            &args.cfg.hotkey_remap,
+                                        )
+                                    }) == Some(config::Action::LockedToggle)
+                                });
+                                if unlock {
+                                    app.locked = false;
+                                    last_action = Some("unlocked".into());
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                } else {
+                                    last_action = Some(format!(
+                                        "locked: {}+{} reserved for program — {} g unlocks",
+                                        args.cfg.prefix.describe(),
+                                        chord.map(|c| c.describe()).unwrap_or_else(|| "?".into()),
+                                        prefix_label(&args.cfg.prefix)
+                                    ));
+                                }
+                            } else if chord.as_ref() == Some(&args.cfg.prefix) {
+                                app.locked_prefix_since =
+                                    Some(std::time::Instant::now());
+                                last_action = Some(format!(
+                                    "locked: {} buffered — g unlocks",
+                                    args.cfg.prefix.describe()
+                                ));
+                            } else {
+                                last_action = Some(format!(
+                                    "locked — keys reserved for program · {} g unlocks",
+                                    prefix_label(&args.cfg.prefix)
+                                ));
+                            }
+                            continue;
+                        }
                         // Help overlay is modal (#152): Esc/q/?
                         // (or prefix+? again) closes it without
                         // quitting or typing into the pane, j/k
@@ -4230,8 +4410,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 let max_scroll = line_count
                                     .saturating_sub(inner_h)
                                     as u16;
-                                if prefix_pending {
-                                    prefix_pending = false;
+                                if app.prefix_pending {
+                                    app.prefix_pending = false;
                                     if key.code == KeyCode::Char('?') {
                                         app.help = None;
                                         last_action =
@@ -4240,7 +4420,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 } else if chord_for_key(&key).as_ref()
                                     == Some(&args.cfg.prefix)
                                 {
-                                    prefix_pending = true;
+                                    app.prefix_pending = true;
                                 } else {
                                     match key.code {
                                         KeyCode::Esc
@@ -4299,15 +4479,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         let (mod_bindings, _) =
                             args.cfg.resolve_mod_hotkeys(&watcher.hotkeys);
                         if let Some(chord) = chord_for_key(&key) {
+                            // #163 precedence: user keys.json
+                            // > core prefix table > mod.
                             let lookup = |c: &config::Chord| {
                                 args.cfg
                                     .bindings
                                     .get(c)
                                     .cloned()
-                                    .or_else(|| mod_bindings.get(c).cloned())
-                                    // Built-in new-pane keys (#78)
-                                    // only when nothing else binds
-                                    // the chord.
                                     .or_else(|| {
                                         config::builtin_prefix_action(
                                             c,
@@ -4315,6 +4493,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             &args.cfg.hotkey_remap,
                                         )
                                     })
+                                    .or_else(|| mod_bindings.get(c).cloned())
                             };
                             let has_prefix_bindings = args.cfg.hotkeys_enabled
                                 || args
@@ -4325,7 +4504,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     .any(|c| c.prefix);
                             match resolve_key_dispatch(
                                 &chord,
-                                prefix_pending,
+                                app.prefix_pending,
                                 app.focused(),
                                 &args.cfg.prefix,
                                 has_prefix_bindings,
@@ -4334,21 +4513,26 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 KeyDispatch::Action(a) => {
                                     consumed = true;
                                     selection = None;
-                                    prefix_pending = false;
+                                    app.prefix_pending = false;
                                     action = Some(a);
                                 }
                                 KeyDispatch::Prefix => {
                                     consumed = true;
                                     selection = None;
-                                    prefix_pending = true;
+                                    app.prefix_pending = true;
                                     last_action = Some(format!(
                                         "{} … (prefix)",
                                         args.cfg.prefix.describe()
                                     ));
                                 }
+                                KeyDispatch::PrefixCancel => {
+                                    consumed = true;
+                                    app.prefix_pending = false;
+                                    last_action = Some("prefix cancelled".into());
+                                }
                                 KeyDispatch::Consumed(pc) => {
                                     consumed = true;
-                                    prefix_pending = false;
+                                    app.prefix_pending = false;
                                     last_action = Some(format!(
                                         "prefix: no binding for {}",
                                         pc.describe()
@@ -4387,7 +4571,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     }
                                 }
                             }
-                            if selection.is_some() && !prefix_pending {
+                            if selection.is_some() && !app.prefix_pending {
                                 if key.code == KeyCode::Esc {
                                     selection = None;
                                     last_action =
@@ -4464,6 +4648,92 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 config::Action::Unfocus => {
                                     app.unfocus_to(args.cfg.sidebar_visible);
                                     watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                config::Action::FocusNext
+                                | config::Action::FocusPrev => {
+                                    app.cycle_focus_sidebar(
+                                        action == config::Action::FocusNext,
+                                        snap.terminals.len(),
+                                        args.cfg.sidebar_visible,
+                                    );
+                                    last_action = Some(format!(
+                                        "focus {}",
+                                        app.focus_pane.label()
+                                    ));
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                config::Action::FocusLeft
+                                | config::Action::FocusDown
+                                | config::Action::FocusUp
+                                | config::Action::FocusRight => {
+                                    let dir = match action {
+                                        config::Action::FocusLeft => FocusDir::Left,
+                                        config::Action::FocusDown => FocusDir::Down,
+                                        config::Action::FocusUp => FocusDir::Up,
+                                        _ => FocusDir::Right,
+                                    };
+                                    // Split panes first: h/l (vertical
+                                    // split) and j/k (horizontal) move
+                                    // selection across the split.
+                                    let mut moved = false;
+                                    if app.focused() {
+                                        if let Some(split) = app.split.clone() {
+                                            let want = match (split.dir, dir) {
+                                                (SplitDir::Vertical, FocusDir::Left) => Some(split.first.clone()),
+                                                (SplitDir::Vertical, FocusDir::Right) => Some(split.second.clone()),
+                                                (SplitDir::Horizontal, FocusDir::Up) => Some(split.first.clone()),
+                                                (SplitDir::Horizontal, FocusDir::Down) => Some(split.second.clone()),
+                                                _ => None,
+                                            };
+                                            if let Some(addr) = want {
+                                                if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
+                                                    if i != app.selected {
+                                                        app.selected = i;
+                                                        refresh_output(&mut snap, app.selected);
+                                                        moved = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !moved {
+                                        moved = app.focus_spatial(
+                                            dir,
+                                            args.cfg.sidebar_visible,
+                                            snap.terminals.len(),
+                                        );
+                                    }
+                                    last_action = Some(if moved {
+                                        format!("focus {}", app.focus_pane.label())
+                                    } else {
+                                        format!("focus {} (no pane that way)", app.focus_pane.label())
+                                    });
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                config::Action::LockedToggle => {
+                                    if app.locked {
+                                        app.locked = false;
+                                        app.locked_prefix_since = None;
+                                        last_action = Some("unlocked".into());
+                                    } else if app.focused() {
+                                        app.locked = true;
+                                        app.locked_prefix_since = None;
+                                        last_action = Some(format!(
+                                            "locked — {} g unlocks; keys reserved for program",
+                                            prefix_label(&args.cfg.prefix)
+                                        ));
+                                    } else {
+                                        last_action = Some(
+                                            "locked only from Pane focus".into(),
+                                        );
+                                    }
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                config::Action::SendPrefix => {
+                                    last_action = Some(format!(
+                                        "{} reserved for program — not delivered until raw attach",
+                                        args.cfg.prefix.describe()
+                                    ));
                                 }
                                 config::Action::ToggleSidebar => {
                                     args.cfg.sidebar_visible =
@@ -4751,22 +5021,28 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         if quit {
                             break;
                         }
-                        if prefix_pending || consumed {
+                        if app.prefix_pending || consumed {
                             // Swallow the prefix key itself and
                             // any key a binding consumed.
                         } else if app.focused() {
                             match key.code {
+                                // #163: Tab/Shift-Tab/Esc belong
+                                // to the program in Pane focus —
+                                // never cycle/unfocus/quit, and
+                                // not inserted into the draft.
+                                // Reserved honestly until raw
+                                // attach can deliver them.
                                 KeyCode::Tab | KeyCode::BackTab => {
-                                    app.cycle_focus_sidebar(
-                                        key.code == KeyCode::Tab,
-                                        snap.terminals.len(),
-                                        args.cfg.sidebar_visible,
-                                    );
-                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                    last_action = Some(format!(
+                                        "Tab reserved for program — {} Tab cycles focus",
+                                        prefix_label(&args.cfg.prefix)
+                                    ));
                                 }
                                 KeyCode::Esc => {
-                                    app.unfocus_to(args.cfg.sidebar_visible);
-                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                    last_action = Some(format!(
+                                        "Esc reserved for program — {} Esc back",
+                                        prefix_label(&args.cfg.prefix)
+                                    ));
                                 }
                                 KeyCode::Enter => {
                                     if let Some(line) = app.submit() {
@@ -5052,6 +5328,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     }
                     // Help overlay (#152): click closes it,
                     // wheel scrolls; nothing reaches the panes.
+                    Event::Mouse(_) if app.locked => {}
                     Event::Mouse(mouse) if app.help.is_some() => {
                         match mouse.kind {
                             MouseEventKind::Down(MouseButton::Left) => {
@@ -5342,14 +5619,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         _ => {}
                     },
                     // Paste never lands under the help overlay.
-                    Event::Paste(_) if app.help.is_some() => {}
+                    Event::Paste(_) if app.help.is_some() || app.locked => {}
                     Event::Paste(text) => {
                         // Bracketed paste (#84): text, never
                         // keys — no submit/focus/selection
                         // side effects. Refused outside the
                         // pane so it cannot land wrong.
                         selection = None;
-                        prefix_pending = false;
+                        app.prefix_pending = false;
                         if app.focused() {
                             let (n, truncated) = app.paste(&text);
                             last_action = Some(if truncated {
@@ -5464,6 +5741,63 @@ mod tests {
         assert_eq!(
             ev(KeyCode::Down, KeyModifiers::ALT),
             config::parse_chord("alt-down").unwrap()
+        );
+    }
+
+    #[test]
+    fn focus_locked_dispatch_163() {
+        // Start Focus = Pane with a terminal, Sidebar without.
+        let mut app = App::default();
+        app.start_focus(true, 3);
+        assert_eq!(app.focus_pane, FocusPane::Pane);
+        app.start_focus(true, 0);
+        assert_eq!(app.focus_pane, FocusPane::Sidebar);
+        app.start_focus(false, 0);
+        assert_eq!(app.focus_pane, FocusPane::Mod);
+        // Spatial hjkl across Sidebar/Mod/Pane.
+        let mut app = App::default();
+        app.start_focus(true, 3);
+        assert!(app.focus_spatial(FocusDir::Left, true, 3));
+        assert_eq!(app.focus_pane, FocusPane::Mod);
+        assert!(app.focus_spatial(FocusDir::Left, true, 3));
+        assert_eq!(app.focus_pane, FocusPane::Sidebar);
+        assert!(!app.focus_spatial(FocusDir::Left, true, 3));
+        assert!(app.focus_spatial(FocusDir::Right, true, 3));
+        assert!(app.focus_spatial(FocusDir::Down, true, 3));
+        assert_eq!(app.focus_pane, FocusPane::Pane);
+        assert!(app.focus_spatial(FocusDir::Up, true, 3));
+        assert_eq!(app.focus_pane, FocusPane::Mod);
+        // Locked prefix buffer expiry (500ms flush).
+        let t0 = std::time::Instant::now();
+        assert!(!locked_prefix_expired(None, t0));
+        assert!(!locked_prefix_expired(Some(t0), t0 + Duration::from_millis(499)));
+        assert!(locked_prefix_expired(Some(t0), t0 + Duration::from_millis(500)));
+        // prefix+prefix = SendPrefix; prefix+Esc with no
+        // binding cancels; unknown prefix key is consumed.
+        let prefix = config::parse_chord("ctrl+b").unwrap();
+        assert_eq!(
+            resolve_key_dispatch(&prefix, true, true, &prefix, true, |_| None),
+            KeyDispatch::Action(config::Action::SendPrefix)
+        );
+        let esc = config::parse_chord("esc").unwrap();
+        assert_eq!(
+            resolve_key_dispatch(&esc, true, true, &prefix, true, |_| None),
+            KeyDispatch::PrefixCancel
+        );
+        let z = config::parse_chord("z").unwrap();
+        assert!(matches!(
+            resolve_key_dispatch(&z, true, true, &prefix, true, |_| None),
+            KeyDispatch::Consumed(_)
+        ));
+        // Core lookup beats a mod binding for the same chord:
+        // prefix+tab is FocusNext, not mod select_next.
+        let tab = config::parse_chord("tab").unwrap();
+        let core = |c: &config::Chord| {
+            config::builtin_prefix_action(c, true, &Default::default())
+        };
+        assert_eq!(
+            resolve_key_dispatch(&tab, true, true, &prefix, true, core),
+            KeyDispatch::Action(config::Action::FocusNext)
         );
     }
 
@@ -6352,7 +6686,7 @@ mod tests {
 
     #[test]
     fn zellij_chrome_tab_status_and_connected_frame() {
-        // Issue #21: tab bar on top, NORMAL status/help bar at
+        // Issue #21: tab bar on top, Focus status/help bar at
         // the bottom, sidebar+mod+inner panes one connected
         // frame with tee junctions and no double borders.
         let snap = hc::demo_snapshot("demo data (--demo)");
@@ -6407,16 +6741,16 @@ mod tests {
         assert!(lines[28].contains('┴'), "bottom junction: {}", lines[28]);
         assert!(text.contains('├') && text.contains('┤'), "inner pane tees:\n{text}");
         assert!(!text.contains("││"), "no double verticals:\n{text}");
-        assert!(lines[29].starts_with("NORMAL"), "status bar: {}", lines[29]);
+        assert!(lines[29].starts_with("Sidebar"), "status bar: {}", lines[29]);
         assert!(lines[29].contains("j/k select"), "{}", lines[29]);
         assert!(lines[29].contains("3 terminals"), "{}", lines[29]);
-        // Focused: mode pill flips to PANE with hints only;
+        // Focused: pill flips to Pane with hints only;
         // the input line itself is the last row inside the
         // output pane (#58), not in the status bar.
         let app = App { selected: 0, focus_pane: FocusPane::Pane, input: "ls".into(), input_cursor: 2, split: None, ..Default::default() };
         let text = draw_text(&cfg, &app);
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines[29].starts_with("PANE"), "{text}");
+        assert!(lines[29].starts_with("Pane"), "{text}");
         // #90: demo PANE hints say echo/not sent, not send.
         assert!(lines[29].contains("Enter echo (demo, not sent)"), "{}", lines[29]);
         assert!(!lines[29].contains("$ ls"), "input not in status bar: {}", lines[29]);
@@ -6450,7 +6784,7 @@ mod tests {
             ..config::Config::default()
         };
         let text = draw_text(&cfg, &App::default());
-        assert!(!text.contains("╭ main ╮") && !text.contains("NORMAL"), "{text}");
+        assert!(!text.contains("╭ main ╮") && !text.contains("Sidebar  Tab"), "{text}");
         assert!(text.lines().next().unwrap().starts_with('╭'), "{text}");
         // Borderless still draws chrome + titles, no pane glyphs.
         let cfg = config::Config {
@@ -6458,7 +6792,7 @@ mod tests {
             ..config::Config::default()
         };
         let text = draw_text(&cfg, &App::default());
-        assert!(text.contains("NORMAL") && text.contains("spaces (DEMO)"), "{text}");
+        assert!(text.contains("Sidebar") && text.contains("spaces (DEMO)"), "{text}");
         assert!(!text.contains('┬') && !text.contains('├'), "{text}");
         // Sidebar hidden (show_sidebar false / Ctrl+B b):
         // no spaces/machines column, main pane takes the

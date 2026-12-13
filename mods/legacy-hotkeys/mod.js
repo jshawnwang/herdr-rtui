@@ -34,44 +34,31 @@
 import { terminals, source } from "herdr";
 import { v_flex, div, paragraph, table } from "ratatui-shell";
 
-export const hotkeys = {
-  "prefix+q": "quit", // legacy detach
-  "prefix+n": "tab_next", // legacy next tab (#97 real tabs)
-  "prefix+p": "tab_prev", // legacy previous tab
-  "prefix+1": "tab_select:1", // switch tab 1
-  "prefix+2": "tab_select:2", // switch tab 2
-  "prefix+3": "tab_select:3", // switch tab 3
-  "prefix+4": "tab_select:4", // switch tab 4
-  "prefix+5": "tab_select:5", // switch tab 5
-  "prefix+6": "tab_select:6", // switch tab 6
-  "prefix+7": "tab_select:7", // switch tab 7
-  "prefix+8": "tab_select:8", // switch tab 8
-  "prefix+9": "tab_select:9", // switch tab 9
-  "prefix+j": "select_next", // legacy focus pane down
-  "prefix+k": "select_prev", // legacy focus pane up
-  "prefix+l": "focus", // legacy focus pane right -> focus pane
-  "prefix+h": "unfocus", // legacy focus pane left -> back to list
-  "prefix+tab": "select_next", // legacy cycle pane
-  "prefix+shift+tab": "select_prev",
-  "prefix+b": "toggle_sidebar",
-  "prefix+?": "help",
-  "prefix+shift+r": "reload_config",
-  "prefix+i": "report_issue", // copy+open prefilled report issue
-  "prefix+c": "new_tab", // legacy new tab (#97)
-  "prefix+x": "close_tab", // legacy close pane, else tab
-  "prefix+shift+x": "close_tab", // legacy close tab
-  "prefix+v": "split_vertical", // legacy split vertical
-  "prefix+minus": "split_horizontal", // legacy split horizontal
-};
+// #163: every legacy prefix key is in hr's core prefix
+// table now (q/n/p/1..9/hjkl spatial/tab cycle/b/?/shift+r/
+// i/c/x/v/-), and core beats mods — registering them here
+// would only shadow. This mod is now the panel that lists
+// the core table; it binds nothing itself.
+export const hotkeys = {};
+const CORE_KEYS = [
+  ["prefix+q", "quit"], ["prefix+n/p", "tab_next/tab_prev"],
+  ["prefix+1..9", "tab_select"], ["prefix+h/j/k/l", "spatial focus"],
+  ["prefix+tab/shift+tab", "cycle focus"], ["prefix+b", "toggle_sidebar"],
+  ["prefix+?", "help"], ["prefix+shift+r", "reload_config"],
+  ["prefix+i", "report_issue"], ["prefix+c", "new_tab"],
+  ["prefix+x/shift+x", "close_tab"], ["prefix+v", "split_vertical"],
+  ["prefix+minus", "split_horizontal"], ["prefix+g", "locked_toggle"],
+  ["prefix+esc/enter", "unfocus/focus"],
+];
 
 const UNSUPPORTED = [
   "prefix+z zoom",
-  "prefix+w workspace picker, prefix+g navigator, prefix+s settings",
+  "prefix+w workspace picker, prefix+s settings (prefix+g is locked toggle in hr),",
   "prefix+r resize mode, prefix+e scrollback, prefix+[ copy mode",
 ];
 
 export default function render() {
-  const rows = Object.entries(hotkeys).map(([key, action]) => [key, action]);
+  const rows = CORE_KEYS;
   return v_flex([
     paragraph("legacy herdr hotkeys (prefix = ctrl+b by default)"),
     paragraph("source: " + source() + " · terminals: " + terminals().length),
