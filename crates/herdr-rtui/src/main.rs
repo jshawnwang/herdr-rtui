@@ -5331,6 +5331,7 @@ mod tests {
             "--install-mod",
             "--list-mods",
             "--force",
+            "--dry-run",
             "CONFIG:",
             "DIAGNOSTICS:",
             "KEYS:",
