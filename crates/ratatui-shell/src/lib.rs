@@ -415,6 +415,64 @@ pub fn pty_pane(terminal: impl Into<String>, lines: Vec<String>) -> UiNode {
     n.lines = lines;
     n
 }
+/// Choose the `height` lines of terminal output a pane shows,
+/// cropped to the content (#74).
+///
+/// A terminal can be far larger than the pane (hc bg terminals
+/// default to 200x120; an agent TUI centers its UI around
+/// line 50, column 65), so the plain tail window is blank
+/// screen plus a footer and the pane looks empty even though
+/// every read succeeded. Rules:
+///
+/// - Follow the tail when the tail window holds at least half
+///   as many non-blank lines as the densest window (shells and
+///   streaming output: recent lines win).
+/// - Otherwise show the densest window (topmost on ties), so a
+///   centered agent UI is what the pane displays.
+/// - When the chosen window is indented as a block and would
+///   overflow `width`, strip the common leading spaces so the
+///   text is not clipped off the right edge. Flush-left output
+///   (min indent 0) is never altered.
+pub fn pane_window(lines: &[String], height: usize, width: usize) -> Vec<String> {
+    if height == 0 || lines.is_empty() {
+        return Vec::new();
+    }
+    let nonblank = |l: &String| !l.trim().is_empty();
+    let start = if lines.len() <= height {
+        0
+    } else {
+        let tail = lines.len() - height;
+        let score = |s: usize| lines[s..s + height].iter().filter(|l| nonblank(l)).count();
+        let (mut best, mut best_score) = (tail, score(tail));
+        for s in 0..tail {
+            let sc = score(s);
+            if sc > best_score {
+                (best, best_score) = (s, sc);
+            }
+        }
+        if score(tail) * 2 >= best_score {
+            tail
+        } else {
+            best
+        }
+    };
+    let window = &lines[start..(start + height).min(lines.len())];
+    let indent = window
+        .iter()
+        .filter(|l| nonblank(l))
+        .map(|l| l.chars().take_while(|c| *c == ' ').count())
+        .min()
+        .unwrap_or(0);
+    let overflows = window.iter().any(|l| l.chars().count() > width);
+    if indent == 0 || !overflows {
+        return window.to_vec();
+    }
+    window
+        .iter()
+        .map(|l| l.chars().skip(indent).collect())
+        .collect()
+}
+
 pub fn table(rows: Vec<Vec<String>>) -> UiNode {
     let mut n = UiNode::container("table", Vec::new());
     n.rows = rows;
@@ -622,7 +680,7 @@ pub fn open_url_command(
 
 #[cfg(test)]
 mod open_url_tests {
-    use super::{open_url_command, validate_open_url};
+    use super::{open_url_command, pane_window, validate_open_url};
 
     #[test]
     fn accepts_normal_and_prefilled_issue_urls() {
@@ -687,6 +745,44 @@ mod open_url_tests {
         ] {
             assert!(validate_open_url(url).is_err(), "{url}");
         }
+    }
+
+    #[test]
+    fn pane_window_crops_centered_agent_ui_74() {
+        // OpenCode in a 200x120 hc terminal, as read live:
+        // blank head, UI centered ~line 53 / column 65, blank
+        // middle, footer on the last screen line. The plain
+        // tail window is blank; the crop must show the UI.
+        let mut lines: Vec<String> = vec![String::new(); 52];
+        lines.push(format!("{}OPENCODE", " ".repeat(82)));
+        lines.push(String::new());
+        lines.push(format!("{}┃  Ask anything…", " ".repeat(64)));
+        lines.push(format!("{}┃  Build · DeepSeek V4.1 Flash Free", " ".repeat(64)));
+        lines.extend(vec![String::new(); 49]);
+        lines.push("   /home/u/project:master".into());
+        let win = pane_window(&lines, 22, 77);
+        assert!(win.iter().any(|l| l.contains("Ask anything")), "{win:?}");
+        assert!(win.iter().any(|l| l.contains("OPENCODE")), "{win:?}");
+        // Dedented: no line still carries the 64-space block
+        // indent that clipped text off a 77-cell pane.
+        assert!(win.iter().all(|l| !l.starts_with(&" ".repeat(40))), "{win:?}");
+    }
+
+    #[test]
+    fn pane_window_follows_shell_tail() {
+        // Streaming/shell output: recent lines win even when an
+        // older window is denser.
+        let mut lines: Vec<String> = (0..30).map(|i| format!("old {i}")).collect();
+        lines.extend((0..10).map(|i| format!("new {i}")));
+        lines.extend(vec![String::new(); 5]);
+        lines.push("$".into());
+        let win = pane_window(&lines, 22, 77);
+        assert_eq!(win.last().map(String::as_str), Some("$"));
+        assert!(win.iter().any(|l| l == "new 9"), "{win:?}");
+        // Fits entirely: unchanged, flush-left never dedented.
+        let small = vec!["$ ls".to_string(), "  indented".to_string()];
+        assert_eq!(pane_window(&small, 22, 77), small);
+        assert!(pane_window(&small, 0, 77).is_empty());
     }
 
     #[test]
