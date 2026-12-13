@@ -2040,7 +2040,19 @@ use std::io::{BufReader, Write};
                 pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             move |var: &str| pairs.iter().find(|(k, _)| k == var).map(|(_, v)| v.clone())
         };
+        // Absolute $SHELL is honoured (#103) — spelled per
+        // platform: /bin/fish is not absolute on Windows (no
+        // drive prefix) and correctly falls back there (#187).
+        #[cfg(unix)]
         assert_eq!(launch_shell(&env(&[("SHELL", "/bin/fish")])), "/bin/fish");
+        #[cfg(windows)]
+        {
+            let ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+            assert_eq!(launch_shell(&env(&[("SHELL", ps)])), ps);
+            assert_eq!(launch_shell(&env(&[("SHELL", "/bin/fish")])), "sh");
+            // Drive-relative is not absolute either (#103).
+            assert_eq!(launch_shell(&env(&[("SHELL", r"C:evil.exe")])), "sh");
+        }
         assert_eq!(launch_shell(&env(&[])), "sh");
         assert_eq!(launch_shell(&env(&[("SHELL", "  ")])), "sh");
         // Relative/bare SHELL never executes (#103): use sh.
