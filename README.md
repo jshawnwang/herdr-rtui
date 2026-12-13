@@ -58,7 +58,7 @@ presets: Herdr / Terminals / Code / Board / Pasture / 1998) · agent skill: `her
 ([skills/herdr-rtui/SKILL.md](skills/herdr-rtui/SKILL.md)) ·
 `herdr-rtui --help` for grouped flags and examples.
 
-Status: **v0.2.7.** Sidebar + mod panel with Zellij-style connected
+Status: **v0.2.8.** Sidebar + mod panel with Zellij-style connected
 borders, tab bar, and status bar; ES module imports for mods, a PTY
 pane, async mods, live updates via `events.subscribe`, a gpui-shell
 compatibility layer for herdr-app-style mods, a `convert-mod` tool
@@ -180,13 +180,13 @@ wget https://github.com/shawn111/herdr-rtui/releases/download/dev/herdr-rtui-dev
 wget https://github.com/shawn111/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-./herdr-rtui-v*/herdr-rtui --version   # e.g. herdr-rtui 0.2.8-pr111-12122229
+./herdr-rtui-v*/herdr-rtui --version   # e.g. herdr-rtui 0.2.9-pr111-12122229
 ```
 
-Version ordering is `0.2.8` > `0.2.8-prNNN` > `0.2.7`: the hyphen
-makes the dev stamp a semver prerelease of the next patch (`0.2.8`),
-so it sorts after the last release (`0.2.7`) and before `0.2.8` itself.
-A tilde (`0.2.8~prNNN`) is Debian-style ordering, not semver, and a dot
+Version ordering is `0.2.9` > `0.2.9-prNNN` > `0.2.8`: the hyphen
+makes the dev stamp a semver prerelease of the next patch (`0.2.9`),
+so it sorts after the last release (`0.2.8`) and before `0.2.9` itself.
+A tilde (`0.2.9~prNNN`) is Debian-style ordering, not semver, and a dot
 form would sort after `0.2.8`, so neither is used.
 
 Platform notes, honestly: macOS talks to `hc` over the same Unix
@@ -886,7 +886,7 @@ vibe got it built; verification is what will make it real.
 — Shawn (shawn111), 2026-12-11
 
 Update: it was then tested against a real upstream `hc` 0.1.23
-(issue #3), shipped as v0.1.0, and grew to v0.2.7 — see the
+(issue #3), shipped as v0.1.0, and grew to v0.2.8 — see the
 changelog. The vibe got it built; verification made it real.
 
 And the verification itself got help: when the project kept
