@@ -237,13 +237,16 @@ fn socket_candidates_from(
                 push(PathBuf::from(format!("/run/user/{uid}")).join("herdr-core").join(&sock));
             }
         }
-        let home = get("HOME").filter(|v| Path::new(v).is_absolute()).map(PathBuf::from).or_else(|| {
-            prefix
-                .as_deref()
-                .filter(|_| termux)
-                .and_then(|p| p.parent().map(|parent| parent.join("home")))
-                .filter(|p| p.is_absolute())
-        });
+        let home = get("HOME")
+            .filter(|v| Path::new(v).is_absolute())
+            .map(PathBuf::from)
+            .or_else(|| {
+                prefix
+                    .as_deref()
+                    .filter(|_| termux)
+                    .and_then(|p| p.parent().map(|parent| parent.join("home")))
+                    .filter(|p| p.is_absolute())
+            });
         if let Some(home) = home {
             push(
                 home.join(".local/state/herdr-core")
