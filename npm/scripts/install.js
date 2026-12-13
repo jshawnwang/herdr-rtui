@@ -70,11 +70,14 @@ function findDir(dir, name) {
 function extract(archivePath, archiveKind, destDir) {
   let result;
   if (archiveKind === 'zip') {
+    // #87: paths ride the environment, never string interpolation
+    // into the PowerShell command, so a quote in TMP/username     
+    // (e.g. O'Brien) cannot break or inject int
     result = spawnSync(
       'powershell.exe',
       ['-NoProfile', '-Command',
-       `Expand-Archive -LiteralPath '${archivePath}' -DestinationPath '${destDir}' -Force`],
-      { stdio: 'inherit' }
+       'Expand-Archive -LiteralPath $env:HERDR_RTUI_ARCHIVE -DestinationPath $env:HERDR_RTUI_DEST -Force'],
+      { stdio: 'inherit', env: { ...process.env, HERDR_RTUI_ARCHIVE: archivePath, HERDR_RTUI_DEST: destDir } }
     );
   } else {
     result = spawnSync('tar', ['-xzf', archivePath, '-C', destDir], { stdio: 'inherit' });
