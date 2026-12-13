@@ -971,10 +971,8 @@ pub fn install_mod(
     let resolved: PathBuf = if src.exists() {
         src.to_path_buf()
     } else if src.components().count() == 1 && src.extension().is_none() {
-        let cwd = std::env::current_dir().unwrap_or_default();
         resolve_named_mod(
             &src.to_string_lossy(),
-            &cwd,
             exe_dir().as_deref(),
             &cfg.rtui_home,
         )
@@ -1066,6 +1064,9 @@ pub fn install_mod(
     validate(&entry_src)
         .map_err(|e| format!("{}: mod does not load: {e}", entry_src.display()))?;
 
+    if cfg.rtui_home.as_os_str().is_empty() {
+        return Err("no rtui home (set HOME or HERDR_RTUI_HOME)".into());
+    }
     let dest = cfg.rtui_home.join("mods").join(&name);
     if let Some(dir) = &copy_dir {
         let same = std::fs::canonicalize(dir).ok()
@@ -1301,7 +1302,12 @@ impl Config {
         // themes/<name>.json in rtui home only (#132).
         let path = self.rtui_home.join("themes").join(format!("{name}.json"));
         let mut report = Report::default();
-        if let Some(map) = read_json_file(&path, &mut report) {
+        let theme_map = if self.rtui_home.as_os_str().is_empty() {
+                None
+            } else {
+                read_json_file(&path, &mut report)
+            };
+            if let Some(map) = theme_map {
             let get = |k: &str| map.get(k).and_then(|v| v.as_str()).map(str::to_string);
             if let (Some(bg), Some(fg)) = (get("background"), get("foreground")) {
                 // Invalid theme colors (#84): report and
@@ -1443,7 +1449,12 @@ impl Config {
             // layouts/<name>.json in rtui home only (#132).
             let path = self.rtui_home.join("layouts").join(format!("{layout}.json"));
             let mut report = Report::default();
-            if let Some(map) = read_json_file(&path, &mut report) {
+            let theme_map = if self.rtui_home.as_os_str().is_empty() {
+                None
+            } else {
+                read_json_file(&path, &mut report)
+            };
+            if let Some(map) = theme_map {
                 self.report.sources.push(format!("layout {}", path.display()));
                 if let Some(t) = map.get("theme").and_then(|v| v.as_str()) {
                     theme_name = Some(t.to_string());
@@ -1468,16 +1479,14 @@ impl Config {
             self.default_mod = Some(if as_path.extension().is_some() {
                 as_path
             } else {
-                // Named mod: cwd checkout, mods/ next to the
+                // Named mod: never cwd (#120); mods/ next to the
                 // binary (npm/archive layout, issue #62), one
                 // level up, then the rtui home only (#132). If
                 // none exists, keep the rtui-home path as the label; the
                 // host falls back to the embedded example mod
                 // instead of crashing on a missing file.
-                let cwd = std::env::current_dir().unwrap_or_default();
                 resolve_named_mod(
                     m,
-                    &cwd,
                     exe_dir().as_deref(),
                     &self.rtui_home,
                 )
