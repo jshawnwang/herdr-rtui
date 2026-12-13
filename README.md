@@ -182,6 +182,12 @@ tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
 ./herdr-rtui-v*/herdr-rtui --version   # e.g. herdr-rtui 0.2.8-pr111-12122229
 ```
 
+Version ordering is `0.2.8` > `0.2.8-prNNN` > `0.2.7`: the hyphen
+makes the dev stamp a semver prerelease of the next patch (`0.2.8`),
+so it sorts after the last release (`0.2.7`) and before `0.2.8` itself.
+A tilde (`0.2.8~prNNN`) is Debian-style ordering, not semver, and a dot
+form would sort after `0.2.8`, so neither is used.
+
 Platform notes, honestly: macOS talks to `hc` over the same Unix
 socket as Linux. On Windows there is no verified `hc` transport
 yet (named pipe / TCP unverified), so the Windows build runs in
