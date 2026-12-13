@@ -838,7 +838,11 @@ entries interrupt-bounded — a runaway mod keeps the last good tree and
 reports in the status bar. Hot reload resets state/timers.
 `--check`/`--snapshot` evaluate once and never wait for timers.
 No fetch/async hc calls — timers/promises only (file/git bindings
-above are synchronous, bounded host reads).
+above are synchronous, bounded host reads). Standard modules
+`buffer`/`crypto`/`path`/`url`/`zlib` are real LLRT modules via
+`quickjs-jit-stdlib`, the same facade and pinned revs upstream
+herdr-app uses (`node:` spellings resolve to the same modules);
+`fs`/`os`/`child_process`/`util`/`events` remain honest stubs.
 
 ### herdr-app compat
 

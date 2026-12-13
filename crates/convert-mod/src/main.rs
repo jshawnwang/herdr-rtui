@@ -1588,7 +1588,8 @@ fn is_node_builtin(m: &str) -> bool {
             | "node:path" | "os" | "node:os" | "buffer" | "node:buffer"
             | "crypto" | "node:crypto" | "child_process"
             | "node:child_process" | "url" | "node:url" | "util"
-            | "node:util" | "events" | "node:events"
+            | "node:util" | "events" | "node:events" | "zlib"
+            | "node:zlib"
     )
 }
 
@@ -1598,8 +1599,12 @@ fn node_builtin_note(m: &str) -> (Category, &'static str) {
             Category::NotSupported,
             "mods cannot spawn processes in rtui; import resolves to a stub that throws on use",
         ),
-        "path" | "node:path" | "url" | "node:url" | "util" | "node:util"
-        | "events" | "node:events" => (
+        "buffer" | "node:buffer" | "crypto" | "node:crypto" | "path"
+        | "node:path" | "url" | "node:url" | "zlib" | "node:zlib" => (
+            Category::Supported,
+            "real LLRT standard module via quickjs-jit-stdlib, same as herdr-app",
+        ),
+        "util" | "node:util" | "events" | "node:events" => (
             Category::Approximated,
             "pure helpers approximated by rtui stub module",
         ),

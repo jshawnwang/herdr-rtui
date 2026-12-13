@@ -1370,13 +1370,14 @@ export default { v_flex, h_flex, div, text, paragraph, button, list,
   NumberInput };
 "#;
 
-/// Node builtin stub modules. Gallery mods import these from
-/// sibling files (fs/promises, buffer, crypto, path, os...).
-/// rtui mods have no file/process access: reads degrade to
-/// empty, writes/process spawning throw a clear error, pure
-/// helpers (path, Buffer.from, hash-for-cache-keys) work
-/// approximately. This lets such mods load and render their
-/// UI instead of failing module resolution.
+/// Node builtin stub modules for the names with no real
+/// implementation yet (fs, os, child_process, util, events).
+/// buffer/crypto/path/url/zlib are real now, via
+/// `quickjs-jit-stdlib` (see STDLIB_MODULES). rtui mods have
+/// no file/process access: reads degrade to empty,
+/// writes/process spawning throw a clear error. This lets
+/// such mods load and render their UI instead of failing
+/// module resolution.
 #[cfg(feature = "quickjs")]
 const NODE_STUB_MODULE: &str = r#"
 const unsupported = (what) => () => {
@@ -1401,35 +1402,6 @@ export const writeFileSync = unsupported("fs.writeFileSync");
 export const mkdirSync = unsupported("fs.mkdirSync");
 export const constants = {};
 export const promises = { readFile, readdir, stat, writeFile, mkdir, unlink };
-const norm = (p) => {
-  const abs = String(p).startsWith("/");
-  const parts = [];
-  for (const seg of String(p).split("/")) {
-    if (seg === "" || seg === ".") continue;
-    if (seg === "..") parts.pop(); else parts.push(seg);
-  }
-  return (abs ? "/" : "") + parts.join("/") || (abs ? "/" : ".");
-};
-export const join = (...a) => norm(a.filter(Boolean).join("/"));
-export const resolve = (...a) => norm("/" + a.filter(Boolean).join("/"));
-export const dirname = (p) => norm(String(p).split("/").slice(0, -1).join("/") || ".");
-export const basename = (p, ext) => {
-  let b = String(p).split("/").filter(Boolean).pop() || "";
-  if (ext && b.endsWith(ext)) b = b.slice(0, -ext.length);
-  return b;
-};
-export const extname = (p) => {
-  const b = basename(p); const i = b.lastIndexOf(".");
-  return i > 0 ? b.slice(i) : "";
-};
-export const isAbsolute = (p) => String(p).startsWith("/");
-export const normalize = norm;
-export const relative = (_a, b) => String(b);
-export const parse = (p) => ({ root: "/", dir: dirname(p), base: basename(p),
-  ext: extname(p), name: basename(p, extname(p)) });
-export const format = (o) => join(o.dir || "", o.base || ((o.name || "") + (o.ext || "")));
-export const sep = "/";
-export const delimiter = ":";
 export const platform = () => "linux";
 export const homedir = () => "/";
 export const tmpdir = () => "/tmp";
@@ -1438,48 +1410,11 @@ export const hostname = () => "rtui";
 export const cpus = () => [];
 export const totalmem = () => 0;
 export const freemem = () => 0;
-export const Buffer = {
-  from: (v) => {
-    if (typeof v === "string") {
-      const bytes = new Uint8Array([...v].map((c) => c.codePointAt(0) & 0xff));
-      bytes.toString = () => v;
-      return bytes;
-    }
-    return new Uint8Array(v || []);
-  },
-  byteLength: (s) => [...String(s)].length,
-  concat: (list) => {
-    const total = list.reduce((n, b) => n + b.length, 0);
-    const out = new Uint8Array(total); let off = 0;
-    for (const b of list) { out.set(b, off); off += b.length; }
-    return out;
-  },
-  isBuffer: (v) => v instanceof Uint8Array,
-  alloc: (n) => new Uint8Array(n),
-};
-export const createHash = () => {
-  let h = 0x811c9dc5;
-  const self = {
-    update: (data) => {
-      for (const ch of String(data)) {
-        h ^= ch.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0;
-      }
-      return self;
-    },
-    digest: () => h.toString(16).padStart(8, "0").repeat(8),
-  };
-  return self;
-};
-export const randomUUID = () =>
-  "00000000-0000-4000-8000-" + Math.floor(Math.random() * 1e12).toString().padStart(12, "0");
-export const randomBytes = (n) => new Uint8Array(n);
 export const spawn = unsupported("child_process.spawn");
 export const exec = unsupported("child_process.exec");
 export const execFile = unsupported("child_process.execFile");
 export const execSync = unsupported("child_process.execSync");
 export const spawnSync = unsupported("child_process.spawnSync");
-export const fileURLToPath = (u) => String(u).replace(/^file:\/\//, "");
-export const pathToFileURL = (p) => new URL("file://" + p);
 export const promisify = (fn) => (...a) => Promise.resolve(fn(...a));
 export const inspect = (v) => String(v);
 export class EventEmitter {
@@ -1491,20 +1426,24 @@ export class EventEmitter {
 }
 export default { readFile, readdir, stat, writeFile, mkdir, unlink,
   readFileSync, readdirSync, existsSync, statSync, writeFileSync,
-  constants, promises, join, resolve, dirname, basename, extname,
-  isAbsolute, normalize, relative, parse, format, sep, delimiter,
-  platform, homedir, tmpdir, arch, hostname, Buffer, createHash,
-  randomUUID, randomBytes, spawn, exec, execFile, fileURLToPath,
-  pathToFileURL, promisify, inspect, EventEmitter };
+  constants, promises, platform, homedir, tmpdir, arch, hostname,
+  spawn, exec, execFile, promisify, inspect, EventEmitter };
 "#;
 
 #[cfg(feature = "quickjs")]
 const NODE_MODULES: &[&str] = &[
-    "fs", "fs/promises", "node:fs", "node:fs/promises", "path",
-    "node:path", "os", "node:os", "buffer", "node:buffer",
-    "crypto", "node:crypto", "child_process", "node:child_process",
-    "url", "node:url", "util", "node:util", "events", "node:events",
+    "fs", "fs/promises", "node:fs", "node:fs/promises", "os",
+    "node:os", "child_process", "node:child_process", "util",
+    "node:util", "events", "node:events",
 ];
+
+/// Real standard modules from `quickjs-jit-stdlib` (LLRT), the
+/// same facade upstream herdr-app registers: buffer, crypto,
+/// path, url, zlib. `node:` spellings resolve to the same
+/// module (hr mods used them against the old stubs; upstream
+/// only registers the bare names).
+#[cfg(feature = "quickjs")]
+const STDLIB_MODULES: &[&str] = &["buffer", "crypto", "path", "url", "zlib"];
 
 #[cfg(feature = "quickjs")]
 const VIRTUAL_MODULES: &[&str] =
@@ -1554,9 +1493,14 @@ impl rquickjs::loader::Resolver for ModResolver {
         _ctx: &rquickjs::Ctx<'js>,
         base: &str,
         name: &str,
+        _attributes: Option<rquickjs::loader::ImportAttributes<'js>>,
     ) -> rquickjs::Result<String> {
         if VIRTUAL_MODULES.contains(&name) || NODE_MODULES.contains(&name) {
             return Ok(name.to_string());
+        }
+        let bare = name.strip_prefix("node:").unwrap_or(name);
+        if STDLIB_MODULES.contains(&bare) {
+            return Ok(bare.to_string());
         }
         if name.starts_with("./") || name.starts_with("../") {
             return resolve_relative(base, name).map(|p| p.to_string_lossy().into_owned()).map_err(
@@ -1592,7 +1536,11 @@ impl rquickjs::loader::Loader for ModLoader {
         &mut self,
         ctx: &rquickjs::Ctx<'js>,
         name: &str,
+        attributes: Option<rquickjs::loader::ImportAttributes<'js>>,
     ) -> rquickjs::Result<rquickjs::Module<'js, rquickjs::module::Declared>> {
+        if STDLIB_MODULES.contains(&name) {
+            return quickjs_jit_stdlib::loader().load(ctx, name, attributes);
+        }
         let source: &str = match name {
             "herdr" => HERDR_MODULE,
             "ratatui-shell" | "gpui-kit" | "gpui-base" | "gpui" => BUILDERS_MODULE,
@@ -1750,6 +1698,11 @@ impl ModSession {
         );
         let context =
             rquickjs::Context::full(&runtime).map_err(|e| format!("mod: quickjs: {e}"))?;
+        // Buffer/URL/Crypto globals, same install upstream
+        // herdr-shell does per context.
+        context
+            .with(|ctx| quickjs_jit_stdlib::init(&ctx))
+            .map_err(|e| format!("mod: quickjs stdlib init: {e}"))?;
         let mut session = ModSession {
             context,
             runtime,
@@ -2654,6 +2607,35 @@ mod tests {
         assert!(crate::validate_open_url("https://example.com/x").is_ok());
         assert!(crate::validate_open_url("https://exa mple.com/").is_err());
         assert!(crate::validate_open_url("file:///etc/passwd").is_err());
+    }
+
+#[cfg(feature = "quickjs")]
+    #[test]
+    fn stdlib_modules_are_real_llrt() {
+        // buffer/crypto/path/url/zlib come from
+        // quickjs-jit-stdlib (same facade/revs as herdr-app),
+        // not the old fake stubs: sha256 known-answer, base64,
+        // gzip round-trip, node: alias canonicalized.
+        let n = parse_mod_source(
+            "import { createHash } from \"crypto\";\n\
+             import { Buffer } from \"node:buffer\";\n\
+             import { join } from \"path\";\n\
+             import { gzipSync, gunzipSync } from \"zlib\";\n\
+             import { text } from \"ratatui-shell\";\n\
+             export default text(\
+               createHash('sha256').update('herdr').digest('hex') + ' '\
+               + Buffer.from('herdr-rtui', 'utf8').toString('base64') + ' '\
+               + gunzipSync(gzipSync('hello cells')).toString() + ' '\
+               + join('a', 'b', 'c.js') + ' ' + typeof URL);",
+        )
+        .unwrap();
+        assert_eq!(
+            n.text.as_deref(),
+            Some(
+                "78193ef266c1e3c2ce4ea2a86d7fc87e8c52799653faaac8536533a1c9300f82 \
+                 aGVyZHItcnR1aQ== hello cells a/b/c.js function"
+            )
+        );
     }
 
     #[cfg(feature = "quickjs")]
@@ -3689,7 +3671,9 @@ mod tests {
         let flat = format!("{n:?}");
         assert!(flat.contains("popup body"), "{flat}");
         assert!(flat.contains("hover body"), "{flat}");
-        assert!(flat.contains("/a/b/d.js 2 64"), "{flat}");
+        // Real LLRT crypto: digest() is a 32-byte Buffer
+        // (the old fake stub returned 64 hex chars).
+        assert!(flat.contains("/a/b/d.js 2 32"), "{flat}");
         // Writes/process spawning throw clearly, not silently.
         let e = parse_mod_source(
             "import { spawn } from \"child_process\"; spawn(\"ls\");\
