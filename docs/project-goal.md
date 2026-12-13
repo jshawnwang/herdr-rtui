@@ -1,10 +1,14 @@
 # Project goal
 
-hr (herdr-rtui) is the character-cell frontend for herdr: as compatible
-with herdr-app as the terminal allows — same config, keys, and mods,
+hr (herdr-rtui) is a character-cell frontend of herdr-core (`hc`):
+as compatible with herdr-app as the terminal allows — same config, keys, and mods,
 reusable directly or via conversion, with all non-UI function shared —
 for headless / no-GPU / SSH machines where herdr-app's GPUI rendering
 is too slow.
+
+Terminology: **herdr** alone means the legacy herdr TUI, a different
+thing. hr and herdr-app are both frontends of **herdr-core**; do not
+call hr a frontend "for herdr".
 
 ## Two co-primary goals
 
