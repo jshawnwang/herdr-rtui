@@ -3539,7 +3539,10 @@ fn effective_what(
         }
     }
     if e.spec.starts_with("prefix+") {
-        if let Some(v) = cfg.hotkey_remap.get(e.spec) {
+        let remapped = config::parse_chord(e.spec)
+            .ok()
+            .and_then(|c| config::remap_value(&cfg.hotkey_remap, &c).cloned());
+        if let Some(v) = remapped.as_deref() {
             if v.is_empty() {
                 return "disabled in settings".into();
             }
@@ -3716,6 +3719,9 @@ fn help_sections(
                 ]),
                 g("m", "mod picker (switch mods)", &[
                     e("prefix+m", "m", "mod picker (switch mods)", "mod_picker"),
+                ]),
+                g("Shift+l", "switch layout (next; session only)", &[
+                    e("prefix+shift+l", "Shift+l", "switch layout (next; session only)", "layout_switch"),
                 ]),
             ],
         ),
@@ -5581,6 +5587,116 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     } else {
                                         open_picker!();
                                     }
+                                }
+                                config::Action::LayoutSwitch(named) => {
+                                    // #194: cycle layouts like
+                                    // upstream layout.switch.
+                                    // Build/switch the layout's
+                                    // mod first (picker path,
+                                    // #175); only on success
+                                    // apply the root look and
+                                    // make it active, so a
+                                    // failure keeps the old
+                                    // layout, mod, and palette.
+                                    // Session only: settings.json
+                                    // is never rewritten.
+                                    let available =
+                                        config::layouts(&args.cfg.rtui_home);
+                                    let target = config::next_layout(
+                                        &available,
+                                        args.cfg.layout_name.as_deref(),
+                                        named.as_deref(),
+                                    );
+                                    match target {
+                                        Err(e) => {
+                                            last_action = Some(format!(
+                                                "layout switch: {e}"
+                                            ));
+                                        }
+                                        Ok(info) if info.error.is_some() => {
+                                            last_action = Some(format!(
+                                                "layout switch failed: {} (keeping {})",
+                                                info.error.as_deref().unwrap_or(""),
+                                                args.cfg
+                                                    .layout_name
+                                                    .as_deref()
+                                                    .unwrap_or("current mod")
+                                            ));
+                                        }
+                                        Ok(info) => {
+                                            let info = info.clone();
+                                            let switched = match &info.mod_name {
+                                                None => Ok(None),
+                                                Some(mod_name) => {
+                                                    let entry = config::picker_mods(
+                                                        config::exe_dir().as_deref(),
+                                                        &args.cfg.rtui_home,
+                                                    )
+                                                    .into_iter()
+                                                    .find(|e| &e.name == mod_name);
+                                                    match entry {
+                                                        None => Err(format!(
+                                                            "layout {}: mod {mod_name} not found (bundled/installed)",
+                                                            info.name
+                                                        )),
+                                                        Some(entry) => switch_mod(
+                                                            &mut watcher,
+                                                            &entry,
+                                                            herdr_data(&snap, &app, &args),
+                                                        )
+                                                        .map(|_| Some(entry)),
+                                                    }
+                                                }
+                                            };
+                                            match switched {
+                                                Ok(entry) => {
+                                                    if let Some(entry) = &entry {
+                                                        args.mod_path =
+                                                            entry.main.clone();
+                                                        if layout.main_split == 0 {
+                                                            layout.main_split = 65;
+                                                        }
+                                                        if entry.focusable {
+                                                            app.focus_pane =
+                                                                FocusPane::Mod;
+                                                        }
+                                                    }
+                                                    let look_errors = args
+                                                        .cfg
+                                                        .apply_layout_look(&info);
+                                                    let mut status = format!(
+                                                        "layout: {} ({}; {}; session only; {} L next)",
+                                                        info.name,
+                                                        info.source.label(),
+                                                        match &info.mod_name {
+                                                            Some(m) => format!("mod {m}"),
+                                                            None => "no mod referenced, look only".into(),
+                                                        },
+                                                        prefix_label(&args.cfg.prefix)
+                                                    );
+                                                    if !look_errors.is_empty() {
+                                                        status.push_str(&format!(
+                                                            "; look warning: {}",
+                                                            look_errors.join("; ")
+                                                        ));
+                                                    }
+                                                    last_action = Some(status);
+                                                }
+                                                Err(e) => {
+                                                    last_action = Some(format!(
+                                                        "layout switch failed: {e} (keeping {})",
+                                                        args.cfg
+                                                            .layout_name
+                                                            .as_deref()
+                                                            .unwrap_or("current mod")
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    watcher.set_data(herdr_data(
+                                        &snap, &app, &args,
+                                    ));
                                 }
                                 config::Action::ReloadConfig => {
                                     args.cfg =
@@ -8265,6 +8381,28 @@ mod tests {
         );
         assert_eq!(watcher.path, dir.join("next/mod.js"));
         assert_eq!(watcher.node.text.as_deref(), Some("next mod"));
+    }
+
+    #[test]
+    fn layout_switch_in_help_sections_194() {
+        // #194: prefix+Shift+l is a core table entry, so the
+        // overlay + helpSections() list it dynamically;
+        // prefix+l spatial row is untouched; disable changes
+        // the claim instead of lying.
+        let cfg = config::Config::default();
+        let text = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
+        assert!(text.contains("Shift+l"), "{text}");
+        assert!(text.contains("switch layout (next; session only)"), "{text}");
+        assert!(text.contains("spatial focus left/down/up/right"), "{text}");
+        let mut cfg = config::Config::default();
+        cfg.hotkey_remap
+            .insert("prefix+shift+l".into(), String::new());
+        let text = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
+        assert!(text.contains("disabled in settings"), "{text}");
+        assert!(
+            !text.contains("switch layout (next; session only)"),
+            "{text}"
+        );
     }
 
     #[test]

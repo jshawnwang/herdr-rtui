@@ -476,7 +476,11 @@ Tab/Shift-Tab/Esc 屬於程式（保留，raw attach 前不遞送）；
 plain Tab 只在 Sidebar/Mod 循環 focus；`prefix+Tab`/
 `prefix+h/j/k/l`/`prefix+Esc`/`prefix+Enter` 移動 focus，
 `prefix+g` 切換 locked，`prefix+m` 開啟 mod picker
-（bundled + installed mods，打字篩選，Enter 直接切換不用重啟），打字編輯行緩衝、Enter 送出行、
+（bundled + installed mods，打字篩選，Enter 直接切換不用重啟），
+`prefix+L`（`prefix+shift+l`）循環切換 layout（六個 bundled
+preset + rtui home 的 `layouts/*.json`，root look + 引用的
+mod，只限本次 session；`prefix+l` 仍是 focus-right，單獨
+Ctrl+L 仍屬於程式），打字編輯行緩衝、Enter 送出行、
 Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。滑鼠點擊聚焦 pane；
 點擊側邊欄選取。滑鼠：點擊 mod 按鈕；左拖在畫面上選取
 文字、放開時透過 OSC 52 複製（狀態列顯示
@@ -566,14 +570,17 @@ herdrdev/herdr-app master 驗證：`src/settings.rs`、
 採 herdr-app 調色盤、`{light, dark}` 配對加 `appearance`、
 或 `themes/<name>.json`）、`colors` token 覆寫
 （accent/background/foreground/chrome/selection/border/dim）、
-具名 `layout` 的 root theme/colors、預設 `mod`（名稱或
+具名 `layout` 的 root theme/colors（bundled preset 名稱或
+rtui home 的 `layouts/<name>.json`，rtui home 覆蓋 preset）、預設 `mod`（名稱或
 路徑；否則 rtui home 發現的第一個 docked mod；herdr-app home 的 mods 僅供 import，永不自動執行 — #132）、
 `session`/`socket` 給 hc、`sidebar_width`、`prefix`、
 `border_style`/`padding`（下方）、以及 `hotkeys`
 啟用／停用／remap（下方）。`keys.json` 中 command 有
 rtui 等價物的綁定即時派發（`agent.next/prev/select`、
 `tab.next/prev/select`、`pane.go:down/up/left/right`、
-`layout.toggle`、`app.help`、`window.close`）；其餘在
+`layout.toggle`、`layout.switch`（上游 `ctrl-shift-l` 綁定
+寫在你的 keys.json 可直接用；hr 不出貨 chord 預設）、
+`app.help`、`window.close`）；其餘在
 `--check` 列為 ignored，不默默丟棄。見
 `config.example.json` / `keys.example.json`。
 

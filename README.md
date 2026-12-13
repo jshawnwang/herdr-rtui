@@ -494,6 +494,10 @@ Sidebar/Mod only; `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc`/
 `prefix+Enter` move focus, `prefix+g` toggles locked,
 `prefix+m` opens the mod picker (bundled + installed mods,
 type to filter, Enter switches without restart),
+`prefix+L` (`prefix+shift+l`) cycles layouts (six bundled
+presets + rtui-home `layouts/*.json`, root look + referenced
+mod, session-only; `prefix+l` stays focus-right, plain
+Ctrl+L stays with the program),
 typing edits a line buffer, Enter submits the line,
 Ctrl+B q (`prefix+q`) quits; plain q does not. Mouse click focuses a pane; sidebar click selects.
 Mouse: click mod buttons; left-drag selects text over the frame
@@ -587,14 +591,18 @@ Applied today: `theme` (presets `graphite`/`ink`/`moss`/`paper`
 with herdr-app's palettes, `{light, dark}` pairs with
 `appearance`, or `themes/<name>.json`), `colors` token overrides
 (accent/background/foreground/chrome/selection/border/dim), a
-named `layout`'s root theme/colors, default `mod` (name or
+named `layout`'s root theme/colors (a bundled preset name
+or rtui-home `layouts/<name>.json`, rtui-home shadows the
+preset), default `mod` (name or
 path; else the first docked mod discovered in the rtui home; herdr-app-home mods are import-only, never auto-run — #132),
 `session`/`socket` for hc, `sidebar_width`, `prefix`,
 `border_style`/`padding` (below), and
 `hotkeys` enable/disable/remap (below). `keys.json` bindings
 whose command has an rtui equivalent dispatch live
 (`agent.next/prev/select`, `tab.next/prev/select`,
-`pane.go:down/up/left/right`, `layout.toggle`, `app.help`,
+`pane.go:down/up/left/right`, `layout.toggle`, `layout.switch`
+(upstream `ctrl-shift-l` binding works as written in your
+keys.json; hr ships no chord default), `app.help`,
 `window.close`); the rest are listed as ignored in `--check`,
 not silently dropped. See `config.example.json` /
 `keys.example.json`.
