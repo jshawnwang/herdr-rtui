@@ -34,7 +34,7 @@ full goal, priorities, and success criteria.
 </p>
 
 - **Project page:** <https://shawn111.github.io/herdr-rtui/> — overview,
-  preview, and install options.
+  preview, and install options (繁體中文: <https://shawn111.github.io/herdr-rtui/index.zh-TW.html>).
 - **Mod gallery:** <https://shawn111.github.io/herdr-rtui/gallery.html> —
   every mod previewed from a real `--snapshot`, with its run command.
 - **User guide:** [docs/user-guide.md](docs/user-guide.md) — step-by-step
@@ -61,7 +61,7 @@ Status: **v0.2.7.** Sidebar + mod panel with Zellij-style connected
 borders, tab bar, and status bar; ES module imports for mods, a PTY
 pane, async mods, live updates via `events.subscribe`, a gpui-shell
 compatibility layer for herdr-app-style mods, a `convert-mod` tool
-that reports supported / approximated / not supported, herdr-app-like
+that reports supported / converted / approximated / not supported, herdr-app-like
 config, legacy prefix hotkeys, mouse select-and-copy, six layout
 presets, a files + git-diff viewer, an in-app changelog viewer, a
 report-issue guide (`--report-issue` diagnostics + prefilled issue
@@ -88,7 +88,7 @@ crates/ratatui-shell/   declarative UiNode tree -> Ratatui cells,
 crates/herdr-rtui/      the binary: sidebar + mod panel + status bar,
                         hc socket adapter with demo fallback
 crates/convert-mod/     herdr-app mod -> ratatui-shell mod converter
-                        + supported/approximated/not-supported report
+                        + supported/converted/approximated/not-supported report
 mods/example/mod.js     real-JS example mod (import style)
 mods/example-imports/   relative-import example (mod.js + helper.js)
 mods/example-async/     async mod: clock + counter (render function
@@ -626,11 +626,11 @@ and ctrl/alt/cmd chords are intercepted. Config:
 as a mod — prefix `ctrl+b` (verified against herdrdev/herdr
 master `src/config/model.rs`): `prefix+q` quit (detach),
 `prefix+n/p` next/previous, `prefix+1..9` select,
-`prefix+h/j/k/l` unfocus/next/prev/focus, `prefix+tab` cycle,
-`prefix+b` toggle sidebar, `prefix+?` help,
-`prefix+shift+r` reload config, and new panes (#78):
-`prefix+c` new terminal, `prefix+v` split vertical (beside),
-`prefix+minus` split horizontal (below) — live mode spawns a
+`prefix+h/j/k/l` unfocus/next/prev/focus, `prefix+tab` / `prefix+shift+tab` cycle, `prefix+b` toggle sidebar,
+`prefix+?` help, `prefix+shift+r` reload config, and new panes/tabs
+(#78, #97): `prefix+c` new tab, `prefix+v` split vertical (beside),
+`prefix+minus` split horizontal (below), `prefix+x` / `prefix+shift+x`
+close pane/tab (the terminal keeps running) — live mode spawns a
 shell via `hc run --bg`, selects and focuses it, splits keep
 the previous terminal visible (click either pane to select;
 two panes max, splitting again replaces the older one); demo
@@ -638,7 +638,7 @@ mode adds a labelled demo pane. The new-pane keys are also
 built in, so they work with the default mod (a keys.json or
 mod binding for the same chord wins; `hotkeys: false` or a
 remap/disable turns them off). Legacy bindings with no rtui
-equivalent yet (close, zoom, pickers, resize, settings) are
+equivalent yet (zoom, pickers, resize, settings, scrollback, copy mode) are
 listed in the mod's panel, not registered.
 
 
@@ -847,3 +847,7 @@ what ships, and when to stop for dinner.
 If my wife asks again who I'm chatting with, the honest answer is:
 everybody. Thank you, 麻糬 — and thank you to my wife for lending
 her Muse to the project.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE).
