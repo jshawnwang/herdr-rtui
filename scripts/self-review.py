@@ -328,7 +328,7 @@ def check_install_and_no_hc(binary, outdir):
            if ok else f"snapshot rc={rc} lacks no-shell remedy")
     rc, out, _ = run([binary, "--check"], env=env)
     (outdir / "check-no-hc.txt").write_text(out)
-    ok = ("hc binary: not found" in out and "Download hc" in out
+    ok = (rc != 0 and "hc binary: not found" in out and "Download hc" in out
           and "https://herdr.dev/" in out
           and "shell: none (demo" in out)
     report("PASS" if ok else "FAIL", "hc/no-shell-check",
