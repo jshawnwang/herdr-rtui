@@ -268,8 +268,12 @@ jobs:
           mkdir -p "dist/${name}"
           cp "target/${{ matrix.target }}/release/herdr-rtui" "dist/${name}/"
           cp "target/${{ matrix.target }}/release/convert-mod" "dist/${name}/"
-          cp README.md CHANGELOG.md "dist/${name}/"
+          cp README.md CHANGELOG.md LICENSE "dist/${name}/"
           cp -r mods "dist/${name}/"
+          # #127: bundle pinned herdr-core (Apache-2.0, notices
+          # included) so plain first run is real; no-op on
+          # Windows/Android targets (notify-only there).
+          sh scripts/bundle-hc.sh "${{ matrix.target }}" "dist/${name}"
           tar -czf "dist/${name}.tar.gz" -C dist "${name}"
           ls -lh dist
 
