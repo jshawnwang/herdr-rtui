@@ -1183,6 +1183,15 @@ fn find_hc_binary_from(
     if let Some(found) = resolve_binary(Path::new("hc"), path_var.as_deref()) {
         return Some(found);
     }
+    // #123: upstream installs the binary as `herdr-core` on
+    // PATH (not renamed to `hc`); accept that name on PATH
+    // too, else auto-launch misses an installed core and the
+    // TUI silently lands in demo.
+    if let Some(found) =
+        resolve_binary(Path::new("herdr-core"), path_var.as_deref())
+    {
+        return Some(found);
+    }
     // #112 fresh install: hc downloaded beside herdr-rtui, or
     // to ~/.local/bin (often not on PATH in a fresh shell),
     // must still auto-launch instead of landing in demo.
@@ -1283,7 +1292,7 @@ pub fn spawn_terminal_on(
     #[cfg(unix)]
     {
         let binary = find_hc_binary(hc_path).ok_or_else(|| {
-            "no hc binary found (checked hc_path, $HC_BIN, PATH) — install hc or set hc_path"
+            "no hc binary found (checked hc_path, $HC_BIN, PATH for hc/herdr-core, beside herdr-rtui, ~/.local/bin) — install hc or set hc_path"
                 .to_string()
         })?;
         let args = match machine {
@@ -1459,7 +1468,7 @@ fn snapshot_with_auto_launch_wait(
                 .unwrap_or_default();
             return auto_launch_demo(
                 snap.diagnostic,
-                format!("auto-launch: no hc binary found{named} (checked hc_path, $HC_BIN, PATH)"),
+                format!("auto-launch: no hc binary found{named} (checked hc_path, $HC_BIN, PATH for hc/herdr-core, beside herdr-rtui, ~/.local/bin)"),
                 "hc not found — install hc, or set hc_path / $HC_BIN".into(),
             );
         };
@@ -2048,6 +2057,16 @@ use std::io::{BufReader, Write};
             None
         );
         assert_eq!(find_hc_binary_from(None, &get(&[("PATH", "/nonexistent")]), None), None);
+        // #123: `herdr-core` on PATH (upstream install name,
+        // not renamed to `hc`) must be found for auto-launch.
+        let core_dir = dir.join("corebin");
+        let _ = fake_hc(&core_dir, "#!/bin/sh\nexit 0\n");
+        let core = core_dir.join("herdr-core");
+        std::fs::rename(dir.join("corebin/hc"), &core).unwrap();
+        assert_eq!(
+            find_hc_binary_from(None, &get(&[("PATH", core_dir.to_str().unwrap())]), None),
+            Some(core)
+        );
         // #112: beside the rtui binary / ~/.local/bin, PATH or not.
         assert_eq!(
             find_hc_binary_from(None, &get(&[("PATH", "/nonexistent")]), Some(&dir)),
