@@ -344,6 +344,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `Enter` | Focus the selected terminal's PTY pane |
 | typing + `Enter` (PANE) | Submit a line to the terminal (demo: echoes, labelled not sent) |
 | `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (PANE) | Edit the input line inside the pane |
+| `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix. Built in, works with the default mod; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
 | `Ctrl+B b` (`prefix+b`) | Hide/show the left spaces/machines sidebar; the terminal pane takes the full width. Works with the default mod (built-in), keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
 | `Esc` (MOD/PANE) | Back to the sidebar (mod pane when the sidebar is hidden) |
 | `r` | Refresh snapshot + mod data |
@@ -682,6 +683,9 @@ select next/previous terminal, `b` toggle sidebar, `?` help,
 split pane else tab,
 `v` split vertical, `-` split horizontal
 (#78; keys.json/mod bindings win, `hotkeys: false` disables).
+`prefix+?` help, `prefix+b`, and the tab/split keys are also
+built in, so they work with the default mod without loading
+legacy-hotkeys (#152).
 Live new tabs/panes spawn a shell
 via `hc run --bg` and are selected + focused; splits show the
 previous terminal beside/below (click to select, two max);
