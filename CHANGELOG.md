@@ -3,6 +3,14 @@
 ## Unreleased
 
 ### Fixed
+- Default run still demo with herdr-core installed (#123):
+  auto-launch searched PATH only for `hc`, so an upstream
+  install named `herdr-core` on PATH was invisible. PATH
+  now accepts both names. When no live hc is reachable,
+  plain `herdr-rtui` notifies with the reason + remedy and
+  asks before demo preview (non-TTY exits non-zero);
+  `--check` without a live hc (and without `--demo`) exits
+  non-zero. Demo is explicit preview only.
 - Unkernel try page said "hc socket found but not
   answering" while `hc ls` worked: the aarch64 core leaves
   its socket at the bind default mode 0755 there, and
