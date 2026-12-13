@@ -512,7 +512,7 @@ herdrdev/herdr-app master 驗證：`src/settings.rs`、
 `src/mods.rs::app_dir`、`defaults/keys.json`、
 `defaults/AGENTS.md`）：
 
-- App home：`$HERDR_APP_HOME`，否則
+- App home（僅供 import，#132）：`$HERDR_APP_HOME`，否則
   `$XDG_CONFIG_HOME/herdr-app`，否則 `~/.config/herdr-app`，
   內含 `settings.json`（人：theme、colors、fonts、sounds、
   zoom、...）、`keys.json`（scoped chord -> command）、
@@ -522,8 +522,8 @@ herdrdev/herdr-app master 驗證：`src/settings.rs`、
 - rtui home：`$HERDR_RTUI_HOME`，否則
   `$XDG_CONFIG_HOME/herdr-rtui`，否則
   `~/.config/herdr-rtui`，相同檔名／格式。每個 key 的
-  優先順序：**CLI 旗標 > rtui home > herdr-app home >
-  預設值**（`--config <file>` 再疊一個 settings 檔在最上；
+  優先順序：**CLI 旗標 > rtui home > 預設值**；app home 永不自動疊加／讀取 — 將其 settings/keys/themes/layouts/mods 複製到 rtui home 才能使用（#132）
+  （`--config <file>` 再疊一個 settings 檔在最上；
   `--app-home`、`--theme`、`--session`、`--socket`、
   `--no-config` 也存在）。缺失／格式錯誤的檔案會被報告，
   該層 fallback——永遠不當機。`--check` 印出完整報告：
