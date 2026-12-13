@@ -10,23 +10,37 @@ other agents' quirks do not burn tokens here.
 
 ## Chat topology
 
-Side chat is a Muse function: separate 1:1 threads with their own context.
+Side chats keep topics from mixing; they are not a per-PR ritual.
+Separate 1:1 threads, each with its own context.
 
 - **Main chat:** direction, decisions, priorities, final reports.
-- **One side chat per PR:** `PR #<number> <short title>`, seeded
-  with issue, branch, goal, status, evidence, `UNVERIFIED:`.
-  Discussion, CI, fixes, and close-out live there.
-- **Topic side chats** for multi-PR design/UX threads; PRs they spawn still get their own PR side chats.
+- **Stay put when the topic already matches:** if the current chat
+  clearly owns the work, PR included, discussion, CI, fixes, and
+  close-out live there. Do not create an empty PR side chat just
+  because a PR exists.
+- **Create a side chat only** when a new topic would derail the
+  current thread, or parallel work needs separate context/ownership.
+  Name it by topic (add `PR #<number>` when that helps find it),
+  seeded with issue, branch, goal, status, evidence, `UNVERIFIED:`.
 - Before starting, check existing side chats and open PRs/issues;
   continue existing work instead of duplicating it.
-- Report merges/blocks back to main (and spawning topic chat):
-  PR link, CI, merge commit, evidence, `UNVERIFIED:`, next human action. Silent completion is a lost result.
+- Report merges/blocks back to the owning chat (and main if it
+  spawned the work or a decision is needed): PR link, CI, merge
+  commit, evidence, `UNVERIFIED:`, next human action. Silent
+  completion is a lost result.
+- **Lifecycle:** a side chat ends when its topic does. Before
+  archiving it, leave enough on GitHub to reconstruct the work
+  without the chat: issue how/why + evidence + `UNVERIFIED:`, PR
+  link/merge commit, follow-up issues for anything still open.
+  Once the issue and PR are closed and that record is complete,
+  archive the side chat; never let it be the only place a
+  decision lives.
 
 ## Avoiding side-chat conflicts
 
-- **One owner per unit of work:** one PR = one side chat = one
-  branch = one VM workspace = one browser window. Topic chats
-  decide; PR chats implement. Main chat arbitrates overlaps.
+- **One owner per unit of work:** one unit = one owning chat (not
+  necessarily a new one) = one branch = one VM workspace = one
+  browser window. Main chat arbitrates overlaps.
 - **Check related work first:** before implementing, search issues/PRs
   (open and closed) for the same problem, read linked comments/labels for
   prior decisions, blockers, or superseded direction, and cite related
@@ -35,7 +49,7 @@ Side chat is a Muse function: separate 1:1 threads with their own context.
   chat memory is not. Claim work on the issue (comment + `in-progress`
   label if available) before starting; if another chat owns it, stop and hand off. Check open PRs' changed files for overlap with yours.
 - **Draft PR early** to reserve scope/files visibly, even before code is
-  ready; link issue ↔ PR ↔ side chat in both bodies. Two draft PRs touching the same files = serialize, don't race.
+  ready; link issue ↔ PR in both bodies. Two draft PRs touching the same files = serialize, don't race.
 - **Merge is the serialization point:** required CI, branch protection /
   merge queue when available, squash one at a time; after each merge, waiting PRs update from `main` and re-run CI.
 - **Partition files:** parallel PRs must not edit the same files.
@@ -63,7 +77,7 @@ Browser does GitHub end to end: issues, branches, web-editor
 edits, PRs, CI watching, squash-merge when green, issue how/why
 comment, `ready-to-review`; human closes. Verify live surfaces
 after merge (Pages EN/中文, try page/unkernel, release assets).
-One browser window per PR; send mid-flight deltas to the same
+One browser window per parallel unit; send mid-flight deltas to the same
 task with exact replacement text. Browser alone is not evidence:
 pair with VM verification.
 
@@ -74,8 +88,8 @@ pair with VM verification.
   Prove first-run behavior with clean `HOME`/controlled `PATH`.
 - **GitHub is truth:** VM clones go stale; sync `main` first.
   Local checkout/patch/cast is working material, not deliverable.
-- **One workspace per PR/topic** under `~/workspace/`; parallel
-  side chats never share a checkout.
+- **One workspace per parallel unit/topic** under `~/workspace/`;
+  parallel chats never share a checkout.
 - Evidence leaves the VM as asciinema links, never `.cast` files
   or VM paths. Repo build/run is owner-authorized; untrusted
   code is not. No secrets in chat, files, casts, or PR bodies.
