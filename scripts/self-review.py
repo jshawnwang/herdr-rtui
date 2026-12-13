@@ -265,18 +265,17 @@ def check_frame_nonsense(snap, label):
                f"{len(blank)}/{len(interior)} blank rows")
 
 
-def check_strip(snap, label):
-    """One-line mod strip (row 3) must carry text, not render blank."""
+def check_no_mod_default(snap, label):
+    """#195 default frame: no mod strip/pane; terminal pane
+    starts at the top border row with its title."""
     lines = snap.splitlines()
-    strip = lines[2] if len(lines) > 2 else ""
-    # Right of the sidebar separator.
-    right = strip.split("│", 1)[-1] if "│" in strip else strip
-    content = re.sub(r"[│\s]", "", right)
-    if content:
-        report("PASS", f"strip/non-blank[{label}]", right.strip()[:60])
+    top = lines[1] if len(lines) > 1 else ""
+    if "mod:" not in snap and "terminal:" in top:
+        report("PASS", f"frame/no-mod-default[{label}]",
+               "sidebar + terminal full height, no mod pane")
     else:
-        report("FAIL", f"strip/non-blank[{label}]",
-               "mod strip renders blank at default layout")
+        report("FAIL", f"frame/no-mod-default[{label}]",
+               f"mod pane in default frame or terminal not on top: {top[:60]}")
 
 
 def check_check_output(binary, outdir):
@@ -327,15 +326,19 @@ def check_install_and_no_hc(binary, outdir):
     report("PASS" if ok else "FAIL", "mods/list",
            "--list-mods shows hello-mod entry=mod.js" if ok
            else f"--list-mods rc={rc}: {out.strip()[:80]}")
-    # Default run (no --mod) discovers the installed mod, and
-    # the pane title is the short name, not the full path.
+    # #195: an installed mod does NOT auto-show; the default
+    # frame is sidebar + terminal. Explicit --mod docks it
+    # with the short title, not the full path.
     rc, snap, _ = run([binary, "--snapshot", "--demo"], env=env)
     (outdir / "snapshot-installed-mod.txt").write_text(snap)
-    ok = (rc == 0 and "hello installed mod" in snap
-          and "mod: hello-mod" in snap and str(home) not in snap)
-    report("PASS" if ok else "FAIL", "mods/installed-default",
-           "installed mod is the default, short title" if ok
-           else f"snapshot rc={rc}, installed mod/title not proven")
+    ok = rc == 0 and "hello installed mod" not in snap and "mod:" not in snap
+    rc2, snap2, _ = run([binary, "--snapshot", "--demo",
+                         "--mod", "hello-mod"], env=env)
+    ok = (ok and rc2 == 0 and "hello installed mod" in snap2
+          and "mod: hello-mod" in snap2 and str(home) not in snap2)
+    report("PASS" if ok else "FAIL", "mods/installed-opt-in",
+           "installed mod hidden by default, --mod docks it, short title" if ok
+           else f"snapshot rc={rc}/{rc2}, opt-in dock not proven")
     # #90: no hc anywhere -> snapshot pane + --check must say
     # no shell, install hc / set hc_path, demo typing echoes.
     rc, snap, _ = run([binary, "--snapshot"], env=env)
@@ -363,13 +366,13 @@ def check_install_and_no_hc(binary, outdir):
 # now checked expanded, marker by marker.
 MOD_MARKERS = {
     "herdr": ["demo —", "terminal", "Ctrl+B then: c", "[ Report issue ]"],
-    # Fixed is paginated below Added in the first frame as
-    # the newest section grows; Added is the visible first
-    # section. An Unreleased section may sit above (and be
-    # selected before) the current release, so the current
-    # button is not necessarily the `>` one. Update the
-    # version marker at each release prep.
-    "changelog": ["[ 0.2.8 (current) ]", "== Added =="],
+    # First frame is the newest section (Unreleased while a
+    # release is pending; Added paginates before Changed).
+    # An Unreleased section may sit above (and be selected
+    # before) the current release, so the current button is
+    # not necessarily the `>` one. Update markers at each
+    # release prep.
+    "changelog": ["[ > Unreleased ]", "[ 0.2.8 (current) ]", "== Added =="],
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
     "example-async": ["clock:", "ticks:", "t3 shell"],
@@ -404,8 +407,11 @@ def check_mods(binary, outdir):
                   if p.is_dir() and (p / "mod.js").exists())
     bad = []
     for mod in mods:
+        # Docked mods (#195) prove markers at a wide frame;
+        # the 100-col default shrinks wide docks.
+        env = dict(os.environ, COLUMNS="160", LINES="40")
         rc, snap, err = run([binary, "--snapshot", "--demo", "--no-config",
-                             "--mod", f"mods/{mod.name}/mod.js"])
+                             "--mod", f"mods/{mod.name}/mod.js"], env=env)
         (outdir / f"mod-{mod.name}.txt").write_text(snap)
         if rc != 0 or not snap.strip():
             bad.append(f"{mod.name} rc={rc} {err.strip()[:60]}")
@@ -419,7 +425,7 @@ def check_mods(binary, outdir):
                 r"\b\d{2}:\d{2}:\d{2}\b", snap):
             bad.append("example-clock no HH:MM:SS visible")
     report("PASS" if not bad else "FAIL", "mods/snapshot",
-           f"{len(mods)} mods snapshot expanded, description markers ok"
+           f"{len(mods)} mods snapshot docked, description markers ok"
            + (f"; bad: {bad}" if bad else ""))
     return mods
 
@@ -541,7 +547,7 @@ def main():
     snap = check_demo_labelled(binary, outdir)
     if snap:
         check_frame_nonsense(snap, "demo")
-        check_strip(snap, "demo")
+        check_no_mod_default(snap, "demo")
     check_check_output(binary, outdir)
     check_install_and_no_hc(binary, outdir)
     mods = [] if args.skip_mods else check_mods(binary, outdir)

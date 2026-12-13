@@ -1055,20 +1055,21 @@ pub struct Config {
     /// in settings.json, rtui extension). Default true;
     /// `prefix+b` (Ctrl+B b) toggles it at runtime.
     pub sidebar_visible: bool,
-    /// Main-area split (rtui extension): 0 (default, #70) =
-    /// one-line mod strip over the terminal pane (terminal
-    /// gets the rest, largest area); 15..=80 = percent of
-    /// main height for the mod pane; 100 = no split (mod
-    /// fills the main area). Drag the separator or use
-    /// `{` / `}` to expand/shrink it.
+    /// Legacy `main_split` (#70 top-strip percent), kept only
+    /// so a saved value can be reported honestly in --check:
+    /// since #195 mods dock by manifest place/size and this
+    /// value is never applied or reinterpreted. 0 = no mod
+    /// shown by default, matching the new default frame.
     pub main_split: u16,
-    /// True when a settings layer actually set `main_split`
-    /// (vs the one-line-strip default). An explicit `--mod`
-    /// expands the mod pane only when this is false, so a
-    /// saved layout choice always wins.
+    /// True when a settings layer actually set `main_split`.
     pub main_split_explicit: bool,
+    /// Per-mod dock size saved by resize (#195): mod name ->
+    /// cells (columns for a right/left dock, rows for
+    /// bottom/top). Wins over the manifest `size` for that
+    /// mod only, so resizing the clock never resizes files.
+    pub mod_sizes: std::collections::BTreeMap<String, u16>,
     /// Where mouse/keyboard resize persists `sidebar_width` /
-    /// `main_split`: the `--config` file if given, else the
+    /// `mod_sizes`: the `--config` file if given, else the
     /// rtui-home settings.json. None under `--no-config`
     /// (resize is session-only then).
     pub persist_path: Option<PathBuf>,
@@ -1092,6 +1093,11 @@ pub struct Config {
     pub hc_path: Option<PathBuf>,
     /// Default mod path from config/discovery, if any.
     pub default_mod: Option<PathBuf>,
+    /// True only when settings named the default mod (`"mod"`).
+    /// A merely discovered installed mod does not dock at
+    /// startup (#195: no mod pane by default); a settings
+    /// default is the user enabling that mod.
+    pub default_mod_explicit: bool,
     pub session: Option<String>,
     pub socket: Option<PathBuf>,
     /// Prefix chord (legacy style), default ctrl+b. Must be
@@ -1135,6 +1141,7 @@ impl Default for Config {
             sidebar_visible: true,
             main_split: 0,
             main_split_explicit: false,
+            mod_sizes: std::collections::BTreeMap::new(),
             persist_path: None,
             border_style: BorderStyle::Rounded,
             padding: 0,
@@ -1143,6 +1150,7 @@ impl Default for Config {
             auto_launch_hc: true,
             hc_path: None,
             default_mod: None,
+            default_mod_explicit: false,
             session: None,
             socket: None,
             prefix: parse_chord("ctrl+b").unwrap(),
@@ -1264,7 +1272,7 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
 const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
-    "show_tab_bar", "show_status_bar", "show_sidebar", "main_split",
+    "show_tab_bar", "show_status_bar", "show_sidebar", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked",
     "auto_launch_hc", "hc_path",
 ];
@@ -1348,19 +1356,47 @@ fn discover_mods_in(root: &Path, source: ModSourceKind) -> Vec<ModInfo> {
             dir: dir.clone(),
             ..Default::default()
         };
-        if let Ok(text) = std::fs::read_to_string(&manifest) {
-            match serde_json::from_str::<Value>(&text) {
-                Ok(v) => {
-                    info.place = v.get("place").and_then(|x| x.as_str()).map(str::to_string);
-                    info.size = v.get("size").and_then(|x| x.as_f64());
-                    info.focusable = v.get("focusable").and_then(|x| x.as_bool()).unwrap_or(false);
-                }
-                Err(e) => info.manifest_error = Some(format!("mod.json: {e}")),
-            }
-        }
+        apply_manifest(&mut info, &manifest);
         out.push(info);
     }
     out
+}
+
+/// Read `place` / `size` / `focusable` from a mod.json into
+/// `info` (missing file = all defaults; broken JSON is
+/// reported on the entry, never silently treated as valid).
+fn apply_manifest(info: &mut ModInfo, manifest: &Path) {
+    if let Ok(text) = std::fs::read_to_string(manifest) {
+        match serde_json::from_str::<Value>(&text) {
+            Ok(v) => {
+                info.place = v.get("place").and_then(|x| x.as_str()).map(str::to_string);
+                info.size = v.get("size").and_then(|x| x.as_f64());
+                info.focusable = v.get("focusable").and_then(|x| x.as_bool()).unwrap_or(false);
+            }
+            Err(e) => info.manifest_error = Some(format!("mod.json: {e}")),
+        }
+    }
+}
+
+/// Manifest for a mod entry file (`.../<name>/mod.js` or
+/// `main.js`): the sibling mod.json, if any (#195 dock
+/// placement for `--mod <path>` / settings default, where no
+/// picker entry exists). No sibling manifest = defaults.
+pub fn manifest_for_entry(entry: &Path) -> ModInfo {
+    let mut info = ModInfo {
+        name: entry
+            .parent()
+            .and_then(|d| d.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        dir: entry.parent().map(|d| d.to_path_buf()).unwrap_or_default(),
+        main: Some(entry.to_path_buf()),
+        ..Default::default()
+    };
+    if let Some(dir) = entry.parent() {
+        apply_manifest(&mut info, &dir.join("mod.json"));
+    }
+    info
 }
 
 /// Every mod the picker / `--list-mods` can offer (#175):
@@ -2387,6 +2423,7 @@ impl Config {
             }
         }
         if let Some(m) = settings.get("mod").and_then(|v| v.as_str()) {
+            self.default_mod_explicit = true;
             // Name (mods/<name>/mod.js or main.js) or path.
             let as_path = PathBuf::from(m);
             self.default_mod = Some(if as_path.extension().is_some() {
@@ -2481,33 +2518,50 @@ impl Config {
                 ),
             }
         }
+        if let Some(v) = settings.get("mod_sizes") {
+            match v.as_object() {
+                Some(map) => {
+                    for (name, size) in map {
+                        match size.as_u64() {
+                            Some(n) => {
+                                self.mod_sizes
+                                    .insert(name.clone(), n.clamp(1, 200) as u16);
+                            }
+                            None => self.report.errors.push(format!(
+                                "mod_sizes.{name} must be a number of cells; ignoring"
+                            )),
+                        }
+                    }
+                }
+                None => self.report.errors.push(
+                    "mod_sizes must be an object of mod name -> cells; ignoring".into(),
+                ),
+            }
+        }
         if let Some(v) = settings.get("main_split") {
             self.main_split_explicit = true;
-            // Migration (#70): pre-0.2.5 defaults (65, then 35)
-            // were auto-persisted on any resize, so a saved
-            // 35/65 with no layout_version is almost certainly
-            // that old default, not a choice — migrate it to
-            // the one-line strip (0). Any other saved value
-            // wins; persist_layout stamps layout_version 2, so
-            // deliberately re-choosing 35/65 afterwards sticks.
-            let layout_version = settings
-                .get("layout_version")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0);
+            // Migration (#195): the top mod strip is gone; mods
+            // dock by manifest place/size. A saved main_split
+            // is reported, never silently reinterpreted as a
+            // dock size. 0 already meant "terminal largest"
+            // and now matches the no-mod default frame.
             match v.as_u64() {
-                Some(0) => self.main_split = 0,
-                Some(100) => self.main_split = 100,
-                Some(35 | 65) if layout_version < 2 => {
+                Some(0) => {
                     self.main_split = 0;
                     self.report.applied.push(
-                        "main_split migrated to 0 (one-line mod strip, #70)".into(),
+                        "main_split 0: no mod pane by default (#195); remove main_split, dock sizes live in mod_sizes"
+                            .into(),
                     );
                 }
                 Some(p) => {
-                    self.main_split = p.clamp(15, 80) as u16;
+                    self.main_split = p.min(100) as u16;
+                    self.report.applied.push(format!(
+                        "main_split {} ignored since #195 (mods dock by place/size; resize saves mod_sizes) — remove main_split from settings",
+                        self.main_split
+                    ));
                 }
                 None => self.report.errors.push(
-                    "main_split must be a number (0, 15-80 or 100); ignoring".into(),
+                    "main_split must be a number (legacy, ignored since #195); ignoring".into(),
                 ),
             }
         }
@@ -2830,17 +2884,49 @@ impl Config {
     }
 
     /// Persist a mouse/keyboard resize: merge `sidebar_width`
-    /// and `main_split` into the settings file at
-    /// `persist_path`, preserving every other key. Err (with a
-    /// human reason) when there is no writable config path —
-    /// the caller keeps the resize for the session only.
-    pub fn persist_layout(&self, sidebar_width: u16, main_split: u16) -> Result<PathBuf, String> {
-        self.persist_settings(&[
+    /// and, when a docked mod was resized, its `mod_sizes`
+    /// entry into the settings file at `persist_path`,
+    /// preserving every other key (including other mods'
+    /// saved sizes). Err (with a human reason) when there is
+    /// no writable config path — the caller keeps the resize
+    /// for the session only.
+    pub fn persist_layout(
+        &self,
+        sidebar_width: u16,
+        mod_name: Option<&str>,
+        mod_size: Option<u16>,
+    ) -> Result<PathBuf, String> {
+        let mut entries: Vec<(&str, Value)> = vec![
             ("sidebar_width", Value::from(sidebar_width)),
-            ("main_split", Value::from(main_split)),
-            // Stamp so the #70 old-default migration runs once.
-            ("layout_version", Value::from(2)),
-        ])
+            // Stamp the #195 dock layout; legacy main_split in
+            // the file is left untouched and reported ignored.
+            ("layout_version", Value::from(3)),
+        ];
+        let mut sizes: Map<String, Value> = self
+            .mod_sizes
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::from(*v)))
+            .collect();
+        // Merge sizes already in the file (another session may
+        // have saved a mod this process never opened).
+        if let Some(path) = &self.persist_path {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) {
+                    if let Some(Value::Object(saved)) = map.get("mod_sizes") {
+                        for (k, v) in saved {
+                            sizes.entry(k.clone()).or_insert_with(|| v.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if let (Some(name), Some(size)) = (mod_name, mod_size) {
+            sizes.insert(name.to_string(), Value::from(size));
+        }
+        if !sizes.is_empty() {
+            entries.push(("mod_sizes", Value::Object(sizes)));
+        }
+        self.persist_settings(&entries)
     }
 
     /// Persist the picker choice as the default mod (#175
@@ -2851,6 +2937,30 @@ impl Config {
     /// (`--no-config`): the switch stays session-only.
     pub fn persist_default_mod(&self, name: &str) -> Result<PathBuf, String> {
         self.persist_settings(&[("mod", Value::from(name))])
+    }
+
+    /// Clear the saved default mod (#195 picker None +
+    /// Shift+S): remove `"mod"` from the settings file so
+    /// startup shows no mod pane again. A missing file/key is
+    /// already the desired state, not an error.
+    pub fn persist_no_default_mod(&self) -> Result<PathBuf, String> {
+        let path = self
+            .persist_path
+            .clone()
+            .ok_or_else(|| "no config file (--no-config)".to_string())?;
+        let mut map = match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<Value>(&text) {
+                Ok(Value::Object(map)) => map,
+                _ => return Err(format!("{} is not a JSON object", path.display())),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(path),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        map.remove("mod");
+        let text = serde_json::to_string_pretty(&Value::Object(map))
+            .map_err(|e| e.to_string())?;
+        std::fs::write(&path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(path)
     }
 
     /// Merge keys into the settings JSON object at
@@ -3022,7 +3132,7 @@ impl Config {
             self.layout_name.as_deref().unwrap_or("-")
         );
         let _ = writeln!(out, 
-            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} sidebar_width {} main_split {} auto_launch_hc {} hc_path {} border {} focus {}",
+            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
             self.border_style.name(),
             self.padding,
             self.show_tab_bar,
@@ -3030,6 +3140,7 @@ impl Config {
             self.sidebar_visible,
             self.sidebar_width,
             self.main_split,
+            self.mod_sizes,
             self.auto_launch_hc,
             self.hc_path
                 .as_ref()
@@ -3302,7 +3413,7 @@ mod tests {
         // Tight default: 0 padding, narrower sidebar.
         assert_eq!(Config::default().padding, 0);
         assert_eq!(Config::default().sidebar_width, 22);
-        assert_eq!(Config::default().main_split, 0, "one-line mod strip (#70)");
+        assert_eq!(Config::default().main_split, 0, "no mod pane by default (#195)");
         let app = tmp("pad-app");
         let rtui = tmp("pad-rtui");
         write(&rtui.join("settings.json"), r#"{"padding":1}"#);
@@ -3640,7 +3751,7 @@ mod tests {
         );
         let cfg = Config::load(&over);
         assert_eq!(cfg.sidebar_width, 60);
-        assert_eq!(cfg.main_split, 80);
+        assert_eq!(cfg.main_split, 100, "legacy value clamped for reporting");
         write(&rtui.join("settings.json"), r#"{"sidebar_width":"wide"}"#);
         let cfg = Config::load(&over);
         assert_eq!(cfg.sidebar_width, 22, "wrong type keeps default");
@@ -3652,44 +3763,60 @@ mod tests {
     }
 
     #[test]
-    fn main_split_and_persist_layout() {
+    fn main_split_migration_and_mod_sizes_persist_195() {
         let app = tmp("split-app");
         let rtui = tmp("split-rtui");
-        // #70 migration: old auto-persisted default 65 (no
-        // layout_version) becomes the one-line strip; the
-        // same value stamped layout_version 2 wins as saved.
-        write(&rtui.join("settings.json"), r#"{"theme":"moss","main_split":65}"#);
         let over = Overrides { app_home: Some(app.clone()), rtui_home: Some(rtui.clone()), ..Default::default() };
-        assert_eq!(Config::load(&over).main_split, 0, "old default migrates");
-        write(&rtui.join("settings.json"), r#"{"theme":"moss","main_split":35}"#);
-        assert_eq!(Config::load(&over).main_split, 0, "35 was the 0.2.4 default");
-        write(&rtui.join("settings.json"), r#"{"theme":"moss","main_split":65,"layout_version":2}"#);
+        // #195: legacy main_split is reported ignored, never
+        // reinterpreted as a dock size; 0 = no mod by default.
+        for (json, want) in [
+            (r#"{"theme":"moss","main_split":65}"#, 65),
+            (r#"{"theme":"moss","main_split":35,"layout_version":2}"#, 35),
+            (r#"{"main_split":100}"#, 100),
+            (r#"{"main_split":0}"#, 0),
+        ] {
+            write(&rtui.join("settings.json"), json);
+            let cfg = Config::load(&over);
+            assert_eq!(cfg.main_split, want, "{json}");
+            assert!(
+                cfg.report.applied.iter().any(|a| a.contains("main_split")),
+                "migration reported in --check: {:?}",
+                cfg.report.applied
+            );
+            assert!(!cfg.report.unknown.contains(&"main_split".to_string()));
+        }
+        // mod_sizes parse + persist merge (other keys and other
+        // mods' sizes preserved), layout_version stamps 3.
+        write(
+            &rtui.join("settings.json"),
+            r#"{"theme":"moss","mod_sizes":{"example-clock":40,"files-diff":56}}"#,
+        );
         let cfg = Config::load(&over);
-        assert_eq!(cfg.main_split, 65, "saved value wins after migration");
-        assert!(!cfg.report.unknown.contains(&"main_split".to_string()));
+        assert_eq!(cfg.mod_sizes.get("example-clock"), Some(&40));
+        assert!(!cfg.report.unknown.contains(&"mod_sizes".to_string()));
         assert_eq!(cfg.persist_path, Some(rtui.join("settings.json")));
-        // Persist merges, preserving other keys.
-        let path = cfg.persist_layout(34, 50).unwrap();
+        let path = cfg.persist_layout(34, Some("example-clock"), Some(36)).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["sidebar_width"], 34);
-        assert_eq!(v["main_split"], 50);
-        assert_eq!(v["layout_version"], 2, "persist stamps migration version");
+        assert_eq!(v["mod_sizes"]["example-clock"], 36);
+        assert_eq!(v["mod_sizes"]["files-diff"], 56, "other mod size kept: {text}");
+        assert_eq!(v["layout_version"], 3);
         assert_eq!(v["theme"], "moss", "other keys preserved: {text}");
-        // Reload sees the persisted layout.
+        assert!(v.get("main_split").is_none(), "persist never writes legacy key");
+        // Reload sees the persisted dock size.
         let cfg = Config::load(&over);
-        assert_eq!((cfg.sidebar_width, cfg.main_split), (34, 50));
-        // Out-of-range split clamps; 100 means no split.
-        write(&rtui.join("settings.json"), r#"{"main_split":95}"#);
-        assert_eq!(Config::load(&over).main_split, 80);
-        write(&rtui.join("settings.json"), r#"{"main_split":100}"#);
-        assert_eq!(Config::load(&over).main_split, 100);
-        write(&rtui.join("settings.json"), r#"{"main_split":0}"#);
-        assert_eq!(Config::load(&over).main_split, 0, "one-line strip");
+        assert_eq!(cfg.sidebar_width, 34);
+        assert_eq!(cfg.mod_sizes.get("example-clock"), Some(&36));
+        // Wrong-typed mod_sizes entries are reported, not applied.
+        write(&rtui.join("settings.json"), r#"{"mod_sizes":{"x":"wide"}}"#);
+        let cfg = Config::load(&over);
+        assert!(cfg.mod_sizes.is_empty());
+        assert!(cfg.report.errors.iter().any(|e| e.contains("mod_sizes")), "{:?}", cfg.report.errors);
         // --no-config: session-only, persist refuses with reason.
         let over = Overrides { no_config: true, ..over };
         let cfg = Config::load(&over);
-        assert!(cfg.persist_layout(30, 100).is_err());
+        assert!(cfg.persist_layout(30, Some("example-clock"), Some(36)).is_err());
     }
     #[test]
     fn auto_launch_config_cli_and_default() {
@@ -4320,9 +4447,17 @@ mod tests {
         let value: Value =
             serde_json::from_str(&fs::read_to_string(&fresh).unwrap()).unwrap();
         assert_eq!(value["mod"], "herdr");
+        // #195: clearing the default removes only "mod".
+        cfg.persist_path = Some(settings.clone());
+        cfg.persist_no_default_mod().unwrap();
+        let value: Value =
+            serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        assert!(value.get("mod").is_none(), "default cleared: {value}");
+        assert_eq!(value["theme"], "moss");
         // --no-config: no persist path, error, nothing written.
         cfg.persist_path = None;
         assert!(cfg.persist_default_mod("herdr").is_err());
+        assert!(cfg.persist_no_default_mod().is_err());
     }
 
 }

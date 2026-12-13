@@ -29,7 +29,7 @@ This guide is for humans. Agents: run `herdr-rtui --skill`, or read
 
 Foundational features (#1–#19), where each is documented, and one
 command to try it. Later features (auto-launch #33, report-issue
-#38/#49, one-line mod strip #70, splits #78, real tabs #97) are
+#38/#49, mod dock #195 (superseding the #70 strip), splits #78, real tabs #97) are
 documented in the sections below, not in this index. Commands assume `herdr-rtui` / `convert-mod` on PATH (release
 archive) or a repo checkout (`cargo run -p herdr-rtui -- ...`).
 
@@ -312,8 +312,10 @@ focused pane, and live `events.subscribe` updates.
 
 Layout, Zellij-style: a tab bar (top), one connected pane frame —
 left sidebar (spaces with terminals nested under each, then machines — like
-herdr-app) and mod panel (right) sharing a border
-line, bordered mod panes sharing lines with each other and with
+herdr-app) and the terminal pane (full main height; **no mod
+pane by default**, #195 — enabling a mod docks it in a new
+right split by manifest `place`/`size`, or bottom/main/none)
+sharing a border line, bordered mod panes sharing lines with each other and with
 the frame (`├┤┬┴┼` junctions, rounded outer corners, title in the
 top border, focused pane accent+bold, unfocused dim) — and a
 status/help bar (bottom). The tab bar shows real switchable
@@ -347,19 +349,19 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `Enter` | Focus the selected terminal's PTY pane |
 | typing + `Enter` (Pane) | Submit a line to the terminal (demo: echoes, labelled not sent) |
 | `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (Pane) | Edit the input line inside the pane |
-| `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix; rows are dynamic — binding overrides, settings remap/disable, and `hotkeys: false` replace the default claim instead of contradicting it. Built in, works with the default mod; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
-| `Ctrl+B m` (`prefix+m`) / click mod strip title | Mod picker (#175): modal overlay listing bundled (mods next to the binary) + installed (rtui home) mods grouped, current marked `●`; type to filter, `j`/`k` (filter empty) or arrows move, `Enter`/click switches without restart, `Esc` cancels, `Shift+S` saves highlighted mod as settings default. Switching is session-only otherwise; load failure keeps the old mod and shows the error. Never lists cwd mods (#120) or herdr-app home mods (#132 import-only); installed shadows bundled by name |
-| `Ctrl+B L` (`prefix+shift+l`) | Switch layout (#194): cycles the six bundled presets + rtui-home `layouts/*.json` (`main` first, then alphabetical, wrapping; rtui-home shadows a preset of the same name), applying the root theme/colors and switching to the referenced mod without restart. Session-only — settings.json is never rewritten, restart/reload returns to the settings layout/mod. Load failure (broken layout JSON, missing/broken mod) keeps the old layout/mod/palette and reports in the status bar. `prefix+l` stays spatial focus-right (#163); plain Ctrl+L stays with the program. Upstream parity: `layout.switch` in your keys.json (e.g. upstream's `ctrl-shift-l`) does the same, `layout.switch:<name>` / `{command:"layout.switch",args:{name:"board"}}` switches to a named layout; hr ships no chord defaults. Never reads cwd layouts or the herdr-app home (#120/#132) |
-| `Ctrl+B b` (`prefix+b`) | Hide/show the left spaces/machines sidebar; the terminal pane takes the full width. Works with the default mod (built-in), keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
+| `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix; rows are dynamic — binding overrides, settings remap/disable, and `hotkeys: false` replace the default claim instead of contradicting it. Built in, works with no mod open; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
+| `Ctrl+B m` (`prefix+m`) / click docked mod title | Mod picker (#175/#195): modal overlay listing a `(none — close mod)` row first, then bundled (mods next to the binary) + installed (rtui home) mods grouped, current marked `●`; type to filter, `j`/`k` (filter empty) or arrows move, `Enter`/click opens the mod docked by its manifest `place`/`size` (right split at `size` columns by default; `bottom`/`left`/`top` dock on that side, `main` replaces the main area for layout presets, `none` shows no pane) without restart; choosing None or re-selecting the current mod closes it and restores the full-width terminal. Opening a non-focusable mod (e.g. example-clock) does not steal typing; a focusable mod takes Focus=Mod. `prefix+h`/`l` moves terminal ↔ right dock. `Esc` cancels, `Shift+S` saves highlighted mod as settings default (on None: clears the saved default). Opening is session-only otherwise; load failure keeps the old mod and shows the error. Never lists cwd mods (#120) or herdr-app home mods (#132 import-only); installed shadows bundled by name |
+| `Ctrl+B L` (`prefix+shift+l`) | Switch layout (#194/#195): cycles the six bundled presets + rtui-home `layouts/*.json` (`main` first, then alphabetical, wrapping; rtui-home shadows a preset of the same name), applying the root theme/colors and switching to the referenced mod docked by its manifest `place`/`size` without restart — layout presets are `place: main` and fill the main area, a layout referencing a `place: right` mod opens its right dock, and a layout with no referenced mod is look-only (the current dock is left as-is). Session-only — settings.json is never rewritten, restart/reload returns to the settings layout/mod. Load failure (broken layout JSON, missing/broken mod) keeps the old layout/mod/dock/palette and reports in the status bar. `prefix+l` stays spatial focus-right (#163); plain Ctrl+L stays with the program. Upstream parity: `layout.switch` in your keys.json (e.g. upstream's `ctrl-shift-l`) does the same, `layout.switch:<name>` / `{command:"layout.switch",args:{name:"board"}}` switches to a named layout; hr ships no chord defaults. Never reads cwd layouts or the herdr-app home (#120/#132) |
+| `Ctrl+B b` (`prefix+b`) | Hide/show the left spaces/machines sidebar; the terminal pane takes the full width. Built in, keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
 | `Esc` (Mod) | Back to the sidebar; Esc never quits — in the sidebar it clears the machine/space filter; in Pane Esc is reserved for the program (`prefix+Esc` backs out) |
 | `r` | Refresh snapshot + mod data |
 | `Esc` (sidebar) | Clear the machine/space filter; never quits (#151) |
 | `Ctrl+B` then `q` (`prefix+q`) | Quit (built-in essential, any focus; configured prefix honored, cannot be remapped/disabled/overridden away). Plain `q`, `Esc`, and `Ctrl+C` without a selection do not quit (#151) |
 | Mouse click | Focus the clicked pane; sidebar click also selects that terminal; mod buttons (`refresh`, `quit`, `.on_click`) still click |
 | Mouse left-drag | Select text over the frame; copies on release (OSC 52) |
-| Mouse drag separator | Drag the sidebar/main border to resize the sidebar (16 cells minimum, at most half the frame width, leaving the main pane at least 20 cells when the frame allows); drag the horizontal border of a split main area to resize the split (15–80%, drag to the top for the one-line strip). One cell of grab tolerance; release saves to settings.json |
+| Mouse drag separator | Drag the sidebar/main border to resize the sidebar (16 cells minimum, at most half the frame width, leaving the main pane at least 20 cells when the frame allows); drag the mod dock separator to resize the dock. One cell of grab tolerance; release saves to settings.json (`sidebar_width` / per-mod `mod_sizes`) |
 | `[` / `]` | Narrow / widen the sidebar by 2 cells (saved) |
-| `{` / `}` | Shrink / grow the mod pane: it starts as a one-line strip over the terminal pane (an explicit `--mod` starts expanded at 65% so the mod you asked for is visible, unless settings saved a `main_split`); `}` expands it (15%, then +5% steps, past 80% it fills the main area), `{` shrinks back to one line (saved as `main_split`; dragging the separator works too) |
+| `{` / `}` | Shrink / grow the mod dock by 2 columns (right/left dock, clamped 16–80) or 1 row (bottom/top, 5–30); saved per mod in `mod_sizes` (dragging the separator works too). With no mod docked they hint how to open one. Narrow handling: a side dock shrinks so the terminal keeps 40 columns; only when even a 24-column dock would squeeze it does the dock fall back to the bottom (12 rows) until the frame widens; resizing that fallback saves the height, and widening re-clamps it into the side range |
 | `Ctrl+B` then `c` | New tab (#97): live spawns a shell terminal (`hc run --bg`), selects + focuses it in the new tab; demo adds a labelled demo pane |
 | `Ctrl+B` then `v` / `-` | Split vertical (beside) / horizontal (below): new terminal focused, previous stays visible; click either pane to select (two panes max) |
 | `Ctrl+C` / `y` (selection) | Copy the current selection again |
@@ -429,11 +431,12 @@ for both, and herdr-app ignores keys it does not know.
 | `appearance` | `system` / `light` / `dark` — picks from a `{light, dark}` theme pair (`system` is not probed from the OS yet: anything but `light` picks the dark half) |
 | `colors` | Token → `#rrggbb` overrides (`accent`, `background`, `foreground`, `chrome`, `selection`, `border`, `dim`, …); merged per token across layers. Invalid values (named colors, wrong length, non-ASCII) are reported in `--check` (nonzero exit) and ignored — config problems never crash the TUI |
 | `layout` (rtui extension) | Named layout; its root theme/colors cascade over settings |
-| `mod` (rtui extension) | Default mod: discovered mod name or a path |
+| `mod` (rtui extension) | Default mod: discovered mod name or a path; docked at startup by its manifest `place`/`size`. Without it (and without `--mod`) no mod pane shows; a merely discovered installed mod does not auto-open |
 | `session` (rtui extension) | hc session name |
 | `socket` (rtui extension) | hc socket path |
 | `sidebar_width` (rtui extension) | Sidebar width in cells (clamped 16–60 in settings, default 22; on screen also at most half the frame width); dragging the separator or `[` / `]` rewrites this key in the rtui-home settings.json (or the `--config` file), preserving other keys; under `--no-config` resize is session-only and the status bar says so |
-| `main_split` (rtui extension) | Main-area split: `0` (default) = one-line mod strip over the terminal pane (largest area, below; explicit `--mod` overrides to 65% only when no `main_split` was saved); `15`–`80` = percent of main height for the mod pane; `100` = mod pane fills the main area. Drag the horizontal separator, or `}` to expand / `{` to shrink (from `100`, `{` returns to the one-line strip); persisted like `sidebar_width`. A saved old-default `35`/`65` migrates to `0` once (`layout_version`); other saved values win |
+| `mod_sizes` (rtui extension) | Per-mod dock size in cells, e.g. `{"example-clock": 36}`: written by `{`/`}`/drag resize, wins over that mod's manifest `size` only. Manifest `size` over 100 is read as upstream pixels (~10px per cell) |
+| `main_split` (legacy, ignored) | Pre-#195 top-strip percent. `0` matches the new no-mod default; any saved value is reported ignored in `--check` and never reinterpreted as a dock size — remove it; dock sizes live in `mod_sizes` |
 | `border_style` (rtui extension) | Pane border lines, Zellij-style: `rounded` (default, `╭─╮│╰─╯`), `plain`, `heavy`, `double`, or `none`; CLI `--border-style` wins; invalid values are reported in `--check` and fall back to `rounded`. Title sits in the top border; focused pane is accent+bold, unfocused dim. Colors: `colors.border` / `colors.border_focus` (rtui extension token; focus defaults to `accent`) |
 | `padding` (rtui extension) | Horizontal cells inside pane borders, `0` (default, tight Zellij-style: 0 outer margin, connected shared borders) / `1` / `2`; 0 vertical padding always; CLI `--padding` wins; invalid values reported in `--check`, fall back to `0`. `padding > 0` is deliberate air: mod panes no longer share the frame's side borders |
 | `show_tab_bar` (rtui extension) | Zellij-style top tab bar, `true` (default) / `false`; CLI `--no-tab-bar` wins; non-boolean values reported in `--check`, fall back to `true` |
@@ -445,7 +448,7 @@ for both, and herdr-app ignores keys it does not know.
 | `hotkeys` (rtui extension) | `false` to disable optional core/mod hotkeys, or `{enabled, disable: [...], remap: {...}}`; essential prefix keys always work |
 | `start_focus` (rtui extension) | `"pane"` (default) or `"sidebar"` |
 | `start_locked` (rtui extension) | `true` starts locked in Pane focus (pill shows unlock) |
-| `layout_version` (rtui extension) | Written by resize persistence (currently `2`); marks `main_split` as a deliberate choice so the old-default `35`/`65` migration above does not re-apply. You do not need to set it by hand |
+| `layout_version` (rtui extension) | Written by resize persistence (currently `3`, the #195 dock layout). You do not need to set it by hand |
 
 Recognized herdr-app keys with no cell equivalent — accepted, reported
 in `--check`, not applied: `zoom`, `sounds`, `core`, `wsl`, `font`,
@@ -579,8 +582,11 @@ Select with `"theme": "<name>"` or `--theme <name>`.
 ### Layouts
 
 A named layout's root look (theme/colors) cascades over settings.
-Layout *structure* is not applied: rtui has one sidebar + mod panel
-surface, not herdr-app's layout tree.
+Switching to a layout (`prefix+L`, #194) also enables its referenced
+mod, docked by that mod's manifest `place`/`size` (#195) — the bundled
+presets are `place: main`, so they fill the main area. Layout
+*structure* beyond that is not applied: rtui has one sidebar +
+terminal + optional mod dock surface, not herdr-app's layout tree.
 
 `prefix+L` (`prefix+shift+l`, #194) switches layout at runtime,
 mirroring upstream herdr-app's `ctrl-shift-l` → `layout.switch`
@@ -606,7 +612,7 @@ layout JSON (root theme/colors + mod reference):
 
 | # | Preset | Mod | Layout JSON | Shows |
 | --- | --- | --- | --- | --- |
-| 1 | Herdr | `mods/layout-herdr/` | `layouts/herdr.json` | Default: agents beside selected `pty_pane`, status line |
+| 1 | Herdr | `mods/layout-herdr/` | `layouts/herdr.json` | Agents beside selected `pty_pane`, status line |
 | 2 | Terminals | `mods/layout-terminals/` | `layouts/terminals.json` | Terminal cards grid + selected pane |
 | 3 | Code | `mods/layout-code/` | `layouts/code.json` | Explorer (agents; real files+diff in mods/files-diff) / read-only output / terminal |
 | 4 | Board | `mods/layout-board/` | `layouts/board.json` | Kanban columns working/blocked/idle/done |
@@ -635,14 +641,16 @@ auto-run or silently resolved. A mod directory needs `main.js`
 (upstream canonical; wins if both exist) or legacy `mod.js`,
 and/or `mod.json`
 (`place`, `size`, `focusable`, `palette`, `link_handlers`, `overlay`).
-Default mod choice: `--mod` flag, else `mod` setting (name or path),
-else the first docked (`place` != `none`) discovered mod with a view,
-else the example mod searched in `mods/` next to the
+Enabling a mod: only the `--mod` flag or a `mod` setting (name or
+path) opens one at startup, docked by its manifest `place`/`size`
+(#195); with neither, no mod pane shows. The picker (`prefix+m`) and
+layout switching (`prefix+L`) enable mods at runtime. A merely
+discovered installed mod never auto-opens — discovery only feeds the
+picker and `--check`. Named mods resolve in `mods/` next to the
 binary (the npm `vendor/<target>/mods/` and release-archive
 layout, so it works from any directory), `<exe_dir>/../mods/`,
 then the rtui home (never the cwd: a checkout's `mods/`
-runs only via an explicit `--mod` path) — and if no mod file exists anywhere, an
-embedded copy of the example mod, so a bare binary still starts.
+runs only via an explicit `--mod` path).
 `--mod <name>` (e.g. `--mod report-issue`) and a config
 `"mod": "<name>"` resolve through the same search. `--check`
 lists what was discovered,
@@ -685,17 +693,15 @@ clears it, and any other keypress or a terminal resize clears
 it too. Without a selection, `Ctrl+C` only hints (`prefix+q` quits).
 
 Mouse resize: pressing on a pane separator (the shared
-sidebar/main border, or the horizontal border of a split main
-area; one cell of tolerance either side) starts a resize drag
-instead of a click or text selection — the pane follows the
-pointer live, the status bar shows the new size, and releasing
-persists `sidebar_width` / `main_split` to settings.json
+sidebar/main border, or the mod dock separator; one cell of
+tolerance either side) starts a resize drag instead of a
+click or text selection — the pane follows the pointer live,
+the status bar shows the new size, and releasing persists
+`sidebar_width` / per-mod `mod_sizes` to settings.json
 (other keys preserved; `--no-config` keeps it session-only and
 says so). A resize drag never triggers a button and never
 copies text. Keyboard fallback: `[` / `]` sidebar, `{` / `}`
-split (`}` expands the one-line strip to 15%, then +5% steps,
-past 80% the mod fills the main area; `{` shrinks back to the
-strip, and from full-area `{` returns to the strip).
+mod dock (2 columns or 1 row per step, clamped).
 
 OSC 52 support varies by terminal: some disable it by default
 (tmux needs `set -g set-clipboard on`), and over SSH it sets
@@ -741,7 +747,7 @@ split pane else tab,
 `v` split vertical, `-` split horizontal
 (#78; keys.json/mod bindings win, `hotkeys: false` disables).
 `prefix+?` help, `prefix+b`, and the tab/split keys are also
-built in, so they work with the default mod without loading
+built in, so they work with no mod open, without loading
 legacy-hotkeys (#152).
 Live new tabs/panes spawn a shell
 via `hc run --bg` and are selected + focused; splits show the
@@ -993,9 +999,8 @@ The report contains no terminal contents, no environment
 variables, and no secrets (home paths are shortened to `~`), and
 nothing is sent automatically — you review and paste it yourself.
 In-app, by default — no mod to load: the tab bar always shows
-a **[ Report issue ]** button (whatever mod is loaded, even
-with the one-line mod strip), the default mod's expanded view
-has the same button, and `prefix+i` (`ctrl+b`, then `i`) is a
+a **[ Report issue ]** button (whatever mod is open, or none),
+the `herdr` dashboard mod has the same button, and `prefix+i` (`ctrl+b`, then `i`) is a
 built-in binding. All three copy the prefilled issue URL
 (diagnostics included) and open it in your browser; review,
 add what happened, and submit it yourself. For the fuller

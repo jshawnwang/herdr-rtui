@@ -1,6 +1,1 @@
-{
-  "place": "right",
-  "size": 40,
-  "focusable": false,
-  "title": "Help"
-}
+{"place": "right", "size": 80, "focusable": false, "title": "Help"}

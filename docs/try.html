@@ -11,7 +11,7 @@ button{background:#161e30;color:#39ff14;border:1px solid #39ff14;border-radius:8
 .accent{color:#39ff14}.cyan{color:#00d4ff}code{color:#39ff14}
 </style></head><body><main>
 <h1>Try herdr-rtui <span class="accent">(real hc + real shell)</span></h1>
-<p class="muted">Launch below runs <b>real herdr-core (hc) + real busybox shell + real herdr-rtui</b> in unkernel Linux. It launches into a <b>shell prompt</b> (does not auto-enter the TUI): click terminal, try <code>echo hello; ls</code>, then type <code>herdr-rtui</code> to enter, <b>Ctrl+B c</b> new pane, <b>Ctrl+B v</b> split, <b>Ctrl+B m</b> mod picker (choose an example mod, e.g. example-clock), <b>}</b> expand mod strip, mouse click/type. Instant demo at bottom is fallback only.</p>
+<p class="muted">Launch below runs <b>real herdr-core (hc) + real busybox shell + real herdr-rtui</b> in unkernel Linux. It launches into a <b>shell prompt</b> (does not auto-enter the TUI): click terminal, try <code>echo hello; ls</code>, then type <code>herdr-rtui</code> to enter, <b>Ctrl+B c</b> new pane, <b>Ctrl+B v</b> split, <b>Ctrl+B m</b> mod picker (choose an example mod, e.g. example-clock), <b>{</b>/<b>}</b> resize the docked mod, mouse click/type. Instant demo at bottom is fallback only.</p>
 <div id="term" tabindex="0" aria-label="herdr-rtui demo terminal"><pre id="frame"></pre></div>
 <p><button id="restart">Restart demo</button> <span id="status" class="muted"></span></p>
 <h2>Real binary in browser (unkernel)</h2>
@@ -109,7 +109,7 @@ btn.onclick=async()=>{
     const vm=await createKernel({memoryMiB:512,mounts:{'/work':{'herdr-rtui':bin,'hc':hc,mods,
       'hello.txt':'hello from real shell\nTry: ls, cat hello.txt, echo real\n',
       'README-sample.md':'# sample\nreal files for files-diff mod\n',
-      sample:{'main.txt':'sample file\n','notes.txt':'Ctrl+B c new pane, Ctrl+B v split, } expand mod\n'}}}});
+      sample:{'main.txt':'sample file\n','notes.txt':'Ctrl+B c new pane, Ctrl+B v split, Ctrl+B m mod picker\n'}}}});
     const el=document.getElementById('real-term');el.style.display='block';
     const term=new window.Terminal({cols:100,rows:30,convertEol:true,theme:{background:'#0a0f18'}});
     term.open(el);term.focus();

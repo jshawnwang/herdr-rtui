@@ -12,7 +12,7 @@ Edit a mod file while herdr-rtui runs and it hot-reloads.
 
 | Mod | Shows | Run |
 | --- | --- | --- |
-| [herdr](herdr/mod.js) | **Default mod**: live hc status, agent counts/table, key hints — shown when no mod/layout is configured | (default) / `--mod mods/herdr/mod.js` |
+| [herdr](herdr/mod.js) | Dashboard mod: live hc status, agent counts/table, key hints — not shown by default (#195); docks right at 52 cols when opened | picker `prefix+m` / `--mod herdr` |
 | [example](example/mod.js) | The tour: imports, `terminals()`, clickable buttons, list — type in the host terminal pane below | `--mod mods/example/mod.js` |
 | [example-clock](example-clock/mod.js) | Analog clock: braille face + digital time, render function, `setInterval`, uptime | `--mod mods/example-clock/mod.js` |
 | [example-canvas](example-canvas/mod.js) | Canvas shapes: `canvas()` line/circle/rect/points in braille, per-shape color (rtui extension, not GPUI API) — the beautiful path: declarative, finer control in cells | `--mod mods/example-canvas/mod.js` |
@@ -31,7 +31,7 @@ Edit a mod file while herdr-rtui runs and it hot-reloads.
 | [example-json](example-json/mod.js) | JSON-tree mod, works without QuickJS (`--no-default-features`) | `--mod mods/example-json/mod.js` |
 | [example-convert](example-convert/input.js) | Converter fixture: `convert-mod` report input | `cargo run -p convert-mod -- mods/example-convert/input.js` |
 | [legacy-hotkeys](legacy-hotkeys/mod.js) | Legacy prefix (`ctrl+b`) hotkeys as a mod | `--mod mods/legacy-hotkeys/mod.js` |
-| [layout-herdr](layout-herdr/mod.js) | Layout 1 **Herdr** (default): agents beside selected `pty_pane`, status line | `--mod mods/layout-herdr/mod.js` |
+| [layout-herdr](layout-herdr/mod.js) | Layout 1 **Herdr**: agents beside selected `pty_pane`, status line | `--mod mods/layout-herdr/mod.js` |
 | [layout-terminals](layout-terminals/mod.js) | Layout 2 **Terminals**: terminal cards grid + selected pane | `--mod mods/layout-terminals/mod.js` |
 | [layout-code](layout-code/mod.js) | Layout 3 **Code**: explorer (agents) / read-only output / terminal | `--mod mods/layout-code/mod.js` |
 | [layout-board](layout-board/mod.js) | Layout 4 **Board**: kanban columns working/blocked/idle/done | `--mod mods/layout-board/mod.js` |
@@ -62,5 +62,5 @@ reference the mod). The six presets are embedded in the binary:
 preset). To customize one, copy the JSON to `<home>/layouts/`
 and edit it. To make one the startup default, set
 `{"layout": "<name>", "mod": "layout-<name>"}` in `settings.json`.
-Layout *structure* is not applied by rtui yet (one sidebar + mod
-panel surface); the mod itself is the layout.
+Layout *structure* is not applied by rtui yet (one sidebar +
+terminal + optional mod dock surface); the mod itself is the layout.
