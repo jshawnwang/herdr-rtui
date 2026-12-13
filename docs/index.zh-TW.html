@@ -6,6 +6,8 @@
 <title>herdr-rtui — herdr-core 的 Ratatui 終端機用戶端</title>
 <meta name="description" content="快速的字元格終端機用戶端，給 herdr-core 使用，支援 JavaScript mods。無 GPU，可透過 SSH 使用。">
 <link rel="icon" href="assets/logo-icon.png">
+<link rel="alternate" hreflang="en" href="index.html">
+<link rel="alternate" hreflang="zh-Hant-TW" href="index.zh-TW.html">
 <style>
   :root { --bg:#0e131f; --fg:#e8ecf4; --muted:#9aa7bd; --green:#39ff14; --cyan:#00d4ff; --card:#161e30; }
   * { box-sizing:border-box; }
@@ -34,15 +36,15 @@
 <body>
 <main>
   <p class="lang"><a href="index.html">English</a> | <strong>繁體中文</strong></p>
-  <img class="logo" src="assets/logo.png" alt="herdr-rtui logo">
+  <img class="logo" src="assets/logo.png" alt="herdr-rtui 標誌">
   <h1>herdr-rtui</h1>
   <p class="tag"><span class="prompt">&gt;_</span> herdr-core 的 Ratatui 終端機用戶端 — 字元格、無 GPU、可透過 SSH 使用</p>
 
   <div class="buttons">
     <a href="https://github.com/shawn111/herdr-rtui">GitHub</a>
-    <a class="alt" href="try.html">在瀏覽器試用</a>
-    <a class="alt" href="gallery.html">Mod 畫廊</a>
-    <a class="alt" href="https://github.com/shawn111/herdr-rtui/blob/main/docs/user-guide.md">使用者指南</a>
+    <a class="alt" href="try.html">在瀏覽器試用（英文）</a>
+    <a class="alt" href="gallery.html">Mod 畫廊（英文）</a>
+    <a class="alt" href="https://github.com/shawn111/herdr-rtui/blob/main/docs/user-guide.md">使用者指南（英文）</a>
     <a class="alt" href="https://asciinema.org/a/CNOACekh3KRor9i0">看它運行</a>
     <a class="alt" href="https://github.com/shawn111/herdr-rtui/issues">Issues</a>
   </div>
@@ -71,13 +73,13 @@
 npm install -g herdr-rtui
 herdr-rtui              # 自動啟動 hc + shell（不要 --demo！）
 npx herdr-rtui --demo   # 僅預覽：假 demo 資料，不需要 hc
-# or from source:
+# 或從原始碼：
 git clone https://github.com/shawn111/herdr-rtui
 cd herdr-rtui
-cargo run -p herdr-rtui -- --demo   # no hc needed
-cargo run -p herdr-rtui             # against a running hc
-herdr-rtui --help                   # grouped flags + examples
-herdr-rtui --skill                  # agent-readable skill text</code></pre>
+cargo run -p herdr-rtui -- --demo   # 不需要 hc
+cargo run -p herdr-rtui             # 對著運行中的 hc
+herdr-rtui --help                   # 分組旗標 + 範例
+herdr-rtui --skill                  # agent 可讀的 skill 文字</code></pre>
   <p>完整手冊：<a href="https://github.com/shawn111/herdr-rtui/blob/main/docs/user-guide.md">使用者指南</a>
   （安裝、設定、按鍵、mods、疑難排解，目前為英文）。
   預先編譯下載：<a href="https://github.com/shawn111/herdr-rtui/releases">releases</a>；
@@ -104,7 +106,7 @@ export default v_flex(
   （全是真的 P1！），我太太於是問：<em>「你到底在跟誰聊天？」</em>
   答案是大家：Gemini 出想法、Muse 建置、麻糬檢查、好友的
   pairmux 給靈感——而什麼算準備好，仍由人決定。完整故事在
-  <a href="https://github.com/shawn111/herdr-rtui/blob/main/README.zh-TW.md">README（繁體中文）</a>。</p>
+  <a href="https://github.com/shawn111/herdr-rtui/blob/main/README.zh-TW.md#這是怎麼做出來的真正的-vibe-coding">README（繁體中文）</a>。</p>
 
   <footer>herdr-rtui · Apache-2.0 · 以 Ratatui + QuickJS 建置 · 邊框靈感來自 <a href="https://zellij.dev/">Zellij</a> · 靈感亦來自同事兼好友的 <a href="https://github.com/treeleaves30760/pairmux">pairmux</a> · 麻糬（太太的 Muse）檢查 · 想法與 self-review 迴圈，謝謝 <a href="https://gemini.google.com/">Gemini</a></footer>
 </main>
