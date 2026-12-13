@@ -370,13 +370,18 @@ screen and the status bar shows the error.
 
 ## Configuration
 
-rtui reads the same config files as herdr-app, so an existing
-herdr-app setup carries over. Two homes, same file names and format:
+rtui reads config from its own home, using the same file names and
+format as herdr-app. The herdr-app home is an import source only
+(#132): its settings/keys/themes/layouts/mods are never layered or
+read automatically — copy them into the rtui home to use them.
+`--check` notes app `settings.json`/`keys.json` as
+`importable (not read): … — copy into … to use`. Two homes, same
+file names and format:
 
 | Home | Location | Purpose |
 | --- | --- | --- |
-| herdr-app home | `$HERDR_APP_HOME`, else `$XDG_CONFIG_HOME/herdr-app`, else `~/.config/herdr-app` | Shared with herdr-app |
-| rtui home | `$HERDR_RTUI_HOME`, else `$XDG_CONFIG_HOME/herdr-rtui`, else `~/.config/herdr-rtui` | rtui-only overrides, wins per key |
+| herdr-app home | `$HERDR_APP_HOME`, else `$XDG_CONFIG_HOME/herdr-app`, else `~/.config/herdr-app` | Import source only — never read automatically; copy into rtui home to use |
+| rtui home | `$HERDR_RTUI_HOME`, else `$XDG_CONFIG_HOME/herdr-rtui`, else `~/.config/herdr-rtui` | rtui config home — settings/keys/themes/layouts/mods read from here |
 
 On Windows, `~` is `%USERPROFILE%`; the `.config` layout is the same.
 
@@ -385,15 +390,14 @@ Precedence, per key (highest first):
 1. CLI flags (`--theme`, `--session`, `--socket`, `--mod`, …)
 2. `--config <file>` settings file
 3. rtui home `settings.json` / `keys.json`
-4. herdr-app home `settings.json` / `keys.json`
-5. Built-in defaults
+4. Built-in defaults
 
-`--app-home <path>` relocates the herdr-app home; `--no-config`
+`--app-home <path>` relocates the herdr-app import source (never layered/read automatically); `--no-config`
 ignores all config files. Missing or malformed files are reported in
 `--check` and that layer falls back — config problems never crash the
 TUI, and demo mode is unaffected.
 
-Files in each home:
+Files in the rtui home (same layout in the app home, as import source):
 
 ```text
 settings.json        theme, colors, mod, session, keys below
