@@ -8,7 +8,7 @@ install time (SHA-256 verified against the release's
 
 Real terminals need **herdr-core (`hc`)** — herdr-rtui is a
 frontend of herdr-core. On Linux/macOS this package bundles a
-pinned, unmodified herdr-core (Apache-2.0; LICENSE +
+pinned, unmodified [herdr-core](https://herdr.dev/) (Apache-2.0; LICENSE +
 THIRD-PARTY-NOTICES in licenses/herdr-core/) beside herdr-rtui,
 so just run herdr-rtui with no flags — it auto-launches `hc` +
 a shell. A user-installed `hc`/`herdr-core` on `PATH` still
