@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- Report issue by default: **[ Report issue ]** button always in the tab bar (any mod) and in the default mod; click copies the prefilled issue URL with diagnostics and opens it. `Ctrl+B i` unchanged; mod buttons with action `report_issue` are host-handled.
 - Docs: mod trust is upstream-aligned with no capability grants (#119): `docs/project-goal.md` and `docs/upstream-alignment.md` now record the owner decision — mods in hr's own home are trusted code, the herdr-app home is import-only (#132), landed protections are #120/#121/#122, `run`/`exec` stay denied, and remaining gaps stay tracked in #103/#132.
 - Install review before execution (#122): `--install-mod` now prints a static review (files, sizes, API tokens found) before any candidate code runs to validate, and `--dry-run` prints that review and exits without validating or copying — dry-run untrusted mods first. The token scan is a heuristic, not a sandbox; a normal install still validates by loading after the report.
 - Bundled herdr-core (#127): release/dev archives (Linux, macOS) and npm installs now include a pinned, unmodified herdr-core binary beside herdr-rtui, so a plain first run is real with no separate install and no network. herdr-core is Apache-2.0; its LICENSE + THIRD-PARTY-NOTICES ship in licenses/herdr-core/ with version + SHA-256 matching the upstream manifest. A user-installed hc/herdr-core still wins. Windows/Android archives remain notify-only (no verified transport/upstream target).
