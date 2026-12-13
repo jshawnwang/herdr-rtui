@@ -237,11 +237,12 @@ fn socket_candidates_from(
                 push(PathBuf::from(format!("/run/user/{uid}")).join("herdr-core").join(&sock));
             }
         }
-        let home = get("HOME").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| {
+        let home = get("HOME").filter(|v| Path::new(v).is_absolute()).map(PathBuf::from).or_else(|| {
             prefix
                 .as_deref()
                 .filter(|_| termux)
                 .and_then(|p| p.parent().map(|parent| parent.join("home")))
+                .filter(|p| p.is_absolute())
         });
         if let Some(home) = home {
             push(
@@ -1151,7 +1152,9 @@ fn is_executable(path: &Path) -> bool {
 
 /// Resolve one candidate: a value containing a path separator is
 /// used as-is (must be executable); a bare name is searched on
-/// PATH (from `path_var`, `:`-separated on Unix).
+/// PATH (from `path_var`, `:`-separated on Unix), absolute
+/// directories only: empty/`.`/relative entries resolve against
+/// the cwd and are skipped (#103).
 fn resolve_binary(candidate: &Path, path_var: Option<&str>) -> Option<PathBuf> {
     if candidate.components().count() > 1 {
         return is_executable(candidate).then(|| candidate.to_path_buf());
@@ -1161,7 +1164,7 @@ fn resolve_binary(candidate: &Path, path_var: Option<&str>) -> Option<PathBuf> {
     let sep = ':';
     #[cfg(not(unix))]
     let sep = ';';
-    for dir in path_var.split(sep).filter(|d| !d.is_empty()) {
+    for dir in path_var.split(sep).filter(|d| Path::new(d).is_absolute()) {
         let p = PathBuf::from(dir).join(candidate);
         if is_executable(&p) {
             return Some(p);
@@ -1209,6 +1212,7 @@ fn find_hc_binary_from(
     // to ~/.local/bin (often not on PATH in a fresh shell),
     // must still auto-launch instead of landing in demo.
     // Deliberately NOT ./hc in the cwd (untrusted directory).
+    // A relative HOME is cwd-relative too: absolute only (#103).
     // The upstream tarball ships the binary as `herdr-core`,
     // not `hc` (#112) — accept both names in both places.
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -1216,18 +1220,21 @@ fn find_hc_binary_from(
         candidates.push(dir.join("hc"));
         candidates.push(dir.join("herdr-core"));
     }
-    if let Some(home) = get("HOME").filter(|v| !v.is_empty()) {
+    if let Some(home) = get("HOME").filter(|v| Path::new(v).is_absolute()) {
         candidates.push(PathBuf::from(&home).join(".local/bin/hc"));
         candidates.push(PathBuf::from(home).join(".local/bin/herdr-core"));
     }
     candidates.into_iter().find(|p| is_executable(p))
 }
 
-/// The shell for the default terminal: $SHELL when set (used
-/// verbatim, e.g. /bin/zsh), else `sh`.
+/// The shell for the default terminal: SHELL when it is an
+/// absolute path (e.g. /bin/zsh), else `sh`. A relative or
+/// bare SHELL would resolve against the cwd/PATH (#103), so
+/// it is never executed.
 fn launch_shell(get: &dyn Fn(&str) -> Option<String>) -> String {
     get("SHELL")
-        .filter(|v| !v.trim().is_empty())
+        .map(|v| v.trim().to_string())
+        .filter(|v| Path::new(v).is_absolute())
         .unwrap_or_else(|| "sh".into())
 }
 
@@ -2033,6 +2040,10 @@ use std::io::{BufReader, Write};
         assert_eq!(launch_shell(&env(&[("SHELL", "/bin/fish")])), "/bin/fish");
         assert_eq!(launch_shell(&env(&[])), "sh");
         assert_eq!(launch_shell(&env(&[("SHELL", "  ")])), "sh");
+        // Relative/bare SHELL never executes (#103): use sh.
+        assert_eq!(launch_shell(&env(&[("SHELL", "./evil")])), "sh");
+        assert_eq!(launch_shell(&env(&[("SHELL", "-evil")])), "sh");
+        assert_eq!(launch_shell(&env(&[("SHELL", "zsh")])), "sh");
     }
 
     #[cfg(unix)]
@@ -2102,6 +2113,23 @@ use std::io::{BufReader, Write};
                 ("HOME", home.to_str().unwrap()),
             ]), None),
             Some(local_bin)
+        );
+        // #103: relative/empty PATH entries and a relative HOME
+        // are cwd-relative and never searched.
+        for path in [".", "", "relative/bin", "./relative"] {
+            assert_eq!(
+                find_hc_binary_from(None, &get(&[("PATH", path)]), None),
+                None,
+                "PATH={path:?}"
+            );
+        }
+        assert_eq!(
+            find_hc_binary_from(
+                None,
+                &get(&[("PATH", "/nonexistent"), ("HOME", "relative/home")]),
+                None,
+            ),
+            None
         );
         std::fs::remove_dir_all(&dir).ok();
     }
