@@ -140,8 +140,8 @@ demo 資料。
 ```sh
 npm install -g herdr-rtui
 herdr-rtui                  # 真實模式：自動啟動附帶的 hc
-herdr-rtui --check          # 診斷：找得到 hc 嗎？socket？
-npx herdr-rtui --demo       # 僅預覽：假資料，不需要 hc
+herdr-rtui --check          # 診斷：找得到 hc 嗎？socket？下一步？
+npx herdr-rtui --demo       # 僅預覽：假資料（標示 demo），不需要 hc
 ```
 
 npm 支援：Linux x86_64（glibc；musl/Alpine/舊 glibc：
