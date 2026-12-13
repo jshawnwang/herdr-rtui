@@ -345,8 +345,9 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | typing + `Enter` (PANE) | Submit a line to the terminal (demo: echoes, labelled not sent) |
 | `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (PANE) | Edit the input line inside the pane |
 | `Ctrl+B b` (`prefix+b`) | Hide/show the left spaces/machines sidebar; the terminal pane takes the full width. Works with the default mod (built-in), keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
-| `Esc` (MOD/PANE) | Back to the sidebar (mod pane when the sidebar is hidden); Esc never quits — in the sidebar it only hints how to quit |
+| `Esc` (MOD/PANE) | Back to the sidebar (mod pane when the sidebar is hidden); Esc never quits — in the sidebar it clears the machine/space filter |
 | `r` | Refresh snapshot + mod data |
+| `Esc` (sidebar) | Clear the machine/space filter; never quits (#151) |
 | `Ctrl+B` then `q` (`prefix+q`) | Quit (built-in, any focus; configured prefix honored, keys.json/mod binding wins, `hotkeys` remap/disable applies). Plain `q`, `Esc`, and `Ctrl+C` without a selection do not quit (#151) |
 | Mouse click | Focus the clicked pane; sidebar click also selects that terminal; mod buttons (`refresh`, `quit`, `.on_click`) still click |
 | Mouse left-drag | Select text over the frame; copies on release (OSC 52) |
@@ -1055,7 +1056,7 @@ Numbered walkthroughs for each feature above. Demo mode needs no
    `"ratatui-shell"`, and `./helper.js`.
 3. Edit `helper.js` and save — the TUI hot-reloads (imported files
    are watched); break it on purpose and the last good tree stays,
-   with the error in the status bar. `Ctrl+B` then `q` quits.
+   with the error in the status bar. `Esc` clears the sidebar filter, `Ctrl+B` then `q` quits.
 
 ### #2 PTY pane
 1. Run `herdr-rtui --demo` (or plain `herdr-rtui` against live hc).
