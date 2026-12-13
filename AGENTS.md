@@ -27,6 +27,30 @@ Do not start editing until 1–3 are true. Do not claim done until 4–7 are.
 Merge rule: **squash merge, CI green, PR references the issue**
 (`refs #N` in title or body). One PR = one commit on `main`.
 
+## Working with the human
+
+The owner (shawn111) works with agents in the browser, logged in.
+For hr repo work, just run it — do not ask for approval first:
+
+- **Browser mode, auto-run.** Apply changes, open PRs, watch CI,
+  and squash-merge when green, without waiting for a yes. Ask only
+  when a product decision is genuinely the owner's (scope, UX
+  choice, release), not for routine repo mechanics.
+- **Human closes.** Merging is not closing: comment how/why +
+  evidence on the issue, label `ready-to-review`, and leave the
+  close to the human (STOP rule 7).
+- **Evidence the human can read.** For TUI behavior, upload the
+  asciinema cast to asciinema.org and link it in the PR/issue
+  (with timestamp for the key moment). Do not hand over a raw
+  `.cast` file as the evidence. Note unclaimed uploads expire in
+  7 days.
+- **Report results, not process.** PR/issue links, CI result,
+  merge commit, and what changed for the user. Flag `UNVERIFIED:`
+  items plainly instead of burying them.
+- **Real over demo.** Demo data is explicit preview only. A claim
+  about live behavior needs a real hc run; demo proof never
+  upgrades a live claim.
+
 ## Issues
 
 - Title states the problem or outcome, not the implementation.
