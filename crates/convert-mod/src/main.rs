@@ -206,6 +206,22 @@ const APPROX_METHODS: &[(&str, &str)] = &[
     ("overflow_x_scrollbar", "cells clip; no scrollbar"),
     ("overflow_scroll", "cells clip"),
     ("spin", "no animation in cells; static"),
+    ("paint_path", "PathBuilder path rasterized as braille canvas; uniform-scale letterbox, gradients degrade to first color"),
+    ("move_to", "path command captured for braille canvas"),
+    ("line_to", "path command captured for braille canvas"),
+    ("curve_to", "quadratic curve flattened to braille canvas"),
+    ("quad_to", "quadratic curve flattened to braille canvas"),
+    ("quadratic_curve_to", "quadratic curve flattened to braille canvas"),
+    ("cubic_to", "cubic curve flattened to braille canvas"),
+    ("cubic_bezier_to", "cubic curve flattened to braille canvas"),
+    ("cubic_curve_to", "cubic curve flattened to braille canvas"),
+    ("bezier_to", "cubic curve flattened to braille canvas"),
+    ("add_polygon", "polygon captured for braille canvas"),
+    ("add_circle", "circle approximated as braille polygon"),
+    ("add_ellipse", "ellipse approximated as braille polygon"),
+    ("add_rect", "rect captured for braille canvas"),
+    ("linear_gradient", "gradient degrades to first stop color in cells"),
+    ("checkerboard", "checkerboard degrades to first color in cells"),
     ("mx", "margin ignored in cell layout"),
     ("my", "margin ignored in cell layout"),
     ("flex_1", "flex weight 3"),
@@ -352,9 +368,8 @@ const BUILTIN_METHODS: &[&str] = &[
     "stop_propagation", "focus_handle", "isArray", "on", "value",
     "set_value", "set_selected_range", "blur", "getItem", "setItem",
     "removeItem", "scroll_to_item", "scroll_to", "offset",
-    "viewport_size", "vertical", "horizontal", "move_to", "line_to",
-    "build", "add_polygon", "linear_gradient", "checkerboard",
-    "paint_path", "fill", "stroke",
+    "viewport_size", "vertical", "horizontal",
+    "build", "fill", "stroke",
 ];
 
 fn is_ident_start(c: char) -> bool {
@@ -1407,6 +1422,30 @@ pub(crate) fn convert(src: &str, input_name: &str) -> Conversion {
             if receiver == Some("this") {
                 continue;
             }
+            // Vector painting (#172): PathBuilder.fill/stroke
+            // and Background.* are captured and rasterized as
+            // braille — approximated, with limits stated.
+            // (Bare .fill()/.stroke() stay builtin: Array.fill.)
+            if receiver == Some("PathBuilder")
+                && ["fill", "stroke", "new"].contains(&method)
+            {
+                report.add(
+                    Category::Approximated,
+                    &format!("PathBuilder.{method}()"),
+                    line_no,
+                    "path captured, rasterized as braille canvas; uniform-scale letterbox, caps 512 shapes/4096 points",
+                );
+                continue;
+            }
+            if receiver == Some("Background") {
+                report.add(
+                    Category::Approximated,
+                    &format!("Background.{method}()"),
+                    line_no,
+                    "background degrades to first/solid color in cells",
+                );
+                continue;
+            }
             // Fluent method call.
             if BUILTIN_METHODS.contains(&method)
                 && !SUPPORTED_METHODS.contains(&method)
@@ -1513,7 +1552,8 @@ pub(crate) fn convert(src: &str, input_name: &str) -> Conversion {
             continue;
         } else if imports.locals.contains(method)
             && !["div", "v_flex", "h_flex", "text", "paragraph",
-                 "button", "list", "table", "pty_pane", "image", "svg"]
+                 "button", "list", "table", "pty_pane", "image", "svg",
+                 "canvas"]
                 .contains(&method)
         {
             // Imported from some other module: its own
@@ -1541,6 +1581,13 @@ pub(crate) fn convert(src: &str, input_name: &str) -> Conversion {
                 line_no,
                 "builder (fluent + rtui call styles)",
             );
+        } else if method == "canvas" {
+            report.add(
+                Category::Supported,
+                "canvas()",
+                line_no,
+                "rtui extension builder (braille canvas); not in herdr-app",
+            );
         } else if method == "image" || method == "svg" {
             report.add(
                 Category::Approximated,
@@ -1550,8 +1597,8 @@ pub(crate) fn convert(src: &str, input_name: &str) -> Conversion {
             );
         } else if ["Button", "TextView", "Input", "InputState",
                    "Editor", "EditorState", "ScrollHandle",
-                   "Scrollbar", "v_virtual_list", "PathBuilder",
-                   "Background", "Popup", "HoverCard", "Popover",
+                   "Scrollbar", "v_virtual_list",
+                   "Popup", "HoverCard", "Popover",
                    "Textarea", "TextareaState",
                    "VirtualListScrollHandle", "Slider",
                    "SliderState", "SliderTrack", "SliderThumb",
@@ -2227,5 +2274,32 @@ export default class M extends View {\n\
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn paint_path_verbs_are_approximated_with_limits() {
+        // #172: paint_path/fill/stroke move from inert/not
+        // supported to approximated, limits stated; the calls
+        // are kept in the output (runtime captures them).
+        let src = "import { v_flex, PathBuilder, Background } from \"gpui-kit\";\n\
+                   const p = PathBuilder.fill().move_to(\"0%\", \"0%\")\n\
+                     .line_to(\"100%\", \"0%\").curve_to(50, 50, 0, 100).close().build();\n\
+                   const q = PathBuilder.stroke(2).add_polygon([[0,0],[10,0],[10,10]]).build();\n\
+                   export default v_flex()\n\
+                     .child(window.paint_path(p, Background.linear_gradient(90, \"#000\", \"#fff\")))\n\
+                     .child(window.paint_path(q, Background.checkerboard(\"#111\", \"#222\")));\n";
+        let conv = convert(src, "paint.js");
+        let text = conv.report.render_text("paint.js");
+        assert!(text.contains("PathBuilder.fill()"), "{text}");
+        assert!(text.contains("PathBuilder.stroke()"), "{text}");
+        assert!(text.contains(".paint_path()"), "{text}");
+        assert!(text.contains("braille"), "{text}");
+        assert!(text.contains("first"), "gradient/checkerboard limit: {text}");
+        assert_eq!(conv.report.count(Category::NotSupported), 0, "{text}");
+        assert!(conv.output.contains("paint_path"), "kept: {}", conv.output);
+        // Array.fill stays builtin, not misclassified as paint.
+        let conv = convert("const a = [1,2].fill(0);\nexport default a;\n", "a.js");
+        let text = conv.report.render_text("a.js");
+        assert!(!text.contains("PathBuilder.fill"), "{text}");
     }
 }
