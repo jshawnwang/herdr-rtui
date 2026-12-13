@@ -2939,7 +2939,9 @@ mod tests {
         // buffer/crypto/path/url/zlib come from
         // quickjs-jit-stdlib (same facade/revs as herdr-app),
         // not the old fake stubs: sha256 known-answer, base64,
-        // gzip round-trip, node: alias canonicalized.
+        // gzip round-trip, node: alias canonicalized. Path
+        // separators normalized: LLRT path is Node win32 on
+        // Windows (backslashes), POSIX elsewhere (#187).
         let n = parse_mod_source(
             "import { createHash } from \"crypto\";\n\
              import { Buffer } from \"node:buffer\";\n\
@@ -2950,7 +2952,8 @@ mod tests {
                createHash('sha256').update('herdr').digest('hex') + ' '\
                + Buffer.from('herdr-rtui', 'utf8').toString('base64') + ' '\
                + gunzipSync(gzipSync('hello cells')).toString() + ' '\
-               + join('a', 'b', 'c.js') + ' ' + typeof URL);",
+               + join('a', 'b', 'c.js').split('\\\\').join('/') + ' '\
+               + typeof URL);",
         )
         .unwrap();
         assert_eq!(
@@ -4000,7 +4003,8 @@ mod tests {
                .child(Textarea.new(ta))\
                .child(Slider.new(sl))\
                .child(Select.new(\"unit\"))\
-               .child(join(dirname(\"/a/b/c.js\"), \"d.js\") + \" \"\
+               .child(join(dirname(\"/a/b/c.js\"), \"d.js\")\
+                 .split(\"\\\\\").join(\"/\") + \" \"\
                  + Buffer.from(\"hi\").length + \" \"\
                  + createHash(\"sha256\").update(\"x\").digest().length);",
         )
@@ -4009,7 +4013,9 @@ mod tests {
         assert!(flat.contains("popup body"), "{flat}");
         assert!(flat.contains("hover body"), "{flat}");
         // Real LLRT crypto: digest() is a 32-byte Buffer
-        // (the old fake stub returned 64 hex chars).
+        // (the old fake stub returned 64 hex chars). Path
+        // separators normalized above: win32 backslashes on
+        // Windows, POSIX slashes elsewhere (#187).
         assert!(flat.contains("/a/b/d.js 2 32"), "{flat}");
         // Writes/process spawning throw clearly, not silently.
         let e = parse_mod_source(
