@@ -218,7 +218,7 @@ EXAMPLES:
   herdr-rtui --demo
   herdr-rtui --check
   herdr-rtui --snapshot --demo
-  herdr-rtui --mod mods/example-clock/mod.js
+  herdr-rtui --mod mods/braille-clock/mod.js
   herdr-rtui --mod mods/legacy-hotkeys/mod.js   # ctrl+b prefix keys
   herdr-rtui --changelog                        # what's new, embedded
   herdr-rtui --report-issue                     # bug-report diagnostics + URL
@@ -815,7 +815,10 @@ impl ModPicker {
         self.entries
             .iter()
             .enumerate()
-            .filter(|(_, m)| needle.is_empty() || m.name.to_lowercase().contains(&needle))
+            .filter(|(_, m)| {
+                needle.is_empty()
+                    || config::mod_name_matches_filter(&m.name, &needle)
+            })
             .map(|(i, _)| i)
             .collect()
     }
@@ -5191,7 +5194,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             config::exe_dir().as_deref(),
             &args.cfg.rtui_home,
         );
-        if let Some(entry) = entries.iter().find(|m| m.name == kept.mod_name) {
+        if let Some(entry) = entries
+            .iter()
+            .find(|m| config::mod_name_is(&m.name, &kept.mod_name))
+        {
             let spec = config::OverlaySpec {
                 kind: Some(config::OverlayKind::Window),
                 key: Some(kept.key.clone()),
@@ -6414,7 +6420,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                         &args.cfg.rtui_home,
                                                     )
                                                     .into_iter()
-                                                    .find(|e| &e.name == mod_name);
+                                                    .find(|e| {
+                                                        config::mod_name_is(
+                                                            &e.name, mod_name,
+                                                        )
+                                                    });
                                                     match entry {
                                                         None => Err(format!(
                                                             "layout {}: mod {mod_name} not found (bundled/installed)",
@@ -9006,7 +9016,7 @@ mod tests {
                    Some((FocusPane::Pane, None)));
         assert_eq!(pane_at(&geo, &cfg, 60, 0, &rows), None, "tab bar");
         // Right dock: dock click focuses Mod, terminal click Pane.
-        let layout = LayoutState { sidebar_width: 28, mod_dock: ModDock::Right, mod_size: 32, mod_name: Some("example-clock".into()) };
+        let layout = LayoutState { sidebar_width: 28, mod_dock: ModDock::Right, mod_size: 32, mod_name: Some("braille-clock".into()) };
         let geo = pane_geometry(frame, &cfg, &layout);
         let out = geo.output.unwrap();
         assert_eq!(pane_at(&geo, &cfg, out.x + 5, out.y + 2, &rows),
@@ -9306,7 +9316,7 @@ mod tests {
         // scroll window follows the selected row.
         use config::ModSourceKind::{Bundled, Installed};
         let entries = vec![
-            picker_entry("example-clock", Bundled, None),
+            picker_entry("braille-clock", Bundled, None),
             picker_entry("example-counter", Bundled, None),
             picker_entry("herdr", Bundled, None),
             picker_entry("my-mod", Installed, None),
@@ -9334,17 +9344,26 @@ mod tests {
         assert!(picker.selected_is_none());
         assert!(picker.selected_entry().is_none());
         picker.move_sel(1);
-        assert_eq!(picker.selected_entry().unwrap().name, "example-clock");
+        assert_eq!(picker.selected_entry().unwrap().name, "braille-clock");
         for c in "clock".chars() {
             picker.push_filter(c);
         }
         assert_eq!(picker.filtered().len(), 1);
-        assert_eq!(picker.selected_entry().unwrap().name, "example-clock");
+        assert_eq!(picker.selected_entry().unwrap().name, "braille-clock");
         picker.push_filter('z');
         assert_eq!(picker.rows(), vec![PickerRow::Empty]);
         assert!(picker.selected_entry().is_none());
         picker.pop_filter();
-        assert_eq!(picker.selected_entry().unwrap().name, "example-clock");
+        assert_eq!(picker.selected_entry().unwrap().name, "braille-clock");
+        // #213: the pre-rename name still finds it.
+        for _ in 0.."clock".len() {
+            picker.pop_filter();
+        }
+        for c in "example-clock".chars() {
+            picker.push_filter(c);
+        }
+        assert_eq!(picker.filtered().len(), 1);
+        assert_eq!(picker.selected_entry().unwrap().name, "braille-clock");
         // Scroll: many entries, small window.
         let many: Vec<config::ModInfo> = (0..30)
             .map(|i| picker_entry(&format!("mod-{i:02}"), Bundled, None))
@@ -9455,7 +9474,7 @@ mod tests {
         // Right dock open (clock), then layout switch to a
         // place:main preset: dock replaced, main area filled.
         let mut layout =
-            LayoutState::docked(&cfg, "example-clock", &entry("example-clock", "right", 32.0));
+            LayoutState::docked(&cfg, "braille-clock", &entry("braille-clock", "right", 32.0));
         assert_eq!(layout.mod_dock, ModDock::Right);
         assert_eq!(layout.mod_size, 32);
         layout =
@@ -9507,7 +9526,7 @@ mod tests {
         .unwrap();
         let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
         let entries = vec![
-            picker_entry("example-clock", config::ModSourceKind::Bundled, None),
+            picker_entry("braille-clock", config::ModSourceKind::Bundled, None),
             picker_entry("herdr", config::ModSourceKind::Bundled, None),
             picker_entry("my-mod", config::ModSourceKind::Installed, None),
         ];

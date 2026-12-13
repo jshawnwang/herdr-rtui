@@ -14,10 +14,10 @@ Edit a mod file while herdr-rtui runs and it hot-reloads.
 | --- | --- | --- |
 | [herdr](herdr/mod.js) | Dashboard mod: live hc status, agent counts/table, key hints — not shown by default (#195); docks right at 52 cols when opened | picker `prefix+m` / `--mod herdr` |
 | [example](example/mod.js) | The tour: imports, `terminals()`, clickable buttons, list — type in the host terminal pane below | `--mod mods/example/mod.js` |
-| [example-clock](example-clock/mod.js) | Analog clock in a floating window overlay (#192): braille face + digital time, render function, `setInterval`; drag title bar, × closes, kept across restarts | `--mod mods/example-clock/mod.js` |
+| [braille-clock](braille-clock/mod.js) | Analog clock in a floating window overlay (#192): braille face + digital time, render function, `setInterval`; drag title bar, × closes, kept across restarts; renamed from `example-clock`, old name still works as an alias | `--mod mods/braille-clock/mod.js` |
 | [example-canvas](example-canvas/mod.js) | Canvas shapes: `canvas()` line/circle/rect/points in braille, per-shape color (rtui extension, not GPUI API) — the beautiful path: declarative, finer control in cells | `--mod mods/example-canvas/mod.js` |
 | [example-paint](example-paint/mod.js) | GPUI painting: `PathBuilder` fill/stroke + `window.paint_path` auto-routed to braille — the convenient path: upstream-shaped, herdr-app mods port unchanged | `--mod mods/example-paint/mod.js` |
-| [paint-clock](paint-clock/mod.js) | Analog clock written the herdr-app way (`PathBuilder` + `window.paint_path`, per-hand colors + digital time): installs in both herdr-app (copy to `~/.config/herdr-app/mods/paint-clock/`, rename `mod.js` to `main.js`) and herdr-rtui (braille letterbox approximation) — the second clock version next to `example-clock`'s text-braille overlay | `--mod mods/paint-clock/mod.js` |
+| [paint-clock](paint-clock/mod.js) | Analog clock written the herdr-app way (`PathBuilder` + `window.paint_path`, per-hand colors + digital time): installs in both herdr-app (copy to `~/.config/herdr-app/mods/paint-clock/`, rename `mod.js` to `main.js`) and herdr-rtui (braille letterbox approximation) — the second clock version next to `braille-clock`'s text-braille overlay | `--mod mods/paint-clock/mod.js` |
 | [example-agents](example-agents/mod.js) | Agents dashboard: `agents()`, status counts + theme colors, table | `--mod mods/example-agents/mod.js` |
 | [example-monitor](example-monitor/mod.js) | Selected-terminal monitor: `pty_pane`, `selected()`/`focused()`, mod hotkeys | `--mod mods/example-monitor/mod.js` |
 | [example-help](example-help/mod.js) | Keybinding help panel rendered from host `helpSections()` (configured prefix, no hard-coded keys) | `--mod mods/example-help/mod.js` |
@@ -50,7 +50,7 @@ as-is. A manifest `overlay:{kind:"dialog"|"popup"|"window",...}`
 with `place:"none"` makes the mod open as an overlay from the
 picker / explicit `--mod` instead of docking (#192).
 
-Writing your own: start from `example-clock` (async) or
+Writing your own: start from `braille-clock` (async) or
 `example-agents` (data), import builders from `"ratatui-shell"`
 (or `"gpui-kit"` / `"gpui-base"` for herdr-app style) and data
 from `"herdr"`. Unsupported herdr-app APIs throw a clear error;

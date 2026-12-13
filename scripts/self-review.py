@@ -127,7 +127,7 @@ def check_demo_labelled(binary, outdir):
     for rel in ("docs/index.html", "docs/index.zh-TW.html"):
         text = read(rel)
         for needle in ('href="try.html"',
-                       "assets/gallery/example-clock.png", "Ctrl+B m"):
+                       "assets/gallery/braille-clock.png", "Ctrl+B m"):
             if needle not in text:
                 home_missing.append(f"{rel}: no {needle}")
     report("PASS" if not home_missing else "FAIL", "demo/homepage-try",
@@ -405,7 +405,7 @@ MOD_MARKERS = {
     "example-async": ["clock:", "ticks:", "t3 shell"],
     # Overlay window (#192): host frame title + x over the
     # pane, face + digital inside; no strip expansion.
-    "example-clock": ["Clock", "×", "local time"],
+    "braille-clock": ["Clock", "×", "local time"],
     "example-canvas": ["canvas scene", "line/circle/rect/points", "ticks"],
     "example-paint": ["paint scene", "PathBuilder + paint_path", "ticks"],
     "paint-clock": ["paint clock", "PathBuilder clock", "ticks"],
@@ -455,7 +455,7 @@ def check_mods(binary, outdir):
         for marker in MOD_MARKERS.get(mod.name, []):
             if marker not in snap:
                 bad.append(f"{mod.name} missing {marker!r}")
-        if mod.name in ("example-clock", "paint-clock") and not re.search(
+        if mod.name in ("braille-clock", "paint-clock") and not re.search(
                 r"\b\d{2}:\d{2}:\d{2}\b", snap):
             bad.append(f"{mod.name} no HH:MM:SS visible")
     report("PASS" if not bad else "FAIL", "mods/snapshot",

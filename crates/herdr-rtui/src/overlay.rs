@@ -5,7 +5,7 @@
 //! floating, draggable by its title bar, stays until closed,
 //! never steals the keyboard). The overlay mod is an extra
 //! [`ModWatcher`] session beside the strip mod, so its timers
-//! tick (example-clock's second hand) and it hot-reloads like
+//! tick (braille-clock's second hand) and it hot-reloads like
 //! any mod. It receives `props()` = spec props + `overlay`
 //! id, and closes itself with `closeOverlay(props().overlay)`.
 //!
@@ -192,7 +192,7 @@ impl OverlayStack {
         );
         let entry = entries
             .iter()
-            .find(|m| m.name == name)
+            .find(|m| crate::config::mod_name_is(&m.name, name))
             .ok_or_else(|| format!("openOverlay: no mod named {name:?}"))?
             .clone();
         self.open_entry_with_id(id, &entry, spec, props, data, cfg)

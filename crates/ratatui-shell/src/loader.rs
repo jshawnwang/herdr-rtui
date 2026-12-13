@@ -3111,7 +3111,7 @@ mod tests {
             "setTimeout(() => { try { openOverlay({mod: 'x'}); }\n",
             "  catch (e) { log += ' timer-threw'; } }, 0);\n",
             "action(\"open\", () => {\n",
-            "  const id = openOverlay({mod: 'example-clock', kind: 'window', props: {a: 1}});\n",
+            "  const id = openOverlay({mod: 'braille-clock', kind: 'window', props: {a: 1}});\n",
             "  log += ' opened=' + id;\n",
             "  try { openOverlay({layout: []}); } catch (e) { log += ' layout-threw'; }\n",
             "});\n",
@@ -3135,7 +3135,7 @@ mod tests {
         match &effects[0] {
             crate::HostEffect::OpenOverlay { id, spec } => {
                 assert!(id.starts_with("overlay-"), "{id}");
-                assert!(spec.contains("example-clock"), "{spec}");
+                assert!(spec.contains("braille-clock"), "{spec}");
             }
             other => panic!("expected OpenOverlay, got {other:?}"),
         }

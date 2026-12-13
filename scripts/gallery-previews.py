@@ -28,7 +28,7 @@ FONT_CANDIDATES = [
     "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
     "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
 ]
-# Braille (example-clock face) is missing from the mono fonts
+# Braille (braille-clock face) is missing from the mono fonts
 # above and renders as tofu; draw U+2800..U+28FF with a symbol
 # font when one is present.
 BRAILLE_FONT_CANDIDATES = [
