@@ -275,8 +275,8 @@ Virtual modules provided by the host:
   tree never caches a stale snapshot; render-function mods keep
   their runtime (state/timers) and just see the new snapshot.
 - `"ratatui-shell"` — the builders (`v_flex`, `h_flex`, `div`,
-  `text`, `paragraph`, `button`, `list`, `table`, `pty_pane`) as
-  named exports,
+  `text`, `paragraph`, `button`, `list`, `table`, `pty_pane`,
+  `canvas`) as named exports,
   plus a default export object with all of them.
 - `"gpui-kit"`, `"gpui-base"`, and `"gpui"` — herdr-app compat
   aliases: fluent builders, `View`, `cx`, gpui-base components
@@ -303,9 +303,15 @@ fluent `.on_click(fn)` handlers registered by the mod run with
 `(event, cx)`, and keyboard `r`/`q` keep working.
 
 Nodes: `v_flex`, `h_flex`, `div`, `text`, `paragraph`, `button`,
-`list`, `table`, `pty_pane`. `gap`/`padding` are cells, not pixels.
-Unknown node types render as a visible placeholder instead of
-crashing.
+`list`, `table`, `pty_pane`, `canvas`. `gap`/`padding` are cells,
+not pixels. Unknown node types render as a visible placeholder
+instead of crashing. `canvas(shapes, {height})` is an rtui
+extension (not herdr-app API): line/circle/rect/points in
+normalized 0..1 coords (y down), per-shape `fg`, braille-rendered;
+see `mods/example-canvas/`. GPUI `PathBuilder` + `paint_path`
+(herdr-app vector art) auto-route onto the same canvas,
+approximated: uniform-scale letterbox, fill + stroke, gradients
+degrade to their first color; convert-mod reports the limits.
 
 ### gpui-shell compatibility (herdr-app mods)
 
@@ -639,8 +645,31 @@ plain keys. Actions: `quit`, `refresh`, `select_next`,
 is focused, plain typing is never stolen — only the prefix key
 and ctrl/alt/cmd chords are intercepted. Config:
 `"prefix": "ctrl+b"`, `"hotkeys": false`, or
-`"hotkeys": {"remap": {"prefix+q": "refresh"},
-"disable": ["prefix+b"]}` in settings.json.
+`"hotkeys": {"remap": {"prefix+c": "refresh"},
+"disable": ["prefix+b"]}` in settings.json. The prefix must
+be a ctrl/alt/cmd chord (invalid values fall back to
+`ctrl+b`, reported in `--check` and the status bar).
+Essential prefix keys — entry, `prefix+Tab`/`Esc`/`Enter`
+focus, `prefix+q` quit, `prefix+g` locked, `prefix+?`
+help — always work: `hotkeys: false`, remap/disable, and
+keys.json `""`/overrides cannot trap you (attempts are
+refused and reported); optional core/mod keys still
+disable. `keys.json` sections are really scoped:
+`global` always, `terminal` Pane-focus only,
+`mod:<name>` loaded-mod only (not focus-gated),
+`layout:<name>` active-layout only, `prefix` for prefix
+sequences; unknown sections are ignored and reported,
+never flattened. Object `{command, args}` args are
+honoured (`index`/`dir`), `""` disables, and terminal
+`send:` bindings map to draft editing until raw attach
+(`send:ctrl-w` word-delete, `send:alt-b`/`alt-f` word
+motion, `send:enter` submit, plain text inserts; unknown
+`send:` is reported, not faked). Unbound ctrl/alt/cmd
+chords never fall through to their plain key. `--check`
+prints the effective key table grouped by scope with
+user/core/mod source and shadowed/disabled/ignored marks.
+Settings also accept `"start_focus": "pane"|"sidebar"`
+and `"start_locked": true` (Pane focus only).
 
 `mods/legacy-hotkeys/` ships the legacy herdr (TUI) defaults
 as a mod — prefix `ctrl+b` (verified against herdrdev/herdr
@@ -660,8 +689,8 @@ mode adds a labelled demo pane. The new-pane keys and
 `prefix+?` are also built in, so they work with the default
 mod — precedence is user keys.json > core prefix table >
 mod hotkeys, so a mod binding for a core chord is shadowed
-and noted (`hotkeys: false` or a remap/disable turns core
-keys off). hr ships no chord defaults; chords in your own
+and noted (`hotkeys: false` or a remap/disable turns
+optional core keys off; essential keys always work). hr ships no chord defaults; chords in your own
 keys.json still work:
 `Ctrl+B ?` opens a keyboard-shortcut help overlay listing
 the grouped keys plus your own bindings, naming the

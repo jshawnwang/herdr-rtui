@@ -581,9 +581,15 @@ if (typeof globalThis.localStorage === "undefined") {
   globalThis.uniform_list = globalThis.list;
   globalThis.table = (rows, o = {}) =>
     fluent({ type: "table", rows: (rows || []).map((r) => r.map(String)), ...o });
-  // canvas(shapes, {height, title, fg, bg}) — rtui extension
-  // builder (route A #173), normalized coords; PathBuilder
-  // paths (#172) land on the same node kind as "path" shapes.
+  // canvas(shapes, {height, title, fg, bg}) — rtui extension,
+  // NOT an upstream GPUI API (herdr-app mods draw with
+  // PathBuilder/paint_path, auto-routed onto this same node
+  // kind as "path" shapes, #172). Shapes use normalized
+  // coords, x right / y down, 0..1: {type:"line",x1,y1,x2,y2,fg}
+  // {type:"circle",cx,cy,r,fg} {type:"rect",x,y,w,h,fg}
+  // {type:"points",points:[[x,y],...],fg}. Rendered as braille
+  // (2x4 dots/cell); r is a fraction of the smaller dot
+  // dimension so circles stay round.
   globalThis.canvas = (shapes, o = {}) =>
     fluent({ type: "canvas", shapes: Array.isArray(shapes) ? shapes : [], ...o });
   globalThis.svg = (path) => globalThis.text("[svg: " + String(path) + "]");
@@ -2782,6 +2788,36 @@ mod tests {
         )
         .unwrap();
         assert_eq!(n.children[1].rows[1], vec!["t1", "working"]);
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn canvas_builder_and_json_tree_extract_shapes() {
+        // canvas() is an rtui extension builder; shapes/height
+        // survive JS extraction, and a plain JSON tree (the
+        // no-QuickJS fallback) carries the same node.
+        let n = parse_mod_source(
+            "import { v_flex, canvas } from \"ratatui-shell\";\n\
+             export default v_flex([canvas([\n\
+               {type:\"circle\",cx:0.5,cy:0.5,r:0.45,fg:\"#39ff14\"},\n\
+               {type:\"points\",points:[[0.5,0.5]]},\n\
+             ], {height: 13, title: \" face \"})]);",
+        )
+        .unwrap();
+        let c = &n.children[0];
+        assert_eq!(c.kind, "canvas");
+        assert_eq!(c.height, 13);
+        assert_eq!(c.shapes.len(), 2);
+        assert_eq!(c.shapes[0].kind, "circle");
+        assert_eq!(c.shapes[0].r, Some(0.45));
+        assert_eq!(c.shapes[1].points, vec![[0.5, 0.5]]);
+        let n = parse_mod_source(
+            "{\"type\":\"canvas\",\"height\":7,\"shapes\":[{\"type\":\"line\",\"x1\":0,\"y1\":0,\"x2\":1,\"y2\":1}]}",
+        )
+        .unwrap();
+        assert_eq!(n.kind, "canvas");
+        assert_eq!(n.height, 7);
+        assert_eq!(n.shapes[0].x2, Some(1.0));
     }
 
     #[cfg(feature = "quickjs")]

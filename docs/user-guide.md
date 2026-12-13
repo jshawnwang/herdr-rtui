@@ -55,7 +55,7 @@ archive) or a repo checkout (`cargo run -p herdr-rtui -- ...`).
 | #18 | Zellij-style borders + tight padding | [Configuration](#configuration) | `herdr-rtui --demo --border-style rounded --padding 0` |
 | #19 | Termux (Android arm64) | [Termux](#termux-android) | in Termux: `sh scripts/install-termux.sh` |
 
-Current release: **v0.2.7** (`herdr-rtui --version`). 26 mods ship in
+Current release: **v0.2.7** (`herdr-rtui --version`). 28 mods ship in
 `mods/`; each is snapshotted in CI and previewed in the gallery.
 
 ## Install
@@ -352,7 +352,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `Esc` (Mod) | Back to the sidebar; Esc never quits — in the sidebar it clears the machine/space filter; in Pane Esc is reserved for the program (`prefix+Esc` backs out) |
 | `r` | Refresh snapshot + mod data |
 | `Esc` (sidebar) | Clear the machine/space filter; never quits (#151) |
-| `Ctrl+B` then `q` (`prefix+q`) | Quit (built-in, any focus; configured prefix honored, user keys.json binding wins over core, mod bindings are shadowed by core, `hotkeys` remap/disable applies). Plain `q`, `Esc`, and `Ctrl+C` without a selection do not quit (#151) |
+| `Ctrl+B` then `q` (`prefix+q`) | Quit (built-in essential, any focus; configured prefix honored, cannot be remapped/disabled/overridden away). Plain `q`, `Esc`, and `Ctrl+C` without a selection do not quit (#151) |
 | Mouse click | Focus the clicked pane; sidebar click also selects that terminal; mod buttons (`refresh`, `quit`, `.on_click`) still click |
 | Mouse left-drag | Select text over the frame; copies on release (OSC 52) |
 | Mouse drag separator | Drag the sidebar/main border to resize the sidebar (16 cells minimum, at most half the frame width, leaving the main pane at least 20 cells when the frame allows); drag the horizontal border of a split main area to resize the split (15–80%, drag to the top for the one-line strip). One cell of grab tolerance; release saves to settings.json |
@@ -439,8 +439,10 @@ for both, and herdr-app ignores keys it does not know.
 | `show_sidebar` (rtui extension) | Left spaces/machines sidebar, `true` (default) / `false`; CLI `--no-sidebar` / `--show-sidebar` wins; `Ctrl+B b` toggles at runtime (session only, not persisted); non-boolean values reported in `--check`, fall back to `true` |
 | `auto_launch_hc` (rtui extension) | Auto-launch hc at TUI startup when no socket answers, `true` (default) / `false`; CLI `--auto-launch` / `--no-auto-launch` wins; non-boolean values reported in `--check`, fall back to `true`. Never applies to `--demo` / `--check` / `--snapshot` |
 | `hc_path` (rtui extension) | hc binary for auto-launch: a path, or a bare name searched on `PATH`; CLI `--hc-path` wins, else `$HC_BIN`, else `hc` on `PATH` |
-| `prefix` (rtui extension) | Legacy hotkey prefix chord (default `ctrl+b`) |
-| `hotkeys` (rtui extension) | `false` to disable mod hotkeys, or `{enabled, disable: [...], remap: {...}}` |
+| `prefix` (rtui extension) | Legacy hotkey prefix chord (default `ctrl+b`); must be a ctrl/alt/cmd chord, invalid falls back to `ctrl+b` + reported |
+| `hotkeys` (rtui extension) | `false` to disable optional core/mod hotkeys, or `{enabled, disable: [...], remap: {...}}`; essential prefix keys always work |
+| `start_focus` (rtui extension) | `"pane"` (default) or `"sidebar"` |
+| `start_locked` (rtui extension) | `true` starts locked in Pane focus (pill shows unlock) |
 | `layout_version` (rtui extension) | Written by resize persistence (currently `2`); marks `main_split` as a deliberate choice so the old-default `35`/`65` migration above does not re-apply. You do not need to set it by hand |
 
 Recognized herdr-app keys with no cell equivalent — accepted, reported
@@ -499,10 +501,22 @@ see [Layouts](#layouts)).
 
 ### keys.json
 
-Scoped sections `global` / `terminal` / `layout:<name>` / `mod:<name>`
-(applied in that order — `global`, then `layout:`, then `mod:`,
-then `terminal`, later wins per chord), chord → command. Chords look like `ctrl-shift-p`,
-`alt-j`, `cmd-,`. Layers merge per section+chord.
+Scoped sections with real scoping (#163 PR2): `global`
+always applies, `terminal` only in Pane focus,
+`mod:<name>` only while that mod is loaded (not
+focus-gated — Pane plain typing is still never stolen by
+plain bindings), `layout:<name>` only while that layout
+is active, and `prefix` (hr extension) for prefix
+sequences (bare `"tab"` means `prefix+Tab`). Unknown
+sections are ignored and reported in `--check`, never
+flattened. Specificity: prefix > terminal > mod > layout
+> global; same scope+chord later wins. Chord → command;
+chords look like `ctrl-shift-p`, `alt-j`, `cmd-,`.
+Object form `{command, args}` (or `{action, args}`)
+honours args: `{index: 2}`, `{dir: "down"}`, `[2]`, or a
+scalar become `command:<arg>`; unsupported arg shapes are
+reported. `""` disables a binding (consumed, shadows
+core/mod) — except essential prefix keys, below.
 
 Commands with an rtui equivalent dispatch live. Terminal/agent
 selection: `agent.next`, `agent.prev`, `agent.select:<n>`;
@@ -513,8 +527,17 @@ terminal selection): `tab.next`, `tab.prev`, `tab.select:<n>`,
 `tab.new`, `tab.close` / `pane.close`. Splits: `pane.split` /
 `pane.split_vertical`, `pane.split_horizontal`, `pane.new` /
 `terminal.new`. App: `layout.toggle`, `app.help`, `window.close` /
-`app.quit`, `report.issue`. Everything else — for example
-`terminal.copy`, `terminal.paste`, `app.palette`, `send:<text>`,
+`app.quit`, `report.issue`. Terminal-scope `send:` bindings map to draft editing
+until raw attach: `send:ctrl-w` word-delete-before,
+`send:alt-b`/`alt-f` word left/right, `send:alt-d`
+word-delete-after, `send:ctrl-a`/`e`/`u`/`k` line
+editing, `send:enter` submit, `send:backspace`/`delete`/
+`left`/`right`, plain text inserts into the draft
+(upstream escape spellings like `send:\u0017` and
+`send:\u001bb` work too). Unknown `send:` (e.g.
+`send:tab`) is reported unsupported, never faked.
+Everything else — for example
+`terminal.copy`, `terminal.paste`, `app.palette`,
 and bare `terminal` — has no rtui equivalent: `--check` lists it
 as `keybinding ignored: … (no rtui equivalent)`, and pressing it
 is consumed and reported `unsupported: …` rather than falling
@@ -664,8 +687,14 @@ also runs the built-in handler or the selection keys —
 `alt-down -> agent.next` moves one terminal, `q -> app.help` does not
 quit, `prefix+]` does not resize the sidebar, and even an unsupported
 command (`q -> app.palette`) is consumed and reported
-`unsupported: …` instead of falling through. An explicit binding for
-the prefix chord itself wins over entering prefix mode. Shifted
+`unsupported: …` instead of falling through. Binding the prefix chord itself, or
+disabling/remapping/overriding an essential prefix key
+(entry, `prefix+Tab`/`Esc`/`Enter`, `prefix+q`,
+`prefix+g`, `prefix+?`), is refused and reported —
+config cannot trap you. Unbound ctrl/alt/cmd chords never
+fall through to their plain key (exact modifier matching:
+`Alt+]` does not resize, `Ctrl+q` does not hint-quit,
+`Alt+j` does not select). Shifted
 glyphs normalize (US layout): `}`, `shift-]` and a `}` keypress are
 one chord, distinct from `]`; `Q` is `shift-q`. While the PTY pane is
 focused, plain typing is never stolen — only the prefix key and
@@ -724,9 +753,9 @@ submitted lines echo into it.
 
 A mod is a real ES module default-exporting a tree — or a render
 function for async/stateful mods. Start from the examples:
-[`mods/README.md`](../mods/README.md) indexes 26 mods (25 runnable
+[`mods/README.md`](../mods/README.md) indexes 28 mods (27 runnable
 plus the converter fixture)
-(clock, agents dashboard, monitor, help, theme, layout, flowchart, counter,
+(clock, canvas, agents dashboard, monitor, help, theme, layout, flowchart, counter,
 imports, async, compat, legacy hotkeys, …).
 
 ```js
@@ -774,9 +803,16 @@ Host modules:
   `{label, detail, address, output, cwd}` (`cwd` null when the
   record carries none).
 - `"ratatui-shell"` — builders `v_flex`, `h_flex`, `div`, `text`,
-  `paragraph`, `button`, `list`, `table`, `pty_pane`, plus `sleep`.
-  `gap`/`padding` are cells, not pixels. Unknown nodes render as a
-  visible placeholder.
+  `paragraph`, `button`, `list`, `table`, `pty_pane`, `canvas`,
+  plus `sleep`. `gap`/`padding` are cells, not pixels. Unknown
+  nodes render as a visible placeholder. `canvas(shapes, {height})`
+  is an rtui extension (not herdr-app API): line/circle/rect/points
+  shapes in normalized 0..1 coords (y down), per-shape `fg`, drawn
+  in braille; see `mods/example-canvas/`. GPUI `PathBuilder` +
+  `paint_path` (herdr-app vector art) auto-route onto the same
+  canvas, approximated: uniform-scale letterbox, fill + stroke,
+  gradients degrade to their first color; convert-mod reports
+  the limits.
 - `"gpui-kit"`, `"gpui-base"`, `"gpui"` — herdr-app compat aliases
   (fluent builders, `View`, `cx`, components). See below.
 

@@ -268,8 +268,9 @@ Host 提供的虛擬模組：
   snapshot；render-function mods 保留 runtime（狀態／
   計時器），只看到新 snapshot。
 - `"ratatui-shell"` —— builders（`v_flex`、`h_flex`、`div`、
-  `text`、`paragraph`、`button`、`list`、`table`、`pty_pane`）
-  作為 named exports，外加一個包含全部的 default export 物件。
+  `text`、`paragraph`、`button`、`list`、`table`、`pty_pane`、
+  `canvas`）作為 named exports，外加一個包含全部的 default
+export 物件。
 - `"gpui-kit"`、`"gpui-base"` 與 `"gpui"` —— herdr-app 相容
   別名：fluent builders、`View`、`cx`、gpui-base 元件
   （`Button.new(id)`、`TextView`、…）。見相容章節。
@@ -293,9 +294,16 @@ issue URL），mod 註冊的 fluent `.on_click(fn)`
 handlers 以 `(event, cx)` 執行，鍵盤 `r`/`q` 繼續能用。
 
 節點：`v_flex`、`h_flex`、`div`、`text`、`paragraph`、
-`button`、`list`、`table`、`pty_pane`。`gap`/`padding`
-是格（cells），不是像素。未知節點類型渲染為可見的
-placeholder，而不是當機。
+`button`、`list`、`table`、`pty_pane`、`canvas`。
+`gap`/`padding` 是格（cells），不是像素。未知節點類型
+渲染為可見的 placeholder，而不是當機。
+`canvas(shapes, {height})` 是 rtui extension（不是
+herdr-app API）：line/circle/rect/points、normalized
+0..1 座標（y 向下）、per-shape `fg`、braille 渲染；
+見 `mods/example-canvas/`。GPUI `PathBuilder` + `paint_path`
+（herdr-app 向量繪圖）會自動路由到同一個 canvas，屬近似
+渲染：uniform-scale letterbox、fill + stroke、漸層降級為
+第一個顏色；convert-mod 會報告這些限制。
 
 ### gpui-shell 相容性（herdr-app mods）
 
@@ -615,8 +623,29 @@ Key specs 接受 herdr-app chords（`ctrl-shift-p`、`alt-j`）、
 `help`、`reload_config`。PTY pane 聚焦時，一般打字永遠
 不被偷——只攔截 prefix 鍵與 ctrl/alt/cmd chords。設定：
 settings.json 中 `"prefix": "ctrl+b"`、`"hotkeys": false`，
-或 `"hotkeys": {"remap": {"prefix+q": "refresh"},
-"disable": ["prefix+b"]}`。
+或 `"hotkeys": {"remap": {"prefix+c": "refresh"},
+"disable": ["prefix+b"]}`。Prefix 必須是 ctrl/alt/cmd
+chord（無效值 fallback 到 `ctrl+b`，並在 `--check` 與
+狀態列報告）。Essential prefix 鍵——進入 prefix、
+`prefix+Tab`/`Esc`/`Enter` focus、`prefix+q` 離開、
+`prefix+g` locked、`prefix+?` help——永遠可用：
+`hotkeys: false`、remap/disable、keys.json `""`/覆寫都
+不能把你困住（嘗試會被拒絕並報告）；optional core/mod
+鍵仍可停用。`keys.json` section 是真的 scoped：
+`global` 永遠、`terminal` 只在 Pane focus、
+`mod:<name>` 只在該 mod 載入時（不看 focus）、
+`layout:<name>` 只在該 layout 啟用時、`prefix` 給
+prefix 序列；未知 section 忽略並報告，永不攤平。
+Object `{command, args}` 的 args 會生效
+（`index`/`dir`），`""` 停用，terminal `send:` 綁定在
+raw attach 前對應 draft 編輯（`send:ctrl-w` 刪字、
+`send:alt-b`/`alt-f` 字移動、`send:enter` 送出、一般
+文字插入；未知 `send:` 報告不假裝）。未綁定的
+ctrl/alt/cmd chord 永不 fallthrough 到一般鍵。
+`--check` 印出依 scope 分組的 effective key table，
+標示 user/core/mod 來源與 shadowed/disabled/ignored。
+Settings 也接受 `"start_focus": "pane"|"sidebar"` 與
+`"start_locked": true`（只在 Pane focus）。
 
 `mods/legacy-hotkeys/` 以 mod 形式提供舊版 herdr（TUI）
 預設——prefix `ctrl+b`（對照 herdrdev/herdr master
@@ -634,7 +663,7 @@ pane 選取；最多兩個 pane，再分割會取代較舊的那個）；demo �
 加上標示 demo 的 pane。新 pane 按鍵與 `prefix+?` 也是內建的，
 所以預設 mod 下就能用（優先序：使用者 keys.json > core
 prefix table > mod hotkeys；mod 綁定 core chord 會被 shadow
-並註記；`hotkeys: false` 或 remap/disable 可關閉 core 鍵）。
+並註記；`hotkeys: false` 或 remap/disable 可關閉 optional core 鍵，essential 鍵永遠可用）。
 hr 不出貨 chord 預設；你自己 keys.json 的 chord 仍可用：`Ctrl+B ?`
 開啟鍵盤快捷鍵說明 overlay，列出分組按鍵與你自己的綁定，並
 標示目前設定的 prefix（legacy herdr 的 prefix，settings.json

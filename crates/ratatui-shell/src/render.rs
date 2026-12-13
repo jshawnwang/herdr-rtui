@@ -539,13 +539,18 @@ fn path_dots(shape: &CanvasShape, dot_w: f64, dot_h: f64) -> Vec<(f64, f64)> {
 /// Paint a `canvas` node's shapes into `area` with Ratatui's
 /// Canvas widget (Braille marker: 2x4 dots per cell).
 ///
-/// Normalized shapes map onto dot space (bounds
-/// `[0, 2*width]` x `[0, 4*height]`, one unit = one dot);
-/// captured `path` shapes rasterize via [`path_dots`]
-/// (uniform-scale letterbox). Out-of-range normalized coords
-/// clamp to the edge; shapes missing coordinates or with an
-/// unknown type are skipped. One fg per braille cell: last
-/// shape painted wins a shared cell's color.
+/// Normalized mod coords (x right, y down, 0..=1) map onto dot
+/// space: bounds are `[0, 2*width]` x `[0, 4*height]`, so one
+/// bound unit is one braille dot. Braille dots are ~square (cell
+/// ~1:2, dot = cell_w/2 by cell_h/4), so a circle whose radius
+/// is a fraction of the smaller dot dimension renders round.
+/// Captured `path` shapes (#172) rasterize via [`path_dots`]
+/// with one uniform scale, contain + center (letterbox).
+/// Out-of-range coords clamp to the edge (a line endpoint past
+/// the edge would otherwise make Ratatui drop the whole line);
+/// shapes missing coordinates or with an unknown type are
+/// skipped. One fg per braille cell: last shape painted wins
+/// a shared cell's color.
 fn render_canvas(frame: &mut Frame, area: Rect, node: &UiNode) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -610,10 +615,13 @@ fn render_canvas(frame: &mut Frame, area: Rect, node: &UiNode) {
                         {
                             let x = clamp01(x);
                             let y = clamp01(y);
+                            // Clamp size to the remaining area so
+                            // every edge endpoint stays in bounds.
                             let w = clamp01(w).min(1.0 - x);
                             let h = clamp01(h).min(1.0 - y);
                             ctx.draw(&Rectangle {
                                 x: mx(x),
+                                // Rectangle anchors at bottom-left.
                                 y: my(y + h),
                                 width: w * dot_w,
                                 height: h * dot_h,
@@ -1491,15 +1499,34 @@ mod tests {
         let mut out = Vec::new();
         for y in 0..buf.area.height {
             for x in 0..buf.area.width {
-                if buf[(x, y)].symbol().chars()
-                    .any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))
-                {
+                let sym = buf[(x, y)].symbol();
+                if sym.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c)) {
                     out.push((x, y));
                 }
             }
         }
         out
     }
+
+    #[test]
+    fn canvas_renders_braille_shapes_with_color() {
+        let tree = canvas(vec![
+            CanvasShape::circle(0.5, 0.5, 0.45).fg("#39ff14"),
+            CanvasShape::line(0.5, 0.5, 0.5, 0.1).fg("#ff0000"),
+            CanvasShape::rect(0.05, 0.05, 0.9, 0.9).fg("#00d4ff"),
+            CanvasShape::points(vec![[0.5, 0.5]]).fg("#ffc440"),
+        ]);
+        let mut term = Terminal::new(TestBackend::new(30, 15)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        assert!(!braille_cells(&term).is_empty(), "braille drawn:\n{}", buffer_text(&term));
+        let buf = term.backend().buffer();
+        let fgs: Vec<Color> = (0..buf.area.height)
+            .flat_map(|y| (0..buf.area.width).map(move |x| buf[(x, y)].fg))
+            .collect();
+        assert!(fgs.contains(&Color::Rgb(255, 0, 0)), "red hand color present");
+        assert!(fgs.contains(&Color::Rgb(0x39, 0xff, 0x14)), "green circle color present");
+    }
+
 
     #[test]
     fn canvas_path_fill_and_stroke_render_braille() {
@@ -1525,6 +1552,57 @@ mod tests {
             .collect();
         assert!(fgs.contains(&Color::Rgb(0x39, 0xff, 0x14)), "fill color");
         assert!(fgs.contains(&Color::Rgb(255, 0, 0)), "stroke color");
+    }
+
+
+    #[test]
+    fn canvas_circle_is_round_in_dot_space() {
+        // 40x10 cells = 80x40 dots; r=0.45 of the smaller dot
+        // dimension (40) => 36-dot diameter both ways:
+        // ~18 cells wide, ~9 rows tall. In dots those match.
+        let tree = canvas(vec![CanvasShape::circle(0.5, 0.5, 0.45)]);
+        let mut term = Terminal::new(TestBackend::new(40, 10)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        let cells = braille_cells(&term);
+        let (min_x, max_x) = (cells.iter().map(|c| c.0).min().unwrap(), cells.iter().map(|c| c.0).max().unwrap());
+        let (min_y, max_y) = (cells.iter().map(|c| c.1).min().unwrap(), cells.iter().map(|c| c.1).max().unwrap());
+        let w_dots = i32::from(max_x - min_x + 1) * 2;
+        let h_dots = i32::from(max_y - min_y + 1) * 4;
+        assert!((w_dots - h_dots).abs() <= 4, "round: {w_dots} vs {h_dots} dots\n{}", buffer_text(&term));
+        assert!(w_dots >= 32, "diameter ~36 dots, got {w_dots}");
+    }
+
+    #[test]
+    fn canvas_y_grows_down_and_coords_clamp() {
+        // Point at y=0 is the top row, y=1 the bottom row.
+        let tree = canvas(vec![CanvasShape::points(vec![[0.5, 0.0], [0.5, 1.0]])]);
+        let mut term = Terminal::new(TestBackend::new(10, 5)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        let cells = braille_cells(&term);
+        assert!(cells.iter().any(|c| c.1 == 0), "top point:\n{}", buffer_text(&term));
+        assert!(cells.iter().any(|c| c.1 == 4), "bottom point:\n{}", buffer_text(&term));
+        // Out-of-range endpoints clamp instead of dropping the line.
+        let tree = canvas(vec![CanvasShape::line(-1.0, -1.0, 2.0, 2.0)]);
+        let mut term = Terminal::new(TestBackend::new(20, 10)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        assert!(braille_cells(&term).len() > 5, "clamped diagonal:\n{}", buffer_text(&term));
+    }
+
+    #[test]
+    fn canvas_unknown_shape_degrades_and_height_is_honored() {
+        let mut bogus = CanvasShape::default();
+        bogus.kind = "star".into();
+        let tree = v_flex(vec![
+            canvas(vec![bogus, CanvasShape::circle(0.5, 0.5, 0.4)]).height(5),
+            text("after"),
+        ]);
+        let mut term = Terminal::new(TestBackend::new(20, 12)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        let buf = buffer_text(&term);
+        assert!(!braille_cells(&term).is_empty(), "circle still drawn:\n{buf}");
+        let after_row = buf.lines().position(|l| l.contains("after")).unwrap();
+        assert_eq!(after_row, 5, "canvas took its 5 rows:\n{buf}");
+
     }
 
     #[test]
@@ -1558,15 +1636,21 @@ mod tests {
         use crate::{MAX_CANVAS_HEIGHT, MAX_CANVAS_POINTS, MAX_CANVAS_SHAPES};
         let many = canvas(vec![CanvasShape::points(vec![[0.5, 0.5]]); MAX_CANVAS_SHAPES + 1]);
         assert!(many.validate().unwrap_err().contains("shapes"), "shape cap");
-        let pts = canvas(vec![CanvasShape::path(
-            vec![[0.0, 0.0]; MAX_CANVAS_POINTS + 1], 100.0, 100.0)]);
+        let pts = canvas(vec![CanvasShape::points(vec![[0.5, 0.5]; MAX_CANVAS_POINTS + 1])]);
         assert!(pts.validate().unwrap_err().contains("points"), "points cap");
-        let nan = canvas(vec![CanvasShape::path(vec![[f64::NAN, 0.0]], 100.0, 100.0)]);
+        let nan = canvas(vec![CanvasShape::circle(f64::NAN, 0.5, 0.4)]);
+        let pts_path = canvas(vec![CanvasShape::path(
+            vec![[0.0, 0.0]; MAX_CANVAS_POINTS + 1], 100.0, 100.0)]);
+        assert!(pts_path.validate().unwrap_err().contains("points"), "points cap");
+        let nan_path = canvas(vec![CanvasShape::path(vec![[f64::NAN, 0.0]], 100.0, 100.0)]);
+        assert!(nan_path.validate().unwrap_err().contains("not finite"), "path NaN rejected");
         assert!(nan.validate().unwrap_err().contains("not finite"), "NaN rejected");
         let inf = canvas(vec![CanvasShape::line(0.0, 0.0, f64::INFINITY, 1.0)]);
         assert!(inf.validate().unwrap_err().contains("not finite"), "inf rejected");
         let tall = canvas(vec![]).height(MAX_CANVAS_HEIGHT + 1);
         assert!(tall.validate().unwrap_err().contains("height"), "height cap");
+        // Out-of-range but finite is fine (clamped at render).
+        assert!(canvas(vec![CanvasShape::line(-1.0, 0.0, 2.0, 1.0)]).validate().is_ok());
         let mut neg = CanvasShape::path(vec![[0.0, 0.0]], 100.0, 100.0);
         neg.width = Some(-1.0);
         assert!(canvas(vec![neg]).validate().is_err(), "negative width rejected");

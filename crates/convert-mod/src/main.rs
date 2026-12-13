@@ -1582,6 +1582,8 @@ pub(crate) fn convert(src: &str, input_name: &str) -> Conversion {
                 "builder (fluent + rtui call styles)",
             );
         } else if method == "canvas" {
+            // rtui extension builder (braille shape list), not a
+            // GPUI API: supported here, will not run in herdr-app.
             report.add(
                 Category::Supported,
                 "canvas()",
@@ -2042,6 +2044,20 @@ export default class M extends View {\n\
                    export default v_flex([text(\"hi\")], { gap: 1 });\n";
         let conv = convert(src, "clean.js");
         assert_eq!(conv.report.count(Category::NotSupported), 0);
+    }
+
+    #[test]
+    fn canvas_builder_is_supported_rtui_extension() {
+        // canvas() is an rtui extension, not GPUI: classified
+        // Supported with that stated, never silently unreported.
+        let src = "import { canvas } from \"ratatui-shell\";\n\
+                   export default canvas([{type:\"circle\",cx:0.5,cy:0.5,r:0.4}], {height: 10});\n";
+        let conv = convert(src, "c.js");
+        let text = conv.report.render_text("c.js");
+        assert!(text.contains("canvas()"), "{text}");
+        assert!(text.contains("rtui extension"), "{text}");
+        assert_eq!(conv.report.count(Category::NotSupported), 0);
+        assert!(conv.output.contains("canvas(["), "{}", conv.output);
     }
 
     #[test]

@@ -4,10 +4,11 @@
 //! The node vocabulary deliberately mirrors the gpui-shell / gpui-kit
 //! builder names herdr-app mods already use (`v_flex`, `h_flex`, `div`,
 //! `text`, `button`, `list`, `table`), plus `pty_pane` for a
-//! terminal-output pane and `canvas` (braille shape list; the
-//! backend GPUI `PathBuilder`/`paint_path` auto-route onto,
-//! #172, and the rtui-extension `canvas()` builder, #173). The
-//! gpui-shell compatibility layer in
+//! terminal-output pane and `canvas` (an rtui extension, not a
+//! GPUI API: a serializable shape list rasterized with Ratatui's
+//! Canvas widget in braille; route B will auto-route GPUI
+//! `PathBuilder`/`paint_path` onto this backend). The gpui-shell
+//! compatibility layer in
 //! `loader` runs herdr-app-style fluent mods (`View` subclass,
 //! `.child()` chains, pixel styles) in cells: pixel-ish values
 //! (`padding`, `gap`) map to terminal cells here.
@@ -45,7 +46,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiNode {
     /// v_flex | h_flex | div | text | paragraph | button | list |
-    /// table | pty_pane | canvas
+    /// table | pty_pane | canvas (rtui extension)
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,8 +102,8 @@ pub struct UiNode {
     pub italic: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub underline: bool,
-    /// Shapes for a `canvas` node (see [`CanvasShape`]).
-    /// Empty for every other kind.
+    /// Shapes for a `canvas` node (rtui extension; see
+    /// [`CanvasShape`]). Empty for every other kind.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shapes: Vec<CanvasShape>,
     /// Explicit height in rows for a `canvas` node; 0 = default
@@ -112,7 +113,8 @@ pub struct UiNode {
     pub height: u16,
 }
 
-/// One shape in a `canvas` node.
+/// One shape in a `canvas` node (rtui extension, not a GPUI API;
+/// the `path` kind is the captured GPUI form, #172).
 ///
 /// `line`/`circle`/`rect`/`points` use normalized `0.0..=1.0`
 /// coordinates over the canvas area: `x` right, `y` **down**.
@@ -133,6 +135,14 @@ pub struct UiNode {
 /// `width` is stroke width in source units (scaled uniformly).
 /// `closed` joins the last point back to the first (stroke).
 ///
+/// Serialised forms:
+/// ```json
+/// { "type": "line",   "x1": 0.5, "y1": 0.5, "x2": 0.5, "y2": 0.1, "fg": "#ff5555" }
+/// { "type": "circle", "cx": 0.5, "cy": 0.5, "r": 0.45, "fg": "#39ff14" }
+/// { "type": "rect",   "x": 0.1, "y": 0.1, "w": 0.8, "h": 0.8 }
+/// { "type": "points", "points": [[0.2, 0.8], [0.8, 0.8]] }
+/// { "type": "path",   "points": [[0, 0], [100, 0]], "view_w": 100, "view_h": 100 }
+/// ```
 /// `fg` is `#rrggbb`; absent = the canvas node's `fg`, else the
 /// terminal default. A braille cell carries one foreground
 /// color, so where shapes share a cell the last shape painted
@@ -251,10 +261,9 @@ pub const MAX_TREE_STRING: usize = 64 * 1024;
 pub const MAX_TREE_STRING_TOTAL: usize = 2 * 1024 * 1024;
 pub const MAX_TREE_ROWS: usize = 2_000;
 pub const MAX_TREE_COLS: usize = 64;
-/// Canvas caps (same #82 spirit, aligned with route A #173):
-/// shapes per canvas node, total shapes across the tree (node
-/// cap alone would not bound them), points per shape (flattened
-/// curve points count), and explicit canvas height in rows.
+/// Canvas caps (same #82 spirit): shapes per canvas node, total
+/// shapes across the tree (node cap alone would not bound them),
+/// points per `points` shape, and explicit canvas height in rows.
 pub const MAX_CANVAS_SHAPES: usize = 512;
 pub const MAX_CANVAS_SHAPES_TOTAL: usize = 8_192;
 pub const MAX_CANVAS_POINTS: usize = 4_096;
@@ -709,7 +718,8 @@ pub fn table(rows: Vec<Vec<String>>) -> UiNode {
     n.rows = rows;
     n
 }
-/// A braille canvas of shapes (see [`CanvasShape`]). Set rows
+/// A braille canvas of normalized-coordinate shapes (rtui
+/// extension, not a GPUI API; see [`CanvasShape`]). Set rows
 /// with `.height(n)`; 0 asks for [`DEFAULT_CANVAS_HEIGHT`].
 pub fn canvas(shapes: Vec<CanvasShape>) -> UiNode {
     let mut n = UiNode::container("canvas", Vec::new());
