@@ -345,9 +345,9 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | typing + `Enter` (PANE) | Submit a line to the terminal (demo: echoes, labelled not sent) |
 | `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (PANE) | Edit the input line inside the pane |
 | `Ctrl+B b` (`prefix+b`) | Hide/show the left spaces/machines sidebar; the terminal pane takes the full width. Works with the default mod (built-in), keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
-| `Esc` (MOD/PANE) | Back to the sidebar (mod pane when the sidebar is hidden) |
+| `Esc` (MOD/PANE) | Back to the sidebar (mod pane when the sidebar is hidden); Esc never quits — in the sidebar it only hints how to quit |
 | `r` | Refresh snapshot + mod data |
-| `q` / `Esc` (sidebar) | Quit |
+| `Ctrl+B` then `q` (`prefix+q`) | Quit (built-in, any focus; configured prefix honored, keys.json/mod binding wins, `hotkeys` remap/disable applies). Plain `q`, `Esc`, and `Ctrl+C` without a selection do not quit (#151) |
 | Mouse click | Focus the clicked pane; sidebar click also selects that terminal; mod buttons (`refresh`, `quit`, `.on_click`) still click |
 | Mouse left-drag | Select text over the frame; copies on release (OSC 52) |
 | Mouse drag separator | Drag the sidebar/main border to resize the sidebar (16 cells minimum, at most half the frame width, leaving the main pane at least 20 cells when the frame allows); drag the horizontal border of a split main area to resize the split (15–80%, drag to the top for the one-line strip). One cell of grab tolerance; release saves to settings.json |
@@ -986,7 +986,7 @@ Check the mode pill: `NORMAL` sidebar, `MOD`, `PANE` terminal.
 `Tab`/`Shift-Tab` switch pane, `Enter` jumps to the terminal pane,
 mouse click focuses a pane (sidebar click selects). While `PANE`,
 plain keys type into the line buffer; only prefix and ctrl/alt/cmd
-chords dispatch. `Esc` goes back to the sidebar, then `q` quits. Check `keys.json` conflicts and `hotkeys` disable/remap in
+chords dispatch. `Esc` goes back to the sidebar and never quits; `Ctrl+B` then `q` quits (plain `q` does not). Check `keys.json` conflicts and `hotkeys` disable/remap in
 settings; `--check` lists accepted/ignored bindings and mod hotkeys.
 
 **Send seems slow or fails.**
@@ -1055,7 +1055,7 @@ Numbered walkthroughs for each feature above. Demo mode needs no
    `"ratatui-shell"`, and `./helper.js`.
 3. Edit `helper.js` and save — the TUI hot-reloads (imported files
    are watched); break it on purpose and the last good tree stays,
-   with the error in the status bar. `Esc`/`q` quits.
+   with the error in the status bar. `Ctrl+B` then `q` quits.
 
 ### #2 PTY pane
 1. Run `herdr-rtui --demo` (or plain `herdr-rtui` against live hc).
@@ -1063,7 +1063,7 @@ Numbered walkthroughs for each feature above. Demo mode needs no
    pane (`Shift-Tab` back), `Enter` jumps to the PTY pane, or
    click a pane (sidebar click selects that terminal).
 3. Type a line and press `Enter` to submit it (`terminal.send`:
-   paste + Enter; in demo it echoes). `Esc` back to sidebar, `q` quits.
+   paste + Enter; in demo it echoes). `Esc` back to sidebar (never quits), `Ctrl+B` then `q` quits.
    Pasting (bracketed paste) inserts text into the line — newlines
    and tabs become spaces, nothing is submitted or refocused until
    you press `Enter`; paste outside the pane is ignored with a
