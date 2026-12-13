@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- Try-page distro picker (#205): the unkernel browser try page now lets the user choose the base system before launch — BusyBox (default, 0 MB extra), Alpine (3.86 MiB erofs), or Debian (74.2 MiB erofs, lazy Range-loaded). Images are fetched and SHA-256-verified against the pinned unkernel release `distros.json` at Pages deploy time and hosted same-origin; none are committed. All three launch shell-first with real hc; networking stays off, so `apk`/`apt` installs do not work in the try page. (Pages/dev only; not part of the 0.2.9 crates.)
+
 ## 0.2.9 — 2026-12-14
 
 ### Added
