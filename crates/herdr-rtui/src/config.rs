@@ -60,7 +60,7 @@ use std::path::{Path, PathBuf};
 /// Directory of the running binary, if resolvable. Release
 /// archives and the npm package ship `mods/` next to the binary
 /// (`vendor/<target>/mods/...` for npm), so mod resolution must
-/// look there, not only in the cwd (issue #62).
+/// look there, never in the cwd (#120; issue #62).
 pub fn exe_dir() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()
@@ -82,26 +82,29 @@ pub fn mod_entry(dir: &Path) -> Option<PathBuf> {
 }
 
 /// Candidate files for a bundled/installed mod by name, in
-/// order: cwd checkout (`mods/<name>/`), next to the binary
-/// (`<exe_dir>/mods/<name>/`, the npm/archive layout), one level
-/// up (`<exe_dir>/../mods/<name>/`, e.g. `bin/` + `mods/`
+/// order: next to the binary (`<exe_dir>/mods/<name>/`, the
+/// npm/archive layout), one level up
+/// (`<exe_dir>/../mods/<name>/`, e.g. `bin/` + `mods/`
 /// siblings), then the rtui home only (#132): the herdr-app
-/// home is an import source, never an implicit root. Both
-/// entry names are tried per root, `main.js` first.
+/// home is an import source, never an implicit root. The cwd
+/// is never searched (#120): a checkout's `mods/` runs only
+/// via an explicit `--mod` path. Both entry names are tried
+/// per root, `main.js` first.
 pub fn named_mod_candidates(
     name: &str,
-    cwd: &Path,
     exe_dir: Option<&Path>,
     rtui_home: &Path,
 ) -> Vec<PathBuf> {
-    let mut roots = vec![cwd.to_path_buf()];
+    let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(dir) = exe_dir {
         roots.push(dir.to_path_buf());
         if let Some(parent) = dir.parent() {
             roots.push(parent.to_path_buf());
         }
     }
-    roots.push(rtui_home.to_path_buf());
+    if !rtui_home.as_os_str().is_empty() {
+        roots.push(rtui_home.to_path_buf());
+    }
     let mut out: Vec<PathBuf> = Vec::new();
     for root in roots {
         for entry in MOD_ENTRIES {
@@ -117,11 +120,10 @@ pub fn named_mod_candidates(
 /// First existing candidate for a named mod, if any.
 pub fn resolve_named_mod(
     name: &str,
-    cwd: &Path,
     exe_dir: Option<&Path>,
     rtui_home: &Path,
 ) -> Option<PathBuf> {
-    named_mod_candidates(name, cwd, exe_dir, rtui_home)
+    named_mod_candidates(name, exe_dir, rtui_home)
         .into_iter()
         .find(|c| c.exists())
 }
@@ -724,8 +726,10 @@ pub struct Overrides {
     pub no_config: bool,
 }
 
+/// Env path, absolute only (#120): a relative HOME/XDG/HERDR_*_HOME
+/// would resolve under the cwd, so it is ignored.
 fn env_path_from(get: &dyn Fn(&str) -> Option<String>, var: &str) -> Option<PathBuf> {
-    get(var).filter(|v| !v.is_empty()).map(PathBuf::from)
+    get(var).map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
 /// Termux (Android): $PREFIX is /data/data/com.termux/files/usr,
@@ -756,7 +760,15 @@ fn home_dir_from(get: &dyn Fn(&str) -> Option<String>) -> PathBuf {
 }
 
 fn config_base_from(get: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    env_path_from(get, "XDG_CONFIG_HOME").unwrap_or_else(|| home_dir_from(get).join(".config"))
+    if let Some(p) = env_path_from(get, "XDG_CONFIG_HOME") {
+        return p;
+    }
+    let home = home_dir_from(get);
+    if home.as_os_str().is_empty() {
+        // No absolute home: empty, never cwd-relative (#120).
+        return PathBuf::default();
+    }
+    home.join(".config")
 }
 
 pub fn app_home(over: &Overrides) -> PathBuf {
@@ -770,7 +782,11 @@ fn app_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Path
     if let Some(p) = env_path_from(get, "HERDR_APP_HOME") {
         return p;
     }
-    config_base_from(get).join("herdr-app")
+    let base = config_base_from(get);
+    if base.as_os_str().is_empty() {
+        return PathBuf::default();
+    }
+    base.join("herdr-app")
 }
 
 pub fn rtui_home(over: &Overrides) -> PathBuf {
@@ -784,7 +800,11 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
     if let Some(p) = env_path_from(get, "HERDR_RTUI_HOME") {
         return p;
     }
-    config_base_from(get).join("herdr-rtui")
+    let base = config_base_from(get);
+    if base.as_os_str().is_empty() {
+        return PathBuf::default();
+    }
+    base.join("herdr-rtui")
 }
 
 const APPLIED_KEYS: &[&str] = &[
@@ -838,6 +858,10 @@ fn merge_into(dst: &mut Map<String, Value>, src: Map<String, Value>) {
 
 fn discover_mods(home: &Path) -> Vec<ModInfo> {
     let mut out = Vec::new();
+    if home.as_os_str().is_empty() {
+        // Empty home (#120): never discover mods under the cwd.
+        return out;
+    }
     let Ok(entries) = std::fs::read_dir(home.join("mods")) else {
         return out;
     };
@@ -1102,7 +1126,7 @@ impl Config {
         }
         // App-home settings/keys are importable only (#132): note
         // them in the report, never read/layer them automatically.
-        if cfg.app_home != cfg.rtui_home {
+        if !cfg.app_home.as_os_str().is_empty() && cfg.app_home != cfg.rtui_home {
             for name in ["settings.json", "keys.json"] {
                 let path = cfg.app_home.join(name);
                 if path.is_file() {
@@ -1116,7 +1140,12 @@ impl Config {
         }
         // settings.json: rtui home only, then --config file above it.
         let mut settings = Map::new();
-        if let Some(map) = read_json_file(&cfg.rtui_home.join("settings.json"), &mut cfg.report) {
+        let settings_map = if cfg.rtui_home.as_os_str().is_empty() {
+            None
+        } else {
+            read_json_file(&cfg.rtui_home.join("settings.json"), &mut cfg.report)
+        };
+        if let Some(map) = settings_map {
             merge_into(&mut settings, map);
         }
         if let Some(path) = &over.config_file {
@@ -1129,15 +1158,21 @@ impl Config {
                 None => {}
             }
         }
-        cfg.persist_path = Some(
-            over.config_file
-                .clone()
-                .unwrap_or_else(|| cfg.rtui_home.join("settings.json")),
-        );
+        cfg.persist_path = over.config_file.clone().or_else(|| {
+            // Empty rtui home and no --config: persist nowhere,
+            // never cwd-relative (#120).
+            (!cfg.rtui_home.as_os_str().is_empty())
+                .then(|| cfg.rtui_home.join("settings.json"))
+        });
         cfg.apply_settings(&settings);
         // keys.json: rtui home only.
         let mut keys = Map::new();
-        if let Some(map) = read_json_file(&cfg.rtui_home.join("keys.json"), &mut cfg.report) {
+        let keys_map = if cfg.rtui_home.as_os_str().is_empty() {
+            None
+        } else {
+            read_json_file(&cfg.rtui_home.join("keys.json"), &mut cfg.report)
+        };
+        if let Some(map) = keys_map {
             for (section, bindings) in map {
                 let entry = keys
                     .entry(section)
@@ -2288,7 +2323,7 @@ mod tests {
 
     #[test]
     fn named_mod_resolution_order() {
-        // #62: cwd, then mods/ next to the binary (npm vendor
+        // #120: never cwd; mods/ next to the binary (npm vendor
         // layout), then exe_dir/../mods, then rtui home only (#132).
         let dir = tmp("named-mod");
         let cwd = dir.join("cwd");
@@ -2296,11 +2331,13 @@ mod tests {
         let rtui = dir.join("rtui");
         let app = dir.join("app");
         let resolve = |name: &str| {
-            resolve_named_mod(name, &cwd, Some(&exe), &rtui)
+            resolve_named_mod(name, Some(&exe), &rtui)
         };
         assert_eq!(resolve("example"), None);
-        // #132: an app-home example is import-only — never
-        // silently resolved.
+        // #120/#132: cwd and app-home examples are never silently
+        // resolved (cwd needs an explicit --mod path; app is
+        // import-only).
+        write(&cwd.join("mods/example/mod.js"), "// cwd");
         write(&app.join("mods/example/main.js"), "// app");
         assert_eq!(resolve("example"), None);
         // Rtui home (main.js) is the last resort.
@@ -2327,11 +2364,11 @@ mod tests {
             resolve("report-issue"),
             Some(exe.join("mods/report-issue/mod.js"))
         );
-        // cwd checkout wins over everything.
+        // #120: the cwd checkout mod is ignored; exe still wins.
         write(&cwd.join("mods/example/mod.js"), "// cwd");
         assert_eq!(
             resolve("example"),
-            Some(cwd.join("mods/example/mod.js"))
+            Some(exe.join("mods/example/mod.js"))
         );
     }
 
