@@ -4,9 +4,10 @@
 Every PR should carry an asciinema cast as evidence (see AGENTS.md).
 This drives the real TUI in a PTY at a fixed 100x30 with demo data
 only -- no live hc, no auto-launch, no user config -- and sends a
-fixed key script: Tab (switch pane), Enter (focus terminal),
-Esc (back), Esc (sidebar: hint, no quit), q (no quit),
-Ctrl+C (no quit), Ctrl+B q (quit) — #151.
+fixed key script (#163): start Pane, Tab/Esc reserved for
+program, Ctrl+B Tab cycle focus, Tab in Sidebar/Mod,
+Ctrl+B Enter focus Pane, Ctrl+B g locked, q reserved,
+Ctrl+B g unlock, Ctrl+B q quit.
 
 If the `asciinema` CLI is available it does the recording; otherwise
 this script captures the PTY itself and writes asciicast v2 JSON
@@ -36,14 +37,15 @@ import time
 
 # (delay_seconds_from_start, bytes_to_send, label)
 KEY_SCRIPT = [
-    (0.8, b"\t", "Tab"),
-    (1.4, b"\r", "Enter"),
-    (2.0, b"\x1b", "Esc"),
-    (2.8, b"\x1b", "Esc"),
-    (3.6, b"q", "q"),
-    (4.2, b"\x03", "Ctrl+C"),
-    (4.8, b"\x02", "Ctrl+B"),
-    (5.4, b"q", "q"),
+    (0.8, b"\t", "Tab reserved in Pane"),
+    (1.4, b"\x1b", "Esc reserved in Pane"),
+    (2.2, b"\x02\t", "prefix+Tab cycle focus"),
+    (3.0, b"\t", "Tab in Sidebar/Mod"),
+    (3.8, b"\x02\r", "prefix+Enter focus Pane"),
+    (4.6, b"\x02g", "prefix+g locked"),
+    (5.4, b"q", "q reserved while locked"),
+    (6.2, b"\x02g", "prefix+g unlock"),
+    (7.0, b"\x02q", "prefix+q quit"),
 ]
 TIMEOUT = 15.0
 

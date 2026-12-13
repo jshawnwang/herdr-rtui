@@ -26,7 +26,7 @@ Licenses: unkernel SDK MIT, kernel GPL-2.0 (loaded from CDN, not bundled here); 
 <p><button id="launch">Launch shell (unkernel) — then type herdr-rtui</button> <span id="real-status" class="muted"></span></p>
 <div id="real-term" style="display:none;background:#0a0f18;border:1px solid #26324d;border-radius:12px;padding:8px"></div>
 </main><script>
-const W=100,H=28;let focus='sidebar',sel=0,input='',out=['(demo output — no live hc)','$ echo hello from t1','hello from t1','working… (simulated)'],quit=false,prefix=false;
+const W=100,H=28;let focus='pane',sel=0,input='',out=['(demo output — no live hc)','$ echo hello from t1','hello from t1','working… (simulated)'],quit=false,prefix=false;
 const terms=[['t1','claude','working'],['t2','codex','blocked'],['t3','shell','idle']];
 function pad(s,n){s=String(s);return s.length>=n?s.slice(0,n):s+' '.repeat(n-s.length)}
 function frame(){
@@ -39,7 +39,7 @@ function frame(){
  while(side.length<26)side.push('│'+' '.repeat(sw-2)+'│');
  side.push('╰'+'─'.repeat(sw-2)+'┴');
  const mod=[' mod: mods/example/mod.js '+'─'.repeat(mw-27)+'╮',
- 'herdr-rtui — character cells, no GPU','Tab switch pane, j/k select, Enter terminal, Esc back. Source: demo',
+ 'herdr-rtui — character cells, no GPU','prefix+Tab focus, Pane Tab/Esc program, prefix+Esc back. Source: demo',
  '├ terminals (terminals()) '+'─'.repeat(mw-27)+'┤'];
  terms.forEach(t=>mod.push(pad(t[0]+' '+t[1],30)+t[2]+' (demo)'));
  mod.push('├ output: '+terms[sel][0]+' '+terms[sel][1]+' '+'─'.repeat(Math.max(0,mw-18-terms[sel][1].length))+'┤');
@@ -48,8 +48,8 @@ function frame(){
  while(mod.length<26)mod.push('');
  mod.push('─'.repeat(mw-1)+'╯');
  for(let i=0;i<27;i++)L.push(pad(side[i]||'',sw)+pad(mod[i]||'',mw));
- const mode=focus==='sidebar'?'NORMAL':focus==='mod'?'MOD':'PANE';
- L.push(pad(mode+'  Tab switch pane · j/k select · Enter terminal · Ctrl+B q quit',62)+'│ 3 terminals │ events: demo');
+ const mode=prefix?'Prefix…':focus==='sidebar'?'Sidebar':focus==='mod'?'Mod':'Pane';
+ L.push(pad(mode+'  prefix+Tab focus · j/k select · Enter terminal · Ctrl+B q quit',62)+'│ 3 terminals │ events: demo');
  return L.join('\n');
 }
 function draw(){document.getElementById('frame').textContent=frame();
@@ -58,8 +58,8 @@ const term=document.getElementById('term');
 term.addEventListener('click',e=>{term.focus();const r=term.getBoundingClientRect();
  const x=(e.clientX-r.left)/r.width;focus=x<0.29?'sidebar':(e.clientY-r.top)/r.height<0.55?'mod':'pane';draw();});
 term.addEventListener('keydown',e=>{
- if(e.key==='Tab'){e.preventDefault();focus=focus==='sidebar'?'mod':focus==='mod'?'pane':'sidebar';}
- else if(e.key==='Escape')focus='sidebar';
+ if(e.key==='Tab'){e.preventDefault();if(prefix){focus=focus==='sidebar'?'mod':focus==='mod'?'pane':'sidebar';prefix=false;}else if(focus!=='pane')focus=focus==='sidebar'?'mod':'pane';}
+ else if(e.key==='Escape'){if(prefix){focus='sidebar';prefix=false;}else if(focus==='mod')focus='sidebar';}
  else if(e.key==='Enter'){if(focus!=='pane')focus='pane';else if(input){out.push('$ '+input,input+' (demo echo, not sent)');input='';}}
  else if(e.key==='Backspace'){input=input.slice(0,-1);e.preventDefault();}
  else if(e.ctrlKey&&(e.key==='b'||e.key==='B')){prefix=true;e.preventDefault();}
@@ -69,7 +69,7 @@ term.addEventListener('keydown',e=>{
  else if(e.key==='j')sel=Math.min(2,sel+1);
  else if(e.key==='k')sel=Math.max(0,sel-1);
  draw();});
-document.getElementById('restart').onclick=()=>{quit=false;prefix=false;focus='sidebar';sel=0;input='';draw();term.focus();};
+document.getElementById('restart').onclick=()=>{quit=false;prefix=false;focus='pane';sel=0;input='';draw();term.focus();};
 draw();term.focus();
 </script>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>

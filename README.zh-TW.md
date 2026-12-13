@@ -457,11 +457,13 @@ pending 計時器）是載入錯誤，不是 hang。仍然沒有 async
 `pty_pane()` 顯示側邊欄選取終端機的輸出；
 `pty_pane("t1")` 與 `pty_pane({terminal: "t1", scroll: 5})`
 （`scroll` = 從尾端往上幾行）釘住終端機／scrollback
-offset。在 TUI 中：j/k 或 Up/Down 選取、Enter 聚焦
-pane、打字編輯行緩衝（顯示在狀態列）、Tab/Shift-Tab
-切換 pane（側邊欄/mod/PTY）、Enter 聚焦終端機、Enter
-送出行、Esc 返回（永遠不離開）、Ctrl+B q（`prefix+q`）離開；
-單獨 q 不離開。滑鼠點擊聚焦 pane；
+offset。在 TUI 中（#163）：Focus（Pane/Sidebar/Mod/Overlay）
++ prefix-pending + locked flags，啟動時在 Pane。Pane 的
+Tab/Shift-Tab/Esc 屬於程式（保留，raw attach 前不遞送）；
+plain Tab 只在 Sidebar/Mod 循環 focus；`prefix+Tab`/
+`prefix+h/j/k/l`/`prefix+Esc`/`prefix+Enter` 移動 focus，
+`prefix+g` 切換 locked，打字編輯行緩衝、Enter 送出行、
+Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。滑鼠點擊聚焦 pane；
 點擊側邊欄選取。滑鼠：點擊 mod 按鈕；左拖在畫面上選取
 文字、放開時透過 OSC 52 複製（狀態列顯示
 `copied N chars`；Ctrl+C/y 重新複製選取、Esc 清除；
@@ -562,7 +564,7 @@ rtui 等價物的綁定即時派發（`agent.next/prev/select`、
 `config.example.json` / `keys.example.json`。
 
 版面預設是 Zellij 風格：頂部 tab bar（圓角 active tab
-`╭ main ╮`）、底部 mode/help 狀態列（`NORMAL`/`PANE`
+`╭ main ╮`）、底部 Focus/help 狀態列（`Pane`/`Sidebar`/`Mod`
 pill、按鍵提示、終端機數），以及一個連通的 pane frame
 ——相鄰 panes 共用單一邊框線與 tee junctions
 （`├┤┬┴┼`）、圓角（`╭─╮│╰─╯`）、pane 標題嵌入上邊框、
@@ -620,8 +622,9 @@ settings.json 中 `"prefix": "ctrl+b"`、`"hotkeys": false`，
 預設——prefix `ctrl+b`（對照 herdrdev/herdr master
 `src/config/model.rs` 驗證）：`prefix+q` quit（detach）、
 `prefix+n/p` 下一個／上一個、`prefix+1..9` 選取、
-`prefix+h/j/k/l` unfocus/next/prev/focus、`prefix+tab`／
-`prefix+shift+tab` 循環、`prefix+b` 切換側邊欄、
+`prefix+h/j/k/l` 空間 focus、`prefix+tab`／
+`prefix+shift+tab` 循環 focus、`prefix+g` locked 切換、
+`prefix+esc`/`prefix+enter` unfocus/focus、`prefix+b` 切換側邊欄、
 `prefix+?` help、`prefix+shift+r` reload config，以及新 pane／分頁
 （#78、#97）：`prefix+c` 新分頁、`prefix+v` 垂直分割（旁邊）、
 `prefix+minus` 水平分割（下方）、`prefix+x`／`prefix+shift+x`
@@ -629,8 +632,10 @@ settings.json 中 `"prefix": "ctrl+b"`、`"hotkeys": false`，
 啟動 shell、選取並聚焦它，分割保留前一個終端機可見（點擊任一
 pane 選取；最多兩個 pane，再分割會取代較舊的那個）；demo 模式
 加上標示 demo 的 pane。新 pane 按鍵與 `prefix+?` 也是內建的，
-所以預設 mod 下就能用（keys.json 或 mod 對同一 chord 的綁定
-優先；`hotkeys: false` 或 remap/disable 可關閉）：`Ctrl+B ?`
+所以預設 mod 下就能用（優先序：使用者 keys.json > core
+prefix table > mod hotkeys；mod 綁定 core chord 會被 shadow
+並註記；`hotkeys: false` 或 remap/disable 可關閉 core 鍵）。
+hr 不出貨 chord 預設；你自己 keys.json 的 chord 仍可用：`Ctrl+B ?`
 開啟鍵盤快捷鍵說明 overlay，列出分組按鍵與你自己的綁定，並
 標示目前設定的 prefix（legacy herdr 的 prefix，settings.json
 的 `"prefix"`，預設 `ctrl+b`）；`Esc`/`q`/`?` 關閉且不會退出

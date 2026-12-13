@@ -474,10 +474,13 @@ fetch, no async hc calls from mods) — timers and promises only.
 `pty_pane()` shows the sidebar-selected terminal's output;
 `pty_pane("t1")` and `pty_pane({terminal: "t1", scroll: 5})`
 (`scroll` = lines up from the tail) pin a terminal / scrollback
-offset. In the TUI: j/k or Up/Down select, Enter focuses the
-pane, typing edits a line buffer (shown in the status bar),
-Tab/Shift-Tab switches pane (sidebar/mod/PTY), Enter focuses the
-terminal, Enter submits the line, Esc goes back (never quits),
+offset. In the TUI (#163): Focus (Pane/Sidebar/Mod/Overlay) +
+prefix-pending + locked flags, starting in Pane. Pane
+Tab/Shift-Tab/Esc belong to the program (reserved, not
+delivered until raw attach); plain Tab cycles focus in
+Sidebar/Mod only; `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc`/
+`prefix+Enter` move focus, `prefix+g` toggles locked,
+typing edits a line buffer, Enter submits the line,
 Ctrl+B q (`prefix+q`) quits; plain q does not. Mouse click focuses a pane; sidebar click selects.
 Mouse: click mod buttons; left-drag selects text over the frame
 and copies on release via OSC 52 (`copied N chars` in the status
@@ -584,7 +587,7 @@ not silently dropped. See `config.example.json` /
 
 The layout is Zellij-style by default: a top tab bar (rounded
 active tab `╭ main ╮`), a bottom mode/help status bar
-(`NORMAL`/`PANE` pill, key hints, terminal count), and one
+(`Pane`/`Sidebar`/`Mod` Focus pill, key hints, terminal count), and one
 connected pane frame — adjacent panes share a single border
 line with tee junctions (`├┤┬┴┼`), rounded corners
 (`╭─╮│╰─╯`), the pane title embedded in the top border, the
@@ -643,8 +646,9 @@ and ctrl/alt/cmd chords are intercepted. Config:
 as a mod — prefix `ctrl+b` (verified against herdrdev/herdr
 master `src/config/model.rs`): `prefix+q` quit (detach),
 `prefix+n/p` next/previous, `prefix+1..9` select,
-`prefix+h/j/k/l` unfocus/next/prev/focus, `prefix+tab` /
-`prefix+shift+tab` cycle, `prefix+b` toggle sidebar, `prefix+?`
+`prefix+h/j/k/l` spatial focus, `prefix+tab` /
+`prefix+shift+tab` cycle focus, `prefix+g` locked toggle,
+`prefix+esc`/`prefix+enter` unfocus/focus, `prefix+b` toggle sidebar, `prefix+?`
 help, `prefix+shift+r` reload config, and new panes/tabs
 (#78, #97): `prefix+c` new tab, `prefix+v` split vertical (beside),
 `prefix+minus` split horizontal (below), `prefix+x` / `prefix+shift+x`
@@ -654,8 +658,11 @@ the previous terminal visible (click either pane to select;
 two panes max, splitting again replaces the older one); demo
 mode adds a labelled demo pane. The new-pane keys and
 `prefix+?` are also built in, so they work with the default
-mod (a keys.json or mod binding for the same chord wins;
-`hotkeys: false` or a remap/disable turns them off):
+mod — precedence is user keys.json > core prefix table >
+mod hotkeys, so a mod binding for a core chord is shadowed
+and noted (`hotkeys: false` or a remap/disable turns core
+keys off). hr ships no chord defaults; chords in your own
+keys.json still work:
 `Ctrl+B ?` opens a keyboard-shortcut help overlay listing
 the grouped keys plus your own bindings, naming the
 configured prefix (legacy-herdr prefix, `"prefix"` in

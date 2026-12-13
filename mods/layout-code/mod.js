@@ -9,7 +9,8 @@
 import { agents, terminals, selected, source, live, theme } from "herdr";
 import { v_flex, h_flex, div, text, paragraph, list, button, pty_pane } from "ratatui-shell";
 
-export const hotkeys = { "prefix+enter": "focus", "prefix+esc": "unfocus" };
+// #163: prefix+enter/esc are core focus/unfocus.
+export const hotkeys = {};
 
 export default function render() {
   const t = theme();
@@ -38,7 +39,7 @@ export default function render() {
       ], { title: " editor ", padding: 0, weight: 4 }),
     ], { gap: 1, weight: 7 }),
     div([pty_pane({ weight: 1 })],
-      { title: ` terminal: ${sel ?? "-"} · Enter focus, Esc back `, padding: 0, weight: 4 }),
+      { title: ` terminal: ${sel ?? "-"} · Enter focus, prefix+Esc back `, padding: 0, weight: 4 }),
     paragraph((live() ? "hc live" : source()) + " · j/k selects an agent",
       { fg: t.muted }),
     h_flex([button("Refresh (r)", "refresh"), button("Quit (Ctrl+B q)", "quit")], { gap: 2 }),
