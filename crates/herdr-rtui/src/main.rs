@@ -68,7 +68,7 @@ const VERSION: &str = match option_env!("HERDR_RTUI_BUILD_VERSION") {
 const SKILL: &str = include_str!("../../../skills/herdr-rtui/SKILL.md");
 
 /// Embedded example mod (issue #62): last-resort default when no
-/// `mods/example/` is found in the cwd, next to the binary
+/// `mods/example/` is found next to the binary (never cwd, #120)
 /// (npm/archive layout), one level up, or in a config home — a
 /// bare binary copied somewhere alone still starts. QuickJS
 /// builds embed the shipped example mod itself; compiler-free
@@ -108,8 +108,8 @@ RUN:
   --mod <path|name> mod.js to render, or a bundled/installed mod
                     name (default: config mod, else first
                     discovered mod, else mods/example/mod.js
-                    from cwd / next to the binary / config
-                    homes, else the embedded example mod)
+                    next to the binary / rtui home (never
+                    cwd), else the embedded example mod)
   --demo            force demo data (ignore any hc socket,
                     never auto-launch)
   --auto-launch     auto-launch hc at TUI startup if no socket
