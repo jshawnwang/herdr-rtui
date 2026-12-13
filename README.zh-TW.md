@@ -118,14 +118,16 @@ cargo test
 
 套件已發布在 npm 上：下載對應平台的預先編譯 binary，並以 SHA-256 驗證。
 
-真實終端機需要 **herdr-core（`hc`）**——herdr-rtui 只是畫面。
-從 <https://herdr.dev/> 下載 `hc`，放到 `PATH`（或 herdr-rtui
-旁邊、或 `~/.local/bin`），然後直接執行 herdr-rtui：它會自動
-啟動 `hc` + shell。不要加 `--demo`——那會強制假的 demo 資料。
+真實終端機需要 **herdr-core（`hc`）**——herdr-rtui 是
+herdr-core 的前端。Linux/macOS 封存檔與 npm 安裝會在
+herdr-rtui 旁附帶固定版本的 herdr-core，直接執行即可自動
+啟動 `hc` + shell；使用者自己裝在 `PATH` 上的
+`hc`/`herdr-core` 仍優先。不要加 `--demo`——那會強制假的
+demo 資料。
 
 ```sh
 npm install -g herdr-rtui
-herdr-rtui                  # 真實模式：自動啟動 hc（先裝 hc，見上）
+herdr-rtui                  # 真實模式：自動啟動附帶的 hc
 herdr-rtui --check          # 診斷：找得到 hc 嗎？socket？
 npx herdr-rtui --demo       # 僅預覽：假資料，不需要 hc
 ```
@@ -701,7 +703,10 @@ Adapter 永遠不啟動 hc server、永遠不 shell out 到 `hc`；
   聚焦 pane 高亮）是 herdr-rtui 上述預設邊框的靈感。
 - [herdr-app / herdr-core](https://herdr.dev/) —— 這個
   用戶端在無頭機器上互補的 app，也是 rtui 讀取的
-  設定/mod 格式來源。
+  設定/mod 格式來源。herdr-core 是 herdr 團隊獨立的
+  Apache-2.0 專案；Linux/macOS 封存檔與 npm 安裝附帶未修改的
+  herdr-core binary，其 LICENSE + THIRD-PARTY-NOTICES 放在
+  licenses/herdr-core/，版本/SHA-256 與上游 release manifest 一致。
 - [Ratatui](https://ratatui.rs/) —— 這裡一切繪製所用的
   字元格 UI 函式庫。
 - [Gemini](https://gemini.google.com/)（Google）—— 這個專案的
