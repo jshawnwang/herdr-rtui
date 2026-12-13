@@ -47,10 +47,18 @@ call hr a frontend "for herdr".
 4. **New rtui-only features** — welcome, but marked as extensions and never
    at the cost of 1–3.
 
-Compatibility does not mean blanket trust. Upstream mods may expect
-capabilities such as `exec()` or file access; hr grants capabilities per
-mod (declared, prompted, or configured) rather than denying everything
-(breaks reuse) or allowing everything (breaks the sandbox).
+**Mods follow upstream trust, not capability grants (owner decision, #119).**
+A mod installed in hr's own home (`~/.config/herdr-rtui/mods/<name>/main.js`)
+is trusted code: like upstream herdr-app, hr does not ask it to declare
+capabilities and does not grant or deny individual APIs by source. The
+herdr-app home is not layered or auto-loaded; sharing is import-only, and
+that explicit import flow is tracked in #132. Protection comes from keeping
+untrusted code from running or acting unprompted: cwd mods never auto-run
+(#120), `openUrl`/`copyText` effects are gesture-bound (#121), and install
+review precedes execution (#122). Honestly, this is not a sandbox: an
+installed mod runs with the user's trust, so only install mods you trust.
+`run`/`exec` stay denied (`PermissionDenied`) — hr does not offer mods
+arbitrary command execution, and no grant can turn it on.
 
 ## Success criteria
 
