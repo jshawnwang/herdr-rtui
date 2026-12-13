@@ -17,7 +17,7 @@
 # tag is force-moved to the built commit each time; stale assets
 # from earlier runs are deleted so nothing accumulates.
 #
-# Usage: VERSION=0.2.8-pr111-12122229 GITHUB_SHA=<sha> \
+# Usage: VERSION=0.2.9-pr111-12122229 GITHUB_SHA=<sha> \
 #          sh scripts/publish-dev-release.sh [dist-dir]
 # Needs: gh (authenticated; in CI GH_TOKEN with contents: write),
 #        the packaged musl tarball in dist-dir.
