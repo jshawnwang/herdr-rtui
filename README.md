@@ -557,7 +557,7 @@ with herdr-app's palettes, `{light, dark}` pairs with
 `appearance`, or `themes/<name>.json`), `colors` token overrides
 (accent/background/foreground/chrome/selection/border/dim), a
 named `layout`'s root theme/colors, default `mod` (name or
-path; else the first docked mod discovered in either home),
+path; else the first docked mod discovered in the rtui home; herdr-app-home mods are import-only, never auto-run — #132),
 `session`/`socket` for hc, `sidebar_width`, `prefix`,
 `border_style`/`padding` (below), and
 `hotkeys` enable/disable/remap (below). `keys.json` bindings
