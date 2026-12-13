@@ -534,7 +534,7 @@ herdrdev/herdr-app master, 2026-12-11: `src/settings.rs`,
 `src/mods.rs::app_dir`, `defaults/keys.json`,
 `defaults/AGENTS.md`):
 
-- App home: `$HERDR_APP_HOME`, else `$XDG_CONFIG_HOME/herdr-app`,
+- App home (import source only, #132): `$HERDR_APP_HOME`, else `$XDG_CONFIG_HOME/herdr-app`,
   else `~/.config/herdr-app`, holding `settings.json` (the
   person: theme, colors, fonts, sounds, zoom, ...), `keys.json`
   (scoped chord -> command), `themes/<name>.json`,
@@ -543,7 +543,7 @@ herdrdev/herdr-app master, 2026-12-11: `src/settings.rs`,
 - rtui home: `$HERDR_RTUI_HOME`, else
   `$XDG_CONFIG_HOME/herdr-rtui`, else `~/.config/herdr-rtui`,
   same file names/format. Precedence per key:
-  **CLI flag > rtui home > herdr-app home > defaults**
+  **CLI flag > rtui home > defaults**; the app home is never layered/read automatically — copy its settings/keys/themes/layouts/mods into the rtui home to use them (#132)
   (`--config <file>` layers one more settings file on top;
   `--app-home`, `--theme`, `--session`, `--socket`, `--no-config`
   also exist). Missing/malformed files are reported and that
