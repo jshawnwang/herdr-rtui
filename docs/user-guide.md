@@ -589,10 +589,11 @@ and/or `mod.json`
 (`place`, `size`, `focusable`, `palette`, `link_handlers`, `overlay`).
 Default mod choice: `--mod` flag, else `mod` setting (name or path),
 else the first docked (`place` != `none`) discovered mod with a view,
-else the example mod searched in the cwd, `mods/` next to the
+else the example mod searched in `mods/` next to the
 binary (the npm `vendor/<target>/mods/` and release-archive
 layout, so it works from any directory), `<exe_dir>/../mods/`,
-then the rtui home — and if no mod file exists anywhere, an
+then the rtui home (never the cwd: a checkout's `mods/`
+runs only via an explicit `--mod` path) — and if no mod file exists anywhere, an
 embedded copy of the example mod, so a bare binary still starts.
 `--mod <name>` (e.g. `--mod report-issue`) and a config
 `"mod": "<name>"` resolve through the same search. `--check`
