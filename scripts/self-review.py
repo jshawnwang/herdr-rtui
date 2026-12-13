@@ -150,8 +150,8 @@ def check_demo_labelled(binary, outdir):
 
     # Dev version must name its PR and be a prerelease of the
     # NEXT patch (<next-patch>-pr<PR>-<MMDDHHMM>, e.g. last
-    # release 0.2.7 -> 0.2.8-pr111-12122229): semver sorts
-    # 0.2.7-pr... BEFORE released 0.2.7, so stamping the
+    # release 0.2.8 -> 0.2.9-pr111-12122229): semver sorts
+    # 0.2.8-pr... BEFORE released 0.2.8, so stamping the
     # released base is wrong. PR derived from the merge
     # commit, pr0 fallback, never the old bare timestamp.
     release_yml = read(".github/workflows/release.yml")
@@ -366,7 +366,7 @@ MOD_MARKERS = {
     # Fixed is paginated below Added in the first frame as
     # the newest section grows; Added is the visible first
     # section. Update the version marker at each release prep.
-    "changelog": ["[ > 0.2.8 ]", "== Added =="],
+    "changelog": ["[ > 0.2.8 (current) ]", "== Added =="],
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
     "example-async": ["clock:", "ticks:", "t3 shell"],
