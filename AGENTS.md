@@ -54,6 +54,39 @@ For hr repo work, just run it — do not ask for approval first:
   about live behavior needs a real hc run; demo proof never
   upgrades a live claim.
 
+## English / 中文 + GitHub page parity
+
+User-facing docs come in pairs. Updating one side only is an
+incomplete change, even when the code is correct — a claim fixed in
+English and stale in 中文 is still shipped wrong. The pairs:
+
+- `README.md` <-> `README.zh-TW.md` (the GitHub repo page)
+- `docs/index.html` <-> `docs/index.zh-TW.html` (the GitHub Pages
+  project page, live at <https://shawn111.github.io/herdr-rtui/>)
+
+Rules, every docs change:
+
+1. **Same PR, both sides.** Claims, numbers, versions, commands,
+   flags, links, sections, credits, and license match. Wording may
+   differ by language; facts may not.
+2. **New material needs its counterpart.** A section, paragraph,
+   link, or credit added to one side is added to the other in the
+   same PR — or the PR states `UNVERIFIED: zh-TW parity` (or
+   `EN parity`) and links a follow-up issue. Silence claims parity.
+3. **Label single-language destinations.** Pages with no translation
+   (`docs/user-guide.md`, `docs/gallery.html`, `docs/try.html`,
+   `docs/project-goal.md`) are marked as English where a 中文 page
+   links them. Never present them as translated.
+4. **Switchers point at the same language.** Language links are
+   reciprocal, and a 中文 page's project-page link goes to
+   `index.zh-TW.html`, not the English root (and vice versa).
+5. **Evidence includes parity.** Docs PRs state the parity check
+   (headings / links / code blocks compared, mismatches fixed or
+   listed). After merge, verify the **live** GitHub Pages pages in
+   both languages, not only the repo files — deploys can lag or fail.
+6. **Reviewing docs means both languages + the live page.** A review
+   of only `README.md` or only the repo files is not a docs review.
+
 ## Issues
 
 - Title states the problem or outcome, not the implementation.
@@ -76,9 +109,7 @@ For hr repo work, just run it — do not ask for approval first:
     commit the cast file). Oddity seen in the cast = new issue with
     cast link + timestamp.
   - **Logic:** test output (new/updated tests named for the behavior).
-  - **Docs:** link/version check; user-facing claim changes update
-    `README.zh-TW.md` in the same PR or state
-    `UNVERIFIED: zh-TW parity` with a follow-up issue.
+  - **Docs:** link/version check plus the English / 中文 + GitHub page parity check above, stated in the PR.
   - **Release/CI:** asset/workflow verification output.
   - A demo cast is not evidence for a non-UI claim. Demo/mock proof
     never upgrades a live claim.

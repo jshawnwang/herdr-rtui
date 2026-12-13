@@ -4,25 +4,36 @@
 
 <p align="center"><img src="assets/logo.png" alt="herdr-rtui logo" width="220"></p>
 
-一個以 Ratatui 撰寫的 **herdr-core（`hc`）** 終端機用戶端，專為
-**herdr-app 太慢**的機器而做：GPUI/wgpu 渲染在無頭（headless）／
+一個以字元格呈現的 **herdr-core（`hc`）前端**：以 Ratatui 撰寫的
+終端機用戶端，專為 **herdr-app 太慢**的機器而做：GPUI/wgpu
+渲染在無頭（headless）／
 無 GPU 的機器上會退回軟體渲染（llvmpipe）。這個用戶端只畫字元格
 （character cells）——不用 GPUI、不用 wgpu、不用 X11/Wayland——
 而且可以透過 SSH 使用。即時狀態（終端機、agents）留在無頭的
 herdr-core 裡；這裡只是一個薄而快的檢視介面，並支援 JS mods。
 
+**相容性是核心目標，不是附帶功能。** herdr-app 實際上是我們的
+upstream：hr 在終端機允許的範圍內盡量與它相容——相同的設定、按鍵
+與 mods。herdr-app mods 應盡可能原樣重用，或經 `convert-mod`
+轉換後使用（它會報告 supported / converted / approximated /
+not supported；不會有東西被默默丟棄）。除了 UI／渲染層之外，功能
+應能與 herdr-app 共用，所以未來合併回 upstream 是搬移，不是重寫。
+當 hr 必須不同時，差異會被標示：UI 強制（字元格做不到）、已追蹤
+的暫時缺口、或刻意的 rtui 擴充。完整目標、優先順序與成功標準見
+[docs/project-goal.md](docs/project-goal.md)（英文）。
+
 <p align="center">
-  <a href="https://shawn111.github.io/herdr-rtui/"><b>專案頁面</b></a> ·
-  <a href="https://shawn111.github.io/herdr-rtui/try.html"><b>在瀏覽器試用</b></a> ·
-  <a href="https://shawn111.github.io/herdr-rtui/gallery.html"><b>Mod 畫廊</b></a> ·
-  <a href="docs/user-guide.md"><b>使用者指南</b></a> ·
+  <a href="https://shawn111.github.io/herdr-rtui/index.zh-TW.html"><b>專案頁面</b></a> ·
+  <a href="https://shawn111.github.io/herdr-rtui/try.html"><b>在瀏覽器試用（英文）</b></a> ·
+  <a href="https://shawn111.github.io/herdr-rtui/gallery.html"><b>Mod 畫廊（英文）</b></a> ·
+  <a href="docs/user-guide.md"><b>使用者指南（英文）</b></a> ·
   <a href="https://github.com/shawn111/herdr-rtui/releases"><b>Releases／下載</b></a>
 </p>
 
 - **專案頁面：** <https://shawn111.github.io/herdr-rtui/>（英文）／
   <https://shawn111.github.io/herdr-rtui/index.zh-TW.html>（繁體中文）——
   總覽、預覽與安裝選項。
-- **Mod 畫廊：** <https://shawn111.github.io/herdr-rtui/gallery.html> ——
+- **Mod 畫廊（英文）：** <https://shawn111.github.io/herdr-rtui/gallery.html> ——
   每個 mod 都以真實的 `--snapshot` 預覽，並附執行指令。
 - **使用者指南：** [docs/user-guide.md](docs/user-guide.md) —— 逐步說明
   安裝、設定、按鍵／滑鼠、mods、版面與疑難排解（目前為英文）。
@@ -48,7 +59,8 @@ agent skill：`herdr-rtui --skill`
 狀態：**v0.2.7。** 側邊欄 + mod 面板，採 Zellij 風格的連通邊框、
 分頁列與狀態列；mods 支援 ES module imports、PTY pane、async mods、
 透過 `events.subscribe` 的即時更新、給 herdr-app 風格 mods 的
-gpui-shell 相容層、會報告 supported / approximated / not supported
+gpui-shell 相容層、會報告 supported / converted /
+approximated / not supported
 的 `convert-mod` 工具、herdr-app 風格設定、舊版 prefix 熱鍵、
 滑鼠選取複製、六種版面預設、檔案 + git diff 檢視器、應用內
 changelog 檢視器、回報問題指南（`--report-issue` 診斷資訊 +
@@ -74,7 +86,7 @@ crates/ratatui-shell/   declarative UiNode tree -> Ratatui cells,
 crates/herdr-rtui/      the binary: sidebar + mod panel + status bar,
                         hc socket adapter with demo fallback
 crates/convert-mod/     herdr-app mod -> ratatui-shell mod converter
-                        + supported/approximated/not-supported report
+                        + supported/converted/approximated/not-supported report
 mods/example/mod.js     real-JS example mod (import style)
 mods/example-imports/   relative-import example (mod.js + helper.js)
 mods/example-async/     async mod: clock + counter (render function
@@ -128,8 +140,8 @@ demo 資料。
 ```sh
 npm install -g herdr-rtui
 herdr-rtui                  # 真實模式：自動啟動附帶的 hc
-herdr-rtui --check          # 診斷：找得到 hc 嗎？socket？
-npx herdr-rtui --demo       # 僅預覽：假資料，不需要 hc
+herdr-rtui --check          # 診斷：找得到 hc 嗎？socket？下一步？
+npx herdr-rtui --demo       # 僅預覽：假資料（標示 demo），不需要 hc
 ```
 
 npm 支援：Linux x86_64（glibc；musl/Alpine/舊 glibc：
@@ -519,7 +531,7 @@ herdrdev/herdr-app master 驗證：`src/settings.rs`、
   （fonts、sounds、zoom、...）、被忽略的未知 keys、
   被接受／忽略的 keybindings、以及發現的 mods。
 
-今日已套用：`theme`（預設 `graphite`/`ink`/`moss`/`paper`
+今日已套用：`theme`（預設主題 preset `graphite`/`ink`/`moss`/`paper`
 採 herdr-app 調色盤、`{light, dark}` 配對加 `appearance`、
 或 `themes/<name>.json`）、`colors` token 覆寫
 （accent/background/foreground/chrome/selection/border/dim）、
@@ -593,12 +605,19 @@ settings.json 中 `"prefix": "ctrl+b"`、`"hotkeys": false`，
 預設——prefix `ctrl+b`（對照 herdrdev/herdr master
 `src/config/model.rs` 驗證）：`prefix+q` quit（detach）、
 `prefix+n/p` 下一個／上一個、`prefix+1..9` 選取、
-`prefix+h/j/k/l` unfocus/next/prev/focus、`prefix+tab`
-循環、`prefix+b` 切換側邊欄、`prefix+?` help、
-`prefix+shift+r` reload config。還沒有 rtui 等價物的舊版
-綁定（splits `prefix+v`/`prefix+minus`、close、zoom、
-new tab、pickers、resize、settings）列在 mod 面板中，
-不註冊。
+`prefix+h/j/k/l` unfocus/next/prev/focus、`prefix+tab`／
+`prefix+shift+tab` 循環、`prefix+b` 切換側邊欄、
+`prefix+?` help、`prefix+shift+r` reload config，以及新 pane／分頁
+（#78、#97）：`prefix+c` 新分頁、`prefix+v` 垂直分割（旁邊）、
+`prefix+minus` 水平分割（下方）、`prefix+x`／`prefix+shift+x`
+關閉 pane／分頁（終端機繼續運行）——即時模式透過 `hc run --bg`
+啟動 shell、選取並聚焦它，分割保留前一個終端機可見（點擊任一
+pane 選取；最多兩個 pane，再分割會取代較舊的那個）；demo 模式
+加上標示 demo 的 pane。新 pane 按鍵也是內建的，所以預設 mod 下
+就能用（keys.json 或 mod 對同一 chord 的綁定優先；`hotkeys: false`
+或 remap/disable 可關閉）。還沒有 rtui 等價物的舊版綁定（zoom、
+pickers、resize、settings、scrollback、copy mode）列在 mod
+面板中，不註冊。
 
 ## herdr-core 介面：已驗證 vs 未驗證
 
@@ -685,8 +704,9 @@ new tab、pickers、resize、settings）列在 mod 面板中，
 - Google AI Mode 提案中超出上述的任何東西（crate
   版面、相容性宣稱）——視為設計輸入，不是事實。
 
-Adapter 永遠不啟動 hc server、永遠不 shell out 到 `hc`；
-它只連到既有 socket，讀取 timeout 800 ms。
+Socket adapter 本身只連到既有 socket，讀取 timeout 800 ms。
+另外，TUI 啟動時若沒有 socket 回應，會自動啟動 `hc`（除非停用；
+`--check`／`--snapshot`／`--demo` 永遠不啟動）——見上方安裝章節。
 
 ## 下一步
 
@@ -718,7 +738,7 @@ Adapter 永遠不啟動 hc server、永遠不 shell out 到 `hc`；
 - [pairmux](https://github.com/treeleaves30760/pairmux) —— 給 AI
   coding agent 的持久終端機，支援人類接手與交還，出自一位同事
   兼好友。它的交接設計（觀看、接手、附註交還；永不自動回答
-  密碼提示）是我們學習的靈感——見
+機密提示）是我們學習的靈感——見
   [docs/pairmux-learning.md](docs/pairmux-learning.md)。謝謝你
   公開地打造它。
 

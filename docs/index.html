@@ -6,6 +6,8 @@
 <title>herdr-rtui — a Ratatui terminal client for herdr-core</title>
 <meta name="description" content="A fast character-cell terminal client for herdr-core, with JavaScript mods. No GPU, works over SSH.">
 <link rel="icon" href="assets/logo-icon.png">
+<link rel="alternate" hreflang="en" href="index.html">
+<link rel="alternate" hreflang="zh-Hant-TW" href="index.zh-TW.html">
 <style>
   :root { --bg:#0e131f; --fg:#e8ecf4; --muted:#9aa7bd; --green:#39ff14; --cyan:#00d4ff; --card:#161e30; }
   * { box-sizing:border-box; }
@@ -79,7 +81,10 @@ cargo run -p herdr-rtui             # against a running hc
 herdr-rtui --help                   # grouped flags + examples
 herdr-rtui --skill                  # agent-readable skill text</code></pre>
   <p>Full manual: <a href="https://github.com/shawn111/herdr-rtui/blob/main/docs/user-guide.md">user guide</a>
-  (install, config, keys, mods, troubleshooting).</p>
+  (install, config, keys, mods, troubleshooting). Prebuilt downloads:
+<a href="https://github.com/shawn111/herdr-rtui/releases">releases</a>; npm is published:
+<code>npm install -g herdr-rtui</code>, then run <code>herdr-rtui</code>
+(install hc first).</p>
 
   <h2>Write a mod</h2>
   <pre><code>import { terminals, source } from "herdr";
@@ -105,7 +110,7 @@ export default v_flex(
   decides what is ready. The full story is in the
   <a href="https://github.com/shawn111/herdr-rtui#how-this-was-built--true-vibe-coding">README</a>.</p>
 
-  <footer>herdr-rtui · Apache-2.0 · frontend of <a href="https://herdr.dev/">herdr-core</a> (Apache-2.0; bundled on Linux/macOS) · built with Ratatui + QuickJS · inspired by <a href="https://github.com/treeleaves30760/pairmux">pairmux</a>, by a colleague and good friend · reviews by 麻糬 (my wife's Muse) · idea &amp; self-review loop with thanks to <a href="https://gemini.google.com/">Gemini</a></footer>
+  <footer>herdr-rtui · Apache-2.0 · frontend of <a href="https://herdr.dev/">herdr-core</a> (Apache-2.0; bundled on Linux/macOS) · built with Ratatui + QuickJS · border inspiration from <a href="https://zellij.dev/">Zellij</a> · also inspired by <a href="https://github.com/treeleaves30760/pairmux">pairmux</a>, by a colleague and good friend · reviews by 麻糬 (my wife's Muse) · idea &amp; self-review loop with thanks to <a href="https://gemini.google.com/">Gemini</a></footer>
 </main>
 </body>
 </html>
