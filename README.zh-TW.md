@@ -536,7 +536,7 @@ herdrdev/herdr-app master 驗證：`src/settings.rs`、
 或 `themes/<name>.json`）、`colors` token 覆寫
 （accent/background/foreground/chrome/selection/border/dim）、
 具名 `layout` 的 root theme/colors、預設 `mod`（名稱或
-路徑；否則任一家目錄發現的第一個 docked mod）、
+路徑；否則 rtui home 發現的第一個 docked mod；herdr-app home 的 mods 僅供 import，永不自動執行 — #132）、
 `session`/`socket` 給 hc、`sidebar_width`、`prefix`、
 `border_style`/`padding`（下方）、以及 `hotkeys`
 啟用／停用／remap（下方）。`keys.json` 中 command 有
