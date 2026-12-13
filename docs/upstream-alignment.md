@@ -127,3 +127,31 @@ Remaining gaps, tracked honestly rather than papered over:
   own-home structure work) is not built yet; until it lands, importing is
   a manual copy into hr's own home, which is itself the trust decision.
 
+
+## Vendored herdr-shell sync automation (#193)
+
+`vendor/herdr-shell/` is a pinned, patched copy of upstream
+`crates/herdr-shell` (pin in `vendor/herdr-shell/UPSTREAM.toml`,
+local changes in `patches/herdr-shell/*.patch`). The daily
+`upstream-sync` workflow keeps it current without silent drift:
+
+- Clean drift (patch stack applies, forbidden-deps guard,
+  workspace check, headless tests, and vendor size budget pass):
+  one updating sync PR on `bot/upstream-sync-herdr-shell`,
+  regenerated from `main` daily. The `pin_rev` advance is visible
+  in that PR and lands only on human squash-merge, after the
+  human-dispatched full platform matrix is green.
+- Broken drift (patch, guard, check, test, or size failure): no
+  PR update; one updating `upstream sync drift: herdr-shell`
+  issue carries the report for a human patch-stack rebase.
+- No relevant drift (upstream moved outside the vendored crate
+  and its manifests): quiet, pin not advanced, moot sync PR
+  closed.
+- The bot diff is allowlisted to `vendor/herdr-shell/**` +
+  `Cargo.lock`. It never pushes workflow files, scripts, or
+  patches, so its token needs no workflow permission; upstream
+  workflow changes are flagged in the PR/issue as a manual path.
+- `scripts/upstream-sync-canary.sh` remains the read-only
+  detect-and-report half; `scripts/upstream-sync-apply.sh` is
+  the write half the workflow uses (fixture-tested by
+  `scripts/test-upstream-sync-apply.sh`).
