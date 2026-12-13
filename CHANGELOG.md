@@ -6,6 +6,11 @@
 - Bundled herdr-core (#127): release/dev archives (Linux, macOS) and npm installs now include a pinned, unmodified herdr-core binary beside herdr-rtui, so a plain first run is real with no separate install and no network. herdr-core is Apache-2.0; its LICENSE + THIRD-PARTY-NOTICES ship in licenses/herdr-core/ with version + SHA-256 matching the upstream manifest. A user-installed hc/herdr-core still wins. Windows/Android archives remain notify-only (no verified transport/upstream target).
 
 ### Fixed
+- Cwd mods never auto-run (#120): named mods resolve only
+  from `mods/` next to the binary, `<exe_dir>/../mods/`, and
+  the rtui home — a checkout's `mods/` runs only via an
+  explicit `--mod` path. Relative HOME/XDG/HERDR_*_HOME
+  values are ignored instead of resolving under the cwd.
 - Settings home alignment (#132, part 2): settings/keys/themes/layouts now read from the rtui home only — the herdr-app home is an import source only, never layered/read automatically; `--check` notes app settings/keys as `importable (not read): … — copy into … to use`, and mod config roots are rtui-home only.
 - Mod home alignment (#132, part 1): mod discovery and named-mod resolution now use the rtui home only — mods in `~/.config/herdr-app` are an import source, never auto-run or silently resolved. `main.js` (upstream canonical) now wins over legacy `mod.js` when both exist.
 - Windows npm install PowerShell quoting (#87): archive/destination paths now pass via environment variables to a fixed Expand-Archive command instead of string interpolation, so quotes in TMP/username cannot break or inject. (openUrl shell-free opener + validator landed earlier.)
