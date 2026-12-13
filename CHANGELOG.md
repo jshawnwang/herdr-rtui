@@ -6,6 +6,7 @@
 - Bundled herdr-core (#127): release/dev archives (Linux, macOS) and npm installs now include a pinned, unmodified herdr-core binary beside herdr-rtui, so a plain first run is real with no separate install and no network. herdr-core is Apache-2.0; its LICENSE + THIRD-PARTY-NOTICES ship in licenses/herdr-core/ with version + SHA-256 matching the upstream manifest. A user-installed hc/herdr-core still wins. Windows/Android archives remain notify-only (no verified transport/upstream target).
 
 ### Fixed
+- Host effects are gesture-bound (#121): `copyText`/`openUrl` queue only synchronously inside a click handler (max 4 per click); load-time, timer, and async-after-return calls are dropped, so an effect cannot be stashed to ride a later click.
 - Cwd mods never auto-run (#120): named mods resolve only
   from `mods/` next to the binary, `<exe_dir>/../mods/`, and
   the rtui home — a checkout's `mods/` runs only via an
