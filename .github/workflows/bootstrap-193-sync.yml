@@ -1,0 +1,37 @@
+name: bootstrap-193-sync
+
+on:
+  push:
+    branches:
+      - feat/193-sync-pr-automation
+    paths:
+      - .github/workflows/bootstrap-193-sync.yml
+      - hr-193-sync-nowf.patch
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bootstrap-193-sync
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/193-sync-pr-automation
+          fetch-depth: 0
+      - name: Apply sync-automation non-workflow patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(sha256sum hr-193-sync-nowf.patch | awk '{print $1}')" = "3abaa39e88bd11eca1e837de96ae22ca3331bb6ca020782ed50af05d987ae9f7"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git apply --index hr-193-sync-nowf.patch
+          rm -f hr-193-sync-nowf.patch
+          git add -A
+          git commit -m "feat: upstream sync PR automation for vendored herdr-shell (refs #193)"
+          git push origin HEAD:feat/193-sync-pr-automation
