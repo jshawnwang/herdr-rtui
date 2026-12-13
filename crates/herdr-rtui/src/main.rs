@@ -3,7 +3,9 @@
 //!
 //! Keys: Tab/Shift-Tab cycles sidebar -> mod -> PTY pane,
 //! Up/Down or j/k select a terminal, Enter focuses its PTY
-//! pane, Esc goes back to the sidebar (q quits there; Esc clears the machine/space filter), r refresh.
+//! pane, Esc goes back to the sidebar (never quits; in the sidebar
+//! it clears the machine/space filter), r refresh,
+//! Ctrl+B q (prefix+q) quits.
 //! Mouse click focuses the clicked pane (sidebar click selects).
 //! While focused, typing edits a line buffer and Enter submits it
 //! with `terminal.send` (paste + Enter — hc has no raw-keystroke
@@ -191,7 +193,8 @@ DIAGNOSTICS:
 
 KEYS: Tab/Shift-Tab switch pane (sidebar/mod/PTY), j/k or
 Up/Down select, Enter focus PTY pane, typing + Enter submits
-a line, Esc back to sidebar, r refresh, Esc clears machine/space filter, q quits in sidebar.
+a line, Esc back to sidebar (never quits; clears machine/space
+filter there), r refresh, Ctrl+B q (prefix+q) quits; plain q does not.
 Ctrl+B b hide/show the left sidebar; Ctrl+B c new tab,
 Ctrl+B n/p switch tab.
 Mouse click focuses a pane / selects a terminal / clicks mod
@@ -571,6 +574,12 @@ struct SplitPane {
 struct TabState {
     name: String,
     selected_address: Option<String>,
+    /// Per-terminal input drafts for this tab (#104): terminal address
+    /// -> (draft, cursor). Stashed when selection moves to another
+    /// terminal so a draft can never be submitted to the wrong one.
+    input_drafts: std::collections::BTreeMap<String, (String, usize)>,
+    /// Terminal address that owns the live `input` buffer (#104).
+    input_owner: Option<String>,
     input: String,
     input_cursor: usize,
     split: Option<SplitPane>,
@@ -582,6 +591,8 @@ impl TabState {
         TabState {
             name: name.to_string(),
             selected_address: None,
+            input_drafts: Default::default(),
+            input_owner: None,
             input: String::new(),
             input_cursor: 0,
             split: None,
@@ -610,6 +621,11 @@ struct App {
     /// all spaces shown (default frame); clicking a space
     /// row or `s` / `space.next` switches space.
     active_space: Option<String>,
+    /// Per-terminal input drafts for the current tab (#104): terminal
+    /// address -> (draft, cursor); see `sync_input_draft`.
+    input_drafts: std::collections::BTreeMap<String, (String, usize)>,
+    /// Terminal address that owns the live `input` buffer (#104).
+    input_owner: Option<String>,
     focus_pane: FocusPane,
     split: Option<SplitPane>,
     /// Line being typed while the PTY pane is focused.
@@ -628,6 +644,8 @@ impl Default for App {
     fn default() -> Self {
         App {
             tabs: vec![TabState::new("main")],
+            input_drafts: Default::default(),
+            input_owner: None,
             active_tab: 0,
             selected: 0,
             selected_machine: None,
@@ -830,12 +848,49 @@ impl App {
             if count == 1 { "" } else { "s" }
         ))
     }
+    /// #104: keep the live input buffer owned by the selected terminal.
+    /// Called at the top of every event-loop iteration (and again before
+    /// drawing, after a snapshot refresh may have moved the selection),
+    /// so every selection path -- keyboard, mouse click, refresh,
+    /// new/split terminal, tab switch -- is covered: when the selected
+    /// terminal changed, stash the current draft under its owner and load
+    /// the newly selected terminal's draft (empty if none). A draft typed
+    /// for one terminal can therefore never be shown for, or submitted
+    /// to, another; switching back restores it with its cursor.
+    fn sync_input_draft(&mut self, snap: &hc::Snapshot) {
+        let current = self.selected_address(snap);
+        if current == self.input_owner {
+            return;
+        }
+        if let Some(owner) = self.input_owner.take() {
+            let draft = std::mem::take(&mut self.input);
+            self.input_drafts.insert(owner, (draft, self.input_cursor));
+        }
+        match current
+            .as_ref()
+            .and_then(|address| self.input_drafts.remove(address))
+        {
+            Some((draft, cursor)) => {
+                self.input = draft;
+                self.input_cursor = cursor;
+            }
+            None => {
+                self.input.clear();
+                self.input_cursor = 0;
+            }
+        }
+        self.clamp_cursor();
+        self.input_owner = current;
+    }
+
     fn save_tab(&mut self, snap: &hc::Snapshot) {
         let addr = self.selected_address(snap);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             tab.selected_address = addr;
             tab.input = self.input.clone();
             tab.input_cursor = self.input_cursor;
+        tab.input_drafts = self.input_drafts.clone();
+        tab.input_owner = self.input_owner.clone();
             tab.split = self.split.clone();
             tab.focus_pane = self.focus_pane;
         }
@@ -844,6 +899,8 @@ impl App {
         let tab = self.tabs[self.active_tab].clone();
         self.input = tab.input;
         self.input_cursor = tab.input_cursor;
+        self.input_drafts = tab.input_drafts;
+        self.input_owner = tab.input_owner;
         self.split = tab.split;
         self.focus_pane = tab.focus_pane;
         if let Some(addr) = &tab.selected_address {
@@ -881,6 +938,10 @@ impl App {
     fn new_tab(&mut self, name: &str, snap: &hc::Snapshot) {
         self.save_tab(snap);
         self.tabs.push(TabState::new(name));
+        // A fresh tab starts with no drafts (#104); the previous tab's
+        // drafts were stashed by `save_tab` above.
+        self.input_drafts.clear();
+        self.input_owner = None;
         self.active_tab = self.tabs.len() - 1;
         self.input.clear();
         self.input_cursor = 0;
@@ -3540,7 +3601,7 @@ fn draw(
                 if app.selected_machine.is_some() {
                     " j/k machine · Enter new · y copy · f filter · m next ".to_string()
                 } else {
-                    format!(" Tab pane · j/k select · Enter · {} ? help ", prefix_label(&cfg.prefix))
+                    format!(" Tab pane · j/k select · Enter · {0} ? help · {0} q quit ", prefix_label(&cfg.prefix))
                 },
             )
         };
@@ -3688,7 +3749,7 @@ fn chord_for_key(key: &crossterm::event::KeyEvent) -> Option<config::Chord> {
 
 /// What one keypress means (#83): a dispatched binding always
 /// consumes the key — it must never also run the built-in
-/// handler, the selection keys, or Ctrl+C-quit.
+/// handler or the selection keys.
 #[derive(Debug, PartialEq)]
 enum KeyDispatch {
     /// Run this action; skip every other handler.
@@ -4028,7 +4089,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         }
         ensure_feed!();
         loop {
-            watcher.poll();
+            // #104: at the loop top, make the live input draft belong to
+        // the selected terminal before anything is drawn or handled.
+        app.sync_input_draft(&snap);
+        watcher.poll();
             tick += 1;
             let _ = tick;
             // Poll terminal output off-thread (#74): selected
@@ -4106,7 +4170,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             if events_changed {
                 refresh_all!();
             }
-            while let Ok(msg) = send_rx.try_recv() {
+            // #104: a refresh above may have moved the selection to
+        // another terminal; re-sync so its draft is what is drawn
+        // and what Enter would submit.
+        app.sync_input_draft(&snap);
+        while let Ok(msg) = send_rx.try_recv() {
                 last_action = Some(msg);
                 if refresh_output(&mut snap, app.selected) {
                     watcher.set_data(herdr_data(&snap, &app, &args));
@@ -4218,7 +4286,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         // legacy prefix sequences) dispatch first
                         // and consume the key (#83): a bound key
                         // must never also run the selection keys,
-                        // Ctrl+C-quit, or the built-in handler
+                        // selection-copy, or the built-in handler
                         // (alt-down moved twice, q->help quit,
                         // prefix+] resized the sidebar). Only an
                         // unbound key falls through below. While
@@ -4295,7 +4363,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             // it, Esc clears it; any other keypress
                             // clears it and is then handled by the
                             // built-in keys below. Without a
-                            // selection Ctrl+C still quits.
+                            // selection Ctrl+C does not quit
+                            // either (#151: only prefix+q quits
+                            // built-in); it hints instead.
                             let ctrl_c = key.code == KeyCode::Char('c')
                                 && key.modifiers.contains(KeyModifiers::CONTROL);
                             if ctrl_c {
@@ -4308,7 +4378,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         ));
                                         continue;
                                     }
-                                    None => break,
+                                    None => {
+                                        last_action = Some(format!(
+                                            "Ctrl+C: copy only — {} q quits",
+                                            args.cfg.prefix.describe()
+                                        ));
+                                        continue;
+                                    }
                                 }
                             }
                             if selection.is_some() && !prefix_pending {
@@ -4767,19 +4843,32 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     app.unfocus_to(args.cfg.sidebar_visible);
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
-                                KeyCode::Char('q') => break,
-                                // #151: Esc is back/cancel only, never quit: it
-                                // clears the machine/space filter (plain q
-                                // still quits; that decision is unchanged).
+                                // #151: Esc is back/cancel only, never
+                                // quit: it clears the machine/space
+                                // filter, else hints how to quit.
                                 KeyCode::Esc => {
                                     let cleared = app.clear_sidebar_filter();
                                     refresh_output(&mut snap, app.selected);
                                     last_action = Some(if cleared {
-                                        "filter cleared — q quits".into()
+                                        format!(
+                                            "filter cleared — {} q quits",
+                                            args.cfg.prefix.describe()
+                                        )
                                     } else {
-                                        "Esc does not quit — q quits".into()
+                                        format!(
+                                            "Esc does not quit — {} q quits",
+                                            args.cfg.prefix.describe()
+                                        )
                                     });
                                     watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                // #151: plain q does not quit;
+                                // only prefix+q (Ctrl+B q) does.
+                                KeyCode::Char('q') => {
+                                    last_action = Some(format!(
+                                        "q does not quit — {} q quits",
+                                        args.cfg.prefix.describe()
+                                    ));
                                 }
                                 KeyCode::Char('r') => refresh_all!(),
                                 // #71 machine selection: m cycles
@@ -5335,7 +5424,7 @@ mod tests {
         assert_eq!(resolve("alt-j", false, false), KeyDispatch::Action(Action::SelectNext));
         assert_eq!(resolve("q", false, false), KeyDispatch::Action(Action::Help));
         assert_eq!(resolve("enter", false, false), KeyDispatch::Action(Action::Refresh));
-        // Ctrl+C remap wins over quit/selection-copy.
+        // Ctrl+C remap wins over selection-copy.
         assert_eq!(resolve("ctrl-c", false, false), KeyDispatch::Action(Action::Help));
         assert_eq!(resolve("ctrl-c", false, true), KeyDispatch::Action(Action::Help));
         // Prefix sequences consume, bound or not.
@@ -5376,6 +5465,45 @@ mod tests {
             ev(KeyCode::Down, KeyModifiers::ALT),
             config::parse_chord("alt-down").unwrap()
         );
+    }
+
+    #[test]
+    fn input_draft_per_terminal_104() {
+        // #104: a draft typed for one terminal must never be submitted
+        // to another; switching away stashes it, switching back
+        // restores it (with its cursor).
+        let snap = hc::demo_snapshot("test");
+        assert!(snap.terminals.len() >= 2);
+        let mut app = App::default();
+        app.selected = 0;
+        app.sync_input_draft(&snap);
+        assert!(app.focus(snap.terminals.len()));
+        app.input = "echo for t1".into();
+        app.input_cursor = app.input.chars().count();
+        // Selection moves to the second terminal (click / j / refresh):
+        // the t1 draft is stashed, t2 starts empty, Enter sends nothing.
+        app.selected = 1;
+        app.sync_input_draft(&snap);
+        assert_eq!(app.input, "");
+        assert_eq!(app.submit(), Some(String::new()));
+        app.input = "ls".into();
+        app.input_cursor = 2;
+        // Back to t1: its own draft and cursor return, not t2's.
+        app.selected = 0;
+        app.sync_input_draft(&snap);
+        assert_eq!(app.input, "echo for t1");
+        assert_eq!(app.input_cursor, "echo for t1".chars().count());
+        // t2 kept its own draft, and submitting it sends only that.
+        app.selected = 1;
+        app.sync_input_draft(&snap);
+        assert_eq!(app.input, "ls");
+        assert_eq!(app.submit().as_deref(), Some("ls"));
+        // A submitted draft does not resurrect on switching back.
+        app.selected = 0;
+        app.sync_input_draft(&snap);
+        app.selected = 1;
+        app.sync_input_draft(&snap);
+        assert_eq!(app.input, "");
     }
 
     #[test]

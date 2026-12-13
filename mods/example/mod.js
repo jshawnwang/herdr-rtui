@@ -31,7 +31,7 @@ export default v_flex([
     { weight: 3 }
   ),
   h_flex(
-    [button("Refresh (r)", "refresh"), button("Quit (q)", "quit")],
+    [button("Refresh (r)", "refresh"), button("Quit (Ctrl+B q)", "quit")],
     { gap: 1 }
   ),
   list(

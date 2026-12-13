@@ -118,7 +118,7 @@ Needs a Rust toolchain; the default build also needs a C compiler
 (gcc/clang) because rquickjs compiles QuickJS.
 
 ```sh
-cargo run -p herdr-rtui              # TUI: j/k select, Enter focus pane, q quit
+cargo run -p herdr-rtui              # TUI: j/k select, Enter focus pane, Ctrl+B q quit
 cargo run -p herdr-rtui -- --check   # no TTY: probe hc, load mod, print tree
 cargo run -p herdr-rtui -- --snapshot --demo  # one frame as plain text
 cargo run -p herdr-rtui -- --demo    # force demo sidebar data
@@ -477,8 +477,8 @@ fetch, no async hc calls from mods) — timers and promises only.
 offset. In the TUI: j/k or Up/Down select, Enter focuses the
 pane, typing edits a line buffer (shown in the status bar),
 Tab/Shift-Tab switches pane (sidebar/mod/PTY), Enter focuses the
-terminal, Enter submits the line, Esc goes back, q quits in the
-sidebar. Mouse click focuses a pane; sidebar click selects.
+terminal, Enter submits the line, Esc goes back (never quits),
+Ctrl+B q (`prefix+q`) quits; plain q does not. Mouse click focuses a pane; sidebar click selects.
 Mouse: click mod buttons; left-drag selects text over the frame
 and copies on release via OSC 52 (`copied N chars` in the status
 bar; Ctrl+C/y re-copy a selection, Esc clears it; Shift+drag is

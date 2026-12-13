@@ -60,4 +60,4 @@ grep -q "sent-via-hc-send" /tmp/herdr-rtui-read.out \
 
 echo "== PASS (automated part) =="
 echo "Still manual (see docs/release-checklist.md): TUI select/focus/"
-echo "type/Esc/q, and live events (create a terminal while TUI is open)."
+echo "type/Esc/Ctrl+B q, and live events (create a terminal while TUI is open)."

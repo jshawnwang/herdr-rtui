@@ -18,7 +18,7 @@ How to use it, step by step:
    `"ratatui-shell"`, and `./helper.js`.
 3. Edit `helper.js` and save — the TUI hot-reloads (imported files
    are watched); break it on purpose and the last good tree stays,
-   with the error in the status bar. `Esc`/`q` quits.
+   with the error in the status bar. `Ctrl+B` then `q` quits.
 
 Why: mods should be real ES modules — import host bindings
 explicitly and split code across relative files — instead of relying
@@ -40,7 +40,7 @@ How to use it, step by step:
 1. Run `herdr-rtui --demo` (or plain `herdr-rtui` against live hc).
 2. `j`/`k` select a terminal; `Enter` focuses its PTY pane.
 3. Type a line and press `Enter` to submit it (`terminal.send`:
-   paste + Enter; in demo it echoes). `Esc` unfocuses, `q` quits.
+   paste + Enter; in demo it echoes). `Esc` unfocuses (never quits), `Ctrl+B` then `q` quits.
 
 Why: you need to see a terminal's output and send it commands from
 the TUI without leaving for the GPU app.

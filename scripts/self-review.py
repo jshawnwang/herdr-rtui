@@ -342,7 +342,9 @@ def check_install_and_no_hc(binary, outdir):
 # shares squeezed tables/clocks/theme rows out. Every mod is
 # now checked expanded, marker by marker.
 MOD_MARKERS = {
-    "herdr": ["demo —", "terminal", "Ctrl+B c new", "[ Report issue ]"],
+    "herdr": ["demo —", "terminal", "Ctrl+B then: c", "[ Report issue ]"],
+    # Fixed is paginated below Added in the first frame as
+    # Unreleased grows; Added is the visible first section.
     "changelog": ["[ > Unreleased ]", "== Added =="],
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
@@ -420,7 +422,10 @@ def check_docs(version, mod_count):
                 "docs/index.html", "docs/index.zh-TW.html"):
         text = read(rel)
         for phrase in ("coming soon", "not yet published", "will not work",
-                       "尚未發布", "即將推出"):
+                       "尚未發布", "即將推出",
+                       # #151: Esc/plain-q quit claims are stale.
+                       "q/Esc quit", "Esc/`q` quits", "q quits in the",
+                       "側邊欄中 q 離開"):
             if phrase in text:
                 stale.append(f"{rel}: {phrase!r}")
         m = re.search(r"grew to v([0-9.]+)", text)

@@ -2,8 +2,9 @@
 """PTY regression tests for keybinding dispatch (#83).
 
 A dispatched binding must consume the key: it must never also
-run the built-in handler, the selection keys, or Ctrl+C-quit.
-Guide examples that used to misbehave (v0.2.6, PTY 100x30,
+run the built-in handler or the selection keys.
+Guide examples that used to misbehave (v0.2.6, PTY 160x30
+(wide enough that status detail is not truncated),
 --demo): alt-down -> agent.next moved t1->t3, q -> app.help
 quit anyway, prefix+] widened+persisted the sidebar.
 
@@ -41,7 +42,7 @@ def run_case(name, keys, sends, mod=None, settings=None):
     (cfg / "settings.json").write_text(
         json.dumps({"sidebar_width": 22, **(settings or {})}))
     master, slave = pty.openpty()
-    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 160, 0, 0))
     env = {**os.environ, "HOME": str(home), "TERM": "xterm-256color"}
     argv = [BIN, "--demo"] + (["--mod", mod] if mod else [])
     proc = subprocess.Popen(
@@ -64,13 +65,19 @@ def run_case(name, keys, sends, mod=None, settings=None):
                     break
                 out += chunk
 
-    drain()
+    # Wait for the first frame before sending keys: under load
+    # a fixed sleep loses keys sent before raw mode/event loop
+    # starts, which made cases flaky (#151).
+    deadline = time.time() + 8
+    while b"NORMAL" not in out and time.time() < deadline:
+        drain(0.2)
+    drain(0.3)
     for data in sends:
         os.write(master, data)
-        drain()
+        drain(0.9)
     alive = proc.poll() is None
     if alive:
-        os.write(master, b"\x03")  # Ctrl+C quits (unbound here)
+        os.write(master, b"\x02q")  # prefix+q quits (#151; Ctrl+C does not)
         drain(0.4)
     try:
         proc.wait(timeout=2)
@@ -92,9 +99,7 @@ def check(name, condition, detail=""):
 
 
 def last_selected(text):
-    # Selected row: ">[working] t1 ..." (badge since #71/#74),
-    # older frames were ">t1".
-    found = re.findall(r">(?:\[[^\]]+\] )?t(\d)", text)
+    found = re.findall(r">\[(?:working|blocked|idle)\] t(\d)", text)
     return found[-1] if found else None
 
 
@@ -159,6 +164,23 @@ drag = [b"\x1b[<0;10;5M", b"\x1b[<32;20;5M", b"\x1b[<0;20;5m"]
 alive, text, _ = run_case("esc-selection", {"esc": "refresh"}, drag + [b"\x1b"])
 check("esc binding beats selection-clear",
       alive and "selection cleared" not in text)
+
+# #151: Esc / plain q / Ctrl+C never quit; only prefix+q does.
+# Esc needs a longer drain (lone ESC byte vs escape sequence).
+alive, text, _ = run_case("esc-sidebar", {}, [b"\x1b"])
+check("esc in sidebar does not quit", alive)
+alive, text, _ = run_case("esc-mod-esc", {}, [b"\t", b"\x1b", b"\x1b"])
+check("esc from mod, esc in sidebar does not quit", alive)
+alive, text, _ = run_case("plain-q", {}, [b"q"])
+check("plain q does not quit", alive and "not quit" in text)  # diff-rendered fragment
+alive, text, _ = run_case("ctrl-c-noquit", {}, [b"\x03"])
+check("ctrl+c without selection does not quit", alive)
+alive, text, _ = run_case("prefix-q", {}, [b"\x02", b"q"])
+check("prefix+q quits built-in", not alive)
+alive, text, _ = run_case("prefix-q-pane", {}, [b"\r", b"\x02", b"q"])
+check("prefix+q quits from pane focus", not alive)
+alive, text, _ = run_case("prefix-q-remap", {"prefix+q": "refresh"}, [b"\x02", b"q"])
+check("prefix+q binding wins over built-in quit", alive)
 
 # #152: Ctrl+B ? opens the shortcut help overlay with the
 # default mod (built-in prefix binding, legacy-herdr prefix).

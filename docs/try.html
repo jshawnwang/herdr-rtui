@@ -26,11 +26,11 @@ Licenses: unkernel SDK MIT, kernel GPL-2.0 (loaded from CDN, not bundled here); 
 <p><button id="launch">Launch shell (unkernel) — then type herdr-rtui</button> <span id="real-status" class="muted"></span></p>
 <div id="real-term" style="display:none;background:#0a0f18;border:1px solid #26324d;border-radius:12px;padding:8px"></div>
 </main><script>
-const W=100,H=28;let focus='sidebar',sel=0,input='',out=['(demo output — no live hc)','$ echo hello from t1','hello from t1','working… (simulated)'],quit=false;
+const W=100,H=28;let focus='sidebar',sel=0,input='',out=['(demo output — no live hc)','$ echo hello from t1','hello from t1','working… (simulated)'],quit=false,prefix=false;
 const terms=[['t1','claude','working'],['t2','codex','blocked'],['t3','shell','idle']];
 function pad(s,n){s=String(s);return s.length>=n?s.slice(0,n):s+' '.repeat(n-s.length)}
 function frame(){
- if(quit)return 'herdr-rtui demo exited.\n\nPress Restart demo (or q) to run again.';
+ if(quit)return 'herdr-rtui demo exited.\n\nPress Restart demo to run again.';
  const L=[];L.push(pad(' herdr-rtui  ╭ main ╮  terminals   mods   layouts',W-12)+'○ demo');
  const sw=28,mw=W-sw-1;
  const side=['╭ terminals (DEMO) '+'─'.repeat(sw-19)+'┬'];
@@ -49,7 +49,7 @@ function frame(){
  mod.push('─'.repeat(mw-1)+'╯');
  for(let i=0;i<27;i++)L.push(pad(side[i]||'',sw)+pad(mod[i]||'',mw));
  const mode=focus==='sidebar'?'NORMAL':focus==='mod'?'MOD':'PANE';
- L.push(pad(mode+'  Tab switch pane · j/k select · Enter terminal · q quit',62)+'│ 3 terminals │ events: demo');
+ L.push(pad(mode+'  Tab switch pane · j/k select · Enter terminal · Ctrl+B q quit',62)+'│ 3 terminals │ events: demo');
  return L.join('\n');
 }
 function draw(){document.getElementById('frame').textContent=frame();
@@ -62,12 +62,14 @@ term.addEventListener('keydown',e=>{
  else if(e.key==='Escape')focus='sidebar';
  else if(e.key==='Enter'){if(focus!=='pane')focus='pane';else if(input){out.push('$ '+input,input+' (demo echo, not sent)');input='';}}
  else if(e.key==='Backspace'){input=input.slice(0,-1);e.preventDefault();}
- else if(focus==='pane'&&e.key.length===1)input+=e.key;
+ else if(e.ctrlKey&&(e.key==='b'||e.key==='B')){prefix=true;e.preventDefault();}
+ else if(prefix&&e.key==='q'){quit=true;prefix=false;}
+ else if(prefix){prefix=false;}
+ else if(focus==='pane'&&e.key.length===1&&!e.ctrlKey)input+=e.key;
  else if(e.key==='j')sel=Math.min(2,sel+1);
  else if(e.key==='k')sel=Math.max(0,sel-1);
- else if(e.key==='q'){quit=!quit;if(!quit){focus='sidebar';input='';}}
  draw();});
-document.getElementById('restart').onclick=()=>{quit=false;focus='sidebar';sel=0;input='';draw();term.focus();};
+document.getElementById('restart').onclick=()=>{quit=false;prefix=false;focus='sidebar';sel=0;input='';draw();term.focus();};
 draw();term.focus();
 </script>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>

@@ -346,10 +346,10 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (PANE) | Edit the input line inside the pane |
 | `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix; rows are dynamic — binding overrides, settings remap/disable, and `hotkeys: false` replace the default claim instead of contradicting it. Built in, works with the default mod; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
 | `Ctrl+B b` (`prefix+b`) | Hide/show the left spaces/machines sidebar; the terminal pane takes the full width. Works with the default mod (built-in), keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
-| `Esc` (MOD/PANE) | Back to the sidebar (mod pane when the sidebar is hidden) |
+| `Esc` (MOD/PANE) | Back to the sidebar (mod pane when the sidebar is hidden); Esc never quits — in the sidebar it clears the machine/space filter |
 | `r` | Refresh snapshot + mod data |
 | `Esc` (sidebar) | Clear the machine/space filter; never quits (#151) |
-| `q` (sidebar) | Quit |
+| `Ctrl+B` then `q` (`prefix+q`) | Quit (built-in, any focus; configured prefix honored, keys.json/mod binding wins, `hotkeys` remap/disable applies). Plain `q`, `Esc`, and `Ctrl+C` without a selection do not quit (#151) |
 | Mouse click | Focus the clicked pane; sidebar click also selects that terminal; mod buttons (`refresh`, `quit`, `.on_click`) still click |
 | Mouse left-drag | Select text over the frame; copies on release (OSC 52) |
 | Mouse drag separator | Drag the sidebar/main border to resize the sidebar (16 cells minimum, at most half the frame width, leaving the main pane at least 20 cells when the frame allows); drag the horizontal border of a split main area to resize the split (15–80%, drag to the top for the one-line strip). One cell of grab tolerance; release saves to settings.json |
@@ -632,7 +632,7 @@ clipboard via **OSC 52** and the status bar shows
 instead of triggering it.
 `Ctrl+C` or `y` (unfocused) re-copies the selection, `Esc`
 clears it, and any other keypress or a terminal resize clears
-it too. Without a selection, `Ctrl+C` quits as before.
+it too. Without a selection, `Ctrl+C` only hints (`prefix+q` quits).
 
 Mouse resize: pressing on a pane separator (the shared
 sidebar/main border, or the horizontal border of a split main
@@ -657,7 +657,7 @@ On top of those,
 mods register hotkeys and config can disable/remap them; `keys.json`
 bindings win conflicts, duplicates are first-wins and noted in
 `--check`. A dispatched binding **consumes** the key (#83): it never
-also runs the built-in handler, the selection keys, or Ctrl+C-quit —
+also runs the built-in handler or the selection keys —
 `alt-down -> agent.next` moves one terminal, `q -> app.help` does not
 quit, `prefix+]` does not resize the sidebar, and even an unsupported
 command (`q -> app.palette`) is consumed and reported
@@ -996,7 +996,7 @@ Check the mode pill: `NORMAL` sidebar, `MOD`, `PANE` terminal.
 `Tab`/`Shift-Tab` switch pane, `Enter` jumps to the terminal pane,
 mouse click focuses a pane (sidebar click selects). While `PANE`,
 plain keys type into the line buffer; only prefix and ctrl/alt/cmd
-chords dispatch. `Esc` goes back to the sidebar, then `q` quits. Check `keys.json` conflicts and `hotkeys` disable/remap in
+chords dispatch. `Esc` goes back to the sidebar and never quits; `Ctrl+B` then `q` quits (plain `q` does not). Check `keys.json` conflicts and `hotkeys` disable/remap in
 settings; `--check` lists accepted/ignored bindings and mod hotkeys.
 
 **Send seems slow or fails.**
@@ -1065,7 +1065,7 @@ Numbered walkthroughs for each feature above. Demo mode needs no
    `"ratatui-shell"`, and `./helper.js`.
 3. Edit `helper.js` and save — the TUI hot-reloads (imported files
    are watched); break it on purpose and the last good tree stays,
-   with the error in the status bar. `Esc` clears the sidebar filter, `q` quits.
+   with the error in the status bar. `Esc` clears the sidebar filter, `Ctrl+B` then `q` quits.
 
 ### #2 PTY pane
 1. Run `herdr-rtui --demo` (or plain `herdr-rtui` against live hc).
@@ -1073,7 +1073,7 @@ Numbered walkthroughs for each feature above. Demo mode needs no
    pane (`Shift-Tab` back), `Enter` jumps to the PTY pane, or
    click a pane (sidebar click selects that terminal).
 3. Type a line and press `Enter` to submit it (`terminal.send`:
-   paste + Enter; in demo it echoes). `Esc` back to sidebar, `q` quits.
+   paste + Enter; in demo it echoes). `Esc` back to sidebar (never quits), `Ctrl+B` then `q` quits.
    Pasting (bracketed paste) inserts text into the line — newlines
    and tabs become spaces, nothing is submitted or refocused until
    you press `Enter`; paste outside the pane is ignored with a

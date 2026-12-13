@@ -36,6 +36,6 @@ export default function render() {
     ], { gap: 1, weight: 8 }),
     paragraph(`${terminals().length} terminal(s) · Enter focus pane · type + Enter sends a line · Esc unfocus`,
       { fg: t.muted }),
-    h_flex([button("Refresh (r)", "refresh"), button("Quit (q)", "quit")], { gap: 2 }),
+    h_flex([button("Refresh (r)", "refresh"), button("Quit (Ctrl+B q)", "quit")], { gap: 2 }),
   ], { gap: 1 });
 }

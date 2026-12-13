@@ -33,7 +33,7 @@ export default function render() {
       list(terminals().map((t) => `${t.label} — ${t.detail}`), {
         title: " terminals ",
       }),
-      h_flex([button("Refresh (r)", "refresh"), button("Quit (q)", "quit")], {
+      h_flex([button("Refresh (r)", "refresh"), button("Quit (Ctrl+B q)", "quit")], {
         gap: 2,
       }),
     ],

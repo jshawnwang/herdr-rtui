@@ -25,7 +25,7 @@ export default function render() {
     ], { gap: 1, weight: 6 }),
     h_flex([
       button("Refresh (r)", "refresh"),
-      button("Quit (q)", "quit"),
+      button("Quit (Ctrl+B q)", "quit"),
       paragraph("gap 2 between buttons"),
     ], { gap: 2 }),
   ], { gap: 1 });
