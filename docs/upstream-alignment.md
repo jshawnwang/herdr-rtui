@@ -33,9 +33,9 @@ templates, `deny.toml`, `justfile` still missing).
 | Terminal backend | `crates/ghostty-sys` + GPUI/wgpu vendored | crossterm + ratatui, no GPU | divergent by design — do not change |
 | Mod API types | `api/herdr.d.ts` + `api/gpui-kit.d.ts`, locked copies in `api/released/`, compat check in CI | No `api/`; API documented in guide/skill, compat via converter report | divergent — biggest merge-back gap |
 | Shipped defaults | `defaults/{mods,layouts,themes,keys.json,keys.macos.json,programs.json,AGENTS.md,herdr.d.ts}` built into app, written to app home | `mods/`, `layouts/` at root; `config.example.json`, `keys.example.json`; themes are built-in presets | close content, divergent location/naming |
-| Mod format | `defaults/mods/<name>/{main.js,mod.json}` | `mods/<name>/{mod.js,mod.json}` (some `main.js`) | close — entry filename differs |
+| Mod format | `defaults/mods/<name>/{main.js,mod.json}` | `mods/<name>/{main.js,mod.json}` | aligned — `main.js` is the canonical entry (#132) |
 | Layouts | `defaults/layouts/{main,terminals,win98}.json` | `layouts/{herdr,terminals,code,board,pasture,1998}.json` | aligned concept, own preset names |
-| App home / config | `~/.config/herdr-app` with `settings.json`, `keys.json`, `themes/`, `layouts/`, `mods/` | Reads herdr-app home, layered rtui home above it; same file names/keys, rtui extensions marked | aligned |
+| App home / config | `~/.config/herdr-app` with `settings.json`, `keys.json`, `themes/`, `layouts/`, `mods/` | Own home `~/.config/herdr-rtui` with the same structure and file names/keys, rtui extensions marked; the herdr-app home is not layered or auto-loaded — sharing is import-only | aligned — own home, import-only (explicit import flow tracked in #132) |
 | Keys | `defaults/keys.json` + `keys.macos.json`, chord → command | `keys.example.json`, herdr-app chord spelling parsed | close — no macOS variant file |
 | Agent docs | Root `AGENTS.md`, `defaults/AGENTS.md` written to user home, `src/SKILL.md` via `--skill` | Root `AGENTS.md`, `skills/herdr-rtui/SKILL.md` via `--skill` | aligned idea, skill path differs |
 | Docs | `docs/{mods,commands,labels,security}.md`, guide is `defaults/AGENTS.md` | `docs/user-guide.md` + gallery/report pages | close |
@@ -93,3 +93,37 @@ templates, `deny.toml`, `justfile` still missing).
 
 Each step: issue first, small PR, CI green, squash merge, how/why
 comment before closing — same workflow as the rest of the repo.
+
+## Mod trust model
+
+Owner decision (#119): hr follows upstream herdr-app trust instead of
+inventing capability grants. A mod installed in hr's own home
+(`~/.config/herdr-rtui/mods/<name>/main.js`) is trusted code — there is no
+capability declaration in `mod.json`, no per-API grant prompt, and no
+trust-by-source tier. The herdr-app home is not layered or auto-loaded;
+sharing a mod is import-only, so installing it into hr's home is the trust
+decision. Honestly, this is not a sandbox: only install mods you trust.
+`run`/`exec` stay denied (`PermissionDenied`); no grant can turn them on.
+
+Protections that have landed, keeping untrusted code from running or
+acting unprompted:
+
+- cwd mods never auto-run: a mod in the current directory (or a parent)
+  is not loaded unless it is installed in hr's own home (#120, PR #144).
+- `openUrl`/`copyText` effects are gesture-bound: a mod cannot fire them
+  from a timer or background callback, only from a user gesture (#121,
+  PR #145).
+- Install review precedes execution: `--install-mod` shows what will be
+  installed and validates it without side effects before anything runs
+  (#122, PR #147).
+
+Remaining gaps, tracked honestly rather than papered over:
+
+- #103: hardening still open around hostile launch environments and mod
+  reach (e.g. relative `PATH`/`$SHELL` handling, import containment, and
+  `readFile` scope). The landed protections above narrow it; they do not
+  close it.
+- #132: the explicit import flow from a herdr-app home (and the remaining
+  own-home structure work) is not built yet; until it lands, importing is
+  a manual copy into hr's own home, which is itself the trust decision.
+
