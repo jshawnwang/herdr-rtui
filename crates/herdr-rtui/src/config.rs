@@ -1779,8 +1779,13 @@ impl Config {
                 ),
             }
         }
-        if let Some(w) = settings.get("sidebar_width").and_then(|v| v.as_u64()) {
-            self.sidebar_width = (w as u16).clamp(16, 60);
+        if let Some(v) = settings.get("sidebar_width") {
+            match v.as_u64() {
+                Some(w) => self.sidebar_width = w.clamp(16, 60) as u16,
+                None => self.report.errors.push(
+                    "sidebar_width must be a number (16-60); ignoring".into(),
+                ),
+            }
         }
         if let Some(v) = settings.get("main_split") {
             self.main_split_explicit = true;
@@ -1805,7 +1810,7 @@ impl Config {
                     );
                 }
                 Some(p) => {
-                    self.main_split = (p as u16).clamp(15, 80);
+                    self.main_split = p.clamp(15, 80) as u16;
                 }
                 None => self.report.errors.push(
                     "main_split must be a number (0, 15-80 or 100); ignoring".into(),
@@ -2496,6 +2501,33 @@ mod tests {
         assert_eq!(
             app_home_from(&over, &get),
             PathBuf::from("/data/data/com.termux/files/home/.config/herdr-app")
+        );
+    }
+
+    #[test]
+    fn numeric_config_clamps_before_cast_and_reports_wrong_sidebar_type() {
+        let app = tmp("numeric-app");
+        let rtui = tmp("numeric-rtui");
+        let over = Overrides {
+            app_home: Some(app.clone()),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        };
+        // 65556 wraps to 20 as u16; clamp in u64 first (#106).
+        write(
+            &rtui.join("settings.json"),
+            r#"{"sidebar_width":65556,"main_split":65636,"layout_version":2}"#,
+        );
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.sidebar_width, 60);
+        assert_eq!(cfg.main_split, 80);
+        write(&rtui.join("settings.json"), r#"{"sidebar_width":"wide"}"#);
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.sidebar_width, 22, "wrong type keeps default");
+        assert!(
+            cfg.report.errors.iter().any(|e| e.contains("sidebar_width")),
+            "{:?}",
+            cfg.report.errors
         );
     }
 
