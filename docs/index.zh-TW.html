@@ -68,10 +68,10 @@
   </div>
 
   <h2>執行它</h2>
-  <pre><code># 真實終端機需要 herdr-core (hc)：從 https://herdr.dev/ 下載
-# 把 hc 放到 PATH（或 herdr-rtui 旁邊 / ~/.local/bin），然後：
+  <pre><code># Linux/macOS 封存檔與 npm 附帶 herdr-core (hc)，直接執行：
 npm install -g herdr-rtui
-herdr-rtui              # 自動啟動 hc + shell（不要 --demo！）
+herdr-rtui              # 自動啟動附帶的 hc + shell（不要 --demo！）
+# PATH 上自裝的 hc/herdr-core 仍優先；Windows 需另裝 hc
 npx herdr-rtui --demo   # 僅預覽：假 demo 資料，不需要 hc
 # 或從原始碼：
 git clone https://github.com/shawn111/herdr-rtui
@@ -83,7 +83,7 @@ herdr-rtui --skill                  # agent 可讀的 skill 文字</code></pre>
   <p>完整手冊：<a href="https://github.com/shawn111/herdr-rtui/blob/main/docs/user-guide.md">使用者指南</a>
   （安裝、設定、按鍵、mods、疑難排解，目前為英文）。
   預先編譯下載：<a href="https://github.com/shawn111/herdr-rtui/releases">releases</a>；
-  npm 已發布：<code>npm install -g herdr-rtui</code> 後執行 <code>herdr-rtui</code>（需先裝 hc）。</p>
+  npm 已發布：<code>npm install -g herdr-rtui</code> 後執行 <code>herdr-rtui</code>（Linux/macOS 附帶 hc）。</p>
 
   <h2>寫一個 mod</h2>
   <pre><code>import { terminals, source } from "herdr";
