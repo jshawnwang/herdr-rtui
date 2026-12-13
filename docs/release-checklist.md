@@ -8,7 +8,10 @@
   `0.2.7` in `Cargo.toml` -> `0.2.8-pr111-12122229`; semver
   prerelease of the next patch, so it sorts after `0.2.7`
   and before `0.2.8` — `0.2.7-pr...` would sort before the
-  released `0.2.7`. PR number from the merge commit; `pr0`
+  released `0.2.7`. Ordering: `0.2.8` > `0.2.8-prNNN` > `0.2.7`
+  (owner decision, #135: keep the hyphen semver stamp — do not change
+  it; tilde `0.2.8~prNNN` is Debian-style, not semver, and a dot form
+  would sort after `0.2.8`). PR number from the merge commit; `pr0`
   if none) and publishes
   it to the rolling `dev` prerelease, replacing the previous
   asset. Download it with plain `wget` — no GitHub login
