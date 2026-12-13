@@ -29,6 +29,8 @@ jobs:
       CC_x86_64_unknown_linux_musl: musl-gcc
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -46,10 +48,10 @@ jobs:
           key: x86_64-unknown-linux-musl
 
       - name: Build
-        run: cargo build --workspace --target "$TARGET"
+        run: cargo build --locked --workspace --target "$TARGET"
 
       - name: Unit tests
-        run: cargo test --workspace --target "$TARGET"
+        run: cargo test --locked --workspace --target "$TARGET"
 
       # Smoke BEFORE the no-QuickJS build below overwrites
       # target/.../debug: that binary cannot load the
@@ -65,8 +67,8 @@ jobs:
       # (this is the fallback for a machine without a C compiler).
       - name: Build + test without QuickJS
         run: |
-          cargo build --workspace --no-default-features --target "$TARGET"
-          cargo test --workspace --no-default-features --target "$TARGET"
+          cargo build --locked --workspace --no-default-features --target "$TARGET"
+          cargo test --locked --workspace --no-default-features --target "$TARGET"
 
       # No-QuickJS binary from the checkout root: default mod
       # on disk uses imports, so this proves the embedded
@@ -92,6 +94,8 @@ jobs:
         os: [macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -102,10 +106,10 @@ jobs:
           key: ${{ matrix.os }}
 
       - name: Build
-        run: cargo build --workspace
+        run: cargo build --locked --workspace
 
       - name: Unit tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Smoke check (demo, no TTY)
         shell: bash
@@ -119,7 +123,7 @@ jobs:
       # After smoke: the no-QuickJS build overwrites target/debug,
       # and its binary cannot load import-syntax mods.
       - name: Build without QuickJS
-        run: cargo build --workspace --no-default-features
+        run: cargo build --locked --workspace --no-default-features
 
   # Termux (Android arm64): no Android runner exists, so this is a
   # cross *check* only. The no-QuickJS build needs no C compiler;
@@ -133,6 +137,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
