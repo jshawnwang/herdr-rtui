@@ -7414,9 +7414,22 @@ mod tests {
         // (VERSION may be 0.2.8-pr111-12122229 in dev builds).
         assert!(md.contains(&format!("## {BASE_VERSION}")));
         let entries = ratatui_shell::changelog::entries();
-        // Unreleased may precede the current release entry.
+        // Unreleased, or the next patch's release-prep section
+        // (version lines sync only after it ships), may precede
+        // the current release entry.
+        let next_patch = {
+            let mut parts = BASE_VERSION.split('.');
+            let (major, minor, patch) = (
+                parts.next().unwrap_or("0"),
+                parts.next().unwrap_or("0"),
+                parts.next().unwrap_or("0").parse::<u64>().unwrap_or(0),
+            );
+            format!("{major}.{minor}.{}", patch + 1)
+        };
         assert!(
-            entries[0].version == BASE_VERSION || entries[0].version == "Unreleased",
+            entries[0].version == BASE_VERSION
+                || entries[0].version == "Unreleased"
+                || entries[0].version == next_patch,
             "{entries:?}"
         );
         assert!(entries.iter().any(|e| e.current && e.version == BASE_VERSION));
