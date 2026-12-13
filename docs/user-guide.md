@@ -1056,7 +1056,7 @@ Numbered walkthroughs for each feature above. Demo mode needs no
    `"ratatui-shell"`, and `./helper.js`.
 3. Edit `helper.js` and save — the TUI hot-reloads (imported files
    are watched); break it on purpose and the last good tree stays,
-   with the error in the status bar. `Esc`/`q` quits.
+   with the error in the status bar. `Esc` clears the sidebar filter, `q` quits.
 
 ### #2 PTY pane
 1. Run `herdr-rtui --demo` (or plain `herdr-rtui` against live hc).
