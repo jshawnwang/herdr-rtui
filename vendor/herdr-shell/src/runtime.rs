@@ -198,37 +198,7 @@ Applications found below this directory:",
 /// code belongs to. Reload keeps the policy but replaces this identity. The
 /// explicit liveness bit lets every retained entry point reject work from a
 /// superseded or rolled-back incarnation without guessing from creation time.
-pub(crate) struct ApplicationGeneration {
-    id: u64,
-    active: Cell<bool>,
-    pub(crate) close_deadline: Cell<Option<std::time::Instant>>,
-}
-
-impl ApplicationGeneration {
-    pub(crate) fn new(id: u64) -> Rc<Self> {
-        Rc::new(Self {
-            id,
-            active: Cell::new(true),
-            close_deadline: Cell::new(None),
-        })
-    }
-
-    pub(crate) fn id(&self) -> u64 {
-        self.id
-    }
-
-    pub(crate) fn is_active(&self) -> bool {
-        self.active.get()
-    }
-
-    pub(crate) fn retire(&self) {
-        tracing::trace!(
-            application_generation = self.id,
-            "retiring shell application generation"
-        );
-        self.active.set(false);
-    }
-}
+pub(crate) use crate::core_types::ApplicationGeneration;
 
 /// A script callback together with the view it was registered from. The view is
 /// what a later notify has to reach.

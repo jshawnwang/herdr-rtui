@@ -20,7 +20,8 @@ beside this crate and `THIRD-PARTY-NOTICES` at the repository root.
 This copy is vendored into herdr-rtui from herdr-app
 `crates/herdr-shell` at the pin in `UPSTREAM.toml`, with the local
 patch stack in `patches/herdr-shell/`. hr builds it headless:
-GPUI/JIT features off, GPUI-coupled modules cfg'd out (source kept
-for sync, not compiled/linked). Daily upstream sync canary:
+GPUI/JIT features off; leaf + semantic spec/snapshot + headless
+QuickJS runtime seam compile, GPUI-coupled engine/materialize/
+typings cfg'd out (source kept for sync, not compiled/linked). Daily upstream sync canary:
 `.github/workflows/upstream-sync.yml`. Do not edit this tree
 without updating the patch stack.

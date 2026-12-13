@@ -15,7 +15,7 @@
 
 use std::{collections::HashSet, rc::Rc};
 
-use gpui::SharedString;
+use crate::core_types::{Axis, EntityHandle, Pixels, SharedString, Size};
 use smallvec::SmallVec;
 
 use crate::HostValue;
@@ -255,28 +255,28 @@ pub(crate) enum Component {
     Scrollbar(String),
     /// A text input, addressed by its entity handle rather than by an id: the
     /// state is what identifies it, and the state outlives the description.
-    Input(crate::entities::EntityHandle),
+    Input(EntityHandle),
     /// Multi-line text, addressed by its entity handle for the same reason as
     /// [`Component::Input`]. A separate variant rather than a flag on that one,
     /// because `TextareaState` is a different Rust type: the store cannot hand
     /// out one where the other was asked for, and `Textarea::new` will not take
     /// an `InputState`.
-    Textarea(crate::entities::EntityHandle),
+    Textarea(EntityHandle),
     // HERDR: source-code editor element, backed by retained EditorState.
-    Editor(crate::entities::EntityHandle),
+    Editor(EntityHandle),
 
     /// A spinbutton frame over the same `InputState` a [`Component::Input`]
     /// holds: there is no numeric state type, only a text state carrying a
     /// step, a range and a numeric mask. So the handle identifies it exactly as
     /// it identifies an input, and the element carries only what a step button
     /// looks like and what happens when one is pressed.
-    NumberInput(crate::entities::EntityHandle),
+    NumberInput(EntityHandle),
     /// A fixed-length one-time code, addressed by its entity handle exactly as
     /// [`Component::Input`] is. Unlike every other bound component, its cells
     /// are not described by the script: base draws none, and a described cell
     /// would be frozen at the digit the last script render saw. See
     /// `materialize::components::otp_input`.
-    OtpInput(crate::entities::EntityHandle),
+    OtpInput(EntityHandle),
     /// A vector image, loaded from the application's own directory.
     Svg(String),
     /// An accordion root: a group, and nothing else on screen.
@@ -343,15 +343,15 @@ pub(crate) enum Component {
     /// reason [`Component::Input`] is: the state is what identifies it, and it
     /// outlives the description. It draws nothing at all — the three parts
     /// below are the whole of what is on screen — and announces the value.
-    Slider(crate::entities::EntityHandle),
+    Slider(EntityHandle),
     /// The press and drag surface of a [`Component::Slider`].
-    SliderTrack(crate::entities::EntityHandle),
+    SliderTrack(EntityHandle),
     /// The groove, and the one part that records the box every pointer
     /// position is measured against. A slider without one cannot be moved.
-    SliderIndicator(crate::entities::EntityHandle),
+    SliderIndicator(EntityHandle),
     /// The knob. Its position along the axis is read from the state while it
     /// is materialized, never described by the script.
-    SliderThumb(crate::entities::EntityHandle),
+    SliderThumb(EntityHandle),
     /// One option in a radio group. It reports only *becoming* checked: base
     /// drops the handler once the radio is checked or disabled, because a
     /// radio cannot deselect itself.
@@ -385,7 +385,7 @@ pub(crate) enum Component {
     /// constructor chose. The axis is part of what the node *is*: base decides
     /// it in `h_resizable` / `v_resizable` and every panel inside reads it, so
     /// there is no builder to change it afterwards.
-    Resizable(String, gpui::Axis),
+    Resizable(String, Axis),
     /// One pane of a [`Component::Resizable`]. It has no id of its own: base
     /// numbers the panels by their position in the group, which is also how the
     /// group's stored sizes are addressed.
@@ -419,7 +419,7 @@ pub(crate) enum Component {
     /// keyboard through. The handle is a constructor argument because base's
     /// `DatePicker::new` requires it: a picker without one has no trigger the
     /// keyboard can reach. It holds no date — the calendar does.
-    DatePicker(String, crate::entities::EntityHandle),
+    DatePicker(String, EntityHandle),
     /// A dockable layout, addressed by its entity handle for the same reason
     /// [`Component::Input`] is: the layout is the state, it outlives every
     /// description, and the user changes it without a script render.
@@ -427,7 +427,7 @@ pub(crate) enum Component {
     /// Nothing under it is described. Its panels are entities the script handed
     /// it, and its chrome is drawn by handlers this node carries — see
     /// [`crate::dock`] — so the node itself is the whole of the description.
-    DockArea(crate::entities::EntityHandle),
+    DockArea(EntityHandle),
     /// Where a dock's own content goes inside the chrome the script drew
     /// around it.
     ///
@@ -485,22 +485,30 @@ impl RegisteredComponentSpec {
 /// frame lease: materialization never looks the handle up again.
 #[derive(Clone)]
 pub struct ChildViewSpec {
-    handle: crate::entities::EntityHandle,
+    handle: EntityHandle,
+    #[cfg(feature = "gpui")]
     view: gpui::Entity<crate::view::ScriptView>,
 }
 
 impl ChildViewSpec {
+    #[cfg(feature = "gpui")]
     pub(crate) fn new(
-        handle: crate::entities::EntityHandle,
+        handle: EntityHandle,
         view: gpui::Entity<crate::view::ScriptView>,
     ) -> Self {
         Self { handle, view }
     }
 
-    pub(crate) fn handle(&self) -> crate::entities::EntityHandle {
+    #[cfg(not(feature = "gpui"))]
+    pub fn new(handle: EntityHandle) -> Self {
+        Self { handle }
+    }
+
+    pub(crate) fn handle(&self) -> EntityHandle {
         self.handle
     }
 
+    #[cfg(feature = "gpui")]
     pub(crate) fn view(&self) -> &gpui::Entity<crate::view::ScriptView> {
         &self.view
     }
@@ -536,8 +544,8 @@ impl PartialEq for ChildViewSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub struct VirtualListSpec {
     id: String,
-    axis: gpui::Axis,
-    sizes: Rc<Vec<gpui::Size<gpui::Pixels>>>,
+    axis: Axis,
+    sizes: Rc<Vec<Size<Pixels>>>,
     get_key: CallbackId,
     render_items: CallbackId,
 }
@@ -545,8 +553,8 @@ pub struct VirtualListSpec {
 impl VirtualListSpec {
     pub fn new(
         id: String,
-        axis: gpui::Axis,
-        sizes: Rc<Vec<gpui::Size<gpui::Pixels>>>,
+        axis: Axis,
+        sizes: Rc<Vec<Size<Pixels>>>,
         get_key: CallbackId,
         render_items: CallbackId,
     ) -> Self {
@@ -564,12 +572,12 @@ impl VirtualListSpec {
         &self.id
     }
 
-    pub fn axis(&self) -> gpui::Axis {
+    pub fn axis(&self) -> Axis {
         self.axis
     }
 
     /// One extent per item. Its length is the item count.
-    pub fn sizes(&self) -> &Rc<Vec<gpui::Size<gpui::Pixels>>> {
+    pub fn sizes(&self) -> &Rc<Vec<Size<Pixels>>> {
         &self.sizes
     }
 
@@ -728,8 +736,8 @@ impl Component {
             Component::DockContent => "dock_content",
             // Named after the constructor rather than the type, because the
             // axis is not a call a reader of the dump could otherwise see.
-            Component::Resizable(_, gpui::Axis::Horizontal) => "h_resizable",
-            Component::Resizable(_, gpui::Axis::Vertical) => "v_resizable",
+            Component::Resizable(_, Axis::Horizontal) => "h_resizable",
+            Component::Resizable(_, Axis::Vertical) => "v_resizable",
             Component::ResizablePanel => "resizable_panel",
             Component::Collapsible => "Collapsible",
             Component::Popover(_) => "Popover",
@@ -741,8 +749,8 @@ impl Component {
             // Named after the constructor, as `Resizable` is: the axis is not
             // a call a reader of the dump could otherwise see.
             Component::VirtualList(spec) => match spec.axis() {
-                gpui::Axis::Vertical => "v_virtual_list",
-                gpui::Axis::Horizontal => "h_virtual_list",
+                Axis::Vertical => "v_virtual_list",
+                Axis::Horizontal => "h_virtual_list",
             },
             Component::List(spec) => match spec.kind() {
                 ListKind::Measured => "list",
@@ -975,7 +983,7 @@ pub(crate) struct Template {
     /// generation lets the same release that retires an application's callbacks
     /// and tasks drop its templates too. `None` only for a runtime that has no
     /// application generation at all, which is a test.
-    application: Option<Rc<crate::runtime::ApplicationGeneration>>,
+    application: Option<Rc<crate::core_types::ApplicationGeneration>>,
 }
 
 impl Template {
@@ -984,7 +992,7 @@ impl Template {
         root: SpecId,
         slots: Vec<Slot>,
         arity: usize,
-        application: Option<Rc<crate::runtime::ApplicationGeneration>>,
+        application: Option<Rc<crate::core_types::ApplicationGeneration>>,
     ) -> Self {
         Self {
             arena,
@@ -998,7 +1006,7 @@ impl Template {
     /// Whether this template belongs to the application generation given.
     pub(crate) fn belongs_to(
         &self,
-        application: &Rc<crate::runtime::ApplicationGeneration>,
+        application: &Rc<crate::core_types::ApplicationGeneration>,
     ) -> bool {
         self.application
             .as_ref()
@@ -1038,7 +1046,7 @@ pub struct SpecArena {
     claimed: Vec<bool>,
     /// Retained view handles already described in this snapshot. GPUI cannot
     /// mount one entity at two positions in the same tree.
-    mounted_views: HashSet<crate::entities::EntityHandle>,
+    mounted_views: HashSet<EntityHandle>,
     /// The shape of everything recorded so far. See [`StructureFingerprint`].
     structure: u64,
 }
@@ -1116,7 +1124,7 @@ impl SpecArena {
     /// come from one store and no id is reused.
     pub(crate) fn push_dock_area(
         &mut self,
-        handle: crate::entities::EntityHandle,
+        handle: EntityHandle,
     ) -> Result<SpecId, SpecError> {
         if !self.mounted_views.insert(handle) {
             return Err(SpecError::DuplicateChildView);
@@ -1399,7 +1407,7 @@ impl SpecArena {
         for op in node.ops() {
             match op {
                 SpecOp::NullaryStyle(index) => {
-                    out.push_str(&format!(" .{}", crate::style::nullary_name(*index)))
+                    out.push_str(&format!(" .{}", crate::core_types::nullary_style_name(*index)))
                 }
                 SpecOp::ParamStyle(name, args) => out.push_str(&format!(" .{name}{args:?}")),
                 SpecOp::Method("transition", args) => {
@@ -1446,7 +1454,7 @@ impl SpecArena {
                                 match op {
                                     SpecOp::NullaryStyle(index) => out.push_str(&format!(
                                         ".{}",
-                                        crate::style::nullary_name(*index)
+                                        crate::core_types::nullary_style_name(*index)
                                     )),
                                     SpecOp::ParamStyle(name, args) => {
                                         out.push_str(&format!(".{name}{args:?}"))
