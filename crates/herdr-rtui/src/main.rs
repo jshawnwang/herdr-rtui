@@ -4347,7 +4347,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     } else {
                                         "Esc does not quit — q quits".into()
                                     });
-                                    watcher.set_data(watcher_state(&app, &snap, &last_action));
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 KeyCode::Char('r') => refresh_all!(),
                                 // #71 machine selection: m cycles
