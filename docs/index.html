@@ -22,6 +22,8 @@
   .buttons a { display:inline-block; margin:.25rem; padding:.55rem 1.1rem; border:1px solid var(--green); border-radius:8px; color:var(--green); text-decoration:none; }
   .buttons a.alt { border-color:var(--cyan); color:var(--cyan); }
   .preview { width:100%; border-radius:12px; border:1px solid #26324d; }
+  .steps { color:var(--muted); }
+  .caption { color:var(--muted); font-size:.92rem; }
   h2 { margin-top:2.4rem; color:var(--cyan); }
   .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:1rem; }
   .card { background:var(--card); border-radius:12px; padding:1rem 1.1rem; }
@@ -41,8 +43,8 @@
   <p class="tag"><span class="prompt">&gt;_</span> a Ratatui terminal client for herdr-core — character cells, no GPU, works over SSH</p>
 
   <div class="buttons">
-    <a href="https://github.com/shawn111/herdr-rtui">GitHub</a>
-    <a class="alt" href="try.html">Try in browser</a>
+    <a href="try.html">▶ Try live in browser</a>
+    <a class="alt" href="https://github.com/shawn111/herdr-rtui">GitHub</a>
     <a class="alt" href="gallery.html">Gallery</a>
     <a class="alt" href="https://github.com/shawn111/herdr-rtui/blob/main/docs/user-guide.md">User guide</a>
     <a class="alt" href="https://asciinema.org/a/CNOACekh3KRor9i0">Watch it run</a>
@@ -50,6 +52,26 @@
   </div>
 
   <a href="https://asciinema.org/a/CNOACekh3KRor9i0"><img class="preview" src="assets/preview.gif" alt="herdr-rtui preview"></a>
+
+  <h2>Try it live — real herdr-rtui in your browser</h2>
+  <p><a href="https://github.com/pithings/unkernel">unkernel</a> (a real
+  Linux kernel compiled to WASM) runs the real herdr-rtui + real
+  herdr-core right in your browser — not a demo, not fake data, and
+  nothing to install:</p>
+  <ol class="steps">
+    <li>Open the <a href="try.html">try page</a></li>
+    <li>Click <strong>Launch shell</strong> and wait for the shell prompt</li>
+    <li>Type <code>herdr-rtui</code> and press Enter</li>
+    <li>Press <code>Ctrl+B m</code>, type <code>clock</code>, Enter —
+    the mod picker opens <code>example-clock</code></li>
+  </ol>
+  <a href="try.html"><img class="preview" src="assets/gallery/example-clock.png" alt="example-clock mod: analog braille clock face with digital time"></a>
+  <p class="caption">That clock is <code>example-clock</code>, a JavaScript
+  mod: analog braille face, moving second hand, timers and buttons —
+  all character cells, no GPU. That is what mods can do here; see the
+  <a href="gallery.html">gallery</a> for 27 mods.</p>
+  <p class="caption">Needs JSPI: Chrome/Edge 137+, Firefox 153+, or
+  Safari 27+ — details on the <a href="try.html">try page</a>.</p>
 
   <h2>Why</h2>
   <p>GPU terminal apps fall back to software rendering on headless / no-GPU
