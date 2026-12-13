@@ -88,6 +88,13 @@ scope for this pass.
   `Scrollbar`, `v_virtual_list` (range render).
 - `PathBuilder` / `Background` / `window.paint_path` inert
   vector-painting stubs (machine-add, sheet-tabs, win98).
+  Follow-up (#172): no longer inert — paths are captured and
+  rasterized as a braille canvas (uniform-scale letterbox,
+  fill + stroke, curves flattened, percent/px coords);
+  gradients/checkerboards degrade to the first color, and
+  convert-mod classifies the paint verbs as approximated with
+  those limits. The counts above are the 2026-12-11 run and
+  predate this.
 - In-memory `localStorage` shim (agents, spaces, tabs,
   sheet-tabs): reads/writes work per session, not persisted.
 - Converter false positives removed: `cx.stop_propagation`,

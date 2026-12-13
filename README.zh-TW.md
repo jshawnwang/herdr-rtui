@@ -300,7 +300,10 @@ handlers 以 `(event, cx)` 執行，鍵盤 `r`/`q` 繼續能用。
 `canvas(shapes, {height})` 是 rtui extension（不是
 herdr-app API）：line/circle/rect/points、normalized
 0..1 座標（y 向下）、per-shape `fg`、braille 渲染；
-見 `mods/example-canvas/`。
+見 `mods/example-canvas/`。GPUI `PathBuilder` + `paint_path`
+（herdr-app 向量繪圖）會自動路由到同一個 canvas，屬近似
+渲染：uniform-scale letterbox、fill + stroke、漸層降級為
+第一個顏色；convert-mod 會報告這些限制。
 
 ### gpui-shell 相容性（herdr-app mods）
 

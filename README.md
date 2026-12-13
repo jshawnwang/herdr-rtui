@@ -308,7 +308,10 @@ not pixels. Unknown node types render as a visible placeholder
 instead of crashing. `canvas(shapes, {height})` is an rtui
 extension (not herdr-app API): line/circle/rect/points in
 normalized 0..1 coords (y down), per-shape `fg`, braille-rendered;
-see `mods/example-canvas/`.
+see `mods/example-canvas/`. GPUI `PathBuilder` + `paint_path`
+(herdr-app vector art) auto-route onto the same canvas,
+approximated: uniform-scale letterbox, fill + stroke, gradients
+degrade to their first color; convert-mod reports the limits.
 
 ### gpui-shell compatibility (herdr-app mods)
 
