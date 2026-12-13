@@ -90,6 +90,7 @@
   Latest.
 
 ### Added
+- example-clock analog face (#171): the clock example now draws a braille analog face (rim, hour ticks, hour/minute/second hands advancing smoothly) with a small digital `HH:MM:SS` underneath, instead of a plain time string in a box. Mod-only — computed in JS and rendered with the existing `text()` API, no host canvas node; hands share the face color (one fg per text row).
 - Hide/show the left spaces/machines sidebar: `Ctrl+B b`
   (`prefix+b`, built-in so it works with the default mod,
   not only legacy-hotkeys) toggles it at runtime, the
