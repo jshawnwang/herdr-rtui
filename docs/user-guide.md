@@ -64,11 +64,12 @@ Current release: **v0.2.7** (`herdr-rtui --version`). 26 mods ship in
 
 The `herdr-rtui` package is live on npm. It requires Node.js 18+ and downloads the prebuilt binary for your platform from GitHub Releases, verifying its SHA-256 against the release's `SHA256SUMS.txt` before installing. If install scripts are blocked, the first run downloads it instead.
 
-0. **Install herdr-core (`hc`) first** — herdr-rtui is only the
-   view; without `hc` there is no real shell and the TUI can
-   only show labelled demo data. Download `hc` from
-   <https://herdr.dev/> (release manifest:
-   <https://releases.herdr.dev/core/latest.json>) and put it on
+0. **herdr-core (`hc`) is bundled on Linux/macOS** — herdr-rtui
+   is a frontend of herdr-core, and Linux/macOS archives and npm
+   installs include a pinned herdr-core beside herdr-rtui, so no
+   separate install is needed. A user-installed
+   `hc`/`herdr-core` on `PATH` still wins. On Windows/Termux,
+   install `hc` manually from <https://herdr.dev/> and put it on
    `PATH`, beside `herdr-rtui`, or in `~/.local/bin`.
 
 1. Install globally, then run it — **no `--demo`** (that flag
