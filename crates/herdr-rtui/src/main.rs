@@ -255,30 +255,17 @@ impl Args {
     /// Resolve the mod to render. Explicit `--mod <path>` is used
     /// as-is (a missing explicit path still errors, so typos are
     /// visible); `--mod <name>` and the config/discovered default
-    /// resolve through cwd, `<exe_dir>/mods/` (npm/archive
+    /// resolve through `<exe_dir>/mods/` (npm/archive
     /// layout), `<exe_dir>/../mods/`, then the rtui home only (#132).
+    /// Never the cwd (#120): a checkout mod needs an explicit path.
     /// The plain default is the example mod through the same
     /// search, and if nothing exists anywhere the embedded
     /// example mod is used instead of crashing on a missing
     /// `mods/example/mod.js` (the npm-install-from-any-cwd case).
     fn mod_source(&self) -> ModSource {
-        let cwd = std::env::current_dir().unwrap_or_default();
         let exe = config::exe_dir();
         let named = |name: &str| {
-            config::resolve_named_mod(
-                name,
-                &cwd,
-                exe.as_deref(),
-                &self.cfg.rtui_home,
-            )
-            .map(|found| {
-                // Keep cwd hits relative (mods/example/mod.js)
-                // for the pane title / --check label.
-                found
-                    .strip_prefix(&cwd)
-                    .map(|rel| rel.to_path_buf())
-                    .unwrap_or(found)
-            })
+            config::resolve_named_mod(name, exe.as_deref(), &self.cfg.rtui_home)
         };
         if let Some(p) = &self.mod_path {
             // Bare name (no path separator, no extension): a
