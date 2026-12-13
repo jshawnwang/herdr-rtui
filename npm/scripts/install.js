@@ -72,7 +72,7 @@ function extract(archivePath, archiveKind, destDir) {
   if (archiveKind === 'zip') {
     // #87: paths ride the environment, never string interpolation
     // into the PowerShell command, so a quote in TMP/username     
-    // (e.g. O'Brien) cannot break or inject int
+    // (e.g. O'Brien) cannot break or inject into it.
     result = spawnSync(
       'powershell.exe',
       ['-NoProfile', '-Command',
