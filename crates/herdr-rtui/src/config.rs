@@ -317,6 +317,10 @@ pub fn builtin_prefix_action(
         "i" if !chord.shift => Some(Action::ReportIssue),
         "v" if !chord.shift => Some(Action::SplitVertical),
         "-" if !chord.shift => Some(Action::SplitHorizontal),
+        // #152: Ctrl+B ? shows the keyboard-shortcut help
+        // overlay with the default mod too, not only
+        // legacy-hotkeys. `?` normalizes to base `/` + shift.
+        "/" if chord.shift => Some(Action::Help),
         k if !chord.shift
             && k.len() == 1
             && k.as_bytes()[0].is_ascii_digit()
@@ -2720,6 +2724,7 @@ mod tests {
             ("prefix+b", Action::ToggleSidebar),
             // #151: quit is built in, not legacy-mod-only.
             ("prefix+q", Action::Quit),
+            ("prefix+?", Action::Help),
         ] {
             assert_eq!(
                 builtin_prefix_action(&parse_chord(spec).unwrap(), true, &none),

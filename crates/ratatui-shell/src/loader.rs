@@ -920,6 +920,13 @@ globalThis.herdr = (() => {
       if (globalThis.__rtui_gesture && globalThis.__rtui_effects.length < 4) globalThis.__rtui_effects.push(["open", String(url ?? "")]);
       return null;
     },
+    // Configured prefix label (Ctrl+B by default) + the host's
+    // shortcut help sections (#152): the same data the built-in
+    // prefix+? overlay renders, so help mods never hard-code a
+    // key list or the prefix. Deep copy, like changelog().
+    prefix: () => String(d.prefix_label ?? ""),
+    helpSections: () => JSON.parse(JSON.stringify(
+      d.help_sections || [])),
     // Host-computed diagnostics + prefilled issue URL.
     reportIssue: () => ({
       markdown: String(d.report_markdown ?? ""),
@@ -997,7 +1004,7 @@ globalThis.herdr = (() => {
     keys: () => [],
     fonts: () => [],
     themes: () => [{ name: "rtui", light: false, colors: theme() }],
-    settings: () => ({}),
+    settings: () => (d.prefix ? { prefix: String(d.prefix) } : {}),
     window: () => null,
     placement: () => null,
     setWindowTitle: () => null,
@@ -1250,6 +1257,8 @@ export const action = (n, fn) => h().action(n, fn);
 export const copyText = (t) => h().copyText(t);
 export const openUrl = (u) => h().openUrl(u);
 export const reportIssue = () => h().reportIssue();
+export const prefix = () => h().prefix();
+export const helpSections = () => h().helpSections();
 export const workdir = () => h().workdir();
 export const files = (dir) => h().files(dir);
 export const readFile = (path) => h().readFile(path);
@@ -2571,6 +2580,44 @@ mod tests {
         )
         .unwrap();
         assert_eq!(n.text.as_deref(), Some("hc connected"));
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn help_sections_and_prefix_reach_js_mod() {
+        // #152: mods render the host's help data instead of
+        // hard-coding keys / Ctrl+B. Import + global forms, and
+        // settings().prefix carries the raw configured chord.
+        let data = HerdrData {
+            prefix: "ctrl+a".into(),
+            prefix_label: "Ctrl+A".into(),
+            help_sections: vec![crate::HelpSection {
+                title: "Prefix: Ctrl+A, then".into(),
+                rows: vec![["?".into(), "this help (toggle)".into()]],
+            }],
+            ..Default::default()
+        };
+        let n = parse_mod_source_with(
+            "import { prefix, helpSections, settings } from \"herdr\";\n\
+             const s = helpSections();\n\
+             s[0].rows.push(['x', 'mutated copy only']);\n\
+             export default text(prefix() + ' ' + settings().prefix + ' '\n\
+               + s[0].title + ' ' + s[0].rows[0].join('=') + ' '\n\
+               + herdr.helpSections()[0].rows.length);",
+            &data,
+        )
+        .unwrap();
+        assert_eq!(
+            n.text.as_deref(),
+            Some("Ctrl+A ctrl+a Prefix: Ctrl+A, then ?=this help (toggle) 1")
+        );
+        // No host data: empty, not a hard-coded fallback.
+        let n = parse_mod_source(
+            "import { prefix, helpSections } from \"herdr\";\n\
+             export default text(JSON.stringify([prefix(), helpSections()]));",
+        )
+        .unwrap();
+        assert_eq!(n.text.as_deref(), Some("[\"\",[]]"));
     }
 
     #[cfg(feature = "quickjs")]

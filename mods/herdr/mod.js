@@ -2,12 +2,13 @@
 // functional dashboard. The one-line strip (default layout)
 // shows live status; expand with } for agents + keys.
 // The terminal pane below is the one place you type (#68).
-import { agents, terminals, machines, live, source } from "herdr";
+import { agents, terminals, machines, live, source, prefix } from "herdr";
 import { v_flex, h_flex, text, paragraph, table, button } from "ratatui-shell";
 
 export default function render() {
   const rows = agents();
   const count = (s) => rows.filter((a) => a.status === s).length;
+  const p = prefix() || "prefix";
   const head = live()
     ? `● hc live · ${terminals().length} terminal(s) · ${count("working")} working · ${count("blocked")} blocked · ${machines().length} machine(s)`
     : `○ demo — ${source()}`;
@@ -19,7 +20,7 @@ export default function render() {
     ]),
     paragraph(
       "Click a terminal (left) or the pane below, type, Enter sends. " +
-      "Ctrl+B c new tab · n/p switch tab · b sidebar · ? help · i report issue · q quit"
+      `${p} then: c new tab · n/p switch tab · b sidebar · ? help · i report issue · q quit`
     ),
     // Report issue is host-handled ("report_issue", like
     // refresh/quit): copies the prefilled issue URL with
@@ -27,7 +28,7 @@ export default function render() {
     h_flex([
       button("Refresh (r)", "refresh"),
       button("Report issue", "report_issue"),
-      button("Quit (Ctrl+B q)", "quit"),
+      button(`Quit (${p} q)`, "quit"),
     ], { gap: 1 }),
   ], { gap: 1 });
 }

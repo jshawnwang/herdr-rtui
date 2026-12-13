@@ -344,6 +344,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `Enter` | Focus the selected terminal's PTY pane |
 | typing + `Enter` (PANE) | Submit a line to the terminal (demo: echoes, labelled not sent) |
 | `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (PANE) | Edit the input line inside the pane |
+| `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix; rows are dynamic — binding overrides, settings remap/disable, and `hotkeys: false` replace the default claim instead of contradicting it. Built in, works with the default mod; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
 | `Ctrl+B b` (`prefix+b`) | Hide/show the left spaces/machines sidebar; the terminal pane takes the full width. Works with the default mod (built-in), keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
 | `Esc` (MOD/PANE) | Back to the sidebar (mod pane when the sidebar is hidden); Esc never quits — in the sidebar it clears the machine/space filter |
 | `r` | Refresh snapshot + mod data |
@@ -631,7 +632,7 @@ clipboard via **OSC 52** and the status bar shows
 instead of triggering it.
 `Ctrl+C` or `y` (unfocused) re-copies the selection, `Esc`
 clears it, and any other keypress or a terminal resize clears
-it too. Without a selection, `Ctrl+C` quits as before.
+it too. Without a selection, `Ctrl+C` only hints (`prefix+q` quits).
 
 Mouse resize: pressing on a pane separator (the shared
 sidebar/main border, or the horizontal border of a split main
@@ -656,7 +657,7 @@ On top of those,
 mods register hotkeys and config can disable/remap them; `keys.json`
 bindings win conflicts, duplicates are first-wins and noted in
 `--check`. A dispatched binding **consumes** the key (#83): it never
-also runs the built-in handler, the selection keys, or Ctrl+C-quit —
+also runs the built-in handler or the selection keys —
 `alt-down -> agent.next` moves one terminal, `q -> app.help` does not
 quit, `prefix+]` does not resize the sidebar, and even an unsupported
 command (`q -> app.palette`) is consumed and reported
@@ -683,6 +684,9 @@ select next/previous terminal, `b` toggle sidebar, `?` help,
 split pane else tab,
 `v` split vertical, `-` split horizontal
 (#78; keys.json/mod bindings win, `hotkeys: false` disables).
+`prefix+?` help, `prefix+b`, and the tab/split keys are also
+built in, so they work with the default mod without loading
+legacy-hotkeys (#152).
 Live new tabs/panes spawn a shell
 via `hc run --bg` and are selected + focused; splits show the
 previous terminal beside/below (click to select, two max);
@@ -930,7 +934,12 @@ version/status with **[ Report issue ]**, **[ Copy
 diagnostics ]** (markdown only), and a privacy note. Host bindings for mod
 authors: `herdr.reportIssue()` → `{markdown, url}`,
 `herdr.copyText(text)` (OSC 52), `herdr.openUrl(url)`
-(https only, validated by the host).
+(https only, validated by the host). For help panels,
+`herdr.helpSections()` returns the host-built shortcut
+sections behind the `prefix+?` overlay (configured prefix +
+your keys.json bindings) and `herdr.prefix()` its display
+label — render those (as `mods/example-help` does) instead
+of hard-coding a key list or Ctrl+B in a mod.
 
 ## Troubleshooting
 

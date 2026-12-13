@@ -17,7 +17,7 @@ Edit a mod file while herdr-rtui runs and it hot-reloads.
 | [example-clock](example-clock/mod.js) | Async clock: render function, `setInterval`, uptime, tick bar | `--mod mods/example-clock/mod.js` |
 | [example-agents](example-agents/mod.js) | Agents dashboard: `agents()`, status counts + theme colors, table | `--mod mods/example-agents/mod.js` |
 | [example-monitor](example-monitor/mod.js) | Selected-terminal monitor: `pty_pane`, `selected()`/`focused()`, mod hotkeys | `--mod mods/example-monitor/mod.js` |
-| [example-help](example-help/mod.js) | Keybinding help panel: built-in keys + legacy prefix keys | `--mod mods/example-help/mod.js` |
+| [example-help](example-help/mod.js) | Keybinding help panel rendered from host `helpSections()` (configured prefix, no hard-coded keys) | `--mod mods/example-help/mod.js` |
 | [example-theme](example-theme/mod.js) | `theme()` token palette in herdr-app compat fluent style | `--mod mods/example-theme/mod.js` |
 | [example-layout](example-layout/mod.js) | Layout: flex weights, columns, titled panels, table + lists | `--mod mods/example-layout/mod.js` |
 | [example-flowchart](example-flowchart/mod.js) | Flowchart in cells: decision diamond, needs-you loop, live `agents()` counts, clickable nodes + detail, release pipeline | `--mod mods/example-flowchart/mod.js` |
