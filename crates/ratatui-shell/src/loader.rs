@@ -142,6 +142,10 @@ struct LoadedMod {
     hotkeys: Vec<(String, String)>,
     #[cfg(feature = "quickjs")]
     session: Option<ModSession>,
+    /// Vendored semantic adapter session (refs #193 PR3),
+    /// present only on the explicit opt-in path.
+    semantic: Option<crate::SemanticMod>,
+    adapter_warnings: Vec<String>,
 }
 
 impl LoadedMod {
@@ -153,6 +157,8 @@ impl LoadedMod {
             hotkeys: Vec::new(),
             #[cfg(feature = "quickjs")]
             session: None,
+            semantic: None,
+            adapter_warnings: Vec::new(),
         }
     }
 }
@@ -187,10 +193,50 @@ fn load_session_tracked(
     data: &HerdrData,
     entry: Option<&Path>,
 ) -> Result<LoadedMod, String> {
+    load_session_tracked_with_adapter(
+        src,
+        data,
+        entry,
+        crate::semantic_adapter_enabled(),
+    )
+}
+
+fn load_session_tracked_with_adapter(
+    src: &str,
+    data: &HerdrData,
+    entry: Option<&Path>,
+    semantic_adapter: bool,
+) -> Result<LoadedMod, String> {
     if src.len() > MAX_MOD_SOURCE {
         return Err(format!(
             "mod: source over {MAX_MOD_SOURCE} bytes (rejected, #82)"
         ));
+    }
+    if semantic_adapter {
+        // Explicit opt-in only (HERDR_RTUI_SEMANTIC_ADAPTER=1):
+        // run through vendored herdr-shell semantic seam and
+        // materialize to UiNode. Unsupported mods error here;
+        // no silent fallback to the compat loader, so evidence
+        // about the seam cannot be faked by the old path.
+        let name = entry
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "mod.js".to_string());
+        let semantic = crate::SemanticMod::load(&name, src)?;
+        let mut warnings = semantic.warnings().to_vec();
+        warnings.push(
+            "semantic adapter: HerdrData refresh, timers, hotkeys, and host effects are not wired in PR3"
+                .to_string(),
+        );
+        return Ok(LoadedMod {
+            node: semantic.node().clone(),
+            deps: entry_deps(entry),
+            kind: ModKind::Render,
+            hotkeys: Vec::new(),
+            #[cfg(feature = "quickjs")]
+            session: None,
+            semantic: Some(semantic),
+            adapter_warnings: warnings,
+        });
     }
     #[cfg(feature = "quickjs")]
     match ModSession::load(src, data, entry) {
@@ -2175,6 +2221,8 @@ impl ModSession {
             kind,
             hotkeys,
             session: Some(session),
+            semantic: None,
+            adapter_warnings: Vec::new(),
         })
     }
 
@@ -2507,6 +2555,10 @@ pub struct ModWatcher {
     embedded: Option<&'static str>,
     #[cfg(feature = "quickjs")]
     session: Option<ModSession>,
+    semantic: Option<crate::SemanticMod>,
+    /// Approximation/limit warnings from the semantic adapter
+    /// opt-in path; empty on the default loader path.
+    pub adapter_warnings: Vec<String>,
 }
 
 impl ModWatcher {
@@ -2528,6 +2580,8 @@ impl ModWatcher {
             embedded: None,
             #[cfg(feature = "quickjs")]
             session: loaded.session,
+            semantic: loaded.semantic,
+            adapter_warnings: loaded.adapter_warnings,
         })
     }
 
@@ -2553,6 +2607,8 @@ impl ModWatcher {
             embedded: Some(src),
             #[cfg(feature = "quickjs")]
             session: loaded.session,
+            semantic: loaded.semantic,
+            adapter_warnings: loaded.adapter_warnings,
         })
     }
 
@@ -2601,6 +2657,13 @@ impl ModWatcher {
     /// error. Returns true on success.
     pub fn set_data(&mut self, data: HerdrData) -> bool {
         self.data = data;
+        if self.semantic.is_some() {
+            // PR3 seam has theme only; HerdrData is not wired.
+            // Keep the semantic tree and say so in warnings
+            // instead of re-evaluating through the old loader.
+            self.last_error = None;
+            return true;
+        }
         #[cfg(feature = "quickjs")]
         if self.kind != ModKind::Static {
             if let Some(session) = &mut self.session {
@@ -2633,6 +2696,31 @@ impl ModWatcher {
     /// true if a handler ran (tree updated in place); false for
     /// plain named actions ("refresh" / "quit") the host owns.
     pub fn click(&mut self, action: &str) -> bool {
+        if let Some(semantic) = &mut self.semantic {
+            fn has_action(node: &UiNode, action: &str) -> bool {
+                node.on_click.as_deref() == Some(action)
+                    || node.children.iter().any(|c| has_action(c, action))
+            }
+            if !has_action(&self.node, action) {
+                return false;
+            }
+            return match semantic.click(action) {
+                Ok(_) => {
+                    self.node = semantic.node().clone();
+                    self.adapter_warnings = semantic.warnings().to_vec();
+                    self.adapter_warnings.push(
+                        "semantic adapter: HerdrData refresh, timers, hotkeys, and host effects are not wired in PR3"
+                            .to_string(),
+                    );
+                    self.last_error = None;
+                    true
+                }
+                Err(e) => {
+                    self.last_error = Some(e);
+                    true
+                }
+            };
+        }
         #[cfg(feature = "quickjs")]
         if let Some(session) = &mut self.session {
             let (handled, node, error) = session.click(action);
@@ -2757,6 +2845,8 @@ impl ModWatcher {
                 {
                     self.session = loaded.session;
                 }
+                self.semantic = loaded.semantic;
+                self.adapter_warnings = loaded.adapter_warnings;
                 self.reloads += 1;
                 self.last_error = None;
                 if self.embedded.is_none() {
@@ -2818,6 +2908,35 @@ mod tests {
         .unwrap();
         assert_eq!(n.kind, "v_flex");
         assert_eq!(n.count(), 2);
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn semantic_adapter_opt_in_loads_counter_and_clicks() {
+        let src = include_str!("../../../mods/example-counter/mod.js");
+        let mut loaded = load_session_tracked_with_adapter(
+            src,
+            &HerdrData::default(),
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(loaded.kind, ModKind::Render);
+        assert!(loaded.semantic.is_some());
+        assert!(!loaded.adapter_warnings.is_empty());
+        let semantic = loaded.semantic.as_mut().unwrap();
+        assert!(semantic.click("counter-inc").unwrap());
+        assert!(
+            format!("{:?}", semantic.node()).contains("1 click(s) this session")
+        );
+        // Unsupported seam mods error, never fall back silently.
+        assert!(load_session_tracked_with_adapter(
+            "import { Input } from \"gpui-base\"; export default class V {}",
+            &HerdrData::default(),
+            None,
+            true,
+        )
+        .is_err());
     }
 
     #[cfg(feature = "quickjs")]

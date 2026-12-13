@@ -25,6 +25,7 @@
 //! `--no-default-features` builds. Buttons record click hitboxes
 //! during render (see `render::Hitbox`).
 
+pub mod adapter;
 pub mod changelog;
 pub mod workspace;
 pub mod loader;
@@ -734,6 +735,7 @@ pub fn canvas(shapes: Vec<CanvasShape>) -> UiNode {
     n
 }
 
+pub use adapter::{semantic_adapter_enabled, SemanticMod, SEMANTIC_ADAPTER_ENV};
 pub use loader::{
     load_mod, load_mod_with, parse_mod_source, parse_mod_source_with, ModKind,
     ModWatcher,

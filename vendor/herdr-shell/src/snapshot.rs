@@ -139,11 +139,13 @@ impl RenderSnapshot {
         Some((self.inner.application.clone()?, self.inner.view.clone()?))
     }
 
-    pub(crate) fn root(&self) -> SpecId {
+    /// Root node id for adapter materializers (refs #193 PR3).
+    pub fn root(&self) -> SpecId {
         self.inner.root
     }
 
-    pub(crate) fn arena(&self) -> &SpecArena {
+    /// Description arena for adapter materializers (refs #193 PR3).
+    pub fn arena(&self) -> &SpecArena {
         &self.inner.arena
     }
 

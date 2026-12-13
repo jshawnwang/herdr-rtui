@@ -1,13 +1,13 @@
 //! Vendored herdr-shell (refs #193).
 //!
-//! Headless build (default in hr): leaf runtime modules only —
-//! capability, error, host_modules, metrics, policy, process,
-//! storage. GPUI-coupled modules (engine, materialize, root, dock,
-//! view, entities, component registry, typings, snapshot/spec) are
-//! cfg'd out, NOT stubbed: their source stays in tree for upstream
-//! sync, but they do not compile or link in hr's headless graph.
-//! This is not full runtime compatibility yet; ratatui-shell
-//! integration is a follow-up PR on #193.
+//! Headless build (default in hr): leaf runtime modules plus
+//! semantic spec/snapshot/value and the headless QuickJS runtime
+//! seam. GPUI-coupled modules (engine, materialize, root, dock,
+//! view, entities, component registry, typings) are cfg'd out,
+//! NOT stubbed: their source stays in tree for upstream sync,
+//! but they do not compile or link in hr's headless graph. This
+//! is not full runtime compatibility yet; ratatui-shell consumes
+//! the semantic seam for a simple mod path (refs #193 PR3).
 //!
 //! With `--features gpui`, the original upstream crate root
 //! (`lib_gpui.rs`) is included unchanged.

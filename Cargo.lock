@@ -2137,6 +2137,7 @@ dependencies = [
 name = "ratatui-shell"
 version = "0.2.8"
 dependencies = [
+ "herdr-shell",
  "quickjs-jit",
  "quickjs-jit-stdlib",
  "ratatui",

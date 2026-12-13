@@ -402,7 +402,20 @@ Precedence, per key (highest first):
 4. Built-in defaults
 
 `--app-home <path>` relocates the herdr-app import source (never layered/read automatically); `--no-config`
-ignores all config files. Missing or malformed files are reported in
+ignores all config files.
+
+Preview (refs #193): with `HERDR_RTUI_SEMANTIC_ADAPTER=1`, mods load
+through the vendored herdr-shell semantic seam and the Ratatui adapter
+instead of the compat loader. Only the `div`/`v_flex`/`h_flex`/text/
+`Button` subset with a closed style-prop set is supported —
+`example-counter` is the verified mod — and the variable applies to
+every mod load with no compat fallback, so unsupported mods/APIs error
+explicitly and unrelated mods can fail to load while it is set; unset
+it to revert. HerdrData refresh, timers, hotkeys, and host effects are
+not wired on that path yet; adapter warnings surface in the status
+line when width allows.
+
+Missing or malformed files are reported in
 `--check` and that layer falls back — config problems never crash the
 TUI, and demo mode is unaffected.
 
