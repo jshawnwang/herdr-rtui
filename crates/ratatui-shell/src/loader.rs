@@ -720,6 +720,19 @@ if (typeof globalThis.localStorage === "undefined") {
   const cx = {
     platform: "rtui",
     notify: () => { globalThis.__rtui_dirty = true; },
+    // Quit the TUI (host effect, gesture-bound like
+    // copyText/openUrl): only a click/hotkey handler may
+    // quit; load/timer/render calls drop. Mods that also
+    // install in herdr-app call it guarded
+    // (`if (cx.quit) cx.quit()`), since herdr-app's cx may
+    // not offer it.
+    quit: () => {
+      if (globalThis.__rtui_gesture
+          && globalThis.__rtui_effects
+            .filter((e) => e[0] !== "notify").length < 4)
+        globalThis.__rtui_effects.push(["quit"]);
+      return null;
+    },
     spawn: (fn) => {
       let done = false;
       Promise.resolve().then(() => fn(cx)).then(
@@ -2854,6 +2867,7 @@ impl ModSession {
                     crate::HostEffect::OpenOverlay { id: value, spec }
                 }),
                 "closeOverlay" => Some(crate::HostEffect::CloseOverlay(value)),
+                "quit" => Some(crate::HostEffect::Quit),
                 "notify" if value.len() <= 200 => row.get(2).cloned()
                     .filter(|body| body.len() <= 1000)
                     .map(|body| crate::HostEffect::Notify {
@@ -5052,6 +5066,50 @@ mod tests {
         assert_eq!(w.node.children[0].children[0].text.as_deref(), Some("n=2"));
         // Plain named actions are not claimed by the watcher.
         assert!(!w.click("refresh"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn cx_quit_button_queues_quit_effect_gesture_bound() {
+        // paint-clock/example-paint Quit regression: a gpui-style
+        // Button handler calling cx.quit() must queue the host
+        // Quit effect; load/timer cx.quit() must not.
+        let dir = temp_dir("cx-quit");
+        let p = dir.join("mod.js");
+        std::fs::write(
+            &p,
+            "import { View } from \"gpui-kit\";\n\
+             import { v_flex, Button } from \"gpui-base\";\n\
+             export default class M extends View {\n\
+               init(props, cx) {\n\
+                 cx.quit();\n\
+                 setTimeout(() => cx.quit(), 0);\n\
+               }\n\
+               render(cx) {\n\
+                 return v_flex()\n\
+                   .child(Button.new(\"quit\")\n\
+                     .on_click((_e, cx) => { if (cx.quit) cx.quit(); })\n\
+                     .child(\"Quit (Ctrl+B q)\"));\n\
+               }\n\
+             }",
+        )
+        .unwrap();
+        let mut w = ModWatcher::new(p).unwrap();
+        w.tick_after(Duration::from_millis(10));
+        assert!(
+            w.take_effects().is_empty(),
+            "load/timer cx.quit() queues nothing"
+        );
+        let button = &w.node.children[0];
+        assert_eq!(button.kind, "button");
+        assert_eq!(button.text.as_deref(), Some("Quit (Ctrl+B q)"));
+        let action = button
+            .on_click
+            .clone()
+            .expect("Quit button must carry a click action");
+        assert!(w.click(&action));
+        assert_eq!(w.take_effects(), vec![crate::HostEffect::Quit]);
         std::fs::remove_dir_all(&dir).ok();
     }
 

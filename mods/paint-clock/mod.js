@@ -34,7 +34,7 @@
 // under rtui's letterbox; solid Backgrounds only (rtui
 // degrades gradients to their first color).
 import { View, div, PathBuilder, Background } from "gpui-kit";
-import { v_flex, h_flex, Button } from "gpui-base";
+import { v_flex, Button } from "gpui-base";
 
 const pad = (n) => String(n).padStart(2, "0");
 // Percent point at `deg` clockwise from 12 o'clock, radius
@@ -85,9 +85,11 @@ export default class PaintClock extends View {
       .child(window.paint_path(hub, Background.solid("#e8ecf4")))
       .child(div().child(clock))
       .child(div().child("PathBuilder clock · ticks " + this.ticks))
-      .child(h_flex().gap(16)
+      .child(v_flex().gap(8)
         .child(Button.new("paint-clock-refresh").on_click((_e, cx) => cx.notify())
           .child("Refresh"))
-        .child(Button.new("paint-clock-quit").child("Quit")));
+        .child(Button.new("paint-clock-quit")
+          .on_click((_e, cx) => { if (cx.quit) cx.quit(); })
+          .child("Quit (Ctrl+B q)")));
   }
 }
