@@ -150,6 +150,7 @@ demo 資料。
 npm install -g herdr-rtui
 herdr-rtui                  # 真實模式：自動啟動附帶的 hc
 herdr-rtui --check          # 診斷：找得到 hc 嗎？socket？下一步？
+herdr-rtui --debug          # 完整的 hc discovery/auto-launch trace
 npx herdr-rtui --demo       # 僅預覽：假資料（標示 demo），不需要 hc
 ```
 
@@ -775,11 +776,16 @@ pickers、resize、settings、scrollback、copy mode）列在 mod
   notifications 沒有 id。事件類型：created、lost、
   restarted、keep、finished、removed、status、turn、
   title、labels、size、foreground、doc。
-- Socket 路徑（`docs/security.md`）：`$HC_SOCKET` 覆寫；
-  否則 `$XDG_RUNTIME_DIR/herdr-core/<session>.sock`，否則
-  `/run/user/<uid>/herdr-core/…`，否則
-  `~/.local/state/herdr-core/<session>/`。Session 來自
-  `$HC_SESSION`，預設 `default`。
+- Socket 路徑（upstream herdr-core 規則）：`$HC_SOCKET` 覆寫；
+  否則 herdr-core `config.toml` 的 `socket`；否則
+  `$XDG_RUNTIME_DIR/herdr-core/<session>.sock`，否則
+  `/run/user/<uid>/herdr-core/…`（存在時），否則
+  `${XDG_STATE_HOME:-~/.local/state}/herdr-core/<session>/`；
+  之後是標示清楚的 fallback（core 在不同環境啟動時）。
+  Session 來自 `$HC_SESSION`，預設 `default`。Binary discovery
+  也跟 upstream herdr-app：settings `core` key、PATH + 常見安裝
+  目錄（檢查 `--version`）、附帶的 core、login-shell PATH；
+  `herdr-rtui --debug` 會印出完整 trace。
 
 即時驗證（upstream `hc` 0.1.23）：`terminal.list` 解碼、
 `terminal.read` 輪詢、`terminal.send` 行送出、以及
