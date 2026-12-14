@@ -53,7 +53,7 @@ else
   if [ -d "$SRC/.git" ]; then
     git -C "$SRC" pull --ff-only
   else
-    git clone https://github.com/shawn111/herdr-rtui "$SRC"
+    git clone https://github.com/jshawnwang/herdr-rtui "$SRC"
   fi
 fi
 

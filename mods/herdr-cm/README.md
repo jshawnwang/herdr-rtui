@@ -20,7 +20,7 @@ herdr-app: copy this directory to
 `~/.config/herdr-app/mods/herdr-cm/`, rename `mod.js` to
 `main.js`, keep `mod.json` and `lib/`.
 
-## First slice (honest scope)
+## Current scope (honest)
 
 - Job panel with plain live/demo and config status — demo is
   labelled demo, never presented as live.
@@ -28,9 +28,15 @@ herdr-app: copy this directory to
   `tools` object (`tools.herdr.list`, `tools.herdr.notify`),
   with audit log, tool-call budget, store/result caps, and
   cooperative cancel.
-- `tools.herdr.spawn/wait/inspect` and `tools.llm.*` need the
-  host binding slice; they throw a clear error today instead
-  of faking results. Design + M0 spike: `docs/herdr-cm.md`.
+- `tools.herdr.spawn/wait/inspect` ride the typed `hc`
+  binding (`terminal.run` / `terminal.wait` /
+  `terminal.read`+`list`) when the client provides it with
+  live hc; in demo or a client without it they throw a
+  clear error instead of faking results. `tools.llm.*`
+  still needs its host binding slice. herdr-app parity:
+  the adapter calls `hc()`/`notify()` where present with
+  the same shape; herdr-app GUI behaviour is UNVERIFIED.
+  Design + M0 spike: `docs/herdr-cm.md`.
 
 Scripts see only `tools`, `store`, `load`. That is API
 restriction, not a security sandbox: scripts run in the

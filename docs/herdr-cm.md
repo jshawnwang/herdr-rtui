@@ -41,8 +41,8 @@ Measured on the actual v1.10.0 packages (MIT):
 
 ### rtui host bindings: one new mechanism, then small bindings
 
-Today `exec`/`hc`/`notify` are throw/reject stubs; no
-`fetch`/`llmComplete`, no HTTP client dep. Existing patterns
+At spike time `exec`/`hc`/`notify` were throw/reject stubs;
+no `fetch`/`llmComplete`, no HTTP client dep. Existing patterns
 (sync host-call envelope, gesture-bound queued effects)
 cannot resolve a Promise from a host thread. The one new
 mechanism is async request plumbing (JS pending registry +
@@ -111,9 +111,24 @@ unverified.
    cooperative cancel. spawn/wait/llm throw clearly.
 2. Loader interrupt-as-script-error fix (#216, landed:
    script-scope marker + recovery budget + total budget /
-   cooperative cancel in core) + async request plumbing +
-   typed `hc`/`notify` bindings (next).
+   cooperative cancel in core), then async request plumbing
+   + typed `hc`/`notify` bindings (landed in this slice):
+   JS pending registry + `take_requests`/`deliver` (tick
+   forced while pending, overlay forwarding, generation-
+   tagged stale-drop), bounded dispatcher in the TUI
+   (8 workers, 64 outstanding), typed allowlist
+   `terminal.run/wait/read/list` with per-method timeout
+   caps + 256 KiB result cap + demo/snapshot/check clear
+   reject (generic `exec`/`run` stay denied, unverified
+   methods rejected), `notify` queued without a gesture,
+   rate-limited/coalesced status + bell/OSC 9.
+   `tools.herdr.spawn/wait/inspect` wired through the mod's
+   platform adapter; herdr-app adapter uses `hc()`/`notify`
+   where present, clear degrade otherwise, GUI parity
+   UNVERIFIED. Live-hc end-to-end spawn/wait is UNVERIFIED
+   until run against a real core (mock-socket tests cover
+   the dispatcher path).
 3. Vendor import (pi-codemode subset + launcher patch),
-   spawn/wait/inspect, worktrees, result contract.
+   worktrees, result contract.
 4. `llmComplete` host binding + pi-ai subset vendor,
    `tools.llm.*` with budgets; ask overlay after that.

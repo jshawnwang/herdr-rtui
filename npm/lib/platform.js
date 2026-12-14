@@ -42,7 +42,7 @@ function resolveTarget(platform = process.platform, arch = process.arch, env = p
       'Supported via npm: linux-x64 (glibc; set HERDR_RTUI_TARGET=x86_64-unknown-linux-musl ' +
       'for musl/Alpine/old glibc), darwin-arm64, darwin-x64, win32-x64.\n' +
       'Alternatives: download a release archive (incl. Android/Termux arm64) from ' +
-      'https://github.com/shawn111/herdr-rtui/releases or build from source: ' +
+      'https://github.com/jshawnwang/herdr-rtui/releases or build from source: ' +
       'cargo build --release -p herdr-rtui (see the user guide). ' +
       'Termux is not supported via npm; use scripts/install-termux.sh.',
   };

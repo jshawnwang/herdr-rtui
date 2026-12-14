@@ -320,7 +320,7 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("checking", Category::Supported, "always false"),
     ("run", Category::NotSupported, "app commands do not exist in rtui; use on_click actions refresh/quit"),
     ("exec", Category::NotSupported, "mods cannot run programs in rtui"),
-    ("hc", Category::NotSupported, "use terminals()/agents() snapshot data"),
+    ("hc", Category::Approximated, "typed allowlist only: terminal.run/wait/read/list, per-method timeout + 256 KiB result caps, rejects in demo/snapshot; other methods rejected"),
     ("readTextFile", Category::Approximated, "guarded read under workdir/config roots, 64 KiB cap, promise of text"),
     ("workdir", Category::Supported, "selected terminal cwd (or labelled process cwd; demo fixture)"),
     ("files", Category::Supported, "list workdir entries {name,path,is_dir,size}, read-only, capped"),
@@ -333,7 +333,7 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("pickFiles", Category::NotSupported, "no file picker in a terminal client"),
     ("openOverlay", Category::Approximated, "dialog/popup/window overlays in cells (#192); gesture-bound (click/hotkey handler), px sizes map ~8px/cell, spec.layout not supported yet"),
     ("closeOverlay", Category::Supported, "closes by id; mods close themselves via closeOverlay(props().overlay)"),
-    ("notify", Category::NotSupported, "no toasts; render status inline"),
+    ("notify", Category::Approximated, "status bar + bell/OSC 9, rate-limited/coalesced (1 per 2 s), no gesture needed; not an OS toast"),
     ("playSound", Category::Approximated, "no-op"),
     ("nextCommand", Category::NotSupported, "host owns keys"),
     ("watchFolder", Category::NotSupported, "use setInterval polling of snapshot data"),
@@ -2013,7 +2013,7 @@ export default class M extends View {\n\
         assert!(r.count(Category::Supported) > 0, "{}", r.render_text("f"));
         assert!(r.count(Category::Converted) >= 2, "gpui imports");
         assert!(r.count(Category::Approximated) > 0, "styles/agents");
-        assert!(r.count(Category::NotSupported) >= 4, "hover/exec/notify/rounded/cursor");
+        assert!(r.count(Category::NotSupported) >= 4, "hover/exec/rounded/cursor");
         let text = r.render_text("fixture.js");
         for heading in ["Supported", "Converted", "Approximated", "Not supported"] {
             assert!(text.contains(heading), "{text}");
@@ -2225,10 +2225,13 @@ export default class M extends View {\n\
         let conv = convert(src, "alias.js");
         assert!(conv.output.contains("TODO(convert-mod): exec()"),
             "{}", conv.output);
-        assert!(conv.output.contains("TODO(convert-mod): notify()"),
+        // notify() is approximated now (status + bell/OSC),
+        // so it survives conversion unmarked.
+        assert!(!conv.output.contains("TODO(convert-mod): notify()"),
             "{}", conv.output);
+        assert!(conv.output.contains("herdr.notify({})"), "{}", conv.output);
         assert!(conv.output.contains("; keep();"), "{}", conv.output);
-        assert_eq!(conv.report.count(Category::NotSupported), 2,
+        assert_eq!(conv.report.count(Category::NotSupported), 1,
             "{}", conv.report.render_text("alias.js"));
     }
 
