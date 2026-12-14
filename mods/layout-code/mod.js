@@ -42,6 +42,6 @@ export default function render() {
       { title: ` terminal: ${sel ?? "-"} · Enter focus, prefix+Esc back `, padding: 0, weight: 4 }),
     paragraph((live() ? "hc live" : source()) + " · j/k selects an agent",
       { fg: t.muted }),
-    h_flex([button("Refresh (r)", "refresh"), button("Quit (Ctrl+B q)", "quit")], { gap: 2 }),
+    h_flex([button("Refresh (r)", "refresh"), button("Close", "close")], { gap: 2 }),
   ], { gap: 1 });
 }
