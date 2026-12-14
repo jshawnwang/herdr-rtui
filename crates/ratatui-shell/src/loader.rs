@@ -733,6 +733,18 @@ if (typeof globalThis.localStorage === "undefined") {
         globalThis.__rtui_effects.push(["quit"]);
       return null;
     },
+    // Close THIS mod only (dock pane / overlay), program
+    // keeps running. Gesture-bound like quit: only a
+    // click/hotkey handler may close; load/timer/render
+    // calls drop. Guarded call (`if (cx.close) cx.close()`)
+    // for herdr-app, whose cx may not offer it.
+    close: () => {
+      if (globalThis.__rtui_gesture
+          && globalThis.__rtui_effects
+            .filter((e) => e[0] !== "notify").length < 4)
+        globalThis.__rtui_effects.push(["close"]);
+      return null;
+    },
     spawn: (fn) => {
       let done = false;
       Promise.resolve().then(() => fn(cx)).then(
@@ -2936,6 +2948,7 @@ impl ModSession {
                 }),
                 "closeOverlay" => Some(crate::HostEffect::CloseOverlay(value)),
                 "quit" => Some(crate::HostEffect::Quit),
+                "close" => Some(crate::HostEffect::CloseSelf),
                 "notify" if value.len() <= 200 => row.get(2).cloned()
                     .filter(|body| body.len() <= 1000)
                     .map(|body| crate::HostEffect::Notify {
@@ -5426,6 +5439,51 @@ mod tests {
             .expect("Quit button must carry a click action");
         assert!(w.click(&action));
         assert_eq!(w.take_effects(), vec![crate::HostEffect::Quit]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn cx_close_button_queues_close_effect_gesture_bound() {
+        // Clock Close semantics: a gpui-style Button handler
+        // calling cx.close() must queue CloseSelf (close the
+        // mod, not the program); load/timer cx.close() must
+        // not. cx.quit() stays available separately.
+        let dir = temp_dir("cx-close");
+        let p = dir.join("mod.js");
+        std::fs::write(
+            &p,
+            "import { View } from \"gpui-kit\";\n\
+             import { v_flex, Button } from \"gpui-base\";\n\
+             export default class M extends View {\n\
+               init(props, cx) {\n\
+                 if (cx.close) cx.close();\n\
+                 setTimeout(() => { if (cx.close) cx.close(); }, 0);\n\
+               }\n\
+               render(cx) {\n\
+                 return v_flex()\n\
+                   .child(Button.new(\"close\")\n\
+                     .on_click((_e, cx) => { if (cx.close) cx.close(); })\n\
+                     .child(\"Close\"));\n\
+               }\n\
+             }",
+        )
+        .unwrap();
+        let mut w = ModWatcher::new(p).unwrap();
+        w.tick_after(Duration::from_millis(10));
+        assert!(
+            w.take_effects().is_empty(),
+            "load/timer cx.close() queues nothing"
+        );
+        let button = &w.node.children[0];
+        assert_eq!(button.kind, "button");
+        assert_eq!(button.text.as_deref(), Some("Close"));
+        let action = button
+            .on_click
+            .clone()
+            .expect("Close button must carry a click action");
+        assert!(w.click(&action));
+        assert_eq!(w.take_effects(), vec![crate::HostEffect::CloseSelf]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
