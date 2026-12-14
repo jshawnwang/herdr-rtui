@@ -413,12 +413,13 @@ def check_install_and_no_hc(binary, outdir):
 MOD_MARKERS = {
     "herdr": ["demo —", "terminal", "Ctrl+B then: c", "[ Report issue ]"],
     # First frame is the newest section (Unreleased while a
-    # release is pending; Added paginates before Changed).
+    # release is pending; its long Changed entry now fills
+    # the first frame, pushing Added below the fold).
     # An Unreleased section may sit above (and be selected
     # before) the current release, so the current button is
     # not necessarily the `>` one. Update markers at each
     # release prep.
-    "changelog": ["[ > Unreleased ]", "[ 0.2.9 (current) ]", "[ 0.2.8 ]", "== Added =="],
+    "changelog": ["[ > Unreleased ]", "[ 0.2.9 (current) ]", "[ 0.2.8 ]", "== Changed =="],
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
     "example-async": ["clock:", "ticks:", "t3 shell"],

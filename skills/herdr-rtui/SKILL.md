@@ -1,6 +1,6 @@
 ---
 name: herdr-rtui
-description: Run, configure, diagnose, and write mods for herdr-rtui, the Ratatui character-cell client for herdr-core (hc). Use for --check/--snapshot verification, config (settings.json/keys.json/themes/mods), JS mods (imports, async, herdr-app compat), convert-mod audits, and demo-vs-live hc troubleshooting.
+description: Run, configure, diagnose, and write mods for herdr-rtui, the Ratatui character-cell client for herdr-core (hc). Use for --debug/--check/--snapshot verification, config (settings.json/keys.json/themes/mods), JS mods (imports, async, herdr-app compat), convert-mod audits, and demo-vs-live hc troubleshooting.
 ---
 
 # herdr-rtui skill
@@ -12,8 +12,8 @@ description: Run, configure, diagnose, and write mods for herdr-rtui, the Ratatu
 
 - A human wants herdr-core terminals/agents on a headless, no-GPU, or
   SSH machine where a GPU client is too slow.
-- You need machine-checkable state without a TTY: `--check`,
-  `--snapshot`.
+- You need machine-checkable state without a TTY: `--debug`
+  (hc discovery trace), `--check`, `--snapshot`.
 - Writing/debugging a JS mod, or auditing a herdr-app mod for rtui.
 
 ## Core facts
@@ -21,9 +21,13 @@ description: Run, configure, diagnose, and write mods for herdr-rtui, the Ratatu
 - Character cells only; no GPU/X11/Wayland. Works over SSH.
 - Auto-launches `hc` once at TUI startup when no socket answers
   (`hc run --bg --name shell $SHELL`; `auto_launch_hc` /
-  `--no-auto-launch` opts out, `hc_path` / `--hc-path` / `$HC_BIN`
-  locates the binary). `--demo` / `--check` / `--snapshot` /
-  `--report-issue` never launch. Otherwise connects to an existing
+  `--no-auto-launch` opts out; binary found upstream-style:
+  `hc_path`/`--hc-path`/`$HC_BIN`, settings `core` key (rtui
+  home, else that key only from herdr-app home), PATH + usual
+  install dirs with `--version` check, bundled beside rtui,
+  login-shell PATH). `--demo` / `--check` / `--snapshot` /
+  `--report-issue` never launch; `--debug` reproduces
+  auto-launch with captured output. Otherwise connects to an existing
   herdr-core Unix socket or shows **labelled demo data**.
   Always report which mode you observed; never present demo as live.
 - Windows: no verified hc transport yet → demo mode for live data;
@@ -38,6 +42,8 @@ description: Run, configure, diagnose, and write mods for herdr-rtui, the Ratatu
 
 ```sh
 herdr-rtui [--mod <path>] [--demo]            # TUI
+herdr-rtui --debug [--demo] [--no-auto-launch] # no TTY: hc discovery
+                                              # trace; exit 0 live, 1 not
 herdr-rtui --check [--demo] [--mod <path>]    # no TTY: config report,
                                               # hc mode, terminals, mod tree
 herdr-rtui --snapshot [--demo] [--mod <path>] # one 100x30 text frame
@@ -72,11 +78,12 @@ cargo test --workspace --no-default-features   # JSON-mod build
 scripts/test-real-hc.sh                        # real-hc end-to-end kit
 ```
 
-Socket search: `--socket`/`socket` setting > `$HC_SOCKET` >
-`$XDG_RUNTIME_DIR/herdr-core/<session>.sock` >
-`$TMPDIR/herdr-core/<session>.sock` (Termux: `$PREFIX/tmp/...`) >
-`/run/user/<uid>/herdr-core/<session>.sock` >
-`~/.local/state/herdr-core/<session>/<session>.sock`.
+Socket search (upstream chosen path first, then labelled
+fallbacks): `--socket`/`socket` setting > `$HC_SOCKET` >
+`socket` in herdr-core config.toml > `$XDG_RUNTIME_DIR/...`
+else `/run/user/<uid>/...` (if exists) else
+`${XDG_STATE_HOME:-~/.local/state}/herdr-core/<session>/<session>.sock`
+> other runtime/state locations + `$TMPDIR/...` (Termux).
 Session: `--session` > `session` setting > `$HC_SESSION` > `default`.
 
 ## Config
@@ -85,8 +92,9 @@ Homes (same files/format): herdr-app home `$HERDR_APP_HOME` >
 `$XDG_CONFIG_HOME/herdr-app` > `~/.config/herdr-app`; rtui home
 `$HERDR_RTUI_HOME` > `$XDG_CONFIG_HOME/herdr-rtui` >
 `~/.config/herdr-rtui` (Windows: `%USERPROFILE%\.config\...`).
-Precedence per key: CLI > `--config` file > rtui home > herdr-app
-home > defaults. Files: `settings.json`, `keys.json`,
+Precedence per key: CLI > `--config` file > rtui home >
+defaults. Herdr-app home is import-only, except its settings
+`core` key is read for hc discovery. Files: `settings.json`, `keys.json`,
 `themes/<name>.json`, `layouts/<name>.json`, `mods/<name>/main.js`
 + `mod.json`.
 

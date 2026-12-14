@@ -27,7 +27,9 @@
 //! answers, rtui runs `hc run --bg --name shell $SHELL` once
 //! (config `auto_launch_hc`, default on; `--no-auto-launch`
 //! disables) and retries the socket. `--demo`, `--check`, and
-//! `--snapshot` never launch; refresh/reconnect never
+//! `--snapshot` never launch; `--debug` traces discovery and
+//! reproduces auto-launch with captured output, no TTY;
+//! refresh/reconnect never
 //! re-launches. Background thread holds `events.subscribe` on a dedicated
 //! plain-mode connection (see hc.rs) and relevant fact changes
 //! refresh the snapshot + mods automatically, with reconnect
@@ -98,11 +100,14 @@ once (hc run --bg --name shell $SHELL) and retries. If no
 live hc is reachable it notifies with the reason + remedy
 and asks before demo preview (#123); --demo is explicit
 preview. --demo/--check/--snapshot never
-launch. User guide: docs/user-guide.md
+launch; --debug reproduces auto-launch with captured
+output. User guide: docs/user-guide.md
 
 USAGE:
   herdr-rtui [OPTIONS]              run the TUI
   herdr-rtui --check [OPTIONS]      diagnose, no TTY, exit
+  herdr-rtui --debug [OPTIONS]      hc discovery/auto-launch
+                                    trace, no TTY, exit
   herdr-rtui --snapshot [OPTIONS]   one 100x30 frame as text, exit
   herdr-rtui --install-mod <path|name> [--force] [--dry-run]
                                     install a mod, exit
@@ -122,9 +127,11 @@ RUN:
   --no-auto-launch  never auto-launch hc; notify + ask before
                     demo if no socket answers (or
                     "auto_launch_hc": false)
-  --hc-path <path>  hc binary for auto-launch (else $HC_BIN,
-                    else hc/herdr-core on PATH, beside the
-                    binary, or ~/.local/bin; or "hc_path")
+  --hc-path <path>  hc binary for auto-launch (rtui extension;
+                    else $HC_BIN, settings "core" key,
+                    herdr-core/hc on PATH + usual install
+                    dirs, bundled beside the binary,
+                    login-shell PATH — upstream order)
   --session <name>  hc session name (else $HC_SESSION, else default)
   --socket <path>   hc socket path (else $HC_SOCKET, else search)
 
@@ -179,6 +186,17 @@ CONFIG:
   --no-config       ignore config files
 
 DIAGNOSTICS:
+  --debug           no TTY: full hc discovery trace — env,
+                    config homes, every socket candidate
+                    (stat + validation/connect/RPC stage),
+                    other herdr-core session sockets on
+                    disk (report-only), every hc binary
+                    location checked, and auto-launch
+                    reproduced with captured stdout/stderr
+                    + re-probe (skipped by --demo /
+                    --no-auto-launch); exit 0 when hc ends
+                    up live, 1 when not. Paste the output
+                    into a bug report (review paths first)
   --check           no TTY: config report (applied/recognized/
                     unknown keys, bindings, mods), hc connected
                     vs demo + reason, terminals/machines, mod
@@ -217,6 +235,7 @@ None or re-selecting it closes it. Mod hot-reloads on save.
 EXAMPLES:
   herdr-rtui --demo
   herdr-rtui --check
+  herdr-rtui --debug                       # why is hc not found/live?
   herdr-rtui --snapshot --demo
   herdr-rtui --mod mods/braille-clock/mod.js
   herdr-rtui --mod mods/legacy-hotkeys/mod.js   # ctrl+b prefix keys
@@ -229,11 +248,12 @@ EXAMPLES:
   herdr-rtui --theme ink --session work
   convert-mod herdr-app-mod.js -o converted.js  # audit + convert
 
-hc socket search: --socket, $HC_SOCKET,
-$XDG_RUNTIME_DIR/herdr-core/<session>.sock,
-$TMPDIR/herdr-core/<session>.sock (Termux: $PREFIX/tmp/...),
-/run/user/<uid>/herdr-core/<session>.sock,
-~/.local/state/herdr-core/<session>/<session>.sock"#
+hc socket search (upstream chosen first, then fallbacks):
+--socket, $HC_SOCKET, socket in herdr-core config.toml,
+$XDG_RUNTIME_DIR/herdr-core/<session>.sock else
+/run/user/<uid>/herdr-core/<session>.sock (if it exists) else
+${XDG_STATE_HOME:-~/.local/state}/herdr-core/<session>/<session>.sock,
+then other runtime/state locations + $TMPDIR/... (Termux)"#
 }
 
 /// Print and exit-path output: ignore BrokenPipe (`--help | head`)
@@ -251,6 +271,7 @@ struct Args {
     mod_path: Option<PathBuf>,
     demo: bool,
     check: bool,
+    debug: bool,
     snapshot: bool,
     report_issue: bool,
     install_mod: Option<PathBuf>,
@@ -514,6 +535,8 @@ impl Args {
             &hc::AutoLaunch {
                 enabled: self.cfg.auto_launch_hc,
                 hc_path: self.cfg.hc_path.clone(),
+                core: self.cfg.core.clone(),
+                core_source: self.cfg.core_source.clone(),
             },
             attempted,
         )
@@ -525,6 +548,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         mod_path: None,
         demo: false,
         check: false,
+        debug: false,
         snapshot: false,
         report_issue: false,
         install_mod: None,
@@ -554,6 +578,7 @@ fn parse_args() -> Result<Option<Args>, String> {
                 return Ok(None);
             }
             "--check" => a.check = true,
+            "--debug" => a.debug = true,
             "--snapshot" => a.snapshot = true,
             "--report-issue" => a.report_issue = true,
             "--install-mod" => {
@@ -2798,6 +2823,172 @@ fn list_mods_cmd(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// `--debug`: full hc discovery / auto-launch trace, no TTY.
+/// Unlike `--check`/`--report-issue` (probe only, never
+/// launch), this reproduces the TUI startup path — probe,
+/// other-session scan, binary search, auto-launch with
+/// captured stdout/stderr, re-probe — so "existing core not
+/// found / auto-launch failed" can be debugged from one
+/// paste-able output. Exit 0 when hc ends up live, 1 when
+/// not (including forced `--demo`). Paths/env are shown
+/// as-is: review before pasting publicly.
+fn debug_cmd(args: &Args) -> Result<(), String> {
+    use std::fmt::Write as _;
+    let cfg = &args.cfg;
+    let over = &args.overrides;
+    let mut out = String::new();
+    let _ = writeln!(out, "herdr-rtui {VERSION} --debug");
+    let _ = writeln!(
+        out,
+        "platform: {} / {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    match std::env::current_exe() {
+        Ok(exe) => {
+            let _ = writeln!(out, "exe: {}", exe.display());
+        }
+        Err(e) => {
+            let _ = writeln!(out, "exe: unknown ({e})");
+        }
+    }
+    // Setting values + where each came from. Settings vs
+    // built-in default cannot always be told apart after
+    // config load, and the trace says so instead of guessing.
+    let session_source = if over.session.is_some() {
+        "--session flag"
+    } else if cfg.session.is_some() {
+        "settings.json"
+    } else if std::env::var_os("HC_SESSION").is_some_and(|v| !v.is_empty()) {
+        "$HC_SESSION"
+    } else {
+        "default"
+    };
+    let _ = writeln!(
+        out,
+        "session setting: {} (source: {session_source})",
+        cfg.session.as_deref().unwrap_or("(unset)")
+    );
+    let socket_source = if over.socket.is_some() {
+        "--socket flag"
+    } else if cfg.socket.is_some() {
+        "settings.json"
+    } else if std::env::var_os("HC_SOCKET").is_some_and(|v| !v.is_empty()) {
+        "$HC_SOCKET"
+    } else {
+        "search (candidates below)"
+    };
+    let _ = writeln!(
+        out,
+        "socket setting: {} (source: {socket_source})",
+        cfg.socket
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "(unset)".into())
+    );
+    let hc_path_source = if over.hc_path.is_some() {
+        "--hc-path flag"
+    } else if cfg.hc_path.is_some() {
+        "settings.json"
+    } else if std::env::var_os("HC_BIN").is_some_and(|v| !v.is_empty()) {
+        "$HC_BIN (see binary search)"
+    } else {
+        "search (binary search below)"
+    };
+    let _ = writeln!(
+        out,
+        "hc_path setting: {} (source: {hc_path_source})",
+        cfg.hc_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "(unset)".into())
+    );
+    let _ = writeln!(
+        out,
+        "core setting: {} (source: {})",
+        cfg.core.as_deref().unwrap_or("(unset)"),
+        cfg.core_source.as_deref().unwrap_or("not set")
+    );
+    let auto_source = if over.auto_launch_hc.is_some() {
+        "--auto-launch/--no-auto-launch flag"
+    } else {
+        "settings.json or default (on)"
+    };
+    let _ = writeln!(
+        out,
+        "auto-launch: {} (source: {auto_source}{})",
+        if cfg.auto_launch_hc { "enabled" } else { "disabled" },
+        if args.demo { "; --demo also skips it" } else { "" }
+    );
+    let _ = writeln!(
+        out,
+        "config homes: rtui {} · herdr-app {} (import-only; only its `core` key is read for discovery)",
+        cfg.rtui_home.display(),
+        cfg.app_home.display()
+    );
+    if !cfg.report.errors.is_empty() {
+        let _ = writeln!(
+            out,
+            "config errors: {} (see --check for detail)",
+            cfg.report.errors.len()
+        );
+    }
+    let _ = writeln!(out, "environment:");
+    for var in [
+        "HOME",
+        "USERPROFILE",
+        "XDG_RUNTIME_DIR",
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "TMPDIR",
+        "PREFIX",
+        "HC_SOCKET",
+        "HC_SESSION",
+        "HC_BIN",
+        "SHELL",
+        "HERDR_RTUI_HOME",
+        "HERDR_APP_HOME",
+    ] {
+        match std::env::var(var) {
+            Ok(v) if !v.is_empty() => {
+                let _ = writeln!(out, "  {var}={v}");
+            }
+            _ => {
+                let _ = writeln!(out, "  {var}=(unset)");
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: getuid/geteuid have no preconditions.
+        let (uid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
+        let _ = writeln!(out, "  uid={uid} euid={euid}");
+    }
+    let debug = hc::debug_hc(
+        args.demo,
+        cfg.socket.as_deref(),
+        cfg.session.as_deref(),
+        &hc::AutoLaunch {
+            enabled: cfg.auto_launch_hc,
+            hc_path: cfg.hc_path.clone(),
+            core: cfg.core.clone(),
+            core_source: cfg.core_source.clone(),
+        },
+    );
+    for line in &debug.lines {
+        let _ = writeln!(out, "{line}");
+    }
+    print_text(out.trim_end());
+    if debug.snapshot.live {
+        Ok(())
+    } else {
+        Err(
+            "debug: hc is not live (see verdict/next step above)"
+                .to_string(),
+        )
+    }
+}
+
 fn check(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let app = App::default();
@@ -2840,7 +3031,7 @@ fn check(args: &Args) -> Result<(), String> {
     );
     // #90: report the hc binary even when auto-launch is off
     // — "no shell / can't type" is usually exactly this.
-    let hc_binary = hc::find_hc_binary(args.cfg.hc_path.as_deref());
+    let hc_binary = hc::find_hc_binary(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref());
     match &hc_binary {
         Some(bin) => {
             let _ = writeln!(out, "hc binary: {}", bin.display());
@@ -2848,7 +3039,7 @@ fn check(args: &Args) -> Result<(), String> {
         None => {
             let _ = writeln!(
                 out,
-                "hc binary: not found (checked hc_path, $HC_BIN, PATH, beside herdr-rtui, ~/.local/bin) — download hc (herdr-core) from https://herdr.dev/, or set \"hc_path\" in settings.json / $HC_BIN"
+                "hc binary: not found (checked hc_path, $HC_BIN, core setting, PATH + usual install dirs, beside herdr-rtui, login-shell PATH) — download hc (herdr-core) from https://herdr.dev/, or set \"core\"/\"hc_path\" in settings.json / $HC_BIN; herdr-rtui --debug shows the trace"
             );
         }
     }
@@ -5553,15 +5744,16 @@ fn no_hc_notice(snap: &hc::Snapshot, binary: Option<&Path>) -> String {
             b.display()
         )),
         None => out.push_str(
-            "hc binary: not found (checked hc_path, $HC_BIN, PATH for \
-             hc/herdr-core, beside herdr-rtui, ~/.local/bin).\n\
+            "hc binary: not found (checked hc_path, $HC_BIN, core \
+             setting, PATH + usual install dirs, beside herdr-rtui, \
+             login-shell PATH).\n\
              Install herdr-core from https://herdr.dev/ (manifest: \
-             https://releases.herdr.dev/core/latest.json) and put `hc` \
-             or `herdr-core` on PATH, beside herdr-rtui, or in \
-             ~/.local/bin, then re-run: herdr-rtui\n",
+             https://releases.herdr.dev/core/latest.json), or set \
+             \"core\" in settings.json to an existing herdr-core, \
+             then re-run: herdr-rtui\n",
         ),
     }
-    out.push_str("Diagnose: herdr-rtui --check\n");
+    out.push_str("Diagnose: herdr-rtui --debug\n");
     out
 }
 
@@ -5571,7 +5763,7 @@ fn confirm_demo_or_quit(args: &Args, snap: &hc::Snapshot) -> Result<bool, String
     if args.demo || snap.live {
         return Ok(true);
     }
-    let binary = hc::find_hc_binary(args.cfg.hc_path.as_deref());
+    let binary = hc::find_hc_binary(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref());
     let notice = no_hc_notice(snap, binary.as_deref());
     use std::io::IsTerminal;
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
@@ -7198,6 +7390,7 @@ report_issue_effects(&args, &snap),
                                             unique_terminal_name(&snap);
                                         match hc::spawn_terminal(
                                             args.cfg.hc_path.as_deref(),
+                                            args.cfg.core.as_deref(),
                                             args.cfg.socket.as_deref(),
                                             args.cfg.session.as_deref(),
                                             &name,
@@ -7589,6 +7782,7 @@ report_issue_effects(&args, &snap),
                                             let name = unique_terminal_name(&snap);
                                             match hc::spawn_terminal_on(
                                                 args.cfg.hc_path.as_deref(),
+                                                args.cfg.core.as_deref(),
                                                 args.cfg.socket.as_deref(),
                                                 args.cfg.session.as_deref(),
                                                 &name,
@@ -8969,6 +9163,7 @@ mod tests {
             mod_path: Some(PathBuf::from("../../mods/example-json/mod.js")),
             demo: true,
             check: true,
+            debug: false,
             snapshot: false,
             report_issue: false,
             install_mod: None,
@@ -8996,6 +9191,7 @@ mod tests {
             mod_path: Some(PathBuf::from("../../mods/example-json/mod.js")),
             demo: false,
             check: true,
+            debug: false,
             snapshot: false,
             report_issue: false,
             install_mod: None,
@@ -9021,6 +9217,7 @@ mod tests {
             mod_path: Some(PathBuf::from("../../mods/example-async/mod.js")),
             demo: true,
             check: true,
+            debug: false,
             snapshot: false,
             report_issue: false,
             install_mod: None,
@@ -9065,6 +9262,7 @@ mod tests {
             mod_path: None,
             demo: true,
             check: true,
+            debug: false,
             snapshot: false,
             report_issue: false,
             install_mod: None,
@@ -9085,6 +9283,7 @@ mod tests {
                 mod_path: None,
                 demo: true,
                 check: true,
+                debug: false,
                 snapshot: false,
                 report_issue: false,
             install_mod: None,
@@ -9191,6 +9390,7 @@ mod tests {
             mod_path: Some(PathBuf::from("mods/report-issue/mod.js")),
             demo: false,
             check: false,
+            debug: false,
             snapshot: false,
             report_issue: true,
             install_mod: None,
@@ -10282,6 +10482,8 @@ fn main() {
         snapshot(&args)
     } else if args.report_issue {
         report_issue(&args)
+    } else if args.debug {
+        debug_cmd(&args)
     } else if args.check {
         check(&args)
     } else {

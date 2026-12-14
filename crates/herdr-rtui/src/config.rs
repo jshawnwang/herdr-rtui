@@ -1348,6 +1348,16 @@ pub struct Config {
     /// bare name searched on PATH. None = $HC_BIN, else `hc`
     /// on PATH.
     pub hc_path: Option<PathBuf>,
+    /// Upstream herdr-app `core` setting: the herdr-core
+    /// binary to use when it isn't where discovery looks
+    /// (herdr-app src/core_bin.rs `find`). Read from rtui
+    /// settings, else — narrow #132 exception, connection
+    /// info only — the `core` key of the herdr-app home
+    /// settings.json, so an existing herdr-app install's
+    /// chosen core is found. No other app-home key is read.
+    pub core: Option<String>,
+    /// Where `core` came from, for --debug/--check.
+    pub core_source: Option<String>,
     /// Default mod path from config/discovery, if any.
     pub default_mod: Option<PathBuf>,
     /// True only when settings named the default mod (`"mod"`).
@@ -1409,6 +1419,8 @@ impl Default for Config {
             show_status_bar: true,
             auto_launch_hc: true,
             hc_path: None,
+            core: None,
+            core_source: None,
             default_mod: None,
             default_mod_explicit: false,
             session: None,
@@ -1535,16 +1547,31 @@ const APPLIED_KEYS: &[&str] = &[
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
     "show_tab_bar", "show_status_bar", "show_sidebar", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "overlay_windows",
-    "auto_launch_hc", "hc_path",
+    "auto_launch_hc", "hc_path", "core",
 ];
 const RECOGNIZED_KEYS: &[&str] = &[
-    "zoom", "sounds", "core", "wsl", "font", "font_size", "font_weight",
+    "zoom", "sounds", "wsl", "font", "font_size", "font_weight",
     "font_weight_bold", "font_ligatures", "terminal_rtl",
     "terminal_line_height", "terminal_cell_width", "terminal_scroll_speed",
     "ui_font", "telemetry", "clipboard_write", "copy_on_select",
     "pane_scrollbars", "minimum_contrast", "option_as_alt", "updates",
     "layouts", "worktrees",
 ];
+
+/// The upstream `core` key from a settings.json, and nothing
+/// else (see Config::load). Missing/broken file or a
+/// non-string/empty value = None, never an error: discovery
+/// falls through to the usual places, as upstream does.
+fn read_core_setting(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: Value = serde_json::from_str(&text).ok()?;
+    value
+        .get("core")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
 
 fn read_json_file(path: &Path, report: &mut Report) -> Option<Map<String, Value>> {
     let text = std::fs::read_to_string(path).ok()?;
@@ -2342,6 +2369,29 @@ impl Config {
                 .then(|| cfg.rtui_home.join("settings.json"))
         });
         cfg.apply_settings(&settings);
+        // Upstream `core` discovery key: if rtui settings did
+        // not name a core, read ONLY that one key from the
+        // herdr-app home settings.json (where herdr-app's
+        // setup remembers the core it found/installed,
+        // settings.rs remember_core). This is connection
+        // info shared with the existing install, not config
+        // layering: every other app-home key/mod stays
+        // import-only (#132).
+        if cfg.core.is_none()
+            && !cfg.app_home.as_os_str().is_empty()
+            && cfg.app_home != cfg.rtui_home
+        {
+            if let Some(core) =
+                read_core_setting(&cfg.app_home.join("settings.json"))
+            {
+                cfg.report.applied.push(format!(
+                    "core={core} (herdr-app home settings.json, core key only)"
+                ));
+                cfg.core = Some(core);
+                cfg.core_source =
+                    Some("herdr-app home settings.json (core key only)".into());
+            }
+        }
         // keys.json: rtui home only.
         let mut keys = Map::new();
         let keys_map = if cfg.rtui_home.as_os_str().is_empty() {
@@ -2821,6 +2871,20 @@ impl Config {
                 }
                 None => self.report.errors.push(
                     "hc_path must be a non-empty string (path or name on PATH); ignoring".into(),
+                ),
+            }
+        }
+        if let Some(v) = settings.get("core") {
+            match v.as_str().filter(|s| !s.trim().is_empty()) {
+                Some(core) => {
+                    self.core = Some(core.to_string());
+                    self.core_source = Some("settings.json".into());
+                    self.report
+                        .applied
+                        .push(format!("core={core} (settings)"));
+                }
+                None => self.report.errors.push(
+                    "core must be a non-empty string (path to herdr-core); ignoring".into(),
                 ),
             }
         }
@@ -4913,6 +4977,46 @@ mod tests {
         // reload as the renamed mod, position preserved.
         assert_eq!(cfg2.overlay_windows[0].mod_name, "braille-clock");
         assert_eq!(cfg2.overlay_windows[0].key, "braille-clock");
+    }
+
+    /// Upstream `core` setting (herdr-app settings.rs
+    /// ConnectionChoices; upstream test
+    /// `connection_choices_come_from_settings` parses
+    /// {"core":"/opt/herdr/hc"}): rtui settings win; else
+    /// ONLY the core key is read from the herdr-app home
+    /// (connection info), other app-home keys stay
+    /// import-only (#132).
+    #[test]
+    fn core_setting_from_rtui_and_app_home() {
+        let app = tmp("core-app");
+        let rtui = tmp("core-rtui");
+        write(
+            &app.join("settings.json"),
+            r##"{"core":"/opt/herdr/hc","theme":"ink","session":"app"}"##,
+        );
+        let cfg = Config::load(&Overrides {
+            app_home: Some(app.clone()),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        });
+        assert_eq!(cfg.core.as_deref(), Some("/opt/herdr/hc"));
+        assert!(
+            cfg.core_source.as_deref().unwrap().contains("herdr-app home"),
+            "{:?}",
+            cfg.core_source
+        );
+        // Other app-home keys are still not layered.
+        assert_ne!(cfg.session.as_deref(), Some("app"));
+        // Rtui settings core wins over app-home core.
+        write(&rtui.join("settings.json"), r#"{"core":"~/bin/herdr-core"}"#);
+        let cfg = Config::load(&Overrides {
+            app_home: Some(app),
+            rtui_home: Some(rtui),
+            ..Default::default()
+        });
+        assert_eq!(cfg.core.as_deref(), Some("~/bin/herdr-core"));
+        assert_eq!(cfg.core_source.as_deref(), Some("settings.json"));
+        assert!(!cfg.report.unknown.contains(&"core".to_string()));
     }
 
 }

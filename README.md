@@ -153,6 +153,7 @@ forces fake demo data.
 npm install -g herdr-rtui   # downloads + SHA-256-verifies the binary for your platform
 herdr-rtui                  # real: auto-launches bundled hc
 herdr-rtui --check          # diagnose: hc found? socket? next steps?
+herdr-rtui --debug          # full hc discovery/auto-launch trace
 # preview only, no hc needed (fake data, labelled demo):
 npx herdr-rtui --demo
 ```
@@ -816,11 +817,16 @@ Verified 2026-12-11 against public master of
   15 s / `missed` + fresh snapshot), no id on notifications.
   Event types: created, lost, restarted, keep, finished,
   removed, status, turn, title, labels, size, foreground, doc.
-- Socket paths (`docs/security.md`): `$HC_SOCKET` overrides; else
+- Socket paths (upstream herdr-core rule): `$HC_SOCKET` overrides;
+  else `socket` in herdr-core `config.toml`; else
   `$XDG_RUNTIME_DIR/herdr-core/<session>.sock`, else
-  `/run/user/<uid>/herdr-core/…`, else
-  `~/.local/state/herdr-core/<session>/`. Session from `$HC_SESSION`,
-  default `default`.
+  `/run/user/<uid>/herdr-core/…` when it exists, else
+  `${XDG_STATE_HOME:-~/.local/state}/herdr-core/<session>/` —
+  then labelled fallbacks for a core started under another
+  environment. Session from `$HC_SESSION`, default `default`.
+  Binary discovery also follows upstream herdr-app: settings
+  `core` key, PATH + usual install dirs (`--version` checked),
+  bundled core, login-shell PATH; `herdr-rtui --debug` traces it.
 
 Verified live (upstream `hc` 0.1.23): `terminal.list` decoding,
 `terminal.read` polling, `terminal.send` line submit, and

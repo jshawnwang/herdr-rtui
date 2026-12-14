@@ -52,9 +52,6 @@
 use serde_json::Value;
 #[cfg(any(unix, test))]
 use serde_json::json;
-#[cfg(unix)]
-#[cfg(test)]
-use std::io::BufRead;
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -125,10 +122,12 @@ pub fn valid_session_name(session: &str) -> bool {
 
 fn effective_session_name(session_override: Option<&str>) -> String {
     session_override
-        .map(str::to_string)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
             std::env::var("HC_SESSION")
                 .ok()
+                .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| "default".into())
         })
@@ -182,61 +181,133 @@ pub fn socket_candidates_with(
     )
 }
 
-/// Pure candidate list (env injected for tests). Derived paths
-/// are Unix-only; on Windows hc has no verified transport yet
-/// (named pipe / TCP unverified), so only explicit overrides are
-/// listed and snapshot() reports demo-only honestly instead of
-/// probing nonsense paths. Termux (Android) is Unix: XDG_RUNTIME_DIR
-/// is normally unset and /run/user does not exist, so $TMPDIR and
-/// $PREFIX/tmp (the Termux tmp dir) are searched, and HOME falls
-/// back to the sibling of a Termux $PREFIX.
+/// Top-level `socket = "…"` from herdr-core's config.toml
+/// text (upstream paths.rs: HC_SOCKET, else `socket` in
+/// config, else the runtime dir). Minimal parse: only a
+/// top-level string assignment before any `[section]`;
+/// anything else is ignored, never an error here — the core
+/// itself reports a broken config.
+fn parse_core_config_socket(text: &str) -> Option<PathBuf> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            break;
+        }
+        let Some(rest) = line.strip_prefix("socket") else {
+            continue;
+        };
+        let Some(value) = rest.trim_start().strip_prefix('=') else {
+            continue;
+        };
+        let value = value.trim();
+        // TOML basic/literal string; trailing comment allowed.
+        let quote = value.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        let inner = &value[quote.len_utf8()..];
+        let end = inner.find(quote)?;
+        let socket = &inner[..end];
+        return (!socket.is_empty()).then(|| PathBuf::from(socket));
+    }
+    None
+}
+
+/// herdr-core config.toml path + its `socket` setting, if any
+/// (${XDG_CONFIG_HOME:-~/.config}/herdr-core/config.toml,
+/// upstream paths::config_path).
+fn core_config_socket_from(
+    get: &dyn Fn(&str) -> Option<String>,
+) -> Option<(PathBuf, PathBuf)> {
+    let config_home = get("XDG_CONFIG_HOME")
+        .filter(|v| Path::new(v).is_absolute())
+        .map(PathBuf::from)
+        .or_else(|| {
+            get("HOME")
+                .filter(|v| Path::new(v).is_absolute())
+                .map(|h| PathBuf::from(h).join(".config"))
+        })?;
+    let path = config_home.join("herdr-core/config.toml");
+    let text = std::fs::read_to_string(&path).ok()?;
+    parse_core_config_socket(&text).map(|socket| (path, socket))
+}
+
 fn socket_candidates_from(
     socket_override: Option<&std::path::Path>,
     session_override: Option<&str>,
     get: &dyn Fn(&str) -> Option<String>,
     uid: Option<&str>,
 ) -> Vec<PathBuf> {
+    socket_candidates_traced_from(socket_override, session_override, get, uid)
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect()
+}
+
+/// Socket candidates with their source labels (`--debug`).
+/// Order follows upstream herdr-core paths.rs first — the
+/// one socket the core itself would choose:
+///   explicit rtui socket setting, $HC_SOCKET, `socket` in
+///   herdr-core config.toml, then the upstream runtime rule
+///   ($XDG_RUNTIME_DIR/herdr-core/<session>.sock, else
+///   /run/user/<uid>/… when that dir exists, else
+///   ${XDG_STATE_HOME:-~/.local/state}/herdr-core/<session>/
+///   <session>.sock).
+/// Remaining locations are labelled rtui fallbacks: a core
+/// started under a different environment (GUI vs ssh, where
+/// XDG_RUNTIME_DIR differs) listens at one of those, and
+/// probing an existing socket read-only with the same
+/// validation is how an already-running core is found
+/// instead of auto-launching a second one. Upstream's
+/// chosen path always wins when it answers.
+/// Derived paths are Unix-only; on Windows hc has no
+/// verified transport yet, so only explicit overrides list.
+/// Termux: $TMPDIR and $PREFIX/tmp are fallbacks, HOME may
+/// derive from a Termux $PREFIX.
+fn socket_candidates_traced_from(
+    socket_override: Option<&std::path::Path>,
+    session_override: Option<&str>,
+    get: &dyn Fn(&str) -> Option<String>,
+    uid: Option<&str>,
+) -> Vec<(PathBuf, String)> {
     let session = session_override
-        .map(str::to_string)
-        .unwrap_or_else(|| get("HC_SESSION").filter(|v| !v.is_empty()).unwrap_or_else(|| "default".into()));
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            get("HC_SESSION")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "default".into())
+        });
     // Invalid session: explicit socket overrides still work,
     // but no derived path may be built from it (#81 traversal).
     let session_valid = valid_session_name(&session);
-    let mut out: Vec<PathBuf> = Vec::new();
-    let mut push = |p: PathBuf| {
-        if !out.contains(&p) {
-            out.push(p);
+    let mut out: Vec<(PathBuf, String)> = Vec::new();
+    let mut push = |p: PathBuf, label: &str| {
+        if !out.iter().any(|(existing, _)| *existing == p) {
+            out.push((p, label.to_string()));
         }
     };
     if let Some(p) = socket_override {
-        push(p.to_path_buf());
+        push(p.to_path_buf(), "socket setting (--socket/settings)");
     }
     if let Some(p) = get("HC_SOCKET").filter(|v| !v.is_empty()) {
-        push(PathBuf::from(p));
+        push(PathBuf::from(p), "$HC_SOCKET");
+    }
+    if let Some((config_path, socket)) = core_config_socket_from(get) {
+        push(
+            socket,
+            &format!("socket in {} (herdr-core config)", config_path.display()),
+        );
     }
     #[cfg(unix)]
     if session_valid {
         let sock = format!("{session}.sock");
-        if let Some(x) = get("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-            push(PathBuf::from(x).join("herdr-core").join(&sock));
-        }
-        if let Some(x) = get("TMPDIR").filter(|v| !v.is_empty()) {
-            push(PathBuf::from(x).join("herdr-core").join(&sock));
-        }
         let prefix = get("PREFIX").filter(|v| !v.is_empty()).map(PathBuf::from);
         let termux = prefix.as_deref().is_some_and(|p| {
-            p.components().any(|c| c.as_os_str() == "com.termux") || p.ends_with("files/usr")
+            p.components().any(|c| c.as_os_str() == "com.termux")
+                || p.ends_with("files/usr")
         });
-        if let Some(prefix) = &prefix {
-            if termux {
-                push(prefix.join("tmp/herdr-core").join(&sock));
-            }
-        }
-        if !termux {
-            if let Some(uid) = uid {
-                push(PathBuf::from(format!("/run/user/{uid}")).join("herdr-core").join(&sock));
-            }
-        }
         let home = get("HOME")
             .filter(|v| Path::new(v).is_absolute())
             .map(PathBuf::from)
@@ -247,11 +318,85 @@ fn socket_candidates_from(
                     .and_then(|p| p.parent().map(|parent| parent.join("home")))
                     .filter(|p| p.is_absolute())
             });
-        if let Some(home) = home {
+        let state_socket = |state_home: &Path| {
+            state_home
+                .join("herdr-core")
+                .join(&session)
+                .join(&sock)
+        };
+        let xdg_state = get("XDG_STATE_HOME")
+            .filter(|v| Path::new(v).is_absolute())
+            .map(PathBuf::from);
+        // Upstream chosen path (paths.rs + platform endpoints).
+        let runtime = get("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .map(|x| x.join("herdr-core").join(&sock));
+        let run_user = if termux {
+            None
+        } else {
+            uid.map(|uid| {
+                PathBuf::from(format!("/run/user/{uid}"))
+                    .join("herdr-core")
+                    .join(&sock)
+            })
+        };
+        let upstream = if let Some(p) = &runtime {
+            Some((p.clone(), "upstream: $XDG_RUNTIME_DIR/herdr-core"))
+        } else if let Some(p) = run_user
+            .as_ref()
+            .filter(|p| p.parent().is_some_and(|d| {
+                d.parent().is_some_and(|run| run.is_dir())
+            }))
+        {
+            Some((p.clone(), "upstream: /run/user/<uid>/herdr-core"))
+        } else if let Some(state) = &xdg_state {
+            Some((
+                state_socket(state),
+                "upstream: $XDG_STATE_HOME/herdr-core/<session>",
+            ))
+        } else {
+            home.as_ref().map(|home| {
+                (
+                    state_socket(&home.join(".local/state")),
+                    "upstream: ~/.local/state/herdr-core/<session>",
+                )
+            })
+        };
+        if let Some((path, label)) = upstream {
+            push(path, label);
+        }
+        // Labelled fallbacks (core started under another env).
+        if let Some(p) = runtime {
+            push(p, "fallback: $XDG_RUNTIME_DIR/herdr-core");
+        }
+        if let Some(x) = get("TMPDIR").filter(|v| !v.is_empty()) {
             push(
-                home.join(".local/state/herdr-core")
-                    .join(&session)
-                    .join(&sock),
+                PathBuf::from(x).join("herdr-core").join(&sock),
+                "fallback: $TMPDIR/herdr-core",
+            );
+        }
+        if termux {
+            if let Some(prefix) = &prefix {
+                push(
+                    prefix.join("tmp/herdr-core").join(&sock),
+                    "fallback: Termux $PREFIX/tmp/herdr-core",
+                );
+            }
+        }
+        if let Some(p) = run_user {
+            push(p, "fallback: /run/user/<uid>/herdr-core");
+        }
+        if let Some(state) = &xdg_state {
+            push(
+                state_socket(state),
+                "fallback: $XDG_STATE_HOME/herdr-core/<session>",
+            );
+        }
+        if let Some(home) = &home {
+            push(
+                state_socket(&home.join(".local/state")),
+                "fallback: ~/.local/state/herdr-core/<session>",
             );
         }
     }
@@ -440,13 +585,16 @@ fn connect_hc(
     timeout: Duration,
 ) -> Result<std::os::unix::net::UnixStream, String> {
     use std::os::unix::net::UnixStream;
-    validate_socket_path(path)?;
-    let stream = UnixStream::connect(path).map_err(|e| e.to_string())?;
+    // Stage-tagged errors: --debug (and the demo pane) must
+    // show *where* a found socket failed, not just that it did.
+    validate_socket_path(path).map_err(|e| format!("validate: {e}"))?;
+    let stream = UnixStream::connect(path)
+        .map_err(|e| format!("connect: {e}"))?;
     if let Some(uid) = peer_uid(&stream) {
         let euid = unsafe { libc::geteuid() };
         if uid != euid {
             return Err(format!(
-                "hc peer uid {uid} != {euid} — refusing (possible fake hc)"
+                "peer-uid: hc peer uid {uid} != {euid} — refusing (possible fake hc)"
             ));
         }
     }
@@ -473,10 +621,14 @@ fn rpc_exchange(
     timeout: Duration,
 ) -> Result<Value, String> {
     let req = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-    writeln!(stream, "{req}").map_err(|e| e.to_string())?;
+    writeln!(stream, "{req}")
+        .map_err(|e| format!("rpc {method}: write failed: {e}"))?;
     let deadline = std::time::Instant::now() + timeout;
     let line = loop {
-        match reader.read_line()? {
+        match reader
+            .read_line()
+            .map_err(|e| format!("rpc {method}: read failed: {e}"))?
+        {
             Some(line) => break line,
             None if std::time::Instant::now() >= deadline => {
                 return Err(format!("{method}: reply timed out"));
@@ -487,7 +639,8 @@ fn rpc_exchange(
     if line.trim().is_empty() {
         return Err(format!("{method}: empty reply"));
     }
-    let v: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(&line)
+        .map_err(|e| format!("rpc {method}: reply is not JSON: {e}"))?;
     if v.get("id") != Some(&json!(id)) {
         return Err(format!(
             "{method}: reply id {:?} does not match request id {id} — refusing",
@@ -523,8 +676,11 @@ fn entries_capped(result: &Value, key: &str) -> Vec<Entry> {
 fn rpc_over_socket(path: &PathBuf) -> Result<(Vec<Entry>, Vec<Entry>), String> {
     let timeout = Duration::from_millis(800);
     let mut stream = connect_hc(path, timeout)?;
-    let mut reader =
-        LineReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+    let mut reader = LineReader::new(
+        stream
+            .try_clone()
+            .map_err(|e| format!("connect: clone failed: {e}"))?,
+    );
     let terms = rpc_exchange(
         &mut stream, &mut reader, 1, "terminal.list", json!({}), timeout,
     )?;
@@ -994,21 +1150,43 @@ pub const HC_MANIFEST_URL: &str = "https://releases.herdr.dev/core/latest.json";
 fn install_hc_remedy() -> Vec<String> {
     vec![
         format!("Fix: download hc (herdr-core) from {HC_DOWNLOAD_URL}"),
-        "     and put `hc` on PATH (or beside herdr-rtui, or in".into(),
-        "     ~/.local/bin), or set \"hc_path\" in settings.json /".into(),
-        "     $HC_BIN to the hc binary, then restart herdr-rtui".into(),
+        "     and put `herdr-core`/`hc` on PATH (or in a usual".into(),
+        "     install dir), or set \"core\" (upstream) / \"hc_path\"".into(),
+        "     in settings.json to an existing herdr-core, then".into(),
+        "     restart herdr-rtui".into(),
         "     (it auto-launches hc + a shell; no --demo needed).".into(),
     ]
 }
 
-fn no_shell_output(reason: &str, remedy: &[String]) -> Vec<String> {
+fn no_shell_output(
+    reason: &str,
+    remedy: &[String],
+    diagnostic: &[String],
+) -> Vec<String> {
     let mut lines = vec![
         "(demo — no real shell: hc is not connected)".to_string(),
         reason.to_string(),
     ];
     lines.extend(remedy.iter().cloned());
+    // The probe/auto-launch trace itself, capped: a one-line
+    // reason left "existing core not found" undebuggable.
+    // Full trace (env, other sessions, binary search,
+    // captured hc output) is `herdr-rtui --debug`.
+    if !diagnostic.is_empty() {
+        lines.push("What was tried:".to_string());
+        for d in diagnostic.iter().take(12) {
+            lines.push(format!("  {d}"));
+        }
+        if diagnostic.len() > 12 {
+            lines.push(format!(
+                "  … {} more line(s) in --debug",
+                diagnostic.len() - 12
+            ));
+        }
+    }
     lines.extend([
-        "Diagnose: herdr-rtui --check".to_string(),
+        "Diagnose: herdr-rtui --debug  (full trace; --check = config + probe)"
+            .to_string(),
         "".to_string(),
         "Typing here only echoes (demo); nothing is sent to a shell.".to_string(),
         "demo$ ".to_string(),
@@ -1034,7 +1212,7 @@ fn missing_hc_snapshot(diagnostic: Vec<String>, any_socket_existed: bool) -> Sna
     };
     let mut snap = demo_snapshot(reason);
     if let Some(first) = snap.terminals.first_mut() {
-        first.output = no_shell_output(reason, &remedy);
+        first.output = no_shell_output(reason, &remedy, &diagnostic);
     }
     snap.diagnostic = diagnostic;
     snap.hc_missing = true;
@@ -1127,11 +1305,21 @@ pub struct AutoLaunch {
     /// or a bare name searched on PATH. None = $HC_BIN, else
     /// `hc` on PATH.
     pub hc_path: Option<PathBuf>,
+    /// Upstream settings.json `core` value + its source
+    /// (config.rs): the core an existing herdr-app install
+    /// chose. Discovery step after explicit hc_path/$HC_BIN.
+    pub core: Option<String>,
+    pub core_source: Option<String>,
 }
 
 impl Default for AutoLaunch {
     fn default() -> Self {
-        AutoLaunch { enabled: true, hc_path: None }
+        AutoLaunch {
+            enabled: true,
+            hc_path: None,
+            core: None,
+            core_source: None,
+        }
     }
 }
 
@@ -1157,77 +1345,472 @@ fn is_executable(path: &Path) -> bool {
 /// used as-is (must be executable); a bare name is searched on
 /// PATH (from `path_var`, `:`-separated on Unix), absolute
 /// directories only: empty/`.`/relative entries resolve against
-/// the cwd and are skipped (#103).
-fn resolve_binary(candidate: &Path, path_var: Option<&str>) -> Option<PathBuf> {
+/// the cwd and are skipped (#103). Every step is appended to
+/// `trace` so `--debug` shows the search, not just the result;
+/// PATH misses are summarized (searched/skipped counts), not
+/// one line per directory.
+fn resolve_binary_traced(
+    label: &str,
+    candidate: &Path,
+    path_var: Option<&str>,
+    trace: &mut Vec<String>,
+) -> Option<PathBuf> {
     if candidate.components().count() > 1 {
-        return is_executable(candidate).then(|| candidate.to_path_buf());
+        let ok = is_executable(candidate);
+        trace.push(format!(
+            "{label}: {} — {}",
+            candidate.display(),
+            if ok { "executable" } else { "not found or not executable" }
+        ));
+        return ok.then(|| candidate.to_path_buf());
     }
-    let path_var = path_var?;
+    let name = candidate.display();
+    let Some(path_var) = path_var else {
+        trace.push(format!("{label}: `{name}` on PATH — PATH is unset"));
+        return None;
+    };
     #[cfg(unix)]
     let sep = ':';
     #[cfg(not(unix))]
     let sep = ';';
-    for dir in path_var.split(sep).filter(|d| Path::new(d).is_absolute()) {
+    let mut searched = 0usize;
+    let mut skipped = 0usize;
+    for dir in path_var.split(sep) {
+        if !Path::new(dir).is_absolute() {
+            skipped += 1;
+            continue;
+        }
+        searched += 1;
         let p = PathBuf::from(dir).join(candidate);
         if is_executable(&p) {
+            trace.push(format!(
+                "{label}: `{name}` on PATH — found {}",
+                p.display()
+            ));
             return Some(p);
         }
     }
+    trace.push(format!(
+        "{label}: `{name}` on PATH — not found \
+         ({searched} absolute dir(s) searched, {skipped} relative/empty skipped)"
+    ));
     None
 }
 
-/// Find the hc binary: configured `hc_path`, else $HC_BIN, else
-/// `hc` on PATH. An explicit-but-missing hc_path/$HC_BIN does
-/// not silently fall through to a different binary — the user
-/// named that one, so report not-found and let them fix it.
-pub fn find_hc_binary(configured: Option<&Path>) -> Option<PathBuf> {
+/// Result of the hc binary search plus its trace (`--debug`).
+#[derive(Debug, Clone)]
+pub struct BinarySearch {
+    pub found: Option<PathBuf>,
+    pub trace: Vec<String>,
+}
+
+/// Find the hc binary, upstream herdr-app order with rtui
+/// extensions labelled in the trace: hc_path, $HC_BIN,
+/// settings `core`, HERDR_CORE_DIRS, PATH + usual dirs,
+/// beside-exe bundled, login-shell PATH. An explicit-but-
+/// missing hc_path/$HC_BIN does not fall through — the user
+/// named that one; upstream `core` does fall through.
+/// The trace is the same search, narrated; there is no second
+/// implementation for `--debug` to drift from.
+pub fn find_hc_binary_traced(
+    configured: Option<&Path>,
+    core: Option<&str>,
+    core_source: Option<&str>,
+) -> BinarySearch {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()));
-    find_hc_binary_from(configured, &|v| std::env::var(v).ok(), exe_dir.as_deref())
+    find_hc_binary_trace_from(
+        configured,
+        core,
+        core_source,
+        &|v| std::env::var(v).ok(),
+        exe_dir.as_deref(),
+        &login_shell_path_cached,
+    )
 }
 
+pub fn find_hc_binary(
+    configured: Option<&Path>,
+    core: Option<&str>,
+) -> Option<PathBuf> {
+    find_hc_binary_traced(configured, core, None).found
+}
+
+#[cfg(test)]
 fn find_hc_binary_from(
     configured: Option<&Path>,
     get: &dyn Fn(&str) -> Option<String>,
     exe_dir: Option<&Path>,
 ) -> Option<PathBuf> {
+    find_hc_binary_trace_from(configured, None, None, get, exe_dir, &|| None)
+        .found
+}
+
+/// `hc X.Y.Z` if this binary is herdr-core and runs
+/// (upstream core_bin::version: some window managers ship an
+/// unrelated `hc`). Bounded: upstream has no timeout here;
+/// rtui caps it so discovery cannot hang startup.
+pub fn hc_version(bin: &Path) -> Option<String> {
+    let outcome = run_hc_command_outcome(
+        bin,
+        &["--version".to_string()],
+        None,
+        None,
+        Duration::from_secs(2),
+    );
+    let text = outcome.stdout.trim().to_string();
+    (outcome.ok && text.starts_with("hc ")).then_some(text)
+}
+
+/// Expand a leading `~/` against HOME (upstream expand()).
+fn expand_tilde(p: &str, home: Option<&Path>) -> PathBuf {
+    match (p.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(p),
+    }
+}
+
+/// File names tried in each directory, upstream order:
+/// `herdr-core` before `hc` (core_bin::names).
+fn core_names(dir: &Path) -> [PathBuf; 2] {
+    let exe = std::env::consts::EXE_SUFFIX;
+    [
+        dir.join(format!("herdr-core{exe}")),
+        dir.join(format!("hc{exe}")),
+    ]
+}
+
+/// Where herdr-core gets installed (upstream
+/// core_bin::usual_dirs): its own installer and Herdr 1.x's
+/// (~/.local/bin), Homebrew, mise, Nix, cargo; macOS bundle
+/// dirs; Windows Programs dir. Home-based entries need an
+/// absolute HOME (#103); system dirs are always listed.
+fn usual_dirs(home: Option<&Path>, get: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    if cfg!(windows) {
+        let local = get("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| home.map(|h| h.join("AppData/Local")));
+        let mut dirs = Vec::new();
+        if let Some(local) = local {
+            dirs.push(local.join("Programs/herdr-core"));
+        }
+        if let Some(home) = home {
+            dirs.push(home.join(".cargo/bin"));
+        }
+        return dirs;
+    }
+    let mut dirs = Vec::new();
+    if let Some(home) = home {
+        dirs.push(home.join(".local/bin"));
+    }
+    dirs.push(PathBuf::from("/opt/homebrew/bin"));
+    dirs.push(PathBuf::from("/usr/local/bin"));
+    if let Some(home) = home {
+        dirs.push(home.join(".local/share/mise/shims"));
+        dirs.push(home.join(".nix-profile/bin"));
+    }
+    dirs.push(PathBuf::from("/run/current-system/sw/bin"));
+    if let Some(home) = home {
+        dirs.push(home.join(".cargo/bin"));
+        if cfg!(target_os = "macos") {
+            dirs.push(home.join(".local/share/herdr-core/current/Contents/MacOS"));
+            // Older installers placed the bundle directly in herdr-core.
+            dirs.push(home.join(".local/share/herdr-core/Herdr Core.app/Contents/MacOS"));
+        }
+    }
+    dirs
+}
+
+/// First candidate in `dirs` (upstream names per dir) that is
+/// a file and answers `--version` as hc. Existing-but-wrong
+/// candidates are traced individually; misses are summarized
+/// by the caller.
+fn pick_in_dirs(
+    label: &str,
+    dirs: &[PathBuf],
+    trace: &mut Vec<String>,
+) -> Option<PathBuf> {
+    for dir in dirs {
+        for candidate in core_names(dir) {
+            if !candidate.is_file() {
+                continue;
+            }
+            match hc_version(&candidate) {
+                Some(version) => {
+                    trace.push(format!(
+                        "{label}: {} — {version}",
+                        candidate.display()
+                    ));
+                    return Some(candidate);
+                }
+                None => trace.push(format!(
+                    "{label}: {} — exists but --version does not say `hc …` (skipped)",
+                    candidate.display()
+                )),
+            }
+        }
+    }
+    None
+}
+
+/// Absolute dirs on a PATH-like value; relative/empty entries
+/// are cwd-relative and skipped (#103, deliberate divergence
+/// from upstream split_paths).
+fn absolute_dirs(path_var: &str) -> (Vec<PathBuf>, usize) {
+    #[cfg(unix)]
+    let sep = ':';
+    #[cfg(not(unix))]
+    let sep = ';';
+    let mut dirs = Vec::new();
+    let mut skipped = 0usize;
+    for dir in path_var.split(sep) {
+        if Path::new(dir).is_absolute() {
+            dirs.push(PathBuf::from(dir));
+        } else {
+            skipped += 1;
+        }
+    }
+    (dirs, skipped)
+}
+
+/// The PATH inside the login-shell probe's frame (upstream
+/// login_path_answer): a chatty profile prints around it,
+/// and a shell that doesn't speak sh answers an error,
+/// nothing, or `$PATH` literally.
+fn login_path_answer(out: &str) -> Option<String> {
+    let (_, rest) = out.split_once("herdr-path[")?;
+    let (path, _) = rest.rsplit_once("]herdr-path")?;
+    (!path.is_empty() && path != "$PATH").then(|| path.to_string())
+}
+
+/// The PATH the person's login shell sets up, or None if it
+/// doesn't answer quickly (upstream login_shell_path, 3 s
+/// cap). A GUI/launcher-started process doesn't inherit it.
+/// rtui divergence: $SHELL must be absolute (#103), else
+/// /bin/sh; upstream runs $SHELL as-is.
+fn login_shell_path_from(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    if cfg!(windows) {
+        return None;
+    }
+    let shell = get("SHELL")
+        .filter(|v| Path::new(v.trim()).is_absolute())
+        .unwrap_or_else(|| "/bin/sh".into());
+    let outcome = run_hc_command_outcome(
+        Path::new(shell.trim()),
+        &[
+            "-lc".to_string(),
+            "printf 'herdr-path[%s]herdr-path' \"$PATH\"".to_string(),
+        ],
+        None,
+        None,
+        Duration::from_secs(3),
+    );
+    if !outcome.ok {
+        return None;
+    }
+    login_path_answer(&outcome.stdout)
+}
+
+/// Login-shell PATH, probed at most once per process
+/// (discovery runs on --check, TUI startup, new-terminal).
+fn login_shell_path_cached() -> Option<String> {
+    static CACHE: std::sync::OnceLock<Option<String>> =
+        std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| login_shell_path_from(&|v| std::env::var(v).ok()))
+        .clone()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn find_hc_binary_trace_from(
+    configured: Option<&Path>,
+    core: Option<&str>,
+    core_source: Option<&str>,
+    get: &dyn Fn(&str) -> Option<String>,
+    exe_dir: Option<&Path>,
+    login_path: &dyn Fn() -> Option<String>,
+) -> BinarySearch {
+    // Discovery follows upstream herdr-app core_bin::find_host
+    // (pinned in docs/upstream-alignment.md), with rtui
+    // extensions first/last and labelled as such:
+    //   0. hc_path / $HC_BIN (rtui extension, explicit: no
+    //      fall-through when unusable)
+    //   1. settings.json `core` (upstream; falls through)
+    //   2. HERDR_CORE_DIRS (upstream test override: replaces
+    //      PATH/usual/login-shell)
+    //   3. quick places: PATH dirs, then usual install dirs
+    //      (upstream; per dir herdr-core before hc, and a
+    //      candidate counts only if --version says `hc …`)
+    //   4. beside herdr-rtui (rtui bundled core, #127)
+    //   5. login-shell PATH (upstream, slow: only if quick
+    //      places have none)
     let path_var = get("PATH");
+    let home = get("HOME")
+        .filter(|v| Path::new(v).is_absolute())
+        .map(PathBuf::from);
+    let mut trace = Vec::new();
+    let done = |found: Option<PathBuf>, trace: Vec<String>| BinarySearch {
+        found,
+        trace,
+    };
     if let Some(p) = configured {
-        return resolve_binary(p, path_var.as_deref());
+        let found = resolve_binary_traced(
+            "hc_path (settings/--hc-path, rtui extension)",
+            p,
+            path_var.as_deref(),
+            &mut trace,
+        );
+        if found.is_none() {
+            trace.push(
+                "hc_path is set but unusable — not falling through \
+                 (fix or unset it)"
+                    .into(),
+            );
+        }
+        return done(found, trace);
     }
+    trace.push("hc_path (settings/--hc-path, rtui extension): not set".into());
     if let Some(p) = get("HC_BIN").filter(|v| !v.is_empty()) {
-        return resolve_binary(Path::new(&p), path_var.as_deref());
+        let found =
+            resolve_binary_traced("$HC_BIN", Path::new(&p), path_var.as_deref(), &mut trace);
+        if found.is_none() {
+            trace.push(
+                "$HC_BIN is set but unusable — not falling through \
+                 (fix or unset it)"
+                    .into(),
+            );
+        }
+        return done(found, trace);
     }
-    if let Some(found) = resolve_binary(Path::new("hc"), path_var.as_deref()) {
-        return Some(found);
+    trace.push("$HC_BIN: not set".into());
+
+    // 1. Upstream settings `core`.
+    match core.filter(|c| !c.trim().is_empty()) {
+        Some(core) => {
+            let candidate = expand_tilde(core.trim(), home.as_deref());
+            let label = format!(
+                "core setting ({})",
+                core_source.unwrap_or("settings.json")
+            );
+            if candidate.is_file() {
+                match hc_version(&candidate) {
+                    Some(version) => {
+                        trace.push(format!(
+                            "{label}: {} — {version}",
+                            candidate.display()
+                        ));
+                        return done(Some(candidate), trace);
+                    }
+                    None => trace.push(format!(
+                        "{label}: {} — exists but --version does not say `hc …`; \
+                         falling through (upstream behavior)",
+                        candidate.display()
+                    )),
+                }
+            } else {
+                trace.push(format!(
+                    "{label}: {} — not found; falling through (upstream behavior)",
+                    candidate.display()
+                ));
+            }
+        }
+        None => trace.push("core setting (settings.json): not set".into()),
     }
-    // #123: upstream installs the binary as `herdr-core` on
-    // PATH (not renamed to `hc`); accept that name on PATH
-    // too, else auto-launch misses an installed core and the
-    // TUI silently lands in demo.
-    if let Some(found) =
-        resolve_binary(Path::new("herdr-core"), path_var.as_deref())
-    {
-        return Some(found);
+
+    // Beside-exe bundled core (rtui extension), checked after
+    // the upstream places it must not shadow, and as the only
+    // fallback when HERDR_CORE_DIRS replaces them.
+    let beside_exe = |trace: &mut Vec<String>| -> Option<PathBuf> {
+        match exe_dir {
+            Some(dir) => {
+                let found =
+                    pick_in_dirs("beside herdr-rtui (bundled, rtui extension)", &[dir.to_path_buf()], trace);
+                if found.is_none() {
+                    trace.push(format!(
+                        "beside herdr-rtui (bundled, rtui extension): no hc in {}",
+                        dir.display()
+                    ));
+                }
+                found
+            }
+            None => {
+                trace.push("beside herdr-rtui: exe dir unknown".into());
+                None
+            }
+        }
+    };
+
+    // 2. HERDR_CORE_DIRS replaces PATH/usual/login (upstream).
+    if let Some(dirs_var) = get("HERDR_CORE_DIRS") {
+        let (dirs, skipped) = absolute_dirs(&dirs_var);
+        trace.push(format!(
+            "HERDR_CORE_DIRS: {} dir(s) (replaces PATH/usual/login-shell; \
+             {skipped} relative/empty skipped)",
+            dirs.len()
+        ));
+        if let Some(found) = pick_in_dirs("HERDR_CORE_DIRS", &dirs, &mut trace) {
+            return done(Some(found), trace);
+        }
+        trace.push("HERDR_CORE_DIRS: no usable hc".into());
+        let found = beside_exe(&mut trace);
+        return done(found, trace);
     }
-    // #112 fresh install: hc downloaded beside herdr-rtui, or
-    // to ~/.local/bin (often not on PATH in a fresh shell),
-    // must still auto-launch instead of landing in demo.
-    // Deliberately NOT ./hc in the cwd (untrusted directory).
-    // A relative HOME is cwd-relative too: absolute only (#103).
-    // The upstream tarball ships the binary as `herdr-core`,
-    // not `hc` (#112) — accept both names in both places.
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(dir) = exe_dir {
-        candidates.push(dir.join("hc"));
-        candidates.push(dir.join("herdr-core"));
+    trace.push("HERDR_CORE_DIRS: not set".into());
+
+    // 3. Quick places: PATH, then usual install dirs.
+    let (path_dirs, skipped) = match &path_var {
+        Some(p) => absolute_dirs(p),
+        None => (Vec::new(), 0),
+    };
+    trace.push(format!(
+        "PATH: {} absolute dir(s) searched ({skipped} relative/empty skipped)",
+        path_dirs.len()
+    ));
+    if let Some(found) = pick_in_dirs("PATH", &path_dirs, &mut trace) {
+        return done(Some(found), trace);
     }
-    if let Some(home) = get("HOME").filter(|v| Path::new(v).is_absolute()) {
-        candidates.push(PathBuf::from(&home).join(".local/bin/hc"));
-        candidates.push(PathBuf::from(home).join(".local/bin/herdr-core"));
+    trace.push("PATH: no usable hc".into());
+    let usual = usual_dirs(home.as_deref(), get);
+    trace.push(format!(
+        "usual install dirs: {}",
+        usual
+            .iter()
+            .map(|d| d.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
+    if let Some(found) = pick_in_dirs("usual dirs", &usual, &mut trace) {
+        return done(Some(found), trace);
     }
-    candidates.into_iter().find(|p| is_executable(p))
+    trace.push("usual install dirs: no usable hc".into());
+
+    // 4. Bundled beside rtui.
+    if let Some(found) = beside_exe(&mut trace) {
+        return done(Some(found), trace);
+    }
+
+    // 5. Login-shell PATH (slow; only when quick places miss).
+    match login_path() {
+        Some(login) => {
+            let (dirs, skipped) = absolute_dirs(&login);
+            trace.push(format!(
+                "login-shell PATH: {} absolute dir(s) searched \
+                 ({skipped} relative/empty skipped)",
+                dirs.len()
+            ));
+            if let Some(found) =
+                pick_in_dirs("login-shell PATH", &dirs, &mut trace)
+            {
+                return done(Some(found), trace);
+            }
+            trace.push("login-shell PATH: no usable hc".into());
+        }
+        None => trace.push(
+            "login-shell PATH: no answer within 3s (or Windows)".into(),
+        ),
+    }
+    done(None, trace)
 }
 
 /// The shell for the default terminal: SHELL when it is an
@@ -1284,17 +1867,19 @@ fn new_terminal_on_args(name: &str, machine: &str) -> Vec<String> {
 /// caller re-snapshots and selects the new terminal.
 pub fn spawn_terminal(
     hc_path: Option<&Path>,
+    core: Option<&str>,
     socket_override: Option<&Path>,
     session_override: Option<&str>,
     name: &str,
 ) -> Result<(), String> {
-    spawn_terminal_on(hc_path, socket_override, session_override, name, None)
+    spawn_terminal_on(hc_path, core, socket_override, session_override, name, None)
 }
 
 /// Spawn a shell terminal, optionally on a selected machine
 /// (#71: `hc run --bg --name <name> --on <machine>`).
 pub fn spawn_terminal_on(
     hc_path: Option<&Path>,
+    core: Option<&str>,
     socket_override: Option<&Path>,
     session_override: Option<&str>,
     name: &str,
@@ -1309,13 +1894,13 @@ pub fn spawn_terminal_on(
     }
     #[cfg(not(unix))]
     {
-        let _ = (hc_path, socket_override, session_override, name, machine);
+        let _ = (hc_path, core, socket_override, session_override, name, machine);
         Err("no verified hc transport on this platform".into())
     }
     #[cfg(unix)]
     {
-        let binary = find_hc_binary(hc_path).ok_or_else(|| {
-            "no hc binary found (checked hc_path, $HC_BIN, PATH for hc/herdr-core, beside herdr-rtui, ~/.local/bin) — install hc or set hc_path"
+        let binary = find_hc_binary(hc_path, core).ok_or_else(|| {
+            "no hc binary found (checked hc_path, $HC_BIN, core setting, PATH + usual install dirs, beside herdr-rtui, login-shell PATH) — install hc or set hc_path/core; run herdr-rtui --debug for the trace"
                 .to_string()
         })?;
         let args = match machine {
@@ -1356,20 +1941,127 @@ fn should_auto_launch(
     !force_demo && enabled && !snap.live && snap.hc_missing && !attempted
 }
 
+/// Captured result of running the hc binary: exit outcome
+/// plus bounded stdout/stderr excerpts. The output used to
+/// be discarded (`Stdio::null`), so an auto-launch failure
+/// showed only an exit status — undebuggable when a core
+/// was already running under another app.
+#[derive(Debug, Clone)]
+pub struct HcCommandOutcome {
+    pub ok: bool,
+    /// "exited with exit status: 3" / "did not exit within
+    /// 5s (killed)" / "could not run …: …".
+    pub detail: String,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl HcCommandOutcome {
+    /// One-line error for status/pane text: detail plus the
+    /// first stderr (else stdout) excerpt, when there is one.
+    fn error_line(&self, binary: &Path) -> String {
+        let excerpt = output_excerpt(if self.stderr.trim().is_empty() {
+            &self.stdout
+        } else {
+            &self.stderr
+        });
+        if excerpt.is_empty() {
+            format!("{} {}", binary.display(), self.detail)
+        } else {
+            format!("{} {}: {excerpt}", binary.display(), self.detail)
+        }
+    }
+}
+
+/// First lines of captured output, flattened and capped for
+/// one-line status text. Full bounded capture is in --debug.
+fn output_excerpt(text: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        parts.push(line);
+        if parts.len() >= 3 {
+            break;
+        }
+    }
+    truncate_chars(&parts.join(" | "), 300)
+}
+
+/// Per-stream capture cap. Draining continues past the cap
+/// (discarding) so a chatty hc never blocks on a full pipe.
+const HC_OUTPUT_CAP: usize = 8 * 1024;
+
+type CapturedOutput = std::sync::Arc<std::sync::Mutex<(Vec<u8>, usize)>>;
+
+/// Drain a pipe into a shared bounded buffer. The buffer is
+/// readable before EOF: a daemon grandchild inheriting the
+/// pipe keeps it open after hc exits, and what hc already
+/// printed (the failure reason) must not be lost waiting
+/// for an EOF that may never come. Draining continues past
+/// the cap (discarding) so the writer never blocks.
+fn drain_capped<R: std::io::Read + Send + 'static>(
+    mut reader: R,
+) -> CapturedOutput {
+    let captured: CapturedOutput = Default::default();
+    let sink = captured.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let mut guard =
+                        sink.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.1 += n;
+                    if guard.0.len() < HC_OUTPUT_CAP {
+                        let take =
+                            (HC_OUTPUT_CAP - guard.0.len()).min(n);
+                        guard.0.extend_from_slice(&buf[..take]);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    captured
+}
+
+fn captured_text(captured: &CapturedOutput) -> String {
+    let guard = captured.lock().unwrap_or_else(|e| e.into_inner());
+    let mut text = String::from_utf8_lossy(&guard.0).into_owned();
+    if guard.1 > guard.0.len() {
+        text.push_str(&format!(
+            "\n… [truncated: {} bytes total, first {} kept]",
+            guard.1,
+            guard.0.len()
+        ));
+    }
+    text
+}
+
 /// Run `hc run --bg --name shell <shell>` and wait for it to
 /// exit, bounded by `wait` (kill on timeout — startup must
 /// never hang). Session/socket overrides are passed as
 /// $HC_SESSION/$HC_SOCKET so the launched core is the one the
-/// probe is looking for. Output is discarded; the exit status
-/// is the diagnostic.
+/// probe is looking for. Stdout/stderr are captured (bounded,
+/// drained on threads). A daemon grandchild may inherit the
+/// pipes and hold them open after hc exits, so capture is
+/// collected with a short grace timeout, never joined
+/// unconditionally — the drain threads keep discarding past
+/// the cap so the daemon cannot block on a full pipe.
 fn run_hc_launch(
     binary: &Path,
     shell: &str,
     socket_override: Option<&Path>,
     session_override: Option<&str>,
     wait: Duration,
-) -> Result<(), String> {
-    run_hc_command(binary, &launch_args(shell), socket_override, session_override, wait)
+) -> HcCommandOutcome {
+    run_hc_command_outcome(
+        binary,
+        &launch_args(shell),
+        socket_override,
+        session_override,
+        wait,
+    )
 }
 
 fn run_hc_command(
@@ -1379,44 +2071,80 @@ fn run_hc_command(
     session_override: Option<&str>,
     wait: Duration,
 ) -> Result<(), String> {
-    let mut cmd = std::process::Command::new(binary);
-    cmd.args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+    let outcome =
+        run_hc_command_outcome(binary, args, socket_override, session_override, wait);
+    if outcome.ok {
+        Ok(())
+    } else {
+        Err(outcome.error_line(binary))
+    }
+}
+
+fn run_hc_command_outcome(
+    binary: &Path,
+    args: &[String],
+    socket_override: Option<&Path>,
+    session_override: Option<&str>,
+    wait: Duration,
+) -> HcCommandOutcome {
+    let fail = |detail: String| HcCommandOutcome {
+        ok: false,
+        detail,
+        stdout: String::new(),
+        stderr: String::new(),
+    };
     if let Some(session) = session_override {
         if !valid_session_name(session) {
-            return Err(format!(
+            return fail(format!(
                 "session name {session:?} rejected (allowed: [A-Za-z0-9][A-Za-z0-9._-]*, max 64)"
             ));
         }
+    }
+    let mut cmd = std::process::Command::new(binary);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if let Some(session) = session_override {
         cmd.env("HC_SESSION", session);
     }
     if let Some(socket) = socket_override {
         cmd.env("HC_SOCKET", socket);
     }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("could not run {}: {e}", binary.display()))?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => return fail(format!("could not run: {e}")),
+    };
+    let stdout_cap = child.stdout.take().map(drain_capped);
+    let stderr_cap = child.stderr.take().map(drain_capped);
     let deadline = std::time::Instant::now() + wait;
-    loop {
+    let (ok, detail) = loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(status)) => {
-                return Err(format!("{} exited with {status}", binary.display()))
+                break (status.success(), format!("exited with {status}"));
             }
             Ok(None) if std::time::Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "{} did not exit within {}s (killed)",
-                    binary.display(),
-                    wait.as_secs()
-                ));
+                break (
+                    false,
+                    format!("did not exit within {}s (killed)", wait.as_secs()),
+                );
             }
             Ok(None) => std::thread::sleep(AUTO_LAUNCH_POLL),
-            Err(e) => return Err(format!("waiting for {}: {e}", binary.display())),
+            Err(e) => break (false, format!("waiting failed: {e}")),
         }
+    };
+    // Short grace for the drain threads to flush what the
+    // child printed; a daemon holding the pipes must not
+    // hang startup, and the shared buffer keeps whatever
+    // arrived (see drain_capped).
+    std::thread::sleep(Duration::from_millis(50));
+    HcCommandOutcome {
+        ok,
+        detail,
+        stdout: stdout_cap.as_ref().map(captured_text).unwrap_or_default(),
+        stderr: stderr_cap.as_ref().map(captured_text).unwrap_or_default(),
     }
 }
 
@@ -1428,7 +2156,8 @@ fn auto_launch_demo(mut diagnostic: Vec<String>, note: String, reason: String) -
     let mut snap = demo_snapshot(&reason);
     // #90: remedy in the pane the user is trying to type in.
     if let Some(first) = snap.terminals.first_mut() {
-        first.output = no_shell_output(&reason, &install_hc_remedy());
+        first.output =
+            no_shell_output(&reason, &install_hc_remedy(), &diagnostic);
     }
     snap.diagnostic = diagnostic;
     snap.hc_missing = true;
@@ -1483,7 +2212,7 @@ fn snapshot_with_auto_launch_wait(
     }
     #[cfg(unix)]
     {
-        let Some(binary) = find_hc_binary(auto.hc_path.as_deref()) else {
+        let Some(binary) = find_hc_binary(auto.hc_path.as_deref(), auto.core.as_deref()) else {
             let named = auto
                 .hc_path
                 .as_ref()
@@ -1491,7 +2220,7 @@ fn snapshot_with_auto_launch_wait(
                 .unwrap_or_default();
             return auto_launch_demo(
                 snap.diagnostic,
-                format!("auto-launch: no hc binary found{named} (checked hc_path, $HC_BIN, PATH for hc/herdr-core, beside herdr-rtui, ~/.local/bin)"),
+                format!("auto-launch: no hc binary found{named} (checked hc_path, $HC_BIN, core setting, PATH + usual dirs, beside herdr-rtui, login-shell PATH; herdr-rtui --debug shows the trace)"),
                 "hc not found — install hc, or set hc_path / $HC_BIN".into(),
             );
         };
@@ -1501,9 +2230,10 @@ fn snapshot_with_auto_launch_wait(
             binary.display(),
             launch_args(&shell).join(" ")
         );
-        if let Err(e) =
-            run_hc_launch(&binary, &shell, socket_override, session_override, wait)
-        {
+        let outcome =
+            run_hc_launch(&binary, &shell, socket_override, session_override, wait);
+        if !outcome.ok {
+            let e = outcome.error_line(&binary);
             return auto_launch_demo(
                 snap.diagnostic,
                 format!("{launch_note} — failed: {e}"),
@@ -1536,6 +2266,597 @@ fn snapshot_with_auto_launch_wait(
     }
 }
 
+
+/// One-line stat summary for a socket candidate (`--debug`):
+/// existence, file type, owner uid, mode, and the parent
+/// dir's owner/mode — the exact inputs socket validation
+/// (#81) judges, so a refusal can be read off the trace.
+fn socket_stat_line(path: &Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+        match std::fs::symlink_metadata(path) {
+            Err(e) => format!("{} — not found ({e})", path.display()),
+            Ok(md) => {
+                let ft = md.file_type();
+                let kind = if ft.is_socket() {
+                    "socket"
+                } else if ft.is_symlink() {
+                    "symlink"
+                } else if ft.is_dir() {
+                    "directory"
+                } else if ft.is_file() {
+                    "regular file"
+                } else {
+                    "other"
+                };
+                let parent = path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .and_then(|p| {
+                        std::fs::metadata(p).ok().map(|pmd| {
+                            format!(
+                                ", parent {} uid {} mode {:04o}",
+                                p.display(),
+                                pmd.uid(),
+                                pmd.permissions().mode() & 0o7777
+                            )
+                        })
+                    })
+                    .unwrap_or_default();
+                format!(
+                    "{} — exists, {kind}, uid {}, mode {:04o}{parent}",
+                    path.display(),
+                    md.uid(),
+                    md.permissions().mode() & 0o7777
+                )
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if path.exists() {
+            format!("{} — exists", path.display())
+        } else {
+            format!("{} — not found", path.display())
+        }
+    }
+}
+
+/// Probe one existing socket path; returns the trace line and,
+/// when it answers, its terminals/machines. Stage-tagged
+/// errors come from connect_hc/rpc_exchange.
+#[cfg(unix)]
+fn probe_socket_line(
+    path: &Path,
+) -> (String, Option<(Vec<Entry>, Vec<Entry>)>) {
+    match rpc_over_socket(&path.to_path_buf()) {
+        Ok((terminals, machines)) => (
+            format!(
+                "probe: connected ({} terminal(s), {} machine(s))",
+                terminals.len(),
+                machines.len()
+            ),
+            Some((terminals, machines)),
+        ),
+        Err(e) => (format!("probe: failed at {e}"), None),
+    }
+}
+
+/// Directories where a herdr-core socket can live, for the
+/// other-session scan: runtime dirs hold `<session>.sock`
+/// directly; the state root holds `<session>/<session>.sock`.
+fn known_core_dirs_from(
+    get: &dyn Fn(&str) -> Option<String>,
+    uid: Option<&str>,
+) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut push = |p: PathBuf| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    #[cfg(unix)]
+    {
+        if let Some(x) = get("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+            push(PathBuf::from(x).join("herdr-core"));
+        }
+        if let Some(x) = get("TMPDIR").filter(|v| !v.is_empty()) {
+            push(PathBuf::from(x).join("herdr-core"));
+        }
+        let prefix = get("PREFIX").filter(|v| !v.is_empty()).map(PathBuf::from);
+        let termux = prefix.as_deref().is_some_and(|p| {
+            p.components().any(|c| c.as_os_str() == "com.termux")
+                || p.ends_with("files/usr")
+        });
+        if termux {
+            if let Some(prefix) = &prefix {
+                push(prefix.join("tmp/herdr-core"));
+            }
+        } else if let Some(uid) = uid {
+            push(PathBuf::from(format!("/run/user/{uid}")).join("herdr-core"));
+        }
+        let home = get("HOME")
+            .filter(|v| Path::new(v).is_absolute())
+            .map(PathBuf::from)
+            .or_else(|| {
+                prefix
+                    .as_deref()
+                    .filter(|_| termux)
+                    .and_then(|p| p.parent().map(|parent| parent.join("home")))
+                    .filter(|p| p.is_absolute())
+            });
+        if let Some(state) = get("XDG_STATE_HOME")
+            .filter(|v| Path::new(v).is_absolute())
+        {
+            push(PathBuf::from(state).join("herdr-core"));
+        }
+        if let Some(home) = home {
+            push(home.join(".local/state/herdr-core"));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (get, uid);
+    out
+}
+
+/// Other-session sockets found by the scan, with trace lines.
+/// Report-only: rtui does not auto-connect to a different
+/// session — that decision needs the trace from a machine
+/// where an existing core (e.g. herdr-app's) was missed.
+pub struct OtherSessions {
+    pub lines: Vec<String>,
+    pub live: Vec<PathBuf>,
+}
+
+fn scan_other_sessions_from(
+    get: &dyn Fn(&str) -> Option<String>,
+    uid: Option<&str>,
+    exclude: &[PathBuf],
+    probe: bool,
+) -> OtherSessions {
+    const MAX_SCANNED: usize = 32;
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut dir_lines: Vec<String> = Vec::new();
+    for dir in known_core_dirs_from(get, uid) {
+        match std::fs::read_dir(&dir) {
+            Err(e) => dir_lines.push(format!("scan {} — {e}", dir.display())),
+            Ok(entries) => {
+                let mut paths: Vec<PathBuf> = Vec::new();
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    // Skip holder sockets
+                    // (<session>.holder.<rand>.sock): not a
+                    // client endpoint, probing is noise.
+                    if name.ends_with(".sock") && !name.contains(".holder.") {
+                        paths.push(path);
+                    } else if path.is_dir() {
+                        // State layout: <session>/<session>.sock;
+                        // list any *.sock inside, capped by the
+                        // overall scan cap below.
+                        if let Ok(inner) = std::fs::read_dir(&path) {
+                            for inner in inner.flatten() {
+                                let inner_name = inner
+                                    .file_name()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                if inner_name.ends_with(".sock")
+                                    && !inner_name.contains(".holder.")
+                                {
+                                    paths.push(inner.path());
+                                }
+                            }
+                        }
+                    }
+                }
+                paths.sort();
+                let fresh: Vec<PathBuf> = paths
+                    .into_iter()
+                    .filter(|p| !exclude.contains(p) && !found.contains(p))
+                    .collect();
+                dir_lines.push(format!(
+                    "scan {} — {} other socket(s)",
+                    dir.display(),
+                    fresh.len()
+                ));
+                found.extend(fresh);
+            }
+        }
+    }
+    let mut lines = dir_lines;
+    let mut live = Vec::new();
+    let total = found.len();
+    for path in found.into_iter().take(MAX_SCANNED) {
+        lines.push(format!("  {}", socket_stat_line(&path)));
+        if probe {
+            #[cfg(unix)]
+            {
+                let (line, answered) = probe_socket_line(&path);
+                lines.push(format!("    {line}"));
+                if answered.is_some() {
+                    live.push(path);
+                }
+            }
+            #[cfg(not(unix))]
+            lines.push("    probe: skipped (no verified transport)".into());
+        }
+    }
+    if total > MAX_SCANNED {
+        lines.push(format!(
+            "  … {} more socket(s) not probed (scan cap {MAX_SCANNED})",
+            total - MAX_SCANNED
+        ));
+    }
+    OtherSessions { lines, live }
+}
+
+/// `--debug` result: trace lines plus the snapshot the TUI
+/// would have started from (live, or labelled demo).
+pub struct HcDebug {
+    pub lines: Vec<String>,
+    pub snapshot: Snapshot,
+    /// Live other-session sockets found by the scan
+    /// (report-only; also named in the verdict/next step).
+    #[allow(dead_code)]
+    pub other_live: Vec<PathBuf>,
+}
+
+pub fn debug_hc(
+    force_demo: bool,
+    socket_override: Option<&Path>,
+    session_override: Option<&str>,
+    auto: &AutoLaunch,
+) -> HcDebug {
+    #[cfg(unix)]
+    let uid = std::fs::read_to_string("/proc/self/status").ok().and_then(|status| {
+        status
+            .lines()
+            .find(|l| l.starts_with("Uid:"))
+            .and_then(|l| l.split_whitespace().nth(1).map(str::to_string))
+    });
+    #[cfg(not(unix))]
+    let uid: Option<String> = None;
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    debug_hc_from(
+        force_demo,
+        socket_override,
+        session_override,
+        auto,
+        &|v| std::env::var(v).ok(),
+        uid.as_deref(),
+        exe_dir.as_deref(),
+        AUTO_LAUNCH_WAIT,
+        &login_shell_path_cached,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn debug_hc_from(
+    force_demo: bool,
+    socket_override: Option<&Path>,
+    session_override: Option<&str>,
+    auto: &AutoLaunch,
+    get: &dyn Fn(&str) -> Option<String>,
+    uid: Option<&str>,
+    exe_dir: Option<&Path>,
+    wait: Duration,
+    login_path: &dyn Fn() -> Option<String>,
+) -> HcDebug {
+    let mut lines: Vec<String> = Vec::new();
+    let session = session_override
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            get("HC_SESSION")
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "default".into())
+        });
+    lines.push(format!("effective session: {session:?}"));
+    if !valid_session_name(&session) {
+        lines.push(
+            "session name rejected (allowed: [A-Za-z0-9][A-Za-z0-9._-]*, \
+             max 64) — derived socket paths skipped"
+                .into(),
+        );
+    }
+
+    // --- socket candidates, probed in order (single probe:
+    // the snapshot below is built from these results) ---
+    let traced =
+        socket_candidates_traced_from(socket_override, session_override, get, uid);
+    let candidates: Vec<PathBuf> =
+        traced.iter().map(|(p, _)| p.clone()).collect();
+    lines.push("socket candidates (probe order):".into());
+    if candidates.is_empty() {
+        lines.push(
+            "  (none — no override and no HOME/XDG_RUNTIME_DIR/TMPDIR)"
+                .into(),
+        );
+    }
+    let mut diagnostic: Vec<String> = Vec::new();
+    let mut any_existed = false;
+    let mut live_snapshot: Option<Snapshot> = None;
+    for (i, (path, label)) in traced.iter().enumerate() {
+        lines.push(format!(
+            "  {}. [{}] {}",
+            i + 1,
+            label,
+            socket_stat_line(path)
+        ));
+        if force_demo {
+            lines.push("     probe: skipped (--demo)".into());
+            continue;
+        }
+        if !path.exists() {
+            diagnostic.push(format!("{} — not found", path.display()));
+            continue;
+        }
+        any_existed = true;
+        #[cfg(unix)]
+        {
+            let (line, answered) = probe_socket_line(path);
+            lines.push(format!("     {line}"));
+            match answered {
+                Some((terminals, machines)) => {
+                    diagnostic
+                        .push(format!("{} — connected", path.display()));
+                    if live_snapshot.is_none() {
+                        live_snapshot = Some(Snapshot {
+                            source: format!(
+                                "hc connected ({})",
+                                path.display()
+                            ),
+                            live: true,
+                            terminals,
+                            machines,
+                            socket: Some(path.clone()),
+                            diagnostic: diagnostic.clone(),
+                            hc_missing: false,
+                        });
+                    }
+                }
+                None => {
+                    let err = line
+                        .strip_prefix("probe: failed at ")
+                        .unwrap_or(&line)
+                        .to_string();
+                    diagnostic.push(format!(
+                        "{} — exists but failed: {err}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        lines.push(
+            "     probe: skipped (no verified hc transport on this platform)"
+                .into(),
+        );
+    }
+
+    // --- other sessions on disk (report-only) ---
+    lines.push(
+        "other herdr-core sockets on disk (report-only; rtui does not \
+         auto-connect to a different session):"
+            .into(),
+    );
+    let other = scan_other_sessions_from(get, uid, &candidates, !force_demo);
+    lines.extend(other.lines.iter().cloned());
+
+    // --- hc binary search ---
+    let search = find_hc_binary_trace_from(auto.hc_path.as_deref(), auto.core.as_deref(), auto.core_source.as_deref(), get, exe_dir, login_path);
+    lines.push("hc binary search (upstream herdr-app order; rtui extensions labelled):".into());
+    for t in &search.trace {
+        lines.push(format!("  {t}"));
+    }
+    match &search.found {
+        Some(bin) => {
+            lines.push(format!("  would use: {}", bin.display()));
+            match hc_version(bin) {
+                Some(v) => lines.push(format!("  version: {v}")),
+                None => lines.push(
+                    "  version: (no `hc …` --version reply)".into(),
+                ),
+            }
+        }
+        None => lines.push(
+            "  would use: (none found — install herdr-core, or set the \
+             settings.json `core` key / hc_path / $HC_BIN to an existing core)"
+                .into(),
+        ),
+    }
+
+    // --- snapshot + auto-launch reproduction ---
+    let mut snapshot = if force_demo {
+        let mut snap = demo_snapshot("--demo: hc socket not probed");
+        snap.diagnostic = vec!["--demo: hc socket not probed".into()];
+        snap
+    } else if let Some(snap) = live_snapshot {
+        snap
+    } else {
+        missing_hc_snapshot(diagnostic, any_existed)
+    };
+
+    lines.push("auto-launch:".into());
+    if snapshot.live {
+        lines.push(
+            "  not needed — a socket already answers (existing core found)"
+                .into(),
+        );
+    } else if force_demo {
+        lines.push("  skipped — --demo never launches".into());
+    } else if !auto.enabled {
+        lines.push(
+            "  skipped — disabled (auto_launch_hc/--no-auto-launch)".into(),
+        );
+    } else if search.found.is_none() {
+        lines.push(
+            "  cannot run — no hc binary found (see search above)".into(),
+        );
+    } else {
+        #[cfg(not(unix))]
+        lines.push(
+            "  skipped — no verified hc transport on this platform".into(),
+        );
+        #[cfg(unix)]
+        {
+            let binary = search.found.clone().unwrap();
+            let shell = launch_shell(get);
+            lines.push(format!(
+                "  command: {} {}",
+                binary.display(),
+                launch_args(&shell).join(" ")
+            ));
+            if let Some(s) = session_override {
+                lines.push(format!("  env: HC_SESSION={s}"));
+            }
+            if let Some(s) = socket_override {
+                lines.push(format!("  env: HC_SOCKET={}", s.display()));
+            }
+            let started = std::time::Instant::now();
+            let outcome = run_hc_launch(
+                &binary,
+                &shell,
+                socket_override,
+                session_override,
+                wait,
+            );
+            lines.push(format!(
+                "  result: {} ({:.1}s)",
+                outcome.detail,
+                started.elapsed().as_secs_f32()
+            ));
+            for (label, text) in
+                [("stdout", &outcome.stdout), ("stderr", &outcome.stderr)]
+            {
+                if text.trim().is_empty() {
+                    lines.push(format!("  {label}: (empty)"));
+                } else {
+                    lines.push(format!("  {label}:"));
+                    for l in text.lines().take(20) {
+                        lines.push(format!("    {l}"));
+                    }
+                    if text.lines().count() > 20 {
+                        lines.push("    … [more lines truncated]".into());
+                    }
+                }
+            }
+            if outcome.ok {
+                // Re-probe until the wait budget runs out,
+                // logging the timeline the TUI would see.
+                let deadline = std::time::Instant::now() + wait;
+                loop {
+                    let retry = snapshot_with(
+                        false,
+                        socket_override,
+                        session_override,
+                    );
+                    if retry.live {
+                        lines.push(format!(
+                            "  re-probe: live after {:.1}s — {}",
+                            started.elapsed().as_secs_f32(),
+                            retry.source
+                        ));
+                        let mut retry = retry;
+                        retry.source =
+                            format!("{} — auto-launched", retry.source);
+                        retry.diagnostic.push(format!(
+                            "auto-launch: {} {} — ok",
+                            binary.display(),
+                            launch_args(&shell).join(" ")
+                        ));
+                        snapshot = retry;
+                        break;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        lines.push(format!(
+                            "  re-probe: still no socket answering after \
+                             {:.1}s",
+                            started.elapsed().as_secs_f32()
+                        ));
+                        for d in &retry.diagnostic {
+                            lines.push(format!("    {d}"));
+                        }
+                        snapshot = auto_launch_demo(
+                            retry.diagnostic,
+                            format!(
+                                "auto-launch: {} {} — ran, but no socket answered",
+                                binary.display(),
+                                launch_args(&shell).join(" ")
+                            ),
+                            "hc auto-launched but socket not answering — check: hc server status / HC_SOCKET"
+                                .into(),
+                        );
+                        break;
+                    }
+                    std::thread::sleep(AUTO_LAUNCH_POLL);
+                }
+            } else {
+                let e = outcome.error_line(&binary);
+                snapshot = auto_launch_demo(
+                    snapshot.diagnostic.clone(),
+                    format!(
+                        "auto-launch: {} {} — failed: {e}",
+                        binary.display(),
+                        launch_args(&shell).join(" ")
+                    ),
+                    format!(
+                        "hc auto-launch failed ({e}) — demo; try: hc run --bg --name shell {shell}"
+                    ),
+                );
+            }
+        }
+    }
+
+    // --- verdict ---
+    if snapshot.live {
+        lines.push(format!(
+            "verdict: LIVE — {} ({} terminal(s), {} machine(s))",
+            snapshot.source,
+            snapshot.terminals.len(),
+            snapshot.machines.len()
+        ));
+        lines.push("next step: run herdr-rtui (real terminals)".into());
+    } else {
+        lines.push(format!("verdict: NOT LIVE — {}", snapshot.source));
+        let next = if force_demo {
+            "re-run without --demo to probe/launch for real".to_string()
+        } else if let Some(path) = other.live.first() {
+            let stem = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            format!(
+                "an existing core answers at {} — try: herdr-rtui --session {stem} \
+                 (or --socket {}); if that is your existing herdr-app core, \
+                 paste this trace into the issue so discovery can learn it",
+                path.display(),
+                path.display()
+            )
+        } else if search.found.is_none() {
+            "install hc, or set the settings.json \"core\" key / \
+             \"hc_path\" / $HC_BIN to an existing core binary, \
+             then re-run --debug"
+                .to_string()
+        } else if any_existed {
+            "a socket exists but failed validation/connect/RPC above — \
+             fix that stage (owner/mode, stale socket, core restart), \
+             or point --socket/HC_SOCKET at the right socket"
+                .to_string()
+        } else {
+            "check the session name and env above; start the core \
+             (hc server status / hc run --bg --name shell sh) or set \
+             --session/--socket to where it actually listens"
+                .to_string()
+        };
+        lines.push(format!("next step: {next}"));
+    }
+
+    HcDebug { lines, snapshot, other_live: other.live }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1560,8 +2881,11 @@ mod tests {
         assert!(pane.contains("no real shell"), "{pane}");
         assert!(pane.contains("download hc"), "{pane}");
         assert!(pane.contains(HC_DOWNLOAD_URL), "{pane}");
-        assert!(pane.contains("hc_path"), "{pane}");
-        assert!(pane.contains("herdr-rtui --check"), "{pane}");
+        assert!(pane.contains("\"core\" (upstream) / \"hc_path\""), "{pane}");
+        assert!(pane.contains("in settings.json"), "{pane}");
+        assert!(pane.contains("herdr-rtui --debug"), "{pane}");
+        assert!(pane.contains("What was tried:"), "{pane}");
+        assert!(pane.contains("/run/x.sock — not found"), "{pane}");
         assert!(pane.contains("only echoes (demo)"), "{pane}");
         assert!(s.terminals[0].output.last().unwrap().starts_with("demo$"));
         let s = missing_hc_snapshot(vec!["/run/x.sock — exists but failed: refused".into()], true);
@@ -1655,7 +2979,7 @@ mod tests {
             vec!["run", "--bg", "--name", "shell2", "--on", "box"]
         );
         // Rejected before any hc binary lookup/spawn.
-        assert!(spawn_terminal_on(None, None, None, "shell2", Some("-rf")).is_err());
+        assert!(spawn_terminal_on(None, None, None, None, "shell2", Some("-rf")).is_err());
     }
 
     /// Mock hc socket: answers terminal.read / terminal.send and
@@ -1985,8 +3309,9 @@ use std::io::{BufReader, Write};
                 pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             move |var: &str| pairs.iter().find(|(k, _)| k == var).map(|(_, v)| v.clone())
         };
-        // Normal Termux env: TMPDIR == $PREFIX/tmp (deduped), no
-        // /run/user candidate, HOME state dir last.
+        // Normal Termux env: upstream chosen path is the HOME
+        // state dir (no XDG_RUNTIME_DIR, no /run/user on
+        // Termux); TMPDIR == $PREFIX/tmp is a deduped fallback.
         let get = env(&[
             ("HOME", "/data/data/com.termux/files/home"),
             ("PREFIX", "/data/data/com.termux/files/usr"),
@@ -1995,10 +3320,10 @@ use std::io::{BufReader, Write};
         assert_eq!(
             socket_candidates_from(None, None, &get, Some("10123")),
             vec![
-                PathBuf::from("/data/data/com.termux/files/usr/tmp/herdr-core/default.sock"),
                 PathBuf::from(
                     "/data/data/com.termux/files/home/.local/state/herdr-core/default/default.sock"
                 ),
+                PathBuf::from("/data/data/com.termux/files/usr/tmp/herdr-core/default.sock"),
             ]
         );
         // HOME/TMPDIR stripped: PREFIX alone still yields both.
@@ -2006,13 +3331,13 @@ use std::io::{BufReader, Write};
         assert_eq!(
             socket_candidates_from(None, Some("work"), &get, Some("10123")),
             vec![
-                PathBuf::from("/data/data/com.termux/files/usr/tmp/herdr-core/work.sock"),
                 PathBuf::from(
                     "/data/data/com.termux/files/home/.local/state/herdr-core/work/work.sock"
                 ),
+                PathBuf::from("/data/data/com.termux/files/usr/tmp/herdr-core/work.sock"),
             ]
         );
-        // Desktop Linux unchanged: XDG, TMPDIR, /run/user, state.
+        // Desktop Linux: upstream XDG runtime first, state fallback.
         let get = env(&[("HOME", "/home/u"), ("XDG_RUNTIME_DIR", "/run/user/1000")]);
         assert_eq!(
             socket_candidates_from(None, None, &get, Some("1000")),
@@ -2078,7 +3403,7 @@ use std::io::{BufReader, Write};
     fn find_hc_binary_order() {
         let dir = std::env::temp_dir()
             .join(format!("rtui-hc-find-{}", std::process::id()));
-        let bin = fake_hc(&dir, "#!/bin/sh\nexit 0\n");
+        let bin = fake_hc(&dir, "#!/bin/sh\necho 'hc 0.1.23'\n");
         let get = |pairs: &[(&str, &str)]| {
             let pairs: Vec<(String, String)> =
                 pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
@@ -2108,7 +3433,7 @@ use std::io::{BufReader, Write};
         // #123: `herdr-core` on PATH (upstream install name,
         // not renamed to `hc`) must be found for auto-launch.
         let core_dir = dir.join("corebin");
-        let _ = fake_hc(&core_dir, "#!/bin/sh\nexit 0\n");
+        let _ = fake_hc(&core_dir, "#!/bin/sh\necho 'hc 0.1.23'\n");
         let core = core_dir.join("herdr-core");
         std::fs::rename(dir.join("corebin/hc"), &core).unwrap();
         assert_eq!(
@@ -2121,7 +3446,7 @@ use std::io::{BufReader, Write};
             Some(bin.clone())
         );
         let home = dir.join("home");
-        let local_bin = fake_hc(&home.join(".local/bin"), "#!/bin/sh\nexit 0\n");
+        let local_bin = fake_hc(&home.join(".local/bin"), "#!/bin/sh\necho 'hc 0.1.23'\n");
         assert_eq!(
             find_hc_binary_from(None, &get(&[
                 ("PATH", "/nonexistent"),
@@ -2166,7 +3491,7 @@ use std::io::{BufReader, Write};
             ),
         );
         let socket = dir.join("default.sock");
-        let auto = AutoLaunch { enabled: true, hc_path: Some(bin) };
+        let auto = AutoLaunch { enabled: true, hc_path: Some(bin), ..Default::default() };
         let mut attempted = false;
         let snap = snapshot_with_auto_launch_wait(
             false,
@@ -2228,7 +3553,7 @@ use std::io::{BufReader, Write};
         );
         let bin = fake_hc(&dir, &script);
         let socket = dir.join("default.sock");
-        let auto = AutoLaunch { enabled: true, hc_path: Some(bin) };
+        let auto = AutoLaunch { enabled: true, hc_path: Some(bin), ..Default::default() };
         let mut attempted = false;
         let snap = snapshot_with_auto_launch_wait(
             false,
@@ -2262,6 +3587,7 @@ use std::io::{BufReader, Write};
         let auto = AutoLaunch {
             enabled: true,
             hc_path: Some(PathBuf::from("/nonexistent/hc")),
+            ..Default::default()
         };
         let mut attempted = false;
         let snap = snapshot_with_auto_launch_wait(
@@ -2272,7 +3598,7 @@ use std::io::{BufReader, Write};
         assert!(snap.source.contains("install hc"), "{}", snap.source);
         // Failing binary: error in source, demo fallback.
         let bin = fake_hc(&dir, "#!/bin/sh\nexit 3\n");
-        let auto = AutoLaunch { enabled: true, hc_path: Some(bin) };
+        let auto = AutoLaunch { enabled: true, hc_path: Some(bin), ..Default::default() };
         let mut attempted = false;
         let snap = snapshot_with_auto_launch_wait(
             false, Some(&socket), None, &auto, &mut attempted,
@@ -2281,7 +3607,7 @@ use std::io::{BufReader, Write};
         assert!(!snap.live && snap.hc_missing);
         assert!(snap.source.contains("auto-launch failed"), "{}", snap.source);
         // Disabled / --demo: no attempt recorded.
-        let auto = AutoLaunch { enabled: false, hc_path: None };
+        let auto = AutoLaunch { enabled: false, hc_path: None, ..Default::default() };
         let mut attempted = false;
         let snap = snapshot_with_auto_launch_wait(
             false, Some(&socket), None, &auto, &mut attempted,
@@ -2294,6 +3620,581 @@ use std::io::{BufReader, Write};
             Duration::from_millis(300),
         );
         assert!(!snap.live && !snap.hc_missing && !attempted);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Upstream-compat tests: ported from herdr-app /
+    /// herdr-core's own test suites so matching upstream is
+    /// proven by upstream's cases, not just our reading.
+    /// Pinned: herdrdev/herdr-app
+    /// 3b155aa71d8945d8fc3c5fbeb2be9ac711ce7885,
+    /// herdrdev/herdr-core
+    /// 2df14d7dde7cbe1160e536e544d3c96f52bd3225
+    /// (both Apache-2.0, same as rtui). Mapping table +
+    /// not-ported list: docs/upstream-alignment.md.
+    #[cfg(unix)]
+    mod upstream_compat {
+        use super::*;
+
+        fn env(
+            pairs: &[(&str, &str)],
+        ) -> impl Fn(&str) -> Option<String> {
+            let pairs: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            move |var: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| k == var)
+                    .map(|(_, v)| v.clone())
+            }
+        }
+
+        fn fake_version_hc(dir: &Path, name: &str) -> PathBuf {
+            let bin = fake_hc(
+                dir,
+                "#!/bin/sh\necho 'hc 0.1.23'\n",
+            );
+            if name != "hc" {
+                let renamed = dir.join(name);
+                std::fs::rename(&bin, &renamed).unwrap();
+                renamed
+            } else {
+                bin
+            }
+        }
+
+        /// Upstream: herdr-app src/core_bin.rs
+        /// `a_login_shell_answer_is_the_path_inside_the_frame`
+        /// (cases verbatim; OsString -> String seam).
+        #[test]
+        fn login_shell_answer_is_the_path_inside_the_frame() {
+            for path in [
+                "/opt/homebrew/bin:/usr/bin::/bin",
+                ".:/custom/agents/bin:/usr/bin",
+                "~/bin:/opt/$x/bin:bin",
+                ":/usr/bin:",
+                ":",
+            ] {
+                let framed =
+                    format!("Welcome!\nherdr-path[{path}]herdr-path\nbye\n");
+                assert_eq!(
+                    login_path_answer(&framed).as_deref(),
+                    Some(path),
+                    "{path:?}"
+                );
+            }
+            // What nushell answers, a shell that printed
+            // nothing, and an unexpanded PATH.
+            for garbage in [
+                "Error: nu::parser::missing_flag_param",
+                "",
+                "/usr/bin:/bin",
+                "herdr-path[]herdr-path",
+                "herdr-path[$PATH]herdr-path",
+            ] {
+                assert_eq!(login_path_answer(garbage), None, "{garbage:?}");
+            }
+        }
+
+        /// Upstream: herdr-app src/core_bin.rs
+        /// `only_a_binary_that_says_hc_counts` (adapted:
+        /// fake scripts in a temp dir instead of the
+        /// tests/fixtures/core-bin pair; configured-core
+        /// lookup through the trace seam).
+        #[test]
+        fn only_a_binary_that_says_hc_counts() {
+            let dir = std::env::temp_dir()
+                .join(format!("rtui-up-version-{}", std::process::id()));
+            let wrong = fake_hc(&dir, "#!/bin/sh\necho 'hc (window manager)'\n");
+            // Upstream fixture's wrong hc prints something not
+            // starting with "hc "; a version-shaped impostor
+            // is the harder case and also must not count
+            // unless it says `hc X.Y.Z` — here it does say
+            // `hc (`, which upstream's starts_with("hc ")
+            // ACCEPTS. Pin upstream behavior honestly:
+            assert_eq!(
+                hc_version(&wrong).as_deref(),
+                Some("hc (window manager)"),
+                "upstream rule is starts_with(\"hc \") only"
+            );
+            let not_hc = fake_hc(
+                &dir.join("other"),
+                "#!/bin/sh\necho 'something else 1.0'\n",
+            );
+            assert_eq!(hc_version(&not_hc), None);
+            let real = fake_version_hc(&dir.join("real"), "herdr-core");
+            assert_eq!(hc_version(&real).as_deref(), Some("hc 0.1.23"));
+            let search = find_hc_binary_trace_from(
+                None,
+                Some(real.to_str().unwrap()),
+                Some("settings.json"),
+                &env(&[("PATH", "/nonexistent")]),
+                None,
+                &|| None,
+            );
+            assert_eq!(search.found, Some(real));
+        }
+
+        /// Upstream: core_bin::usual_dirs + names order
+        /// (no direct upstream unit test on Linux; macOS
+        /// bundle test adapted to the full list).
+        #[test]
+        fn usual_dirs_and_names_match_upstream() {
+            let home = Path::new("/home/test");
+            let dirs = usual_dirs(Some(home), &env(&[]));
+            let expected: Vec<PathBuf> = [
+                "/home/test/.local/bin",
+                "/opt/homebrew/bin",
+                "/usr/local/bin",
+                "/home/test/.local/share/mise/shims",
+                "/home/test/.nix-profile/bin",
+                "/run/current-system/sw/bin",
+                "/home/test/.cargo/bin",
+            ]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+            #[cfg(target_os = "macos")]
+            let expected = {
+                let mut e = expected;
+                e.push(PathBuf::from(
+                    "/home/test/.local/share/herdr-core/current/Contents/MacOS",
+                ));
+                e.push(PathBuf::from(
+                    "/home/test/.local/share/herdr-core/Herdr Core.app/Contents/MacOS",
+                ));
+                e
+            };
+            assert_eq!(dirs, expected);
+            assert_eq!(
+                core_names(Path::new("/x")),
+                [PathBuf::from("/x/herdr-core"), PathBuf::from("/x/hc")]
+            );
+        }
+
+        /// Upstream find_host order (core_bin.rs): configured
+        /// `core`, HERDR_CORE_DIRS replaces, PATH+usual quick
+        /// places, login-shell PATH last. rtui beside-exe
+        /// bundled step sits between usual and login.
+        #[test]
+        fn find_order_matches_upstream() {
+            let root = std::env::temp_dir()
+                .join(format!("rtui-up-find-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let core_bin = fake_version_hc(&root.join("corebin"), "herdr-core");
+            let path_bin = fake_version_hc(&root.join("pathbin"), "hc");
+            let home = root.join("home");
+            let usual_bin =
+                fake_version_hc(&home.join(".local/bin"), "herdr-core");
+            let login_bin = fake_version_hc(&root.join("loginbin"), "hc");
+            let login = {
+                let dir = root.join("loginbin");
+                move || Some(dir.to_string_lossy().into_owned())
+            };
+            let base_env = |path: &Path| {
+                env(&[
+                    ("PATH", path.to_str().unwrap()),
+                    ("HOME", home.to_str().unwrap()),
+                ])
+            };
+            // Configured core wins over PATH.
+            let search = find_hc_binary_trace_from(
+                None,
+                Some(core_bin.to_str().unwrap()),
+                Some("settings.json"),
+                &base_env(&root.join("pathbin")),
+                None,
+                &login,
+            );
+            assert_eq!(search.found, Some(core_bin.clone()));
+            // ~/ expansion in core (upstream expand()).
+            let search = find_hc_binary_trace_from(
+                None,
+                Some("~/.local/bin/herdr-core"),
+                Some("settings.json"),
+                &base_env(&root.join("pathbin")),
+                None,
+                &login,
+            );
+            assert_eq!(search.found, Some(usual_bin.clone()));
+            // Missing core falls through to PATH (upstream).
+            let search = find_hc_binary_trace_from(
+                None,
+                Some("/nonexistent/herdr-core"),
+                Some("herdr-app home settings.json (core key only)"),
+                &base_env(&root.join("pathbin")),
+                None,
+                &login,
+            );
+            assert_eq!(search.found, Some(path_bin.clone()));
+            assert!(
+                search.trace.iter().any(|t| t.contains("falling through")),
+                "{:?}",
+                search.trace
+            );
+            // PATH beats usual dirs; usual beats login.
+            let search = find_hc_binary_trace_from(
+                None,
+                None,
+                None,
+                &base_env(Path::new("/nonexistent")),
+                None,
+                &login,
+            );
+            assert_eq!(search.found, Some(usual_bin.clone()));
+            // Login-shell PATH is last: only when quick
+            // places and beside-exe miss. HOME without a core.
+            let empty_home = root.join("empty-home");
+            std::fs::create_dir_all(&empty_home).unwrap();
+            let search = find_hc_binary_trace_from(
+                None,
+                None,
+                None,
+                &env(&[
+                    ("PATH", "/nonexistent"),
+                    ("HOME", empty_home.to_str().unwrap()),
+                ]),
+                None,
+                &login,
+            );
+            assert_eq!(search.found, Some(login_bin.clone()));
+            // HERDR_CORE_DIRS replaces PATH/usual/login.
+            let env_dirs = root.join("envdirs");
+            let env_bin = fake_version_hc(&env_dirs, "hc");
+            let search = find_hc_binary_trace_from(
+                None,
+                None,
+                None,
+                &env(&[
+                    ("PATH", root.join("pathbin").to_str().unwrap()),
+                    ("HOME", home.to_str().unwrap()),
+                    ("HERDR_CORE_DIRS", env_dirs.to_str().unwrap()),
+                ]),
+                None,
+                &login,
+            );
+            assert_eq!(search.found, Some(env_bin));
+            let empty_dirs = root.join("empty-dirs");
+            std::fs::create_dir_all(&empty_dirs).unwrap();
+            let search = find_hc_binary_trace_from(
+                None,
+                None,
+                None,
+                &env(&[
+                    ("PATH", root.join("pathbin").to_str().unwrap()),
+                    ("HOME", home.to_str().unwrap()),
+                    ("HERDR_CORE_DIRS", empty_dirs.to_str().unwrap()),
+                ]),
+                None,
+                &login,
+            );
+            assert_eq!(search.found, None, "HERDR_CORE_DIRS replaces: {:?}", search.trace);
+            // Wrong-version hc on PATH is skipped for usual.
+            let wrong_dir = root.join("wrongbin");
+            let _ = fake_hc(&wrong_dir, "#!/bin/sh\necho 'nope 1.0'\n");
+            let search = find_hc_binary_trace_from(
+                None,
+                None,
+                None,
+                &base_env(&wrong_dir),
+                None,
+                &login,
+            );
+            assert_eq!(search.found, Some(usual_bin));
+            std::fs::remove_dir_all(&root).ok();
+        }
+
+        /// Upstream socket rule (herdr-core paths.rs +
+        /// platform/unix.rs endpoints): HC_SOCKET, else
+        /// config.toml socket, else XDG_RUNTIME_DIR, else
+        /// /run/user/<uid> when it exists, else state dir
+        /// (XDG_STATE_HOME wins). rtui fallbacks follow,
+        /// labelled.
+        #[test]
+        fn socket_rule_matches_upstream() {
+            // XDG_RUNTIME_DIR chosen first.
+            let get = env(&[
+                ("HOME", "/home/u"),
+                ("XDG_RUNTIME_DIR", "/run/user/1000"),
+                ("XDG_STATE_HOME", "/state"),
+                ("TMPDIR", "/tmp"),
+            ]);
+            let traced =
+                socket_candidates_traced_from(None, None, &get, Some("1000"));
+            assert_eq!(
+                traced[0].0,
+                PathBuf::from("/run/user/1000/herdr-core/default.sock")
+            );
+            assert!(traced[0].1.starts_with("upstream:"), "{:?}", traced[0]);
+            // No runtime dir, /run/user/<uid> absent:
+            // XDG_STATE_HOME state socket is upstream-chosen.
+            let get = env(&[
+                ("HOME", "/home/u"),
+                ("XDG_STATE_HOME", "/state"),
+                ("TMPDIR", "/tmp"),
+            ]);
+            let traced =
+                socket_candidates_traced_from(None, None, &get, Some("999999"));
+            assert_eq!(
+                traced[0].0,
+                PathBuf::from("/state/herdr-core/default/default.sock")
+            );
+            assert!(traced[0].1.contains("XDG_STATE_HOME"), "{:?}", traced[0]);
+            // Fallbacks still listed after, labelled.
+            assert!(
+                traced.iter().any(|(p, l)| p
+                    == &PathBuf::from("/tmp/herdr-core/default.sock")
+                    && l.starts_with("fallback:")),
+                "{traced:?}"
+            );
+            // HC_SOCKET beats config/runtime; config.toml
+            // socket beats runtime.
+            let root = std::env::temp_dir()
+                .join(format!("rtui-up-sock-{}", std::process::id()));
+            let config_dir = root.join("config/herdr-core");
+            std::fs::create_dir_all(&config_dir).unwrap();
+            std::fs::write(
+                config_dir.join("config.toml"),
+                "# comment\nsocket = \"/custom/core.sock\" # trailing\n",
+            )
+            .unwrap();
+            let get = env(&[
+                ("HOME", "/home/u"),
+                ("XDG_RUNTIME_DIR", "/run/user/1000"),
+                ("XDG_CONFIG_HOME", root.join("config").to_str().unwrap()),
+            ]);
+            let traced =
+                socket_candidates_traced_from(None, None, &get, Some("1000"));
+            assert_eq!(traced[0].0, PathBuf::from("/custom/core.sock"));
+            assert!(traced[0].1.contains("config.toml"), "{:?}", traced[0]);
+            let get = env(&[
+                ("HOME", "/home/u"),
+                ("HC_SOCKET", "/env/core.sock"),
+                ("XDG_CONFIG_HOME", root.join("config").to_str().unwrap()),
+            ]);
+            let traced =
+                socket_candidates_traced_from(None, None, &get, Some("1000"));
+            assert_eq!(traced[0].0, PathBuf::from("/env/core.sock"));
+            assert_eq!(traced[1].0, PathBuf::from("/custom/core.sock"));
+            std::fs::remove_dir_all(&root).ok();
+            // config.toml parse: section socket is not
+            // top-level; literal strings work.
+            assert_eq!(
+                parse_core_config_socket("[x]\nsocket = \"/no.sock\"\n"),
+                None
+            );
+            assert_eq!(
+                parse_core_config_socket("socket = '/lit.sock'\n"),
+                Some(PathBuf::from("/lit.sock"))
+            );
+        }
+
+        /// Upstream: herdr-core paths.rs
+        /// `a_session_name_is_trimmed_and_must_fit_in_a_path`
+        /// (adapted: rtui's allowlist is stricter — #81 —
+        /// so upstream-allowed names with spaces/dots at
+        /// the edges stay rejected; documented divergence).
+        #[test]
+        fn session_name_trimmed_and_must_fit_in_a_path() {
+            // Trimming matches upstream (cmd's `set` space).
+            let get = env(&[("HOME", "/home/u"), ("HC_SESSION", "smoke ")]);
+            let candidates =
+                socket_candidates_from(None, None, &get, Some("999999"));
+            assert!(
+                candidates[0].to_string_lossy().contains("smoke"),
+                "{candidates:?}"
+            );
+            assert!(valid_session_name("MyTest"));
+            for bad in ["a/b", "a\\b", "a:b", "..", "a\tb"] {
+                assert!(!valid_session_name(bad), "{bad:?}");
+            }
+        }
+    }
+
+    /// --debug trace: no hc anywhere, captured auto-launch
+    /// stderr, other-session socket reported with next step.
+    #[cfg(unix)]
+    #[test]
+    fn debug_trace_reports_discovery_and_captured_stderr() {
+        let root = std::env::temp_dir()
+            .join(format!("rtui-debug-trace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let bin = fake_hc(
+            &root.join("bin"),
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'hc 0.1.23'; exit 0; fi\necho 'boom: core already running elsewhere' >&2\nexit 3\n",
+        );
+        let get = |var: &str| match var {
+            "HOME" => Some(home.to_string_lossy().into_owned()),
+            "PATH" => Some("/nonexistent".into()),
+            "SHELL" => Some("/bin/sh".into()),
+            _ => None,
+        };
+        let auto = AutoLaunch {
+            enabled: true,
+            core: Some(bin.to_string_lossy().into_owned()),
+            core_source: Some("settings.json".into()),
+            ..Default::default()
+        };
+        let socket = root.join("default.sock");
+        let debug = debug_hc_from(
+            false,
+            Some(&socket),
+            None,
+            &auto,
+            &get,
+            Some("999999"),
+            None,
+            Duration::from_millis(500),
+            &|| None,
+        );
+        let text = debug.lines.join("\n");
+        assert!(!debug.snapshot.live);
+        assert!(text.contains("core setting (settings.json)"), "{text}");
+        assert!(text.contains("boom: core already running elsewhere"), "{text}");
+        assert!(text.contains("verdict: NOT LIVE"), "{text}");
+        assert!(text.contains("next step:"), "{text}");
+        assert!(text.contains("other herdr-core sockets"), "{text}");
+        // --no-auto-launch: launch skipped, binary not run.
+        let auto_off = AutoLaunch { enabled: false, ..auto.clone() };
+        let debug = debug_hc_from(
+            false,
+            Some(&socket),
+            None,
+            &auto_off,
+            &get,
+            Some("999999"),
+            None,
+            Duration::from_millis(500),
+            &|| None,
+        );
+        let text = debug.lines.join("\n");
+        assert!(text.contains("skipped — disabled"), "{text}");
+        assert!(!text.contains("boom:"), "{text}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Other-session scan: a live core under a non-default
+    /// session is reported (not auto-connected) with the
+    /// --session next step.
+    #[cfg(unix)]
+    #[test]
+    fn debug_scan_reports_other_live_session() {
+        use std::io::BufRead as _;
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+        let root = std::env::temp_dir()
+            .join(format!("rtui-debug-other-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let state = root.join("state/herdr-core/other");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::set_permissions(
+            root.join("state/herdr-core"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        let other_sock = state.join("other.sock");
+        let listener = UnixListener::bind(&other_sock).unwrap();
+        std::fs::set_permissions(
+            &other_sock,
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .unwrap();
+        let server = std::thread::spawn(move || {
+            // Scan probe: terminal.list + machine.list.
+            for _ in 0..2 {
+                let Ok((stream, _)) = listener.accept() else { return };
+                let mut reader =
+                    std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line);
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let result = if req["method"] == "terminal.list" {
+                    json!({"terminals": [], "machines": []})
+                } else {
+                    json!({"machines": []})
+                };
+                let mut w = stream;
+                let _ = writeln!(
+                    w,
+                    "{}",
+                    json!({"jsonrpc": "2.0", "id": req["id"], "result": result})
+                );
+            }
+        });
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let get = |var: &str| match var {
+            "HOME" => Some(home.to_string_lossy().into_owned()),
+            "XDG_STATE_HOME" => {
+                Some(root.join("state").to_string_lossy().into_owned())
+            }
+            "PATH" => Some("/nonexistent".into()),
+            _ => None,
+        };
+        let auto = AutoLaunch { enabled: false, ..Default::default() };
+        let debug = debug_hc_from(
+            false,
+            None,
+            None,
+            &auto,
+            &get,
+            Some("999999"),
+            None,
+            Duration::from_millis(500),
+            &|| None,
+        );
+        let text = debug.lines.join("\n");
+        assert_eq!(debug.other_live, vec![other_sock.clone()], "{text}");
+        assert!(!debug.snapshot.live, "report-only, no auto-connect");
+        assert!(text.contains("--session other"), "{text}");
+        drop(server);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// Captured hc output is bounded and deadlock-safe:
+    /// chatty stderr truncates, hanging hc is killed with
+    /// its stderr preserved.
+    #[cfg(unix)]
+    #[test]
+    fn hc_command_capture_bounded_and_hanging_killed() {
+        let dir = std::env::temp_dir()
+            .join(format!("rtui-hc-capture-{}", std::process::id()));
+        let chatty = fake_hc(
+            &dir,
+            "#!/bin/sh\ni=0; while [ $i -lt 5000 ]; do echo \"line $i padding padding\" >&2; i=$((i+1)); done; exit 3\n",
+        );
+        let outcome = run_hc_command_outcome(
+            &chatty,
+            &[],
+            None,
+            None,
+            Duration::from_secs(5),
+        );
+        assert!(!outcome.ok);
+        assert!(outcome.stderr.contains("truncated"), "{}", &outcome.stderr[..200]);
+        assert!(outcome.stderr.len() < 16 * 1024);
+        let hanging = fake_hc(
+            &dir.join("hang"),
+            "#!/bin/sh\necho 'starting…' >&2\nsleep 30\n",
+        );
+        let started = std::time::Instant::now();
+        let outcome = run_hc_command_outcome(
+            &hanging,
+            &[],
+            None,
+            None,
+            Duration::from_millis(300),
+        );
+        assert!(!outcome.ok);
+        assert!(outcome.detail.contains("killed"), "{}", outcome.detail);
+        assert!(outcome.stderr.contains("starting"), "{}", outcome.stderr);
+        assert!(started.elapsed() < Duration::from_secs(5));
         std::fs::remove_dir_all(&dir).ok();
     }
 
