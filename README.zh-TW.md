@@ -68,7 +68,8 @@ gpui-shell 相容層、會報告 supported / converted /
 approximated / not supported
 的 `convert-mod` 工具、herdr-app 風格設定、舊版 prefix 熱鍵、
 滑鼠選取複製、六種版面預設、檔案 + git diff 檢視器、應用內
-changelog 檢視器、精簡的彩色狀態符號（`●` live/working、`!` blocked、
+changelog 檢視器、每個 space 的識別色（依名稱決定、固定不變，
+`"space_color": "off"` 可關閉）、精簡的彩色狀態符號（`●` live/working、`!` blocked、
 `○` idle/demo；字型缺字形時可用 `"icons": "ascii"`）、
 分頁列上預設的 **[ Report issue ]** 按鈕（100 欄以下顯示 `[report]`）
 （另有 `Ctrl+B i` 與 `--report-issue` 診斷資訊 + 預填好的

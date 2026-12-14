@@ -71,7 +71,8 @@ that reports supported / converted / approximated /
 not supported, herdr-app-like
 config, legacy prefix hotkeys, mouse select-and-copy, six layout
 presets, a files + git-diff viewer, an in-app changelog viewer, a
-compact colored status symbols (`●` live/working, `!` blocked,
+per-space identity colors (deterministic hue per space,
+`"space_color": "off"` to disable), compact colored status symbols (`●` live/working, `!` blocked,
 `○` idle/demo; `"icons": "ascii"` for fonts without the shapes),
 a default **[ Report issue ]** button in the tab bar (`[report]`
 below 100 columns; plus
