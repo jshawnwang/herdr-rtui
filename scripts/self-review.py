@@ -408,6 +408,7 @@ MOD_MARKERS = {
     "braille-clock": ["Clock", "×", "local time"],
     "example-canvas": ["canvas scene", "line/circle/rect/points", "ticks"],
     "example-paint": ["paint scene", "PathBuilder + paint_path", "ticks"],
+    "herdr-cm": ["herdr-cm", "codemode mod", "Run example script"],
     "paint-clock": ["paint clock", "PathBuilder clock", "ticks"],
     "example-compat": ["herdr-app style", "3 agent(s)", "[ Count (click me) ]"],
     "example-counter": ["counter", "0 click(s)", "[ reset ]"],
