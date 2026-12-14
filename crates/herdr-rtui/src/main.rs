@@ -4641,6 +4641,43 @@ fn prefix_label(prefix: &config::Chord) -> String {
         .join("+")
 }
 
+/// Status hint when `prefix+x`/`prefix+shift+x` can close
+/// nothing (last tab, no split). Semantics are unchanged —
+/// x closes the split pane, else the tab, never the mod
+/// dock — so with a mod shown the hint must say that and
+/// name the way to close the mod (picker None row), or the
+/// key reads as dead. `prefix` is the configured chord's
+/// display name (`Ctrl+B` by default), never hard-coded.
+fn close_nothing_hint(mod_shown: bool, prefix: &str) -> String {
+    if mod_shown {
+        format!("last tab · x won't close mod — {prefix} m → None closes it")
+    } else {
+        format!("last tab — {prefix} c opens another")
+    }
+}
+
+/// Status-bar segments in draw order: (text, style kind)
+/// with kind 0 = mode pill, 1 = normal, 2 = dim detail.
+/// Idle order is mode · hints · count · detail. When there
+/// is action feedback (`feedback_first`), detail — which
+/// leads with the last action — moves right after the mode
+/// pill, so a narrow bar truncates the static hints/count
+/// instead of the feedback the user just asked for (at
+/// 100 cols the old order cut `last tab …` to `last tab — pre…`).
+fn status_line_segments(
+    mode: String,
+    hints: String,
+    count: String,
+    detail: String,
+    feedback_first: bool,
+) -> Vec<(String, u8)> {
+    if feedback_first {
+        vec![(mode, 0), (detail, 2), (count, 1), (hints, 1)]
+    } else {
+        vec![(mode, 0), (hints, 1), (count, 1), (detail, 2)]
+    }
+}
+
 /// One built-in shortcut in the help table: chord spec (for
 /// config lookup), display key, default description, and the
 /// default action name ("" when no single action owns it).
@@ -5457,14 +5494,18 @@ fn draw(
         // Full source, incl. demo reason + remedy — never a
         // bare unexplained "demo data".
         let source = snap.source.as_str();
+        // Last action leads the detail: it is the feedback
+        // for the key just pressed, ahead of the standing
+        // demo/source explanation, so truncation eats the
+        // explanation before the feedback.
         let detail = format!(
             "│ {}{}{}{} · reloads {} · {}{}",
+            last_action.map(|a| format!("{a} · ")).unwrap_or_default(),
             if snap.hc_missing {
                 "demo, no shell: install hc / set hc_path · "
             } else {
                 ""
             },
-            last_action.map(|a| format!("{a} · ")).unwrap_or_default(),
             watcher
                 .last_error
                 .as_ref()
@@ -5486,27 +5527,24 @@ fn draw(
             snap.terminals.len(),
             if snap.terminals.len() == 1 { "" } else { "s" }
         );
-        let line = Line::from(vec![
-            Span::styled(
-                mode.as_str(),
-                Style::default()
-                    .fg(color(&cfg.palette.background))
-                    .bg(color(&cfg.palette.accent))
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                hints,
-                Style::default().fg(color(&cfg.palette.foreground)).bg(chrome),
-            ),
-            Span::styled(
-                count,
-                Style::default().fg(color(&cfg.palette.foreground)).bg(chrome),
-            ),
-            Span::styled(
-                detail,
-                Style::default().fg(color(&cfg.palette.dim)).bg(chrome),
-            ),
-        ]);
+        let line = Line::from(
+            status_line_segments(mode, hints, count, detail, last_action.is_some())
+                .into_iter()
+                .map(|(text, kind)| {
+                    let style = match kind {
+                        0 => Style::default()
+                            .fg(color(&cfg.palette.background))
+                            .bg(color(&cfg.palette.accent))
+                            .add_modifier(Modifier::BOLD),
+                        2 => Style::default().fg(color(&cfg.palette.dim)).bg(chrome),
+                        _ => Style::default()
+                            .fg(color(&cfg.palette.foreground))
+                            .bg(chrome),
+                    };
+                    Span::styled(text, style)
+                })
+                .collect::<Vec<_>>(),
+        );
         f.render_widget(
             Paragraph::new(line).style(Style::default().bg(chrome)),
             geo.status_bar,
@@ -7390,6 +7428,10 @@ report_issue_effects(&args, &snap),
                                     // prefix+x: close split pane
                                     // first, else the tab. The
                                     // terminal keeps running.
+                                    // Never the mod dock — when
+                                    // nothing can close, the hint
+                                    // says so and names the picker
+                                    // route, or x reads as dead.
                                     if app.split.take().is_some() {
                                         last_action = Some(
                                             "pane closed (terminal still running)".into(),
@@ -7402,9 +7444,10 @@ report_issue_effects(&args, &snap),
                                             app.tab_label()
                                         ));
                                     } else {
-                                        last_action = Some(
-                                            "last tab \u{2014} prefix+c opens another".into(),
-                                        );
+                                        last_action = Some(close_nothing_hint(
+                                            layout.mod_shown(),
+                                            &prefix_label(&args.cfg.prefix),
+                                        ));
                                     }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
@@ -10593,6 +10636,98 @@ mod tests {
         assert!(frame.contains("Overlay"), "status pill: {frame}");
     }
 
+    #[test]
+    fn close_nothing_hint_names_mod_picker_route() {
+        // prefix+x semantics kept (split, else tab, never the
+        // mod dock); only the nothing-to-close hint changes.
+        assert_eq!(
+            close_nothing_hint(true, "Ctrl+B"),
+            "last tab · x won't close mod — Ctrl+B m → None closes it"
+        );
+        assert_eq!(
+            close_nothing_hint(false, "Ctrl+B"),
+            "last tab — Ctrl+B c opens another"
+        );
+        // Configured prefix is named, never hard-coded Ctrl+B.
+        assert_eq!(
+            close_nothing_hint(true, "Ctrl+A"),
+            "last tab · x won't close mod — Ctrl+A m → None closes it"
+        );
+        // Feedback segment order: detail (last action first)
+        // right after the mode pill; idle order unchanged.
+        let seg = |feedback: bool| {
+            status_line_segments(
+                "Mod ".into(),
+                " hints ".into(),
+                "│ 3 terminals ".into(),
+                "│ detail".into(),
+                feedback,
+            )
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(seg(true), ["Mod ", "│ detail", "│ 3 terminals ", " hints "]);
+        assert_eq!(seg(false), ["Mod ", " hints ", "│ 3 terminals ", "│ detail"]);
+    }
+
+    #[test]
+    fn close_nothing_hint_readable_at_100_and_80_cols() {
+        // Rendered status bar (not just the string): docked
+        // mod, Mod focus, last-tab hint as last action. The
+        // full hint must survive at 100 cols (it truncated to
+        // `last tab — pre…` before) and at a narrow 80 cols.
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let mod_path = std::env::temp_dir().join(format!(
+            "herdr-rtui-ctrlbx-hint-test-{}.js",
+            std::process::id()
+        ));
+        std::fs::write(
+            &mod_path,
+            r#"export default {"type":"text","text":"clock"};"#,
+        )
+        .unwrap();
+        let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+        let cfg = config::Config::default();
+        let app = App { focus_pane: FocusPane::Mod, ..Default::default() };
+        let layout = LayoutState {
+            sidebar_width: 22,
+            mod_dock: ModDock::Right,
+            mod_size: 32,
+            mod_name: Some("paint-clock".into()),
+        };
+        let hint = close_nothing_hint(true, "Ctrl+B");
+        for width in [100u16, 80] {
+            let mut term =
+                Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
+            let mut hitboxes = Vec::new();
+            term.draw(|f| {
+                draw(
+                    f,
+                    &snap,
+                    &watcher,
+                    &mut hitboxes,
+                    Some(&hint),
+                    &app,
+                    "events: demo",
+                    &cfg,
+                    None,
+                    &layout,
+                    &mut overlay::OverlayStack::default(),
+                )
+            })
+            .unwrap();
+            let buf = term.backend().buffer();
+            let status: String = (0..buf.area.width)
+                .map(|x| buf[(x, 29)].symbol())
+                .collect();
+            assert!(
+                status.contains(&hint),
+                "full hint at {width} cols, status: {status}"
+            );
+        }
+    }
+
 }
 
 fn main() {
@@ -10672,4 +10807,5 @@ fn main() {
         assert!(!app.close_tab(&snap), "last tab stays");
         assert!(!app.cycle_tab(true, &snap));
     }
+
 }
