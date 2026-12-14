@@ -341,7 +341,8 @@ focused pane, and live `events.subscribe` updates.
 
 Layout, Zellij-style: a tab bar (top), one connected pane frame —
 left sidebar (spaces with terminals nested under each, then machines — like
-herdr-app) and the terminal pane (full main height; **no mod
+herdr-app; terminal rows are name-first — detail/`@machine` drop
+before the name truncates, hash-like names shorten) and the terminal pane (full main height; **no mod
 pane by default**, #195 — enabling a mod docks it in a new
 right split by manifest `place`/`size`, or bottom/main/none)
 sharing a border line, bordered mod panes sharing lines with each other and with
@@ -379,16 +380,17 @@ spaces/machines sidebar with `show_sidebar` (below) or
 
 | Key / action | What it does |
 | --- | --- |
-| `Tab` / `Shift-Tab` | Cycle focus in Sidebar/Mod only; in Pane, Tab/Shift-Tab/Esc belong to the program (reserved, not delivered until raw attach). Start Focus is Pane when a terminal exists, Sidebar when none (#163) |
+| `Tab` / `Shift-Tab` | Cycle focus in Sidebar/Mod only; in Pane, Tab/Shift-Tab/Esc/Up/Down are delivered to the program via hc `terminal.keys`. Start Focus is Pane when a terminal exists, Sidebar when none (#163) |
 | `prefix+Tab` / `prefix+Shift+Tab`, `prefix+h/j/k/l`, `prefix+Esc`, `prefix+Enter` | Core prefix focus keys: cycle focus, spatial focus, unfocus, focus Pane. Precedence: user keys.json > core > mod; hr ships no chord defaults |
 | `prefix+r` / `prefix+Ctrl+r` | Refresh now (any focus) / force full redraw |
 | `prefix+z` | Zoom focused surface full-screen (toggle); tab/space switch exits |
-| `Ctrl+g` | Locked toggle both ways (single chord, no prefix layer): only Ctrl+g is intercepted while locked; every other key incl. the prefix is reserved for the program, honestly not delivered until raw attach. Essential: cannot be remapped/disabled away; `prefix: "ctrl+g"` is refused as a conflict |
+| `Ctrl+g` | Locked toggle both ways (single chord, no prefix layer): only Ctrl+g is intercepted while locked; every other key incl. the prefix is delivered to the program via `terminal.keys`. Essential: cannot be remapped/disabled away; `prefix: "ctrl+g"` is refused as a conflict |
 | `j` / `Down`, `k` / `Up` | Select terminal in the sidebar |
 | `s` / click a space | Switch space (#110): its first terminal is selected; terminals stay nested under their space. Spaces group terminals by record space, else cwd folder, else `main` (hc has no spaces RPC); `space.next`/`space.prev`/`space.select:<n>` in keys.json do the same |
 | `m` / click a machine | Select a machine below the terminals; `f` filters terminals to it, `Enter` new terminal on it, `y` copy address. `(none reported by hc)` when hc lists none |
 | `Enter` | Focus the selected terminal's PTY pane |
-| typing + `Enter` (Pane) | Submit a line to the terminal (demo: echoes, labelled not sent) |
+| typing + `Enter` (Pane) | Submit a line to the terminal (demo: echoes, labelled not sent). Bare `Enter` with an empty draft sends a real Enter key instead of an empty paste: if a paste-guarding agent TUI swallowed the submit Enter and lines piled onto one input line, press Enter again to submit the accumulated line |
+| `Ctrl+C` (Pane, no selection) | Interrupt the program (`terminal.keys` ctrl+c); with a selection, Ctrl+C copies instead |
 | `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (Pane) | Edit the input line inside the pane |
 | `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix; rows are dynamic — binding overrides, settings remap/disable, and `hotkeys: false` replace the default claim instead of contradicting it. Built in, works with no mod open; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
 | `Ctrl+B m` (`prefix+m`) / click docked mod title | Mod picker (#175/#195): modal overlay listing a `(none — close mod)` row first, then bundled (mods next to the binary) + installed (rtui home) mods grouped, current marked `●`; type to filter, `j`/`k` (filter empty) or arrows move, `Enter`/click opens the mod without restart: overlay-declaring mods (`overlay:{...}`, e.g. braille-clock — renamed from example-clock, old name still works as an alias in picker search, `--mod`, and settings) float as overlays (#192), other mods dock by manifest `place`/`size` (right split at `size` columns by default; `bottom`/`left`/`top` dock on that side, `main` replaces the main area for layout presets, `none` shows no pane). Choosing None or re-selecting the current dock mod closes the dock and restores the full-width terminal; open overlay windows stay. Opening a non-focusable mod does not steal typing; a focusable mod takes Focus=Mod. `prefix+h`/`l` moves terminal ↔ right dock. `Esc` cancels, `Shift+S` saves highlighted mod as settings default (on None: clears the saved default). Opening is session-only otherwise; load failure keeps the old mod and shows the error. Never lists cwd mods (#120) or herdr-app home mods (#132 import-only); installed shadows bundled by name |

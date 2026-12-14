@@ -821,6 +821,30 @@ pub fn send_line(socket: &PathBuf, address: &str, text: &str) -> Result<(), Stri
     }
 }
 
+/// Press named keys with `terminal.keys` (enter, esc, tab,
+/// up/down, ctrl+c, single chars; verified live against hc
+/// 0.1.23). This is the recovery path when a full-screen
+/// program swallows the Enter that follows a `terminal.send`
+/// paste (paste-guard TUIs): a separate keys call submits /
+/// interrupts where re-sending text only concatenates.
+pub fn send_keys(socket: &PathBuf, address: &str, keys: &[&str]) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        rpc_call(
+            socket,
+            "terminal.keys",
+            json!({"terminal": address, "keys": keys}),
+            65_000,
+        )?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (socket, address, keys);
+        Err("terminal.keys: hc Unix-socket transport not available on this platform".into())
+    }
+}
+
 /// Messages from the live-updates thread to the TUI loop.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(dead_code)]
@@ -3003,7 +3027,7 @@ use std::io::{BufReader, Write};
         chmod_private(&dir, &path);
         let server = std::thread::spawn(move || {
             let mut requests = Vec::new();
-            for _ in 0..2 {
+            for _ in 0..3 {
                 let (stream, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut line = String::new();
@@ -3014,6 +3038,7 @@ use std::io::{BufReader, Write};
                         json!({"text":"$ ls\nfile.txt\n","complete":true,"how":"screen"})
                     }
                     Some("terminal.send") => json!({"turn":1}),
+                    Some("terminal.keys") => json!({"turn":1}),
                     other => panic!("unexpected method {other:?}"),
                 };
                 requests.push(req);
@@ -3035,6 +3060,7 @@ use std::io::{BufReader, Write};
         let lines = read_terminal(&snap, "t7").unwrap();
         assert_eq!(lines, vec!["$ ls", "file.txt"]);
         send_line(&path, "t7", "echo hi").unwrap();
+        send_keys(&path, "t7", &["enter"]).unwrap();
         let requests = server.join().unwrap();
         assert_eq!(requests[0]["params"]["terminal"], "t7");
         // Screen-only (#74): lines > 0 makes hc stitch
@@ -3042,6 +3068,8 @@ use std::io::{BufReader, Write};
         assert_eq!(requests[0]["params"]["lines"], 0);
         assert_eq!(requests[1]["params"]["terminal"], "t7");
         assert_eq!(requests[1]["params"]["text"], "echo hi");
+        assert_eq!(requests[2]["method"], "terminal.keys");
+        assert_eq!(requests[2]["params"]["keys"][0], "enter");
         std::fs::remove_dir_all(&dir).ok();
     }
     /// Private dir+socket modes, as real hc creates them

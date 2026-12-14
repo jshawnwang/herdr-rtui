@@ -4352,6 +4352,107 @@ fn cm_style(state: CmState, cfg: &config::Config) -> Style {
     status_style(kind, cfg)
 }
 
+/// hc `terminal.keys` name for a key event, when one exists.
+/// Recovery keys (enter/esc/tab/arrows/ctrl+c) and, in locked
+/// mode, plain chars go to the program through this — a
+/// paste-guard TUI that swallows the Enter after a
+/// `terminal.send` paste can still be submitted/interrupted.
+fn hc_key_name(key: &crossterm::event::KeyEvent) -> Option<String> {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    Some(match key.code {
+        KeyCode::Enter => "enter".into(),
+        KeyCode::Esc => "esc".into(),
+        KeyCode::Tab => "tab".into(),
+        KeyCode::BackTab => "shift+tab".into(),
+        KeyCode::Backspace => "backspace".into(),
+        KeyCode::Delete => "delete".into(),
+        KeyCode::Up => "up".into(),
+        KeyCode::Down => "down".into(),
+        KeyCode::Left => "left".into(),
+        KeyCode::Right => "right".into(),
+        KeyCode::Home => "home".into(),
+        KeyCode::End => "end".into(),
+        KeyCode::PageUp => "pageup".into(),
+        KeyCode::PageDown => "pagedown".into(),
+        KeyCode::Char(' ') if !ctrl => "space".into(),
+        KeyCode::Char(c) if ctrl => format!("ctrl+{}", c.to_ascii_lowercase()),
+        KeyCode::Char(c) => c.to_string(),
+        _ => return None,
+    })
+}
+
+/// Send named keys to the selected terminal off-thread;
+/// returns the status-bar feedback. Demo/no-socket is honest:
+/// keys are not delivered and the feedback says so.
+fn dispatch_program_keys(
+    snap: &hc::Snapshot,
+    app: &App,
+    keys: Vec<String>,
+    tx: &std::sync::mpsc::Sender<String>,
+) -> String {
+    if !snap.live {
+        return format!("{} not delivered (demo)", keys.join("+"));
+    }
+    let (Some(socket), Some(address)) = (snap.socket.clone(), app.selected_address(snap))
+    else {
+        return format!("{} not delivered (no hc socket)", keys.join("+"));
+    };
+    let label = keys.join("+");
+    let sent_label = label.clone();
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let msg = match hc::send_keys(&socket, &address, &refs) {
+            Ok(()) => format!("sent {sent_label} to {address}"),
+            Err(e) => format!("keys failed: {e}"),
+        };
+        let _ = tx.send(msg);
+    });
+    format!("sending {label}…")
+}
+
+/// Sidebar terminal row text, name-first: the address prefix
+/// and detail/machine suffixes never eat the name. Detail and
+/// `@machine` appear only when they fit whole; a hash-like
+/// name token is shortened to 8 chars + ….
+fn terminal_row_text(t: &hc::Entry, machine_count: usize, budget: usize) -> String {
+    let name = t
+        .label
+        .strip_prefix(&format!("{} ", t.address))
+        .unwrap_or(&t.label);
+    let name = name
+        .split_whitespace()
+        .map(|w| {
+            if w.len() >= 16 && w.chars().all(|c| c.is_ascii_hexdigit()) {
+                format!("{}…", &w[..8])
+            } else {
+                w.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let detail_restates = t.status.as_deref().is_some_and(|st| {
+        t.detail == st
+            || t.detail.starts_with(&format!("{st} "))
+            || t.detail.starts_with(&format!("{st}("))
+    });
+    let mut text = name;
+    if !t.detail.is_empty()
+        && !detail_restates
+        && t.machine.as_deref() != Some(t.detail.as_str())
+        && display_width(&text) + 1 + display_width(&t.detail) <= budget
+    {
+        text = format!("{text} {}", t.detail);
+    }
+    if let Some(m) = &t.machine {
+        if machine_count > 1 && display_width(&text) + 2 + display_width(m) <= budget {
+            text = format!("{text} @{m}");
+        }
+    }
+    text
+}
+
 /// Sidebar row with a colored status symbol: prefix + symbol
 /// + ellipsized rest, total never over `width` cells, so a
 /// long label can hide neither the symbol nor the border.
@@ -5708,44 +5809,18 @@ fn draw(
             )),
             SidebarRow::Terminal(i) => {
                 let t = &snap.terminals[i];
-                // Detail that just restates the status word
-                // ("working (demo)") is dropped — the symbol
-                // already says it, the label keeps the cells.
-                let detail_restates_status = t.status.as_deref().is_some_and(|st| {
-                    t.detail == st
-                        || t.detail.starts_with(&format!("{st} "))
-                        || t.detail.starts_with(&format!("{st}("))
-                });
-                let detail = if t.detail.is_empty()
-                    || detail_restates_status
-                    || t.machine.as_deref() == Some(t.detail.as_str())
-                {
-                    String::new()
-                } else {
-                    format!(" {}", t.detail)
-                };
                 let style = if i == app.selected {
                     sel_style
                 } else {
                     Style::default().fg(color(&cfg.palette.foreground))
                 };
-                // Symbol, not [status] text: the label keeps
-                // the cells the word used to eat.
+                // Name-first: address/detail/@machine never
+                // eat the name (terminal_row_text).
+                let budget = sidebar_text_width.saturating_sub(4);
                 sidebar_status_line(
                     "  ",
                     status_kind(t.status.as_deref()),
-                    &format!(
-                        "{}{detail}{}",
-                        t.label,
-                        // Remote owner suffix only when it
-                        // disambiguates (>1 machine).
-                        match &t.machine {
-                            Some(m) if snap.machines.len() > 1 => {
-                                format!(" @{m}")
-                            }
-                            _ => String::new(),
-                        }
-                    ),
+                    &terminal_row_text(t, snap.machines.len(), budget),
                     sidebar_text_width,
                     style,
                     cfg,
@@ -7321,11 +7396,17 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 app.locked = false;
                                 last_action = Some("unlocked".into());
                                 watcher.set_data(herdr_data(&snap, &app, &args));
-                            } else {
-                                last_action = Some(
-                                    "locked \u{2014} keys reserved for program \u{00b7} Ctrl+g unlocks"
-                                        .into(),
-                                );
+                            } else if let Some(name) = hc_key_name(&key) {
+                                // Locked keys really go to the
+                                // program via terminal.keys —
+                                // reserved-but-undelivered made
+                                // a stuck TUI unrecoverable.
+                                last_action = Some(dispatch_program_keys(
+                                    &snap,
+                                    &app,
+                                    vec![name],
+                                    &send_tx,
+                                ));
                             }
                             continue;
                         }
@@ -7707,6 +7788,19 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             &mut terminal,
                                             last_frame.as_ref(),
                                             &sel,
+                                        ));
+                                        continue;
+                                    }
+                                    None if app.focused() => {
+                                        // No selection to copy:
+                                        // Ctrl+C interrupts the
+                                        // program (recovery for a
+                                        // stuck input line).
+                                        last_action = Some(dispatch_program_keys(
+                                            &snap,
+                                            &app,
+                                            vec!["ctrl+c".into()],
+                                            &send_tx,
                                         ));
                                         continue;
                                     }
@@ -8441,21 +8535,39 @@ report_issue_effects(&args, &snap),
                                 // not inserted into the draft.
                                 // Reserved honestly until raw
                                 // attach can deliver them.
-                                KeyCode::Tab | KeyCode::BackTab => {
-                                    last_action = Some(format!(
-                                        "Tab reserved for program — {} Tab cycles focus",
-                                        prefix_label(&args.cfg.prefix)
-                                    ));
-                                }
-                                KeyCode::Esc => {
-                                    last_action = Some(format!(
-                                        "Esc reserved for program — {} Esc back",
-                                        prefix_label(&args.cfg.prefix)
-                                    ));
+                                KeyCode::Tab
+                                | KeyCode::BackTab
+                                | KeyCode::Esc
+                                | KeyCode::Up
+                                | KeyCode::Down => {
+                                    // Program keys, delivered
+                                    // via terminal.keys (focus
+                                    // stays prefix+Tab/Esc).
+                                    if let Some(name) = hc_key_name(&key) {
+                                        last_action = Some(dispatch_program_keys(
+                                            &snap,
+                                            &app,
+                                            vec![name],
+                                            &send_tx,
+                                        ));
+                                    }
                                 }
                                 KeyCode::Enter => {
                                     if let Some(line) = app.submit() {
-                                        if snap.live {
+                                        if line.is_empty() && snap.live {
+                                            // Bare Enter = keys
+                                            // enter, not empty
+                                            // paste+Enter (paste-
+                                            // guard TUIs swallow
+                                            // the latter; this is
+                                            // the submit recovery).
+                                            last_action = Some(dispatch_program_keys(
+                                                &snap,
+                                                &app,
+                                                vec!["enter".into()],
+                                                &send_tx,
+                                            ));
+                                        } else if snap.live {
                                             if let (Some(socket), Some(address)) = (
                                                 snap.socket.clone(),
                                                 app.selected_address(&snap),
@@ -9258,6 +9370,30 @@ report_issue_effects(&args, &snap),
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn program_recovery_keys_and_sidebar_name_first() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let name = |c, m| hc_key_name(&KeyEvent::new(c, m));
+        assert_eq!(name(KeyCode::Enter, KeyModifiers::NONE).as_deref(), Some("enter"));
+        assert_eq!(name(KeyCode::Esc, KeyModifiers::NONE).as_deref(), Some("esc"));
+        assert_eq!(name(KeyCode::BackTab, KeyModifiers::SHIFT).as_deref(), Some("shift+tab"));
+        assert_eq!(name(KeyCode::Up, KeyModifiers::NONE).as_deref(), Some("up"));
+        assert_eq!(
+            name(KeyCode::Char('c'), KeyModifiers::CONTROL).as_deref(),
+            Some("ctrl+c")
+        );
+        assert_eq!(name(KeyCode::Char('x'), KeyModifiers::NONE).as_deref(), Some("x"));
+        // Sidebar: address prefix stripped, detail/@machine
+        // dropped before the name truncates, hash shortened.
+        let mut t = entry("t3 worker-long-name", "t3");
+        t.detail = "some-detail".into();
+        t.machine = Some("box".into());
+        assert_eq!(terminal_row_text(&t, 2, 16), "worker-long-name");
+        assert_eq!(terminal_row_text(&t, 2, 30), "worker-long-name some-detail");
+        assert_eq!(terminal_row_text(&t, 1, 40), "worker-long-name some-detail");
+        let h = entry("t9 0123456789abcdef0123", "t9");
+        assert_eq!(terminal_row_text(&h, 1, 16), "01234567…");
+    }
     #[test]
     fn refresh_redraw_chords_and_stale_marker() {
         for (spec, want) in [("prefix+r", config::Action::Refresh),
