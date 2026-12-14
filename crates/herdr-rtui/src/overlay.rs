@@ -335,8 +335,12 @@ impl OverlayStack {
 
     /// Tick every overlay session (timers/hot-reload) and
     /// refresh their snapshot data when it changed. Returns
-    /// host effects the overlay mods queued (self-close).
-    pub fn poll(&mut self, data: &HerdrData) -> Vec<ratatui_shell::HostEffect> {
+    /// host effects the overlay mods queued, tagged with the
+    /// overlay id so `cx.close()` closes that overlay only.
+    pub fn poll(
+        &mut self,
+        data: &HerdrData,
+    ) -> Vec<(String, ratatui_shell::HostEffect)> {
         let data_changed = self.last_data.as_ref() != Some(data);
         if data_changed {
             self.last_data = Some(data.clone());
@@ -350,7 +354,12 @@ impl OverlayStack {
                 d.props = o.watcher.data().props.clone();
                 o.watcher.set_data(d);
             }
-            effects.extend(o.watcher.take_effects());
+            effects.extend(
+                o.watcher
+                    .take_effects()
+                    .into_iter()
+                    .map(|e| (o.id.clone(), e)),
+            );
         }
         effects
     }
@@ -857,6 +866,65 @@ mod tests {
         assert_eq!(stack.close_all(), vec!["clock-b".to_string()]);
         assert!(stack.names().is_empty());
         assert!(stack.close_all().is_empty());
+    }
+
+    #[test]
+    #[cfg(feature = "quickjs")]
+    fn cx_close_effect_tagged_with_overlay_id() {
+        // Clock Close: cx.close() in an overlay queues
+        // CloseSelf tagged with that overlay's id, so the
+        // host closes that mod only — program and other
+        // overlays keep running.
+        let cfg = Config::default();
+        let mut stack = OverlayStack::default();
+        let mut entry = temp_entry("clock-close", Some(OverlaySpec::default()));
+        std::fs::write(
+            entry.main.as_ref().unwrap(),
+            "import { View } from \"gpui-kit\";\n\
+             import { v_flex, Button } from \"gpui-base\";\n\
+             export default class M extends View {\n\
+               render(cx) {\n\
+                 return v_flex().child(Button.new(\"close\")\n\
+                   .on_click((_e, cx) => { if (cx.close) cx.close(); })\n\
+                   .child(\"Close\"));\n\
+               }\n\
+             }",
+        )
+        .unwrap();
+        entry.name = "clock-close".into();
+        stack
+            .open_entry(
+                &entry,
+                OverlaySpec::default(),
+                serde_json::json!({}),
+                &HerdrData::default(),
+                &cfg,
+            )
+            .unwrap();
+        stack
+            .open_entry(
+                &temp_entry("clock-stays", Some(OverlaySpec::default())),
+                OverlaySpec::default(),
+                serde_json::json!({}),
+                &HerdrData::default(),
+                &cfg,
+            )
+            .unwrap();
+        let id = stack.overlays[0].id.clone();
+        let action = stack.overlays[0].watcher.node.children[0]
+            .on_click
+            .clone()
+            .expect("Close button action");
+        assert!(stack.watcher_mut(&id).unwrap().click(&action));
+        let effects = stack.poll(&HerdrData::default());
+        assert_eq!(
+            effects,
+            vec![(id.clone(), ratatui_shell::HostEffect::CloseSelf)]
+        );
+        // Host path: close by tagged id, other overlay stays.
+        let (name, _, _) = stack.close(&id).unwrap();
+        assert_eq!(name, "clock-close");
+        assert_eq!(stack.names(), vec!["clock-stays".to_string()]);
     }
 
     fn draw_stack(stack: &mut OverlayStack) -> String {

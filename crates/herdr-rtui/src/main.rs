@@ -2190,6 +2190,11 @@ fn execute_effects(
                 msgs.push("overlay effect outside TUI loop (dropped)".into());
             }
             ratatui_shell::HostEffect::Quit => quit = true,
+            // CloseSelf needs the issuing session (dock vs
+            // overlay id); the TUI loop intercepts it.
+            ratatui_shell::HostEffect::CloseSelf => {
+                msgs.push("close effect outside TUI loop (dropped)".into());
+            }
         }
     }
     (
@@ -6938,13 +6943,16 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         }
         // Host effects from any mod session (#121/#192):
         // copy/open execute; openOverlay/closeOverlay drive
-        // the stack. Returns (status message, quit requested)
-        // — every caller must break on quit (cx.quit()).
+        // the stack; cx.close() closes the issuing mod only
+        // (source tag: None = dock, Some(id) = that overlay),
+        // program keeps running. Returns (status message,
+        // quit requested) — every caller must break on quit
+        // (cx.quit()).
         macro_rules! handle_effects {
             ($effects:expr) => {{
                 let mut msgs: Vec<String> = Vec::new();
                 let mut plain: Vec<ratatui_shell::HostEffect> = Vec::new();
-                for effect in $effects {
+                for (source, effect) in $effects {
                     match effect {
                         ratatui_shell::HostEffect::OpenOverlay { id, spec } => {
                             match overlays.open_from_spec(
@@ -6966,6 +6974,74 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     persist_kept!();
                                 }
                                 msgs.push(format!("overlay closed: {name}"));
+                            }
+                        }
+                        ratatui_shell::HostEffect::CloseSelf => {
+                            // Clock Close semantics: quit the
+                            // MOD, not the program.
+                            match &source {
+                                Some(id) => {
+                                    if let Some((name, _, keep)) =
+                                        overlays.close(id)
+                                    {
+                                        if keep {
+                                            persist_kept!();
+                                        }
+                                        msgs.push(format!(
+                                            "mod off: {name} (closed) \u{2014} {} m picker",
+                                            prefix_label(&args.cfg.prefix)
+                                        ));
+                                    }
+                                }
+                                None => {
+                                    if layout.mod_dock
+                                        != ModDock::Hidden
+                                    {
+                                        let name = layout
+                                            .mod_name
+                                            .clone()
+                                            .unwrap_or_else(|| {
+                                                mod_short_name(
+                                                    &watcher.path,
+                                                )
+                                            });
+                                        layout.close_mod();
+                                        app.picker = None;
+                                        if app.focus_pane
+                                            == FocusPane::Mod
+                                        {
+                                            if !app.focus(
+                                                snap.terminals.len(),
+                                            ) {
+                                                app.focus_pane =
+                                                    FocusPane::Sidebar;
+                                            }
+                                        }
+                                        let default_note = if args
+                                            .cfg
+                                            .default_mod_explicit
+                                            && args
+                                                .cfg
+                                                .default_mod
+                                                .as_deref()
+                                                .is_some_and(|d| {
+                                                    mod_short_name(d)
+                                                        == name
+                                                })
+                                        {
+                                            " \u{00b7} default mod: returns on restart (Shift+S on none clears)"
+                                        } else {
+                                            ""
+                                        };
+                                        msgs.push(format!(
+                                            "mod off: {name} (closed){default_note} \u{2014} {} m picker",
+                                            prefix_label(&args.cfg.prefix)
+                                        ));
+                                        watcher.set_data(herdr_data(
+                                            &snap, &app, &args,
+                                        ));
+                                    }
+                                }
                             }
                         }
                         other => plain.push(other),
@@ -7166,8 +7242,20 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             // JS, self-close is allowed).
             {
                 let data = herdr_data(&snap, &app, &args);
-                let mut effects = watcher.take_effects();
-                effects.extend(overlays.poll(&data));
+                let mut effects: Vec<(
+                    Option<String>,
+                    ratatui_shell::HostEffect,
+                )> = watcher
+                    .take_effects()
+                    .into_iter()
+                    .map(|e| (None::<String>, e))
+                    .collect();
+                effects.extend(
+                    overlays
+                        .poll(&data)
+                        .into_iter()
+                        .map(|(id, e)| (Some(id), e)),
+                );
                 let (msg, quit) = handle_effects!(effects);
                 if quit {
                     break;
@@ -7235,8 +7323,20 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 }
                 // Deliveries may have queued notify/copy/open
                 // effects from async continuations.
-                let mut effects = watcher.take_effects();
-                effects.extend(overlays.poll(&data));
+                let mut effects: Vec<(
+                    Option<String>,
+                    ratatui_shell::HostEffect,
+                )> = watcher
+                    .take_effects()
+                    .into_iter()
+                    .map(|e| (None::<String>, e))
+                    .collect();
+                effects.extend(
+                    overlays
+                        .poll(&data)
+                        .into_iter()
+                        .map(|(id, e)| (Some(id), e)),
+                );
                 let (msg, quit) = handle_effects!(effects);
                 if quit {
                     break;
@@ -8508,7 +8608,13 @@ report_issue_effects(&args, &snap),
                                         ));
                                     } else {
                                         let (msg, quit_effect) =
-                                            handle_effects!(watcher.take_effects());
+                                            handle_effects!(
+                                            watcher
+                                                .take_effects()
+                                                .into_iter()
+                                                .map(|e| (None::<String>, e))
+                                                .collect::<Vec<_>>()
+                                        );
                                         quit = quit_effect;
                                         if let Some(msg) = msg {
                                             last_action = Some(msg);
@@ -9129,6 +9235,23 @@ report_issue_effects(&args, &snap),
                                 last_action = Some(action.clone());
                                 match action.as_str() {
                                     "quit" => break,
+                                    // Close button: quit the
+                                    // MOD, not the program.
+                                    "close" => {
+                                        if let Some((name, _, keep)) =
+                                            overlays.close(&id)
+                                        {
+                                            if keep {
+                                                persist_kept!();
+                                            }
+                                            last_action = Some(format!(
+                                                "mod off: {name} (closed) \u{2014} {} m picker",
+                                                prefix_label(
+                                                    &args.cfg.prefix
+                                                )
+                                            ));
+                                        }
+                                    }
                                     "refresh" => refresh_all!(),
                                     "report_issue" => {
                                         last_action = execute_effects(
@@ -9144,10 +9267,16 @@ report_issue_effects(&args, &snap),
                                         {
                                             w.click(&action);
                                         }
-                                        let effects = overlays
+                                        let effects: Vec<(
+                                            Option<String>,
+                                            ratatui_shell::HostEffect,
+                                        )> = overlays
                                             .watcher_mut(&id)
                                             .map(|w| w.take_effects())
-                                            .unwrap_or_default();
+                                            .unwrap_or_default()
+                                            .into_iter()
+                                            .map(|e| (Some(id.clone()), e))
+                                            .collect();
                                         let (msg, quit) = handle_effects!(effects);
                                         if quit {
                                             break;
@@ -9285,6 +9414,12 @@ report_issue_effects(&args, &snap),
                                         last_action = Some(action.clone());
                                         match action.as_str() {
                                             "quit" => break,
+                                            // Close button: quit
+                                            // the MOD, not the
+                                            // program.
+                                            "close" => {
+                                                close_mod!("closed");
+                                            }
                                             "refresh" => refresh_all!(),
                                             // Host-owned like
                                             // refresh/quit, so
@@ -9306,7 +9441,11 @@ report_issue_effects(&args, &snap),
                                             _ => {
                                                 watcher.click(&action);
                                                 let (msg, quit) = handle_effects!(
-                                                    watcher.take_effects()
+                                                    watcher
+                                                        .take_effects()
+                                                        .into_iter()
+                                                        .map(|e| (None::<String>, e))
+                                                        .collect::<Vec<_>>()
                                                 );
                                                 if quit {
                                                     break;
