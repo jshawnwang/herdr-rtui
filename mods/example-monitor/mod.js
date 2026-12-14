@@ -21,6 +21,6 @@ export default function render() {
     paragraph(live() ? "hc live, events on" : "demo data: " + source()),
     // No argument: follows the sidebar selection.
     pty_pane({ weight: 6 }),
-    h_flex([button("Refresh (r)", "refresh"), button("Quit (Ctrl+B q)", "quit")], { gap: 2 }),
+    h_flex([button("Refresh (r)", "refresh"), button("Close", "close")], { gap: 2 }),
   ], { gap: 1 });
 }
