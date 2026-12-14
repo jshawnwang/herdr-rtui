@@ -72,6 +72,13 @@ OVERLAY_SCRIPT = [
     (6.6, b"\x02q", "prefix+q quit"),
 ]
 
+# Paint-clock scenario (#211): --mod paint-clock docks right;
+# just watch it tick (second hand + digital seconds + ticks
+# counter advance once a second), then quit.
+PAINT_CLOCK_SCRIPT = [
+    (3.4, b"\x02q", "prefix+q quit"),
+]
+
 
 def set_winsize(fd, cols, rows):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
@@ -192,9 +199,9 @@ def main():
     parser.add_argument("--title", default="herdr-rtui --demo (Tab/Enter/Esc/Esc/q/Ctrl+C/Ctrl+B q)")
     parser.add_argument(
         "--scenario",
-        choices=["keys", "overlay"],
+        choices=["keys", "overlay", "paint-clock"],
         default="keys",
-        help="keys: #163 key script; overlay: #192 clock window drag/Esc/close",
+        help="keys: #163 key script; overlay: #192 clock window drag/Esc/close; paint-clock: #211 docked paint clock ticking",
     )
     parser.add_argument(
         "--no-asciinema",
@@ -214,6 +221,9 @@ def main():
     if args.scenario == "overlay":
         tui_argv += ["--mod", "mods/example-clock/mod.js"]
         script = OVERLAY_SCRIPT
+    if args.scenario == "paint-clock":
+        tui_argv += ["--mod", "mods/paint-clock/mod.js"]
+        script = PAINT_CLOCK_SCRIPT
     env = dict(os.environ, TERM="xterm-256color")
 
     asciinema = None if args.no_asciinema else shutil.which("asciinema")
