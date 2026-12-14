@@ -1218,6 +1218,8 @@ struct App {
     prefix_pending: bool,
     /// When prefix was pressed (which-key delay).
     prefix_since: Option<std::time::Instant>,
+    /// Zoomed surface (view state, never persisted layout).
+    zoom: Option<FocusPane>,
     locked: bool,
 }
 
@@ -1241,6 +1243,7 @@ impl Default for App {
             picker: None,
             prefix_pending: false,
             prefix_since: None,
+            zoom: None,
             locked: false,
         }
     }
@@ -3844,6 +3847,26 @@ fn pane_geometry(
 /// tolerance either side of the shared border line, so the
 /// border is easy to grab; presses elsewhere keep their old
 /// meaning (click / text select).
+/// Zoom geometry: focused surface fills frame, tab bar hidden,
+/// one status line kept. Pure view state — layout untouched,
+/// restore is exact by construction.
+fn zoomed_geometry(area: ratatui::layout::Rect, cfg: &config::Config,
+                   layout: &LayoutState, zoom: FocusPane) -> Geometry {
+    let mut zcfg = cfg.clone();
+    zcfg.show_tab_bar = false;
+    zcfg.show_status_bar = true;
+    zcfg.sidebar_visible = zoom == FocusPane::Sidebar;
+    let mut zlayout = layout.clone();
+    zlayout.mod_dock = if zoom == FocusPane::Mod { ModDock::Main } else { ModDock::Hidden };
+    let mut geo = pane_geometry(area, &zcfg, &zlayout);
+    if zoom == FocusPane::Sidebar {
+        geo.sidebar = geo.pane_area;
+        geo.main = ratatui::layout::Rect { width: 0, height: 0, ..geo.pane_area };
+        geo.output = None;
+    }
+    geo
+}
+
 fn resize_hit(geo: &Geometry, cfg: &config::Config, x: u16, y: u16) -> Option<ResizeKind> {
     let near = |a: u16, b: u16| a.abs_diff(b) <= 1;
     let in_pane_y = y >= geo.pane_area.y && y < geo.pane_area.y + geo.pane_area.height;
@@ -5302,6 +5325,9 @@ fn help_sections(
                 g("m", "mod picker (re-select or none turns mod off)", &[
                     e("prefix+m", "m", "mod picker (re-select or none turns mod off)", "mod_picker"),
                 ]),
+                g("z", "zoom focused surface (toggle)", &[
+                    e("prefix+z", "z", "zoom focused surface (toggle)", "zoom_toggle"),
+                ]),
                 g("Shift+l", "switch layout (next; session only)", &[
                     e("prefix+shift+l", "Shift+l", "switch layout (next; session only)", "layout_switch"),
                 ]),
@@ -5535,8 +5561,11 @@ fn draw(
     // user-configurable (show_tab_bar / show_status_bar).
     // Rectangles come from pane_geometry, shared with the
     // mouse-resize hit-test.
-    let geo = pane_geometry(f.area(), cfg, layout);
-    if cfg.show_tab_bar {
+    let geo = match app.zoom {
+        Some(z) => zoomed_geometry(f.area(), cfg, layout, z),
+        None => pane_geometry(f.area(), cfg, layout),
+    };
+    if cfg.show_tab_bar && app.zoom.is_none() {
         draw_tab_bar(f, geo.tab_bar, snap, cfg, app);
     }
     let pane_area = geo.pane_area;
@@ -5942,7 +5971,9 @@ fn draw(
         // Short hint variants below 100 cols so hints + count
         // fit whole at 60/80 instead of truncating mid-chord.
         let narrow = geo.status_bar.width < 100;
-        let (mode, hints): (String, String) = if app.locked && narrow {
+        let (mode, hints): (String, String) = if app.zoom.is_some() {
+            ("Zoom ".into(), format!(" {pretty} z back "))
+        } else if app.locked && narrow {
             ("Locked ".into(), " Ctrl+g unlock ".into())
         } else if app.prefix_pending && narrow {
             ("Prefix\u{2026} ".into(), " one key \u{00b7} Esc \u{00b7} ? help \u{00b7} q quit ".into())
@@ -7623,6 +7654,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 | config::Action::SpaceSelect(_) => {
                                     let switched = match action {
                                         config::Action::SpaceNext => {
+                                    app.zoom = None;
                                             app.cycle_space(&snap, true)
                                         }
                                         config::Action::SpacePrev => {
@@ -7798,6 +7830,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                 .into(),
                                         );
                                     }
+                                }
+                                config::Action::ZoomToggle => {
+                                    app.zoom = if app.zoom.is_some() { None } else { Some(app.focus_pane) };
+                                    last_action = Some(if app.zoom.is_some() {
+                                        format!("zoom {} \u{2014} {} z back", app.focus_pane.label(), prefix_label(&args.cfg.prefix))
+                                    } else { "zoom off".into() });
                                 }
                                 config::Action::ModPicker => {
                                     if app.picker.is_some() {
@@ -7986,6 +8024,7 @@ report_issue_effects(&args, &snap),
                                 | config::Action::TabSelect(_) => {
                                     let switched = match action {
                                         config::Action::TabNext => {
+                                    app.zoom = None;
                                             app.cycle_tab(true, &snap)
                                         }
                                         config::Action::TabPrev => {
@@ -9090,6 +9129,29 @@ report_issue_effects(&args, &snap),
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn zoom_geometry_fills_frame_and_restores() {
+        let cfg = config::Config::default();
+        let layout = LayoutState { sidebar_width: 22, mod_dock: ModDock::Right,
+            mod_size: 30, mod_name: Some("clock".into()) };
+        for w in [60u16, 80, 100] {
+            let area = ratatui::layout::Rect::new(0, 0, w, 24);
+            let pane = zoomed_geometry(area, &cfg, &layout, FocusPane::Pane);
+            assert_eq!(pane.output.unwrap().width, w);
+            assert_eq!(pane.tab_bar.height, 0);
+            assert_eq!(pane.status_bar.height, 1);
+            let side = zoomed_geometry(area, &cfg, &layout, FocusPane::Sidebar);
+            assert_eq!(side.sidebar.width, w);
+            let md = zoomed_geometry(area, &cfg, &layout, FocusPane::Mod);
+            assert_eq!(md.main.width, w);
+            // Restore = normal geometry, layout untouched.
+            assert_eq!(layout.mod_dock, ModDock::Right);
+            assert!(pane_geometry(area, &cfg, &layout).sidebar.width < w);
+        }
+        assert_eq!(config::builtin_prefix_action(
+            &config::parse_chord("prefix+z").unwrap(), true, &Default::default()),
+            Some(config::Action::ZoomToggle));
+    }
     #[test]
     fn which_key_delay_entries_and_fit() {
         let cfg = config::Config::default();

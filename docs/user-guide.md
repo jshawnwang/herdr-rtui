@@ -381,6 +381,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | --- | --- |
 | `Tab` / `Shift-Tab` | Cycle focus in Sidebar/Mod only; in Pane, Tab/Shift-Tab/Esc belong to the program (reserved, not delivered until raw attach). Start Focus is Pane when a terminal exists, Sidebar when none (#163) |
 | `prefix+Tab` / `prefix+Shift+Tab`, `prefix+h/j/k/l`, `prefix+Esc`, `prefix+Enter` | Core prefix focus keys: cycle focus, spatial focus, unfocus, focus Pane. Precedence: user keys.json > core > mod; hr ships no chord defaults |
+| `prefix+z` | Zoom focused surface full-screen (toggle); tab/space switch exits |
 | `Ctrl+g` | Locked toggle both ways (single chord, no prefix layer): only Ctrl+g is intercepted while locked; every other key incl. the prefix is reserved for the program, honestly not delivered until raw attach. Essential: cannot be remapped/disabled away; `prefix: "ctrl+g"` is refused as a conflict |
 | `j` / `Down`, `k` / `Up` | Select terminal in the sidebar |
 | `s` / click a space | Switch space (#110): its first terminal is selected; terminals stay nested under their space. Spaces group terminals by record space, else cwd folder, else `main` (hc has no spaces RPC); `space.next`/`space.prev`/`space.select:<n>` in keys.json do the same |

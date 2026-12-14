@@ -209,6 +209,8 @@ pub enum Action {
     /// Open the TUI mod picker overlay (#175, core
     /// `prefix+m`): switch mods without restart.
     ModPicker,
+    /// Full-screen zoom toggle (prefix+z): view state only.
+    ZoomToggle,
     /// Switch layout (#194, core `prefix+shift+l`, upstream
     /// `layout.switch`): None cycles to the next layout,
     /// Some(name) switches to that layout. `prefix+l` stays
@@ -384,6 +386,7 @@ impl Action {
             Action::ReloadConfig => "reload_config".into(),
             Action::ReportIssue => "report_issue".into(),
             Action::ModPicker => "mod_picker".into(),
+            Action::ZoomToggle => "zoom_toggle".into(),
             Action::LayoutSwitch(None) => "layout_switch".into(),
             Action::LayoutSwitch(Some(n)) => format!("layout_switch:{n}"),
             Action::NewTerminal => "new_terminal".into(),
@@ -439,6 +442,7 @@ pub fn action_for_command(cmd: &str) -> Action {
         "reload_config" | "reload" => Action::ReloadConfig,
         "report_issue" | "report.issue" => Action::ReportIssue,
         "mod_picker" | "mod.picker" | "mods.picker" => Action::ModPicker,
+        "zoom_toggle" | "zoom.toggle" => Action::ZoomToggle,
         // Upstream `layout.switch` (#194): no arg cycles,
         // `:name` / `{args:{name}}` switches to that layout.
         "layout_switch" | "layout.switch" => match arg {
@@ -588,7 +592,7 @@ pub const CORE_PREFIX_SPECS: &[&str] = &[
     "prefix+5", "prefix+6", "prefix+7", "prefix+8",
     "prefix+9", "prefix+x", "prefix+shift+x", "prefix+v",
     "prefix+-", "prefix+i", "prefix+shift+r", "prefix+m",
-    "prefix+shift+l",
+    "prefix+shift+l", "prefix+z",
 ];
 
 /// Settings remap/disable value for a chord, accepting every
@@ -671,6 +675,7 @@ pub fn builtin_prefix_action(
         // the sidebar stays select-machine; only the prefix
         // sequence is claimed here.
         "m" if !chord.shift => Some(Action::ModPicker),
+        "z" if !chord.shift => Some(Action::ZoomToggle),
         // #194: prefix+L switches layout (upstream
         // ctrl-shift-l -> layout.switch; plain Ctrl+L stays
         // with the program). Shift is the marker in both;
