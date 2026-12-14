@@ -352,7 +352,12 @@ tabs (`╭ 1 main ╮` active, dim inactive): click a tab, or
 `prefix+c` new tab (spawns a shell terminal), `prefix+n`/`p`
 cycle, `prefix+1`..`9` select, `prefix+x` closes the split
 pane else the tab (the terminal keeps running in hc) — never
-the mod dock; `prefix+m` → None closes that, and x on the last
+the mod dock; `prefix+m` re-selecting the current mod (dock or
+overlay) turns it off, and `(none — turn off mods)` turns off the
+dock plus every open overlay, naming what turned off. A turned-off
+mod does not run timers or hotkeys. If it is the persisted default
+it returns on restart — the status line says so and names the
+clear route (`Shift+S` on the none row). x on the last
 tab with a mod docked says so in the status bar. Each
 tab keeps its own selected terminal, input line, split and
 focus. The right end shows a vivid green `●` when hc is live
