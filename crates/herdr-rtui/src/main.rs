@@ -392,9 +392,20 @@ impl Args {
         LayoutState::docked(&self.cfg, &name, &manifest)
     }
 
-    fn watcher(&self, data: HerdrData) -> Result<ModWatcher, String> {
+    /// `host_requests`: true only in the TUI, where the
+    /// dispatcher drains `herdr.hc` requests; --check /
+    /// --snapshot pass false so the binding rejects clearly.
+    fn watcher(
+        &self,
+        data: HerdrData,
+        host_requests: bool,
+    ) -> Result<ModWatcher, String> {
         match self.mod_source() {
-            ModSource::File(p) => match ModWatcher::new_with(p, data.clone()) {
+            ModSource::File(p) => match if host_requests {
+                ModWatcher::new_with_host_requests(p, data.clone())
+            } else {
+                ModWatcher::new_with(p, data.clone())
+            } {
                 Ok(w) => Ok(w),
                 // No-QuickJS build + default (not explicitly
                 // requested) import-syntax mod found on disk —
@@ -408,19 +419,37 @@ impl Args {
                         && self.mod_path.is_none()
                         && e.contains("import syntax needs the quickjs feature") =>
                 {
+                    if host_requests {
+                        ModWatcher::new_embedded_host_requests(
+                            PathBuf::from("mods/herdr/mod.js (embedded)"),
+                            EMBEDDED_EXAMPLE_MOD,
+                            data,
+                        )
+                    } else {
+                        ModWatcher::new_embedded(
+                            PathBuf::from("mods/herdr/mod.js (embedded)"),
+                            EMBEDDED_EXAMPLE_MOD,
+                            data,
+                        )
+                    }
+                }
+                Err(e) => Err(e),
+            },
+            ModSource::Embedded => {
+                if host_requests {
+                    ModWatcher::new_embedded_host_requests(
+                        PathBuf::from("mods/herdr/mod.js (embedded)"),
+                        EMBEDDED_EXAMPLE_MOD,
+                        data,
+                    )
+                } else {
                     ModWatcher::new_embedded(
                         PathBuf::from("mods/herdr/mod.js (embedded)"),
                         EMBEDDED_EXAMPLE_MOD,
                         data,
                     )
                 }
-                Err(e) => Err(e),
-            },
-            ModSource::Embedded => ModWatcher::new_embedded(
-                PathBuf::from("mods/herdr/mod.js (embedded)"),
-                EMBEDDED_EXAMPLE_MOD,
-                data,
-            ),
+            }
         }
     }
     /// Explicit `--mod` naming a mod whose manifest declares
@@ -460,13 +489,25 @@ impl Args {
     /// The default underlying mod (herdr dashboard, else example,
     /// else embedded) — what runs underneath an explicit
     /// overlay mod (#192).
-    fn default_watcher(&self, data: HerdrData) -> Result<ModWatcher, String> {
+    fn default_watcher(
+        &self,
+        data: HerdrData,
+        host_requests: bool,
+    ) -> Result<ModWatcher, String> {
         let exe = config::exe_dir();
         let named = |name: &str| {
             config::resolve_named_mod(name, exe.as_deref(), &self.cfg.rtui_home)
         };
         match named("herdr").or_else(|| named("example")) {
+            Some(found) if host_requests => {
+                ModWatcher::new_with_host_requests(found, data)
+            }
             Some(found) => ModWatcher::new_with(found, data),
+            None if host_requests => ModWatcher::new_embedded_host_requests(
+                PathBuf::from("mods/herdr/mod.js (embedded)"),
+                EMBEDDED_EXAMPLE_MOD,
+                data,
+            ),
             None => ModWatcher::new_embedded(
                 PathBuf::from("mods/herdr/mod.js (embedded)"),
                 EMBEDDED_EXAMPLE_MOD,
@@ -1109,7 +1150,7 @@ fn switch_mod(
         .main
         .clone()
         .ok_or_else(|| format!("{} has no main.js/mod.js entry", entry.name))?;
-    let new_watcher = ModWatcher::new_with(path, data)
+    let new_watcher = ModWatcher::new_with_host_requests(path, data)
         .map_err(|e| format!("{} failed to load: {e}", entry.name))?;
     *watcher = new_watcher;
     Ok(entry.name.clone())
@@ -2031,11 +2072,74 @@ fn report_issue_effects(
     ]
 }
 
-/// Execute host effects queued by a mod click/hotkey:
-/// copy via OSC 52, open https URLs. Returns status message.
+/// Rate limit + coalescing for `herdr.notify`: at most one
+/// shown notification per window; extras are counted and
+/// reported on the next admitted one, never queued to spam
+/// later. Pure (clock injected) for tests.
+#[derive(Default)]
+struct NotifyLimiter {
+    last_shown: Option<std::time::Instant>,
+    coalesced: u32,
+}
+
+const NOTIFY_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl NotifyLimiter {
+    /// Some(status) if this notification is shown now.
+    fn admit(
+        &mut self,
+        title: &str,
+        body: &str,
+        now: std::time::Instant,
+    ) -> Option<String> {
+        if let Some(last) = self.last_shown {
+            if now.duration_since(last) < NOTIFY_WINDOW {
+                self.coalesced = self.coalesced.saturating_add(1);
+                return None;
+            }
+        }
+        self.last_shown = Some(now);
+        let text = match (title.is_empty(), body.is_empty()) {
+            (false, false) => format!("{title} — {body}"),
+            (false, true) => title.to_string(),
+            _ => body.to_string(),
+        };
+        let extra = if self.coalesced > 0 {
+            format!(" (+{} coalesced)", self.coalesced)
+        } else {
+            String::new()
+        };
+        self.coalesced = 0;
+        Some(format!("notify: {text}{extra}"))
+    }
+}
+
+/// Bell + OSC 9 desktop notification. Mod text is stripped
+/// of control characters so it cannot inject escapes.
+fn osc9_notify(title: &str, body: &str) -> String {
+    let clean = |s: &str| -> String {
+        s.chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .to_string()
+    };
+    let (title, body) = (clean(title), clean(body));
+    let text = match (title.is_empty(), body.is_empty()) {
+        (false, false) => format!("{title}: {body}"),
+        (false, true) => title,
+        _ => body,
+    };
+    format!("\x07\x1b]9;{text}\x07")
+}
+
+/// Execute host effects queued by a mod: copy via OSC 52,
+/// open https URLs, notify via status + bell/OSC 9
+/// (rate-limited). Returns status message.
 fn execute_effects(
     terminal: &mut Terminal<ratatui::backend::CrosstermBackend<Stdout>>,
     effects: Vec<ratatui_shell::HostEffect>,
+    notify_limiter: &mut NotifyLimiter,
 ) -> Option<String> {
     let mut msgs = Vec::new();
     for effect in effects {
@@ -2051,6 +2155,19 @@ fn execute_effects(
                 Ok(()) => msgs.push("opened issue page in browser".into()),
                 Err(e) => msgs.push(e),
             },
+            ratatui_shell::HostEffect::Notify { title, body } => {
+                if let Some(msg) = notify_limiter.admit(
+                    &title,
+                    &body,
+                    std::time::Instant::now(),
+                ) {
+                    let backend = terminal.backend_mut();
+                    let _ = backend
+                        .write_all(osc9_notify(&title, &body).as_bytes());
+                    let _ = backend.flush();
+                    msgs.push(msg);
+                }
+            }
             // Overlay effects (#192) need the stack + mod data;
             // the TUI loop intercepts them before this runs.
             ratatui_shell::HostEffect::OpenOverlay { .. }
@@ -2060,6 +2177,351 @@ fn execute_effects(
         }
     }
     if msgs.is_empty() { None } else { Some(msgs.join("; ")) }
+}
+
+
+/// Which mod session issued a host request. Deliveries are
+/// dropped when the generation no longer matches (hot
+/// reload / mod switch) or the overlay closed — settling a
+/// fresh session's promise with an old session's result
+/// would be wrong, and the dead session's promise simply
+/// never settles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RequestTarget {
+    Dock { generation: u64 },
+    Overlay { id: String, generation: u64 },
+}
+
+struct HostRequestJob {
+    target: RequestTarget,
+    request: ratatui_shell::HostRequest,
+    socket: Option<PathBuf>,
+    live: bool,
+}
+
+struct HostRequestDone {
+    target: RequestTarget,
+    id: u64,
+    result: Result<String, String>,
+}
+
+/// Bounded worker pool for async host requests (`herdr.hc`):
+/// 8 workers, at most 64 submitted-not-done; excess is
+/// rejected immediately (delivered as an error), never
+/// queued without bound. Results return on mpsc and are
+/// delivered on the TUI thread (JS is single-threaded).
+struct HostRequestDispatcher {
+    job_tx: std::sync::mpsc::Sender<HostRequestJob>,
+    done_rx: std::sync::mpsc::Receiver<HostRequestDone>,
+    outstanding: usize,
+}
+
+const HOST_REQUEST_WORKERS: usize = 8;
+const HOST_REQUEST_MAX_OUTSTANDING: usize = 64;
+/// Serialized hc result cap before delivery to JS.
+const HC_RESULT_CAP: usize = 256 * 1024;
+
+impl HostRequestDispatcher {
+    fn new() -> Self {
+        let (job_tx, job_rx) =
+            std::sync::mpsc::channel::<HostRequestJob>();
+        let (done_tx, done_rx) =
+            std::sync::mpsc::channel::<HostRequestDone>();
+        let job_rx = std::sync::Arc::new(std::sync::Mutex::new(job_rx));
+        for _ in 0..HOST_REQUEST_WORKERS {
+            let job_rx = job_rx.clone();
+            let done_tx = done_tx.clone();
+            std::thread::spawn(move || loop {
+                let job = {
+                    let rx = match job_rx.lock() {
+                        Ok(rx) => rx,
+                        Err(_) => return,
+                    };
+                    match rx.recv() {
+                        Ok(job) => job,
+                        Err(_) => return,
+                    }
+                };
+                let result = execute_host_request(&job);
+                let _ = done_tx.send(HostRequestDone {
+                    target: job.target,
+                    id: job.request.id,
+                    result,
+                });
+            });
+        }
+        HostRequestDispatcher {
+            job_tx,
+            done_rx,
+            outstanding: 0,
+        }
+    }
+
+    /// Queue one request. Err(done) = rejected immediately
+    /// (over cap); the caller delivers it right away.
+    fn submit(
+        &mut self,
+        target: RequestTarget,
+        request: ratatui_shell::HostRequest,
+        snap: &hc::Snapshot,
+    ) -> Result<(), HostRequestDone> {
+        if self.outstanding >= HOST_REQUEST_MAX_OUTSTANDING {
+            return Err(HostRequestDone {
+                target,
+                id: request.id,
+                result: Err(format!(
+                    "herdr.hc: too many host requests outstanding (max {HOST_REQUEST_MAX_OUTSTANDING})"
+                )),
+            });
+        }
+        let job = HostRequestJob {
+            target: target.clone(),
+            request,
+            socket: snap.socket.clone(),
+            live: snap.live,
+        };
+        let id = job.request.id;
+        match self.job_tx.send(job) {
+            Ok(()) => {
+                self.outstanding += 1;
+                Ok(())
+            }
+            Err(_) => Err(HostRequestDone {
+                target,
+                id,
+                result: Err("herdr.hc: host request dispatcher stopped".into()),
+            }),
+        }
+    }
+
+    fn drain_done(&mut self) -> Vec<HostRequestDone> {
+        let mut out = Vec::new();
+        while let Ok(done) = self.done_rx.try_recv() {
+            self.outstanding = self.outstanding.saturating_sub(1);
+            out.push(done);
+        }
+        out
+    }
+}
+
+/// Per-method timeout caps (ms): (default, max). A mod may
+/// ask for less via opts.timeoutMs; asking for more is
+/// clamped to the cap, never honoured past it.
+fn hc_timeout_cap(method: &str) -> Option<(u64, u64)> {
+    match method {
+        "terminal.list" => Some((5_000, 5_000)),
+        "terminal.read" => Some((2_000, 5_000)),
+        "terminal.run" => Some((15_000, 15_000)),
+        // Wait is the long pole (worker completion); the cap
+        // matches herdr-cm's default total script budget.
+        "terminal.wait" => Some((60_000, 300_000)),
+        _ => None,
+    }
+}
+
+/// Validate a typed hc request: allowlisted method only,
+/// per-method param shape, unknown fields rejected (never
+/// forwarded on a guess). Generic exec/run and unverified
+/// methods (#71 machine.exec, network.invite.*,
+/// terminal.run --on/machine) stay rejected.
+fn validate_hc_request(
+    params_json: &str,
+) -> Result<(String, serde_json::Value, u64), String> {
+    let v: serde_json::Value = serde_json::from_str(params_json)
+        .map_err(|e| format!("herdr.hc: bad request params: {e}"))?;
+    let method = v
+        .get("method")
+        .and_then(|m| m.as_str())
+        .ok_or("herdr.hc: method is required")?
+        .to_string();
+    let (default_timeout, max_timeout) = hc_timeout_cap(&method)
+        .ok_or_else(|| {
+            format!(
+                "herdr.hc({method:?}) is not allowed in herdr-rtui: typed allowlist is terminal.run, terminal.wait, terminal.read, terminal.list (unverified methods are not sent, #71)"
+            )
+        })?;
+    let timeout_ms = v
+        .get("timeout_ms")
+        .and_then(|t| t.as_u64())
+        .map(|t| t.clamp(1, max_timeout))
+        .unwrap_or(default_timeout);
+    let params = v
+        .get("params")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let obj = params
+        .as_object()
+        .ok_or("herdr.hc: params must be an object")?;
+    let reject_unknown = |allowed: &[&str]| -> Result<(), String> {
+        for key in obj.keys() {
+            if !allowed.contains(&key.as_str()) {
+                return Err(format!(
+                    "herdr.hc({method}): unknown param {key:?} rejected (allowed: {})",
+                    allowed.join(", ")
+                ));
+            }
+        }
+        Ok(())
+    };
+    let terminal = |obj: &serde_json::Map<String, serde_json::Value>| {
+        obj.get("terminal")
+            .and_then(|t| t.as_str())
+            .filter(|t| !t.is_empty() && t.len() <= 256)
+            .map(str::to_string)
+            .ok_or_else(|| {
+                format!("herdr.hc({method}): params.terminal (non-empty string) is required")
+            })
+    };
+    let string_map = |name: &str,
+                      value: &serde_json::Value|
+     -> Result<(), String> {
+        let map = value.as_object().ok_or_else(|| {
+            format!("herdr.hc({method}): params.{name} must be an object of strings")
+        })?;
+        if map.len() > 64 {
+            return Err(format!(
+                "herdr.hc({method}): params.{name} over 64 entries"
+            ));
+        }
+        for (k, val) in map {
+            if k.is_empty()
+                || k.len() > 128
+                || val.as_str().is_none_or(|s| s.len() > 4096)
+            {
+                return Err(format!(
+                    "herdr.hc({method}): params.{name} entries must be short strings"
+                ));
+            }
+        }
+        Ok(())
+    };
+    match method.as_str() {
+        "terminal.list" => reject_unknown(&[])?,
+        "terminal.read" => {
+            reject_unknown(&["terminal", "lines"])?;
+            terminal(obj)?;
+            if let Some(lines) = obj.get("lines") {
+                if lines.as_u64().is_none_or(|n| n > 1000) {
+                    return Err(
+                        "herdr.hc(terminal.read): params.lines must be an integer 0..=1000"
+                            .into(),
+                    );
+                }
+            }
+        }
+        "terminal.wait" => {
+            reject_unknown(&["terminal"])?;
+            terminal(obj)?;
+        }
+        "terminal.run" => {
+            // Verified shape: argv xor line, cwd/env/labels/
+            // parent. `machine` (--on) is unverified (#71)
+            // and rejected like any unknown field.
+            reject_unknown(&["argv", "line", "cwd", "env", "labels", "parent"])?;
+            match (obj.get("argv"), obj.get("line")) {
+                (Some(argv), None) => {
+                    let argv = argv.as_array().ok_or(
+                        "herdr.hc(terminal.run): params.argv must be an array of strings",
+                    )?;
+                    if argv.is_empty() || argv.len() > 64 {
+                        return Err(
+                            "herdr.hc(terminal.run): params.argv must have 1..=64 entries"
+                                .into(),
+                        );
+                    }
+                    for arg in argv {
+                        if arg.as_str().is_none_or(|s| s.len() > 4096) {
+                            return Err(
+                                "herdr.hc(terminal.run): params.argv entries must be strings up to 4096 chars"
+                                    .into(),
+                            );
+                        }
+                    }
+                }
+                (None, Some(line)) => {
+                    if line.as_str().is_none_or(|s| s.is_empty() || s.len() > 8192) {
+                        return Err(
+                            "herdr.hc(terminal.run): params.line must be a non-empty string up to 8192 chars"
+                                .into(),
+                        );
+                    }
+                }
+                _ => {
+                    return Err(
+                        "herdr.hc(terminal.run): exactly one of params.argv / params.line is required"
+                            .into(),
+                    );
+                }
+            }
+            if let Some(cwd) = obj.get("cwd") {
+                if cwd.as_str().is_none_or(|s| s.is_empty() || s.len() > 4096) {
+                    return Err(
+                        "herdr.hc(terminal.run): params.cwd must be a non-empty string"
+                            .into(),
+                    );
+                }
+            }
+            if let Some(env) = obj.get("env") {
+                string_map("env", env)?;
+            }
+            if let Some(labels) = obj.get("labels") {
+                string_map("labels", labels)?;
+            }
+            if let Some(parent) = obj.get("parent") {
+                if parent.as_str().is_none_or(|s| s.is_empty() || s.len() > 256) {
+                    return Err(
+                        "herdr.hc(terminal.run): params.parent must be a non-empty string"
+                            .into(),
+                    );
+                }
+            }
+        }
+        _ => unreachable!("allowlist checked above"),
+    }
+    Ok((method, params, timeout_ms))
+}
+
+/// Cap a serialized hc result before delivery to JS.
+fn cap_hc_result(value: &serde_json::Value) -> Result<String, String> {
+    let json = value.to_string();
+    if json.len() > HC_RESULT_CAP {
+        return Err(format!(
+            "herdr.hc: result over {} KiB cap ({} bytes) — narrow the request (e.g. fewer read lines)",
+            HC_RESULT_CAP / 1024,
+            json.len()
+        ));
+    }
+    Ok(json)
+}
+
+/// Execute one host request on a worker thread. Demo / no
+/// socket rejects clearly; nothing is faked.
+fn execute_host_request(job: &HostRequestJob) -> Result<String, String> {
+    if job.request.op != "hc" {
+        return Err(format!(
+            "herdr.{}: unknown host request op",
+            job.request.op
+        ));
+    }
+    let (method, params, timeout_ms) =
+        validate_hc_request(&job.request.params)?;
+    if !job.live {
+        return Err("herdr.hc is not available in demo (no live hc)".into());
+    }
+    let socket = job
+        .socket
+        .as_ref()
+        .ok_or("herdr.hc: no hc socket (demo)")?;
+    #[cfg(unix)]
+    {
+        let result = hc::rpc_call(socket, &method, params, timeout_ms)?;
+        cap_hc_result(&result)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (method, params, timeout_ms, socket);
+        Err("herdr.hc: hc Unix-socket transport not available on this platform".into())
+    }
 }
 
 /// Demo-mode submit: echo the line into the terminal's simulated
@@ -2532,7 +2994,7 @@ fn check(args: &Args) -> Result<(), String> {
     let app = App::default();
     refresh_output(&mut snap, app.selected);
     let mod_path = args.mod_path();
-    let watcher = args.watcher(herdr_data(&snap, &app, &args))?;
+    let watcher = args.watcher(herdr_data(&snap, &app, &args), false)?;
     use std::fmt::Write as _;
     let mut out = String::new();
     let _ = writeln!(out, "herdr-rtui {VERSION} --check");
@@ -2745,7 +3207,7 @@ fn check(args: &Args) -> Result<(), String> {
 }
 
 /// New-issue page the report points at (issue #38).
-const ISSUES_NEW_URL: &str = "https://github.com/shawn111/herdr-rtui/issues/new";
+const ISSUES_NEW_URL: &str = "https://github.com/jshawnwang/herdr-rtui/issues/new";
 
 /// Redact the home directory prefix to `~` so a pasted report
 /// does not carry a username. Pure: home is passed in.
@@ -5018,9 +5480,9 @@ fn snapshot(args: &Args) -> Result<(), String> {
     let explicit_overlay = args.explicit_overlay();
     let data = herdr_data(&snap, &app, &args);
     let watcher = if explicit_overlay.is_some() {
-        args.default_watcher(data.clone())?
+        args.default_watcher(data.clone(), false)?
     } else {
-        args.watcher(data.clone())?
+        args.watcher(data.clone(), false)?
     };
     let mut overlays = overlay::OverlayStack::default();
     if let Some(entry) = &explicit_overlay {
@@ -5355,12 +5817,15 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             .find(|m| m.name == name && m.overlay.is_some())
     });
     let mut overlays = overlay::OverlayStack::default();
+    // TUI: overlay mods get the async host-request dispatcher
+    // too (snapshot/check stacks keep it off).
+    overlays.host_requests = true;
     overlays.seed_remembered(&args.cfg.overlay_windows);
     let init_data = herdr_data(&snap, &app, &args);
     let mut watcher = if explicit_overlay.is_some() {
-        args.default_watcher(init_data.clone())?
+        args.default_watcher(init_data.clone(), true)?
     } else {
-        args.watcher(init_data.clone())?
+        args.watcher(init_data.clone(), true)?
     };
     let mut overlay_notice: Option<String> = None;
     if let Some(entry) = &explicit_overlay {
@@ -5421,6 +5886,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     // terminal.send results arrive here (sent off-thread: hc may
     // wait seconds for a draft/quiet period before delivering).
     let (send_tx, send_rx) = std::sync::mpsc::channel::<String>();
+    // Async host requests (herdr.hc) + notify rate limiting.
+    let mut host_requests = HostRequestDispatcher::new();
+    let mut notify_limiter = NotifyLimiter::default();
     // terminal.read poll results (#74): reads run off-thread
     // (2 s deadline) so a busy agent TUI cannot freeze the
     // UI; failures back off via read_poll_delay.
@@ -5633,7 +6101,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         other => plain.push(other),
                     }
                 }
-                if let Some(msg) = execute_effects(&mut terminal, plain) {
+                if let Some(msg) = execute_effects(&mut terminal, plain, &mut notify_limiter) {
                     msgs.push(msg);
                 }
                 if msgs.is_empty() {
@@ -5758,6 +6226,65 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             // JS, self-close is allowed).
             {
                 let data = herdr_data(&snap, &app, &args);
+                let mut effects = watcher.take_effects();
+                effects.extend(overlays.poll(&data));
+                if let Some(msg) = handle_effects!(effects) {
+                    last_action = Some(msg);
+                }
+                // Async host requests: dispatch queued herdr.hc
+                // calls (dock + overlays) to the bounded pool,
+                // then deliver finished results. Stale-session
+                // deliveries (generation moved on / overlay
+                // closed) are dropped, never settled into a
+                // fresh session.
+                let dock_generation = watcher.generation();
+                let mut rejected: Vec<HostRequestDone> = Vec::new();
+                for req in watcher.take_requests() {
+                    if let Err(done) = host_requests.submit(
+                        RequestTarget::Dock {
+                            generation: dock_generation,
+                        },
+                        req,
+                        &snap,
+                    ) {
+                        rejected.push(done);
+                    }
+                }
+                for (overlay_id, generation, req) in
+                    overlays.take_requests()
+                {
+                    if let Err(done) = host_requests.submit(
+                        RequestTarget::Overlay {
+                            id: overlay_id,
+                            generation,
+                        },
+                        req,
+                        &snap,
+                    ) {
+                        rejected.push(done);
+                    }
+                }
+                rejected.extend(host_requests.drain_done());
+                for done in rejected {
+                    match &done.target {
+                        RequestTarget::Dock { generation }
+                            if *generation == watcher.generation() =>
+                        {
+                            watcher.deliver(done.id, done.result);
+                        }
+                        RequestTarget::Overlay { id, generation } => {
+                            overlays.deliver(
+                                id,
+                                *generation,
+                                done.id,
+                                done.result,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                // Deliveries may have queued notify/copy/open
+                // effects from async continuations.
                 let mut effects = watcher.take_effects();
                 effects.extend(overlays.poll(&data));
                 if let Some(msg) = handle_effects!(effects) {
@@ -5890,6 +6417,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 .next_timer_in()
                 .into_iter()
                 .chain(overlays.next_timer_in())
+                // Host-request deliveries land on mpsc; wake
+                // sooner while any are outstanding.
+                .chain(
+                    (host_requests.outstanding > 0)
+                        .then_some(Duration::from_millis(25)),
+                )
                 .min()
                 .map(|d| d.clamp(Duration::from_millis(5), Duration::from_millis(250)))
                 .unwrap_or(Duration::from_millis(250));
@@ -6733,9 +7266,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 }
                                 config::Action::ReportIssue => {
                                     last_action = execute_effects(
-                                        &mut terminal,
-                                        report_issue_effects(&args, &snap),
-                                    );
+&mut terminal,
+report_issue_effects(&args, &snap),
+&mut notify_limiter,
+);
                                 }
                                 config::Action::TabNext
                                 | config::Action::TabPrev
@@ -7190,6 +7724,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         last_action = execute_effects(
                                             &mut terminal,
                                             vec![ratatui_shell::HostEffect::CopyText(key.clone())],
+                                            &mut notify_limiter,
                                         )
                                         .or(Some(format!("copied machine address {key} (OSC 52)")));
                                     }
@@ -7598,9 +8133,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     "refresh" => refresh_all!(),
                                     "report_issue" => {
                                         last_action = execute_effects(
-                                            &mut terminal,
-                                            report_issue_effects(&args, &snap),
-                                        );
+&mut terminal,
+report_issue_effects(&args, &snap),
+&mut notify_limiter,
+);
                                     }
                                     _ => {
                                         if let Some(w) =
@@ -7679,9 +8215,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         // same gesture-bound
                                         // copy+open as prefix+i.
                                         last_action = execute_effects(
-                                            &mut terminal,
-                                            report_issue_effects(&args, &snap),
-                                        );
+&mut terminal,
+report_issue_effects(&args, &snap),
+&mut notify_limiter,
+);
                                     } else if ratatui_shell::action_at(&hitboxes, sel.anchor.0, sel.anchor.1)
                                         == Some(ratatui_shell::PTY_PANE_ACTION)
                                         && !snap.terminals.is_empty()
@@ -7754,9 +8291,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             // no mod handler.
                                             "report_issue" => {
                                                 last_action = execute_effects(
-                                                    &mut terminal,
-                                                    report_issue_effects(&args, &snap),
-                                                );
+&mut terminal,
+report_issue_effects(&args, &snap),
+&mut notify_limiter,
+);
                                             }
                                             // Compat .on_click(fn)
                                             // handlers registered by
@@ -7824,6 +8362,169 @@ fn run_tui(mut args: Args) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hc_request_allowlist_and_caps() {
+        // Typed allowlist only; unverified/unknown rejected.
+        for bad in [
+            r#"{"method":"machine.exec","params":{}}"#,
+            r#"{"method":"network.invite.create","params":{}}"#,
+            r#"{"method":"terminal.send","params":{"terminal":"t1","text":"x"}}"#,
+            r#"{"method":"terminal.run","params":{"argv":["sh"],"machine":"box"}}"#,
+            r#"{"method":"terminal.run","params":{}}"#,
+            r#"{"method":"terminal.run","params":{"argv":[],"line":"sh"}}"#,
+            r#"{"method":"terminal.read","params":{"terminal":"t1","lines":1001}}"#,
+            r#"{"method":"terminal.wait","params":{}}"#,
+            r#"{"method":"terminal.list","params":{"extra":1}}"#,
+        ] {
+            assert!(validate_hc_request(bad).is_err(), "{bad}");
+        }
+        let (m, p, t) = validate_hc_request(
+            r#"{"method":"terminal.run","params":{"argv":["sh","-c","true"],"labels":{"job":"x"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(m, "terminal.run");
+        assert_eq!(p["argv"][0], "sh");
+        assert_eq!(t, 15_000);
+        // Timeout asks clamp to the per-method cap.
+        let (_, _, t) = validate_hc_request(
+            r#"{"method":"terminal.wait","params":{"terminal":"t1"},"timeout_ms":9999999}"#,
+        )
+        .unwrap();
+        assert_eq!(t, 300_000);
+        let (_, _, t) = validate_hc_request(
+            r#"{"method":"terminal.read","params":{"terminal":"t1"},"timeout_ms":50}"#,
+        )
+        .unwrap();
+        assert_eq!(t, 50);
+        // Result size cap rejects, never truncates silently.
+        let big = serde_json::json!({"text": "x".repeat(HC_RESULT_CAP)});
+        assert!(cap_hc_result(&big).unwrap_err().contains("cap"));
+        assert!(cap_hc_result(&serde_json::json!({"ok": true})).is_ok());
+        // Demo execution rejects clearly.
+        let job = HostRequestJob {
+            target: RequestTarget::Dock { generation: 1 },
+            request: ratatui_shell::HostRequest {
+                id: 1,
+                op: "hc".into(),
+                params: r#"{"method":"terminal.list","params":{}}"#.into(),
+            },
+            socket: None,
+            live: false,
+        };
+        assert!(execute_host_request(&job)
+            .unwrap_err()
+            .contains("not available in demo"));
+    }
+
+    #[test]
+    fn notify_rate_limit_coalesces_and_osc9_sanitizes() {
+        let mut limiter = NotifyLimiter::default();
+        let t0 = std::time::Instant::now();
+        assert_eq!(
+            limiter.admit("done", "job 1", t0).as_deref(),
+            Some("notify: done — job 1")
+        );
+        // Inside the window: coalesced, not shown.
+        assert!(limiter
+            .admit("done", "job 2", t0 + Duration::from_millis(100))
+            .is_none());
+        assert!(limiter
+            .admit("done", "job 3", t0 + Duration::from_millis(200))
+            .is_none());
+        // After the window: shown with the coalesced count.
+        assert_eq!(
+            limiter
+                .admit("done", "job 4", t0 + NOTIFY_WINDOW)
+                .as_deref(),
+            Some("notify: done — job 4 (+2 coalesced)")
+        );
+        // Mod text cannot inject escapes into OSC 9.
+        let esc = osc9_notify("a\x1b]52;c;evil\x07", "b\nc");
+        // Only our own ESC/BEL survive; the payload text is
+        // inert inside the OSC 9 string.
+        assert_eq!(esc.matches('\x1b').count(), 1, "{esc:?}");
+        assert_eq!(esc.matches('\x07').count(), 2, "{esc:?}");
+    }
+
+    /// Mock hc socket through the real dispatcher: submit a
+    /// typed request, worker executes rpc_call, result
+    /// returns on mpsc tagged with the target generation.
+    #[cfg(unix)]
+    #[test]
+    fn dispatcher_mock_hc_socket_round_trip() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir()
+            .join(format!("rtui-dispatch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        let path = dir.join("hc.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let req: serde_json::Value =
+                serde_json::from_str(&line).unwrap();
+            assert_eq!(req["method"], "terminal.list");
+            writeln!(
+                stream,
+                "{}",
+                serde_json::json!({"jsonrpc":"2.0","id":1,
+                    "result":{"terminals":[{"address":"t1"}]}})
+            )
+            .unwrap();
+        });
+        let snap = hc::Snapshot {
+            source: "hc connected (mock)".into(),
+            live: true,
+            terminals: Vec::new(),
+            machines: Vec::new(),
+            socket: Some(path),
+            diagnostic: Vec::new(),
+            hc_missing: false,
+        };
+        let mut dispatcher = HostRequestDispatcher::new();
+        dispatcher
+            .submit(
+                RequestTarget::Dock { generation: 7 },
+                ratatui_shell::HostRequest {
+                    id: 42,
+                    op: "hc".into(),
+                    params: r#"{"method":"terminal.list","params":{}}"#
+                        .into(),
+                },
+                &snap,
+            )
+            .map_err(|_| "submit rejected")
+            .unwrap();
+        let deadline =
+            std::time::Instant::now() + Duration::from_secs(5);
+        let done = loop {
+            let mut done = dispatcher.drain_done();
+            if !done.is_empty() {
+                break done.remove(0);
+            }
+            assert!(std::time::Instant::now() < deadline, "no result");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(done.id, 42);
+        assert_eq!(
+            done.target,
+            RequestTarget::Dock { generation: 7 }
+        );
+        assert!(done.result.unwrap().contains("\"t1\""));
+        assert_eq!(dispatcher.outstanding, 0);
+        server.join().unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
 
     #[test]
     fn keybinding_dispatch_consumes_key_83() {
@@ -8571,7 +9272,7 @@ mod tests {
             overrides: config::Overrides { no_config: true, ..Default::default() },
             cfg,
         };
-        let w = args.watcher(HerdrData::default()).unwrap();
+        let w = args.watcher(HerdrData::default(), false).unwrap();
         assert!(w.node.count() > 1, "{}", w.node.kind);
         assert!(w.watched_files().is_empty(), "embedded fallback");
         check(&args).unwrap();
@@ -8596,7 +9297,7 @@ mod tests {
                 cfg: config::Config::default(),
             }
         };
-        let err = explicit.watcher(HerdrData::default()).err().unwrap();
+        let err = explicit.watcher(HerdrData::default(), false).err().unwrap();
         assert!(err.contains("import syntax needs the quickjs"), "{err}");
     }
 
@@ -8728,7 +9429,7 @@ mod tests {
         assert!(md.contains("mod: mods/report-issue/mod.js"), "{md}");
 
         let url = report_issue_url(&md);
-        assert!(url.starts_with("https://github.com/shawn111/herdr-rtui/issues/new?title="), "{url}");
+        assert!(url.starts_with("https://github.com/jshawnwang/herdr-rtui/issues/new?title="), "{url}");
         assert!(url.contains("&body="), "{url}");
         assert!(!url.contains(' '), "URL must be encoded: {url}");
         assert!(url.contains("%23%23%20Diagnostics"), "{url}");
@@ -9099,7 +9800,7 @@ mod tests {
         assert_eq!(effects.len(), 2);
         match &effects[1] {
             ratatui_shell::HostEffect::OpenUrl(url) => assert!(
-                url.starts_with("https://github.com/shawn111/herdr-rtui/issues/new"),
+                url.starts_with("https://github.com/jshawnwang/herdr-rtui/issues/new"),
                 "{url}"
             ),
             other => panic!("expected OpenUrl, got {other:?}"),

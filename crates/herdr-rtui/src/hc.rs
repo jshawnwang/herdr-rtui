@@ -1151,8 +1151,9 @@ fn install_hc_remedy() -> Vec<String> {
     vec![
         format!("Fix: download hc (herdr-core) from {HC_DOWNLOAD_URL}"),
         "     and put `herdr-core`/`hc` on PATH (or in a usual".into(),
-        "     install dir), or set \"core\" in settings.json to an".into(),
-        "     existing herdr-core, then restart herdr-rtui".into(),
+        "     install dir), or set \"core\" (upstream) / \"hc_path\"".into(),
+        "     in settings.json to an existing herdr-core, then".into(),
+        "     restart herdr-rtui".into(),
         "     (it auto-launches hc + a shell; no --demo needed).".into(),
     ]
 }
@@ -2880,7 +2881,8 @@ mod tests {
         assert!(pane.contains("no real shell"), "{pane}");
         assert!(pane.contains("download hc"), "{pane}");
         assert!(pane.contains(HC_DOWNLOAD_URL), "{pane}");
-        assert!(pane.contains("\"core\" in settings.json"), "{pane}");
+        assert!(pane.contains("\"core\" (upstream) / \"hc_path\""), "{pane}");
+        assert!(pane.contains("in settings.json"), "{pane}");
         assert!(pane.contains("herdr-rtui --debug"), "{pane}");
         assert!(pane.contains("What was tried:"), "{pane}");
         assert!(pane.contains("/run/x.sock — not found"), "{pane}");
