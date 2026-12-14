@@ -4,6 +4,7 @@
 
 ### Added
 - `paint-clock` mod (#211): a second clock version written the herdr-app way — GPUI `PathBuilder` + `window.paint_path` from `gpui-kit`, rim/ticks plus hour/minute/second hands in three colors and digital `HH:MM:SS` — so the same mod installs in herdr-app (copy `mods/paint-clock/` to `~/.config/herdr-app/mods/paint-clock/`, rename `mod.js` to `main.js`; native vector art) and in herdr-rtui (bundled, docked right at 32 cells from manifest `size: 320`; braille letterbox approximation, one fg per braille cell). `example-clock` (text-braille floating overlay) is unchanged; `canvas()` was not used because it is an rtui extension that herdr-app cannot run. Herdr-app side is upstream-shaped per `example-paint`/compat docs and was not run in a herdr-app GUI here.
+- Try-page distro picker (#205): the unkernel browser try page now lets the user choose the base system before launch — BusyBox (default, 0 MB extra), Alpine (3.86 MiB erofs), or Debian (74.2 MiB erofs, lazy Range-loaded). Images are fetched and SHA-256-verified against the pinned unkernel release `distros.json` at Pages deploy time and hosted same-origin; none are committed. All three launch shell-first with real hc; networking stays off, so `apk`/`apt` installs do not work in the try page. (Pages/dev only; not part of the 0.2.9 crates.)
 
 ## 0.2.9 — 2026-12-14
 
