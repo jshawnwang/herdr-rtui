@@ -14,3 +14,142 @@ fieldset label{display:block;margin:.35rem 0;cursor:pointer}fieldset input{accen
 </style></head><body><main>
 <h1>Try herdr-rtui <span class="accent">(real hc + real shell)</span></h1>
 <p class="muted">Launch below runs <b>real herdr-core (hc) + a real shell + real herdr-rtui</b> in unkernel Linux, in the base system you pick: <b>BusyBox, Alpine, or Debian</b>. It launches into a <b>shell prompt</b> (does not auto-enter the TUI): click terminal, try <code>echo hello; ls; cat /etc/os-release</code>, then type <code>herdr-rtui</code> to enter, <b>Ctrl+B c</b> new pane, <b>Ctrl+B v</b> split, <b>Ctrl+B m</b> mod picker (choose an example mod, e.g. braille-clock), <b>{</b>/<b>}</b> resize the docked mod, mouse click/type. The instant demo above is fallback only.</p>
+<div id="term" tabindex="0" aria-label="herdr-rtui demo terminal"><pre id="frame"></pre></div>
+<p><button id="restart">Restart demo</button> <span id="status" class="muted"></span></p>
+<h2>Real binary in browser (unkernel)</h2>
+<p class="muted">Runs the <b>real aarch64-musl herdr-rtui binary</b> from the rolling
+<b>dev</b> prerelease (not formal latest): <b id="try-version">version loading…</b>. On
+<a href="https://github.com/pithings/unkernel">unkernel</a> (real Linux kernel compiled to WASM).
+Pick your base system below. <b>BusyBox</b> is unkernel's built-in base shell
+(0 MB extra, fastest). <b>Alpine</b> adds a 3.86 MiB erofs image and <b>Debian</b> a
+74.2 MiB erofs image; both are hosted on this site and read lazily with Range
+requests, so launch fetches only the parts boot reads, not the whole image.
+Our static musl binary runs on all three (a glibc binary would not run on
+Alpine/musl without gcompat, hence musl). Downloads on launch only: kernel
+~10-12 MB + binary ~1.5 MB + the chosen image parts. Networking is off in
+this try page, so <code>apk</code>/<code>apt</code> package installs will not work —
+the distro userland itself is real. Needs JSPI: Chrome/Edge 137+, Firefox
+153+, Safari 27+. Unsupported browsers keep the instant demo above.
+Licenses: unkernel SDK MIT, kernel GPL-2.0 (loaded from CDN, not bundled
+here); BusyBox/Alpine/Debian images under their own licenses.</p>
+<fieldset id="distro-picker"><legend>Base system</legend>
+<label><input type="radio" name="distro" value="busybox" checked> <b>BusyBox</b> — built-in base shell, 0 MB extra (default, fastest)</label>
+<label><input type="radio" name="distro" value="alpine"> <b>Alpine</b> — 3.86 MiB image, lazy Range-loaded</label>
+<label><input type="radio" name="distro" value="debian"> <b>Debian</b> — 74.2 MiB image, lazy Range-loaded (only boot parts fetched)</label>
+</fieldset>
+<p><button id="launch">Launch shell (unkernel) — then type herdr-rtui</button> <span id="real-status" class="muted"></span></p>
+<div id="real-term" style="display:none;background:#0a0f18;border:1px solid #26324d;border-radius:12px;padding:8px"></div>
+</main><script>
+const W=100,H=28;let focus='pane',sel=0,input='',out=['(demo output — no live hc)','$ echo hello from t1','hello from t1','working… (simulated)'],quit=false,prefix=false;
+const terms=[['t1','claude','working'],['t2','codex','blocked'],['t3','shell','idle']];
+function pad(s,n){s=String(s);return s.length>=n?s.slice(0,n):s+' '.repeat(n-s.length)}
+function frame(){
+ if(quit)return 'herdr-rtui demo exited.\n\nPress Restart demo to run again.';
+ const L=[];L.push(pad(' herdr-rtui  ╭ main ╮  terminals   mods   layouts',W-12)+'○ demo');
+ const sw=28,mw=W-sw-1;
+ const side=['╭ terminals (DEMO) '+'─'.repeat(sw-19)+'┬'];
+ terms.forEach((t,i)=>side.push('│'+pad((i===sel?'>':' ')+t[0]+' '+t[1]+' '+t[2]+' (demo)',sw-2)+'│'));
+ side.push('│'+pad('— machines —',sw-2)+'│','│'+pad(' this machine demo',sw-2)+'│');
+ while(side.length<26)side.push('│'+' '.repeat(sw-2)+'│');
+ side.push('╰'+'─'.repeat(sw-2)+'┴');
+ const mod=[' mod: mods/example/mod.js '+'─'.repeat(mw-27)+'╮',
+ 'herdr-rtui — character cells, no GPU','prefix+Tab focus, Pane Tab/Esc program, prefix+Esc back. Source: demo',
+ '├ terminals (terminals()) '+'─'.repeat(mw-27)+'┤'];
+ terms.forEach(t=>mod.push(pad(t[0]+' '+t[1],30)+t[2]+' (demo)'));
+ mod.push('├ output: '+terms[sel][0]+' '+terms[sel][1]+' '+'─'.repeat(Math.max(0,mw-18-terms[sel][1].length))+'┤');
+ out.slice(-8).forEach(x=>mod.push(x));
+ mod.push('$ '+input);
+ while(mod.length<26)mod.push('');
+ mod.push('─'.repeat(mw-1)+'╯');
+ for(let i=0;i<27;i++)L.push(pad(side[i]||'',sw)+pad(mod[i]||'',mw));
+ const mode=prefix?'Prefix…':focus==='sidebar'?'Sidebar':focus==='mod'?'Mod':'Pane';
+ L.push(pad(mode+'  prefix+Tab focus · j/k select · Enter terminal · Ctrl+B q quit',62)+'│ 3 terminals │ events: demo');
+ return L.join('\n');
+}
+function draw(){document.getElementById('frame').textContent=frame();
+ document.getElementById('status').textContent='focus: '+focus+' · selected: '+terms[sel][0];}
+const term=document.getElementById('term');
+term.addEventListener('click',e=>{term.focus();const r=term.getBoundingClientRect();
+ const x=(e.clientX-r.left)/r.width;focus=x<0.29?'sidebar':(e.clientY-r.top)/r.height<0.55?'mod':'pane';draw();});
+term.addEventListener('keydown',e=>{
+ if(e.key==='Tab'){e.preventDefault();if(prefix){focus=focus==='sidebar'?'mod':focus==='mod'?'pane':'sidebar';prefix=false;}else if(focus!=='pane')focus=focus==='sidebar'?'mod':'pane';}
+ else if(e.key==='Escape'){if(prefix){focus='sidebar';prefix=false;}else if(focus==='mod')focus='sidebar';}
+ else if(e.key==='Enter'){if(focus!=='pane')focus='pane';else if(input){out.push('$ '+input,input+' (demo echo, not sent)');input='';}}
+ else if(e.key==='Backspace'){input=input.slice(0,-1);e.preventDefault();}
+ else if(e.ctrlKey&&(e.key==='b'||e.key==='B')){prefix=true;e.preventDefault();}
+ else if(prefix&&e.key==='q'){quit=true;prefix=false;}
+ else if(prefix){prefix=false;}
+ else if(focus==='pane'&&e.key.length===1&&!e.ctrlKey)input+=e.key;
+ else if(e.key==='j')sel=Math.min(2,sel+1);
+ else if(e.key==='k')sel=Math.max(0,sel-1);
+ draw();});
+document.getElementById('restart').onclick=()=>{quit=false;prefix=false;focus='pane';sel=0;input='';draw();term.focus();};
+draw();term.focus();
+</script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
+<script type="module">
+const status=document.getElementById('real-status'),btn=document.getElementById('launch');
+let tryVersion='';
+fetch('try/version.txt').then(r=>r.ok?r.text():'').then(t=>{tryVersion=t.trim();
+  document.getElementById('try-version').textContent=tryVersion||'dev build';})
+  .catch(()=>{document.getElementById('try-version').textContent='dev build';});
+const SDK='https://cdn.jsdelivr.net/npm/unkernel@0.3.0-261211-8c60aa6/dist/web.mjs';
+// Distro images are fetched + SHA-verified at Pages deploy time into
+// try/ (see .github/workflows/pages.yml); keep the pinned SDK version
+// above in sync with that workflow. BusyBox = no distro image at all.
+const DISTROS={
+  busybox:{label:'BusyBox'},
+  alpine:{label:'Alpine',url:'try/alpine.erofs'},
+  debian:{label:'Debian',url:'try/debian.erofs'}};
+const distroRadios=[...document.querySelectorAll('input[name="distro"]')];
+const preselect=new URLSearchParams(location.search).get('distro');
+if(DISTROS[preselect])distroRadios.forEach(r=>r.checked=r.value===preselect);
+const chosenDistro=()=>DISTROS[distroRadios.find(r=>r.checked)?.value]||DISTROS.busybox;
+function tarFiles(buf){ // minimal ustar reader: name -> Uint8Array
+  const out={},u=new Uint8Array(buf),dec=new TextDecoder();
+  for(let o=0;o+512<=u.length;){const name=dec.decode(u.subarray(o,o+100)).split('\0')[0];
+    if(!name)break;const size=parseInt(dec.decode(u.subarray(o+124,o+136)).trim()||'0',8);
+    if(u[o+156]===48||u[o+156]===0)out[name]=u.slice(o+512,o+512+size);
+    o+=512+Math.ceil(size/512)*512;}
+  return out;}
+btn.onclick=async()=>{
+  const distro=chosenDistro();
+  btn.disabled=true;distroRadios.forEach(r=>r.disabled=true);
+  try{
+    if(!window.WebAssembly||!('Suspending' in WebAssembly))throw new Error('JSPI unsupported in this browser — use Chrome/Edge 137+, Firefox 153+ or Safari 27+, or the instant demo above.');
+    status.textContent='loading unkernel SDK…';
+    const {createKernel,checkSupport}=await import(SDK);
+    const support=await checkSupport();
+    if(!support.ok)throw new Error('unsupported: '+((support.problems||[]).join('; ')||'checkSupport not ok'));
+    status.textContent='fetching herdr-rtui + herdr-core (hc) aarch64…';
+    const grab=async u=>{const r=await fetch(u);if(!r.ok)throw new Error(u+' HTTP '+r.status);
+      return tarFiles(await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());};
+    const files=await grab('try/herdr-rtui-aarch64-musl.tar.gz');
+    const hcfiles=await grab('try/herdr-core-linux-aarch64.tar.gz');
+    const pick=(f,suffix)=>Object.entries(f).find(([n])=>n.endsWith(suffix))?.[1];
+    const bin=pick(files,'/herdr-rtui'),hc=pick(hcfiles,'herdr-core');
+    if(!bin)throw new Error('herdr-rtui binary not found in tarball');
+    if(!hc)throw new Error('herdr-core (hc) binary not found in tarball');
+    const mods={};for(const [n,v] of Object.entries(files)){const m=n.match(/mods\/([^/]+)\/mod\.js$/);if(m)mods[m[1]]={'mod.js':v};}
+    status.textContent='booting Linux ('+distro.label+')…';
+    const vm=await createKernel({memoryMiB:512,
+      ...(distro.url?{distro:distro.url}:{}),
+      mounts:{'/work':{'herdr-rtui':bin,'hc':hc,mods,
+      'hello.txt':'hello from real shell\nTry: ls, cat hello.txt, echo real\n',
+      'README-sample.md':'# sample\nreal files for files-diff mod\n',
+      sample:{'main.txt':'sample file\n','notes.txt':'Ctrl+B c new pane, Ctrl+B v split, Ctrl+B m mod picker\n'}}}});
+    const el=document.getElementById('real-term');el.style.display='block';
+    const term=new window.Terminal({cols:100,rows:30,convertEol:true,theme:{background:'#0a0f18'}});
+    term.open(el);term.focus();
+    // BusyBox base runs as root; Alpine/Debian images run as uid 1000.
+    // Copy the binaries to a writable /tmp/bin so exec never depends on
+    // /work mount ownership/permissions, and keep HOME/XDG under /tmp.
+    const boot=['mkdir -p /tmp/rt /tmp/state /tmp/cache /tmp/bin /tmp/home','cp /work/herdr-rtui /tmp/bin/herdr-rtui-real','cp /work/hc /tmp/bin/hc','chmod +x /tmp/bin/herdr-rtui-real /tmp/bin/hc','printf \'#!/bin/sh\nexec /tmp/bin/herdr-rtui-real --no-config --hc-path /tmp/bin/hc "$@"\n\' > /tmp/bin/herdr-rtui; chmod +x /tmp/bin/herdr-rtui','cd /work','export PATH=/tmp/bin:/work:/usr/local/bin:/usr/bin:/bin HOME=/tmp/home SHELL=/bin/sh XDG_RUNTIME_DIR=/tmp/rt XDG_STATE_HOME=/tmp/state XDG_CACHE_HOME=/tmp/cache HC_BIN=/tmp/bin/hc HC_SESSION=default','echo "base: '+distro.label+' ($(id -un) uid=$(id -u))"','[ -f /etc/os-release ] && grep -E "^(NAME|VERSION_ID)=" /etc/os-release','echo "hc: $(hc --version 2>&1)"','hc run --bg --name shell /bin/sh; echo "hc run exit=$?"','sleep 1','hc ls; echo "hc ls exit=$?"','herdr-rtui --check; echo "check exit=$?"','if hc ls >/dev/null 2>&1; then echo ""; echo "Shell ready ('+distro.label+'). Type herdr-rtui to enter the TUI."; echo "Try first: echo hello; ls; hc ls"; else echo "HC FAILED above - shell for debug: ls -la /work /tmp/bin; hc --help"; fi; exec /bin/sh'].join('; ');
+    const pty=await vm.spawn('/bin/sh',['-c',boot],{cols:100,rows:30,env:{TERM:'xterm-256color',HOME:'/tmp/home',SHELL:'/bin/sh',PATH:'/tmp/bin:/work:/usr/local/bin:/usr/bin:/bin'}});
+    term.onData(d=>pty.write(d));
+    (async()=>{for await(const chunk of pty.output)term.write(chunk);
+      status.textContent='shell exited — reload to run again.';})();
+    status.textContent='REAL hc + '+distro.label+' shell prompt ('+(tryVersion||'dev build')+') — click terminal, type herdr-rtui to enter (echo hello; ls first if you like).';
+  }catch(e){status.textContent='⚠ '+e.message;btn.disabled=false;distroRadios.forEach(r=>r.disabled=false);}
+};
+</script></body></html>
