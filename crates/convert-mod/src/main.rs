@@ -321,6 +321,7 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("run", Category::NotSupported, "app commands do not exist in rtui; use on_click actions refresh/quit"),
     ("exec", Category::NotSupported, "mods cannot run programs in rtui"),
     ("hc", Category::Approximated, "typed allowlist only: terminal.run/wait/read/list, per-method timeout + 256 KiB result caps, rejects in demo/snapshot; other methods rejected"),
+    ("worktree", Category::Approximated, "typed create/list/remove/collect only; repo host-derived from selected terminal cwd, path/branch from job/worker slugs, per-action timeout + 256 KiB result caps, rejects in demo/snapshot; no generic exec"),
     ("readTextFile", Category::Approximated, "guarded read under workdir/config roots, 64 KiB cap, promise of text"),
     ("workdir", Category::Supported, "selected terminal cwd (or labelled process cwd; demo fixture)"),
     ("files", Category::Supported, "list workdir entries {name,path,is_dir,size}, read-only, capped"),
@@ -2059,6 +2060,17 @@ export default class M extends View {\n\
         assert!(text.contains("rtui extension"), "{text}");
         assert_eq!(conv.report.count(Category::NotSupported), 0);
         assert!(conv.output.contains("canvas(["), "{}", conv.output);
+    }
+
+    #[test]
+    fn worktree_binding_is_approximated_typed() {
+        let src = "import { worktree } from \"herdr\";\n\
+                   export default () => worktree(\"list\", {});\n";
+        let conv = convert(src, "w.js");
+        let text = conv.report.render_text("w.js");
+        assert!(text.contains("worktree()"), "{text}");
+        assert!(text.contains("create/list/remove/collect"), "{text}");
+        assert_eq!(conv.report.count(Category::NotSupported), 0);
     }
 
     #[test]
