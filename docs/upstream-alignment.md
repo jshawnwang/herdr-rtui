@@ -199,3 +199,68 @@ once, as the repo owner:
    steps only run on drift). Full proof is the first real drift:
    a sync PR authored by the token owner with CI already
    running. Until then, token validity is honestly unverified.
+
+## Core discovery alignment (2026-12-14)
+
+Pinned upstream: herdrdev/herdr-app
+`3b155aa71d8945d8fc3c5fbeb2be9ac711ce7885`
+(`src/core_bin.rs`, `src/hc.rs`, `src/settings.rs`,
+`src/setup.rs`), herdrdev/herdr-core
+`2df14d7dde7cbe1160e536e544d3c96f52bd3225`
+(`crates/herdr-core/src/paths.rs`, `config.rs`,
+`platform/unix.rs`, `docs/security.md`). Both Apache-2.0,
+same as rtui. Sync note: re-diff `core_bin::find_host`,
+`usual_dirs`, `login_shell_path`, and `paths::Paths::from_env`
+against this section when upstream moves; imported tests live
+in `crates/herdr-rtui/src/hc.rs` (`upstream_compat`) and
+`config.rs` (`core_setting_from_rtui_and_app_home`).
+
+| Step | Upstream | rtui before | rtui now |
+| --- | --- | --- | --- |
+| Bundled core | App does not carry one; installs core's release to `~/.local/bin` / `$HC_INSTALL_DIR` on consent | Bundled beside rtui (#127) | Kept (rtui extension, labelled); no silent install |
+| Configured binary | settings.json `core` (setup remembers chosen/installed core there), `~/` expands, unusable falls through | `core` recognized-but-ignored; app home never read | `core` honored: rtui settings, else that one key from herdr-app home (#132 exception, connection info only); falls through |
+| Test override | `HERDR_CORE_DIRS` replaces PATH/usual/login | none | Same (beside-exe bundled still checked after, labelled) |
+| Quick places | PATH dirs + usual dirs (`~/.local/bin`, Homebrew, `/usr/local/bin`, mise shims, Nix profile + system, cargo; macOS bundle dirs; Windows Programs), per dir `herdr-core` before `hc`, candidate counts only if `--version` says `hc …` | `hc` then `herdr-core` on PATH, beside exe, `~/.local/bin`; no version check | Upstream order + version check (bounded 2 s; upstream unbounded) |
+| Login-shell PATH | Last resort in find; macOS `fill_path` for Dock launches | none | Last resort, 3 s cap, framed probe, cached once/process |
+| Explicit override | — | `hc_path`/`--hc-path`/`$HC_BIN`, unusable = stop | Kept first, labelled rtui extension, still stops |
+| Socket choice | `HC_SOCKET` > `socket` in herdr-core config.toml > `$XDG_RUNTIME_DIR/herdr-core/<session>.sock` > `/run/user/<uid>/…` if exists > `${XDG_STATE_HOME:-~/.local/state}/herdr-core/<session>/<session>.sock` | Fixed candidate list, no config.toml, no `XDG_STATE_HOME`, `$TMPDIR` early | Upstream chosen path first (labelled), then labelled fallbacks (other runtime/state, `$TMPDIR`/Termux) so a core started under another env is found; same socket validation |
+| Session | `$HC_SESSION` trimmed, default `default`; app uses default | `--session`/settings/`$HC_SESSION`, strict allowlist | Trimming added; stricter allowlist kept (#81, divergence) |
+| Connection | `hc connect` framed stdio spawn, hello generation/version/methods check (`core_min` 0.1.11), setup screens install/update | Socket dial + `hc run --bg` auto-launch, no hello check | Unchanged transport (deliberate: no transport rewrite in a discovery PR); `--debug` reports found `hc --version`; generation check + `hc connect` are follow-up candidates |
+| Diagnostics | Setup screens name the failure | `--check` probe-only, launch output discarded | `--debug` traces every step above + captured auto-launch output; pane shows trace + stderr excerpt |
+
+Deliberate divergences: absolute-only PATH/HOME/$SHELL
+(#103, upstream uses entries as-is); stricter session
+allowlist (#81); explicit `hc_path`/`$HC_BIN` stops instead
+of falling through; beside-exe bundled core; socket
+fallbacks after upstream's chosen path; other-session
+sockets reported, never auto-connected; no install/update
+flow, no WSL, no PATH rewriting (`use_core`/`path_for_core`),
+no macOS Dock `fill_path` (login-shell PATH is searched
+directly instead, on every Unix).
+
+### Imported upstream tests
+
+Imported/adapted (7): `a_login_shell_answer_is_the_path_inside_the_frame`
+(cases verbatim), `only_a_binary_that_says_hc_counts`
+(adapted fixtures; pins upstream `starts_with("hc ")` rule),
+`find_order_matches_upstream` (from `find_host` order),
+`usual_dirs_and_names_match_upstream`,
+`socket_rule_matches_upstream` (from `paths.rs`; upstream has
+no unit test for socket choice — integration coverage is
+`tests/settings.rs` custom-socket, not ported as a process
+test), `session_name_trimmed_and_must_fit_in_a_path`
+(adapted, stricter rtui allowlist),
+`core_setting_from_rtui_and_app_home` (from settings
+`ConnectionChoices` parse test).
+
+Not ported, with reason: `path_for_core`/`pathext_names`/
+cli-link/bundle-completion tests (rtui does not rewrite PATH,
+Windows transport demo-only, no macOS bundle install);
+`setup_can_replace_an_unusable_core_before_reconnecting` and
+`hc.rs` hello/generation `check` tests (no `hc connect`
+transport or setup flow in rtui — follow-up candidate);
+setup install/update screen tests (no silent install);
+herdr-core process/integration tests (`tests/settings.rs`
+etc. — they test the core binary, not a client; socket rule
+ported as unit tests instead). Broader upstream suites
+(config/mods/keys) are a follow-up candidate, not this PR.

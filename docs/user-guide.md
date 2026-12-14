@@ -256,8 +256,16 @@ On TUI startup, if no herdr-core socket answers, herdr-rtui
 **auto-launches hc once** — `hc run --bg --name shell $SHELL`
 (`sh` if `$SHELL` is unset), which starts the core plus a default
 shell terminal — then retries the socket for ~5 s and connects to
-the real terminal. The hc binary comes from `hc_path` in settings
-(or `--hc-path`), else `$HC_BIN`, else `hc` on `PATH`. Disable with
+the real terminal. The hc binary is found the way upstream
+herdr-app finds it (`core_bin::find`): `hc_path` / `--hc-path` /
+`$HC_BIN` (rtui extensions, explicit), else the settings.json
+`core` key (rtui home, else only that key from the herdr-app home
+settings — where herdr-app remembers the core it chose), else
+`herdr-core`/`hc` on `PATH` and in the usual install dirs
+(`~/.local/bin`, Homebrew, mise, Nix, `~/.cargo/bin`, …; a
+candidate counts only if `--version` says `hc …`), else the
+bundled core beside herdr-rtui, else your login shell's `PATH`
+(GUI/launcher starts don't inherit it). Disable with
 `"auto_launch_hc": false` in settings or `--no-auto-launch`.
 `--demo`, `--check`, and `--snapshot` **never launch** (`--check`
 only reports whether auto-launch would find an hc binary), and
@@ -270,7 +278,20 @@ and `--check` output always say which mode you are in and why.
 herdr-rtui --demo     # force demo data, ignore any hc socket
 herdr-rtui            # live; auto-launches hc once if no socket answers
 herdr-rtui --check    # no TTY: print mode, config report, terminals, mod tree
+herdr-rtui --debug    # no TTY: full hc discovery trace (see below)
 ```
+
+`--debug` is the one to paste into a bug report when an existing
+core (e.g. herdr-app's) is not found or auto-launch fails: env,
+config homes, every socket candidate with stat + the
+validation/connect/RPC stage it failed at, other herdr-core
+session sockets on disk (report-only — rtui does not
+auto-connect to a different session), every hc binary location
+checked in upstream order with hit/miss and version, and
+auto-launch reproduced with captured stdout/stderr + re-probe.
+Exit 0 when hc ends up live, 1 when not. `--demo` /
+`--no-auto-launch` skip the launch part. Review paths before
+pasting publicly.
 
 `--check` is the first thing to run when anything looks wrong. The
 important lines:
@@ -287,14 +308,20 @@ terminals (3):
 mod: mods/example/mod.js (8 nodes, root=v_flex, kind=Static, timers=0)
 ```
 
-Socket search order (first socket that answers wins):
+Socket search order (first socket that answers wins; upstream
+herdr-core's chosen path first, then labelled fallbacks for a
+core started under a different environment):
 
 1. `--socket <path>` / `socket` in settings
 2. `$HC_SOCKET`
-3. `$XDG_RUNTIME_DIR/herdr-core/<session>.sock`
-4. `$TMPDIR/herdr-core/<session>.sock` (Termux: `$PREFIX/tmp/...`)
-5. `/run/user/<uid>/herdr-core/<session>.sock`
-6. `~/.local/state/herdr-core/<session>/<session>.sock`
+3. `socket` in `~/.config/herdr-core/config.toml`
+   (`$XDG_CONFIG_HOME` wins)
+4. Upstream chosen: `$XDG_RUNTIME_DIR/herdr-core/<session>.sock`,
+   else `/run/user/<uid>/herdr-core/<session>.sock` when that
+   dir exists, else
+   `${XDG_STATE_HOME:-~/.local/state}/herdr-core/<session>/<session>.sock`
+5. Fallbacks: the other runtime/state locations above,
+   `$TMPDIR/herdr-core/<session>.sock` (Termux: `$PREFIX/tmp/...`)
 
 Session name: `--session <name>`, else `session` in settings, else
 `$HC_SESSION`, else `default`.
@@ -458,7 +485,8 @@ for both, and herdr-app ignores keys it does not know.
 | `show_status_bar` (rtui extension) | Bottom mode/help status bar, `true` (default) / `false`; CLI `--no-status-bar` wins; non-boolean values reported in `--check`, fall back to `true` |
 | `show_sidebar` (rtui extension) | Left spaces/machines sidebar, `true` (default) / `false`; CLI `--no-sidebar` / `--show-sidebar` wins; `Ctrl+B b` toggles at runtime (session only, not persisted); non-boolean values reported in `--check`, fall back to `true` |
 | `auto_launch_hc` (rtui extension) | Auto-launch hc at TUI startup when no socket answers, `true` (default) / `false`; CLI `--auto-launch` / `--no-auto-launch` wins; non-boolean values reported in `--check`, fall back to `true`. Never applies to `--demo` / `--check` / `--snapshot` |
-| `hc_path` (rtui extension) | hc binary for auto-launch: a path, or a bare name searched on `PATH`; CLI `--hc-path` wins, else `$HC_BIN`, else `hc` on `PATH` |
+| `core` | upstream herdr-app key: herdr-core binary to use when it isn't where discovery looks; `~/` expands; unusable value falls through to PATH/usual dirs. Also read (this key only) from the herdr-app home settings |
+| `hc_path` (rtui extension) | hc binary for auto-launch, explicit: a path, or a bare name searched on `PATH`; CLI `--hc-path` wins, else `$HC_BIN`, else `core`, else upstream discovery. Unusable explicit value does not fall through |
 | `prefix` (rtui extension) | Legacy hotkey prefix chord (default `ctrl+b`); must be a ctrl/alt/cmd chord, invalid falls back to `ctrl+b` + reported |
 | `hotkeys` (rtui extension) | `false` to disable optional core/mod hotkeys, or `{enabled, disable: [...], remap: {...}}`; essential prefix keys always work |
 | `start_focus` (rtui extension) | `"pane"` (default) or `"sidebar"` |
@@ -466,7 +494,7 @@ for both, and herdr-app ignores keys it does not know.
 | `layout_version` (rtui extension) | Written by resize persistence (currently `3`, the #195 dock layout). You do not need to set it by hand |
 
 Recognized herdr-app keys with no cell equivalent — accepted, reported
-in `--check`, not applied: `zoom`, `sounds`, `core`, `wsl`, `font`,
+in `--check`, not applied: `zoom`, `sounds`, `wsl`, `font`,
 `font_size`, `font_weight`, `font_weight_bold`, `font_ligatures`,
 `terminal_rtl`, `terminal_line_height`, `terminal_cell_width`,
 `terminal_scroll_speed`, `ui_font`, `telemetry`, `clipboard_write`,
@@ -1081,14 +1109,17 @@ Demo means no `hc` socket answered and auto-launch did not fix it
 1. Just run `herdr-rtui` (no `--demo`): with auto-launch on
    (default) it runs `hc run --bg --name shell $SHELL` once and
    connects. Still demo? Read the status-bar reason.
-2. `herdr-rtui --check` — it never launches, but reports
-   `auto-launch: enabled/disabled`, whether an hc binary was
-   found, and `hc socket candidates tried:` (every path,
-   `not found` vs `exists but failed`).
+2. `herdr-rtui --debug` — full discovery trace (env, socket
+   candidates with failure stage, other session sockets, hc
+   binary search in upstream order, auto-launch reproduced
+   with captured output). `herdr-rtui --check` never launches;
+   it reports config + probe only.
 3. `hc not found — install hc`: download herdr-core from
    <https://herdr.dev/> and put `hc` on `PATH` (or beside
    `herdr-rtui`, or in `~/.local/bin`), or point
-   rtui at the binary: `"hc_path": "/path/to/hc"` in settings,
+   rtui at the binary: `"core": "/path/to/herdr-core"` in
+   settings (the upstream herdr-app key; also read from the
+   herdr-app home settings), `"hc_path": "/path/to/hc"`,
    `--hc-path /path/to/hc`, or `$HC_BIN`.
 4. `hc server status` — is the core running? Manual start:
    `hc run --bg --name shell sh`, then `hc ls` lists it.
