@@ -351,7 +351,9 @@ status/help bar (bottom). The tab bar shows real switchable
 tabs (`╭ 1 main ╮` active, dim inactive): click a tab, or
 `prefix+c` new tab (spawns a shell terminal), `prefix+n`/`p`
 cycle, `prefix+1`..`9` select, `prefix+x` closes the split
-pane else the tab (the terminal keeps running in hc). Each
+pane else the tab (the terminal keeps running in hc) — never
+the mod dock; `prefix+m` → None closes that, and x on the last
+tab with a mod docked says so in the status bar. Each
 tab keeps its own selected terminal, input line, split and
 focus. The right end shows `● hc live`, `○ demo`, or
 `○ demo — hc not found` when no core answered (the status bar then
@@ -359,8 +361,10 @@ also says `demo: hc not found — start hc / set HC_SOCKET`). The
 status bar leads with the Focus pill (`Pane` / `Sidebar` / `Mod` /
 `Overlay`, or `Prefix…` / `Locked` while those flags are set, #163),
 key hints only — the input line (prompt + text + cursor) is the last
-row inside the terminal/output pane, and the terminal
-count, then last action/error, event state (`events: live` /
+row inside the terminal/output pane. Last-action feedback
+jumps ahead of the hints/count so a narrow bar truncates
+static text before feedback; then terminal count, event
+state (`events: live` /
 `reconnecting` / `demo`), mod reload count, data source
 (`hc connected …` or `demo data`), and timer count. Hide either
 bar with `show_tab_bar` / `show_status_bar`, and the left
