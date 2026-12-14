@@ -386,7 +386,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `Tab` / `Shift-Tab` | Cycle focus in Sidebar/Mod only; in Pane, Tab/Shift-Tab/Esc/Up/Down are delivered to the program via hc `terminal.keys`. Start Focus is Pane when a terminal exists, Sidebar when none (#163) |
 | `prefix+Tab` / `prefix+Shift+Tab`, `prefix+h/j/k/l`, `prefix+Esc`, `prefix+Enter` | Core prefix focus keys: cycle focus, spatial focus, unfocus, focus Pane. Precedence: user keys.json > core > mod; hr ships no chord defaults |
 | `prefix+r` / `prefix+Ctrl+r` | Refresh now (any focus) / force full redraw |
-| `prefix+z` | Zoom focused surface full-screen (toggle); tab/space switch exits |
+| `prefix+z` | Zoom focused surface full-screen (toggle; terminal zoom shows only the focused terminal, not both split panes); tab/space switch exits; `prefix+Tab`/plain Tab (Sidebar/Mod) and `prefix+Esc`/Esc (from Mod) exit zoom instead of focusing an invisible pane, while `prefix+hjkl` switches the zoomed split pane in place (stays zoomed) |
 | `Ctrl+g` | Locked toggle both ways (single chord, no prefix layer): only Ctrl+g is intercepted while locked; every other key incl. the prefix is delivered to the program via `terminal.keys`. Essential: cannot be remapped/disabled away; `prefix: "ctrl+g"` is refused as a conflict |
 | `j` / `Down`, `k` / `Up` | Select terminal in the sidebar |
 | `s` / click a space | Switch space (#110): its first terminal is selected; terminals stay nested under their space. Spaces group terminals by record space, else cwd folder, else `main` (hc has no spaces RPC); `space.next`/`space.prev`/`space.select:<n>` in keys.json do the same |
@@ -409,7 +409,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `[` / `]` | Narrow / widen the sidebar by 2 cells (saved) |
 | `{` / `}` | Shrink / grow the mod dock by 2 columns (right/left dock, clamped 16–80) or 1 row (bottom/top, 5–30); saved per mod in `mod_sizes` (dragging the separator works too). With no mod docked they hint how to open one. Narrow handling: a side dock shrinks so the terminal keeps 40 columns; only when even a 24-column dock would squeeze it does the dock fall back to the bottom (12 rows) until the frame widens; resizing that fallback saves the height, and widening re-clamps it into the side range |
 | `Ctrl+B` then `c` | New tab (#97): live spawns a shell terminal (`hc run --bg`), selects + focuses it in the new tab; demo adds a labelled demo pane |
-| `Ctrl+B` then `v` / `-` | Split vertical (beside) / horizontal (below): new terminal focused, previous stays visible; click either pane to select. Two panes max (tab label shows `·2p` while split): splitting again is refused before anything spawns, with feedback naming the terminal that would have been hidden — `Ctrl+B x` closes the split first, or select that terminal in the sidebar. A visible pane is never silently evicted |
+| `Ctrl+B` then `v` / `-` | Split vertical (beside) / horizontal (below): new terminal focused, previous stays visible; click either pane to select. Two panes max (tab label `·2p` while split): splitting again is refused before anything spawns, feedback naming terminal that would have been hidden — `Ctrl+B x` closes split first, or select it in sidebar. Selecting a terminal outside split shows it alone — typing target always visible, status pill names it in every state (`Pane t3`, `Sidebar t1`, `Locked t2`, `Overlay t3`, `Prefix… t3`, `Zoom t3`) |
 | `Ctrl+C` / `y` (selection) | Copy the current selection again |
 | `Esc` (selection) | Clear the selection |
 
