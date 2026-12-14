@@ -38,6 +38,11 @@ export const DEFAULTS = {
   // worktrees.directory, else <rtui_home>/worktrees) and
   // branch (herdr-cm/<job>/<worker>) — mods cannot choose.
   worktree: { cleanup: "ask" },
+  // Built-in handover: user prepares no JS, config only.
+  // [agents.<name>] argv = ["cmd", "arg"]
+  // [handover] from = "a", to = "b", model = "p/m" (opt)
+  agents: {},
+  handover: {},
 };
 
 const KNOWN = new Set([
@@ -52,8 +57,11 @@ const KNOWN = new Set([
   "worktree.root", "worktree.branch_prefix", "worktree.cleanup",
   "hc.socket", "hc.session", "hc.auto_start",
   "policy.recursion_guard",
+  "handover.from", "handover.to", "handover.model",
 ]);
 
+const AGENT_KEY =
+  /^agents\.([a-z0-9][a-z0-9_-]*)\.argv$/i;
 const PROVIDER_KEY =
   /^providers\.([a-z0-9][a-z0-9_-]*)\.(kind|base_url|api_key_env|input_cost_per_mtok|output_cost_per_mtok)$/i;
 
@@ -145,7 +153,8 @@ export function parseConfig(text) {
     const kv = line.match(/^([a-z0-9_]+)\s*=\s*(.+)$/i);
     if (!kv) { unknown.push(line); continue; }
     const key = section ? section + "." + kv[1] : kv[1];
-    if (!KNOWN.has(key) && !PROVIDER_KEY.test(key)) {
+    if (!KNOWN.has(key) && !PROVIDER_KEY.test(key) &&
+        !AGENT_KEY.test(key)) {
       unknown.push(key);
       continue;
     }
@@ -227,12 +236,36 @@ export function parseConfig(text) {
       }
     }
   }
+  for (const [name, agent] of
+      Object.entries(out.agents || {})) {
+    if (!Array.isArray(agent.argv) || !agent.argv.length ||
+        agent.argv.some((x) => typeof x !== "string" || !x)) {
+      unknown.push("agents." + name + ".argv (must be a " +
+        "non-empty array of strings; dropped)");
+      delete out.agents[name];
+    }
+  }
+  for (const k of ["from", "to", "model"]) {
+    if (out.handover[k] !== undefined &&
+        typeof out.handover[k] !== "string") {
+      unknown.push("handover." + k +
+        " (must be a string; dropped)");
+      delete out.handover[k];
+    }
+  }
   return { config: out, unknown };
 }
 
 // status: { state: "missing"|"ok"|"unreadable", detail, config }
-export async function loadConfig(readTextFile, home) {
-  const path = (home || "~") + "/.config/herdr-cm/config.toml";
+// `homeOrPath`: the host-resolved config path when the
+// client provides one (rtui: $HERDR_CM_HOME, else
+// $XDG_CONFIG_HOME/herdr-cm, else ~/.config/herdr-cm —
+// the exact file host llmComplete reads, so panel agents
+// and host LLM never split-brain), else a home dir.
+export async function loadConfig(readTextFile, homeOrPath) {
+  const path = homeOrPath && homeOrPath.endsWith("config.toml")
+    ? homeOrPath
+    : (homeOrPath || "~") + "/.config/herdr-cm/config.toml";
   if (typeof readTextFile !== "function") {
     return {
       state: "unreadable",
