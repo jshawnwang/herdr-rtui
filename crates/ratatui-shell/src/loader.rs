@@ -1418,6 +1418,9 @@ globalThis.herdr = (() => {
         + ") is not supported in herdr-rtui (platform rtui)");
     },
     home: () => "",
+    // Host-resolved herdr-cm config path (same file host
+    // llmComplete reads); "" when host did not supply one.
+    herdrCmConfig: () => String(d.herdr_cm_config ?? ""),
     appHome: () => "",
     layouts: () => [],
     layout: () => null,
@@ -1603,6 +1606,15 @@ globalThis.herdr = (() => {
       if (queued >= 8) return false;
       globalThis.__rtui_effects.push(
         ["notify", title.slice(0, 200), body.slice(0, 1000)]);
+      return true;
+    },
+    // Handover hint: display-only state for the host CM
+    // slot. Allowlist only; anything else is dropped.
+    handoverState: (state) => {
+      const s = String(state ?? "");
+      if (!["running", "waiting", "idle", "error"].includes(s))
+        return false;
+      globalThis.__rtui_effects.push(["handoverState", s]);
       return true;
     },
     nextCommand: unsupportedAsync("nextCommand"),
@@ -1855,6 +1867,7 @@ export const setShared = (k, v) => h().setShared(k, v);
 export const run = (n, a) => h().run(n, a);
 export const checking = () => h().checking();
 export const home = () => h().home();
+export const herdrCmConfig = () => h().herdrCmConfig();
 export const appHome = () => h().appHome();
 export const layouts = () => h().layouts();
 export const layout = () => h().layout();
@@ -1882,6 +1895,7 @@ export const pickFolder = (...a) => h().pickFolder(...a);
 export const pickFiles = (...a) => h().pickFiles(...a);
 export const openOverlay = (...a) => h().openOverlay(...a);
 export const notify = (...a) => h().notify(...a);
+export const handoverState = (...a) => h().handoverState(...a);
 export const nextCommand = (...a) => h().nextCommand(...a);
 export const watchFolder = (...a) => h().watchFolder(...a);
 export const terminalRows = (...a) => h().terminalRows(...a);
@@ -2947,6 +2961,10 @@ impl ModSession {
                     crate::HostEffect::OpenOverlay { id: value, spec }
                 }),
                 "closeOverlay" => Some(crate::HostEffect::CloseOverlay(value)),
+                "handoverState"
+                    if ["running", "waiting", "idle", "error"]
+                        .contains(&value.as_str()) =>
+                    Some(crate::HostEffect::HandoverState(value)),
                 "quit" => Some(crate::HostEffect::Quit),
                 "close" => Some(crate::HostEffect::CloseSelf),
                 "notify" if value.len() <= 200 => row.get(2).cloned()
@@ -4286,6 +4304,38 @@ mod tests {
             Some("selected terminal cwd hello.txt hello live blocked hello live"),
             "{n:?}"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn herdr_cm_config_path_and_handover_error_state() {
+        // Host-resolved config path reaches JS verbatim;
+        // handoverState("error") drains (red CM×), bogus
+        // states drop.
+        let dir = temp_dir("cm-config");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, concat!(
+            "import { herdrCmConfig, handoverState } from \"herdr\";\n",
+            "import { text } from \"ratatui-shell\";\n",
+            "handoverState('error');\n",
+            "handoverState('bogus');\n",
+            "export default () => text(herdrCmConfig());\n",
+        )).unwrap();
+        let data = HerdrData {
+            live: true,
+            source: "hc connected (test)".into(),
+            herdr_cm_config: "/tmp/cm-home/config.toml".into(),
+            ..Default::default()
+        };
+        let mut w = ModWatcher::new_with(p, data).unwrap();
+        assert_eq!(
+            w.node.text.as_deref(),
+            Some("/tmp/cm-home/config.toml")
+        );
+        assert_eq!(w.take_effects(), vec![
+            crate::HostEffect::HandoverState("error".into()),
+        ]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
