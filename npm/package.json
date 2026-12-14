@@ -4,7 +4,7 @@
     "herdr-rtui": "bin/herdr-rtui.js"
   },
   "bugs": {
-    "url": "https://github.com/shawn111/herdr-rtui/issues"
+    "url": "https://github.com/jshawnwang/herdr-rtui/issues"
   },
   "description": "Ratatui terminal client for herdr-core (hc) \u2014 character cells, no GPU, JS mods. Installs the prebuilt binary for your platform.",
   "engines": {
@@ -16,7 +16,7 @@
     "scripts/",
     "README.md"
   ],
-  "homepage": "https://github.com/shawn111/herdr-rtui",
+  "homepage": "https://github.com/jshawnwang/herdr-rtui",
   "keywords": [
     "herdr",
     "ratatui",
@@ -29,7 +29,7 @@
   "name": "herdr-rtui",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/shawn111/herdr-rtui.git"
+    "url": "git+https://github.com/jshawnwang/herdr-rtui.git"
   },
   "scripts": {
     "postinstall": "node scripts/install.js"

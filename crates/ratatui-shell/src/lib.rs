@@ -977,7 +977,7 @@ mod open_url_tests {
             "https://[::1]:8443/x",
             // The exact shape report_issue_url() builds: & as a
             // query separator, everything else percent-encoded.
-            "https://github.com/shawn111/herdr-rtui/issues/new?title=%5Bbug%5D%20herdr-rtui%200.2.9%3A%20&body=%23%23%20What%20happened%0A%0A%3C%21--%20x%20--%3E%0A-%20terminals%3A%203%20%C2%B7%20machines%3A%201%0A",
+            "https://github.com/jshawnwang/herdr-rtui/issues/new?title=%5Bbug%5D%20herdr-rtui%200.2.9%3A%20&body=%23%23%20What%20happened%0A%0A%3C%21--%20x%20--%3E%0A-%20terminals%3A%203%20%C2%B7%20machines%3A%201%0A",
         ] {
             assert!(validate_open_url(url).is_ok(),
                     "{url}: {:?}", validate_open_url(url));

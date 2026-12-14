@@ -57,9 +57,9 @@
 
   <div class="buttons">
     <a href="index.html">Home</a>
-    <a class="alt" href="https://github.com/shawn111/herdr-rtui/tree/main/mods">All mods</a>
-    <a class="alt" href="https://github.com/shawn111/herdr-rtui/blob/main/docs/user-guide.md">User guide</a>
-    <a class="alt" href="https://github.com/shawn111/herdr-rtui">GitHub</a>
+    <a class="alt" href="https://github.com/jshawnwang/herdr-rtui/tree/main/mods">All mods</a>
+    <a class="alt" href="https://github.com/jshawnwang/herdr-rtui/blob/main/docs/user-guide.md">User guide</a>
+    <a class="alt" href="https://github.com/jshawnwang/herdr-rtui">GitHub</a>
   </div>
 
   <h2>Mods (34)</h2>
@@ -79,7 +79,7 @@
   <span class="badge no">herdr-app: no (rtui-only)</span> means it
   imports <code>ratatui-shell</code> / rtui host bindings herdr-app
   does not provide. Same labels in
-  <a href="https://github.com/shawn111/herdr-rtui/blob/main/mods/README.md">mods/README.md</a>.</p>
+  <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/mods/README.md">mods/README.md</a>.</p>
 
   <div class="grid" id="mods"></div>
 
@@ -131,7 +131,7 @@
   "sidebar_width": 30
 }</code></pre>
   <p>Full tables (applied / recognized / unknown keys):
-  <a href="https://github.com/shawn111/herdr-rtui/blob/main/docs/user-guide.md">user guide</a>.</p>
+  <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/docs/user-guide.md">user guide</a>.</p>
 
   <h2>herdr-app compat, measured</h2>
   <div class="stats">
@@ -149,7 +149,7 @@
   calls, hover/rounded/absolute positioning) degrade instead of crashing,
   and <code>convert-mod</code> lists supported / converted / approximated /
   not-supported with line numbers. Full matrix:
-  <a href="https://github.com/shawn111/herdr-rtui/blob/main/docs/compat-test-report.md">compat test report</a>.</p>
+  <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/docs/compat-test-report.md">compat test report</a>.</p>
 
   <footer>herdr-rtui · Apache-2.0 · previews are real <code>--snapshot --demo</code> frames</footer>
 </main>
@@ -205,7 +205,7 @@ for (const [name, desc, app] of MODS) {
     (app === "yes" ? "yes*" : app === "partial" ? "partial" : "no (rtui-only)") + "</span>" +
     "<p>" + desc + "</p>" +
     '<div class="run"><code>' + cmd + '</code><button type="button">Copy</button></div>' +
-    '<div class="src"><a href="https://github.com/shawn111/herdr-rtui/tree/main/mods/' +
+    '<div class="src"><a href="https://github.com/jshawnwang/herdr-rtui/tree/main/mods/' +
     name + '">source</a></div>';
   card.querySelector("button").addEventListener("click", (e) => {
     navigator.clipboard.writeText(cmd).then(() => {

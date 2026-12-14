@@ -18,7 +18,7 @@ name: release
 #   the same on demand. It is a prerelease, never "Latest",
 #   and npm is untouched: "latest" stays the last
 #   human-approved full release.
-#     wget https://github.com/shawn111/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+#     wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
 # - Full (manual run with full=true dispatched from the vX.Y.Z tag ref
 #   with a matching tag input, or pushing a vX.Y.Z tag):
 #   all platforms (Linux gnu+musl, macOS arm64+x86_64, Windows,

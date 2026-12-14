@@ -8,7 +8,7 @@
 # rolling prerelease with the fixed tag `dev` and a fixed asset
 # name — one stable wget URL, replaced on every merge to main:
 #
-#   https://github.com/shawn111/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+#   https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
 #
 # It is a prerelease (never "Latest"), musl-only (x86_64 for
 # wget testing + aarch64 for the unkernel try page, which
@@ -26,7 +26,7 @@ set -eu
 dist="${1:-dist}"
 version="${VERSION:?VERSION (stamped dev version) is required}"
 sha="${GITHUB_SHA:?GITHUB_SHA (built commit) is required}"
-repo="${GITHUB_REPOSITORY:-shawn111/herdr-rtui}"
+repo="${GITHUB_REPOSITORY:-jshawnwang/herdr-rtui}"
 tag="dev"
 asset="herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz"
 asset_arm="herdr-rtui-dev-aarch64-unknown-linux-musl.tar.gz"
@@ -69,7 +69,7 @@ tar xzf ${asset}
 \`\`\`
 
 The aarch64 asset (\`${asset_arm}\`) is what the
-[unkernel try page](https://shawn111.github.io/herdr-rtui/try.html)
+[unkernel try page](https://jshawnwang.github.io/herdr-rtui/try.html)
 runs, so the browser try tracks dev, not the formal release.
 EOF
 

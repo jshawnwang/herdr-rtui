@@ -55,12 +55,12 @@ jobs:
           # dev aarch64 asset exists. Version shown on try.html
           # comes from the tarball's versioned top directory.
           mkdir -p _site/try
-          dev_url="https://github.com/shawn111/herdr-rtui/releases/download/dev/herdr-rtui-dev-aarch64-unknown-linux-musl.tar.gz"
+          dev_url="https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-aarch64-unknown-linux-musl.tar.gz"
           if curl -fsSL "$dev_url" -o _site/try/herdr-rtui-aarch64-musl.tar.gz; then
             src="dev (rolling prerelease)"
           else
             echo "dev aarch64 asset not published yet; falling back to formal latest"
-            url=$(curl -s https://api.github.com/repos/shawn111/herdr-rtui/releases/latest | grep -o 'https://[^"]*aarch64-unknown-linux-musl.tar.gz' | head -1)
+            url=$(curl -s https://api.github.com/repos/jshawnwang/herdr-rtui/releases/latest | grep -o 'https://[^"]*aarch64-unknown-linux-musl.tar.gz' | head -1)
             curl -fsSL "$url" -o _site/try/herdr-rtui-aarch64-musl.tar.gz
             src="formal latest (dev asset pending)"
           fi

@@ -47,7 +47,7 @@ archive) or a repo checkout (`cargo run -p herdr-rtui -- ...`).
 | #10 | Windows + macOS builds | [Install](#install) | download the archive for your OS, `./herdr-rtui --demo` |
 | #11 | This guide + agent skill | [Diagnostics](#diagnostics) | `herdr-rtui --help` / `herdr-rtui --skill` |
 | #12 | Mouse select + copy (OSC 52) | [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) | `herdr-rtui --demo`, left-drag over text |
-| #13 | Gallery: every mod snapshotted | [Mods](#mods) | open the [gallery](https://shawn111.github.io/herdr-rtui/gallery.html) |
+| #13 | Gallery: every mod snapshotted | [Mods](#mods) | open the [gallery](https://jshawnwang.github.io/herdr-rtui/gallery.html) |
 | #14 | In-app changelog viewer | [Mods](#mods) | `herdr-rtui --changelog` |
 | #15 | Six layout presets | [Layouts](#layouts) | `herdr-rtui --demo --mod mods/layout-board/mod.js` |
 | #16 | Files + git diff of terminal cwd | [Mods](#mods) | `herdr-rtui --demo --mod mods/files-diff/mod.js` |
@@ -109,7 +109,7 @@ skipped or failed, `npm rebuild herdr-rtui` re-runs it.
 ### Release archives
 
 Prebuilt archives are on the
-[releases page](https://github.com/shawn111/herdr-rtui/releases).
+[releases page](https://github.com/jshawnwang/herdr-rtui/releases).
 Each archive contains `herdr-rtui`, `convert-mod`, `README.md`,
 `CHANGELOG.md`, and `mods/`. Verify downloads against `SHA256SUMS.txt`
 from the same release (`sha256sum -c SHA256SUMS.txt` on Linux/macOS).
@@ -143,8 +143,8 @@ prerelease of `0.2.10` it sorts after `0.2.9` and before
 with plain `wget`, no GitHub login needed:
 
 ```sh
-wget https://github.com/shawn111/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-wget https://github.com/shawn111/herdr-rtui/releases/download/dev/SHA256SUMS.txt
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
 ./herdr-rtui-v*/herdr-rtui --version
@@ -170,7 +170,7 @@ Needs a Rust toolchain; the default build also needs a C compiler
 (gcc/clang/MSVC) because rquickjs compiles QuickJS.
 
 ```sh
-git clone https://github.com/shawn111/herdr-rtui
+git clone https://github.com/jshawnwang/herdr-rtui
 cd herdr-rtui
 cargo run -p herdr-rtui -- --demo     # TUI with demo data
 cargo run -p herdr-rtui -- --check    # no TTY: probe hc, load mod, exit
@@ -203,7 +203,7 @@ Two ways in:
 
    ```sh
    pkg install git
-   git clone https://github.com/shawn111/herdr-rtui
+   git clone https://github.com/jshawnwang/herdr-rtui
    cd herdr-rtui
    sh scripts/install-termux.sh
    herdr-rtui --demo
@@ -1069,7 +1069,7 @@ Something broken? Step by step:
    tried, config summary, mod, terminal/machine counts — plus a
    prefilled new-issue URL. Exit code `0`; safe to pipe.
 2. Open the prefilled URL, or paste the markdown into
-   <https://github.com/shawn111/herdr-rtui/issues/new>.
+   <https://github.com/jshawnwang/herdr-rtui/issues/new>.
 3. Add what you did, what you expected, and what happened. A
    `--snapshot` frame helps for layout bugs.
 
@@ -1309,7 +1309,7 @@ Numbered walkthroughs for each feature above. Demo mode needs no
    presses mod buttons. Fallback: Shift+drag (terminal selection).
 
 ### #13 Gallery
-1. Open <https://shawn111.github.io/herdr-rtui/gallery.html> — all 25
+1. Open <https://jshawnwang.github.io/herdr-rtui/gallery.html> — all 25
    mod entries (24 runnable + the converter fixture) previewed
    from real `--snapshot --demo` frames.
 2. Copy a card's run command and paste it in a terminal.
