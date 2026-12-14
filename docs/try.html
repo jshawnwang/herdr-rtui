@@ -144,12 +144,26 @@ btn.onclick=async()=>{
     // BusyBox base runs as root; Alpine/Debian images run as uid 1000.
     // Copy the binaries to a writable /tmp/bin so exec never depends on
     // /work mount ownership/permissions, and keep HOME/XDG under /tmp.
-    const boot=['mkdir -p /tmp/rt /tmp/state /tmp/cache /tmp/bin /tmp/home','cp /work/herdr-rtui /tmp/bin/herdr-rtui-real','cp /work/hc /tmp/bin/hc','chmod +x /tmp/bin/herdr-rtui-real /tmp/bin/hc','printf \'#!/bin/sh\nexec /tmp/bin/herdr-rtui-real --no-config --hc-path /tmp/bin/hc "$@"\n\' > /tmp/bin/herdr-rtui; chmod +x /tmp/bin/herdr-rtui','cd /work','export PATH=/tmp/bin:/work:/usr/local/bin:/usr/bin:/bin HOME=/tmp/home SHELL=/bin/sh XDG_RUNTIME_DIR=/tmp/rt XDG_STATE_HOME=/tmp/state XDG_CACHE_HOME=/tmp/cache HC_BIN=/tmp/bin/hc HC_SESSION=default','echo "base: '+distro.label+' ($(id -un) uid=$(id -u))"','[ -f /etc/os-release ] && grep -E "^(NAME|VERSION_ID)=" /etc/os-release','echo "hc: $(hc --version 2>&1)"','hc run --bg --name shell /bin/sh; echo "hc run exit=$?"','sleep 1','hc ls; echo "hc ls exit=$?"','herdr-rtui --check; echo "check exit=$?"','if hc ls >/dev/null 2>&1; then echo ""; echo "Shell ready ('+distro.label+'). Type herdr-rtui to enter the TUI."; echo "Try first: echo hello; ls; hc ls"; else echo "HC FAILED above - shell for debug: ls -la /work /tmp/bin; hc --help"; fi; exec /bin/sh'].join('; ');
+    // Setup copy can hit transient I/O errors on first Debian boot
+    // (#229: cp/chmod "Input/output error", then hc Permission denied;
+    // fresh retry passed). Retry a bounded number of times with each
+    // attempt visible; a persistent failure still ends in HC FAILED.
+    const boot=['mkdir -p /tmp/rt /tmp/state /tmp/cache /tmp/bin /tmp/home','for i in 1 2 3 4 5; do cp /work/herdr-rtui /tmp/bin/herdr-rtui-real && cp /work/hc /tmp/bin/hc && chmod +x /tmp/bin/herdr-rtui-real /tmp/bin/hc && [ -x /tmp/bin/herdr-rtui-real ] && [ -x /tmp/bin/hc ] && break; echo "setup attempt $i failed, retrying..."; sleep 1; done','printf \'#!/bin/sh\nexec /tmp/bin/herdr-rtui-real --no-config --hc-path /tmp/bin/hc "$@"\n\' > /tmp/bin/herdr-rtui; chmod +x /tmp/bin/herdr-rtui','cd /work','export PATH=/tmp/bin:/work:/usr/local/bin:/usr/bin:/bin HOME=/tmp/home SHELL=/bin/sh XDG_RUNTIME_DIR=/tmp/rt XDG_STATE_HOME=/tmp/state XDG_CACHE_HOME=/tmp/cache HC_BIN=/tmp/bin/hc HC_SESSION=default','echo "base: '+distro.label+' ($(id -un) uid=$(id -u))"','[ -f /etc/os-release ] && grep -E "^(NAME|VERSION_ID)=" /etc/os-release || echo "os-release: none/unreadable"','echo "hc: $(hc --version 2>&1)"','hc run --bg --name shell /bin/sh; echo "hc run exit=$?"','sleep 1','hc ls; echo "hc ls exit=$?"','herdr-rtui --check; echo "check exit=$?"','if hc ls >/dev/null 2>&1; then echo ""; echo "Shell ready ('+distro.label+'). Type herdr-rtui to enter the TUI."; echo "Try first: echo hello; ls; hc ls"; else echo "HC FAILED above - shell for debug: ls -la /work /tmp/bin; hc --help"; fi; exec /bin/sh'].join('; ');
     const pty=await vm.spawn('/bin/sh',['-c',boot],{cols:100,rows:30,env:{TERM:'xterm-256color',HOME:'/tmp/home',SHELL:'/bin/sh',PATH:'/tmp/bin:/work:/usr/local/bin:/usr/bin:/bin'}});
     term.onData(d=>pty.write(d));
-    (async()=>{for await(const chunk of pty.output)term.write(chunk);
+    // Status honesty (#229): never claim REAL hc before the boot
+    // script's check passes. Neutral wording until the shell itself
+    // reports "Shell ready (" (hc live) or "HC FAILED" (debug shell).
+    let bootState='booting',tail='';const dec=new TextDecoder();
+    (async()=>{for await(const chunk of pty.output){term.write(chunk);
+        if(bootState==='booting'){
+          tail=(tail+(typeof chunk==='string'?chunk:dec.decode(chunk,{stream:true}))).slice(-512);
+          if(tail.includes('Shell ready (')){bootState='ready';
+            status.textContent='REAL hc + '+distro.label+' shell prompt ('+(tryVersion||'dev build')+') — click terminal, type herdr-rtui to enter (echo hello; ls first if you like).';}
+          else if(tail.includes('HC FAILED')){bootState='failed';
+            status.textContent='⚠ hc failed to start on '+distro.label+' — debug shell below, not REAL hc. Reload to retry.';}}}
       status.textContent='shell exited — reload to run again.';})();
-    status.textContent='REAL hc + '+distro.label+' shell prompt ('+(tryVersion||'dev build')+') — click terminal, type herdr-rtui to enter (echo hello; ls first if you like).';
+    status.textContent='booting '+distro.label+' shell ('+(tryVersion||'dev build')+') — waiting for boot check (Shell ready = hc live)…';
   }catch(e){status.textContent='⚠ '+e.message;btn.disabled=false;distroRadios.forEach(r=>r.disabled=false);}
 };
 </script></body></html>

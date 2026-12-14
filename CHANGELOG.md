@@ -7,6 +7,9 @@
 - `example-clock` renamed to `braille-clock` (#213): with `paint-clock` landed, the two clock versions now say how they draw. The old name keeps working as an alias — `--mod example-clock`, settings `"mod"`, `overlay_windows` mod/key, `mod_sizes`, picker search, `openOverlay`, and `mod:example-clock` key scope all resolve to `braille-clock` (an exact installed copy under the old name still wins), so existing settings and kept-window positions do not break.
 - Try-page distro picker (#205): the unkernel browser try page now lets the user choose the base system before launch — BusyBox (default, 0 MB extra), Alpine (3.86 MiB erofs), or Debian (74.2 MiB erofs, lazy Range-loaded). Images are fetched and SHA-256-verified against the pinned unkernel release `distros.json` at Pages deploy time and hosted same-origin; none are committed. All three launch shell-first with real hc; networking stays off, so `apk`/`apt` installs do not work in the try page. (Pages/dev only; not part of the 0.2.9 crates.)
 
+### Fixed
+- Try-page Debian first-boot flakiness + status honesty (#229): boot setup copying `herdr-rtui`/`hc` into `/tmp/bin` now retries up to 5 times with each attempt visible in the terminal (first Debian launch could hit transient `cp`/`chmod` Input/output errors, leaving `hc: Permission denied`; a fresh retry passed — root cause not established, persistent failure still ends in `HC FAILED`). The page status no longer claims `REAL hc` immediately after spawn: it shows a neutral "waiting for boot check" until the shell reports `Shell ready` (hc live), and an explicit failure status if it reports `HC FAILED`. (Pages/dev only.)
+
 ## 0.2.9 — 2026-12-14
 
 ### Added
