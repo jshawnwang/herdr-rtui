@@ -1216,6 +1216,8 @@ struct App {
     /// (only Ctrl+g intercepted; every other key incl. the
     /// prefix is reserved for the program until raw attach).
     prefix_pending: bool,
+    /// When prefix was pressed (which-key delay).
+    prefix_since: Option<std::time::Instant>,
     locked: bool,
 }
 
@@ -1238,6 +1240,7 @@ impl Default for App {
             help_scroll: 0,
             picker: None,
             prefix_pending: false,
+            prefix_since: None,
             locked: false,
         }
     }
@@ -5385,6 +5388,86 @@ fn help_lines(
 /// Centered keyboard-shortcut help overlay (#152), drawn last
 /// so it sits over every pane. Esc/q/? or a click closes it;
 /// j/k scrolls when the list is taller than the frame.
+/// Which-key: visible only after the configured pause, so
+/// fast typists never see it. Derived from help_sections
+/// (effective bindings) — remapped/disabled keys are honest.
+fn which_key_visible(app: &App, cfg: &config::Config, now: std::time::Instant) -> bool {
+    cfg.which_key && app.prefix_pending && app.picker.is_none() && app.help.is_none()
+        && app.prefix_since.is_some_and(|t| {
+            now.duration_since(t) >= Duration::from_millis(cfg.which_key_delay_ms)
+        })
+}
+
+fn which_key_entries(
+    cfg: &config::Config,
+    mod_bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
+) -> Vec<[String; 2]> {
+    help_sections(cfg, mod_bindings)
+        .into_iter()
+        .find(|sec| sec.title.starts_with("Prefix:"))
+        .map(|sec| sec.rows.into_iter()
+            .filter(|r| r[0] != "Ctrl+g") // lock is not a next-key
+            .collect())
+        .unwrap_or_default()
+}
+
+/// Multi-column rows fitting `width` exactly (ellipsize inside
+/// each column budget; never overflow).
+fn which_key_rows(entries: &[[String; 2]], width: usize, cfg: &config::Config) -> Vec<Line<'static>> {
+    if width < 12 || entries.is_empty() { return Vec::new(); }
+    let cell = entries.iter()
+        .map(|r| display_width(&r[0]) + 1 + display_width(&r[1]))
+        .max().unwrap_or(20).clamp(18, 34);
+    let cols = (width / cell).max(1);
+    let col_w = width / cols;
+    let accent = space_color_hex("", cfg).map(|h| color(&h))
+        .unwrap_or_else(|| color(&cfg.palette.accent));
+    let key_style = Style::default().fg(accent).add_modifier(Modifier::BOLD);
+    let what_style = Style::default().fg(color(&cfg.palette.foreground));
+    entries.chunks(cols).map(|chunk| {
+        let mut spans = Vec::new();
+        for r in chunk {
+            let key = ellipsize(&r[0], 8);
+            let kw = display_width(&key);
+            let what_budget = col_w.saturating_sub(kw + 2);
+            let what = ellipsize(&r[1], what_budget);
+            let used = kw + 1 + display_width(&what);
+            spans.push(Span::styled(key, key_style));
+            spans.push(Span::styled(format!(" {what}"), what_style));
+            if used < col_w {
+                spans.push(Span::raw(" ".repeat(col_w - used)));
+            }
+        }
+        Line::from(spans)
+    }).collect()
+}
+
+fn draw_which_key(f: &mut Frame, cfg: &config::Config, app: &App, snap: &hc::Snapshot,
+                  watcher: &ModWatcher) {
+    let area = f.area();
+    if area.height < 6 || area.width < 20 { return; }
+    let mod_bindings = cfg.resolve_mod_hotkeys(&watcher.hotkeys).0;
+    let entries = which_key_entries(cfg, &mod_bindings);
+    let inner_w = area.width.saturating_sub(2) as usize;
+    let rows = which_key_rows(&entries, inner_w, cfg);
+    if rows.is_empty() { return; }
+    let h = (rows.len() as u16 + 2).min(area.height.saturating_sub(2));
+    let rect = ratatui::layout::Rect {
+        x: area.x, y: area.y + area.height.saturating_sub(h + 1),
+        width: area.width, height: h,
+    };
+    let identity = app.shown_space(snap)
+        .and_then(|n| space_color_hex(&n, cfg))
+        .map(|hex| color(&hex))
+        .unwrap_or_else(|| color(&cfg.palette.accent));
+    let block = Block::default().borders(Borders::ALL)
+        .border_style(Style::default().fg(identity))
+        .title(format!(" {} \u{2026} \u{00b7} Esc cancel ", prefix_label(&cfg.prefix)))
+        .style(Style::default().bg(color(&cfg.palette.chrome)));
+    f.render_widget(ratatui::widgets::Clear, rect);
+    f.render_widget(Paragraph::new(rows).block(block), rect);
+}
+
 fn draw_help(f: &mut Frame, cfg: &config::Config, lines: &[String], scroll: u16) {
     let area = f.area();
     if area.width < 10 || area.height < 5 {
@@ -6009,6 +6092,9 @@ fn draw(
     // Mod overlays (#192) over the panes; built-in help /
     // picker still draw above them.
     overlays.draw(f, cfg);
+    if which_key_visible(app, cfg, std::time::Instant::now()) {
+        draw_which_key(f, cfg, app, snap, watcher);
+    }
     // Help overlay last: over panes, bars and selection (#152).
     if let Some(lines) = &app.help {
         draw_help(f, cfg, lines, app.help_scroll);
@@ -7057,6 +7143,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 // Host-request deliveries land on mpsc; wake
                 // sooner while any are outstanding.
                 .chain(
+                    (app.prefix_pending && args.cfg.which_key)
+                        .then_some(Duration::from_millis(
+                            args.cfg.which_key_delay_ms.clamp(5, 250))),
+                )
+                .chain(
                     (host_requests.outstanding > 0)
                         .then_some(Duration::from_millis(25)),
                 )
@@ -7256,6 +7347,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     as u16;
                                 if app.prefix_pending {
                                     app.prefix_pending = false;
+                                    app.prefix_since = None;
                                     if key.code == KeyCode::Char('?') {
                                         app.help = None;
                                         last_action =
@@ -7265,6 +7357,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     == Some(&args.cfg.prefix)
                                 {
                                     app.prefix_pending = true;
+                                    app.prefix_since = Some(std::time::Instant::now());
                                 } else {
                                     match key.code {
                                         KeyCode::Esc
@@ -7381,12 +7474,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     consumed = true;
                                     selection = None;
                                     app.prefix_pending = false;
+                                    app.prefix_since = None;
                                     action = Some(a);
                                 }
                                 KeyDispatch::Prefix => {
                                     consumed = true;
                                     selection = None;
                                     app.prefix_pending = true;
+                                    app.prefix_since = Some(std::time::Instant::now());
                                     last_action = Some(format!(
                                         "{} … (prefix)",
                                         args.cfg.prefix.describe()
@@ -7395,11 +7490,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 KeyDispatch::PrefixCancel => {
                                     consumed = true;
                                     app.prefix_pending = false;
+                                    app.prefix_since = None;
                                     last_action = Some("prefix cancelled".into());
                                 }
                                 KeyDispatch::Consumed(pc) => {
                                     consumed = true;
                                     app.prefix_pending = false;
+                                    app.prefix_since = None;
                                     last_action = Some(format!(
                                         "prefix: no binding for {}",
                                         pc.describe()
@@ -8955,6 +9052,7 @@ report_issue_effects(&args, &snap),
                         // pane so it cannot land wrong.
                         selection = None;
                         app.prefix_pending = false;
+                                    app.prefix_since = None;
                         if app.focused() {
                             let (n, truncated) = app.paste(&text);
                             last_action = Some(if truncated {
@@ -8992,6 +9090,29 @@ report_issue_effects(&args, &snap),
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn which_key_delay_entries_and_fit() {
+        let cfg = config::Config::default();
+        let mut app = App::default();
+        let t0 = std::time::Instant::now();
+        assert!(!which_key_visible(&app, &cfg, t0));
+        app.prefix_pending = true;
+        app.prefix_since = Some(t0);
+        assert!(!which_key_visible(&app, &cfg, t0 + Duration::from_millis(299)));
+        assert!(which_key_visible(&app, &cfg, t0 + Duration::from_millis(300)));
+        let mut off = cfg.clone();
+        off.which_key = false;
+        assert!(!which_key_visible(&app, &off, t0 + Duration::from_secs(2)));
+        let entries = which_key_entries(&cfg, &Default::default());
+        assert!(entries.iter().any(|r| r[0].contains("c")), "{entries:?}");
+        assert!(!entries.iter().any(|r| r[0] == "Ctrl+g"));
+        for w in [58usize, 78, 98, 118] {
+            for line in which_key_rows(&entries, w, &cfg) {
+                let text: String = line.spans.iter().map(|sp| sp.content.as_ref()).collect();
+                assert!(display_width(&text) <= w, "w={w}: {text:?}");
+            }
+        }
+    }
     use super::*;
     #[test]
     fn hc_request_allowlist_and_caps() {

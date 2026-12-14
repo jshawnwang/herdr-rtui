@@ -1388,6 +1388,10 @@ pub struct Config {
     pub space_color: bool,
     /// Per-space color overrides: name -> #rrggbb.
     pub space_colors: BTreeMap<String, String>,
+    /// Which-key menu after prefix pause (rtui extension).
+    pub which_key: bool,
+    /// Delay before which-key shows, ms (rtui extension).
+    pub which_key_delay_ms: u64,
     /// Auto-launch hc on TUI startup when no socket answers
     /// (rtui extension, issue #33). Default true; never applies
     /// to `--demo` / `--check` / `--snapshot`.
@@ -1474,6 +1478,8 @@ impl Default for Config {
             icons: IconSet::Unicode,
             space_color: true,
             space_colors: BTreeMap::new(),
+            which_key: true,
+            which_key_delay_ms: 300,
             auto_launch_hc: true,
             hc_path: None,
             core: None,
@@ -1605,7 +1611,7 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
 const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
-    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "space_color", "space_colors", "main_split", "mod_sizes",
+    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "space_color", "space_colors", "which_key", "which_key_delay_ms", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "overlay_windows",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
@@ -2979,6 +2985,20 @@ impl Config {
                             .into(),
                     );
                 }
+            }
+        }
+        if let Some(v) = settings.get("which_key") {
+            match v.as_bool() {
+                Some(b) => self.which_key = b,
+                None => self.report.errors.push(
+                    "which_key must be a boolean; falling back to true".into()),
+            }
+        }
+        if let Some(v) = settings.get("which_key_delay_ms") {
+            match v.as_u64().filter(|d| *d <= 5000) {
+                Some(d) => self.which_key_delay_ms = d,
+                None => self.report.errors.push(
+                    "which_key_delay_ms must be a number 0..=5000; falling back to 300".into()),
             }
         }
         if let Some(v) = settings.get("space_color") {
