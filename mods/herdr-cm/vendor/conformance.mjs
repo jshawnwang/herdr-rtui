@@ -42,6 +42,11 @@ const platform = {
   spawn: async (o) => ({ terminal: "t-" + o.argv[1] }),
   wait: async (o) => ({ exit_code: 0, terminal: o.terminal }),
   inspect: async (o) => ({ terminal: o.terminal, status: "done" }),
+  worktree: async (action, params) => action === "create"
+    ? { path: "/wt/" + params.job + "/" + params.worker,
+        branch: "herdr-cm/" + params.job + "/" + params.worker,
+        baseSha: "abc" }
+    : { action, params },
 };
 const job = () => ({ cancelled: false });
 
@@ -53,7 +58,7 @@ let r = await runScript(
   platform, job());
 assert.equal(r.ok, true, r.text);
 assert.deepEqual(r.output, ["hi", "c"]);
-assert.ok(r.text.includes('"all": 7'), r.text);
+assert.ok(r.text.includes('"all": 12'), r.text);
 ok("tools/store/output through prelude");
 
 // fan-out: parallel spawn+wait, structured collect
@@ -94,6 +99,20 @@ r = await runScript(
 assert.equal(r.ok, false);
 assert.ok(r.text.includes("budget exceeded"), r.text);
 ok("@options timeout");
+
+// worktree tools + spawn({worktree}) + collect compose
+r = await runScript(
+  'const s = await tools.herdr.spawn({argv: ["sh", "x"],' +
+  ' worktree: {job: "j1", worker: "w1"}});' +
+  'const c = await tools.herdr.collect(' +
+  '{terminal: s.terminal, job: "j1", worker: "w1"});' +
+  'const l = await tools.herdr.worktree.list({});' +
+  'return {path: s.worktree.path, branch: s.worktree.branch,' +
+  ' collectAction: c.worktree.action, listAction: l.action};',
+  platform, job());
+assert.equal(r.ok, true, r.text);
+assert.ok(r.text.includes("/wt/j1/w1"), r.text);
+ok("worktree spawn/collect/list tools");
 
 // cancel between awaits discards in-flight result
 const j = job();
