@@ -10,7 +10,8 @@ other agents' quirks do not burn tokens here.
 
 ## Chat topology
 
-Side chats keep topics from mixing; they are not a per-PR ritual.
+Side chats keep topics from mixing; they are not a per-PR ritual —
+except the job-specific Reviewer chat for UI work (below).
 Separate 1:1 threads, each with its own context.
 
 - **Main chat:** direction, decisions, priorities, final reports.
@@ -28,6 +29,9 @@ Separate 1:1 threads, each with its own context.
   spawned the work or a decision is needed): PR link, CI, merge
   commit, evidence, `UNVERIFIED:`, next human action. Silent
   completion is a lost result.
+- **Reviewer chat (UI jobs):** one job-specific Reviewer side chat
+  per UI job, created for that job only; it ends with the job
+  (lifecycle below). See "Reviewer: binary handoff + dev re-check".
 - **Lifecycle:** a side chat ends when its topic does. Before
   archiving it, leave enough on GitHub to reconstruct the work
   without the chat: issue how/why + evidence + `UNVERIFIED:`, PR
@@ -74,9 +78,11 @@ approval; ask only for genuine product decisions (scope, UX,
 release, unclear tradeoff).
 
 Browser does GitHub end to end: issues, branches, web-editor
-edits, PRs, CI watching, squash-merge when green, issue how/why
-comment, `ready-to-review`; human closes. Verify live surfaces
-after merge (Pages EN/中文, try page/unkernel, release assets).
+edits, PRs, CI watching, squash-merge when green — for
+UI-visible changes only after a Reviewer pass (below) or a human
+override — issue how/why comment, `ready-to-review`; human
+closes. Verify live surfaces after merge (Pages EN/中文, try
+page/unkernel, release assets).
 One browser window per parallel unit; send mid-flight deltas to the same
 task with exact replacement text. Browser alone is not evidence:
 pair with VM verification.
@@ -91,7 +97,10 @@ pair with VM verification.
 - **One workspace per parallel unit/topic** under `~/workspace/`;
   parallel chats never share a checkout.
 - Evidence leaves the VM as asciinema links, never `.cast` files
-  or VM paths. Repo build/run is owner-authorized; untrusted
+  or VM paths — one internal exception: the Reviewer binary
+  handoff (path + SHA-256) stays in chat between owning and
+  Reviewer chats, never in public issue/PR text. Public evidence
+  is links only. Repo build/run is owner-authorized; untrusted
   code is not. No secrets in chat, files, casts, or PR bodies.
 
 ## Real testing on the VM
@@ -137,6 +146,47 @@ null; proxy-timeout retry), Gemini CLI 0.73.0 (trust dialog,
 null), Qwen Code 0.29.10 (blocked/auth). Badges appear only
 when agents report status to hc. Clean up only your named
 terminal; never stop a core other chats use.
+
+## Reviewer: binary handoff + dev re-check
+
+UI-visible work gets an independent Reviewer before it is pushed,
+and a re-check of the merged dev build after. The point is a
+normal-user/docs lens: run it like a user, read it like a user,
+not like its author.
+
+- **One job-specific Reviewer chat per UI job** (a bug fix counts;
+  include related bugs). It looks at that job only. The Reviewer
+  does not fix code, and the owning chat does not pass its own
+  work. Findings too far/unrelated: file an issue and start a new
+  side chat for that fix; do not expand this job's scope.
+- **Quiet chatter:** handoffs, findings, and blockers only between
+  owning and Reviewer chats; no running commentary.
+- **Pre-push binary handoff.** Before pushing, the owning chat
+  hands the Reviewer the exact pre-merge binary: workspace path +
+  SHA-256, issue/branch/commit, version stamp, target, bundled
+  `hc` version, a focused checklist, risky areas, known gaps, and
+  its evidence. Internal paths are chat-only (above); public
+  evidence stays links.
+- **Reviewer runs that exact binary**, real hc-live, never a
+  rebuild or demo: first-run, splits, common programs inside
+  panes (vim/less), every hotkey, mouse incl. select/copy,
+  stress (many terminals/spaces, rapid keys), small sizes
+  (60/80 cols). Check the checklist/risky areas against the real
+  run, not paper only.
+- **Reviewer reports** findings by severity with repro steps +
+  snapshot/cast, what passed, and `UNVERIFIED:`; fix-first items
+  named plainly; a clear **pass** or **block** verdict. Report
+  goes to the owning chat and the human.
+- **Blocker gate:** no push/merge with Reviewer blockers unless
+  the human explicitly overrides. Fix, hand over a new binary
+  (new SHA-256), loop until pass or override.
+- **Post-merge dev re-check:** after merge, the Reviewer
+  downloads the dev build, pins its exact version stamp, verifies
+  checksum, and re-checks blockers/claimed fixes on that build:
+  fixed / still present / changed, reported the same way.
+- **Identity discipline:** every finding is tied to an exact
+  binary SHA-256 or dev version stamp. Never mix findings across
+  versions; a new binary or stamp restarts the identity.
 
 ## Evidence, terminology, handoff
 
