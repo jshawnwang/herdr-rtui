@@ -7,6 +7,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::Marker;
 use ratatui::widgets::canvas::{Canvas, Circle, Line, Points, Rectangle};
+use ratatui::text::{Line as TextLine, Span};
 use ratatui::widgets::{Block, BorderType, Borders, List, Paragraph, Row, Table, Wrap};
 use ratatui::Frame;
 
@@ -109,6 +110,17 @@ impl PaneStyle {
     /// starts below it).
     pub fn block(&self, title: &str, focused: bool) -> Block<'_> {
         let title = title.trim();
+        if title.is_empty() {
+            self.block_line(TextLine::default(), focused)
+        } else {
+            self.block_line(TextLine::from(title.to_string()), focused)
+        }
+    }
+    /// Like [`Self::block`], with a styled title line (e.g. a
+    /// colored status symbol after the label). The caller owns
+    /// ellipsizing to the pane width; one space of padding is
+    /// added on each side, same as the plain title.
+    pub fn block_line<'a>(&self, title: TextLine<'a>, focused: bool) -> Block<'a> {
         let block = Block::default()
             .border_style(self.border_style(focused))
             .title_style(self.border_style(focused));
@@ -116,10 +128,13 @@ impl PaneStyle {
             Some(t) => block.borders(Borders::ALL).border_type(t),
             None => block.borders(Borders::NONE),
         };
-        if title.is_empty() {
+        if title.spans.is_empty() {
             block
         } else {
-            block.title(format!(" {title} "))
+            let mut spans = vec![Span::raw(" ")];
+            spans.extend(title.spans);
+            spans.push(Span::raw(" "));
+            block.title(TextLine::from(spans))
         }
     }
 }
