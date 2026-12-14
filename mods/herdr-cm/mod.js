@@ -16,7 +16,9 @@
 // typed herdr.llmComplete binding (tool-less, untrusted
 // input delimited, per-job call budget from config);
 // demo / no provider or API key reject host-side, keys
-// never enter mod JS. See docs/herdr-cm.md.
+// never enter mod JS. The vendored pi-ai subset
+// (vendor/pi-ai) lazy-loads on first LLM use to price
+// null-cost host results; see docs/herdr-cm.md.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Button } from "gpui-base";
 import {
@@ -238,7 +240,7 @@ export default class HerdrCm extends View {
       t.muted));
     kids.push(line(isLive && hostFn("llmComplete")
       ? "llm: typed herdr.llmComplete binding (live; " +
-        "provider/key host-side, no key rejects)"
+        "provider/key host-side, pi-ai vendored lazy)"
       : "llm: need live host binding + configured " +
         "provider/key (demo/no-key rejects)", t.muted));
     return v_flex().p(16).gap(8).bg(t.background).children(kids);
