@@ -22,7 +22,7 @@ function report() {
   const r = reportIssue();
   return {
     markdown: r.markdown || "",
-    url: r.url || "https://github.com/shawn111/herdr-rtui/issues/new",
+    url: r.url || "https://github.com/jshawnwang/herdr-rtui/issues/new",
   };
 }
 
