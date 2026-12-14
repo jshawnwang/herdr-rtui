@@ -143,8 +143,8 @@ unverified.
    Conformance: `vendor/conformance.mjs` + loader tests.
    Worktrees + result contract landed next (below).
 4. `llmComplete` host binding (landed, below) +
-   `tools.llm.*` with budgets; pi-ai subset vendor and ask
-   overlay after that.
+   `tools.llm.*` with budgets; pi-ai subset vendor landed
+   after that (below); ask overlay still after that.
 
 ## llmComplete slice (landed)
 
@@ -345,12 +345,9 @@ Semantics:
   of patterns (multi-line allowed). `api_key_env` must
   look like an env var name; otherwise it is dropped and
   reported by key name only, never echoed.
-- **pi-ai: pending, not vendored.** Vendoring the pi-ai
-  subset (M0 measurements above) is gated on approval of
-  the tarball execution-risk check; this slice does not
-  extract or vendor it. The host contract above is shaped
-  so that subset can sit behind `llmComplete` later
-  without changing `tools.llm.*`.
+- **pi-ai: vendored** (next section). The subset sits
+  behind the host contract above without changing
+  `tools.llm.*`.
 
 Example: `mods/herdr-cm/scripts/llm-review.js` (structured
 diff review + summary notify; the sample diff contains an
@@ -362,3 +359,61 @@ unavailable + host rejection, allowlist/clamp/concurrency,
 config parsing). Live provider calls are UNVERIFIED in
 this slice (mock platform only; the host binding slice
 owns live verification).
+
+## pi-ai vendor slice (landed)
+
+The pi-ai 1.10.0 subset from the M0 spike is vendored under
+`mods/herdr-cm/vendor/pi-ai/` (MIT; pin, per-file pristine
+sha256, and sync notes in `vendor/UPSTREAM.md`): import
+closure of `api/openai-completions` +
+`api/anthropic-messages` + `api/classifier-shared`
+(41 files / 7,138 LOC / 324 KB pristine) plus the
+anthropic/openai catalog JSON snapshot (42 KB; also shipped
+as generated `lib/pi-ai-catalog.js` because the mod realm
+cannot import JSON). Patches continue the pi-codemode
+numbering, all local-only with why in each patch file:
+0003 OpenAI SDK -> host-fetch transport, 0004 Anthropic SDK
+-> host-fetch transport + APIError shape (federation/OAuth
+client variants deleted), 0005 telemetry no-op stub, 0006
+env/auth stubs (keys host-side; every guarded Node
+specifier gone) + classifier json-request host-fetch auth,
+0007 inline ESM partial-JSON parser replacing the CommonJS
+dependency. After patches: 0 bare imports, 0 Node
+specifiers; the only `process` reads are
+`utils/identity.js` behind a `typeof process` guard.
+
+Wiring, honestly (`lib/pi-ai.js`, lazy-loaded by
+`lib/core.js` on first LLM use so the subset is not parsed
+at mod load; `tools.llm.*` API unchanged):
+
+- **Cost enrichment (live in rtui today).** When a host
+  `llmComplete` result has `costUsd: null`, the adapter
+  prices its usage with the vendored `calculateCost` over
+  the catalog snapshot or config `providers.*` rates.
+  Unknown model stays null — never a faked 0. If the
+  adapter cannot load in a client, the plain host result
+  stands.
+- **Host-fetch completion (mock-verified only).** When a
+  platform provides `llmFetch` — a host fetch that injects
+  auth host-side — and the model is named `provider/model`,
+  `tools.llm.*` runs the vendored transforms/streaming
+  parsers over it (tool-less, delimited input, schema with
+  one repair retry, same result shape; no API key or
+  authorization header in mod JS). No current host provides
+  `llmFetch`: herdr-rtui's typed `llmComplete` does HTTP
+  host-side, non-streaming, and herdr-app parity is
+  UNVERIFIED. A completion failure after dispatch
+  propagates; there is no silent second call. An unnamed
+  model (host default) always uses `llmComplete`.
+- Host globals the subset needs (TextDecoder, Headers,
+  structuredClone, AbortController, performance) are
+  shimmed by the adapter when the realm lacks them.
+
+Evidence: `vendor/conformance.mjs` pi-ai section (29 checks
+total: vendor-tree import grep, calculateCost tiers,
+transformMessages, classifier usage/post, partial JSON,
+stubs, catalog/enrichment, mock host-fetch OpenAI +
+Anthropic SSE, schema repair, provider error shape, core
+wiring) and a Rust loader test running the llmFetch +
+enrichment paths in the real QuickJS realm. Live provider
+calls are UNVERIFIED (mock only, no key, no network).

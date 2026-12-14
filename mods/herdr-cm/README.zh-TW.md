@@ -71,8 +71,16 @@ herdr-app：將此目錄複製到
   會夾住 `maxTokens`；`models.allow` 為 glob allowlist）。
   Demo、沒有 provider/key、或 client 沒有此 binding 時
   會清楚拒絕 — 不會假造。範例：`scripts/llm-review.js`。
-  pi-ai **尚未** vendored（待核准）；host contract 的
-  形狀已預留，日後可讓 pi-ai 子集坐在其後。
+  pi-ai 子集已 vendored（MIT，`vendor/pi-ai/`，patch
+  0003-0007 見 `vendor/UPSTREAM.md`），首次使用 LLM 時
+  才 lazy-load：它會用 vendored catalog 為 `costUsd` 為
+  null 的 host 結果計價（未知 model 維持 null），並在
+  platform 提供 host fetch 時以 vendored OpenAI/
+  Anthropic transforms 執行（auth 由 host 端注入，需
+  指定 `provider/model`）。目前沒有 host 提供該 fetch
+  — rtui 的 `llmComplete` 在 host 端做 HTTP — 所以該
+  路徑只有 mock 驗證，不是 live provider 路徑。
+  `tools.llm.*` API 不變。
 
 腳本看得到 `tools`、`ALL_TOOLS`、`text`/`console`/`exit`、
 `store`/`load` 與 `sleep`。這是 API 限制，
