@@ -32,9 +32,21 @@
 //   checks until its next tool/sleep/store call; use the
 //   provided `sleep`.
 //
-// Vendoring note: tool/store/caps shapes follow pi-codemode's
-// portable host logic (MIT, earendil-works/pi); the vendored
-// subset + patch stack lands in vendor/ (see vendor/UPSTREAM.md).
+// Vendoring: the script runner is the vendored pi-codemode
+// subset (MIT, earendil-works/pi v1.10.0, vendor/pi-codemode)
+// — CodemodeSandboxBase host state machine + prelude
+// (tools proxy/namespaces, store/load, text/console/exit,
+// output/store caps, call records) — with the same-realm
+// launcher in lib/launcher.js (patch 0001) and the prelude
+// lockdown skipped same-realm (patch 0002). See
+// vendor/UPSTREAM.md + vendor/patches/. Scripts also see
+// ALL_TOOLS, text, console, exit from the prelude.
+import { CodemodeSandboxBase } from
+  "../vendor/pi-codemode/dist/runtime/execution.js";
+import { parseCodemodeSource } from
+  "../vendor/pi-codemode/dist/source.js";
+import { makeSameRealmLauncher, ensureHostGlobals } from
+  "./launcher.js";
 
 export const CAPS = {
   storeValueBytes: 256 * 1024,
@@ -165,7 +177,6 @@ export function runScript(source, platform, job, opts) {
   };
   const audit = [];
   const tools = makeTools(platform, audit, job, check);
-  const store = makeStore();
   const hostSleep = platform && typeof platform.sleep === "function"
     ? (ms) => platform.sleep(ms)
     : typeof globalThis.sleep === "function"
@@ -176,15 +187,6 @@ export function runScript(source, platform, job, opts) {
     await hostSleep(ms);
     check();
   };
-  const storeFn = (key, value) => { check(); return store.store(key, value); };
-  const loadFn = (key) => { check(); return store.load(key); };
-  // Only `tools`, `store`, `load`, `sleep` are in scope for
-  // the script.
-  // eslint-disable-next-line no-new-func
-  const fn = new Function(
-    "tools", "store", "load", "sleep",
-    '"use strict"; return (async () => {\n' + source + "\n})();",
-  );
   const errorResult = (e) => {
     const msg = String((e && e.message) || e);
     return {
@@ -247,22 +249,70 @@ export function runScript(source, platform, job, opts) {
   // to it. Deferred, the segment aborts as a job and the
   // hook settles the already-returned promise.
   const start = () => {
-    let scriptPromise;
+    let runPromise;
     try {
       check();
-      scriptPromise = fn(tools, storeFn, loadFn, sleep);
+      ensureHostGlobals();
+      // Vendored pi-codemode host: tools registered as
+      // herdr__spawn etc., so scripts call
+      // tools.herdr.spawn({...}) through the prelude proxy;
+      // arguments/results cross as JSON, call records and
+      // output/store caps are upstream's. Our guard/audit/
+      // budget checks live in makeTools above.
+      const flat = [];
+      for (const [ns, group] of Object.entries(tools)) {
+        for (const [name, fn] of Object.entries(group)) {
+          flat.push({
+            name: ns + "__" + name,
+            description: "tools." + ns + "." + name,
+            execute: (args) => fn(args || {}),
+          });
+        }
+      }
+      const sandbox = new CodemodeSandboxBase(
+        { tools: flat, timeoutMs: budgetMs },
+        makeSameRealmLauncher(sleep),
+      );
+      // Upstream // @options: {timeout_ms, max_output_tokens}
+      // first line: timeout_ms may only shorten the budget.
+      let code = source;
+      let timeoutMs = budgetMs;
+      try {
+        const parsed = parseCodemodeSource(source);
+        code = parsed.code;
+        const t = parsed.options && parsed.options.timeoutMs;
+        if (Number.isFinite(t) && t > 0) {
+          timeoutMs = Math.min(budgetMs, t);
+        }
+      } catch (e) {
+        // A malformed @options line is a script error,
+        // never silently run with the line as a comment.
+        if (source.includes("@options:")) throw e;
+      }
+      runPromise = sandbox.execute(code, { timeoutMs });
     } catch (e) {
-      // Normal sync throw. A host interrupt does not land
-      // here; it aborts the job and the hook settles.
       finish(errorResult(e));
       return;
     }
-    scriptPromise.then(
-      (value) => {
+    runPromise.then(
+      (result) => {
         try {
           check();
-          let text = typeof value === "string"
-            ? value : JSON.stringify(value, null, 2);
+          const output = (result.output || [])
+            .filter((i) => i.type === "text")
+            .map((i) => i.text);
+          if (!result.ok) {
+            const err = result.error || {};
+            const msg = err.kind === "timeout"
+              ? "script budget exceeded: " + err.message
+              : err.message || "script error";
+            finish({ ...errorResult(new Error(msg)), output,
+              calls: result.calls || [] });
+            return;
+          }
+          let text = typeof result.value === "string"
+            ? result.value
+            : JSON.stringify(result.value, null, 2);
           if (text === undefined) text = "(no return value)";
           const truncated = text.length > CAPS.resultChars;
           finish({
@@ -270,6 +320,9 @@ export function runScript(source, platform, job, opts) {
             text: truncated ? text.slice(0, CAPS.resultChars) : text,
             truncated,
             audit,
+            output,
+            calls: result.calls || [],
+            storeWrites: result.storeWrites,
             ms: now() - started,
           });
         } catch (e) {

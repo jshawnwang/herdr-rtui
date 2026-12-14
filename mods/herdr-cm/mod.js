@@ -187,6 +187,7 @@ export default class HerdrCm extends View {
     kids.push(line(isLive
       ? "spawn/wait/inspect: typed hc binding (live)"
       : "spawn/wait/inspect: need live hc (demo rejects)", t.muted));
+    kids.push(line("runner: vendored pi-codemode (same-realm, not a sandbox)", t.muted));
     kids.push(line("llm: host binding slice, not faked here", t.muted));
     return v_flex().p(16).gap(8).bg(t.background).children(kids);
   }

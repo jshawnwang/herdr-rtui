@@ -1,0 +1,25 @@
+0002 — prelude lockdown toggle (local-only)
+
+Why: the prelude first freezes every built-in reachable
+from globals, because upstream it shares a realm with the
+script but not with the host. In same-realm eval that
+freeze would hit the mod realm itself (and every mod
+sharing it). The launcher passes skipLockdown=true.
+Consequence, honestly: without lockdown + isolation a
+script can reach whatever the mod realm can reach;
+tools-only is API shape, not a sandbox (Option C limit,
+docs/herdr-cm.md).
+
+Apply to pi-codemode/dist/runtime/prelude-source.js:
+
+--- a/dist/runtime/prelude-source.js
++++ b/dist/runtime/prelude-source.js
+@@
+-export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pendingJson) {
++export const PRELUDE_SOURCE = `(function (bridge, toolsJson, globalsJson, storeJson, pendingJson, skipLockdown) {
+@@
+ 	(function lockdown() {
++		// herdr-cm patch 0002: same-realm eval must not freeze
++		// the mod realm's built-ins (see vendor/patches/).
++		if (skipLockdown) return;
+ 		const OVERRIDABLE = new Set(["constructor", "name", "message", "toString", "toLocaleString", "valueOf", "toJSON"]);

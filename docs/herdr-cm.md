@@ -128,7 +128,19 @@ unverified.
    UNVERIFIED. Live-hc end-to-end spawn/wait is UNVERIFIED
    until run against a real core (mock-socket tests cover
    the dispatcher path).
-3. Vendor import (pi-codemode subset + launcher patch),
-   worktrees, result contract.
+3. Vendor import (landed): pi-codemode 1.10.0 subset
+   (6 files, MIT, `mods/herdr-cm/vendor/`) +
+   same-realm launcher (patch 0001, `lib/launcher.js`) +
+   prelude lockdown toggle (patch 0002, the only vendored
+   diff). Scripts now run on upstream
+   `CodemodeSandboxBase` + prelude: `tools.herdr.*`
+   namespaces, `ALL_TOOLS`, `text/console/exit`,
+   synchronous `store/load`, output/store caps, call
+   records, `// @options:` timeout (may only shorten the
+   budget). Honest limit unchanged: same-realm eval is API
+   restriction, not isolation; deterministic replay is
+   rejected explicitly; `stop()` is cooperative.
+   Conformance: `vendor/conformance.mjs` + loader tests.
+   Worktrees + result contract are the next slice.
 4. `llmComplete` host binding + pi-ai subset vendor,
    `tools.llm.*` with budgets; ask overlay after that.

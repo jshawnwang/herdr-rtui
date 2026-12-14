@@ -27,7 +27,11 @@ herdr-app: copy this directory to
 - Run the bundled example script through the restricted
   `tools` object (`tools.herdr.list`, `tools.herdr.notify`),
   with audit log, tool-call budget, store/result caps, and
-  cooperative cancel.
+  cooperative cancel. The script runner is the vendored
+  pi-codemode subset (MIT, `vendor/UPSTREAM.md`) with a
+  same-realm launcher: scripts also see `ALL_TOOLS`,
+  `text`/`console`/`exit`, synchronous `store`/`load`, and
+  `sleep`. Example fan-out: `scripts/fan-out.js`.
 - `tools.herdr.spawn/wait/inspect` ride the typed `hc`
   binding (`terminal.run` / `terminal.wait` /
   `terminal.read`+`list`) when the client provides it with
@@ -38,7 +42,8 @@ herdr-app: copy this directory to
   the same shape; herdr-app GUI behaviour is UNVERIFIED.
   Design + M0 spike: `docs/herdr-cm.md`.
 
-Scripts see only `tools`, `store`, `load`. That is API
+Scripts see `tools`, `ALL_TOOLS`, `text`/`console`/`exit`,
+`store`/`load`, and `sleep`. That is API
 restriction, not a security sandbox: scripts run in the
 trusted mod realm, bounded per synchronous segment by the
 host interrupt. Run scripts from sources you trust.
