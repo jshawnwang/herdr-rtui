@@ -4585,7 +4585,9 @@ fn report_issue_button(width: u16) -> &'static str {
 /// single vivid symbol; demo / no-hc are abnormal and keep
 /// their word so demo never looks real.
 fn tab_bar_right(snap: &hc::Snapshot, cfg: &config::Config) -> String {
-    if snap.live {
+    if snap.live && snap.stale {
+        format!("{} stale ", status_symbol(StatusKind::Demo, cfg.icons))
+    } else if snap.live {
         format!("{} ", status_symbol(StatusKind::Live, cfg.icons))
     } else if snap.hc_missing {
         format!("{} no hc ", status_symbol(StatusKind::Demo, cfg.icons))
@@ -4695,7 +4697,7 @@ fn draw_tab_bar(
         ));
         spans.push(Span::styled(" ", Style::default().bg(chrome)));
     }
-    let kind = if snap.live { StatusKind::Live } else { StatusKind::Demo };
+    let kind = if snap.live && !snap.stale { StatusKind::Live } else { StatusKind::Demo };
     let mut sym = status_span(kind, cfg);
     sym.style = sym.style.bg(chrome);
     spans.push(sym);
@@ -5327,6 +5329,10 @@ fn help_sections(
                 ]),
                 g("z", "zoom focused surface (toggle)", &[
                     e("prefix+z", "z", "zoom focused surface (toggle)", "zoom_toggle"),
+                ]),
+                g("r / Ctrl+r", "refresh now / force redraw", &[
+                    e("prefix+r", "r", "refresh now", "refresh"),
+                    e("prefix+ctrl+r", "Ctrl+r", "force redraw", "redraw"),
                 ]),
                 g("Shift+l", "switch layout (next; session only)", &[
                     e("prefix+shift+l", "Shift+l", "switch layout (next; session only)", "layout_switch"),
@@ -7119,10 +7125,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             while let Ok(ev) = events_rx.try_recv() {
                 match ev {
                     hc::LiveEvent::Subscribed => {
+                        snap.stale = false;
                         feed_state = Some("events: live".into());
                     }
                     hc::LiveEvent::Changed(_) => events_changed = true,
                     hc::LiveEvent::Disconnected(e) => {
+                        snap.stale = true;
                         feed_state =
                             Some(format!("events: reconnecting ({e})"));
                     }
@@ -7631,7 +7639,18 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             last_action = Some(action.name());
                             match action {
                                 config::Action::Quit => quit = true,
-                                config::Action::Refresh => refresh_all!(),
+                                config::Action::Refresh => {
+                                    refresh_all!();
+                                    last_action = Some(format!(
+                                        "refreshed \u{00b7} {} terminals \u{00b7} {}",
+                                        snap.terminals.len(),
+                                        if snap.stale { "stale" } else if snap.live { "live" } else { "demo" }
+                                    ));
+                                }
+                                config::Action::Redraw => {
+                                    let _ = terminal.clear();
+                                    last_action = Some("redrawn".into());
+                                }
                                 config::Action::SelectNext => {
                                     app.select_visible(&snap, true);
                                     refresh_output(&mut snap, app.selected);
@@ -9130,6 +9149,22 @@ report_issue_effects(&args, &snap),
 #[cfg(test)]
 mod tests {
     #[test]
+    fn refresh_redraw_chords_and_stale_marker() {
+        for (spec, want) in [("prefix+r", config::Action::Refresh),
+                             ("prefix+ctrl+r", config::Action::Redraw),
+                             ("prefix+shift+r", config::Action::ReloadConfig)] {
+            assert_eq!(config::builtin_prefix_action(
+                &config::parse_chord(spec).unwrap(), true, &Default::default()),
+                Some(want), "{spec}");
+        }
+        let cfg = config::Config::default();
+        let mut snap = hc::demo_snapshot("test");
+        snap.live = true; snap.stale = true;
+        assert!(tab_bar_right(&snap, &cfg).contains("stale"));
+        snap.stale = false;
+        assert!(!tab_bar_right(&snap, &cfg).contains("stale"));
+    }
+    #[test]
     fn zoom_geometry_fills_frame_and_restores() {
         let cfg = config::Config::default();
         let layout = LayoutState { sidebar_width: 22, mod_dock: ModDock::Right,
@@ -9344,7 +9379,7 @@ mod tests {
             machines: Vec::new(),
             socket: Some(path),
             diagnostic: Vec::new(),
-            hc_missing: false,
+            hc_missing: false, stale: false,
         };
         let mut dispatcher = HostRequestDispatcher::new();
         dispatcher
@@ -9718,7 +9753,7 @@ mod tests {
             machines: vec![boxm, entry("laptop", "laptop")],
             socket: None,
             diagnostic: Vec::new(),
-            hc_missing: false,
+            hc_missing: false, stale: false,
         };
         let mut app = App::default();
         assert_eq!(app.visible_terminals(&snap), vec![0, 1]);
@@ -10278,7 +10313,7 @@ mod tests {
             machines: vec![],
             socket: None,
             diagnostic: vec!["/home/someone/.local/state/herdr-core/default/default.sock — not found".into()],
-            hc_missing: true,
+            hc_missing: true, stale: false,
         };
         let md = report_markdown(&args, &snap, Some("/home/someone"));
         assert!(md.contains(&format!("herdr-rtui: {VERSION}")), "{md}");
