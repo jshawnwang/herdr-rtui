@@ -5156,7 +5156,7 @@ mod tests {
                 assert!(shown.contains("ok"), "{shown}");
                 assert!(shown.contains("fanned"), "{shown}");
                 assert!(shown.contains("\"k\":2"), "{shown}");
-                assert!(shown.contains("\"all\":12"), "{shown}");
+                assert!(shown.contains("\"all\":14"), "{shown}");
                 assert!(w.last_error.is_none(), "{:?}", w.last_error);
                 std::fs::remove_dir_all(&dir).ok();
                 return;

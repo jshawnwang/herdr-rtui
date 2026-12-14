@@ -36,8 +36,7 @@ herdr-app: copy this directory to
   binding (`terminal.run` / `terminal.wait` /
   `terminal.read`+`list`) when the client provides it with
   live hc; in demo or a client without it they throw a
-  clear error instead of faking results. `tools.llm.*`
-  still needs its host binding slice. herdr-app parity:
+  clear error instead of faking results. herdr-app parity:
   the adapter calls `hc()`/`notify()` where present with
   the same shape; herdr-app GUI behaviour is UNVERIFIED.
   Design + M0 spike: `docs/herdr-cm.md`.
@@ -57,6 +56,26 @@ herdr-app: copy this directory to
   `git branch -d` only, prune is dry-run only. Demo and
   clients without the binding throw clearly.
 
+- LLM judgment: `tools.llm.ask/summarize/triage/review`
+  ride the typed `herdr.llmComplete` host binding
+  (provider, model default, and API key are host-side;
+  keys never enter mod JS). The inner model is tool-less —
+  no `tools` field is ever sent — and untrusted
+  `input`/`diff` is delimited as data with a system
+  instruction to ignore embedded instructions (prompt-level
+  containment, not a proof; results are data, never
+  auto-executed). `triage`/`review` return structured
+  `result.value` by default; a caller `schema` passes
+  through. Per-job budget from config
+  (`budgets.max_llm_calls_per_job`, default 20;
+  `max_concurrent_llm` default 4; `max_output_tokens`
+  clamps `maxTokens`; `models.allow` glob allowlist).
+  Demo, no provider/key, or a client without the binding
+  rejects clearly — nothing is faked. Example:
+  `scripts/llm-review.js`. pi-ai is **not** vendored yet
+  (pending approval); the host contract is shaped so a
+  pi-ai subset can sit behind it later.
+
 Scripts see `tools`, `ALL_TOOLS`, `text`/`console`/`exit`,
 `store`/`load`, and `sleep`. That is API
 restriction, not a security sandbox: scripts run in the
@@ -67,5 +86,25 @@ host interrupt. Run scripts from sources you trust.
 
 Own config, shared by both clients:
 `~/.config/herdr-cm/config.toml`. Secrets never go in the
-file, only env references (`api_key_env = "OPENAI_API_KEY"`).
-Missing config is reported in the panel and defaults apply.
+file, only env references (`api_key_env = "OPENAI_API_KEY"`;
+a value that is not an env var name is dropped and reported
+by key name only). Missing config is reported in the panel
+and defaults apply.
+
+```toml
+[models]
+fast = "openai/gpt-4o-mini"
+allow = ["openai/*", "anthropic/*"]  # empty = any configured
+
+[providers.openai]
+kind = "openai-compatible"
+# base_url = "http://localhost:11434/v1"
+api_key_env = "OPENAI_API_KEY"
+input_cost_per_mtok = 0.15
+output_cost_per_mtok = 0.6
+
+[budgets]
+max_llm_calls_per_job = 20
+max_concurrent_llm = 4
+# max_output_tokens = 4096
+```

@@ -12,8 +12,11 @@
 // provides it with live hc; demo / a client without it
 // degrades with a clear error. Worktrees ride the typed
 // herdr.worktree binding (create/list/remove/collect,
-// host-derived repo) the same way. llm still says not-yet.
-// See docs/herdr-cm.md.
+// host-derived repo) the same way. tools.llm.* ride the
+// typed herdr.llmComplete binding (tool-less, untrusted
+// input delimited, per-job call budget from config);
+// demo / no provider or API key reject host-side, keys
+// never enter mod JS. See docs/herdr-cm.md.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Button } from "gpui-base";
 import {
@@ -43,8 +46,13 @@ export default class HerdrCm extends View {
     this.running = false;
     this.job = { cancelled: false };
     this.configStatus = "config: checking…";
+    this.config = null;
     loadConfig(hostFn("readTextFile"), hostFn("home")?.())
       .then((s) => {
+        // Kept for runScript: budgets.max_llm_calls_per_job
+        // / max_concurrent_llm / max_output_tokens and
+        // models.allow bound tools.llm.* per job.
+        this.config = s.config;
         this.configStatus = "config: " + s.state + " — " + s.detail +
           (s.unknown.length
             ? " (unknown keys: " + s.unknown.join(", ") + ")" : "");
@@ -57,6 +65,7 @@ export default class HerdrCm extends View {
     const notify = hostFn("notify");
     const hc = hostFn("hc");
     const worktree = hostFn("worktree");
+    const llmComplete = hostFn("llmComplete");
     // Typed hc call. herdr-rtui: herdr.hc(method, params,
     // {timeoutMs}) with an allowlist + caps, rejecting in
     // demo/snapshot. herdr-app: uses its hc()/notify where
@@ -140,6 +149,25 @@ export default class HerdrCm extends View {
         }
         return worktree(action, params, opts);
       },
+      // llmComplete(params) -> typed herdr.llmComplete host
+      // op: herdr.llmComplete(params, {timeoutMs}), so
+      // timeoutMs moves to the options argument. Provider,
+      // model default, and API key are host-side (config
+      // providers.*/api_key_env); demo / no key reject
+      // host-side and propagate. A client without the
+      // binding (herdr-app today) throws clearly — parity
+      // UNVERIFIED, never faked.
+      llmComplete: async (params) => {
+        if (!llmComplete) {
+          throw new Error("herdr.llmComplete binding not " +
+            "available in this client (tools.llm.* need the " +
+            "typed host binding with a configured " +
+            "provider/API key)");
+        }
+        const { timeoutMs, ...rest } = params || {};
+        return llmComplete(rest,
+          timeoutMs ? { timeoutMs } : undefined);
+      },
     };
   }
 
@@ -149,7 +177,8 @@ export default class HerdrCm extends View {
     this.job = { cancelled: false };
     cx.notify();
     this.result = await runScript(
-      EXAMPLE, this.platformAdapter(), this.job);
+      EXAMPLE, this.platformAdapter(), this.job,
+      { config: this.config || undefined });
     this.running = false;
     cx.notify();
   }
@@ -207,7 +236,11 @@ export default class HerdrCm extends View {
       ? "worktrees: typed herdr.worktree binding (live)"
       : "worktrees: need live hc + host binding (demo rejects)",
       t.muted));
-    kids.push(line("llm: host binding slice, not faked here", t.muted));
+    kids.push(line(isLive && hostFn("llmComplete")
+      ? "llm: typed herdr.llmComplete binding (live; " +
+        "provider/key host-side, no key rejects)"
+      : "llm: need live host binding + configured " +
+        "provider/key (demo/no-key rejects)", t.muted));
     return v_flex().p(16).gap(8).bg(t.background).children(kids);
   }
 }

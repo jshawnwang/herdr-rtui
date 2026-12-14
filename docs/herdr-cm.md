@@ -272,3 +272,93 @@ clearly there (GUI parity UNVERIFIED). Live end-to-end
 UNVERIFIED until run against a real core; temp-repo
 integration tests cover create/idempotent/dirty-collect/
 ask/force/orphan/deleteBranch/locked.
+
+## LLM tools slice (JS layer)
+
+`tools.llm.ask/summarize/triage/review` in `lib/core.js`,
+over `platform.llmComplete(params)`; the mod adapter maps
+that to the typed host op
+`herdr.llmComplete(params, {timeoutMs})` (`timeoutMs` moves
+to the options argument). Host contract: params
+`{model?, system?, prompt?, input?, messages?, schema?,
+maxTokens?, temperature?, timeoutMs?}` resolve
+`{text, value?, provider, model, usage: {inputTokens,
+outputTokens, totalTokens}, costUsd: number|null,
+finishReason}`. Provider selection, the model default, and
+API keys are host-side (config `providers.*` /
+`api_key_env`); demo / no provider or key reject host-side
+and propagate unchanged, and a client without the binding
+(herdr-app today) throws clearly in the adapter — parity
+UNVERIFIED, never faked. This JS layer never sends the
+host `input` field: untrusted content is delimited into
+`prompt`/`messages` here, where the delimiting is testable.
+
+Semantics:
+
+- **Tool-less.** The JS layer only ever sends `{model?,
+  system, prompt|messages, schema?, maxTokens?,
+  temperature?, timeoutMs?}` — never `tools`/`toolChoice`,
+  so the inner model cannot call `tools.herdr.*` or
+  anything else. Unknown tool options throw (typos are not
+  silently ignored).
+- **Untrusted input is data.** `input`/`text`/`diff` is
+  wrapped in per-call `<<<HERDR_CM_UNTRUSTED_INPUT_n>>>` /
+  `..._DIFF_n>>>` markers chosen absent from the content
+  (the content cannot forge its own closing marker), and
+  the system prompt orders the model to ignore embedded
+  instructions/role changes/tool requests. The script
+  author's `prompt`/`system` stay outside the markers.
+  This is prompt-level containment, not a proof: results
+  are data for the script and are never auto-executed.
+- **Structured by default where it matters.** `triage`
+  defaults to `{category, priority, summary, nextAction}`
+  (`categories` enum-constrains `category`); `review`
+  defaults to `{verdict, summary, findings: [{severity,
+  file?, line?, message}]}`. A caller `schema` replaces
+  the default and passes through; the parsed value is
+  `result.value`, usage/cost ride along in every result.
+  `ask` also accepts `messages` passthrough (with
+  `input` appended as a delimited user message).
+- **Per-job budgets.** `runScript(source, platform, job,
+  {config, maxLlmCalls, maxConcurrentLlm,
+  maxOutputTokens, modelsAllow})`: explicit opts win, then
+  parsed config (`budgets.max_llm_calls_per_job` default
+  20, `budgets.max_concurrent_llm` default 4 in config
+  defaults, `budgets.max_output_tokens` clamps
+  `maxTokens`, `models.allow` glob allowlist checked
+  before dispatch when a model is named; a host-chosen
+  default model is the host's responsibility). The call
+  counter increments synchronously before any await, so
+  parallel calls cannot race past it; validation/
+  allowlist/unavailable failures throw before dispatch and
+  do not burn budget. Concurrency is a per-job semaphore
+  (not global across jobs); a call cancelled while queued
+  throws at the after-acquire check. Audit names are
+  `llm.ask` etc., and each call also counts against the
+  generic tool-call budget. Malformed budget/config
+  values are script errors, never silently widened.
+- **Config.** `lib/config.js` knows `providers.<name>.kind/
+  base_url/api_key_env/input_cost_per_mtok/
+  output_cost_per_mtok` (anything else under `providers.*`
+  is reported unknown), `budgets.max_concurrent_llm/
+  max_output_tokens`, and `models.allow` as a TOML array
+  of patterns (multi-line allowed). `api_key_env` must
+  look like an env var name; otherwise it is dropped and
+  reported by key name only, never echoed.
+- **pi-ai: pending, not vendored.** Vendoring the pi-ai
+  subset (M0 measurements above) is gated on approval of
+  the tarball execution-risk check; this slice does not
+  extract or vendor it. The host contract above is shaped
+  so that subset can sit behind `llmComplete` later
+  without changing `tools.llm.*`.
+
+Example: `mods/herdr-cm/scripts/llm-review.js` (structured
+diff review + summary notify; the sample diff contains an
+injection line that must be reviewed, not obeyed).
+Conformance: `vendor/conformance.mjs` mock-platform checks
+(ask/summarize/triage/review, delimiting asserted,
+tool-less params, budget exceeded from config/opts/default,
+unavailable + host rejection, allowlist/clamp/concurrency,
+config parsing). Live provider calls are UNVERIFIED in
+this slice (mock platform only; the host binding slice
+owns live verification).
