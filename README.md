@@ -767,7 +767,11 @@ close the split pane, else the tab — never the mod dock
 (`prefix+m` → None closes that; the terminal keeps running) — live mode spawns a
 shell via `hc run --bg`, selects and focuses it, splits keep
 the previous terminal visible (click either pane to select;
-two panes max, splitting again replaces the older one); demo
+two panes max — the tab label shows `·2p` while split, and
+splitting again is refused with feedback naming the terminal
+that would have been hidden, never silently evicted:
+`Ctrl+B x` closes the split first, or select that terminal
+in the sidebar); demo
 mode adds a labelled demo pane. The new-pane keys and
 `prefix+?` are also built in, so they work with the default
 mod — precedence is user keys.json > core prefix table >
