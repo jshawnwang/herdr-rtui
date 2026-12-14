@@ -30,21 +30,21 @@ extension. See [docs/project-goal.md](docs/project-goal.md) for the
 full goal, priorities, and success criteria.
 
 <p align="center">
-  <a href="https://shawn111.github.io/herdr-rtui/"><b>Project page</b></a> ·
-  <a href="https://shawn111.github.io/herdr-rtui/try.html"><b>Try in browser</b></a> ·
-  <a href="https://shawn111.github.io/herdr-rtui/gallery.html"><b>Mod gallery</b></a> ·
+  <a href="https://jshawnwang.github.io/herdr-rtui/"><b>Project page</b></a> ·
+  <a href="https://jshawnwang.github.io/herdr-rtui/try.html"><b>Try in browser</b></a> ·
+  <a href="https://jshawnwang.github.io/herdr-rtui/gallery.html"><b>Mod gallery</b></a> ·
   <a href="docs/user-guide.md"><b>User guide</b></a> ·
-  <a href="https://github.com/shawn111/herdr-rtui/releases"><b>Releases / downloads</b></a>
+  <a href="https://github.com/jshawnwang/herdr-rtui/releases"><b>Releases / downloads</b></a>
 </p>
 
-- **Project page:** <https://shawn111.github.io/herdr-rtui/> — overview,
+- **Project page:** <https://jshawnwang.github.io/herdr-rtui/> — overview,
   preview, and install options (繁體中文:
-  <https://shawn111.github.io/herdr-rtui/index.zh-TW.html>).
-- **Mod gallery:** <https://shawn111.github.io/herdr-rtui/gallery.html> —
+  <https://jshawnwang.github.io/herdr-rtui/index.zh-TW.html>).
+- **Mod gallery:** <https://jshawnwang.github.io/herdr-rtui/gallery.html> —
   every mod previewed from a real `--snapshot`, with its run command.
 - **User guide:** [docs/user-guide.md](docs/user-guide.md) — step-by-step
   install, config, keys/mouse, mods, layouts, and troubleshooting.
-- **Releases:** <https://github.com/shawn111/herdr-rtui/releases> —
+- **Releases:** <https://github.com/jshawnwang/herdr-rtui/releases> —
   prebuilt archives for Linux, macOS, Windows, and Termux/Android,
   with `SHA256SUMS.txt`.
 
@@ -56,7 +56,7 @@ if it is still unlinked, otherwise it may expire)
 
 **Documentation:** [user guide](docs/user-guide.md) (install, config,
 keys, mods, troubleshooting) ·
-[gallery](https://shawn111.github.io/herdr-rtui/gallery.html)
+[gallery](https://jshawnwang.github.io/herdr-rtui/gallery.html)
 (every mod previewed from a real snapshot, incl. the six layout
 presets: Herdr / Terminals / Code / Board / Pasture / 1998) · agent skill: `herdr-rtui --skill`
 ([skills/herdr-rtui/SKILL.md](skills/herdr-rtui/SKILL.md)) ·
@@ -168,7 +168,7 @@ see the archive/native options below.
 ### Downloads
 
 Prebuilt archives on the
-[releases page](https://github.com/shawn111/herdr-rtui/releases)
+[releases page](https://github.com/jshawnwang/herdr-rtui/releases)
 (each contains `herdr-rtui`, `convert-mod`, README, CHANGELOG,
 and `mods/`; verify with `SHA256SUMS.txt`):
 
@@ -186,8 +186,8 @@ Dev build (Linux x86_64 musl only, rebuilt on every merge to
 GitHub login needed):
 
 ```sh
-wget https://github.com/shawn111/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-wget https://github.com/shawn111/herdr-rtui/releases/download/dev/SHA256SUMS.txt
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
 ./herdr-rtui-v*/herdr-rtui --version   # e.g. herdr-rtui 0.2.10-pr111-12122229
@@ -215,7 +215,7 @@ device):
 
 ```sh
 pkg install git
-git clone https://github.com/shawn111/herdr-rtui
+git clone https://github.com/jshawnwang/herdr-rtui
 cd herdr-rtui
 sh scripts/install-termux.sh   # pkg rust+clang, build, install to $PREFIX/bin
 herdr-rtui --demo
@@ -404,12 +404,20 @@ fields. File/git access is read-only and bounded:
 directory (labelled process-cwd fallback; demo fixture in
 `--demo`), paths guarded to the workdir/config homes, reads
 capped at 64 KiB — see `mods/files-diff/`. Compat
-`readTextFile` resolves through the same guard. Host APIs
-with no rtui equivalent — `exec`, `hc`, `run` (app commands),
-`notify`, file pickers, `writeTextFile`,
-`nextCommand`, `watchFolder`, `terminalRows` — throw a clear
-"not supported in herdr-rtui" error if called, never silently
-pretend.
+`readTextFile` resolves through the same guard.
+`herdr.hc(method, params, {timeoutMs})` is a typed,
+allowlisted async binding — `terminal.run` / `terminal.wait`
+/ `terminal.read` / `terminal.list` only, per-method timeout
+caps, 256 KiB result cap, executed off-thread by a bounded
+dispatcher; it rejects clearly in demo/`--check`/`--snapshot`
+and for any other method (unverified methods are not sent).
+`herdr.notify({title, body})` queues without a gesture and
+shows in the status bar with bell/OSC 9, rate-limited and
+coalesced (1 per 2 s). Generic `exec`/`run` stay denied.
+Other host APIs with no rtui equivalent — file pickers,
+`writeTextFile`, `nextCommand`, `watchFolder`,
+`terminalRows` — throw a clear "not supported in
+herdr-rtui" error if called, never silently pretend.
 
 Mod overlays (#192, upstream `openOverlay` semantics): a mod can
 float above the panes as a dialog (centered, dims, Esc closes), a
@@ -903,7 +911,7 @@ From there it was pure vibe coding, in the honest sense:
   adapter with clearly-labelled demo fallback, and unit tests.
 - I said "create a repo for it" — public. The GitHub connector
   couldn't create it (403), so it was created through my browser
-  as shawn111, and the files were uploaded the same way, directory
+  as jshawnwang, and the files were uploaded the same way, directory
   by directory, because connector push was blocked too. Even
   `.gitignore` had to be recreated in the web editor. Nothing about
   that was clean; it worked anyway.
@@ -926,7 +934,7 @@ What it is not, yet: tested against a real `hc`. That is
 the next step, and it may break assumptions in the adapter. The
 vibe got it built; verification is what will make it real.
 
-— Shawn (shawn111), 2026-12-11
+— Shawn (jshawnwang), 2026-12-11
 
 Update: it was then tested against a real upstream `hc` 0.1.23
 (issue #3), shipped as v0.1.0, and grew to v0.2.9 — see the
