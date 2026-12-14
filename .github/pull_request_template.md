@@ -1,6 +1,7 @@
 <!-- AGENTS.md STOP rules: issue first (refs #N), branch from main, one
      small PR = one purpose, gate green, evidence, critic pass, human
-     closes the issue. Squash merge: one PR = one commit on main. -->
+     closes the issue, Reviewer pass before push for UI-visible
+     changes (rule 8). Squash merge: one PR = one commit on main. -->
 
 ## Why
 
@@ -31,6 +32,10 @@
       artifact from this PR (link the run, or an asciinema.org upload):
       <!-- cast link / artifact: -->
 - [ ] Cast reviewed; any new issue found while recording filed and linked:
+- [ ] Reviewer pass (UI-visible, STOP rule 8): job-specific Reviewer ran
+      the exact pre-merge binary (SHA-256: ___) real hc-live; verdict
+      pass / blockers fixed / human override ___; post-merge dev
+      re-check pinned to stamp ___ (fixed/still/changed)
 - [ ] Docs updated where behavior changed (user guide / README / CHANGELOG)
 - [ ] Public text is generic (no private/company/machine details)
 
