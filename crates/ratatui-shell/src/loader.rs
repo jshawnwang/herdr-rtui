@@ -1955,6 +1955,14 @@ impl rquickjs::loader::Loader for ModLoader {
 const LOAD_BUDGET: Duration = Duration::from_millis(1000);
 #[cfg(feature = "quickjs")]
 const TICK_BUDGET: Duration = Duration::from_millis(250);
+/// Fresh budget granted for status/extract after a script-scoped
+/// timeout abort (#216): the entry deadline is already past when
+/// the interrupt lands, so without this the mod's own catch /
+/// render would interrupt again and poison the session. Small on
+/// purpose — it is for rendering the script error, not for more
+/// script work; a runaway render inside it still poisons.
+#[cfg(feature = "quickjs")]
+const SCRIPT_RECOVERY_BUDGET: Duration = Duration::from_millis(100);
 /// Promise jobs pumped per tick/load before yielding to the host.
 #[cfg(feature = "quickjs")]
 const MAX_JOBS: usize = 1000;
@@ -2023,6 +2031,21 @@ struct ModSession {
     runtime: rquickjs::Runtime,
     loaded: std::rc::Rc<std::cell::RefCell<Vec<PathBuf>>>,
     deadline: std::rc::Rc<std::cell::Cell<Option<Instant>>>,
+    /// Script-scope marker (#216): set by the mod (herdr-cm
+    /// core.js) via `__rtui_script_scope(true)` for the whole
+    /// run of a mod-evaluated script, cleared when it settles.
+    /// Shared with the interrupt handler so a timeout inside
+    /// script scope is tagged as a script error, not a runaway
+    /// mod. Cooperative/trusted-mod only, not a sandbox.
+    script_active: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Set by the interrupt handler when the deadline passes
+    /// while `script_active`; consumed by the host entry that
+    /// recovers (fresh extract budget, no poison).
+    script_timeout: std::rc::Rc<std::cell::Cell<bool>>,
+    /// A script-timeout recovery already happened in the current
+    /// host entry; a further interrupt in that entry (e.g. a
+    /// runaway render during extract) is not exempt from poison.
+    script_recovered: bool,
     /// Virtual clock (ms since load), advanced by host ticks.
     now_ms: u64,
     last_real: Instant,
@@ -2054,12 +2077,23 @@ impl ModSession {
         runtime.set_memory_limit(JS_MEMORY_LIMIT);
         runtime.set_max_stack_size(JS_STACK_LIMIT);
         let deadline = std::rc::Rc::new(std::cell::Cell::new(None));
+        let script_active = std::rc::Rc::new(std::cell::Cell::new(false));
+        let script_timeout = std::rc::Rc::new(std::cell::Cell::new(false));
         let handler_deadline = deadline.clone();
+        let handler_script_active = script_active.clone();
+        let handler_script_timeout = script_timeout.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || {
-            handler_deadline
+            let expired = handler_deadline
                 .get()
                 .map(|d| Instant::now() >= d)
-                .unwrap_or(false)
+                .unwrap_or(false);
+            if expired && handler_script_active.get() {
+                // Tag it host-side: after the deadline, JS-side
+                // marker writes may themselves interrupt, so the
+                // marker cannot live only in a JS global (#216).
+                handler_script_timeout.set(true);
+            }
+            expired
         })));
         let loaded = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         runtime.set_loader(
@@ -2081,6 +2115,9 @@ impl ModSession {
             runtime,
             loaded,
             deadline,
+            script_active,
+            script_timeout,
+            script_recovered: false,
             now_ms: 0,
             last_real: Instant::now(),
             kind: ModKind::Pending,
@@ -2150,6 +2187,27 @@ impl ModSession {
                 .map_err(fail)?;
                 ctx.globals()
                     .set("__rtui_host_call", func)
+                    .catch(&ctx)
+                    .map_err(fail)?;
+                // Script-scope marker (#216): a mod running a
+                // mod-evaluated script (eval/Function, e.g.
+                // herdr-cm core.js runScript) brackets the run
+                // with __rtui_script_scope(true/false). Returns
+                // the previous value so nested runs can restore.
+                // Absent in other hosts; callers feature-detect.
+                let scope_cell = session.script_active.clone();
+                let scope = rquickjs::Function::new(
+                    ctx.clone(),
+                    move |active: bool| -> bool {
+                        let prev = scope_cell.get();
+                        scope_cell.set(active);
+                        prev
+                    },
+                )
+                .catch(&ctx)
+                .map_err(fail)?;
+                ctx.globals()
+                    .set("__rtui_script_scope", scope)
                     .catch(&ctx)
                     .map_err(fail)?;
                 Ok(())
@@ -2230,21 +2288,86 @@ impl ModSession {
         self.deadline.set(Some(Instant::now() + budget));
     }
 
+    /// Start a host entry (tick/click/set_data): one absolute
+    /// deadline for all sub-steps (#82), and any script-timeout
+    /// marker left from a previous entry is stale — that entry
+    /// already recovered from it or surfaced it.
+    fn begin_entry(&mut self, budget: Duration) {
+        self.script_timeout.set(false);
+        self.script_recovered = false;
+        self.set_deadline(budget);
+    }
+
+    /// If the interrupt handler tagged a script-scoped timeout
+    /// in this entry, consume the marker and grant a fresh
+    /// small budget so the script's catch/finally jobs and the
+    /// status/extract render can run (#216). Returns true if
+    /// recovered. A later interrupt in the same entry re-tags
+    /// the marker and may recover again (bounded by the call
+    /// sites), but `script_recovered` stays set so poison
+    /// exemption does not apply twice.
+    fn recover_script_timeout(&mut self) -> bool {
+        if !self.script_timeout.get() {
+            return false;
+        }
+        self.script_timeout.set(false);
+        self.script_recovered = true;
+        self.set_deadline(SCRIPT_RECOVERY_BUDGET);
+        // Measured (#216): the QuickJS interrupt is
+        // uncatchable from JS and propagates to the host
+        // entry, so an aborted script segment never settles
+        // its promise by itself. Give the runner
+        // a chance to settle the run as a script error under
+        // the recovery budget: core.js registers
+        // __rtui_script_on_timeout per run. Cleared before the
+        // call so it fires at most once; errors are ignored
+        // (the script error is already being surfaced).
+        let _ = self.eval_string(
+            "(function(){var h=globalThis.__rtui_script_on_timeout;             globalThis.__rtui_script_on_timeout=null;             if(h)h();return '';})()",
+        );
+        true
+    }
+
+    /// Name an uncaught script-scoped interrupt as the script
+    /// timeout it is, for last_error surfacing (#216).
+    fn script_timeout_error(e: String) -> String {
+        // Job aborts surface as the generic rquickjs
+        // "Job raised an exception", with no "interrupted".
+        if (e.to_lowercase().contains("interrupted")
+            || e.contains("Job raised an exception"))
+            && !e.contains("script timed out")
+        {
+            format!("script timed out (host interrupt): {e}")
+        } else {
+            e
+        }
+    }
+
     /// Poison the session on interrupt / OOM / stack overflow
     /// (#82): the runtime state is untrusted after any of
     /// these, so no further JS entry until hot reload. Returns
-    /// true if poisoned.
+    /// true if poisoned. Exemption (#216): a deadline interrupt
+    /// tagged script-scoped by the handler is a script error,
+    /// not a dead mod — unless a recovery already happened in
+    /// this entry (then the interrupt is in mod/render code
+    /// after the abort) or it is OOM/stack overflow, which
+    /// always poison.
     fn poison_if_fatal(&mut self, e: &str) -> bool {
         let lower = e.to_lowercase();
-        let fatal = self
+        let hard = lower.contains("out of memory")
+            || lower.contains("stack overflow")
+            || lower.contains("maximum call stack");
+        let timed_out = self
             .deadline
             .get()
             .map(|d| Instant::now() >= d)
             .unwrap_or(false)
-            || lower.contains("out of memory")
-            || lower.contains("interrupted")
-            || lower.contains("stack overflow")
-            || lower.contains("maximum call stack");
+            || lower.contains("interrupted");
+        let script_exempt = timed_out
+            && !hard
+            && self.script_timeout.get()
+            && !self.script_recovered;
+        let fatal = hard || (timed_out && !script_exempt);
         if fatal && self.poisoned.is_none() {
             self.poisoned = Some(e.to_string());
             self.timers = 0;
@@ -2351,34 +2474,97 @@ impl ModSession {
             .saturating_add(elapsed.as_millis().min(u64::MAX as u128) as u64);
         self.last_real = Instant::now();
         let was_module_done = self.module_done;
-        self.set_deadline(TICK_BUDGET);
+        self.begin_entry(TICK_BUDGET);
+        // Script-scoped timeout (#216) seen in this entry, and
+        // the uncaught error to surface with the rendered tree
+        // if the mod did not catch it into its own state.
+        let mut script_timeout_seen = false;
+        let mut script_error: Option<String> = None;
         let fire_json =
             match self.eval_string(&format!("globalThis.__rtui_fire_due({})", self.now_ms)) {
                 Ok(j) => j,
                 Err(e) => {
-                    // Only an interrupt (runaway callback) can fail
-                    // here; poison the session so the host does not
-                    // re-enter it every frame. Hot reload recovers.
-                    self.poisoned = Some(e.clone());
-                    self.timers = 0;
-                    self.next_due_ms = None;
-                    return (None, Some(e));
+                    if self.script_timeout.get() {
+                        // Interrupt escaped the timer loop after
+                        // aborting a script segment: recover with
+                        // a fresh budget and render, do not poison.
+                        // Unfired due timers fire next tick.
+                        script_timeout_seen = true;
+                        script_error = Some(Self::script_timeout_error(e));
+                        self.recover_script_timeout();
+                        "{\"fired\":1,\"error\":null}".to_string()
+                    } else {
+                        // Only an interrupt (runaway callback) can
+                        // fail here; poison the session so the host
+                        // does not re-enter it every frame. Hot
+                        // reload recovers.
+                        self.poisoned = Some(e.clone());
+                        self.timers = 0;
+                        self.next_due_ms = None;
+                        return (None, Some(e));
+                    }
                 }
             };
         let fire: FireEnvelope = match serde_json::from_str(&fire_json) {
             Ok(f) => f,
             Err(e) => return (None, Some(format!("mod: timers: {e}"))),
         };
-        let (jobs, job_error) = self.pump_jobs();
+        // Recover before pumping: the deadline is already past,
+        // so the script's catch job would interrupt again if it
+        // ran under the expired entry budget.
+        if self.recover_script_timeout() {
+            script_timeout_seen = true;
+        }
+        let (mut jobs, mut job_error) = self.pump_jobs();
+        if self.recover_script_timeout() {
+            // A script segment aborted in a timer/job: let its
+            // catch/finally jobs run under the fresh budget so
+            // the mod can record the script error, then recover
+            // once more if that pump aborted another segment.
+            script_timeout_seen = true;
+            let (more, err) = self.pump_jobs();
+            jobs += more;
+            if job_error.is_none() {
+                job_error = err;
+            }
+            if self.recover_script_timeout() {
+                script_timeout_seen = true;
+            }
+        }
         self.refresh_status_cache();
         if let Some(e) = fire.error {
-            // Timer threw: keep last good tree this tick (the
-            // interval, if any, was already cancelled in JS).
-            return (None, Some(format!("mod: JS error: {e}")));
+            if script_timeout_seen && e.to_lowercase().contains("interrupted") {
+                // Uncaught script timeout in a timer: surface it
+                // with the extract below, session stays alive.
+                if script_error.is_none() {
+                    script_error = Some(Self::script_timeout_error(
+                        format!("mod: JS error: {e}"),
+                    ));
+                }
+            } else {
+                // Timer threw: keep last good tree this tick (the
+                // interval, if any, was already cancelled in JS).
+                return (None, Some(format!("mod: JS error: {e}")));
+            }
         }
         if let Some(e) = job_error {
-            self.poison_if_fatal(&e);
-            return (None, Some(e));
+            if script_timeout_seen
+                && (e.to_lowercase().contains("interrupted")
+                    || e.contains("Job raised an exception"))
+            {
+                // The abort itself; the catch job already ran in
+                // the recovery pump above. Render its result.
+                // Scope cleared by the recovery pump means the
+                // script settled and the mod recorded the error
+                // itself; scope still active means nobody caught
+                // it, so surface it here.
+                if script_error.is_none() && self.script_active.get() {
+                    script_error = Some(Self::script_timeout_error(e));
+                }
+            } else {
+                self.poison_if_fatal(&e);
+                return (None, Some(e));
+            }
         }
         let status = match self.status() {
             Ok(s) => s,
@@ -2391,9 +2577,10 @@ impl ModSession {
             || jobs > 0
             || status.dirty
             || status.render_done
+            || script_timeout_seen
             || (status.module_done && !was_module_done);
         if !need_extract {
-            return (None, None);
+            return (None, script_error);
         }
         match self.extract() {
             Ok((node, kind, _pending)) => {
@@ -2401,9 +2588,15 @@ impl ModSession {
                     self.kind = kind;
                 }
                 self.refresh_status_cache();
-                (node, None)
+                (node, script_error)
             }
             Err(e) => {
+                if !script_timeout_seen {
+                    // Interrupt first seen in extract is render
+                    // code, even if a script is suspended in
+                    // scope: not exempt from poison (#216).
+                    self.script_timeout.set(false);
+                }
                 self.poison_if_fatal(&e);
                 (None, Some(e))
             }
@@ -2422,13 +2615,23 @@ impl ModSession {
             #[serde(default)]
             error: Option<String>,
         }
-        self.set_deadline(TICK_BUDGET);
+        self.begin_entry(TICK_BUDGET);
         let arg = serde_json::to_string(action).unwrap_or_else(|_| "\"\"".into());
+        let mut script_error: Option<String> = None;
         let json = match self.eval_string(&format!("globalThis.__rtui_click({arg})")) {
             Ok(j) => j,
             Err(e) => {
-                self.poison_if_fatal(&e);
-                return (false, None, Some(e));
+                if self.script_timeout.get() {
+                    // Script abort escaped the click wrapper:
+                    // recover and render the script error state
+                    // instead of poisoning the session (#216).
+                    script_error = Some(Self::script_timeout_error(e));
+                    self.recover_script_timeout();
+                    "{\"handled\":true}".to_string()
+                } else {
+                    self.poison_if_fatal(&e);
+                    return (false, None, Some(e));
+                }
             }
         };
         let env: ClickEnvelope = match serde_json::from_str(&json) {
@@ -2438,16 +2641,46 @@ impl ModSession {
         if !env.handled {
             return (false, None, None);
         }
+        // Script timeout in the handler or its jobs (#216):
+        // recover before pump/extract so the catch can record
+        // the script error and the render can show it. An
+        // uncaught sync abort arrives as env.error; a caught
+        // async abort settles in the recovery pump and is
+        // already in the mod's state, so it is not re-surfaced.
+        let mut script_timeout_seen = script_error.is_some();
+        if self.recover_script_timeout() {
+            script_timeout_seen = true;
+        }
         let _ = self.pump_jobs();
+        if self.recover_script_timeout() {
+            script_timeout_seen = true;
+            let _ = self.pump_jobs();
+            if self.recover_script_timeout() {
+                script_timeout_seen = true;
+            }
+        }
         match self.extract() {
             Ok((node, kind, _pending)) => {
                 if kind != ModKind::Pending {
                     self.kind = kind;
                 }
                 self.refresh_status_cache();
-                (true, node, env.error.map(|e| format!("mod: JS error: {e}")))
+                let error = script_error.or_else(|| {
+                    env.error.map(|e| {
+                        let e = format!("mod: JS error: {e}");
+                        if script_timeout_seen {
+                            Self::script_timeout_error(e)
+                        } else {
+                            e
+                        }
+                    })
+                });
+                (true, node, error)
             }
             Err(e) => {
+                if !script_timeout_seen {
+                    self.script_timeout.set(false);
+                }
                 self.poison_if_fatal(&e);
                 (true, None, Some(e))
             }
@@ -2456,6 +2689,18 @@ impl ModSession {
 
     /// Drain queued host effects, validating openUrl targets.
     fn take_effects(&mut self) -> Vec<crate::HostEffect> {
+        // Drained after tick/click, whose deadline may already
+        // be past (script abort, #216): the splice is trivial,
+        // grant it the small recovery budget rather than
+        // dropping queued effects to an interrupt.
+        if self
+            .deadline
+            .get()
+            .map(|d| Instant::now() >= d)
+            .unwrap_or(false)
+        {
+            self.set_deadline(SCRIPT_RECOVERY_BUDGET);
+        }
         let json = self.eval_string(
             "JSON.stringify(globalThis.__rtui_effects.splice(0))")
             .unwrap_or_else(|_| "[]".into());
@@ -2489,7 +2734,7 @@ impl ModSession {
             serde_json::to_string(data).map_err(|e| format!("mod: herdr data: {e}"))?;
         *self.workspace.borrow_mut() =
             crate::workspace::WorkspaceContext::from_data(data);
-        self.set_deadline(TICK_BUDGET);
+        self.begin_entry(TICK_BUDGET);
         self.eval_unit(&format!("globalThis.__herdr_data = {data_json};"))?;
         self.eval_unit(HERDR_GLOBAL)?;
         if !self.module_done {
@@ -2501,6 +2746,10 @@ impl ModSession {
         let (node, kind, _pending) = match self.extract() {
             Ok(v) => v,
             Err(e) => {
+                // No script segment runs during set_data, so an
+                // interrupt here is render code even if a script
+                // is suspended in scope: not exempt (#216).
+                self.script_timeout.set(false);
                 self.poison_if_fatal(&e);
                 return Err(e);
             }
@@ -2805,24 +3054,19 @@ impl ModWatcher {
             }
             let (node, error) = session.tick_after(elapsed);
             self.kind = session.kind;
-            match error {
-                Some(e) => {
-                    self.last_error = Some(e);
-                    false
+            // A tick can both render and surface an error (a
+            // script timeout the mod rendered, #216): apply the
+            // tree and keep the error, instead of discarding
+            // the tree because last_error is set.
+            let changed = match node {
+                Some(node) if node != self.node => {
+                    self.node = node;
+                    true
                 }
-                None => match node {
-                    Some(node) if node != self.node => {
-                        self.node = node;
-                        self.last_error = None;
-                        true
-                    }
-                    Some(_) => {
-                        self.last_error = None;
-                        false
-                    }
-                    None => false,
-                },
-            }
+                _ => false,
+            };
+            self.last_error = error;
+            changed
         }
         #[cfg(not(feature = "quickjs"))]
         {
@@ -3956,6 +4200,202 @@ mod tests {
         // Poisoned session: further ticks do not re-enter JS.
         assert!(!w.tick_after(Duration::from_millis(100)));
         assert_eq!(w.node.text.as_deref(), Some("alive"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Watcher over a mod importing the real herdr-cm core.js
+    /// (copied into the temp mod dir), for script-runner tests.
+    #[cfg(feature = "quickjs")]
+    fn herdr_cm_watcher(tag: &str, src: &str) -> (PathBuf, ModWatcher) {
+        let dir = temp_dir(tag);
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::write(
+            dir.join("lib/core.js"),
+            include_str!("../../../mods/herdr-cm/lib/core.js"),
+        )
+        .unwrap();
+        let p = dir.join("mod.js");
+        std::fs::write(&p, src).unwrap();
+        let w = ModWatcher::new(p).unwrap();
+        (dir, w)
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn script_runaway_sync_loop_is_script_error_not_poison() {
+        // #216: a mod-evaluated script (Function) with a
+        // runaway synchronous loop times out as a script
+        // error; the mod session stays alive and renders the
+        // error, then renders again on the next tick. Contrast
+        // runaway_timer_callback_is_interrupted (no script
+        // scope: poisoned).
+        let (dir, mut w) = herdr_cm_watcher(
+            "cm-runaway",
+            "import { runScript } from './lib/core.js';\n\
+             let state = 'idle';\n\
+             const platform = { listTerminals: async () => [],\
+               notify: async () => ({}) };\n\
+             setTimeout(() => {\
+               runScript('while (true) {}', platform, { cancelled: false })\
+                 .then((r) => { state = (r.ok ? 'ok' : 'error') + ': ' + r.text; });\
+             }, 100);\n\
+             setTimeout(() => { state = 'alive again'; }, 200);\n\
+             export default () => text(state);",
+        );
+        assert_eq!(w.node.text.as_deref(), Some("idle"));
+        // Segment interrupt (250 ms budget) -> script error
+        // rendered in the same tick via the recovery budget.
+        assert!(
+            w.tick_after(Duration::from_millis(100)),
+            "node={:?} last_error={:?}",
+            w.node.text, w.last_error
+        );
+        let shown = w.node.text.clone().unwrap_or_default();
+        assert!(shown.contains("error"), "{shown}");
+        assert!(shown.contains("script timed out"), "{shown}");
+        assert!(w.last_error.is_none(), "{:?}", w.last_error);
+        // Session alive: the next timer renders normally.
+        assert!(w.tick_after(Duration::from_millis(100)));
+        assert_eq!(w.node.text.as_deref(), Some("alive again"));
+        assert!(w.last_error.is_none(), "{:?}", w.last_error);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn script_runaway_after_await_is_script_error_not_poison() {
+        // #216: the interrupt bypasses async try/catch, so a
+        // runaway segment after an await is settled by the
+        // host timeout hook under the recovery budget; the
+        // mod renders the script error and stays alive.
+        let (dir, mut w) = herdr_cm_watcher(
+            "cm-runaway-await",
+            "import { runScript } from './lib/core.js';\n\
+             let state = 'idle';\n\
+             const platform = { listTerminals: async () => [],\
+               notify: async () => ({}) };\n\
+             setTimeout(() => {\
+               runScript('await sleep(0); while (true) {}', platform,\
+                 { cancelled: false })\
+                 .then((r) => { state = (r.ok ? 'ok' : 'error') + ': ' + r.text; });\
+             }, 100);\n\
+             setTimeout(() => { state = 'alive again'; }, 300);\n\
+             export default () => text(state);",
+        );
+        // t=100: script starts and suspends in sleep(0).
+        w.tick_after(Duration::from_millis(100));
+        assert_eq!(w.node.text.as_deref(), Some("idle"));
+        // t=101: sleep resolves, segment loops, interrupt
+        // settles the run as a script error in the same tick.
+        assert!(
+            w.tick_after(Duration::from_millis(1)),
+            "node={:?} last_error={:?}",
+            w.node.text, w.last_error
+        );
+        let shown = w.node.text.clone().unwrap_or_default();
+        assert!(shown.contains("script timed out"), "{shown}");
+        assert!(w.last_error.is_none(), "{:?}", w.last_error);
+        // Session alive on later ticks.
+        assert!(w.tick_after(Duration::from_millis(200)));
+        assert_eq!(w.node.text.as_deref(), Some("alive again"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn script_await_loop_hits_total_budget() {
+        // #216: `await sleep(0)` forever never trips the
+        // per-segment interrupt; the total wall-clock budget
+        // in runScript, checked between awaits, ends it as a
+        // script error and the session stays alive.
+        let (dir, mut w) = herdr_cm_watcher(
+            "cm-await-loop",
+            "import { runScript } from './lib/core.js';\n\
+             let state = 'idle';\n\
+             const platform = { listTerminals: async () => [],\
+               notify: async () => ({}) };\n\
+             setTimeout(() => {\
+               runScript('while (true) { await sleep(0); }', platform,\
+                 { cancelled: false }, { budgetMs: 1 })\
+                 .then((r) => { state = (r.ok ? 'ok' : 'error') + ': ' + r.text; });\
+             }, 100);\n\
+             setTimeout(() => { state = 'alive again'; }, 10000);\n\
+             export default () => text(state);",
+        );
+        w.tick_after(Duration::from_millis(100));
+        assert_eq!(w.node.text.as_deref(), Some("idle"));
+        // Each tick fires one sleep(0); real elapsed time
+        // crosses the 1 ms total budget within a few ticks.
+        let mut shown = String::new();
+        for _ in 0..500 {
+            w.tick_after(Duration::from_millis(1));
+            shown = w.node.text.clone().unwrap_or_default();
+            if shown.contains("script budget exceeded") {
+                break;
+            }
+        }
+        assert!(shown.contains("error"), "{shown}");
+        assert!(shown.contains("script budget exceeded"), "{shown}");
+        // Session alive after the budget error.
+        assert!(w.tick_after(Duration::from_millis(10000)));
+        assert_eq!(w.node.text.as_deref(), Some("alive again"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn script_cancel_between_awaits() {
+        // #216: cooperative cancel token set while the script
+        // is suspended at an await; the next check (after
+        // sleep, before the tool call) ends the script as
+        // cancelled and the tool is never called.
+        let (dir, mut w) = herdr_cm_watcher(
+            "cm-cancel",
+            "import { runScript } from './lib/core.js';\n\
+             let state = 'idle', listed = false;\n\
+             const job = { cancelled: false };\n\
+             const platform = {\
+               listTerminals: async () => { listed = true; return []; },\
+               notify: async () => ({}) };\n\
+             setTimeout(() => {\
+               runScript('await sleep(100); await tools.herdr.list(); return 1;',\
+                 platform, job)\
+                 .then((r) => { state = (r.ok ? 'ok' : 'error') + ': ' + r.text\
+                   + ' listed=' + listed; });\
+             }, 100);\n\
+             setTimeout(() => { job.cancelled = true; }, 150);\n\
+             export default () => text(state);",
+        );
+        // t=100: script starts, suspends in sleep(100).
+        w.tick_after(Duration::from_millis(100));
+        // t=150: Cancel sets the token while suspended.
+        w.tick_after(Duration::from_millis(50));
+        // t=200: sleep resolves, cancel check fires.
+        assert!(w.tick_after(Duration::from_millis(50)));
+        let shown = w.node.text.clone().unwrap_or_default();
+        assert!(shown.contains("cancelled"), "{shown}");
+        assert!(shown.contains("listed=false"), "{shown}");
+        assert!(w.last_error.is_none(), "{:?}", w.last_error);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn poison_if_fatal_exempts_script_timeout_marker() {
+        // #216 unit check: the marker exempts a deadline
+        // interrupt (once, before recovery); without it, or
+        // for OOM, the session still poisons.
+        let (dir, mut w) = async_watcher(
+            "cm-poison-exempt",
+            "export default () => text('alive');",
+        );
+        let session = w.session.as_mut().unwrap();
+        session.script_timeout.set(true);
+        assert!(!session.poison_if_fatal("mod: JS error: interrupted"));
+        assert!(session.poisoned.is_none());
+        // OOM is never exempt, marker or not.
+        assert!(session.poison_if_fatal("mod: JS error: out of memory"));
+        assert!(session.poisoned.is_some());
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -54,27 +54,65 @@ Note the standing decision that generic `run`/`exec` stay
 denied for mods (#119): herdr-cm should get a typed,
 allowlisted surface, not a general shell.
 
-### Script interrupt/cancel (#216): bounded, one sharp edge
+### Script interrupt/cancel (#216): script error, not a dead mod
 
 The loader interrupt handler is runtime-wide with a shared
 deadline (1 s load, 250 ms tick/click), heap/stack/timer
 caps. A mod-evaluated script inherits the bound per
-synchronous segment; no total wall-clock budget (a
-`sleep(0)` loop runs forever, UI-safe). Sharp edge: an
-interrupt poisons the whole mod session — recovery only via
-hot reload/switch/restart. Script timeout must become a
-script error, not a dead mod (~50–120 LOC loader fix,
-prerequisite for running model-written scripts).
-Cancel-from-UI is cooperative between awaits; the 250 ms
-budget is the preemption for synchronous segments.
+synchronous segment. Landed fix: `runScript` brackets the
+run with a host script-scope marker
+(`__rtui_script_scope(true/false)`, native, feature-detected
+so the same package still loads in herdr-app). The interrupt
+handler tags a deadline expiry inside script scope host-side
+(a JS-global marker could itself interrupt when written
+after the deadline); the host entry then grants a fresh
+small budget (100 ms) for settling the run and the
+status/extract render, and `poison_if_fatal` exempts the
+tagged timeout. Measured wrinkle: this QuickJS interrupt
+bypasses async-function try/catch and propagates to the
+nearest synchronous frame, so `runScript` starts the script
+inside a synchronous catch (initial segment) and registers
+a `__rtui_script_on_timeout` hook the host calls under the
+recovery budget to settle a post-await segment. A runaway
+script segment is therefore a script error (`script timed
+out (host interrupt): …` in the job result; uncaught
+generic cases surface the same label in `last_error`) and
+the mod session stays alive and renders it. Limits, honestly: the marker is
+cooperative trusted-mod plumbing, not a sandbox; it covers
+the whole run including segments after awaits, so a runaway
+render while a script is suspended is attributed to the
+script for that entry (recovery is bounded, and an interrupt
+first seen in extract or after a recovery still poisons);
+OOM/stack overflow always poison; a runaway mod with no
+script in scope still poisons exactly as before.
+
+Total budget + cancel are cooperative in `lib/core.js`:
+`runScript(source, platform, job, { budgetMs })` (default
+5 min) checks elapsed wall-clock and the cancel token
+(`job.cancelled`, set by the Cancel button) between awaits
+the runner provides — before/after every tool call,
+before/after the provided `sleep(ms)`, on store/load, and
+on return. An `await sleep(0)` loop therefore ends in
+`script budget exceeded`, and cancel lands at the next
+check. Neither preempts a synchronous segment (the host
+interrupt is that bound) or an in-flight tool/host request
+(it runs to its own timeout; its result is then discarded
+by the after-await check, delivery dropped). Scripts
+awaiting their own promises/global sleep bypass the
+between-await checks until the next tool/sleep/store call.
+In herdr-app there is no script-scope marker yet: budget
+and cancel still apply, segment-timeout behavior there is
+unverified.
 
 ## Slices
 
 1. This slice: panel, plain live/demo + config status,
    example script via restricted tools, audit/budgets/caps,
    cooperative cancel. spawn/wait/llm throw clearly.
-2. Loader interrupt-as-script-error fix (#216) + async
-   request plumbing + typed `hc`/`notify` bindings.
+2. Loader interrupt-as-script-error fix (#216, landed:
+   script-scope marker + recovery budget + total budget /
+   cooperative cancel in core) + async request plumbing +
+   typed `hc`/`notify` bindings (next).
 3. Vendor import (pi-codemode subset + launcher patch),
    spawn/wait/inspect, worktrees, result contract.
 4. `llmComplete` host binding + pi-ai subset vendor,
