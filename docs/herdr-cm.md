@@ -417,3 +417,23 @@ Anthropic SSE, schema repair, provider error shape, core
 wiring) and a Rust loader test running the llmFetch +
 enrichment paths in the real QuickJS realm. Live provider
 calls are UNVERIFIED (mock only, no key, no network).
+
+## Status indicator + examples
+
+Bottom status bar, right edge: a fixed 3-cell slot, always
+reserved so the rest of the bar never shifts — `CM` +
+symbol (CM = CodeMode). Dim `CM○` = herdr-cm not enabled;
+green `CM●` = enabled (docked any place incl. place=none
+and the persisted default, or open as overlay) with hc
+live; yellow `CM!` = enabled but hc not live (demo/no hc,
+jobs cannot run); red `CM×` = enabled and the mod session
+last errored (another mod's error is never attributed to
+CM). ASCII icons: `CMo`/`CM*`/`CM!`/`CMx`. Shape and color
+both carry state. No job count: running-job state is not
+host-visible, so none is shown rather than faked. Enable:
+mod picker (`prefix+m`) → herdr-cm, or `--mod
+mods/herdr-cm/mod.js`; herdr-app copy + rename `main.js`
+(GUI UNVERIFIED). Config examples (OpenAI / Anthropic /
+local Ollama dummy env / mock) and script examples
+(ask / triage / fan-out + summarize) live in
+`mods/herdr-cm/README.md` + `README.zh-TW.md`.

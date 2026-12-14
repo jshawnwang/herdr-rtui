@@ -4283,6 +4283,75 @@ fn status_span(kind: StatusKind, cfg: &config::Config) -> Span<'static> {
     Span::styled(status_symbol(kind, cfg.icons), status_style(kind, cfg))
 }
 
+/// herdr-cm (CodeMode) bottom-status indicator: a fixed
+/// 3-cell slot (`CM` + one status symbol) at the right edge
+/// of the status bar, always reserved so on/off never shifts
+/// the rest of the bar. TUI space is expensive — no words,
+/// color + shape carry the state. Job counts are not
+/// host-visible, so none are shown (never faked).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CmState {
+    /// herdr-cm mod not enabled: dim `CM○` (`CMo` ascii).
+    Off,
+    /// Enabled and hc live: green `CM●` (`CM*` ascii).
+    On,
+    /// Enabled but hc not live (demo/no hc — jobs cannot
+    /// run): yellow `CM!`.
+    Blocked,
+    /// Enabled and the mod session last errored: red `CM×`
+    /// (`CMx` ascii).
+    Error,
+}
+
+fn cm_state(active: bool, mod_error: bool, hc_live: bool) -> CmState {
+    match (active, mod_error, hc_live) {
+        (false, _, _) => CmState::Off,
+        (true, true, _) => CmState::Error,
+        (true, false, false) => CmState::Blocked,
+        (true, false, true) => CmState::On,
+    }
+}
+
+/// Whether herdr-cm is the enabled mod: docked (any place,
+/// incl. place=none and the persisted default, which docks
+/// at startup) under its own name, or open as an overlay.
+/// A merely loaded watcher (picker None / re-select off)
+/// does not count.
+fn cm_active(
+    dock_hidden: bool,
+    layout_mod_name: Option<&str>,
+    watcher_name: &str,
+    overlay_names: &[String],
+) -> bool {
+    let is_cm = |name: &str| {
+        config::mod_name_is(name.strip_suffix(" (embedded)").unwrap_or(name), "herdr-cm")
+    };
+    let docked_cm = !dock_hidden
+        && (layout_mod_name.is_some_and(is_cm) || is_cm(watcher_name));
+    docked_cm || overlay_names.iter().any(|n| is_cm(n))
+}
+
+/// The 3-cell indicator text for a state + icon set.
+fn cm_indicator(state: CmState, icons: config::IconSet) -> String {
+    let kind = match state {
+        CmState::Off => StatusKind::Idle,
+        CmState::On => StatusKind::Live,
+        CmState::Blocked => StatusKind::Blocked,
+        CmState::Error => StatusKind::Error,
+    };
+    format!("CM{}", status_symbol(kind, icons))
+}
+
+fn cm_style(state: CmState, cfg: &config::Config) -> Style {
+    let kind = match state {
+        CmState::Off => StatusKind::Idle,
+        CmState::On => StatusKind::Live,
+        CmState::Blocked => StatusKind::Blocked,
+        CmState::Error => StatusKind::Error,
+    };
+    status_style(kind, cfg)
+}
+
 /// Sidebar row with a colored status symbol: prefix + symbol
 /// + ellipsized rest, total never over `width` cells, so a
 /// long label can hide neither the symbol nor the border.
@@ -6003,6 +6072,13 @@ fn draw(
                 "Sidebar ".into(),
                 if app.selected_machine.is_some() {
                     " j/k \u{00b7} Enter new \u{00b7} y \u{00b7} f \u{00b7} m ".to_string()
+                } else if geo.status_bar.width < 70 {
+                    // 60-col bar + fixed CM slot: drop Enter so
+                    // pill + hints + count still fit whole.
+                    format!(
+                        " Tab {} \u{00b7} j/k \u{00b7} {pretty} ? ",
+                        if layout.mod_shown() { "Mod" } else { "Pane" }
+                    )
                 } else {
                     format!(
                         " Tab {} \u{00b7} j/k \u{00b7} Enter \u{00b7} {pretty} ? ",
@@ -6032,7 +6108,7 @@ fn draw(
                 if snap.live {
                     format!(" Enter send · Tab/Esc program · {pretty} Tab focus · {pretty} ? help ")
                 } else {
-                    format!(" Enter echo (demo, not sent) · Tab/Esc program · {pretty} Tab focus · {pretty} ? help ")
+                    format!(" Enter echo (demo only) · Tab/Esc program · {pretty} Tab focus · {pretty} ? help ")
                 },
             )
         } else if app.focus_pane == FocusPane::Mod {
@@ -6094,10 +6170,29 @@ fn draw(
             snap.terminals.len(),
             if snap.terminals.len() == 1 { "" } else { "s" }
         );
+        // herdr-cm indicator: fixed 3-cell slot at the right
+        // edge, always reserved (segments fit into the rest),
+        // so CM on/off never shifts the bar. Error only when
+        // the docked watcher itself is herdr-cm — another
+        // mod's error is never attributed to CM.
+        let watcher_name = mod_short_name(&watcher.path);
+        let cm = cm_state(
+            cm_active(
+                layout.mod_dock == ModDock::Hidden,
+                layout.mod_name.as_deref(),
+                &watcher_name,
+                &overlays.names(),
+            ),
+            layout.mod_dock != ModDock::Hidden
+                && cm_active(false, layout.mod_name.as_deref(), &watcher_name, &[])
+                && watcher.last_error.is_some(),
+            snap.live,
+        );
+        let cm_text = cm_indicator(cm, cfg.icons);
         let line = Line::from(
             fit_status_segments(
                 status_line_segments(mode, hints, count, detail, last_action.is_some()),
-                geo.status_bar.width as usize,
+                (geo.status_bar.width as usize).saturating_sub(4),
             )
                 .into_iter()
                 .map(|(text, kind)| {
@@ -6122,6 +6217,21 @@ fn draw(
             Paragraph::new(line).style(Style::default().bg(chrome)),
             geo.status_bar,
         );
+        if geo.status_bar.width >= 4 {
+            let slot = ratatui::layout::Rect {
+                x: geo.status_bar.x + geo.status_bar.width - 3,
+                width: 3,
+                ..geo.status_bar
+            };
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    cm_text,
+                    cm_style(cm, cfg).bg(chrome),
+                )))
+                .style(Style::default().bg(chrome)),
+                slot,
+            );
+        }
     }
     if let Some(sel) = selection.filter(|s| s.is_drag()) {
         highlight_selection(f.buffer_mut(), sel);
@@ -10614,7 +10724,7 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines[29].starts_with("Pane"), "{text}");
         // #90: demo PANE hints say echo/not sent, not send.
-        assert!(lines[29].contains("Enter echo (demo, not sent)"), "{}", lines[29]);
+        assert!(lines[29].contains("Enter echo (demo only)"), "{}", lines[29]);
         assert!(!lines[29].contains("$ ls"), "input not in status bar: {}", lines[29]);
         // #195 default: no mod strip/pane; the terminal pane
         // starts at the top border row and takes the full
@@ -11449,6 +11559,91 @@ mod tests {
                 status.contains(&hint),
                 "full hint at {width} cols, status: {status}"
             );
+        }
+    }
+
+    #[test]
+    fn cm_indicator_states_active_and_fixed_slot() {
+        use config::IconSet::{Ascii, Unicode};
+        // Text: fixed 3 cells in every state and icon set.
+        for (state, uni, asc) in [
+            (CmState::Off, "CM○", "CMo"),
+            (CmState::On, "CM●", "CM*"),
+            (CmState::Blocked, "CM!", "CM!"),
+            (CmState::Error, "CM×", "CMx"),
+        ] {
+            assert_eq!(cm_indicator(state, Unicode), uni);
+            assert_eq!(cm_indicator(state, Ascii), asc);
+            assert_eq!(display_width(&cm_indicator(state, Unicode)), 3);
+            assert_eq!(display_width(&cm_indicator(state, Ascii)), 3);
+        }
+        // State: off wins, then error, then not-live blocked.
+        assert_eq!(cm_state(false, true, true), CmState::Off);
+        assert_eq!(cm_state(true, true, true), CmState::Error);
+        assert_eq!(cm_state(true, false, false), CmState::Blocked);
+        assert_eq!(cm_state(true, false, true), CmState::On);
+        // Active: docked herdr-cm (incl. embedded label) or
+        // overlay; hidden dock / other mods do not count.
+        assert!(cm_active(false, Some("herdr-cm"), "herdr-cm", &[]));
+        assert!(cm_active(false, None, "herdr-cm (embedded)", &[]));
+        assert!(cm_active(true, None, "paint-clock", &["herdr-cm".into()]));
+        assert!(!cm_active(true, None, "herdr-cm", &[]));
+        assert!(!cm_active(false, Some("paint-clock"), "paint-clock", &[]));
+        // Rendered bar at 60/80/100: indicator pinned to the
+        // last 3 cells, off (demo, no mod) and blocked (cm
+        // docked, demo) alike — the rest never shifts into it.
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let mod_path = std::env::temp_dir().join(format!(
+            "herdr-rtui-cm-indicator-test-{}.js",
+            std::process::id()
+        ));
+        std::fs::write(&mod_path, r#"export default {"type":"text","text":"cm"};"#)
+            .unwrap();
+        let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+        let cfg = config::Config::default();
+        let app = App::default();
+        for (layout, want) in [
+            (LayoutState::from_cfg(&cfg), "CM○"),
+            (
+                LayoutState {
+                    sidebar_width: 22,
+                    mod_dock: ModDock::Right,
+                    mod_size: 32,
+                    mod_name: Some("herdr-cm".into()),
+                },
+                "CM!",
+            ),
+        ] {
+            for width in [60u16, 80, 100] {
+                let mut term =
+                    Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
+                let mut hitboxes = Vec::new();
+                term.draw(|f| {
+                    draw(
+                        f,
+                        &snap,
+                        &watcher,
+                        &mut hitboxes,
+                        None,
+                        &app,
+                        "events: demo",
+                        &cfg,
+                        None,
+                        &layout,
+                        &mut overlay::OverlayStack::default(),
+                    )
+                })
+                .unwrap();
+                let buf = term.backend().buffer();
+                let status: String = (0..buf.area.width)
+                    .map(|x| buf[(x, 29)].symbol())
+                    .collect();
+                assert_eq!(display_width(&status), width as usize, "{width}: {status}");
+                assert!(
+                    status.ends_with(want),
+                    "{want} pinned at {width} cols, status: {status}"
+                );
+            }
         }
     }
 
