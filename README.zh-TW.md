@@ -525,7 +525,7 @@ offset。在 TUI 中（#163）：Focus（Pane/Sidebar/Mod/Overlay）
 Tab/Shift-Tab/Esc 屬於程式（保留，raw attach 前不遞送）；
 plain Tab 只在 Sidebar/Mod 循環 focus；`prefix+Tab`/
 `prefix+h/j/k/l`/`prefix+Esc`/`prefix+Enter` 移動 focus，
-`Ctrl+g` 切換 locked，`prefix+m` 開啟 mod picker
+`Ctrl+g` 切換 locked、prefix 停頓顯示 which-key，`prefix+m` 開啟 mod picker
 （bundled + installed mods，打字篩選，Enter 依 manifest `place`/`size` 開啟 mod 並 dock——預設右側分割；None 列或重選目前 mod 則關閉），
 `prefix+L`（`prefix+shift+l`）循環切換 layout（六個 bundled
 preset + rtui home 的 `layouts/*.json`，root look + 引用的

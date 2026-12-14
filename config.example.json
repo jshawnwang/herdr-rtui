@@ -23,6 +23,8 @@
   "session": "default",
   "space_color": "auto",
   "space_colors": {},
+  "which_key": true,
+  "which_key_delay_ms": 300,
   "show_sidebar": true,
   "show_status_bar": true,
   "show_tab_bar": true,
