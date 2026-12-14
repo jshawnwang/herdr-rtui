@@ -5038,6 +5038,15 @@ fn input_row_y(inner: ratatui::layout::Rect, output_len: usize) -> Option<u16> {
 }
 
 
+/// Longest prompt line we recognize (#284). hc screens are
+/// 200 cells wide, so a prompt can legitimately run to that
+/// (user@host plus a deep/versioned directory easily passes
+/// the old 80-char cap, which left the real prompt in the
+/// output and put a synthetic `$ ` row — and the cursor —
+/// on a new line below it). The character/token guards below
+/// still reject prices, history lines, and sentences.
+const MAX_PROMPT_CHARS: usize = 200;
+
 /// Parse a prompt-only last output line as PS1 (#96):
 /// `$`, `#`, `~ #`, `user@host:~$`, `[user@host dir]$`,
 /// `bash-5.2$`. Returns it with one trailing space. A normal
@@ -5045,7 +5054,7 @@ fn input_row_y(inner: ratatui::layout::Rect, output_len: usize) -> Option<u16> {
 fn parse_shell_prompt(line: &str) -> Option<String> {
     let s = line.trim_end();
     let last = s.chars().last()?;
-    if !matches!(last, '$' | '#' | '%') || s.chars().count() > 80 {
+    if !matches!(last, '$' | '#' | '%') || s.chars().count() > MAX_PROMPT_CHARS {
         return None;
     }
     if s.len() == 1 {
@@ -5091,6 +5100,22 @@ fn shell_prompt(output: &[String]) -> (String, usize) {
     (if root { "# ".into() } else { "$ ".into() }, output.len())
 }
 
+/// Cells the prompt may take in an input row of `width`
+/// (#284): everything except a minimum typing room (typed
+/// text scrolls horizontally past that, cursor always
+/// visible), with a half-width floor so very narrow panes
+/// still show the prompt tail beside some typing room.
+/// The old half-pane cap truncated even prompts that fit
+/// in full, leaving the cursor short of the prompt's end.
+fn prompt_budget(width: u16) -> usize {
+    const MIN_TYPING_CELLS: usize = 12;
+    let width = width as usize;
+    width
+        .saturating_sub(MIN_TYPING_CELLS)
+        .max(width / 2)
+        .max(2)
+}
+
 /// The terminal input line, drawn *inside* the
 /// terminal/output pane directly under the output (#58) —
 /// PS1 prompt ($ / # / user@host:~$), typed text, cursor —
@@ -5125,15 +5150,14 @@ fn draw_input_row(
     let text_style = Style::default().fg(fg).bg(bg);
     let chars: Vec<char> = app.input.chars().collect();
     let cursor = app.input_cursor.min(chars.len());
-    // PS1 prompt (#96), left-truncated on narrow panes so
-    // the $/# and typing room survive: …@host:~$
-    let max_prompt = ((area.width as usize) / 2).max(2);
+    // PS1 prompt (#96, #284): show it in full, cursor at its
+    // end, whenever it fits leaving typing room — like the
+    // shell itself. Left-truncate (…@host:~$) only when the
+    // prompt would crowd typing out on a narrow pane.
+    let max_prompt = prompt_budget(area.width);
     let shown_prompt: String = if display_width(prompt) > max_prompt {
-    truncate_left(prompt, max_prompt)
-        // tail kept within max_prompt cells (#108)
-        //
-            //
-            //
+        // Tail kept within max_prompt cells (#108).
+        truncate_left(prompt, max_prompt)
     } else {
         prompt.to_string()
     };
@@ -11898,6 +11922,87 @@ mod tests {
         let (fallback, len) = shell_prompt(&["working".into()]);
         assert!(fallback == "$ " || fallback == "# ", "{fallback:?}");
         assert_eq!(len, 1);
+    }
+
+    #[test]
+    fn long_shell_prompt_cursor_at_end() {
+        // #284: an 84-char prompt (user@host + versioned dir)
+        // was rejected by the old 80-char cap, so the prompt
+        // stayed in output and the cursor sat on a synthetic
+        // `$ ` row below it instead of at the prompt's end.
+        let long = "jshawnwang@cloudshell:~/herdr-rtui-v0.2.10-pr283-12142339-x86_64-unknown-linux-musl$";
+        assert_eq!(long.chars().count(), 84);
+        assert_eq!(
+            parse_shell_prompt(long).as_deref(),
+            Some(format!("{long} ").as_str())
+        );
+        // Still longer prompts, up to the hc screen width.
+        let longer = format!("user@host:~/{}$", "deep-dir/".repeat(16));
+        assert!(longer.chars().count() > 140, "{}", longer.len());
+        assert_eq!(
+            parse_shell_prompt(&longer).as_deref(),
+            Some(format!("{longer} ").as_str())
+        );
+        // Past the cap, and the false positives, stay rejected.
+        let too_long = format!("user@host:~/{}$", "a".repeat(220));
+        assert_eq!(parse_shell_prompt(&too_long), None);
+        assert_eq!(parse_shell_prompt("the total price is 100$"), None, "sentence/price");
+        assert_eq!(parse_shell_prompt("$ echo a very long history line here"), None);
+        // The long prompt line becomes the input row: output
+        // above it only, no duplicated prompt, no fallback.
+        let out = vec!["echo hi".into(), "hi".into(), long.into()];
+        assert_eq!(shell_prompt(&out), (format!("{long} "), 2));
+
+        // Drawn row: full prompt + cursor at its end when it
+        // fits with typing room (100 cols: 85 prompt + 15
+        // typing; the old half-pane cap showed only 50).
+        let cfg = config::Config::default();
+        let row = |app: &App, width: u16, prompt: &str| {
+            let mut term =
+                Terminal::new(ratatui::backend::TestBackend::new(width, 1)).unwrap();
+            let mut cur = None;
+            term.draw(|f| {
+                cur = draw_input_row(
+                    f,
+                    ratatui::layout::Rect::new(0, 0, width, 1),
+                    app,
+                    &cfg,
+                    prompt,
+                );
+            })
+            .unwrap();
+            let buf = term.backend().buffer().clone();
+            let text: String = (0..width).map(|x| buf[(x, 0)].symbol()).collect();
+            (cur, text)
+        };
+        let prompt = format!("{long} ");
+        let mut app = App::default();
+        assert!(app.focus(1));
+        let (cur, text) = row(&app, 100, &prompt);
+        assert_eq!(cur, Some((85, 0)), "cursor right after the full prompt");
+        assert!(text.starts_with(&prompt), "{text:?}");
+        // Typing lands after the prompt on the same row.
+        for c in "echo hi".chars() {
+            app.type_char(c);
+        }
+        let (cur, text) = row(&app, 100, &prompt);
+        assert_eq!(cur, Some((92, 0)));
+        assert!(text.starts_with(&format!("{prompt}echo hi")), "{text:?}");
+        // Narrow pane: left-truncate, tail ($ + space) and
+        // cursor visible, typing room kept.
+        let (cur, text) = row(&app, 60, &prompt);
+        assert_eq!(prompt_budget(60), 48);
+        assert!(text.starts_with('…'), "{text:?}");
+        assert!(text.contains("$ echo hi"), "{text:?}");
+        assert_eq!(cur, Some((55, 0)), "48 prompt + 7 typed");
+        // Long typing on a narrow pane scrolls, cursor stays
+        // in the row instead of running off the edge.
+        app.input = "echo hello world again".into();
+        app.input_cursor = app.input.chars().count();
+        let (cur, text) = row(&app, 60, &prompt);
+        let (cx, _) = cur.expect("focused cursor");
+        assert!(cx < 60, "cursor {cx} inside the 60-cell row");
+        assert!(text.contains('$'), "{text:?}");
     }
 
     #[test]
