@@ -334,7 +334,7 @@ def check_frame_nonsense(snap, label):
     # working/blocked/idle symbols visible in the sidebar
     # (names not ellipsized away by [status] text), machine
     # row is "@ name (count)".
-    if "● t1" in snap and "! t2" in snap and "@ this machine" in snap \
+    if "● claude" in snap and "! codex" in snap and "@ this machine" in snap \
             and "[working]" not in snap:
         report("PASS", f"frame/status-machines[{label}]",
                "status symbols + @ machine row visible, names fit")
