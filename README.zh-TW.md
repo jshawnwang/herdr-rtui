@@ -56,7 +56,7 @@ agent skill：`herdr-rtui --skill`
 （[skills/herdr-rtui/SKILL.md](skills/herdr-rtui/SKILL.md)）·
 `herdr-rtui --help` 可看分組旗標與範例。
 
-狀態：**v0.2.8。** 預設側邊欄 + 終端機（啟用 mod 前不顯示 mod 面板；
+狀態：**v0.2.9。** 預設側邊欄 + 終端機（啟用 mod 前不顯示 mod 面板；
 啟用後依 manifest `place`/`size` dock 在右側，#195），採 Zellij 風格的連通邊框、
 分頁列與狀態列；mods 支援 ES module imports、PTY pane、async mods、
 透過 `events.subscribe` 的即時更新、給 herdr-app 風格 mods 的
@@ -177,14 +177,14 @@ wget https://github.com/shawn111/herdr-rtui/releases/download/dev/herdr-rtui-dev
 wget https://github.com/shawn111/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-./herdr-rtui-v*/herdr-rtui --version   # 例如 herdr-rtui 0.2.9-pr111-12122229
+./herdr-rtui-v*/herdr-rtui --version   # 例如 herdr-rtui 0.2.10-pr111-12122229
 ```
 
-版本排序為 `0.2.9` > `0.2.9-prNNN` > `0.2.8`：連字號使 dev
-版本戳記成為下一個 patch（`0.2.9`）的 semver prerelease，因此它
-排在上一個正式版（`0.2.8`）之後、`0.2.9` 本身之前。波浪號
-（`0.2.9~prNNN`）是 Debian 式的排序，不是 semver；點號形式則會
-排在 `0.2.8` 之後，因此兩者都不採用。
+版本排序為 `0.2.10` > `0.2.10-prNNN` > `0.2.9`：連字號使 dev
+版本戳記成為下一個 patch（`0.2.10`）的 semver prerelease，因此它
+排在上一個正式版（`0.2.9`）之後、`0.2.10` 本身之前。波浪號
+（`0.2.10~prNNN`）是 Debian 式的排序，不是 semver；點號形式則會
+排在 `0.2.9` 之後，因此兩者都不採用。
 
 平台說明，誠實版：macOS 透過與 Linux 相同的 Unix socket 與
 `hc` 通訊。Windows 上還沒有驗證過的 `hc` 傳輸（named pipe /
@@ -878,7 +878,7 @@ herd invite，不是人），堅持測試與 snapshot，讓它必須
 — Shawn (shawn111), 2026-12-11
 
 更新：之後它用真實 upstream `hc` 0.1.23 測試（issue
-#3）、以 v0.1.0 發布，並成長到 v0.2.8——見 changelog。
+#3）、以 v0.1.0 發布，並成長到 v0.2.9——見 changelog。
 Vibe 把它做出來；驗證讓它成真。
 
 而驗證本身也得到了幫助：當專案一直做出「demo 很好、但還不
