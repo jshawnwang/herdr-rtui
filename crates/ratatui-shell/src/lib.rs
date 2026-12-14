@@ -397,6 +397,11 @@ pub struct HerdrData {
     /// Extra read-only roots for file bindings (config homes).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_roots: Vec<String>,
+    /// Host-resolved herdr-cm config path (`herdr.herdrCmConfig()`):
+    /// the exact file host llmComplete reads, so the mod's
+    /// panel config and the host LLM config never split-brain.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub herdr_cm_config: String,
     /// Configured legacy prefix chord, describe form (`ctrl+b`;
     /// `herdr.settings().prefix`). Empty when the host did not
     /// supply one.
@@ -771,6 +776,12 @@ pub enum HostEffect {
     /// shows status + bell/OSC. Queueing is capped in JS
     /// and validated (lengths) on drain.
     Notify { title: String, body: String },
+    /// `herdr.handoverState("running"|"waiting"|"idle"|"error")`:
+    /// herdr-cm handover hint for the host status slot
+    /// (green CM● running / yellow CM⇅ waiting human /
+    /// idle / red CM× error).
+    /// Allowlisted in JS + on drain; display only.
+    HandoverState(String),
     /// `cx.quit()` from a click/hotkey handler: exit the TUI,
     /// same as the host `quit` button action / `prefix+q`.
     /// Gesture-bound in JS like copy/open, so a timer, load,

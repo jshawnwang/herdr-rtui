@@ -20,10 +20,13 @@ herdr-rtui --mod mods/herdr-cm/mod.js   # from a repo checkout
 
 The bottom status bar always reserves 3 cells at its right
 edge for `CM` + one symbol (CM = CodeMode), so you can tell
-whether it is on without opening the panel: dim `CM○` off,
-green `CM●` on with hc live, yellow `CM!` on but hc not
-live (demo/no hc — jobs cannot run), red `CM×` mod error.
-ASCII icons setting: `CMo` / `CM*` / `CM!` / `CMx`. Color
+whether it is on without opening the panel: dim `CM○`
+off, foreground `CM○` on/idle with hc live, green `CM●`
+handover subagent running, yellow `CM⇅` handed back /
+waiting human input (any key/click acknowledges it),
+yellow `CM!` on but hc not live (demo/no hc — jobs
+cannot run), red `CM×` error. ASCII icons setting:
+`CMo` / `CM*` / `CMv` / `CM!` / `CMx`. Color
 and shape both carry the state; no job count is shown (the
 host cannot see one, so none is faked).
 
@@ -245,7 +248,7 @@ Optional per LLM call: `model: "provider/model"` (must pass
 
 Bundled: `scripts/list-terminals.js`, `scripts/fan-out.js`,
 `scripts/llm-review.js`, `scripts/groq-ask.js`,
-`scripts/doctor.js`.
+`scripts/doctor.js`, `scripts/handover.js`.
 
 doctor.js — the easy magic example, and why codemode: `scripts/doctor.js` (also the
 panel's **Run example script**; `scripts/groq-ask.js` is the
@@ -256,7 +259,7 @@ a screen dump. Steps: 1) put the Groq (or Kilo) config
 above in `~/.config/herdr-cm/config.toml`; 2) export the key
 env in the launching shell (`GROQ_API_KEY=...`; Kilo
 needs none — omit `api_key_env`); 3) enable herdr-cm (`Ctrl+B` then
-`m`) — green `CM●` when hc is live; 4) click **Run example
+`m`) — foreground `CM○` idle when hc is live; 4) click **Run example
 script**. It fans out 3 workers in parallel (disk / memory /
 uptime checks in real terminals), waits and collects capped
 output, branches in code, asks the LLM for a structured
@@ -264,6 +267,7 @@ triage verdict, notifies, and returns `{workers:
 [{name, exitCode}], failed, verdict, model, usage,
 costUsd}`. No config, no key, or demo rejects clearly —
 nothing is faked.
+More shapes (run from the panel):
 
 ```js
 // ask — one question, structured result
@@ -303,3 +307,64 @@ const sum = await tools.llm.summarize({
 await tools.herdr.notify({ title: "herdr-cm done", body: sum.text });
 return { results, costUsd: sum.costUsd };
 ```
+
+### Magic example: handover
+
+**You prepare no JS, and you stay in the loop.**
+Handover is a built-in action: config only, then you
+press **Run handover** in the herdr-cm panel to
+trigger/approve it. Codemode runs subagent B with the
+brief, then B's result handovers back to you (notify +
+brief) and **you decide next** — never fully auto.
+Human → subagent → human, no copy-paste, no lost context.
+
+Friendly = explicit control transfer + brief + notify +
+resume. States: **agent working** → **waiting-human**
+(blocked / needs you, you get notified) → **human
+driving** (you decide/direct) → **resumed** (subagent
+continues from the brief). Subagent runs in its own
+own terminal with the structured brief (not a
+worktree, unless the agent argv itself uses one);
+result brief comes back to you. No copy-paste.
+
+```toml
+# ~/.config/herdr-cm/config.toml
+[agents.a]
+argv = ["my-agent", "--task", "fix the parser"]
+[agents.b]
+argv = ["other-agent"]
+[handover]
+from = "a"
+to = "b"
+# model = "provider/model"   # optional; default models.fast
+```
+
+Plus a configured LLM provider (see Config above) to write
+the brief. The panel reads the same host-resolved config
+file as host `llmComplete` (`$HERDR_CM_HOME`, else
+`$XDG_CONFIG_HOME/herdr-cm`, else `~/.config/herdr-cm`)
+and shows `config: ok … · handover a→b`. Config present
+= strict: a typo'd `from`/`to` rejects before spawning
+anything. No `[agents.*]`/`[handover]` config at all?
+The panel labels `handover a→b (stand-ins)` and uses
+harmless stand-in shell commands. Demo / no LLM
+provider/model rejects in preflight, before spawning A.
+
+What happens: you trigger → spawn A → wait → inspect
+capped tail → LLM writes structured brief
+`{done, todo, risks, next}` → spawn B with the brief in
+`HERDR_CM_BRIEF` env (never string-interpolated into a
+shell line) → B finishes → notify `handover A -> B -> you`
++ structured result (brief + B output) in the panel →
+you decide next. Nothing auto-continues after B.
+
+Status hint (same 3-cell slot): green `CM●` subagent
+running, yellow `CM⇅` waiting human input (any
+key/click acknowledges), foreground `CM○` on/idle,
+dim `CM○` off, red `CM×` error (`CM!` = hc not live).
+ASCII icons: `CM*` / `CMv` / `CMo` / `CMx`.
+
+Inside (optional reading): the shipped JS is
+`lib/handover.js`; `scripts/handover.js` is the same flow
+as an annotated how-to-call example. You never need to
+write or edit either.

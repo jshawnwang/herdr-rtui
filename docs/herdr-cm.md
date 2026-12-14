@@ -422,13 +422,16 @@ calls are UNVERIFIED (mock only, no key, no network).
 
 Bottom status bar, right edge: a fixed 3-cell slot, always
 reserved so the rest of the bar never shifts — `CM` +
-symbol (CM = CodeMode). Dim `CM○` = herdr-cm not enabled;
-green `CM●` = enabled (docked any place incl. place=none
-and the persisted default, or open as overlay) with hc
-live; yellow `CM!` = enabled but hc not live (demo/no hc,
-jobs cannot run); red `CM×` = enabled and the mod session
-last errored (another mod's error is never attributed to
-CM). ASCII icons: `CMo`/`CM*`/`CM!`/`CMx`. Shape and color
+symbol (CM = CodeMode). Dim `CM○` = herdr-cm not
+enabled; foreground `CM○` = enabled (docked any place
+incl. place=none and the persisted default, or open as
+overlay), hc live, idle; green `CM●` = handover
+subagent running; yellow `CM⇅` = handed back, waiting
+human input (any key/click acknowledges); yellow `CM!`
+= enabled but hc not live (demo/no hc, jobs cannot
+run); red `CM×` = error (another mod's error is never
+attributed to CM). ASCII icons:
+`CMo`/`CM*`/`CMv`/`CM!`/`CMx`. Shape and color
 both carry state. No job count: running-job state is not
 host-visible, so none is shown rather than faked. Enable:
 mod picker (`prefix+m`) → herdr-cm, or `--mod
@@ -447,3 +450,53 @@ worker variant; Kilo keyless zero-signup config noted
 (prompts may train — harmless data only), live-tested;
 live Groq call UNVERIFIED, no key used) live in
 `mods/herdr-cm/README.md` + `README.zh-TW.md`.
+
+## Magic example: handover (built-in, config only)
+
+The user prepares NO JS and stays in the loop
+(refs #230): human triggers/approves, codemode runs
+subagent B with the brief, B's result handovers back to
+the human (notify + brief), human decides next — never
+fully auto. Friendly = explicit control transfer +
+brief + notify + resume: agent working ->
+waiting-human (blocked/needs human, notify) -> human
+driving (human decides/directs) -> resumed (subagent
+continues from the brief). Subagent runs in its own
+own terminal (not a worktree unless the agent argv
+itself uses one); result brief back to human. Result carries
+`state: "waiting-human"` + the state list. Status hint
+in the same 3-cell CM slot, host-visible via the typed
+`herdr.handoverState("running"|"waiting"|"idle"|"error")` effect
+(allowlisted, display only): green `CM●` subagent
+running, yellow `CM⇅` waiting human input (any
+key/click acknowledges), foreground `CM○` on/idle,
+dim `CM○` off, red `CM×` error (`CM!` blocked/no-hc
+kept; handover error wins over blocked); ASCII
+`CM*`/`CMv`/`CMo`/`CMx`. Off wins over the hint. Handover is a
+built-in panel action
+(**Run handover**): config
+`[agents.<name>] argv` + `[handover] from/to/model` in
+`~/.config/herdr-cm/config.toml`, press the button. The
+shipped JS (`lib/handover.js`, `handoverScript(config)`)
+spawns A -> wait (real exit code) -> inspect capped tail
+-> `tools.llm.summarize` brief `{done, todo, risks, next}`
+-> spawns B with the brief in `HERDR_CM_BRIEF` env (never
+shell-interpolated) -> wait/inspect B -> notify
+`handover A -> B -> you` -> structured `{brief,
+humanDecidesNext, a:{exitCode}, b:{exitCode, output},
+model, usage}` back to the human. No
+agents/handover config at all = harmless stand-in
+shell commands, labelled `(stand-ins)` in the panel;
+config present is strict (typo'd from/to rejects
+pre-spawn). The panel reads the host-resolved config
+path (`herdr.herdrCmConfig()`, same file host
+llmComplete reads; config dir is a read root) and
+reloads it per run; preflight (live hc, llm binding,
+agents, LLM provider/model) rejects before spawning A.
+A's output is untrusted data, delimited by
+`tools.llm.*`. Demo / no LLM config rejects clearly.
+`scripts/handover.js` is the same flow as an annotated
+how-to-call example (inside/optional reading, not
+user-authored). Docs EN/繁中 parity in
+`mods/herdr-cm/README.md` + `README.zh-TW.md`; mock
+end-to-end in `vendor/conformance.mjs` (labelled mock).

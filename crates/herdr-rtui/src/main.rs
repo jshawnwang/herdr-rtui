@@ -709,11 +709,22 @@ fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
             let home = std::env::var("HOME").ok();
             report_issue_url(&report_markdown(args, snap, home.as_deref()))
         },
-        config_roots: [cfg.rtui_home.clone()]
-            .into_iter()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect(),
+        config_roots: [
+            cfg.rtui_home.clone(),
+            // herdr-cm config dir: panel readTextFile of the
+            // host-resolved config.toml must pass the guard.
+            llm_config_path()
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect(),
+        herdr_cm_config: llm_config_path()
+            .to_string_lossy()
+            .into_owned(),
         // #152: configured prefix + host help sections, so mods
         // (example-help) render the same truth as the overlay
         // instead of hard-coding Ctrl+B / a key list. Bindings
@@ -2188,6 +2199,17 @@ fn execute_effects(
             ratatui_shell::HostEffect::OpenOverlay { .. }
             | ratatui_shell::HostEffect::CloseOverlay(_) => {
                 msgs.push("overlay effect outside TUI loop (dropped)".into());
+            }
+            ratatui_shell::HostEffect::HandoverState(state) => {
+                CM_HANDOVER.store(
+                    match state.as_str() {
+                        "running" => 1,
+                        "waiting" => 2,
+                        "error" => 3,
+                        _ => 0,
+                    },
+                    std::sync::atomic::Ordering::Relaxed,
+                );
             }
             ratatui_shell::HostEffect::Quit => quit = true,
             // CloseSelf needs the issuing session (dock vs
@@ -4298,7 +4320,9 @@ fn status_span(kind: StatusKind, cfg: &config::Config) -> Span<'static> {
 enum CmState {
     /// herdr-cm mod not enabled: dim `CM○` (`CMo` ascii).
     Off,
-    /// Enabled and hc live: green `CM●` (`CM*` ascii).
+    /// Enabled, hc live, idle: foreground `CM○` (`CMo`
+    /// ascii) — brighter than Off's dim, so idle-on and
+    /// off are distinguishable.
     On,
     /// Enabled but hc not live (demo/no hc — jobs cannot
     /// run): yellow `CM!`.
@@ -4306,14 +4330,43 @@ enum CmState {
     /// Enabled and the mod session last errored: red `CM×`
     /// (`CMx` ascii).
     Error,
+    /// Handover subagent running: green `CM●`
+    /// (`CM*` ascii).
+    HandoverRunning,
+    /// Handed back, waiting human input: yellow `CM⇅`
+    /// (`CMv` ascii; `CM^v` would break the 3-cell slot).
+    HandoverWaiting,
 }
 
+/// Host-visible handover hint set by the mod through
+/// `herdr.handoverState(...)`: 0 idle, 1 running,
+/// 2 waiting human. Display only, never faked: only the
+/// mod's explicit call moves it.
+static CM_HANDOVER: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(0);
+
 fn cm_state(active: bool, mod_error: bool, hc_live: bool) -> CmState {
-    match (active, mod_error, hc_live) {
-        (false, _, _) => CmState::Off,
-        (true, true, _) => CmState::Error,
-        (true, false, false) => CmState::Blocked,
-        (true, false, true) => CmState::On,
+    cm_state_handover(
+        active,
+        mod_error,
+        hc_live,
+        CM_HANDOVER.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+fn cm_state_handover(
+    active: bool,
+    mod_error: bool,
+    hc_live: bool,
+    handover: u8,
+) -> CmState {
+    match (active, mod_error, hc_live, handover) {
+        (false, _, _, _) => CmState::Off,
+        (true, true, _, _) | (true, _, _, 3) => CmState::Error,
+        (true, false, false, _) => CmState::Blocked,
+        (true, false, true, 1) => CmState::HandoverRunning,
+        (true, false, true, 2) => CmState::HandoverWaiting,
+        (true, false, true, _) => CmState::On,
     }
 }
 
@@ -4322,6 +4375,17 @@ fn cm_state(active: bool, mod_error: bool, hc_live: bool) -> CmState {
 /// at startup) under its own name, or open as an overlay.
 /// A merely loaded watcher (picker None / re-select off)
 /// does not count.
+/// Human input acknowledges a waiting handover: yellow
+/// `CM⇅` clears to idle. Running/error are untouched.
+fn cm_acknowledge() {
+    let _ = CM_HANDOVER.compare_exchange(
+        2,
+        0,
+        std::sync::atomic::Ordering::Relaxed,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 fn cm_active(
     dock_hidden: bool,
     layout_mod_name: Option<&str>,
@@ -4338,20 +4402,39 @@ fn cm_active(
 
 /// The 3-cell indicator text for a state + icon set.
 fn cm_indicator(state: CmState, icons: config::IconSet) -> String {
-    let kind = match state {
-        CmState::Off => StatusKind::Idle,
-        CmState::On => StatusKind::Live,
-        CmState::Blocked => StatusKind::Blocked,
-        CmState::Error => StatusKind::Error,
-    };
-    format!("CM{}", status_symbol(kind, icons))
+    // Hint semantics: green CM● running, yellow CM⇅
+    // waiting human input, dim CM○ off/idle, red CM×
+    // error (CM! blocked/no-hc kept). Same 3-cell slot;
+    // ascii CM* / CMv / CMo / CMx.
+    match (state, icons) {
+        (CmState::HandoverWaiting, config::IconSet::Unicode) =>
+            "CM⇅".into(),
+        (CmState::HandoverWaiting, config::IconSet::Ascii) =>
+            "CMv".into(),
+        _ => {
+            let kind = match state {
+                CmState::Off | CmState::On => StatusKind::Idle,
+                CmState::HandoverRunning => StatusKind::Live,
+                CmState::Blocked => StatusKind::Blocked,
+                CmState::Error => StatusKind::Error,
+                CmState::HandoverWaiting => StatusKind::Blocked,
+            };
+            format!("CM{}", status_symbol(kind, icons))
+        }
+    }
 }
 
 fn cm_style(state: CmState, cfg: &config::Config) -> Style {
+    if state == CmState::On {
+        // Idle-on: foreground, not dim (dim = off).
+        return Style::default()
+            .fg(color(&cfg.palette.foreground))
+            .add_modifier(Modifier::BOLD);
+    }
     let kind = match state {
-        CmState::Off => StatusKind::Idle,
-        CmState::On => StatusKind::Live,
-        CmState::Blocked => StatusKind::Blocked,
+        CmState::Off | CmState::On => StatusKind::Idle,
+        CmState::HandoverRunning => StatusKind::Live,
+        CmState::Blocked | CmState::HandoverWaiting => StatusKind::Blocked,
         CmState::Error => StatusKind::Error,
     };
     status_style(kind, cfg)
@@ -7479,7 +7562,26 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 .map(|d| d.clamp(Duration::from_millis(5), Duration::from_millis(250)))
                 .unwrap_or(Duration::from_millis(250));
             if event::poll(poll_timeout).map_err(|e| e.to_string())? {
-                match event::read().map_err(|e| e.to_string())? {
+                let ev = event::read().map_err(|e| e.to_string())?;
+                // Any human key / click acknowledges CM⇅.
+                match &ev {
+                    Event::Key(k)
+                        if k.kind
+                            != crossterm::event::KeyEventKind::Release =>
+                    {
+                        cm_acknowledge()
+                    }
+                    Event::Mouse(m)
+                        if matches!(
+                            m.kind,
+                            crossterm::event::MouseEventKind::Down(_)
+                        ) =>
+                    {
+                        cm_acknowledge()
+                    }
+                    _ => {}
+                }
+                match ev {
                     Event::Key(key)
                         if key.kind != crossterm::event::KeyEventKind::Release =>
                     {
@@ -11843,9 +11945,11 @@ mod tests {
         // Text: fixed 3 cells in every state and icon set.
         for (state, uni, asc) in [
             (CmState::Off, "CM○", "CMo"),
-            (CmState::On, "CM●", "CM*"),
+            (CmState::On, "CM○", "CMo"),
             (CmState::Blocked, "CM!", "CM!"),
             (CmState::Error, "CM×", "CMx"),
+            (CmState::HandoverRunning, "CM●", "CM*"),
+            (CmState::HandoverWaiting, "CM⇅", "CMv"),
         ] {
             assert_eq!(cm_indicator(state, Unicode), uni);
             assert_eq!(cm_indicator(state, Ascii), asc);
@@ -11857,6 +11961,33 @@ mod tests {
         assert_eq!(cm_state(true, true, true), CmState::Error);
         assert_eq!(cm_state(true, false, false), CmState::Blocked);
         assert_eq!(cm_state(true, false, true), CmState::On);
+        // Handover hint only when on + live; error/blocked win.
+        assert_eq!(
+            cm_state_handover(true, false, true, 1),
+            CmState::HandoverRunning
+        );
+        assert_eq!(
+            cm_state_handover(true, false, true, 2),
+            CmState::HandoverWaiting
+        );
+        assert_eq!(
+            cm_state_handover(true, false, false, 1),
+            CmState::Blocked
+        );
+        assert_eq!(
+            cm_state_handover(false, false, true, 2),
+            CmState::Off
+        );
+        // Handover error: red CM× even when hc not live.
+        assert_eq!(
+            cm_state_handover(true, false, false, 3),
+            CmState::Error
+        );
+        // Idle-on brighter than off.
+        assert_ne!(
+            cm_style(CmState::On, &config::Config::default()),
+            cm_style(CmState::Off, &config::Config::default())
+        );
         // Active: docked herdr-cm (incl. embedded label) or
         // overlay; hidden dock / other mods do not count.
         assert!(cm_active(false, Some("herdr-cm"), "herdr-cm", &[]));
