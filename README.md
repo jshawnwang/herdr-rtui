@@ -752,7 +752,8 @@ master `src/config/model.rs`): `prefix+q` quit (detach),
 help, `prefix+shift+r` reload config, and new panes/tabs
 (#78, #97): `prefix+c` new tab, `prefix+v` split vertical (beside),
 `prefix+minus` split horizontal (below), `prefix+x` / `prefix+shift+x`
-close pane/tab (the terminal keeps running) — live mode spawns a
+close the split pane, else the tab — never the mod dock
+(`prefix+m` → None closes that; the terminal keeps running) — live mode spawns a
 shell via `hc run --bg`, selects and focuses it, splits keep
 the previous terminal visible (click either pane to select;
 two panes max, splitting again replaces the older one); demo
