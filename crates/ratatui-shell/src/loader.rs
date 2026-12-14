@@ -193,11 +193,24 @@ fn load_session_tracked(
     data: &HerdrData,
     entry: Option<&Path>,
 ) -> Result<LoadedMod, String> {
+    load_session_tracked_requests(src, data, entry, false)
+}
+
+/// `host_requests`: a real dispatcher will drain async host
+/// requests (TUI). False for --check/--snapshot/one-shot, so
+/// `herdr.hc` rejects clearly there instead of hanging.
+fn load_session_tracked_requests(
+    src: &str,
+    data: &HerdrData,
+    entry: Option<&Path>,
+    host_requests: bool,
+) -> Result<LoadedMod, String> {
     load_session_tracked_with_adapter(
         src,
         data,
         entry,
         crate::semantic_adapter_enabled(),
+        host_requests,
     )
 }
 
@@ -206,6 +219,7 @@ fn load_session_tracked_with_adapter(
     data: &HerdrData,
     entry: Option<&Path>,
     semantic_adapter: bool,
+    host_requests: bool,
 ) -> Result<LoadedMod, String> {
     if src.len() > MAX_MOD_SOURCE {
         return Err(format!(
@@ -239,7 +253,7 @@ fn load_session_tracked_with_adapter(
         });
     }
     #[cfg(feature = "quickjs")]
-    match ModSession::load(src, data, entry) {
+    match ModSession::load(src, data, entry, host_requests) {
         Ok(loaded) => return Ok(loaded),
         Err(js_err) => {
             // Import-using and async/render-function mods get the
@@ -346,6 +360,45 @@ globalThis.__rtui_shared = new Map();
 globalThis.__rtui_effects = [];
 globalThis.__rtui_gesture = false;
 globalThis.__rtui_overlay_seq = 0;
+// Async host requests (herdr.hc): JS mints an id, parks the
+// promise here, queues [id, op, paramsJson] for the host to
+// drain (ModWatcher::take_requests); the host settles via
+// __rtui_deliver after off-thread execution. Not
+// gesture-bound (fan-out happens in async continuations);
+// the pending cap + host-side allowlist/caps are the bound.
+// __rtui_host_requests is set by the host only when a real
+// dispatcher will drain the queue (TUI); in
+// --check/--snapshot/demo it stays false and bindings
+// reject clearly instead of hanging.
+globalThis.__rtui_pending = new Map();
+globalThis.__rtui_requests = [];
+globalThis.__rtui_request_seq = 0;
+globalThis.__rtui_host_requests = false;
+globalThis.__rtui_host_request = (op, paramsJson) => {
+  if (globalThis.__rtui_pending.size >= 64)
+    return Promise.reject(new Error(
+      "herdr." + op + ": too many host requests outstanding (max 64)"));
+  const id = ++globalThis.__rtui_request_seq;
+  return new Promise((resolve, reject) => {
+    globalThis.__rtui_pending.set(id, { resolve, reject });
+    globalThis.__rtui_requests.push([id, String(op), String(paramsJson)]);
+  });
+};
+// Settle one pending request. Unknown id (stale session,
+// already settled, cancelled) is a no-op returning false.
+globalThis.__rtui_deliver = (id, ok, json) => {
+  const entry = globalThis.__rtui_pending.get(id);
+  if (!entry) return false;
+  globalThis.__rtui_pending.delete(id);
+  globalThis.__rtui_dirty = true;
+  if (ok) {
+    try { entry.resolve(JSON.parse(json)); }
+    catch (e) { entry.reject(e); }
+  } else {
+    entry.reject(new Error(String(json)));
+  }
+  return true;
+};
 globalThis.platform = "rtui";
 // herdr-app mods use web-style localStorage for small UI state
 // (pins, folded groups, panel choices). In-memory per mod
@@ -1196,6 +1249,8 @@ globalThis.herdr = (() => {
   // Read-only workspace host bindings (files/git for the
   // selected terminal's working directory). The native side
   // enforces the path guard + caps and returns a JSON envelope.
+  const gestureEffects = () => globalThis.__rtui_effects
+    .filter((e) => e[0] !== "notify").length;
   const hostCall = (op, arg) => {
     if (typeof globalThis.__rtui_host_call !== "function")
       throw new Error("herdr." + op + " is not available in this build");
@@ -1251,11 +1306,11 @@ globalThis.herdr = (() => {
     // Host effects: gesture-bound -- queued only synchronously
     // inside a click handler (max 4); load/timer/async calls drop.
     copyText: (text) => {
-      if (globalThis.__rtui_gesture && globalThis.__rtui_effects.length < 4) globalThis.__rtui_effects.push(["copy", String(text ?? "")]);
+      if (globalThis.__rtui_gesture && gestureEffects() < 4) globalThis.__rtui_effects.push(["copy", String(text ?? "")]);
       return null;
     },
     openUrl: (url) => {
-      if (globalThis.__rtui_gesture && globalThis.__rtui_effects.length < 4) globalThis.__rtui_effects.push(["open", String(url ?? "")]);
+      if (globalThis.__rtui_gesture && gestureEffects() < 4) globalThis.__rtui_effects.push(["open", String(url ?? "")]);
       return null;
     },
     // Configured prefix label (Ctrl+B by default) + the host's
@@ -1369,7 +1424,7 @@ globalThis.herdr = (() => {
         throw new Error("herdr.openOverlay: layout overlays are not supported in herdr-rtui yet (#192); pass {mod: \"<name>\"}");
       if (!globalThis.__rtui_gesture)
         throw new Error("herdr.openOverlay is gesture-bound in herdr-rtui (#121): call it from a click/hotkey handler, not a timer/render/load");
-      if (globalThis.__rtui_effects.length >= 4)
+      if (gestureEffects() >= 4)
         throw new Error("herdr.openOverlay: too many host effects in one gesture (max 4)");
       const id = "overlay-" + (++globalThis.__rtui_overlay_seq);
       globalThis.__rtui_effects.push(["openOverlay", id, JSON.stringify(spec)]);
@@ -1378,7 +1433,7 @@ globalThis.herdr = (() => {
     closeOverlay: (id) => {
       const own = d.props && d.props.overlay;
       if (globalThis.__rtui_gesture || String(id) === String(own)) {
-        if (globalThis.__rtui_effects.length < 4)
+        if (gestureEffects() < 4)
           globalThis.__rtui_effects.push(["closeOverlay", String(id ?? "")]);
       }
       return null;
@@ -1389,7 +1444,45 @@ globalThis.herdr = (() => {
     gitStatus: () => hostCall("gitStatus"),
     gitDiff: (path) => hostCall("gitDiff", path),
     exec: unsupportedAsync("exec"),
-    hc: unsupportedAsync("hc"),
+    // Typed hc binding: allowlisted methods only
+    // (terminal.run/wait/read/list), validated again
+    // host-side with per-method timeout + result caps.
+    // Generic exec/run stay denied (#119); unverified
+    // methods (#71: machine.exec, network.invite.*,
+    // terminal.run --on) stay rejected, never invented.
+    // opts.timeoutMs is a host-side cap request, not sent
+    // to hc. Demo/check/snapshot reject clearly.
+    hc: (method, params, opts) => {
+      const m = String(method ?? "");
+      const allowed = ["terminal.run", "terminal.wait",
+        "terminal.read", "terminal.list"];
+      if (!allowed.includes(m))
+        return Promise.reject(new Error(
+          "herdr.hc(\"" + m + "\") is not allowed in herdr-rtui: "
+          + "typed allowlist is " + allowed.join(", ")
+          + " (unverified methods are not sent, #71)"));
+      if (!globalThis.__rtui_host_requests)
+        return Promise.reject(new Error(
+          "herdr.hc is not available in demo/snapshot/check "
+          + "(no host request dispatcher); run the TUI with live hc"));
+      if (!d.live)
+        return Promise.reject(new Error(
+          "herdr.hc is not available in demo (no live hc)"));
+      const p = params === undefined || params === null ? {} : params;
+      if (typeof p !== "object" || Array.isArray(p))
+        return Promise.reject(new TypeError(
+          "herdr.hc(method, params): params must be an object"));
+      let timeoutMs = null;
+      if (opts && opts.timeoutMs !== undefined) {
+        timeoutMs = Number(opts.timeoutMs);
+        if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
+          return Promise.reject(new TypeError(
+            "herdr.hc opts.timeoutMs must be a positive number"));
+        timeoutMs = Math.floor(timeoutMs);
+      }
+      return globalThis.__rtui_host_request("hc",
+        JSON.stringify({ method: m, params: p, timeout_ms: timeoutMs }));
+    },
     // Compat: same guarded read as readFile(), promise of text.
     readTextFile: (path) => {
       try { return Promise.resolve(hostCall("readFile", path).text); }
@@ -1399,7 +1492,28 @@ globalThis.herdr = (() => {
     knownAgents: unsupported("knownAgents"),
     pickFolder: unsupportedAsync("pickFolder"),
     pickFiles: unsupportedAsync("pickFiles"),
-    notify: unsupported("notify"),
+    // Notify: queue without a gesture (async completion
+    // notifications); host rate-limits/coalesces, shows
+    // status + bell/OSC. Returns true if queued, false if
+    // the queue is full (dropped, never throws). Accepts
+    // {title, body} or (title, body).
+    notify: (a, b) => {
+      let title = "", body = "";
+      if (a && typeof a === "object") {
+        title = String(a.title ?? "");
+        body = String(a.body ?? a.message ?? "");
+      } else {
+        title = String(a ?? "");
+        body = String(b ?? "");
+      }
+      if (!title && !body) return false;
+      const queued = globalThis.__rtui_effects
+        .filter((e) => e[0] === "notify").length;
+      if (queued >= 8) return false;
+      globalThis.__rtui_effects.push(
+        ["notify", title.slice(0, 200), body.slice(0, 1000)]);
+      return true;
+    },
     nextCommand: unsupportedAsync("nextCommand"),
     watchFolder: unsupportedAsync("watchFolder"),
     terminalRows: unsupportedAsync("terminalRows"),
@@ -1492,6 +1606,8 @@ globalThis.__rtui_hotkeys_json = () => {
       render_pending: !!rs && !rs.done,
       render_done: !!rs && rs.done,
       timers: timers.size,
+      pending_requests: globalThis.__rtui_pending
+        ? globalThis.__rtui_pending.size : 0,
       dirty: !!globalThis.__rtui_dirty,
       next_due: nextDue,
       now: globalThis.__rtui_now,
@@ -1579,7 +1695,10 @@ globalThis.__rtui_hotkeys_json = () => {
   globalThis.__rtui_click = (action) => {
     const fn = globalThis.__rtui_click_handlers.get(action);
     if (!fn) return JSON.stringify({ handled: false });
-  globalThis.__rtui_effects = [];
+  // Preserve queued notify effects (not gesture-bound);
+  // stale gesture effects from an undrained entry drop.
+  globalThis.__rtui_effects = globalThis.__rtui_effects
+    .filter((e) => e[0] === "notify");
   globalThis.__rtui_gesture = true;
     try {
       const r = fn({ click_count: 1,
@@ -2010,6 +2129,8 @@ struct StatusEnvelope {
     dirty: bool,
     timers: usize,
     #[serde(default)]
+    pending_requests: usize,
+    #[serde(default)]
     next_due: Option<u64>,
 }
 
@@ -2055,6 +2176,10 @@ struct ModSession {
     /// until hot reload replaces the session.
     poisoned: Option<String>,
     timers: usize,
+    /// Outstanding async host requests (JS pending registry),
+    /// cached from status; forces tick entry while > 0 so a
+    /// mod awaiting only a host reply still pumps jobs.
+    pending_requests: usize,
     next_due_ms: Option<u64>,
     hotkeys: Vec<(String, String)>,
     /// Workspace context for file/git host bindings; shared with
@@ -2069,6 +2194,7 @@ impl ModSession {
         src: &str,
         data: &HerdrData,
         entry: Option<&Path>,
+        host_requests: bool,
     ) -> Result<LoadedMod, String> {
         use rquickjs::CatchResultExt;
 
@@ -2124,6 +2250,7 @@ impl ModSession {
             module_done: false,
             poisoned: None,
             timers: 0,
+            pending_requests: 0,
             next_due_ms: None,
             hotkeys: Vec::new(),
             workspace: std::rc::Rc::new(std::cell::RefCell::new(
@@ -2214,6 +2341,9 @@ impl ModSession {
             })?;
         }
         session.eval_unit(PRELUDE)?;
+        session.eval_unit(&format!(
+            "globalThis.__rtui_host_requests = {host_requests};"
+        ))?;
         session.eval_unit(ASYNC_RUNTIME)?;
         session.eval_unit(HERDR_GLOBAL)?;
         session.context.with(|ctx| -> Result<(), String> {
@@ -2255,7 +2385,11 @@ impl ModSession {
                 // Still awaiting something. If no timer/job can
                 // ever settle it, that is a load error, not a hang
                 // or an eternal placeholder.
-                if session.timers == 0 && !session.runtime.is_job_pending() {
+                session.refresh_status_cache();
+                if session.timers == 0
+                    && session.pending_requests == 0
+                    && !session.runtime.is_job_pending()
+                {
                     return Err(
                         "mod: JS error: module did not finish evaluating \
                          (top-level await / async render never settles; \
@@ -2371,6 +2505,7 @@ impl ModSession {
         if fatal && self.poisoned.is_none() {
             self.poisoned = Some(e.to_string());
             self.timers = 0;
+            self.pending_requests = 0;
             self.next_due_ms = None;
         }
         fatal
@@ -2425,6 +2560,7 @@ impl ModSession {
         if let Ok(st) = self.status() {
             self.module_done = st.module_done;
             self.timers = st.timers;
+            self.pending_requests = st.pending_requests;
             self.next_due_ms = st.next_due;
         }
     }
@@ -2718,9 +2854,121 @@ impl ModSession {
                     crate::HostEffect::OpenOverlay { id: value, spec }
                 }),
                 "closeOverlay" => Some(crate::HostEffect::CloseOverlay(value)),
+                "notify" if value.len() <= 200 => row.get(2).cloned()
+                    .filter(|body| body.len() <= 1000)
+                    .map(|body| crate::HostEffect::Notify {
+                        title: value,
+                        body,
+                    }),
                 _ => None,
             }
         }).collect()
+    }
+
+    /// Drain queued async host requests, validating shape and
+    /// size. Malformed/oversize rows are settled with an
+    /// error immediately so their promise never hangs.
+    fn take_requests(&mut self) -> Vec<crate::HostRequest> {
+        if self
+            .deadline
+            .get()
+            .map(|d| Instant::now() >= d)
+            .unwrap_or(false)
+        {
+            self.set_deadline(SCRIPT_RECOVERY_BUDGET);
+        }
+        let json = self
+            .eval_string("JSON.stringify(globalThis.__rtui_requests.splice(0))")
+            .unwrap_or_else(|_| "[]".into());
+        let rows: Vec<(u64, String, String)> =
+            serde_json::from_str(&json).unwrap_or_default();
+        let mut out = Vec::new();
+        for (id, op, params) in rows.into_iter().take(64) {
+            if op != "hc" {
+                let _ = self.deliver(
+                    id,
+                    Err(format!("herdr.{op}: unknown host request op")),
+                );
+            } else if params.len() > 64 * 1024 {
+                let _ = self.deliver(
+                    id,
+                    Err("herdr.hc: params over 64 KiB cap".into()),
+                );
+            } else {
+                out.push(crate::HostRequest { id, op, params });
+            }
+        }
+        self.refresh_status_cache();
+        out
+    }
+
+    /// Settle one pending host request and re-render.
+    /// Returns (settled, new tree, error): settled is false
+    /// for an unknown id (stale/already settled — a no-op,
+    /// never an error). Script-scope timeouts during the
+    /// continuation follow the click/tick recovery (#216).
+    fn deliver(
+        &mut self,
+        id: u64,
+        result: Result<String, String>,
+    ) -> (bool, Option<UiNode>, Option<String>) {
+        if self.poisoned.is_some() {
+            return (false, None, None);
+        }
+        self.begin_entry(TICK_BUDGET);
+        let (ok, payload) = match &result {
+            Ok(json) => (true, json.clone()),
+            Err(e) => (false, e.clone()),
+        };
+        let arg = serde_json::to_string(&payload)
+            .unwrap_or_else(|_| "\"\"".into());
+        let settled = match self.eval_string(&format!(
+            "String(globalThis.__rtui_deliver({id}, {ok}, {arg}))"
+        )) {
+            Ok(s) => s == "true",
+            Err(e) => {
+                if self.script_timeout.get() {
+                    self.recover_script_timeout();
+                    true
+                } else {
+                    self.poison_if_fatal(&e);
+                    return (false, None, Some(e));
+                }
+            }
+        };
+        if !settled {
+            self.refresh_status_cache();
+            return (false, None, None);
+        }
+        let mut script_timeout_seen = false;
+        if self.recover_script_timeout() {
+            script_timeout_seen = true;
+        }
+        let _ = self.pump_jobs();
+        if self.recover_script_timeout() {
+            script_timeout_seen = true;
+            let _ = self.pump_jobs();
+            if self.recover_script_timeout() {
+                script_timeout_seen = true;
+            }
+        }
+        match self.extract() {
+            Ok((node, kind, _pending)) => {
+                if kind != ModKind::Pending {
+                    self.kind = kind;
+                }
+                self.refresh_status_cache();
+                (true, node, None)
+            }
+            Err(e) => {
+                if !script_timeout_seen {
+                    self.script_timeout.set(false);
+                }
+                self.poison_if_fatal(&e);
+                self.refresh_status_cache();
+                (true, None, Some(e))
+            }
+        }
     }
 
     /// Swap the `herdr` snapshot and re-render, preserving module
@@ -2802,6 +3050,14 @@ pub struct ModWatcher {
     /// is only a display label), so a bare binary with no mods/
     /// beside it still starts instead of erroring.
     embedded: Option<&'static str>,
+    /// A host dispatcher drains async requests for this
+    /// watcher (TUI only; see `herdr.hc`).
+    host_requests: bool,
+    /// Session generation: bumps on every successful reload
+    /// (new JS session). Hosts tag dispatched requests with
+    /// it and drop deliveries whose generation no longer
+    /// matches (hot reload / mod switch / overlay close).
+    generation: u64,
     #[cfg(feature = "quickjs")]
     session: Option<ModSession>,
     semantic: Option<crate::SemanticMod>,
@@ -2816,7 +3072,27 @@ impl ModWatcher {
     }
 
     pub fn new_with(path: PathBuf, data: HerdrData) -> Result<Self, String> {
-        let loaded = load_mod_tracked(&path, &data)?;
+        Self::new_with_requests(path, data, false)
+    }
+
+    /// Watcher whose async host requests (`herdr.hc`) will be
+    /// drained + delivered by the host (the TUI dispatcher).
+    pub fn new_with_host_requests(
+        path: PathBuf,
+        data: HerdrData,
+    ) -> Result<Self, String> {
+        Self::new_with_requests(path, data, true)
+    }
+
+    fn new_with_requests(
+        path: PathBuf,
+        data: HerdrData,
+        host_requests: bool,
+    ) -> Result<Self, String> {
+        let src = std::fs::read_to_string(&path)
+            .map_err(|e| format!("mod: cannot read {}: {e}", path.display()))?;
+        let loaded =
+            load_session_tracked_requests(&src, &data, Some(&path), host_requests)?;
         Ok(ModWatcher {
             seen: watch_list(&path, &loaded.deps),
             path,
@@ -2827,6 +3103,8 @@ impl ModWatcher {
             kind: loaded.kind,
             hotkeys: loaded.hotkeys,
             embedded: None,
+            host_requests,
+            generation: 1,
             #[cfg(feature = "quickjs")]
             session: loaded.session,
             semantic: loaded.semantic,
@@ -2843,7 +3121,26 @@ impl ModWatcher {
         src: &'static str,
         data: HerdrData,
     ) -> Result<Self, String> {
-        let loaded = load_session_tracked(src, &data, None)?;
+        Self::new_embedded_requests(label, src, data, false)
+    }
+
+    /// Embedded watcher with a host request dispatcher (TUI).
+    pub fn new_embedded_host_requests(
+        label: PathBuf,
+        src: &'static str,
+        data: HerdrData,
+    ) -> Result<Self, String> {
+        Self::new_embedded_requests(label, src, data, true)
+    }
+
+    fn new_embedded_requests(
+        label: PathBuf,
+        src: &'static str,
+        data: HerdrData,
+        host_requests: bool,
+    ) -> Result<Self, String> {
+        let loaded =
+            load_session_tracked_requests(src, &data, None, host_requests)?;
         Ok(ModWatcher {
             seen: Vec::new(),
             path: label,
@@ -2854,6 +3151,8 @@ impl ModWatcher {
             kind: loaded.kind,
             hotkeys: loaded.hotkeys,
             embedded: Some(src),
+            host_requests,
+            generation: 1,
             #[cfg(feature = "quickjs")]
             session: loaded.session,
             semantic: loaded.semantic,
@@ -2995,6 +3294,67 @@ impl ModWatcher {
         Vec::new()
     }
 
+    /// Session generation for tagging dispatched host
+    /// requests; a delivery for an older generation is stale
+    /// (session replaced) and must be dropped by the host.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Outstanding async host requests in this session.
+    pub fn pending_requests(&self) -> usize {
+        #[cfg(feature = "quickjs")]
+        {
+            self.session
+                .as_ref()
+                .map(|s| s.pending_requests)
+                .unwrap_or(0)
+        }
+        #[cfg(not(feature = "quickjs"))]
+        {
+            0
+        }
+    }
+
+    /// Drain async host requests queued by the mod
+    /// (`herdr.hc`). The host executes them off-thread and
+    /// settles each with [`ModWatcher::deliver`], tagged by
+    /// [`ModWatcher::generation`].
+    pub fn take_requests(&mut self) -> Vec<crate::HostRequest> {
+        #[cfg(feature = "quickjs")]
+        if let Some(session) = &mut self.session {
+            return session.take_requests();
+        }
+        Vec::new()
+    }
+
+    /// Settle one host request: `Ok(json)` resolves the JS
+    /// promise with the parsed value, `Err(msg)` rejects it.
+    /// Returns true if a pending promise settled; unknown /
+    /// stale ids are a no-op (false). Tree updates in place.
+    pub fn deliver(
+        &mut self,
+        id: u64,
+        result: Result<String, String>,
+    ) -> bool {
+        #[cfg(feature = "quickjs")]
+        if let Some(session) = &mut self.session {
+            let (settled, node, error) = session.deliver(id, result);
+            if settled {
+                self.kind = session.kind;
+                if let Some(node) = node {
+                    self.node = node;
+                }
+                if error.is_some() {
+                    self.last_error = error;
+                }
+            }
+            return settled;
+        }
+        let _ = (id, result);
+        false
+    }
+
     /// Hot-reload if a watched file changed, else tick timers
     /// with real elapsed time. Returns true if the tree changed
     /// (reloaded or re-rendered).
@@ -3038,7 +3398,10 @@ impl ModWatcher {
             let Some(session) = &mut self.session else {
                 return false;
             };
-            if session.timers == 0 && session.module_done {
+            if session.timers == 0
+                && session.pending_requests == 0
+                && session.module_done
+            {
                 // Still advance the clock so later-scheduled
                 // timers (e.g. from set_data render) are relative
                 // to now, but skip JS entry when nothing can fire
@@ -3077,8 +3440,24 @@ impl ModWatcher {
 
     fn reload(&mut self) -> bool {
         let result = match self.embedded {
-            Some(src) => load_session_tracked(src, &self.data, None),
-            None => load_mod_tracked(&self.path, &self.data),
+            Some(src) => load_session_tracked_requests(
+                src,
+                &self.data,
+                None,
+                self.host_requests,
+            ),
+            None => match std::fs::read_to_string(&self.path) {
+                Ok(src) => load_session_tracked_requests(
+                    &src,
+                    &self.data,
+                    Some(&self.path),
+                    self.host_requests,
+                ),
+                Err(e) => Err(format!(
+                    "mod: cannot read {}: {e}",
+                    self.path.display()
+                )),
+            },
         };
         match result {
             Ok(loaded) => {
@@ -3092,6 +3471,10 @@ impl ModWatcher {
                 self.semantic = loaded.semantic;
                 self.adapter_warnings = loaded.adapter_warnings;
                 self.reloads += 1;
+                // New JS session: in-flight host requests for
+                // the old one are stale; hosts drop their
+                // deliveries by generation.
+                self.generation = self.generation.wrapping_add(1);
                 self.last_error = None;
                 if self.embedded.is_none() {
                     self.seen = watch_list(&self.path, &loaded.deps);
@@ -3163,6 +3546,7 @@ mod tests {
             &HerdrData::default(),
             None,
             true,
+            false,
         )
         .unwrap();
         assert_eq!(loaded.kind, ModKind::Render);
@@ -3179,6 +3563,7 @@ mod tests {
             &HerdrData::default(),
             None,
             true,
+            false,
         )
         .is_err());
     }
@@ -3389,6 +3774,143 @@ mod tests {
         assert_eq!(
             w.take_effects(),
             vec![crate::HostEffect::CloseOverlay("overlay-9".into())]
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn host_requests_deliver_settles_and_rejects_clearly() {
+        // Async plumbing: herdr.hc queues a request, host
+        // drains + delivers, promise settles and re-renders.
+        // Demo/no-dispatcher and non-allowlisted methods
+        // reject clearly; notify queues without a gesture.
+        let dir = temp_dir("host-requests");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, concat!(
+            "import { action, hc, notify } from \"herdr\";\n",
+            "import { text, button } from \"ratatui-shell\";\n",
+            "let log = 'idle';\n",
+            "notify({title: 'load', body: 'no gesture needed'});\n",
+            "action(\"go\", async () => {\n",
+            "  try {\n",
+            "    const r = await hc(\"terminal.list\", {});\n",
+            "    log = 'listed=' + r.terminals.length;\n",
+            "  } catch (e) { log = 'err=' + e.message; }\n",
+            "});\n",
+            "action(\"bad\", async () => {\n",
+            "  try { await hc(\"machine.exec\", {}); log = 'bad-allowed'; }\n",
+            "  catch (e) { log = 'bad=' + e.message; }\n",
+            "});\n",
+            "export default () => text(log);\n",
+        )).unwrap();
+        let live = HerdrData {
+            live: true,
+            source: "hc connected (test)".into(),
+            ..Default::default()
+        };
+        // No dispatcher (check/snapshot shape): clear reject.
+        let mut w = ModWatcher::new_with(p.clone(), live.clone()).unwrap();
+        assert!(w.click("go"));
+        w.tick_after(Duration::from_millis(10));
+        assert!(
+            w.node.text.as_deref().unwrap()
+                .contains("not available in demo/snapshot/check"),
+            "{:?}", w.node.text
+        );
+        assert!(w.take_requests().is_empty());
+        // Notify queued at load without a gesture.
+        assert_eq!(w.take_effects(), vec![
+            crate::HostEffect::Notify {
+                title: "load".into(),
+                body: "no gesture needed".into(),
+            },
+        ]);
+
+        // With dispatcher + live: queue, drain, deliver, settle.
+        let mut w =
+            ModWatcher::new_with_host_requests(p.clone(), live).unwrap();
+        let _ = w.take_effects();
+        assert!(w.click("go"));
+        let reqs = w.take_requests();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert_eq!(reqs[0].op, "hc");
+        assert!(reqs[0].params.contains("terminal.list"), "{}", reqs[0].params);
+        assert_eq!(w.pending_requests(), 1);
+        // Unknown id: no-op, promise untouched.
+        assert!(!w.deliver(9999, Ok("{}".into())));
+        assert_eq!(w.pending_requests(), 1);
+        assert!(w.deliver(
+            reqs[0].id,
+            Ok("{\"terminals\":[{\"address\":\"t1\"}]}".into()),
+        ));
+        assert_eq!(w.pending_requests(), 0);
+        assert_eq!(w.node.text.as_deref(), Some("listed=1"));
+        // Settling twice is a no-op.
+        assert!(!w.deliver(reqs[0].id, Ok("{}".into())));
+        // Non-allowlisted method rejects in JS, queues nothing.
+        assert!(w.click("bad"));
+        w.tick_after(Duration::from_millis(10));
+        assert!(
+            w.node.text.as_deref().unwrap().contains("not allowed"),
+            "{:?}", w.node.text
+        );
+        assert!(w.take_requests().is_empty());
+
+        // Demo data with dispatcher: still a clear reject.
+        let demo = HerdrData {
+            live: false,
+            source: "demo data (test)".into(),
+            ..Default::default()
+        };
+        let mut w = ModWatcher::new_with_host_requests(p, demo).unwrap();
+        assert!(w.click("go"));
+        w.tick_after(Duration::from_millis(10));
+        assert!(
+            w.node.text.as_deref().unwrap()
+                .contains("not available in demo (no live hc)"),
+            "{:?}", w.node.text
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn host_request_pending_cap_rejects() {
+        // 64 outstanding max; the 65th rejects immediately
+        // instead of queueing without bound.
+        let dir = temp_dir("host-request-cap");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, concat!(
+            "import { action, hc } from \"herdr\";\n",
+            "import { text } from \"ratatui-shell\";\n",
+            "let log = 'idle';\n",
+            "action(\"flood\", async () => {\n",
+            "  let queued = 0, rejected = '';\n",
+            "  for (let i = 0; i < 70; i++) {\n",
+            "    hc(\"terminal.list\", {}).then(\n",
+            "      () => {}, (e) => { rejected = e.message; });\n",
+            "    queued++;\n",
+            "  }\n",
+            "  await sleep(0);\n",
+            "  log = 'tried=' + queued + ' rejected=' + rejected;\n",
+            "});\n",
+            "export default () => text(log);\n",
+        )).unwrap();
+        let live = HerdrData {
+            live: true,
+            source: "hc connected (test)".into(),
+            ..Default::default()
+        };
+        let mut w = ModWatcher::new_with_host_requests(p, live).unwrap();
+        assert!(w.click("flood"));
+        w.tick_after(Duration::from_millis(60));
+        assert_eq!(w.take_requests().len(), 64);
+        assert_eq!(w.pending_requests(), 64);
+        assert!(
+            w.node.text.as_deref().unwrap()
+                .contains("too many host requests outstanding"),
+            "{:?}", w.node.text
         );
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -4572,8 +5094,16 @@ mod tests {
         .unwrap();
         assert!(format!("{n:?}").contains("pending")
             || format!("{n:?}").contains("not supported"), "{n:?}");
+        // notify queues without a gesture now (returns true);
+        // genuinely unsupported sync APIs still throw.
+        let n = parse_mod_source(
+            "import { notify } from \"herdr\";\n\
+             export default text(String(notify({title: 'x'})));",
+        )
+        .unwrap();
+        assert_eq!(n.text.as_deref(), Some("true"));
         let e = parse_mod_source(
-            "import { notify } from \"herdr\"; notify('x'); export default text('x');",
+            "import { knownAgents } from \"herdr\"; knownAgents(); export default text('x');",
         )
         .unwrap_err();
         assert!(e.contains("not supported"), "{e}");
