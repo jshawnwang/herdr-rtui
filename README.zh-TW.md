@@ -27,21 +27,21 @@ not supported；不會有東西被默默丟棄）。除了 UI／渲染層之外�
 [docs/project-goal.md](docs/project-goal.md)（英文）。
 
 <p align="center">
-  <a href="https://shawn111.github.io/herdr-rtui/index.zh-TW.html"><b>專案頁面</b></a> ·
-  <a href="https://shawn111.github.io/herdr-rtui/try.html"><b>在瀏覽器試用（英文）</b></a> ·
-  <a href="https://shawn111.github.io/herdr-rtui/gallery.html"><b>Mod 畫廊（英文）</b></a> ·
+  <a href="https://jshawnwang.github.io/herdr-rtui/index.zh-TW.html"><b>專案頁面</b></a> ·
+  <a href="https://jshawnwang.github.io/herdr-rtui/try.html"><b>在瀏覽器試用（英文）</b></a> ·
+  <a href="https://jshawnwang.github.io/herdr-rtui/gallery.html"><b>Mod 畫廊（英文）</b></a> ·
   <a href="docs/user-guide.md"><b>使用者指南（英文）</b></a> ·
-  <a href="https://github.com/shawn111/herdr-rtui/releases"><b>Releases／下載</b></a>
+  <a href="https://github.com/jshawnwang/herdr-rtui/releases"><b>Releases／下載</b></a>
 </p>
 
-- **專案頁面：** <https://shawn111.github.io/herdr-rtui/>（英文）／
-  <https://shawn111.github.io/herdr-rtui/index.zh-TW.html>（繁體中文）——
+- **專案頁面：** <https://jshawnwang.github.io/herdr-rtui/>（英文）／
+  <https://jshawnwang.github.io/herdr-rtui/index.zh-TW.html>（繁體中文）——
   總覽、預覽與安裝選項。
-- **Mod 畫廊（英文）：** <https://shawn111.github.io/herdr-rtui/gallery.html> ——
+- **Mod 畫廊（英文）：** <https://jshawnwang.github.io/herdr-rtui/gallery.html> ——
   每個 mod 都以真實的 `--snapshot` 預覽，並附執行指令。
 - **使用者指南：** [docs/user-guide.md](docs/user-guide.md) —— 逐步說明
   安裝、設定、按鍵／滑鼠、mods、版面與疑難排解（目前為英文）。
-- **Releases：** <https://github.com/shawn111/herdr-rtui/releases> ——
+- **Releases：** <https://github.com/jshawnwang/herdr-rtui/releases> ——
   Linux、macOS、Windows 與 Termux/Android 的預先編譯封存檔，
   附 `SHA256SUMS.txt`。
 
@@ -53,7 +53,7 @@ not supported；不會有東西被默默丟棄）。除了 UI／渲染層之外�
 
 **文件：** [使用者指南](docs/user-guide.md)（安裝、設定、按鍵、
 mods、疑難排解）·
-[畫廊](https://shawn111.github.io/herdr-rtui/gallery.html)
+[畫廊](https://jshawnwang.github.io/herdr-rtui/gallery.html)
 （每個 mod 都以真實 snapshot 預覽，包含六種版面預設：
 Herdr / Terminals / Code / Board / Pasture / 1998）·
 agent skill：`herdr-rtui --skill`
@@ -163,7 +163,7 @@ macOS Apple Silicon + Intel、Windows x86_64。`convert-mod` 也會一併
 ### 下載
 
 預先編譯封存檔在
-[releases 頁面](https://github.com/shawn111/herdr-rtui/releases)
+[releases 頁面](https://github.com/jshawnwang/herdr-rtui/releases)
 （每個都包含 `herdr-rtui`、`convert-mod`、README、CHANGELOG
 與 `mods/`；用 `SHA256SUMS.txt` 驗證）：
 
@@ -180,8 +180,8 @@ Dev 建置（僅 Linux x86_64 musl，每次合併到 `main` 自動重建，
 滾動式 `dev` prerelease——不是正式版，不需登入 GitHub）：
 
 ```sh
-wget https://github.com/shawn111/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-wget https://github.com/shawn111/herdr-rtui/releases/download/dev/SHA256SUMS.txt
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
 ./herdr-rtui-v*/herdr-rtui --version   # 例如 herdr-rtui 0.2.10-pr111-12122229
@@ -208,7 +208,7 @@ Android 封存檔以 NDK 交叉編譯（bionic，API 24+），自 v0.2.0
 
 ```sh
 pkg install git
-git clone https://github.com/shawn111/herdr-rtui
+git clone https://github.com/jshawnwang/herdr-rtui
 cd herdr-rtui
 sh scripts/install-termux.sh   # pkg rust+clang, build, install to $PREFIX/bin
 herdr-rtui --demo
@@ -857,7 +857,7 @@ built also support mod but just for ratatui"、"I like 1+3"、
   mods、含清楚標示 demo fallback 的 hc adapter、以及
   unit tests。
 - 我說 "create a repo for it"——公開。GitHub connector
-  建不了它（403），所以透過我的瀏覽器以 shawn111 建立，
+  建不了它（403），所以透過我的瀏覽器以 jshawnwang 建立，
   檔案也以同樣方式逐目錄上傳，因為 connector push 也被
   擋。連 `.gitignore` 都得在 web editor 重建。那一切
   都不乾淨；反正它能用。
@@ -882,7 +882,7 @@ herd invite，不是人），堅持測試與 snapshot，讓它必須
 它還不是的：用真實 `hc` 測試過。那是下一步，可能會
 打破 adapter 的假設。Vibe 把它做出來；驗證會讓它成真。
 
-— Shawn (shawn111), 2026-12-11
+— Shawn (jshawnwang), 2026-12-11
 
 更新：之後它用真實 upstream `hc` 0.1.23 測試（issue
 #3）、以 v0.1.0 發布，並成長到 v0.2.9——見 changelog。

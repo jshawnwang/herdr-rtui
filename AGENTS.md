@@ -29,7 +29,7 @@ Merge rule: **squash merge, CI green, PR references the issue**
 
 ## Working with the human
 
-The owner (shawn111) works with agents in the browser, logged in.
+The owner (jshawnwang) works with agents in the browser, logged in.
 For hr repo work, just run it — do not ask for approval first:
 
 - **Muse details:** side-chat use (separate topics, no forced
@@ -62,7 +62,7 @@ English and stale in 中文 is still shipped wrong. The pairs:
 
 - `README.md` <-> `README.zh-TW.md` (the GitHub repo page)
 - `docs/index.html` <-> `docs/index.zh-TW.html` (the GitHub Pages
-  project page, live at <https://shawn111.github.io/herdr-rtui/>)
+  project page, live at <https://jshawnwang.github.io/herdr-rtui/>)
 
 Rules, every docs change:
 
