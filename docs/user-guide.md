@@ -830,7 +830,8 @@ Host modules:
 - `"herdr"` — `terminals()`, `machines()`, `source()`, `live()`,
   `selected()`, `focused()`, `changelog()`, `action(name, fn)`,
   `workdir()`, `files(dir?)`, `readFile(path)`, `gitStatus()`,
-  `gitDiff(path?)`,
+  `gitDiff(path?)`, `hc(method, params, {timeoutMs})`,
+  `notify({title, body})`,
   plus compat `agents()`, `spaces()`,
   `panes()`, `props()`, `theme()`, `platform()` (`"rtui"`),
   `hotkey(key, action)`. `changelog()` returns the embedded
@@ -851,7 +852,30 @@ Host modules:
   rejected), git runs only fixed `status`/`diff` commands with
   a timeout, and mods still cannot exec or write. Compat
   `readTextFile(path)` resolves through the same guard;
-  `watchFolder` remains unsupported. Data is the host's current hc snapshot,
+  `watchFolder` remains unsupported. `hc()` is a typed,
+  allowlisted async binding: only `terminal.run`
+  (`{argv}` xor `{line}`, optional `cwd`/`env`/`labels`/
+  `parent`), `terminal.wait` (`{terminal}`), `terminal.read`
+  (`{terminal, lines?}` ≤1000), and `terminal.list` (`{}`)
+  are sent — unknown params and every other method
+  (including unverified `machine.exec` / `network.invite.*` /
+  `terminal.run` on another machine) reject clearly, never
+  forwarded on a guess. Requests run off-thread on a bounded
+  dispatcher (8 workers, 64 outstanding; excess rejects),
+  with per-method timeout caps (list 5 s, read 2 s default /
+  5 s max, run 15 s, wait 60 s default / 300 s max;
+  `timeoutMs` may ask for less, more is clamped) and a
+  256 KiB serialized-result cap (oversize rejects, never
+  silently truncates). In demo, `--check`, and `--snapshot`
+  there is no dispatcher, so `hc()` rejects with that reason
+  instead of hanging — render an idle state synchronously.
+  Deliveries for a hot-reloaded/switched/closed session are
+  dropped. Generic `exec`/`run` stay denied. `notify()`
+  queues without a click gesture (async completions can
+  notify), returns `false` only when its queue is full, and
+  the host shows it in the status bar with bell/OSC 9,
+  rate-limited to 1 per 2 s with extras coalesced and
+  counted on the next shown notification. Data is the host's current hc snapshot,
   refreshed on load, hot reload, selection/focus change, output
   polls, live events, and manual refresh. `terminals()` entries:
   `{label, detail, address, output, cwd}` (`cwd` null when the
@@ -935,8 +959,8 @@ Bounds: max 64 timers, intervals ≥ 50 ms, missed beats skipped, JS
 entries interrupt-bounded — a runaway mod keeps the last good tree and
 reports in the status bar. Hot reload resets state/timers.
 `--check`/`--snapshot` evaluate once and never wait for timers.
-No fetch/async hc calls — timers/promises only (file/git bindings
-above are synchronous, bounded host reads). Standard modules
+No fetch; async host calls are the typed `hc()` binding above
+(file/git bindings are synchronous, bounded host reads). Standard modules
 `buffer`/`crypto`/`path`/`url`/`zlib` are real LLRT modules via
 `quickjs-jit-stdlib`, the same facade and pinned revs upstream
 herdr-app uses (`node:` spellings resolve to the same modules);
@@ -955,9 +979,11 @@ mouse-move/key/scroll handlers) are no-ops — degrade, never crash.
 snapshot; `props()` is `{}` for the dock mod and the spec props
 plus `overlay` id for an overlay mod; `theme()` is a fixed rtui
 palette with herdr-app token names; `platform()` returns `"rtui"`
-so mods can branch. Host APIs with no equivalent (`exec`, `hc`,
-`run`, `notify`, file pickers/IO, `nextCommand`, `watchFolder`,
-`terminalRows`) throw a clear "not supported in herdr-rtui" error.
+so mods can branch. `hc()`/`notify()` work within the typed
+limits above (convert-mod reports them Approximated). Host
+APIs with no equivalent (`exec`, `run`, file pickers/IO,
+`nextCommand`, `watchFolder`, `terminalRows`) throw a clear
+"not supported in herdr-rtui" error.
 
 Mod overlays (#192) follow upstream `openOverlay` semantics in
 cells. Kinds: `dialog` (centered, dims the frame, Esc closes,
@@ -1005,7 +1031,7 @@ suggested replacement where one exists:
 - **Converted** — rewritten (gpui imports → `"ratatui-shell"`)
 - **Approximated** — pixel→cell styles, synthesized agents/spaces, …
 - **Not supported** — no rtui equivalent (`.rounded()`, `.hover()`,
-  `exec()`, `notify()`, …)
+  `exec()`, …)
 
 Nothing is silently dropped: unsupported chain links are removed and
 unsupported statements commented out, both marked `TODO(convert-mod)`,
@@ -1226,7 +1252,8 @@ Numbered walkthroughs for each feature above. Demo mode needs no
    the clock/counter tick (render function + `setInterval`).
 2. In your own mod: `export default function render() { ... }` plus
    `setTimeout`/`setInterval`/`sleep(ms)`; top-level `await` works.
-3. Limits: ≤64 timers, intervals ≥50 ms, no fetch/async host APIs.
+3. Limits: ≤64 timers, intervals ≥50 ms, no fetch; async host
+   calls via typed `hc()` (allowlist + caps, live TUI only).
 
 ### #5 Compat
 1. Run `herdr-rtui --demo --mod mods/example-compat/mod.js` — a
