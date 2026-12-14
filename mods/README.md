@@ -23,8 +23,9 @@ also installs in herdr-app (copy the directory to
   (calls are guarded, but a missing named export can fail
   module linking in herdr-app), relative `./lib/` imports
   are unverified there, `notify`/config file-read are
-  feature-detected, and `spawn`/`wait`/`llm` throw a clear
-  not-yet error in both clients.
+  feature-detected, and `spawn`/`wait`/`llm` need typed
+  host bindings herdr-app does not provide yet (clear
+  errors there, never faked).
 - **no (rtui-only)** — imports `ratatui-shell` and/or rtui
   host bindings (`live()`/`source()`, `pty_pane`, `canvas()`,
   `files()`/`gitDiff()`, `changelog()`, `helpSections()`,
@@ -50,7 +51,7 @@ Edit a mod file while herdr-rtui runs and it hot-reloads.
 | [paint-clock](paint-clock/mod.js) | Analog clock written the herdr-app way (`PathBuilder` + `window.paint_path`, per-hand colors + digital time): installs in both herdr-app (copy to `~/.config/herdr-app/mods/paint-clock/`, rename `mod.js` to `main.js`) and herdr-rtui (braille letterbox approximation) — the second clock version next to `braille-clock`'s text-braille overlay | yes\* | `--mod mods/paint-clock/mod.js` |
 | [example-canvas](example-canvas/mod.js) | Canvas shapes: `canvas()` line/circle/rect/points in braille, per-shape color (rtui extension, not GPUI API) — the beautiful path: declarative, finer control in cells | no (rtui-only) | `--mod mods/example-canvas/mod.js` |
 | [example-paint](example-paint/mod.js) | GPUI painting: `PathBuilder` fill/stroke + `window.paint_path` auto-routed to braille — the convenient path: upstream-shaped, herdr-app mods port unchanged | yes\* | `--mod mods/example-paint/mod.js` |
-| [herdr-cm](herdr-cm/mod.js) | Codemode-style orchestration mod: job panel, plain live/demo + config status, example script via restricted `tools` object on the vendored pi-codemode runner; same package intended for herdr-app (rename `mod.js` to `main.js`), spawn/wait/inspect via typed `hc` binding when live, llm still pending, see `docs/herdr-cm.md` | partial | `--mod mods/herdr-cm/mod.js` |
+| [herdr-cm](herdr-cm/mod.js) | Codemode-style orchestration mod: job panel, plain live/demo + config status, example script via restricted `tools` object on the vendored pi-codemode runner; same package intended for herdr-app (rename `mod.js` to `main.js`), spawn/wait/inspect via typed `hc` binding and `tools.llm.*` via typed `herdr.llmComplete` when live/configured, see `docs/herdr-cm.md` | partial | `--mod mods/herdr-cm/mod.js` |
 | [example-agents](example-agents/mod.js) | Agents dashboard: `agents()`, status counts + theme colors, table | no (rtui-only) | `--mod mods/example-agents/mod.js` |
 | [example-monitor](example-monitor/mod.js) | Selected-terminal monitor: `pty_pane`, `selected()`/`focused()`, mod hotkeys | no (rtui-only) | `--mod mods/example-monitor/mod.js` |
 | [example-help](example-help/mod.js) | Keybinding help panel rendered from host `helpSections()` (configured prefix, no hard-coded keys) | no (rtui-only) | `--mod mods/example-help/mod.js` |
