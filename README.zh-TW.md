@@ -730,9 +730,7 @@ Settings 也接受 `"start_focus": "pane"|"sidebar"` 與
 關閉分割 pane，否則關閉分頁——不會關閉 mod dock
 （`prefix+m` → None 才關閉 mod；終端機繼續運行）——即時模式透過 `hc run --bg`
 啟動 shell、選取並聚焦它，分割保留前一個終端機可見（點擊任一
-pane 選取；最多兩個 pane——分割時分頁標籤顯示 `·2p`，再分割會被
-拒絕並顯示訊息，指出原本會被藏起來的終端機，絕不默默取代它：
-先用 `Ctrl+B x` 關閉分割，或在側邊欄選取該終端機）；demo 模式
+pane 選取；最多兩個 pane——分割時分頁標籤顯示 `·2p`，再分割會被拒絕並指出原本會被藏起來的終端機，絕不默默取代（先用 `Ctrl+B x` 關閉分割，或在側邊欄選取該終端機）；選取 split 外的 terminal 會單獨顯示它，typing target 永遠可見，status pill 在每個狀態都會標明（`Sidebar t1`、`Locked t2`）；`prefix+Tab`／plain Tab 與 `prefix+Esc`／Esc 會退出 zoom；`prefix+hjkl` 在 zoom 內切換 split pane）；demo 模式
 加上標示 demo 的 pane。新 pane 按鍵與 `prefix+?` 也是內建的，
 所以預設 mod 下就能用（優先序：使用者 keys.json > core
 prefix table > mod hotkeys；mod 綁定 core chord 會被 shadow
