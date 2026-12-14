@@ -1570,12 +1570,23 @@ impl App {
     fn focused(&self) -> bool {
         self.focus_pane == FocusPane::Pane
     }
+    /// Zoom shows exactly one surface; focus must never sit
+    /// on an invisible one. Tab/Esc focus moves off the
+    /// zoomed surface exit zoom instead of focusing a hidden
+    /// Sidebar/Mod/Pane. (prefix+hjkl switches the zoomed
+    /// split pane in place and never reaches here.)
+    fn reconcile_zoom(&mut self) {
+        if self.zoom.is_some_and(|z| z != self.focus_pane) {
+            self.zoom = None;
+        }
+    }
     /// Enter: jump straight to the selected terminal's pane.
     fn focus(&mut self, count: usize) -> bool {
         if count == 0 || self.focused() {
             return false;
         }
         self.focus_pane = FocusPane::Pane;
+        self.reconcile_zoom();
         true
     }
     /// Esc: back to the sidebar (or the mod pane when the
@@ -1675,6 +1686,7 @@ impl App {
         };
         let changed = next != self.focus_pane;
         self.focus_pane = next;
+        self.reconcile_zoom();
         changed
     }
     fn unfocus_to(&mut self, sidebar_visible: bool, mod_shown: bool) -> bool {
@@ -1687,6 +1699,7 @@ impl App {
         };
         let was = self.focus_pane != target;
         self.focus_pane = target;
+        self.reconcile_zoom();
         was
     }
     /// Tab / Shift-Tab: cycle the visible regions in order
@@ -1728,6 +1741,7 @@ impl App {
             None => regions[0],
         };
         self.focus_pane = next;
+        self.reconcile_zoom();
     }
     fn cursor_byte(&self) -> usize {
         self.input
@@ -2728,6 +2742,33 @@ fn demo_new_terminal(snap: &mut hc::Snapshot) -> usize {
     snap.terminals.len() - 1
 }
 
+/// Split panes actually on screen, as terminal indices.
+/// Invariant: the typing target (selected terminal) is
+/// always visible. If selection moved outside the split
+/// (sidebar select, tab switch), the selected terminal
+/// takes the whole output area and the split state is
+/// kept for when selection returns to a split member —
+/// typing must never go to an invisible terminal. Zooming
+/// the Pane likewise shows only the focused (selected)
+/// terminal, not the whole split area.
+fn visible_split(
+    app: &App,
+    snap: &hc::Snapshot,
+    output: ratatui::layout::Rect,
+) -> Option<(usize, usize, SplitDir)> {
+    if app.zoom == Some(FocusPane::Pane) {
+        return None;
+    }
+    let sp = app.split.as_ref()?;
+    let first = snap.terminals.iter().position(|t| t.address == sp.first)?;
+    let second = snap.terminals.iter().position(|t| t.address == sp.second)?;
+    (first != second
+        && (app.selected == first || app.selected == second)
+        && output.width >= 12
+        && output.height >= 6)
+        .then_some((first, second, sp.dir))
+}
+
 /// Sub-rects for a split terminal pane (#78), sharing the
 /// border line between them when bordered.
 fn split_rects(
@@ -2771,21 +2812,21 @@ fn split_click_index(
     x: u16,
     y: u16,
 ) -> Option<usize> {
-    let (output, split) = (geo.output?, app.split.as_ref()?);
+    let output = geo.output?;
+    let (first_i, second_i, dir) = visible_split(app, snap, output)?;
     let bordered = cfg.border_style.border_type().is_some();
-    let (first, second) = split_rects(output, split.dir, bordered);
+    let (first, second) = split_rects(output, dir, bordered);
     let inside = |r: ratatui::layout::Rect| {
         x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
     };
     // Second wins the shared border line.
-    let address = if inside(second) {
-        &split.second
+    if inside(second) {
+        Some(second_i)
     } else if inside(first) {
-        &split.first
+        Some(first_i)
     } else {
-        return None;
-    };
-    snap.terminals.iter().position(|t| &t.address == address)
+        None
+    }
 }
 
 /// Refresh the non-selected split pane's output too (#78).
@@ -5375,6 +5416,26 @@ fn split_refusal(
 /// pill, so a narrow bar truncates the static hints/count
 /// instead of the feedback the user just asked for (at
 /// 100 cols the old order cut `last tab …` to `last tab — pre…`).
+/// Status pill: mode + selected terminal in every state
+/// (Pane/Sidebar/Mod/Overlay/Locked/Prefix/Zoom), so the
+/// typing/selection target is named persistently, not
+/// only while typing. Compact: one short address token.
+fn mode_pill(label: &str, selected: Option<&str>) -> String {
+    match selected {
+        Some(addr) => format!("{label} {addr} "),
+        None => format!("{label} "),
+    }
+}
+
+/// Esc/unfocus feedback: name the zoom exit too, like Tab.
+fn unfocus_feedback(was_zoomed: bool, zoom_off: bool) -> String {
+    if was_zoomed && zoom_off {
+        "unfocus \u{00b7} zoom off".into()
+    } else {
+        "unfocus".into()
+    }
+}
+
 fn status_line_segments(
     mode: String,
     hints: String,
@@ -6078,14 +6139,10 @@ fn draw(
     if let Some(output_area) = geo.output {
         // One terminal pane, or two split sub-panes (#78):
         // previous + new, input in the selected one only.
-        let split_terms: Option<(usize, usize, SplitDir)> = app.split.as_ref().and_then(|sp| {
-            let first = snap.terminals.iter().position(|t| t.address == sp.first)?;
-            let second = snap.terminals.iter().position(|t| t.address == sp.second)?;
-            (first != second
-                && output_area.width >= 12
-                && output_area.height >= 6)
-                .then_some((first, second, sp.dir))
-        });
+        // Typing target always visible (see visible_split):
+        // selection outside the split, or Pane zoom, shows
+        // the selected terminal alone.
+        let split_terms = visible_split(app, snap, output_area);
         let panes: Vec<(ratatui::layout::Rect, Option<usize>)> = match split_terms {
             Some((first, second, dir)) => {
                 let (a, b) = split_rects(output_area, dir, bordered);
@@ -6262,17 +6319,25 @@ fn draw(
         // Short hint variants below 100 cols so hints + count
         // fit whole at 60/80 instead of truncating mid-chord.
         let narrow = geo.status_bar.width < 100;
+        // Typing target named persistently in the pill, not
+        // only in transient "sent to …" feedback.
+        let target = snap
+            .terminals
+            .get(app.selected)
+            .map(|t| t.address.as_str());
         let (mode, hints): (String, String) = if app.zoom.is_some() {
-            ("Zoom ".into(), format!(" {pretty} z back "))
+            (mode_pill("Zoom", target), format!(" {pretty} z back "))
         } else if app.locked && narrow {
-            ("Locked ".into(), " Ctrl+g unlock ".into())
+            (mode_pill("Locked", target), " Ctrl+g unlock ".into())
         } else if app.prefix_pending && narrow {
-            ("Prefix\u{2026} ".into(), " one key \u{00b7} Esc \u{00b7} ? help \u{00b7} q quit ".into())
+            (mode_pill("Prefix\u{2026}", target), " one key \u{00b7} Esc \u{00b7} ? \u{00b7} q quit ".into())
         } else if app.picker.is_some() && narrow {
-            ("Overlay ".into(), " j/k \u{00b7} Enter \u{00b7} Esc ".into())
+            (mode_pill("Overlay", target), " j/k \u{00b7} Enter \u{00b7} Esc ".into())
+        } else if app.help.is_some() && narrow {
+            (mode_pill("Overlay", target), " help \u{00b7} Esc close ".into())
         } else if app.focused() && narrow {
             (
-                "Pane ".into(),
+                mode_pill("Pane", target),
                 if snap.live {
                     format!(" Enter send \u{00b7} {pretty} ? help ")
                 } else {
@@ -6280,12 +6345,12 @@ fn draw(
                 },
             )
         } else if app.focus_pane == FocusPane::Mod && narrow && !app.locked && !app.prefix_pending {
-            ("Mod ".into(), format!(" Tab Pane \u{00b7} {pretty} hjkl \u{00b7} {pretty} ? "))
+            (mode_pill("Mod", target), format!(" Tab Pane \u{00b7} {pretty} hjkl \u{00b7} {pretty} ? "))
         } else if narrow && !app.locked && !app.prefix_pending && app.picker.is_none()
             && overlays.top_modal().is_none() && app.help.is_none() && !app.focused()
         {
             (
-                "Sidebar ".into(),
+                mode_pill("Sidebar", target),
                 if app.selected_machine.is_some() {
                     " j/k \u{00b7} Enter new \u{00b7} y \u{00b7} f \u{00b7} m ".to_string()
                 } else if geo.status_bar.width < 70 {
@@ -6304,23 +6369,23 @@ fn draw(
             )
         } else if app.locked {
             (
-                "Locked ".into(),
+                mode_pill("Locked", target),
                 " keys reserved for program · Ctrl+g unlock ".into(),
             )
         } else if app.prefix_pending {
             (
-                "Prefix… ".into(),
+                mode_pill("Prefix…", target),
                 format!(" {pretty} then one key · Esc back · ? help · q quit "),
             )
         } else if app.picker.is_some() {
-            ("Overlay ".into(), " mods · j/k move · Enter switch · Esc cancel ".into())
+            (mode_pill("Overlay", target), " mods · j/k move · Enter switch · Esc cancel ".into())
         } else if overlays.top_modal().is_some() {
-            ("Overlay ".into(), " mod overlay · Esc close ".into())
+            (mode_pill("Overlay", target), " mod overlay · Esc close ".into())
         } else if app.help.is_some() {
-            ("Overlay ".into(), " help · Esc/q/? close · j/k scroll ".into())
+            (mode_pill("Overlay", target), " help · Esc/q/? close · j/k scroll ".into())
         } else if app.focused() {
             (
-                "Pane ".into(),
+                mode_pill("Pane", target),
                 if snap.live {
                     format!(" Enter send · Tab/Esc program · {pretty} Tab focus · {pretty} ? help ")
                 } else {
@@ -6329,12 +6394,12 @@ fn draw(
             )
         } else if app.focus_pane == FocusPane::Mod {
             (
-                "Mod ".into(),
+                mode_pill("Mod", target),
                 format!(" Tab Pane · Shift-Tab Sidebar · {pretty} hjkl focus · {pretty} ? help "),
             )
         } else {
             (
-                "Sidebar ".into(),
+                mode_pill("Sidebar", target),
                 if app.selected_machine.is_some() {
                     " j/k machine · Enter new · y copy · f filter · m next ".to_string()
                 } else {
@@ -8157,11 +8222,17 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     }
                                 }
                                 config::Action::Unfocus => {
+                                    let was_zoomed = app.zoom.is_some();
                                     app.unfocus_to(args.cfg.sidebar_visible, layout.mod_shown());
+                                    last_action = Some(unfocus_feedback(
+                                        was_zoomed,
+                                        app.zoom.is_none(),
+                                    ));
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::FocusNext
                                 | config::Action::FocusPrev => {
+                                    let was_zoomed = app.zoom.is_some();
                                     app.cycle_focus_sidebar(
                                         action == config::Action::FocusNext,
                                         snap.terminals.len(),
@@ -8169,8 +8240,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         layout.mod_shown(),
                                     );
                                     last_action = Some(format!(
-                                        "focus {}",
-                                        app.focus_pane.label()
+                                        "focus {}{}",
+                                        app.focus_pane.label(),
+                                        if was_zoomed && app.zoom.is_none() {
+                                            " \u{00b7} zoom off"
+                                        } else {
+                                            ""
+                                        }
                                     ));
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
@@ -8184,6 +8260,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         config::Action::FocusUp => FocusDir::Up,
                                         _ => FocusDir::Right,
                                     };
+                                    let was_zoomed = app.zoom.is_some();
                                     // Split panes first: h/l (vertical
                                     // split) and j/k (horizontal) move
                                     // selection across the split.
@@ -8223,7 +8300,15 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         );
                                     }
                                     last_action = Some(if moved {
-                                        format!("focus {}", app.focus_pane.label())
+                                        format!(
+                                            "focus {}{}",
+                                            app.focus_pane.label(),
+                                            if was_zoomed && app.zoom.is_none() {
+                                                " \u{00b7} zoom off"
+                                            } else {
+                                                ""
+                                            }
+                                        )
                                     } else {
                                         format!("focus {} (no pane that way)", app.focus_pane.label())
                                     });
@@ -8908,18 +8993,30 @@ report_issue_effects(&args, &snap),
                         } else {
                             match key.code {
                                 KeyCode::Tab | KeyCode::BackTab => {
+                                    let was_zoomed = app.zoom.is_some();
                                     app.cycle_focus_sidebar(
                                         key.code == KeyCode::Tab,
                                         snap.terminals.len(),
                                         args.cfg.sidebar_visible,
                                         layout.mod_shown(),
                                     );
+                                    if was_zoomed && app.zoom.is_none() {
+                                        last_action = Some(format!(
+                                            "focus {} \u{00b7} zoom off",
+                                            app.focus_pane.label()
+                                        ));
+                                    }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 KeyCode::Esc
                                     if app.focus_pane == FocusPane::Mod =>
                                 {
+                                    let was_zoomed = app.zoom.is_some();
                                     app.unfocus_to(args.cfg.sidebar_visible, layout.mod_shown());
+                                    last_action = Some(unfocus_feedback(
+                                        was_zoomed,
+                                        app.zoom.is_none(),
+                                    ));
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 // #151: Esc is back/cancel only, never
@@ -9746,6 +9843,106 @@ mod tests {
         assert_eq!(config::builtin_prefix_action(
             &config::parse_chord("prefix+z").unwrap(), true, &Default::default()),
             Some(config::Action::ZoomToggle));
+    }
+    #[test]
+    fn typing_target_always_visible_and_zoom_single_pane() {
+        // Split shows t2/t3; selecting t1 (sidebar/tab) must
+        // not leave typing aimed at an invisible terminal:
+        // visible_split yields None so t1 renders alone,
+        // split state kept. Zooming Pane also yields None
+        // (focused terminal only, not the split area).
+        let snap = hc::demo_snapshot("test");
+        let area = ratatui::layout::Rect::new(0, 0, 97, 36);
+        let mut app = App {
+            selected: 1,
+            focus_pane: FocusPane::Pane,
+            split: Some(SplitPane {
+                dir: SplitDir::Vertical,
+                first: "t2".into(),
+                second: "t3".into(),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(visible_split(&app, &snap, area), Some((1, 2, SplitDir::Vertical)));
+        app.selected = 0;
+        assert_eq!(visible_split(&app, &snap, area), None);
+        assert!(app.split.is_some(), "split state kept for return");
+        app.selected = 2;
+        app.zoom = Some(FocusPane::Pane);
+        assert_eq!(visible_split(&app, &snap, area), None);
+        app.zoom = Some(FocusPane::Sidebar);
+        assert_eq!(visible_split(&app, &snap, area), Some((1, 2, SplitDir::Vertical)));
+    }
+    #[test]
+    fn pill_names_target_and_zoom_focus_never_invisible() {
+        // Every pill state names the selected terminal.
+        for label in ["Pane", "Sidebar", "Mod", "Overlay", "Locked", "Prefix\u{2026}", "Zoom"] {
+            assert_eq!(mode_pill(label, Some("t2")), format!("{label} t2 "));
+        }
+        assert_eq!(mode_pill("Sidebar", None), "Sidebar ");
+        // 60-col budget: longest narrow pill + hints + count
+        // still fit the 56-cell segment budget whole.
+        let segs = fit_status_segments(
+            status_line_segments(
+                mode_pill("Sidebar", Some("t1")),
+                " Tab Pane \u{00b7} j/k \u{00b7} Ctrl+B ? ".into(),
+                "\u{2502} 3 terminals ".into(),
+                "\u{2502} detail".into(),
+                false,
+            ),
+            56,
+        );
+        assert_eq!(segs[0].0, "Sidebar t1 ");
+        assert!(segs.iter().any(|(t, _)| t.contains("3 terminals")), "{segs:?}");
+        // Zoom Pane + prefix+Tab cycle: focus lands on the
+        // (previously invisible) Sidebar and zoom exits.
+        let mut app = App {
+            focus_pane: FocusPane::Pane,
+            zoom: Some(FocusPane::Pane),
+            ..Default::default()
+        };
+        app.cycle_focus_sidebar(true, 3, true, false);
+        assert_eq!(app.focus_pane, FocusPane::Sidebar);
+        assert_eq!(app.zoom, None);
+        // Spatial focus off a zoomed Pane likewise exits zoom.
+        let mut app = App {
+            focus_pane: FocusPane::Pane,
+            zoom: Some(FocusPane::Pane),
+            ..Default::default()
+        };
+        assert!(app.focus_spatial(FocusDir::Left, true, 3, ModDock::Hidden));
+        assert_eq!(app.focus_pane, FocusPane::Sidebar);
+        assert_eq!(app.zoom, None);
+        // Unfocus from zoomed Mod; focus() into zoomed Sidebar.
+        let mut app = App {
+            focus_pane: FocusPane::Mod,
+            zoom: Some(FocusPane::Mod),
+            ..Default::default()
+        };
+        let was_zoomed = app.zoom.is_some();
+        assert!(app.unfocus_to(true, true));
+        assert_eq!(app.zoom, None);
+        assert_eq!(
+            unfocus_feedback(was_zoomed, app.zoom.is_none()),
+            "unfocus \u{00b7} zoom off"
+        );
+        assert_eq!(unfocus_feedback(false, true), "unfocus");
+        let mut app = App {
+            focus_pane: FocusPane::Sidebar,
+            zoom: Some(FocusPane::Sidebar),
+            ..Default::default()
+        };
+        assert!(app.focus(3));
+        assert_eq!(app.focus_pane, FocusPane::Pane);
+        assert_eq!(app.zoom, None);
+        // Focus staying on the zoomed surface keeps zoom.
+        let mut app = App {
+            focus_pane: FocusPane::Pane,
+            zoom: Some(FocusPane::Pane),
+            ..Default::default()
+        };
+        assert!(!app.focus(3));
+        assert_eq!(app.zoom, Some(FocusPane::Pane));
     }
     #[test]
     fn which_key_delay_entries_and_fit() {
@@ -12383,7 +12580,7 @@ mod tests {
             assert!(lines[1].trim_end().ends_with('╮'), "{width}: {}", lines[1]);
             // Status: pill + short hints + count fit whole.
             let status = lines.last().unwrap();
-            assert!(status.starts_with("Sidebar"), "{width}: {status}");
+            assert!(status.starts_with("Sidebar t1"), "{width}: {status}");
             assert!(status.contains("3 terminals"), "{width}: {status}");
             if width < 100 {
                 assert!(status.contains("Ctrl+B ?"), "{width} short hints: {status}");
