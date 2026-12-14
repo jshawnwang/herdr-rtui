@@ -57,7 +57,13 @@
   reason (0001/0002 are local-only, reasons in the patch
   files).
 
-## pi-ai — planned (llmComplete slice)
+## pi-ai — planned, pending approval (not vendored)
+
+Status: NOT vendored. Importing the tarball is gated on
+approval of its execution-risk check; until then
+`tools.llm.*` runs on the typed `herdr.llmComplete` host
+contract, shaped so this subset can sit behind it later
+without changing the JS tools (see `docs/herdr-cm.md`).
 
 Kept subset measured in the M0 spike (`docs/herdr-cm.md`):
 api/openai-completions + api/anthropic-messages +
