@@ -546,7 +546,7 @@ prefix-pending + locked flags, starting in Pane. Pane
 Tab/Shift-Tab/Esc belong to the program (reserved, not
 delivered until raw attach); plain Tab cycles focus in
 Sidebar/Mod only; `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc`/
-`prefix+Enter` move focus, `Ctrl+g` toggles locked,
+`prefix+Enter` move focus, `Ctrl+g` toggles locked, prefix pause shows which-key,
 `prefix+m` opens the mod picker (bundled + installed mods,
 type to filter, Enter opens the mod docked by its manifest
 `place`/`size` — right split by default; the None row or
