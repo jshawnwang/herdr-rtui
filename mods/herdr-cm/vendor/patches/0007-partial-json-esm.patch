@@ -1,0 +1,25 @@
+0007 — partial-json inline ESM (local-only)
+
+Why: upstream utils/json-parse.js imports `partial-json`,
+which is CommonJS and cannot load in the mod realm. New
+code dist/utils/partial-json.js is a small tolerant
+recursive-descent parser written for herdr-cm (not an
+upstream copy): complete JSON parses exactly, a truncated
+tail keeps finished entries / partial string prefix /
+partial number value, incomplete literals are dropped.
+parseStreamingJson behavior is pinned by conformance.
+Local-only.
+
+Apply to pi-ai/dist/utils/json-parse.js (+ new
+dist/utils/partial-json.js):
+
+--- a/dist/utils/json-parse.js
++++ b/dist/utils/json-parse.js
+@@ -1,4 +1,6 @@
+-import { parse as partialParse } from "partial-json";
++// herdr-cm patch 0007: partial-json is CommonJS upstream;
++// ./partial-json.js is the inline ESM replacement.
++import { parse as partialParse } from "./partial-json.js";
+ const VALID_JSON_ESCAPES = new Set(['"', "\\", "/", "b", "f", "n", "r", "t"]);
+ function isControlCharacter(char) {
+     const codePoint = char.codePointAt(0);
