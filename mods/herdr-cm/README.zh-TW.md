@@ -10,15 +10,25 @@ herdr-core 終端機中展開多個 worker、等待真正的完成、
 
 ## 執行
 
-herdr-rtui：從 mod picker（`prefix+m`）開啟，或
+herdr-rtui：不需安裝 — 開啟 mod picker（`Ctrl+B` 再按
+`m`，或你設定的 prefix + `m`）並選擇 **herdr-cm**，
+或直接帶著它啟動：
 
 ```sh
-cargo run -p herdr-rtui -- --mod mods/herdr-cm/mod.js
+herdr-rtui --mod mods/herdr-cm/mod.js   # 在 repo checkout 中
 ```
+
+底部狀態列右端永遠保留 3 格給 `CM` + 一個符號（CM =
+CodeMode），不用開面板就知道它是否開啟：暗色 `CM○`
+關閉、綠色 `CM●` 開啟且 hc live、黃色 `CM!` 開啟但
+hc 未 live（demo／無 hc — job 無法執行）、紅色 `CM×`
+mod 錯誤。ASCII icons 設定：`CMo`／`CM*`／`CM!`／
+`CMx`。顏色與形狀同時表達狀態；不顯示 job 數量
+（host 看不到，就不假造）。
 
 herdr-app：將此目錄複製到
 `~/.config/herdr-app/mods/herdr-cm/`，把 `mod.js` 改名為
-`main.js`，保留 `mod.json` 與 `lib/`。
+`main.js`，保留 `mod.json` 與 `lib/`（GUI 未驗證）。
 
 ## 目前範圍（誠實）
 
@@ -95,20 +105,101 @@ herdr-app：將此目錄複製到
 不是環境變數名稱的值會被丟棄，且只以 key 名稱回報）。
 找不到設定檔時面板會明示，並套用預設值。
 
+在啟動 client 的 shell 中 export 密鑰（設定檔只寫環境
+變數名稱）。設定每次呼叫時讀取，修改不需重啟；新
+export 的環境變數則需要。`kind` 為 `openai`
+（OpenAI-compatible）、`anthropic` 或 `mock`。
+`base_url` 必須是 https，或僅 localhost 可用 http。
+
 ```toml
+# OpenAI
 [models]
-fast = "openai/gpt-4o-mini"
-allow = ["openai/*", "anthropic/*"]  # 空 = 任何已設定者
-
+fast = "openai/gpt-4o-mini"          # tools.llm.* 預設
+allow = ["openai/*"]                 # 空 = 任何已設定者
 [providers.openai]
-kind = "openai-compatible"
-# base_url = "http://localhost:11434/v1"
-api_key_env = "OPENAI_API_KEY"
-input_cost_per_mtok = 0.15
-output_cost_per_mtok = 0.6
-
+kind = "openai"
+api_key_env = "OPENAI_API_KEY"       # 環境變數名稱，永不是密鑰
+# input_cost_per_mtok = 0.15
+# output_cost_per_mtok = 0.6
 [budgets]
 max_llm_calls_per_job = 20
 max_concurrent_llm = 4
 # max_output_tokens = 4096
+```
+
+```toml
+# Anthropic
+[models]
+fast = "anthropic/claude-sonnet-4-5"
+allow = ["anthropic/*"]
+[providers.anthropic]
+kind = "anthropic"
+api_key_env = "ANTHROPIC_API_KEY"
+```
+
+```toml
+# 本地 Ollama（OpenAI-compatible；dummy 環境變數值）
+[models]
+fast = "local/qwen3:8b"
+allow = ["local/*"]
+[providers.local]
+kind = "openai"
+base_url = "http://localhost:11434/v1"
+api_key_env = "LOCAL_LLM_KEY"        # export LOCAL_LLM_KEY=dummy
+```
+
+```toml
+# Mock — 無密鑰試面板／腳本；明確是假的
+[models]
+fast = "mock/mock"
+allow = ["mock/*"]
+[providers.mock]
+kind = "mock"
+```
+
+找不到設定檔、環境變數未設定、或 model 不在
+`models.allow` 內時會清楚拒絕 — 不會假造。
+
+## 腳本範例
+
+內附：`scripts/list-terminals.js`、`scripts/fan-out.js`、
+`scripts/llm-review.js`。其他形狀（從面板執行）：
+
+```js
+// ask — 一個問題，結構化結果
+const r = await tools.llm.ask({
+  prompt: "Pick the riskiest file to refactor first",
+  input: fileList,
+});
+return r.value;
+```
+
+```js
+// triage — 分類不受信任的 log 文字（以分隔標記包成資料）
+const t = await tools.llm.triage({ input: logTail });
+if (t.value.priority === "high" || t.value.priority === "urgent") {
+  await tools.herdr.notify({
+    title: "herdr-cm triage",
+    body: t.value.summary,
+  });
+}
+return t.value;
+```
+
+```js
+// 在 worktree 中展開 worker，再摘要
+const results = await Promise.all(workers.map(async (w) => {
+  const s = await tools.herdr.spawn({
+    argv: w.argv,
+    worktree: { job, worker: w.name },
+  });
+  return tools.herdr.collect({
+    terminal: s.terminal, job, worker: w.name,
+  });
+}));
+const sum = await tools.llm.summarize({
+  input: JSON.stringify(results), maxWords: 40,
+});
+await tools.herdr.notify({ title: "herdr-cm done", body: sum.text });
+return { results, costUsd: sum.costUsd };
 ```

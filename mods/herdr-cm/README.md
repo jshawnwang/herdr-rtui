@@ -10,15 +10,26 @@ herdr-app. No CLI — panel, scripts, hotkeys only.
 
 ## Run
 
-herdr-rtui: open from the mod picker (`prefix+m`) or
+herdr-rtui: nothing to install — open the mod picker
+(`Ctrl+B` then `m`, or your configured prefix + `m`) and
+select **herdr-cm**, or launch with it directly:
 
 ```sh
-cargo run -p herdr-rtui -- --mod mods/herdr-cm/mod.js
+herdr-rtui --mod mods/herdr-cm/mod.js   # from a repo checkout
 ```
+
+The bottom status bar always reserves 3 cells at its right
+edge for `CM` + one symbol (CM = CodeMode), so you can tell
+whether it is on without opening the panel: dim `CM○` off,
+green `CM●` on with hc live, yellow `CM!` on but hc not
+live (demo/no hc — jobs cannot run), red `CM×` mod error.
+ASCII icons setting: `CMo` / `CM*` / `CM!` / `CMx`. Color
+and shape both carry the state; no job count is shown (the
+host cannot see one, so none is faked).
 
 herdr-app: copy this directory to
 `~/.config/herdr-app/mods/herdr-cm/`, rename `mod.js` to
-`main.js`, keep `mod.json` and `lib/`.
+`main.js`, keep `mod.json` and `lib/` (GUI unverified).
 
 ## Current scope (honest)
 
@@ -99,20 +110,102 @@ a value that is not an env var name is dropped and reported
 by key name only). Missing config is reported in the panel
 and defaults apply.
 
+Export the key in the shell that launches the client (the
+config file only names the env var). Config is read per
+call, so editing it needs no restart; a newly exported env
+var does. `kind` is `openai` (OpenAI-compatible),
+`anthropic`, or `mock`. `base_url` must be https, or http
+for localhost only.
+
 ```toml
+# OpenAI
 [models]
-fast = "openai/gpt-4o-mini"
-allow = ["openai/*", "anthropic/*"]  # empty = any configured
-
+fast = "openai/gpt-4o-mini"          # default for tools.llm.*
+allow = ["openai/*"]                 # empty = any configured
 [providers.openai]
-kind = "openai-compatible"
-# base_url = "http://localhost:11434/v1"
-api_key_env = "OPENAI_API_KEY"
-input_cost_per_mtok = 0.15
-output_cost_per_mtok = 0.6
-
+kind = "openai"
+api_key_env = "OPENAI_API_KEY"       # env var NAME, never the key
+# input_cost_per_mtok = 0.15
+# output_cost_per_mtok = 0.6
 [budgets]
 max_llm_calls_per_job = 20
 max_concurrent_llm = 4
 # max_output_tokens = 4096
+```
+
+```toml
+# Anthropic
+[models]
+fast = "anthropic/claude-sonnet-4-5"
+allow = ["anthropic/*"]
+[providers.anthropic]
+kind = "anthropic"
+api_key_env = "ANTHROPIC_API_KEY"
+```
+
+```toml
+# Local Ollama (OpenAI-compatible; dummy env value)
+[models]
+fast = "local/qwen3:8b"
+allow = ["local/*"]
+[providers.local]
+kind = "openai"
+base_url = "http://localhost:11434/v1"
+api_key_env = "LOCAL_LLM_KEY"        # export LOCAL_LLM_KEY=dummy
+```
+
+```toml
+# Mock — try the panel/scripts with no key; clearly fake
+[models]
+fast = "mock/mock"
+allow = ["mock/*"]
+[providers.mock]
+kind = "mock"
+```
+
+Missing config, unset key env, or a model outside
+`models.allow` rejects clearly — nothing is faked.
+
+## Script examples
+
+Bundled: `scripts/list-terminals.js`, `scripts/fan-out.js`,
+`scripts/llm-review.js`. More shapes (run from the panel):
+
+```js
+// ask — one question, structured result
+const r = await tools.llm.ask({
+  prompt: "Pick the riskiest file to refactor first",
+  input: fileList,
+});
+return r.value;
+```
+
+```js
+// triage — classify untrusted log text (delimited as data)
+const t = await tools.llm.triage({ input: logTail });
+if (t.value.priority === "high" || t.value.priority === "urgent") {
+  await tools.herdr.notify({
+    title: "herdr-cm triage",
+    body: t.value.summary,
+  });
+}
+return t.value;
+```
+
+```js
+// fan out workers in worktrees, then summarize
+const results = await Promise.all(workers.map(async (w) => {
+  const s = await tools.herdr.spawn({
+    argv: w.argv,
+    worktree: { job, worker: w.name },
+  });
+  return tools.herdr.collect({
+    terminal: s.terminal, job, worker: w.name,
+  });
+}));
+const sum = await tools.llm.summarize({
+  input: JSON.stringify(results), maxWords: 40,
+});
+await tools.herdr.notify({ title: "herdr-cm done", body: sum.text });
+return { results, costUsd: sum.costUsd };
 ```
