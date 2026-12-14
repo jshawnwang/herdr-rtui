@@ -26,6 +26,7 @@ import {
 } from "herdr";
 import { runScript } from "./lib/core.js";
 import { loadConfig } from "./lib/config.js";
+import { handoverScript, handoverPlan, llmPreflight } from "./lib/handover.js";
 
 // Panel example = scripts/doctor.js body (keep in sync;
 // conformance checks the script file with a mock provider).
@@ -103,18 +104,41 @@ export default class HerdrCm extends View {
     this.job = { cancelled: false };
     this.configStatus = "config: checking…";
     this.config = null;
-    loadConfig(hostFn("readTextFile"), hostFn("home")?.())
-      .then((s) => {
-        // Kept for runScript: budgets.max_llm_calls_per_job
-        // / max_concurrent_llm / max_output_tokens and
-        // models.allow bound tools.llm.* per job.
-        this.config = s.config;
-        this.configStatus = "config: " + s.state + " — " + s.detail +
-          (s.unknown.length
-            ? " (unknown keys: " + s.unknown.join(", ") + ")" : "");
-        cx.notify();
-      })
-      .catch(() => { this.configStatus = "config: unreadable"; });
+    this.handoverLabel = "";
+    this.refreshConfig().then(() => cx.notify());
+  }
+
+  // Host-resolved config path (rtui herdrCmConfig: same
+  // file host llmComplete reads) wins; home fallback only
+  // for clients without it (herdr-app, GUI unverified).
+  async refreshConfig() {
+    const path = hostFn("herdrCmConfig")?.() ||
+      hostFn("home")?.();
+    const s = await loadConfig(hostFn("readTextFile"), path);
+    this.config = s.config;
+    let label = "";
+    try {
+      const plan = handoverPlan(s.config);
+      label = "handover " + plan.from + "→" + plan.to +
+        (plan.standIns ? " (stand-ins)" : "");
+    } catch (e) {
+      label = "handover config error: " +
+        String((e && e.message) || e);
+    }
+    this.handoverLabel = label;
+    this.configStatus = "config: " + s.state + " " + s.path +
+      (s.unknown.length
+        ? " (unknown: " + s.unknown.join(", ") + ")" : "");
+    return s;
+  }
+
+  failResult(e) {
+    return { ok: false, ms: 0, audit: [], truncated: false,
+      text: String((e && e.message) || e) };
+  }
+
+  setHandover(state) {
+    try { hostFn("handoverState")?.(state); } catch (_e) {}
   }
 
   platformAdapter() {
@@ -229,13 +253,60 @@ export default class HerdrCm extends View {
 
   async runExample(cx) {
     if (this.running) return;
+    this.setHandover("idle"); // human action acks CM⇅
     this.running = true;
     this.job = { cancelled: false };
     cx.notify();
-    this.result = await runScript(
-      EXAMPLE, this.platformAdapter(), this.job,
-      { config: this.config || undefined });
+    try {
+      await this.refreshConfig();
+      this.result = await runScript(
+        EXAMPLE, this.platformAdapter(), this.job,
+        { config: this.config || undefined });
+    } catch (e) {
+      this.result = this.failResult(e);
+    }
     this.running = false;
+    cx.notify();
+  }
+
+  // Built-in handover: config only, no user JS. Agents
+  // from [agents.*] + [handover] in config.toml (defaults:
+  // harmless stand-ins); shipped script in lib/handover.js.
+  async runHandover(cx) {
+    if (this.running) return;
+    this.running = true;
+    this.job = { cancelled: false };
+    cx.notify();
+    try {
+      // Fresh config + preflight BEFORE spawning A:
+      // live hc, llm binding, configured agents (strict),
+      // configured LLM provider/model. Any failure spawns
+      // nothing and shows red CM×.
+      await this.refreshConfig();
+      const isLive = (() => { try { return live(); }
+        catch (_e) { return false; } })();
+      if (!isLive)
+        throw new Error("handover: demo/no live hc — " +
+          "nothing spawned");
+      if (!hostFn("llmComplete"))
+        throw new Error("handover: llmComplete binding " +
+          "not available in this client — nothing spawned");
+      handoverPlan(this.config || undefined);
+      llmPreflight(this.config || undefined);
+      const source = handoverScript(this.config || undefined);
+      this.setHandover("running"); // green CM●
+      cx.notify();
+      this.result = await runScript(
+        source, this.platformAdapter(), this.job,
+        { config: this.config || undefined });
+    } catch (e) {
+      this.result = this.failResult(e);
+    }
+    this.running = false;
+    // Yellow CM⇅ waiting human; error red CM×; cancel idle.
+    this.setHandover(this.result && this.result.ok
+      ? "waiting"
+      : this.job.cancelled ? "idle" : "error");
     cx.notify();
   }
 
@@ -249,54 +320,61 @@ export default class HerdrCm extends View {
       return []; } })();
     const line = (s, color) => div().text_size(12)
       .text_color(color || t.foreground).child(s);
+    const btn = (id, label, fn) =>
+      Button.new(id).px(6).py(2).rounded(6)
+        .bg(t.raised).cursor_pointer()
+        .on_click(fn).child(label);
+    // Compact: buttons in 2 short rows near the top so
+    // Run handover + Cancel stay visible at 60/80 cols
+    // (stacked tall buttons overflowed below the fold).
     const kids = [
-      div().font_semibold().text_size(16).text_color(t.foreground)
-        .child("herdr-cm"),
-      line("codemode mod · " + platform(), t.muted),
-      line(isLive ? "hc: live" : "hc: demo — " + src,
+      line("herdr-cm · codemode mod · " + platform() +
+        " · " + (isLive ? "hc: live" : "hc: demo — " + src),
         isLive ? t.foreground : t.blocked),
       line(this.configStatus, t.muted),
-      line(rows.length + " agent(s) visible", t.muted),
-      h_flex().gap(8)
-        .child(Button.new("herdr-cm-run").px(12).py(6).rounded(6)
-          .bg(t.raised).cursor_pointer()
-          .on_click((_e, c) => this.runExample(c))
-          .child(this.running ? "Running…" : "Run example script"))
-        .child(Button.new("herdr-cm-cancel").px(12).py(6).rounded(6)
-          .bg(t.raised).cursor_pointer()
-          .on_click((_e, c) => {
-            this.job.cancelled = true; c.notify();
-          })
-          .child("Cancel")),
+      line((this.handoverLabel || "handover …") + " · " +
+        rows.length + " agent(s) visible", t.muted),
+      h_flex().gap(4)
+        .child(btn("herdr-cm-handover",
+          this.running ? "Running…" : "Run handover",
+          (_e, c) => this.runHandover(c)))
+        .child(btn("herdr-cm-cancel", "Cancel", (_e, c) => {
+          this.job.cancelled = true;
+          if (!this.running) this.setHandover("idle");
+          c.notify();
+        })),
+      h_flex().gap(4)
+        .child(btn("herdr-cm-run",
+          this.running ? "Running…" : "Run example script",
+          (_e, c) => this.runExample(c))),
     ];
     if (this.result) {
+      const audit = this.result.audit || [];
       kids.push(line(
         (this.result.ok ? "ok" : "error") + " · " +
-        this.result.ms + " ms · tools: " +
-        (this.result.audit.join(", ") || "none"),
+        (this.result.ms ?? 0) + " ms · tools: " +
+        (audit.join(", ") || "none"),
         this.result.ok ? t.foreground : t.blocked));
-      for (const l of this.result.text.split("\n").slice(0, 12)) {
+      const lines = String(this.result.text || "").split("\n");
+      for (const l of lines.slice(0, 8)) {
         kids.push(line(l, t.muted));
       }
-      if (this.result.truncated) {
-        kids.push(line("(result truncated)", t.muted));
+      if (this.result.truncated || lines.length > 8) {
+        kids.push(line("…[truncated]", t.muted));
       }
     } else {
-      kids.push(line("example: doctor (disk/memory/uptime + verdict)", t.muted));
+      kids.push(line(
+        "example: doctor (disk/memory/uptime + verdict)",
+        t.muted));
     }
     kids.push(line(isLive
-      ? "spawn/wait/inspect: typed hc binding (live)"
-      : "spawn/wait/inspect: need live hc (demo rejects)", t.muted));
-    kids.push(line("runner: vendored pi-codemode (same-realm, not a sandbox)", t.muted));
-    kids.push(line(isLive && hostFn("worktree")
-      ? "worktrees: typed herdr.worktree binding (live)"
-      : "worktrees: need live hc + host binding (demo rejects)",
+      ? "spawn/wait/inspect + worktree + llm: typed " +
+        "host bindings (live; key host-side)"
+      : "spawn/wait/inspect + llm: need live hc + " +
+        "configured provider/key (demo rejects)", t.muted));
+    kids.push(line(
+      "runner: vendored pi-codemode (same-realm, not a sandbox)",
       t.muted));
-    kids.push(line(isLive && hostFn("llmComplete")
-      ? "llm: typed herdr.llmComplete binding (live; " +
-        "provider/key host-side, pi-ai vendored lazy)"
-      : "llm: need live host binding + configured " +
-        "provider/key (demo/no-key rejects)", t.muted));
-    return v_flex().p(16).gap(8).bg(t.background).children(kids);
+    return v_flex().p(8).gap(4).bg(t.background).children(kids);
   }
 }

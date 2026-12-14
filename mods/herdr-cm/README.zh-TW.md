@@ -20,10 +20,12 @@ herdr-rtui --mod mods/herdr-cm/mod.js   # 在 repo checkout 中
 
 底部狀態列右端永遠保留 3 格給 `CM` + 一個符號（CM =
 CodeMode），不用開面板就知道它是否開啟：暗色 `CM○`
-關閉、綠色 `CM●` 開啟且 hc live、黃色 `CM!` 開啟但
-hc 未 live（demo／無 hc — job 無法執行）、紅色 `CM×`
-mod 錯誤。ASCII icons 設定：`CMo`／`CM*`／`CM!`／
-`CMx`。顏色與形狀同時表達狀態；不顯示 job 數量
+關閉、前景色 `CM○` 開啟/idle 且 hc live、綠色 `CM●`
+handover subagent 執行中、黃色 `CM⇅` 已交回／waiting
+human input（任何按鍵/點擊即 acknowledge）、黃色 `CM!`
+開啟但 hc 未 live（demo／無 hc — job 無法執行）、紅色
+`CM×` error。ASCII icons 設定：`CMo`／`CM*`／`CMv`／
+`CM!`／`CMx`。顏色與形狀同時表達狀態；不顯示 job 數量
 （host 看不到，就不假造）。
 
 herdr-app：將此目錄複製到
@@ -80,7 +82,7 @@ herdr-app：將此目錄複製到
   `max_concurrent_llm` 預設 4；`max_output_tokens`
   會夾住 `maxTokens`；`models.allow` 為 glob allowlist）。
   Demo、沒有 provider/key、或 client 沒有此 binding 時
-  會清楚拒絕 — 不會假造。範例：`scripts/llm-review.js`。
+  會清楚拒絕 — 不會假造。範例：`scripts/llm-review.js`、`scripts/handover.js`。
   pi-ai 子集已 vendored（MIT，`vendor/pi-ai/`，patch
   0003-0007 見 `vendor/UPSTREAM.md`），首次使用 LLM 時
   才 lazy-load：它會用 vendored catalog 為 `costUsd` 為
@@ -293,3 +295,60 @@ const sum = await tools.llm.summarize({
 await tools.herdr.notify({ title: "herdr-cm done", body: sum.text });
 return { results, costUsd: sum.costUsd };
 ```
+
+### Magic example: handover（交接）
+
+**你不用準備任何 JS，而且你一直在 loop 裡。** Handover
+是內建動作：只要 config，然後由你在 herdr-cm 面板按
+**Run handover** 觸發/批准。Codemode 用 brief 跑 subagent
+B，B 的結果再交接回你（notify + brief），**由你決定下一步**
+— 永遠不是全自動。Human → subagent → human，不用複製
+貼上、不遺失 context。
+
+友善 = 明確的 control transfer + brief + notify +
+resume。States：**agent working** → **waiting-human**
+（blocked / 需要你，你會收到 notify）→ **human driving**
+（由你決定/指揮）→ **resumed**（subagent 依 brief 繼續）。
+Subagent 在自己的 terminal 用 structured brief 跑
+（不是 worktree，除非 agent argv 自己使用）；result
+brief 回到你手上。不用複製貼上。
+
+```toml
+# ~/.config/herdr-cm/config.toml
+[agents.a]
+argv = ["my-agent", "--task", "fix the parser"]
+[agents.b]
+argv = ["other-agent"]
+[handover]
+from = "a"
+to = "b"
+# model = "provider/model"   # 可選；預設 models.fast
+```
+
+另外需要已設定好的 LLM provider（見上方 Config）來寫
+brief。面板讀取與 host `llmComplete` 相同的 host-resolved
+config 檔（`$HERDR_CM_HOME`，否則
+`$XDG_CONFIG_HOME/herdr-cm`，否則 `~/.config/herdr-cm`），
+並顯示 `config: ok … · handover a→b`。有 config = strict：
+`from`/`to` 打錯會在 spawn 前 reject。完全沒有
+`[agents.*]`/`[handover]` config？面板標示
+`handover a→b (stand-ins)` 並使用無害的 stand-in shell
+指令。Demo / 無 LLM provider/model 會在 preflight
+reject，spawn A 之前。
+
+流程：你觸發 → spawn A → wait → inspect capped tail →
+LLM 寫出 structured brief `{done, todo, risks, next}` →
+用 `HERDR_CM_BRIEF` env spawn B（永遠不字串內插進 shell
+指令行）→ B 完成 → notify `handover A -> B -> you` +
+面板顯示 structured result（brief + B output）→ 由你
+決定下一步。B 之後不會自動繼續。
+
+Status hint（同一個 3-cell slot）：綠色 `CM●` subagent
+執行中、黃色 `CM⇅` waiting human input（任何按鍵/點擊
+acknowledge）、前景色 `CM○` on/idle、dim `CM○` off、
+紅色 `CM×` error（`CM!` = hc not live）。
+ASCII icons：`CM*` / `CMv` / `CMo` / `CMx`。
+
+內部（可選閱讀）：內附 JS 在 `lib/handover.js`；
+`scripts/handover.js` 是同一流程的 annotated how-to-call
+範例。你永遠不需要寫或改它們。
