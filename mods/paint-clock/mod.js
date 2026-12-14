@@ -88,8 +88,8 @@ export default class PaintClock extends View {
       .child(v_flex().gap(8)
         .child(Button.new("paint-clock-refresh").on_click((_e, cx) => cx.notify())
           .child("Refresh"))
-        .child(Button.new("paint-clock-quit")
-          .on_click((_e, cx) => { if (cx.quit) cx.quit(); })
-          .child("Quit (Ctrl+B q)")));
+        .child(Button.new("paint-clock-close")
+          .on_click((_e, cx) => { if (cx.close) cx.close(); })
+          .child("Close")));
   }
 }
