@@ -407,7 +407,14 @@ settings `worktrees.directory`（否則
 只用 `git branch -d`、prune 只做 dry-run），collect 只回
 有上限的摘要、永不回 patch 文字；demo/`--check`/
 `--snapshot` 時與 `hc` 一樣清楚拒絕。
-`herdr.notify({title, body})` 不需手勢即可排隊，以狀態列
+`herdr.llmComplete(params, {timeoutMs})` 是 typed LLM
+binding：只允許已設定的 provider/model（herdr-cm config
+`~/.config/herdr-cm/config.toml`，強制 `models.allow`），
+OpenAI-compatible / Anthropic / 明確設定的 `mock`，金鑰
+經 `api_key_env` 留在 host 端（永不進 mod JS），host
+budgets（calls/tokens/cost/concurrency），structured
+`value` + usage/cost，demo/無金鑰清楚拒絕，非串流
+（#222）。沒有通用 fetch。`herdr.notify({title, body})` 不需手勢即可排隊，以狀態列
 加 bell/OSC 9 顯示，並有 rate limit 與合併（每 2 秒 1 則）。
 通用 `exec`/`run` 仍被拒絕。其他沒有 rtui 等價物的 host
 APIs——檔案選擇器、`writeTextFile`、`nextCommand`、

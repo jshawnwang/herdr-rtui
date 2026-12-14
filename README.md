@@ -421,7 +421,14 @@ confirm-gated (`ask` default, dirty needs explicit force,
 branch deletion `git branch -d` only, prune dry-run only),
 collect returns capped summaries, never patch text; it
 rejects in demo/`--check`/`--snapshot` like `hc`.
-`herdr.notify({title, body})` queues without a gesture and
+`herdr.llmComplete(params, {timeoutMs})` is the typed LLM
+binding: configured provider/model only (herdr-cm config
+`~/.config/herdr-cm/config.toml`, `models.allow` enforced),
+OpenAI-compatible / Anthropic / explicit `mock`, keys
+host-side via `api_key_env` (never in mod JS), host budgets
+(calls/tokens/cost/concurrency), structured `value` +
+usage/cost, demo/no-key clear reject, non-streaming (#222).
+No generic fetch. `herdr.notify({title, body})` queues without a gesture and
 shows in the status bar with bell/OSC 9, rate-limited and
 coalesced (1 per 2 s). Generic `exec`/`run` stay denied.
 Other host APIs with no rtui equivalent — file pickers,
