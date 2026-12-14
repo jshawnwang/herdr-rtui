@@ -73,10 +73,13 @@ OVERLAY_SCRIPT = [
 ]
 
 # Paint-clock scenario (#211): --mod paint-clock docks right;
-# just watch it tick (second hand + digital seconds + ticks
-# counter advance once a second), then quit.
+# watch it tick (second hand + digital seconds + ticks
+# counter advance once a second), then click its Quit button
+# (100x30: "[ Quit (Ctrl+B q) ]" at row 22, cols 70-88) —
+# the button must quit the TUI (cx.quit), not sit dead.
 PAINT_CLOCK_SCRIPT = [
-    (3.4, b"\x02q", "prefix+q quit"),
+    (2.6, _sgr(0, 75, 22), "press paint-clock Quit"),
+    (3.2, _sgr(0, 75, 22, release=True), "release Quit (exits)"),
 ]
 
 
@@ -201,7 +204,7 @@ def main():
         "--scenario",
         choices=["keys", "overlay", "paint-clock"],
         default="keys",
-        help="keys: #163 key script; overlay: #192 clock window drag/Esc/close; paint-clock: #211 docked paint clock ticking",
+        help="keys: #163 key script; overlay: #192 clock window drag/Esc/close; paint-clock: #211 docked paint clock ticking, Quit button click exits",
     )
     parser.add_argument(
         "--no-asciinema",
@@ -247,7 +250,7 @@ def main():
 
     if exit_code != 0:
         raise SystemExit(
-            f"recorded process exited {exit_code} (expected 0 via Ctrl+B q); "
+            f"recorded process exited {exit_code} (expected 0 via quit); "
             f"cast kept at {args.output}"
         )
     total, outputs = validate_cast(args.output, args.cols, args.rows)

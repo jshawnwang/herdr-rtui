@@ -427,9 +427,9 @@ MOD_MARKERS = {
     # pane, face + digital inside; no strip expansion.
     "braille-clock": ["Clock", "×", "local time"],
     "example-canvas": ["canvas scene", "line/circle/rect/points", "ticks"],
-    "example-paint": ["paint scene", "PathBuilder + paint_path", "ticks"],
+    "example-paint": ["paint scene", "PathBuilder + paint_path", "ticks", "[ Quit (Ctrl+B q) ]"],
     "herdr-cm": ["herdr-cm", "codemode mod", "Run example script"],
-    "paint-clock": ["paint clock", "PathBuilder clock", "ticks"],
+    "paint-clock": ["paint clock", "PathBuilder clock", "ticks", "[ Quit (Ctrl+B q) ]"],
     "example-compat": ["herdr-app style", "3 agent(s)", "[ Count (click me) ]"],
     "example-counter": ["counter", "0 click(s)", "[ reset ]"],
     "example-button": ["button", "clicked 0 time(s)", "[ Click me ]"],
@@ -623,6 +623,90 @@ def check_gallery(mods):
            f"{sum(1 for v in readme.values() if v == 'no')} rtui-only")
 
 
+
+def _mask_js(src):
+    """Blank strings/comments (length-preserving) so chain
+    scanning sees only code structure."""
+    out = list(src)
+    i, n = 0, len(src)
+    while i < n:
+        c = src[i]
+        if c in "'\"`":
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == c:
+                    break
+                j += 1
+            for k in range(i, min(j + 1, n)):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j + 1
+        elif src.startswith("//", i):
+            j = src.find("\n", i)
+            j = n if j < 0 else j
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+        elif src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            for k in range(i, j):
+                if out[k] != "\n":
+                    out[k] = " "
+            i = j
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _skip_call(src, i):
+    """src[i] == '(' -> index just past the matching ')'."""
+    depth = 0
+    while i < len(src):
+        if src[i] == "(":
+            depth += 1
+        elif src[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return i
+
+
+def check_dead_buttons(mods):
+    # A bundled Button.new(...) chain with no .on_click in the
+    # chain renders as a clickable-looking dead button
+    # (paint-clock/example-paint Quit shipped that way).
+    # Bundled mods all chain inline; a button stored in a
+    # variable and wired later would need this check taught.
+    dead = []
+    total = 0
+    for mod in mods:
+        src = _mask_js(read(f"mods/{mod.name}/mod.js"))
+        for m in re.finditer(r"Button\.new\s*\(", src):
+            total += 1
+            i = _skip_call(src, m.end() - 1)
+            methods = []
+            while True:
+                j = i
+                while j < len(src) and src[j] in " \t\r\n":
+                    j += 1
+                mm = re.match(r"\.([A-Za-z_$][\w$]*)\s*\(", src[j:])
+                if not mm:
+                    break
+                methods.append(mm.group(1))
+                i = _skip_call(src, j + mm.end() - 1)
+            if "on_click" not in methods:
+                line = src.count("\n", 0, m.start()) + 1
+                dead.append(f"{mod.name}/mod.js:{line}")
+    report("FAIL" if dead else "PASS", "mods/dead-buttons",
+           f"Button.new chain(s) with no on_click: {dead}" if dead
+           else f"{total} bundled Button.new chains all carry on_click")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--build", action="store_true",
@@ -657,6 +741,7 @@ def main():
     all_mod_dirs = [p for p in (ROOT / "mods").iterdir() if p.is_dir()]
     check_docs(version, len(all_mod_dirs))
     check_links()
+    check_dead_buttons(all_mod_dirs)
     if mods:
         check_gallery(all_mod_dirs)
 
