@@ -31,4 +31,4 @@ supported via npm — use the release archive or
 `scripts/install-termux.sh` from the repo.
 
 Docs, mods gallery, and source:
-https://github.com/shawn111/herdr-rtui
+https://github.com/jshawnwang/herdr-rtui
