@@ -778,8 +778,9 @@ enum SplitDir {
 /// Two terminal panes visible at once (#78 prefix+v / -):
 /// `first` is left/top, `second` right/bottom (addresses).
 /// The selected terminal is one of them; input lives in its
-/// sub-pane. Only two panes: splitting again replaces `first`
-/// with the previously selected terminal.
+/// sub-pane. Two panes max, honestly: splitting again is
+/// refused (see `split_refusal`) instead of silently
+/// evicting the non-selected pane — no pane tree yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SplitPane {
     dir: SplitDir,
@@ -1554,11 +1555,15 @@ impl App {
         true
     }
     fn tab_label(&self) -> String {
+        // Follows the panes: a split tab says so, so the
+        // two-pane model is visible wherever tabs are named.
+        let panes = if self.split.is_some() { " \u{b7} 2 panes" } else { "" };
         format!(
-            "tab {}/{} {}",
+            "tab {}/{} {}{}",
             self.active_tab + 1,
             self.tabs.len(),
-            self.tabs[self.active_tab].name
+            self.tabs[self.active_tab].name,
+            panes
         )
     }
     /// PTY pane has keyboard focus (typing goes there).
@@ -4771,12 +4776,22 @@ fn fg_on(fill: Color) -> Color {
 /// Tab labels (#97): `╭ 1 main ╮` active, `  2 shell4  `
 /// inactive — same width either way so click regions are
 /// stable. Names ellipsized; numbering matches prefix+1..9.
+/// A tab showing a split carries a `·2p` suffix (two panes)
+/// that follows the panes: present while split, gone after
+/// `prefix+x` closes the split. The active tab's split lives
+/// in `app.split`; inactive tabs keep theirs in `TabState`.
 fn tab_labels(app: &App) -> Vec<String> {
     app.tabs
         .iter()
         .enumerate()
         .map(|(i, t)| {
-            let name = ellipsize(&t.name, 14);
+            let split = if i == app.active_tab {
+                app.split.is_some()
+            } else {
+                t.split.is_some()
+            };
+            let suffix = if split { "\u{b7}2p" } else { "" };
+            let name = format!("{}{}", ellipsize(&t.name, 14), suffix);
             if i == app.active_tab {
                 format!("\u{256d} {} {} \u{256e}", i + 1, name)
             } else {
@@ -5314,6 +5329,44 @@ fn close_nothing_hint(mod_shown: bool, prefix: &str) -> String {
     }
 }
 
+/// Refusal feedback for `prefix+v`/`prefix+-` when the tab
+/// already shows two panes. The model is two panes max (no
+/// tree yet); splitting again used to silently evict the
+/// non-selected pane, so the pane the user was watching
+/// vanished with no explanation. Now the split is refused
+/// before anything spawns, naming the terminal(s) that
+/// would have been hidden, the limit, and the routes back:
+/// `{prefix} x` closes the split first, and the named
+/// terminal stays selectable in the sidebar either way.
+/// `selected` is the currently selected terminal address —
+/// it would have stayed visible, so it is not named.
+fn split_refusal(
+    split: &SplitPane,
+    selected: Option<&str>,
+    snap: &hc::Snapshot,
+    prefix: &str,
+) -> String {
+    let hidden: Vec<String> = [&split.first, &split.second]
+        .into_iter()
+        .filter(|addr| Some(addr.as_str()) != selected)
+        .map(|addr| {
+            snap.terminals
+                .iter()
+                .find(|t| &t.address == addr)
+                .map(|t| ellipsize(&t.label, 24))
+                .unwrap_or_else(|| ellipsize(addr, 24))
+        })
+        .collect();
+    let names = if hidden.is_empty() {
+        "the other pane".to_string()
+    } else {
+        hidden.join(" + ")
+    };
+    format!(
+        "two panes max — split would hide {names}; {prefix} x closes split first, or select it in sidebar"
+    )
+}
+
 /// Status-bar segments in draw order: (text, style kind)
 /// with kind 0 = mode pill, 1 = normal, 2 = dim detail.
 /// Idle order is mode · hints · count · detail. When there
@@ -5573,10 +5626,10 @@ fn help_sections(
                 ),
                 g(
                     "v / -",
-                    "split vertical (beside) / horizontal (below)",
+                    "split beside/below \u{b7} 2 panes max",
                     &[
-                        e("prefix+v", "v", "split vertical (beside)", "split_vertical"),
-                        e("prefix+-", "-", "split horizontal (below)", "split_horizontal"),
+                        e("prefix+v", "v", "split vertical (beside, 2 panes max)", "split_vertical"),
+                        e("prefix+-", "-", "split horizontal (below, 2 panes max)", "split_horizontal"),
                     ],
                 ),
                 g("i", "report issue", &[
@@ -8509,6 +8562,11 @@ report_issue_effects(&args, &snap),
                                     // select + focus it; splits
                                     // keep the previous terminal
                                     // visible beside/below it.
+                                    // Two panes max: a split that
+                                    // would evict a visible pane is
+                                    // refused before spawning, with
+                                    // feedback naming what would
+                                    // have been hidden.
                                     let dir = match action {
                                         config::Action::SplitVertical => {
                                             Some(SplitDir::Vertical)
@@ -8522,6 +8580,17 @@ report_issue_effects(&args, &snap),
                                         app.selected_address(&snap);
                                     let is_new_tab =
                                         action == config::Action::NewTab;
+                                    let refusal = match (dir, &app.split) {
+                                        (Some(_), Some(split)) => Some(
+                                            split_refusal(
+                                                split,
+                                                prev_address.as_deref(),
+                                                &snap,
+                                                &prefix_label(&args.cfg.prefix),
+                                            ),
+                                        ),
+                                        _ => None,
+                                    };
                                     let finish = |app: &mut App,
                                                       snap: &hc::Snapshot,
                                                       idx: usize,
@@ -8559,7 +8628,11 @@ report_issue_effects(&args, &snap),
                                             snap.terminals[idx].label
                                         )
                                     };
-                                    if snap.live {
+                                    if let Some(msg) = refusal {
+                                        // Refused: nothing spawns,
+                                        // both panes stay visible.
+                                        last_action = Some(msg);
+                                    } else if snap.live {
                                         let before: Vec<String> = snap
                                             .terminals
                                             .iter()
@@ -9696,6 +9769,107 @@ mod tests {
                 assert!(display_width(&text) <= w, "w={w}: {text:?}");
             }
         }
+        // Which-key states the two-pane model, not just "split".
+        assert!(
+            entries.iter().any(|r| r[0] == "v / -" && r[1].contains("2 panes max")),
+            "{entries:?}"
+        );
+    }
+    #[test]
+    fn split_refusal_names_hidden_terminal_and_route() {
+        // Two panes max, honestly: splitting again must refuse
+        // and name the terminal that would have been hidden
+        // (the non-selected pane), the limit, and the routes
+        // back — never silently evict it.
+        let snap = hc::Snapshot {
+            source: "hc connected (test)".into(),
+            live: true,
+            terminals: vec![
+                entry("t1 shell", "t1"),
+                entry("t2 agent", "t2"),
+                entry("t3 shell", "t3"),
+            ],
+            machines: Vec::new(),
+            socket: None,
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        };
+        let split = SplitPane {
+            dir: SplitDir::Vertical,
+            first: "t1".into(),
+            second: "t2".into(),
+        };
+        // Selected t2 would stay; t1 is the one at risk.
+        let msg = split_refusal(&split, Some("t2"), &snap, "Ctrl+B");
+        assert!(msg.contains("two panes max"), "{msg}");
+        assert!(msg.contains("would hide t1 shell"), "{msg}");
+        assert!(!msg.contains("t2 agent"), "selected stays, unnamed: {msg}");
+        assert!(msg.contains("Ctrl+B x closes split first"), "{msg}");
+        assert!(msg.contains("select it in sidebar"), "{msg}");
+        // Selected outside the split: both panes are at risk.
+        let msg = split_refusal(&split, Some("t3"), &snap, "Ctrl+A");
+        assert!(msg.contains("t1 shell + t2 agent"), "{msg}");
+        assert!(msg.contains("Ctrl+A x"), "configured prefix named: {msg}");
+        // Stale address falls back to the address itself.
+        let stale = SplitPane { first: "gone".into(), ..split.clone() };
+        let msg = split_refusal(&stale, Some("t2"), &snap, "Ctrl+B");
+        assert!(msg.contains("would hide gone"), "{msg}");
+        // Help states the model too.
+        let cfg = config::Config::default();
+        let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
+        assert!(help.contains("split beside/below \u{b7} 2 panes max"), "{help}");
+    }
+    #[test]
+    fn tab_label_follows_split_panes() {
+        // The tab label follows the panes: `·2p` while split,
+        // gone once the split closes; inactive tabs keep
+        // their own marker.
+        let mut app = App::default();
+        assert_eq!(tab_labels(&app), vec!["\u{256d} 1 main \u{256e}".to_string()]);
+        app.split = Some(SplitPane {
+            dir: SplitDir::Vertical,
+            first: "t1".into(),
+            second: "t2".into(),
+        });
+        assert_eq!(
+            tab_labels(&app),
+            vec!["\u{256d} 1 main\u{b7}2p \u{256e}".to_string()]
+        );
+        assert_eq!(app.tab_label(), "tab 1/1 main \u{b7} 2 panes");
+        // Frame: the marker is in the drawn tab bar at 80 cols.
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let mod_path = std::env::temp_dir().join(format!(
+            "herdr-rtui-split-label-test-{}.js",
+            std::process::id()
+        ));
+        std::fs::write(&mod_path, r#"export default {"type":"text","text":"x"};"#).unwrap();
+        let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+        let cfg = config::Config::default();
+        let mut term =
+            Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        let mut hitboxes = Vec::new();
+        term.draw(|f| {
+            draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default())
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let top: String = (0..buf.area.width).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(top.contains("main\u{b7}2p"), "tab bar: {top:?}");
+        // Closing the split removes the marker everywhere.
+        app.split = None;
+        assert_eq!(tab_labels(&app), vec!["\u{256d} 1 main \u{256e}".to_string()]);
+        assert_eq!(app.tab_label(), "tab 1/1 main");
+        // Inactive tab with its own split keeps its marker.
+        app.tabs.push(TabState::new("shell"));
+        app.tabs[1].split = Some(SplitPane {
+            dir: SplitDir::Horizontal,
+            first: "t1".into(),
+            second: "t2".into(),
+        });
+        let labels = tab_labels(&app);
+        assert!(!labels[0].contains("2p"), "{labels:?}");
+        assert!(labels[1].contains("shell\u{b7}2p"), "{labels:?}");
     }
     use super::*;
     #[test]
