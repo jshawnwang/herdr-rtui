@@ -4730,12 +4730,23 @@ mod tests {
     #[cfg(feature = "quickjs")]
     fn herdr_cm_watcher(tag: &str, src: &str) -> (PathBuf, ModWatcher) {
         let dir = temp_dir(tag);
-        std::fs::create_dir_all(dir.join("lib")).unwrap();
-        std::fs::write(
-            dir.join("lib/core.js"),
-            include_str!("../../../mods/herdr-cm/lib/core.js"),
-        )
-        .unwrap();
+        // Copy the real herdr-cm lib + vendored pi-codemode
+        // subset so script-runner tests exercise the shipped
+        // files, not a fixture copy.
+        for (rel, contents) in [
+            ("lib/core.js", include_str!("../../../mods/herdr-cm/lib/core.js")),
+            ("lib/launcher.js", include_str!("../../../mods/herdr-cm/lib/launcher.js")),
+            ("vendor/pi-codemode/dist/declarations.js", include_str!("../../../mods/herdr-cm/vendor/pi-codemode/dist/declarations.js")),
+            ("vendor/pi-codemode/dist/names.js", include_str!("../../../mods/herdr-cm/vendor/pi-codemode/dist/names.js")),
+            ("vendor/pi-codemode/dist/source.js", include_str!("../../../mods/herdr-cm/vendor/pi-codemode/dist/source.js")),
+            ("vendor/pi-codemode/dist/runtime/execution.js", include_str!("../../../mods/herdr-cm/vendor/pi-codemode/dist/runtime/execution.js")),
+            ("vendor/pi-codemode/dist/runtime/prelude-source.js", include_str!("../../../mods/herdr-cm/vendor/pi-codemode/dist/runtime/prelude-source.js")),
+            ("vendor/pi-codemode/dist/runtime/protocol.js", include_str!("../../../mods/herdr-cm/vendor/pi-codemode/dist/runtime/protocol.js")),
+        ] {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
         let p = dir.join("mod.js");
         std::fs::write(&p, src).unwrap();
         let w = ModWatcher::new(p).unwrap();
@@ -4845,10 +4856,10 @@ mod tests {
              export default () => text(state);",
         );
         w.tick_after(Duration::from_millis(100));
-        assert_eq!(w.node.text.as_deref(), Some("idle"));
-        // Each tick fires one sleep(0); real elapsed time
-        // crosses the 1 ms total budget within a few ticks.
-        let mut shown = String::new();
+        // The 1 ms budget may already fire inside this tick
+        // (vendored execution deadline + between-await
+        // checks); either way it must land within a few.
+        let mut shown = w.node.text.clone().unwrap_or_default();
         for _ in 0..500 {
             w.tick_after(Duration::from_millis(1));
             shown = w.node.text.clone().unwrap_or_default();
@@ -4899,6 +4910,57 @@ mod tests {
         assert!(shown.contains("listed=false"), "{shown}");
         assert!(w.last_error.is_none(), "{:?}", w.last_error);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn script_vendored_codemode_fanout_and_second_run() {
+        // Vendored pi-codemode runner: tools.herdr.* namespace
+        // fan-out (spawn+wait in parallel), prelude
+        // text/store/load, structured result; then a second
+        // run in the same realm (prelude globals must not
+        // poison the mod realm or block redefinition).
+        let (dir, mut w) = herdr_cm_watcher(
+            "cm-vendor-fanout",
+            "import { runScript } from './lib/core.js';\n\
+             let state = 'idle';\n\
+             const platform = {\n\
+               listTerminals: async () => [],\n\
+               notify: async () => ({}),\n\
+               spawn: async (o) => ({ terminal: 't-' + o.argv[1] }),\n\
+               wait: async (o) => ({ exit_code: 0, terminal: o.terminal }),\n\
+               inspect: async (o) => ({ terminal: o.terminal, status: 'done' }) };\n\
+             const src = \"const ws = await Promise.all(['a','b'].map(async (n) => {\" +\n\
+               \"const s = await tools.herdr.spawn({argv: ['sh', n]});\" +\n\
+               \"const w = await tools.herdr.wait({terminal: s.terminal});\" +\n\
+               \"return {n, code: w.exit_code};}));\" +\n\
+               \"text('fanned'); store('k', ws.length);\" +\n\
+               \"return {ws, k: load('k'), all: ALL_TOOLS.length};\";\n\
+             setTimeout(() => {\n\
+               runScript(src, platform, { cancelled: false })\n\
+                 .then((r) => { state = (r.ok ? 'ok' : 'error') + ' ' +\n\
+                   JSON.stringify(r.output) + ' ' + r.text.replace(/\\s+/g, '');\n\
+                   return runScript('return 2;', platform, { cancelled: false }); })\n\
+                 .then((r2) => { state += ' second=' + r2.text; });\n\
+             }, 100);\n\
+             export default () => text(state);",
+        );
+        assert_eq!(w.node.text.as_deref(), Some("idle"));
+        for _ in 0..50 {
+            w.tick_after(Duration::from_millis(10));
+            let shown = w.node.text.clone().unwrap_or_default();
+            if shown.contains("second=2") {
+                assert!(shown.contains("ok"), "{shown}");
+                assert!(shown.contains("fanned"), "{shown}");
+                assert!(shown.contains("\"k\":2"), "{shown}");
+                assert!(shown.contains("\"all\":7"), "{shown}");
+                assert!(w.last_error.is_none(), "{:?}", w.last_error);
+                std::fs::remove_dir_all(&dir).ok();
+                return;
+            }
+        }
+        panic!("fanout never settled: node={:?} last_error={:?}",
+            w.node.text, w.last_error);
     }
 
     #[cfg(feature = "quickjs")]
