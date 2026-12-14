@@ -19,7 +19,7 @@ const crypto = require('crypto');
 const { spawnSync } = require('child_process');
 const { resolveTarget } = require('../lib/platform');
 
-const REPO = 'shawn111/herdr-rtui';
+const REPO = 'jshawnwang/herdr-rtui';
 
 function download(url, redirects = 0) {
   return new Promise((resolve, reject) => {
@@ -173,7 +173,7 @@ main().catch((err) => {
   console.error(`herdr-rtui postinstall failed: ${err.message}`);
   console.error(
     'Retry with: npm rebuild herdr-rtui --foreground-scripts\n' +
-      'Or download an archive manually: https://github.com/shawn111/herdr-rtui/releases'
+      'Or download an archive manually: https://github.com/jshawnwang/herdr-rtui/releases'
   );
   process.exit(1);
 });
