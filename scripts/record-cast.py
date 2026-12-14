@@ -52,7 +52,7 @@ KEY_SCRIPT = [
 ]
 TIMEOUT = 15.0
 
-# Overlay scenario (#192): --mod example-clock opens as a
+# Overlay scenario (#192): --mod braille-clock opens as a
 # floating window over the demo panes (100x30: window at
 # cols 39-62, rows 9-22, 1-based). Drag its title bar,
 # Esc (window stays — non-modal), click beside (passes to
@@ -219,7 +219,7 @@ def main():
     tui_argv = [args.binary, "--demo", "--no-config", "--no-auto-launch"]
     script = KEY_SCRIPT
     if args.scenario == "overlay":
-        tui_argv += ["--mod", "mods/example-clock/mod.js"]
+        tui_argv += ["--mod", "mods/braille-clock/mod.js"]
         script = OVERLAY_SCRIPT
     if args.scenario == "paint-clock":
         tui_argv += ["--mod", "mods/paint-clock/mod.js"]

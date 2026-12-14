@@ -1,0 +1,6 @@
+{
+  "place": "none",
+  "focusable": false,
+  "title": "Braille Clock",
+  "overlay": { "kind": "window", "key": "braille-clock", "keep": true }
+}

@@ -6,7 +6,7 @@ beside it (the archive/unkernel layout, so bundled discovery
 sees the shipped mods), runs --demo in a PTY, then:
 default frame has no mod pane (#195), prefix+m opens the
 picker (None row first), typing "clock" filters, Enter opens
-example-clock as a floating window overlay (#192, not docked)
+braille-clock as a floating window overlay (#192, not docked)
 without restart, re-selecting it replaces it in place, the
 None row closes the dock but leaves the overlay window,
 reopen + Shift+S sets the default mod in
@@ -130,17 +130,17 @@ send(b"\x02m")  # prefix+m
 text = resize()
 check("picker opens", "mods — dock or float, None closes dock" in text
       and "(none — close mod)" in text
-      and "Bundled" in text and "example-clock" in text)
+      and "Bundled" in text and "braille-clock" in text)
 
 send(b"clock")
 text = resize()
 check("filter narrows to clock", "filter: clock" in text
-      and "example-clock" in text
+      and "braille-clock" in text
       and "example-counter" not in text)
 
 send(b"\r", 1.2)
 text = resize()
-check("enter floats example-clock overlay",
+check("enter floats braille-clock overlay",
       "Clock" in text and "×" in text
       and re.search(r"\b\d{2}:\d{2}:\d{2}\b", text) is not None
       and "mod:" not in text,
@@ -148,7 +148,7 @@ check("enter floats example-clock overlay",
 
 send(b"\x02m")
 text = resize()
-check("picker reopens on clock", "example-clock ●" in text)
+check("picker reopens on clock", "braille-clock ●" in text)
 # Re-selecting an overlay mod replaces it in place (#192
 # same-key window), it does not toggle off like a dock mod.
 send(b"\r", 1.2)
@@ -170,10 +170,10 @@ send(b"clock")
 text = send(b"S")
 saved = json.loads(settings.read_text())
 check("shift+s sets default",
-      "default mod: example-clock" in text
-      and saved.get("mod") == "example-clock"
+      "default mod: braille-clock" in text
+      and saved.get("mod") == "braille-clock"
       and saved.get("sidebar_width") == 22
-      and any(w.get("mod") == "example-clock"
+      and any(w.get("mod") == "braille-clock"
               for w in saved.get("overlay_windows", [])),
       f"settings={saved}")
 send(b"\x1b")

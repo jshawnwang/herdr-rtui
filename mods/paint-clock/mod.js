@@ -18,7 +18,7 @@
 //
 // Why not canvas()? canvas() is an rtui extension, not a
 // herdr-app API — a canvas() clock would not install in
-// herdr-app. Why not example-clock? That one draws braille
+// herdr-app. Why not braille-clock? That one draws braille
 // text rows in JS (rtui overlay, one color per row, hands
 // share the face color). This is the second clock version:
 // paint_path per hand, so hour/minute/second each get

@@ -15,7 +15,7 @@
   "layout": "herdr",
   "layout_version": 3,
   "mod_sizes": {
-    "example-clock": 32
+    "braille-clock": 32
   },
   "padding": 0,
   "prefix": "ctrl+b",

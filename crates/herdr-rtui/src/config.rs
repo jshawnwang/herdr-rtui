@@ -81,6 +81,43 @@ pub fn mod_entry(dir: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Renamed bundled mods: old name -> current name (#213:
+/// example-clock became braille-clock when paint-clock
+/// landed, so the two clock versions say how they draw).
+/// The old name keeps working everywhere a mod is named —
+/// `--mod`, settings `"mod"`, `overlay_windows`, `mod_sizes`,
+/// picker filter, `openOverlay`, `mod:<name>` key scope —
+/// so existing settings do not break. An exact installed
+/// copy under the old name still wins over the alias.
+pub const MOD_ALIASES: &[(&str, &str)] = &[("example-clock", "braille-clock")];
+
+/// Current name for a possibly-old mod name.
+pub fn canonical_mod_name(name: &str) -> &str {
+    MOD_ALIASES
+        .iter()
+        .find(|(old, _)| *old == name)
+        .map(|(_, new)| *new)
+        .unwrap_or(name)
+}
+
+/// True when `entry_name` is the mod `wanted` names, exactly
+/// or through a rename alias (either direction: an installed
+/// old-name copy also answers to the new name).
+pub fn mod_name_is(entry_name: &str, wanted: &str) -> bool {
+    entry_name == wanted || canonical_mod_name(entry_name) == canonical_mod_name(wanted)
+}
+
+/// Picker filter match (#213): substring on the entry name
+/// or on any old alias of it, so typing `example-clock` (or
+/// `example`) still finds braille-clock. `needle` is already
+/// lowercased by the caller.
+pub fn mod_name_matches_filter(entry_name: &str, needle: &str) -> bool {
+    entry_name.to_lowercase().contains(needle)
+        || MOD_ALIASES
+            .iter()
+            .any(|(old, new)| *new == entry_name && old.contains(needle))
+}
+
 /// Candidate files for a bundled/installed mod by name, in
 /// order: next to the binary (`<exe_dir>/mods/<name>/`, the
 /// npm/archive layout), one level up
@@ -105,12 +142,22 @@ pub fn named_mod_candidates(
     if !rtui_home.as_os_str().is_empty() {
         roots.push(rtui_home.to_path_buf());
     }
+    // Exact name first (an installed old-name copy wins),
+    // then the rename-alias target (#213).
+    let canonical = canonical_mod_name(name);
+    let names: &[&str] = if canonical == name {
+        &[name]
+    } else {
+        &[name, canonical]
+    };
     let mut out: Vec<PathBuf> = Vec::new();
-    for root in roots {
-        for entry in MOD_ENTRIES {
-            let cand = root.join("mods").join(name).join(entry);
-            if !out.contains(&cand) {
-                out.push(cand);
+    for name in names {
+        for root in &roots {
+            for entry in MOD_ENTRIES {
+                let cand = root.join("mods").join(name).join(entry);
+                if !out.contains(&cand) {
+                    out.push(cand);
+                }
             }
         }
     }
@@ -899,7 +946,11 @@ impl KeyScope {
         match self {
             KeyScope::Global | KeyScope::Prefix => true,
             KeyScope::Terminal => pane_focus,
-            KeyScope::Mod(n) => mod_name == Some(n.as_str()),
+            // Rename alias (#213): mod:example-clock scope
+            // still applies while braille-clock is loaded.
+            KeyScope::Mod(n) => {
+                mod_name.is_some_and(|m| mod_name_is(m, n))
+            }
             KeyScope::Layout(n) => layout == Some(n.as_str()),
         }
     }
@@ -2677,8 +2728,18 @@ impl Config {
                     for row in rows {
                         let kept = (|| {
                             Some(KeptWindow {
-                                mod_name: row.get("mod")?.as_str()?.to_string(),
-                                key: row.get("key")?.as_str()?.to_string(),
+                                // Rename alias (#213): kept
+                                // windows saved under the old
+                                // mod name/key reopen the
+                                // renamed mod in place.
+                                mod_name: canonical_mod_name(
+                                    row.get("mod")?.as_str()?,
+                                )
+                                .to_string(),
+                                key: canonical_mod_name(
+                                    row.get("key")?.as_str()?,
+                                )
+                                .to_string(),
                                 x: u16::try_from(row.get("x")?.as_u64()?).ok()?,
                                 y: u16::try_from(row.get("y")?.as_u64()?).ok()?,
                             })
@@ -2774,11 +2835,23 @@ impl Config {
         if let Some(v) = settings.get("mod_sizes") {
             match v.as_object() {
                 Some(map) => {
-                    for (name, size) in map {
+                    // Rename alias (#213): a size saved under
+                    // the old name applies to the renamed mod;
+                    // an entry under the new name wins.
+                    let mut entries: Vec<(&String, &Value)> =
+                        map.iter().collect();
+                    // Alias entries first, exact-name entries
+                    // last so they overwrite.
+                    entries.sort_by_key(|(name, _)| {
+                        canonical_mod_name(name) == name.as_str()
+                    });
+                    for (name, size) in entries {
                         match size.as_u64() {
                             Some(n) => {
-                                self.mod_sizes
-                                    .insert(name.clone(), n.clamp(1, 200) as u16);
+                                self.mod_sizes.insert(
+                                    canonical_mod_name(name).to_string(),
+                                    n.clamp(1, 200) as u16,
+                                );
                             }
                             None => self.report.errors.push(format!(
                                 "mod_sizes.{name} must be a number of cells; ignoring"
@@ -4062,14 +4135,14 @@ mod tests {
             r#"{"theme":"moss","mod_sizes":{"example-clock":40,"files-diff":56}}"#,
         );
         let cfg = Config::load(&over);
-        assert_eq!(cfg.mod_sizes.get("example-clock"), Some(&40));
+        assert_eq!(cfg.mod_sizes.get("braille-clock"), Some(&40), "old name canonicalizes (#213)");
         assert!(!cfg.report.unknown.contains(&"mod_sizes".to_string()));
         assert_eq!(cfg.persist_path, Some(rtui.join("settings.json")));
-        let path = cfg.persist_layout(34, Some("example-clock"), Some(36)).unwrap();
+        let path = cfg.persist_layout(34, Some("braille-clock"), Some(36)).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         let v: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["sidebar_width"], 34);
-        assert_eq!(v["mod_sizes"]["example-clock"], 36);
+        assert_eq!(v["mod_sizes"]["braille-clock"], 36);
         assert_eq!(v["mod_sizes"]["files-diff"], 56, "other mod size kept: {text}");
         assert_eq!(v["layout_version"], 3);
         assert_eq!(v["theme"], "moss", "other keys preserved: {text}");
@@ -4077,7 +4150,7 @@ mod tests {
         // Reload sees the persisted dock size.
         let cfg = Config::load(&over);
         assert_eq!(cfg.sidebar_width, 34);
-        assert_eq!(cfg.mod_sizes.get("example-clock"), Some(&36));
+        assert_eq!(cfg.mod_sizes.get("braille-clock"), Some(&36));
         // Wrong-typed mod_sizes entries are reported, not applied.
         write(&rtui.join("settings.json"), r#"{"mod_sizes":{"x":"wide"}}"#);
         let cfg = Config::load(&over);
@@ -4086,7 +4159,7 @@ mod tests {
         // --no-config: session-only, persist refuses with reason.
         let over = Overrides { no_config: true, ..over };
         let cfg = Config::load(&over);
-        assert!(cfg.persist_layout(30, Some("example-clock"), Some(36)).is_err());
+        assert!(cfg.persist_layout(30, Some("braille-clock"), Some(36)).is_err());
     }
     #[test]
     fn auto_launch_config_cli_and_default() {
@@ -4650,8 +4723,8 @@ mod tests {
         // never consulted (no such roots are even passed).
         let exe = tmp("picker-exe");
         let home = tmp("picker-home");
-        write(&exe.join("mods/example-clock/mod.js"), "export default {}");
-        write(&exe.join("mods/example-clock/mod.json"), r#"{"place":"none","focusable":false,"title":"Clock","overlay":{"kind":"window","key":"example-clock","keep":true}}"#);
+        write(&exe.join("mods/braille-clock/mod.js"), "export default {}");
+        write(&exe.join("mods/braille-clock/mod.json"), r#"{"place":"none","focusable":false,"title":"Braille Clock","overlay":{"kind":"window","key":"braille-clock","keep":true}}"#);
         write(&exe.join("mods/shared/mod.js"), "bundled");
         write(&exe.join("mods/both/main.js"), "main");
         write(&exe.join("mods/both/mod.js"), "legacy");
@@ -4669,18 +4742,18 @@ mod tests {
             names,
             vec![
                 ("both", ModSourceKind::Bundled),
-                ("example-clock", ModSourceKind::Bundled),
+                ("braille-clock", ModSourceKind::Bundled),
                 ("my-mod", ModSourceKind::Installed),
                 ("shared", ModSourceKind::Installed),
             ],
             "bundled group then installed, installed shadows bundled"
         );
-        let clock = mods.iter().find(|m| m.name == "example-clock").unwrap();
+        let clock = mods.iter().find(|m| m.name == "braille-clock").unwrap();
         assert_eq!(clock.place.as_deref(), Some("none"));
-        assert_eq!(clock.title.as_deref(), Some("Clock"));
+        assert_eq!(clock.title.as_deref(), Some("Braille Clock"));
         let ov = clock.overlay.as_ref().expect("overlay parsed (#192)");
         assert_eq!(ov.kind, Some(OverlayKind::Window));
-        assert_eq!(ov.key.as_deref(), Some("example-clock"));
+        assert_eq!(ov.key.as_deref(), Some("braille-clock"));
         assert!(ov.keep);
         let both = mods.iter().find(|m| m.name == "both").unwrap();
         assert!(both.main.as_ref().unwrap().ends_with("main.js"), "main.js wins");
@@ -4707,11 +4780,11 @@ mod tests {
         let mut cfg = Config::default();
         cfg.rtui_home = home.clone();
         cfg.persist_path = Some(settings.clone());
-        let path = cfg.persist_default_mod("example-clock").unwrap();
+        let path = cfg.persist_default_mod("braille-clock").unwrap();
         assert_eq!(path, settings);
         let value: Value =
             serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
-        assert_eq!(value["mod"], "example-clock");
+        assert_eq!(value["mod"], "braille-clock");
         assert_eq!(value["theme"], "moss", "other keys preserved");
         assert_eq!(value["sidebar_width"], 24);
         // Missing file is created.
@@ -4732,6 +4805,57 @@ mod tests {
         cfg.persist_path = None;
         assert!(cfg.persist_default_mod("herdr").is_err());
         assert!(cfg.persist_no_default_mod().is_err());
+    }
+
+    #[test]
+    fn mod_rename_alias_213() {
+        // #213: example-clock -> braille-clock; the old name
+        // keeps resolving everywhere a mod is named.
+        assert_eq!(canonical_mod_name("example-clock"), "braille-clock");
+        assert_eq!(canonical_mod_name("braille-clock"), "braille-clock");
+        assert!(mod_name_is("braille-clock", "example-clock"));
+        assert!(mod_name_is("example-clock", "braille-clock"));
+        assert!(!mod_name_is("paint-clock", "example-clock"));
+        assert!(mod_name_matches_filter("braille-clock", "example-clock"));
+        assert!(mod_name_matches_filter("braille-clock", "example"));
+        assert!(mod_name_matches_filter("braille-clock", "clock"));
+        assert!(!mod_name_matches_filter("braille-clock", "paint"));
+
+        let exe = tmp("alias-exe");
+        let home = tmp("alias-home");
+        write(&exe.join("mods/braille-clock/mod.js"), "export default {}");
+        // Old name resolves to the renamed bundled mod...
+        let found = resolve_named_mod("example-clock", Some(&exe), &home)
+            .expect("alias resolves");
+        assert!(found.ends_with("mods/braille-clock/mod.js"), "{found:?}");
+        // ...but an exact installed old-name copy wins.
+        write(&home.join("mods/example-clock/mod.js"), "mine");
+        let found = resolve_named_mod("example-clock", Some(&exe), &home)
+            .expect("exact copy resolves");
+        assert!(found.starts_with(&home), "installed old copy wins: {found:?}");
+
+        // Settings default + mod_sizes under the old name.
+        write(
+            &home.join("settings.json"),
+            r#"{"mod":"example-clock","mod_sizes":{"example-clock":40,"braille-clock":44}}"#,
+        );
+        let cfg = Config::load(&Overrides {
+            app_home: Some(home.join("app")),
+            rtui_home: Some(home.clone()),
+            ..Default::default()
+        });
+        assert_eq!(
+            cfg.mod_sizes.get("braille-clock"),
+            Some(&44),
+            "new-name size wins over old-name size"
+        );
+        assert!(cfg.default_mod_explicit);
+
+        // keys.json mod:example-clock scope applies while
+        // braille-clock is loaded.
+        let scope = KeyScope::Mod("example-clock".into());
+        assert!(scope.applies(false, Some("braille-clock"), None));
+        assert!(!scope.applies(false, Some("paint-clock"), None));
     }
 
     #[test]
@@ -4785,6 +4909,10 @@ mod tests {
         cfg2.apply_settings(&map);
         assert_eq!(cfg2.overlay_windows.len(), 1);
         assert_eq!((cfg2.overlay_windows[0].x, cfg2.overlay_windows[0].y), (40, 8));
+        // #213: kept windows saved under the old name/key
+        // reload as the renamed mod, position preserved.
+        assert_eq!(cfg2.overlay_windows[0].mod_name, "braille-clock");
+        assert_eq!(cfg2.overlay_windows[0].key, "braille-clock");
     }
 
 }

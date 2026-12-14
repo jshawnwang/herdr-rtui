@@ -393,7 +393,7 @@ Mod overlays（#192，上游 `openOverlay` 語意）：mod 可以浮在
 pane 上方——dialog（置中、變暗、Esc 關閉）、popup（在指標或
 頂部、Esc／點旁邊關閉）、或 window（非 modal、拖標題列、
 × 關閉、永不搶鍵盤）。在 `mod.json` 宣告 `place:"none"` +
-`overlay:{kind,key,keep}`（example-clock 是 kept window：
+`overlay:{kind,key,keep}`（braille-clock 是 kept window：
 picker 或明確 `--mod` 以浮動視窗開啟、記住位置、下次啟動
 重開），或在 click/hotkey handler 呼叫
 `openOverlay({mod, kind, props})`——跟 `copyText` 一樣

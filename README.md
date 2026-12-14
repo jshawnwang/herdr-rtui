@@ -407,7 +407,7 @@ float above the panes as a dialog (centered, dims, Esc closes), a
 popup (at the pointer or top, Esc/click-beside closes), or a
 window (non-modal, drag its title bar, × closes, never steals the
 keyboard). Declare `place:"none"` + `overlay:{kind,key,keep}` in
-`mod.json` (example-clock is a kept window: picker or explicit
+`mod.json` (braille-clock is a kept window: picker or explicit
 `--mod` opens it floating, position remembered, reopens next
 start), or call `openOverlay({mod, kind, props})` from a
 click/hotkey handler — gesture-bound like `copyText` (#121); the

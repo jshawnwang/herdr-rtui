@@ -1,4 +1,4 @@
-// example-clock — analog clock face in a floating window
+// braille-clock — analog clock face in a floating window
 // overlay (#192). mod.json declares place:"none" +
 // overlay:{kind:"window", key, keep}, so the picker and an
 // explicit --mod open it as a non-modal window over the
@@ -10,7 +10,10 @@
 // (2x4 dots per cell) with the existing text() API — no
 // host canvas node. One fg per text row: hands share the
 // face color.
-// Run: cargo run -p herdr-rtui -- --mod mods/example-clock/mod.js
+// Renamed from example-clock (#213, when paint-clock
+// landed); the old name still works as an alias for
+// --mod, settings, picker search, and kept windows.
+// Run: cargo run -p herdr-rtui -- --mod mods/braille-clock/mod.js
 import { v_flex, div, text } from "ratatui-shell";
 
 setInterval(() => {}, 1000);
