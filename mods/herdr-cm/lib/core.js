@@ -69,8 +69,14 @@ export function makeStore() {
   };
 }
 
-// platform: { listTerminals(), notify(opts), spawn?, llmAsk?,
+// platform: { listTerminals(), notify(opts), spawn?(opts),
+//             wait?(opts), inspect?(opts), llmAsk?,
 //             sleep?(ms), live(): boolean, source(): string }
+// spawn/wait/inspect are optional platform capabilities:
+// absent (demo, a client without the typed hc binding) the
+// tool throws a clear not-available error, never a fake
+// result. Present, they map to the typed allowlist
+// (terminal.run / terminal.wait / terminal.read+list).
 // check: optional budget/cancel check from runScript, called
 // before and after each tool call.
 export function makeTools(platform, audit, job, check) {
@@ -102,9 +108,28 @@ export function makeTools(platform, audit, job, check) {
         guard("herdr.list");
         return settle(await platform.listTerminals());
       },
-      spawn: notYet("herdr.spawn"),
-      wait: notYet("herdr.wait"),
-      inspect: notYet("herdr.inspect"),
+      spawn: async (opts) => {
+        guard("herdr.spawn");
+        if (!platform || typeof platform.spawn !== "function")
+          throw new Error("herdr.spawn is not available: " +
+            "needs the typed hc binding with live hc " +
+            "(demo / this client cannot spawn)");
+        return settle(await platform.spawn(opts || {}));
+      },
+      wait: async (opts) => {
+        guard("herdr.wait");
+        if (!platform || typeof platform.wait !== "function")
+          throw new Error("herdr.wait is not available: " +
+            "needs the typed hc binding with live hc");
+        return settle(await platform.wait(opts || {}));
+      },
+      inspect: async (opts) => {
+        guard("herdr.inspect");
+        if (!platform || typeof platform.inspect !== "function")
+          throw new Error("herdr.inspect is not available: " +
+            "needs the typed hc binding with live hc");
+        return settle(await platform.inspect(opts || {}));
+      },
       notify: async (opts) => {
         guard("herdr.notify");
         return settle(await platform.notify(opts || {}));
