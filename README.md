@@ -411,6 +411,16 @@ allowlisted async binding — `terminal.run` / `terminal.wait`
 caps, 256 KiB result cap, executed off-thread by a bounded
 dispatcher; it rejects clearly in demo/`--check`/`--snapshot`
 and for any other method (unverified methods are not sent).
+`herdr.worktree(action, params, {timeoutMs})` is the same
+shape for worker worktrees — `create` / `list` / `remove` /
+`collect` only, repo host-derived from the selected
+terminal's cwd, path/branch from validated job/worker
+slugs under settings `worktrees.directory` (else
+`<rtui_home>/worktrees`), per-action timeout caps, removal
+confirm-gated (`ask` default, dirty needs explicit force,
+branch deletion `git branch -d` only, prune dry-run only),
+collect returns capped summaries, never patch text; it
+rejects in demo/`--check`/`--snapshot` like `hc`.
 `herdr.notify({title, body})` queues without a gesture and
 shows in the status bar with bell/OSC 9, rate-limited and
 coalesced (1 per 2 s). Generic `exec`/`run` stay denied.
