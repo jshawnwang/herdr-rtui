@@ -6,6 +6,8 @@
 
 <p align="center"><strong>GUI is nice. But we're CLI people.</strong></p>
 
+<p align="center">Terminal-first, mod-powered.</p>
+
 A character-cell frontend of **herdr-core (`hc`)**: a Ratatui
 terminal client, built for machines where **herdr-app is too
 slow** — GPUI/wgpu rendering falls back to software (llvmpipe) on
