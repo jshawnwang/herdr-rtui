@@ -141,6 +141,85 @@ unverified.
    restriction, not isolation; deterministic replay is
    rejected explicitly; `stop()` is cooperative.
    Conformance: `vendor/conformance.mjs` + loader tests.
-   Worktrees + result contract are the next slice.
+   Worktrees + result contract landed next (below).
 4. `llmComplete` host binding + pi-ai subset vendor,
    `tools.llm.*` with budgets; ask overlay after that.
+
+## Worktrees slice (landed)
+
+Typed host op `herdr.worktree(action, params, {timeoutMs})`,
+actions `create|list|remove|collect` only — no generic
+exec/shell. Scripts use `tools.herdr.worktree.{create,list,
+remove,collect}`, `tools.herdr.spawn({argv, worktree:
+{job, worker, base}})` (creates first, spawns with
+cwd = worktree path + `herdr-cm.job/worker/branch` labels;
+`cwd` + `worktree` together throw), and
+`tools.herdr.collect({terminal, job, worker, base, lines})`
+(wait → inspect tail capped at 8000 chars → worktree
+collect; wait/inspect failures captured, worktree failure
+throws).
+
+Host-derived, never mod-supplied: the repo is the git
+toplevel of the workdir captured at submit (selected
+terminal cwd, else process cwd; `params.repo` is rejected),
+the root is settings `worktrees.directory` (upstream key,
+now applied: `~/` expands, relative resolves against the
+rtui home) else `<rtui_home>/worktrees`, the path is
+`<root>/<repo-slug>-<hash8>/<job>/<worker>`, the branch
+`herdr-cm/<job>/<worker>`. Job/worker are slugs
+(`^[a-z0-9][a-z0-9-]{0,31}$`, no trailing `-`). Unknown
+params reject; `base` is shape-validated then resolved to a
+SHA via `rev-parse --verify <base>^{commit}`. Per-action
+timeout caps (create 120 s, remove/collect 30 s, list
+10 s; `timeoutMs` may ask less, more clamps), 256 KiB
+result cap, ops serialised on a global mutex, demo/
+`--check`/`--snapshot` reject like `herdr.hc`. Git runs
+through the hardened workspace runner (driver overrides,
+hooks/fsmonitor neutralised, env allowlist, stdout+stderr
+drained and capped; mutating ops keep git's locks).
+herdr-cm config `worktree.cleanup` defaults `"ask"`
+(validated keep|remove|ask); `worktree.root` /
+`branch_prefix` remain known-but-unapplied because the
+host derives both.
+
+Semantics:
+
+- `create {job, worker, base?}` (base default `HEAD`):
+  idempotent when the same path+branch already exist
+  (`existing: true`); conflicts are clear errors (path on
+  another branch, branch checked out elsewhere, branch
+  exists with no worktree, unknown directory at the path).
+- `list {}`: porcelain entries (herdr-cm ones tagged with
+  job/worker), orphan dirs under this repo's root, orphan
+  `herdr-cm/*` branches not checked out, prunable entries,
+  and `pruneDryRun` lines (`git worktree prune --dry-run
+  --verbose --expire now` — reported, never actually
+  pruned). Lists cap at 100 with truncated flags.
+- `remove {job, worker, cleanup?, confirm?, force?,
+  deleteBranch?}`: `keep` no-ops; `ask` (default) without
+  `confirm` returns structured `needsConfirm` (with dirty
+  state) instead of removing; dirty without `force`
+  returns `needsConfirm` with dirty files; `force` is
+  explicit only and reported `forced: true`; locked
+  worktrees refuse; a missing directory (orphan admin)
+  needs `confirm` even under `cleanup: "remove"`;
+  `deleteBranch` is `git branch -d` only — an unmerged
+  branch stays and the result says why
+  (`branchDeleted: false` + `branchDeleteError`).
+- `collect {job, worker, base?}`: head/base SHAs (base
+  default: merge-base with the main worktree HEAD), ahead
+  count, ≤50 commit subjects, ≤100 dirty files, committed
+  + working-tree diff numstat totals, truncated flags.
+  No patch text ever leaves the host.
+
+Limits, honestly: checkout runs with filter drivers
+neutralised (hardened runner), so smudge-filtered files
+land raw in worker worktrees; the repo follows the
+selected terminal at submit time, so switching selection
+mid-script re-points later calls; herdr-app has no
+`herdr.worktree` binding yet — the mod adapter throws
+clearly there (GUI parity UNVERIFIED). Live end-to-end
+(spawn into a created worktree against real hc) is
+UNVERIFIED until run against a real core; temp-repo
+integration tests cover create/idempotent/dirty-collect/
+ask/force/orphan/deleteBranch/locked.

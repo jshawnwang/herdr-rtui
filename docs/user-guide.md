@@ -487,6 +487,7 @@ for both, and herdr-app ignores keys it does not know.
 | `auto_launch_hc` (rtui extension) | Auto-launch hc at TUI startup when no socket answers, `true` (default) / `false`; CLI `--auto-launch` / `--no-auto-launch` wins; non-boolean values reported in `--check`, fall back to `true`. Never applies to `--demo` / `--check` / `--snapshot` |
 | `core` | upstream herdr-app key: herdr-core binary to use when it isn't where discovery looks; `~/` expands; unusable value falls through to PATH/usual dirs. Also read (this key only) from the herdr-app home settings |
 | `hc_path` (rtui extension) | hc binary for auto-launch, explicit: a path, or a bare name searched on `PATH`; CLI `--hc-path` wins, else `$HC_BIN`, else `core`, else upstream discovery. Unusable explicit value does not fall through |
+| `worktrees` | upstream herdr-app key: `{"directory": "…"}` is the root under which `herdr.worktree` creates `<repo-slug>-<hash8>/<job>/<worker>`; `~/` expands, a relative value resolves against the rtui home; unset = `<rtui_home>/worktrees`. Other subkeys are reported not applied |
 | `prefix` (rtui extension) | Legacy hotkey prefix chord (default `ctrl+b`); must be a ctrl/alt/cmd chord, invalid falls back to `ctrl+b` + reported |
 | `hotkeys` (rtui extension) | `false` to disable optional core/mod hotkeys, or `{enabled, disable: [...], remap: {...}}`; essential prefix keys always work |
 | `start_focus` (rtui extension) | `"pane"` (default) or `"sidebar"` |
@@ -499,7 +500,7 @@ in `--check`, not applied: `zoom`, `sounds`, `wsl`, `font`,
 `terminal_rtl`, `terminal_line_height`, `terminal_cell_width`,
 `terminal_scroll_speed`, `ui_font`, `telemetry`, `clipboard_write`,
 `copy_on_select`, `pane_scrollbars`, `minimum_contrast`,
-`option_as_alt`, `updates`, `layouts`, `worktrees`.
+`option_as_alt`, `updates`, `layouts`.
 
 Anything else is **unknown**: ignored and listed in `--check`, never
 silently dropped. Run `herdr-rtui --check` to see the full report:
@@ -859,6 +860,7 @@ Host modules:
   `selected()`, `focused()`, `changelog()`, `action(name, fn)`,
   `workdir()`, `files(dir?)`, `readFile(path)`, `gitStatus()`,
   `gitDiff(path?)`, `hc(method, params, {timeoutMs})`,
+  `worktree(action, params, {timeoutMs})`,
   `notify({title, body})`,
   plus compat `agents()`, `spaces()`,
   `panes()`, `props()`, `theme()`, `platform()` (`"rtui"`),
@@ -898,7 +900,35 @@ Host modules:
   there is no dispatcher, so `hc()` rejects with that reason
   instead of hanging — render an idle state synchronously.
   Deliveries for a hot-reloaded/switched/closed session are
-  dropped. Generic `exec`/`run` stay denied. `notify()`
+  dropped. Generic `exec`/`run` stay denied.
+  `worktree(action, params, {timeoutMs})` is the typed
+  worker-worktree binding: `create` (`{job, worker, base?}`),
+  `list` (`{}`), `remove` (`{job, worker, cleanup?,
+  confirm?, force?, deleteBranch?}`), `collect` (`{job,
+  worker, base?}`) only. The repo is host-derived from the
+  selected terminal's cwd captured at submit (a `repo`
+  param rejects); path is
+  `<root>/<repo-slug>-<hash8>/<job>/<worker>` and branch
+  `herdr-cm/<job>/<worker>` (job/worker are slugs; root is
+  settings `worktrees.directory`, else
+  `<rtui_home>/worktrees`). Unknown params reject, `base`
+  resolves to a SHA, timeout caps are create 120 s /
+  remove+collect 30 s / list 10 s, results cap at 256 KiB,
+  ops serialise process-wide, and demo/`--check`/
+  `--snapshot` reject like `hc()`. Create is idempotent
+  with clear conflicts; list reports orphan dirs/branches,
+  prunable entries and prune dry-run lines (prune itself
+  never runs); remove `cleanup:"keep"` no-ops, `"ask"`
+  (default) and dirty worktrees return structured
+  `needsConfirm` until `confirm:true` / explicit
+  `force:true`, locked worktrees refuse, orphan-admin
+  cleanup is confirm-gated, and `deleteBranch` runs
+  `git branch -d` only (unmerged branches stay, reported).
+  Collect returns head/base SHAs, ahead count, ≤50 commit
+  subjects, ≤100 dirty files and diff numstat totals —
+  never patch text. Git runs hardened (driver overrides,
+  hooks/fsmonitor neutralised), so checkout smudge filters
+  do not run in worker worktrees. `notify()`
   queues without a click gesture (async completions can
   notify), returns `false` only when its queue is full, and
   the host shows it in the status bar with bell/OSC 9,
@@ -990,7 +1020,7 @@ Bounds: max 64 timers, intervals ≥ 50 ms, missed beats skipped, JS
 entries interrupt-bounded — a runaway mod keeps the last good tree and
 reports in the status bar. Hot reload resets state/timers.
 `--check`/`--snapshot` evaluate once and never wait for timers.
-No fetch; async host calls are the typed `hc()` binding above
+No fetch; async host calls are the typed `hc()`/`worktree()` bindings above
 (file/git bindings are synchronous, bounded host reads). Standard modules
 `buffer`/`crypto`/`path`/`url`/`zlib` are real LLRT modules via
 `quickjs-jit-stdlib`, the same facade and pinned revs upstream
@@ -1011,7 +1041,7 @@ mouse-move/key/scroll handlers) are no-ops — degrade, never crash.
 snapshot; `props()` is `{}` for the dock mod and the spec props
 plus `overlay` id for an overlay mod; `theme()` is a fixed rtui
 palette with herdr-app token names; `platform()` returns `"rtui"`
-so mods can branch. `hc()`/`notify()` work within the typed
+so mods can branch. `hc()`/`worktree()`/`notify()` work within the typed
 limits above (convert-mod reports them Approximated). Host
 APIs with no equivalent (`exec`, `run`, file pickers/IO,
 `nextCommand`, `watchFolder`, `terminalRows`) throw a clear
@@ -1288,7 +1318,7 @@ Numbered walkthroughs for each feature above. Demo mode needs no
 2. In your own mod: `export default function render() { ... }` plus
    `setTimeout`/`setInterval`/`sleep(ms)`; top-level `await` works.
 3. Limits: ≤64 timers, intervals ≥50 ms, no fetch; async host
-   calls via typed `hc()` (allowlist + caps, live TUI only).
+   calls via typed `hc()`/`worktree()` (allowlist + caps, live TUI only).
 
 ### #5 Compat
 1. Run `herdr-rtui --demo --mod mods/example-compat/mod.js` — a
