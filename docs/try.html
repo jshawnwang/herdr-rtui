@@ -37,7 +37,7 @@ here); BusyBox/Alpine/Debian images under their own licenses.</p>
 <label><input type="radio" name="distro" value="alpine"> <b>Alpine</b> — 3.86 MiB image, lazy Range-loaded</label>
 <label><input type="radio" name="distro" value="debian"> <b>Debian</b> — 74.2 MiB image, lazy Range-loaded (only boot parts fetched)</label>
 </fieldset>
-<p><button id="launch">Launch shell (unkernel) — then type herdr-rtui</button> <span id="real-status" class="muted"></span></p>
+<p><button id="launch">Launch shell (unkernel) — then type herdr-rtui</button> <button id="report-issue" type="button">Report issue</button> <span id="real-status" class="muted"></span></p>
 <div id="real-term" style="display:none;background:#0a0f18;border:1px solid #26324d;border-radius:12px;padding:8px"></div>
 </main><script>
 const W=100,H=28;let focus='pane',sel=0,input='',out=['(demo output — no live hc)','$ echo hello from t1','hello from t1','working… (simulated)'],quit=false,prefix=false;
@@ -93,6 +93,27 @@ let tryVersion='';
 fetch('try/version.txt').then(r=>r.ok?r.text():'').then(t=>{tryVersion=t.trim();
   document.getElementById('try-version').textContent=tryVersion||'dev build';})
   .catch(()=>{document.getElementById('try-version').textContent='dev build';});
+// Report issue: beside Launch so try users can report what was
+// not expected. Opens a prefilled GitHub new-issue form in a new
+// tab (the shell/session here is not lost) with only page-visible
+// context — chosen distro, try version stamp, real-status text —
+// for the user to review/edit before submitting. Nothing else is
+// collected.
+document.getElementById('report-issue').onclick=()=>{
+  const distro=document.querySelector('input[name="distro"]:checked')?.value||'busybox';
+  const title='[try] unexpected: ';
+  const body=['## What happened','<!-- what was not expected? -->','',
+    '## What I expected','','## Steps to reproduce',
+    '1. Open https://jshawnwang.github.io/herdr-rtui/try.html',
+    '2. Launch shell (unkernel), distro: '+distro,'3. ','',
+    '## Try page context (prefilled, edit freely)',
+    '- distro: '+distro,
+    '- try version: '+(tryVersion||'dev build'),
+    '- status: '+(status.textContent||'(not launched yet)'),
+    '- page: '+location.href].join('\n');
+  const url='https://github.com/jshawnwang/herdr-rtui/issues/new?title='
+    +encodeURIComponent(title)+'&body='+encodeURIComponent(body);
+  window.open(url,'_blank','noopener');};
 const SDK='https://cdn.jsdelivr.net/npm/unkernel@0.3.0-261211-8c60aa6/dist/web.mjs';
 // Distro images are fetched + SHA-verified at Pages deploy time into
 // try/ (see .github/workflows/pages.yml); keep the pinned SDK version

@@ -229,6 +229,26 @@ def check_demo_labelled(binary, outdir):
            "./herdr-rtui + --list-mods in boot output"
            if not clock_missing else
            f"try clock/permission missing {clock_missing}")
+
+    # Report issue button beside Launch (owner 2026-12-14): try
+    # users report what was not expected via a prefilled GitHub
+    # new-issue form in a new tab (shell not lost), page-visible
+    # context only (distro, try version, status).
+    report_missing = [n for n in (
+        'id="launch"', 'id="report-issue"', ">Report issue<",
+        "github.com/jshawnwang/herdr-rtui/issues/new?title=",
+        "[try] unexpected: ", "What I expected",
+        "window.open(url,'_blank','noopener')",
+    ) if n not in try_html]
+    if not (0 <= try_html.find('id="launch"')
+            < try_html.find('id="report-issue"')):
+        report_missing.append("report button not beside launch")
+    report("PASS" if not report_missing else "FAIL",
+           "demo/try-report-issue",
+           "try page Report issue button beside Launch opens "
+           "prefilled new-issue form in a new tab"
+           if not report_missing else
+           f"try report-issue missing {report_missing}")
     # Dev version must name its PR and be a prerelease of the
     # NEXT patch (<next-patch>-pr<PR>-<MMDDHHMM>, e.g. last
     # release 0.2.9 -> 0.2.10-pr111-12122229): semver sorts
