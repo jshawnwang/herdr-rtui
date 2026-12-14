@@ -861,6 +861,7 @@ Host modules:
   `workdir()`, `files(dir?)`, `readFile(path)`, `gitStatus()`,
   `gitDiff(path?)`, `hc(method, params, {timeoutMs})`,
   `worktree(action, params, {timeoutMs})`,
+  `llmComplete(params, {timeoutMs})`,
   `notify({title, body})`,
   plus compat `agents()`, `spaces()`,
   `panes()`, `props()`, `theme()`, `platform()` (`"rtui"`),
@@ -926,7 +927,26 @@ Host modules:
   `git branch -d` only (unmerged branches stay, reported).
   Collect returns head/base SHAs, ahead count, ≤50 commit
   subjects, ≤100 dirty files and diff numstat totals —
-  never patch text. Git runs hardened (driver overrides,
+  never patch text. `llmComplete(params, {timeoutMs})` is
+  the typed LLM binding: params `{model?, provider?,
+  system?, prompt?, input?, messages?, schema?, maxTokens?,
+  temperature?}` (unknown params, incl. any apiKey, reject;
+  roles system/user/assistant only — tool-less). Provider/
+  model must be configured in `~/.config/herdr-cm/config.toml`
+  (`[models] fast/orchestrator/allow`, `[providers.<name>]
+  kind = openai|anthropic|mock`, `base_url`, `api_key_env`,
+  optional per-Mtok pricing; `[budgets]` calls/tokens/cost/
+  concurrency/output caps) and pass `models.allow`; the key
+  is read from the host environment named by `api_key_env`
+  and never enters mod JS, results, or errors. `base_url`
+  is https, or http on localhost only (local
+  OpenAI-compatible servers). Result `{text, value?,
+  provider, model, usage, costUsd|null, finishReason}`;
+  `schema` asks for JSON, parses it, retries once on invalid
+  JSON. Demo/`--check`/`--snapshot`, missing config, and
+  unset key env reject clearly; nothing is faked (`mock`
+  only when explicitly configured). Non-streaming; timeout
+  caps at 300 s (streaming is #222). Git runs hardened (driver overrides,
   hooks/fsmonitor neutralised), so checkout smudge filters
   do not run in worker worktrees. `notify()`
   queues without a click gesture (async completions can
