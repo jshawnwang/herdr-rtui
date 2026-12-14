@@ -322,6 +322,7 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("exec", Category::NotSupported, "mods cannot run programs in rtui"),
     ("hc", Category::Approximated, "typed allowlist only: terminal.run/wait/read/list, per-method timeout + 256 KiB result caps, rejects in demo/snapshot; other methods rejected"),
     ("worktree", Category::Approximated, "typed create/list/remove/collect only; repo host-derived from selected terminal cwd, path/branch from job/worker slugs, per-action timeout + 256 KiB result caps, rejects in demo/snapshot; no generic exec"),
+    ("llmComplete", Category::Approximated, "typed configured provider/model only (OpenAI-compatible/Anthropic/mock), keys host-side via api_key_env, budgets + allowlist, structured value + usage/cost, rejects in demo/snapshot; no generic fetch, non-streaming (#222)"),
     ("readTextFile", Category::Approximated, "guarded read under workdir/config roots, 64 KiB cap, promise of text"),
     ("workdir", Category::Supported, "selected terminal cwd (or labelled process cwd; demo fixture)"),
     ("files", Category::Supported, "list workdir entries {name,path,is_dir,size}, read-only, capped"),
@@ -2070,6 +2071,17 @@ export default class M extends View {\n\
         let text = conv.report.render_text("w.js");
         assert!(text.contains("worktree()"), "{text}");
         assert!(text.contains("create/list/remove/collect"), "{text}");
+        assert_eq!(conv.report.count(Category::NotSupported), 0);
+    }
+
+    #[test]
+    fn llm_complete_binding_is_approximated_typed() {
+        let src = "import { llmComplete } from \"herdr\";\n\
+                   export default () => llmComplete({prompt: 'x'});\n";
+        let conv = convert(src, "l.js");
+        let text = conv.report.render_text("l.js");
+        assert!(text.contains("llmComplete()"), "{text}");
+        assert!(text.contains("keys host-side"), "{text}");
         assert_eq!(conv.report.count(Category::NotSupported), 0);
     }
 
