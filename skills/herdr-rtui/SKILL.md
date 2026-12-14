@@ -202,6 +202,11 @@ defaults, kept windows persist in settings `overlay_windows`;
 is typed/allowlisted async (`terminal.run/wait/read/list`
 only, timeout + 256 KiB result caps, rejects in
 demo/check/snapshot and for other methods);
+`herdr.worktree(action, params, {timeoutMs})` is typed
+create/list/remove/collect for worker worktrees (repo
+host-derived from selected terminal cwd, slug path/branch
+under `worktrees.directory` else `<rtui_home>/worktrees`,
+confirm-gated removal, capped summaries, demo rejects);
 `herdr.notify({title,body})` queues gesture-free, status +
 bell/OSC 9, rate-limited. Unsupported host APIs (`exec`,
 `run`, file IO/pickers, `watchFolder`, `terminalRows`) throw
