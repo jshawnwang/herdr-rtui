@@ -1364,6 +1364,7 @@ pub(crate) fn convert(src: &str, input_name: &str) -> Conversion {
         for (item, note) in [
             ("cx.notify", "re-renders the mod"),
             ("cx.quit", "quits the TUI (gesture-bound host effect)"),
+            ("cx.close", "closes this mod only (gesture-bound host effect)"),
             ("cx.spawn", "runs on the host tick/promise pump"),
             ("cx.sleep", "host-driven timer"),
             ("cx.timer", "host-driven timers"),
