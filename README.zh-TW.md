@@ -390,10 +390,17 @@ snapshot 解析；pane/space/tab 合成），`spaces()` 是一個
 （有標示的 process-cwd fallback；`--demo` 時 demo fixture），
 路徑被守衛在 workdir/config homes 內，讀取上限 64 KiB——
 見 `mods/files-diff/`。相容 `readTextFile` 透過同一守衛
-解析。沒有 rtui 等價物的 host APIs——`exec`、`hc`、
-`run`（app 指令）、`notify`、檔案選擇器、
-`writeTextFile`、`nextCommand`、`watchFolder`、
-`terminalRows`——被呼叫時拋出清楚的
+解析。`herdr.hc(method, params, {timeoutMs})` 是型別化、
+allowlist 的非同步 binding——只允許 `terminal.run` /
+`terminal.wait` / `terminal.read` / `terminal.list`，有
+per-method timeout 上限與 256 KiB 結果上限，由有界的
+dispatcher 在背景執行；demo/`--check`/`--snapshot` 與其他
+method 都會清楚拒絕（未驗證的 method 不會送出）。
+`herdr.notify({title, body})` 不需手勢即可排隊，以狀態列
+加 bell/OSC 9 顯示，並有 rate limit 與合併（每 2 秒 1 則）。
+通用 `exec`/`run` 仍被拒絕。其他沒有 rtui 等價物的 host
+APIs——檔案選擇器、`writeTextFile`、`nextCommand`、
+`watchFolder`、`terminalRows`——被呼叫時拋出清楚的
 "not supported in herdr-rtui" 錯誤，永遠不默默假裝。
 
 Mod overlays（#192，上游 `openOverlay` 語意）：mod 可以浮在
