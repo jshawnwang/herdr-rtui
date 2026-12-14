@@ -4933,23 +4933,25 @@ mod tests {
     #[cfg(feature = "quickjs")]
     fn herdr_cm_watcher(tag: &str, src: &str) -> (PathBuf, ModWatcher) {
         let dir = temp_dir(tag);
-        // Copy the real herdr-cm lib + vendored pi-codemode
-        // subset so script-runner tests exercise the shipped
-        // files, not a fixture copy.
-        for (rel, contents) in [
-            ("lib/core.js", include_str!("../../../mods/herdr-cm/lib/core.js")),
-            ("lib/launcher.js", include_str!("../../../mods/herdr-cm/lib/launcher.js")),
-            ("vendor/pi-codemode/dist/declarations.js", include_str!("../../../mods/herdr-cm/vendor/pi-codemode/dist/declarations.js")),
-            ("vendor/pi-codemode/dist/names.js", include_str!("../../../mods/herdr-cm/vendor/pi-codemode/dist/names.js")),
-            ("vendor/pi-codemode/dist/source.js", include_str!("../../../mods/herdr-cm/vendor/pi-codemode/dist/source.js")),
-            ("vendor/pi-codemode/dist/runtime/execution.js", include_str!("../../../mods/herdr-cm/vendor/pi-codemode/dist/runtime/execution.js")),
-            ("vendor/pi-codemode/dist/runtime/prelude-source.js", include_str!("../../../mods/herdr-cm/vendor/pi-codemode/dist/runtime/prelude-source.js")),
-            ("vendor/pi-codemode/dist/runtime/protocol.js", include_str!("../../../mods/herdr-cm/vendor/pi-codemode/dist/runtime/protocol.js")),
-        ] {
-            let path = dir.join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, contents).unwrap();
+        // Copy the real herdr-cm lib + vendored subsets
+        // (pi-codemode + pi-ai) so script-runner tests
+        // exercise the shipped files, not a fixture copy.
+        fn copy_tree(src: &Path, dst: &Path) {
+            std::fs::create_dir_all(dst).unwrap();
+            for entry in std::fs::read_dir(src).unwrap() {
+                let entry = entry.unwrap();
+                let to = dst.join(entry.file_name());
+                if entry.file_type().unwrap().is_dir() {
+                    copy_tree(&entry.path(), &to);
+                } else {
+                    std::fs::copy(entry.path(), &to).unwrap();
+                }
+            }
         }
+        let cm = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../mods/herdr-cm");
+        copy_tree(&cm.join("lib"), &dir.join("lib"));
+        copy_tree(&cm.join("vendor"), &dir.join("vendor"));
         let p = dir.join("mod.js");
         std::fs::write(&p, src).unwrap();
         let w = ModWatcher::new(p).unwrap();
@@ -5163,6 +5165,69 @@ mod tests {
             }
         }
         panic!("fanout never settled: node={:?} last_error={:?}",
+            w.node.text, w.last_error);
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn script_vendored_pi_ai_llm_fetch_and_cost_enrichment() {
+        // Vendored pi-ai in the real QuickJS realm: first LLM
+        // use lazy-loads lib/pi-ai.js + the vendor tree
+        // (dynamic import), tools.llm.ask with a named model
+        // rides the mock host fetch (no key, no authorization
+        // header), then a host llmComplete result with null
+        // costUsd is priced from the vendored catalog.
+        let (dir, mut w) = herdr_cm_watcher(
+            "cm-vendor-pi-ai",
+            "import { runScript } from './lib/core.js';\n\
+             let state = 'idle';\n\
+             let seenAuth = 'unset';\n\
+             const sse = 'data: ' + JSON.stringify({ id: 'c1',\n\
+               model: 'gpt-4.1', choices: [{ index: 0,\n\
+                 delta: { content: 'via pi-ai' },\n\
+                 finish_reason: 'stop' }],\n\
+               usage: { prompt_tokens: 3,\n\
+                 completion_tokens: 2, total_tokens: 5 } })\n\
+               + '\\n\\ndata: [DONE]\\n\\n';\n\
+             const platform = {\n\
+               listTerminals: async () => [],\n\
+               notify: async () => ({}),\n\
+               llmFetch: async (url, init) => {\n\
+                 seenAuth = String(init.headers.authorization);\n\
+                 return { status: 200, headers: {}, body: sse };\n\
+               },\n\
+               llmComplete: async () => ({ text: 'host',\n\
+                 provider: 'anthropic',\n\
+                 model: 'anthropic/claude-opus-4-8',\n\
+                 usage: { inputTokens: 1000000,\n\
+                   outputTokens: 0, totalTokens: 1000000 },\n\
+                 costUsd: null, finishReason: 'stop' }) };\n\
+             setTimeout(() => {\n\
+               runScript(\"return await tools.llm.ask({prompt: 'hi', model: 'openai/gpt-4.1'});\",\n\
+                 platform, { cancelled: false })\n\
+                 .then((r) => { state = (r.ok ? 'ok' : 'error')\n\
+                   + ' ' + r.text.replace(/\\s+/g, '')\n\
+                   + ' auth=' + seenAuth;\n\
+                   return runScript(\"return await tools.llm.ask('hi');\",\n\
+                     platform, { cancelled: false }); })\n\
+                 .then((r2) => { state += ' host=' + r2.text.replace(/\\s+/g, ''); });\n\
+             }, 100);\n\
+             export default () => text(state);",
+        );
+        assert_eq!(w.node.text.as_deref(), Some("idle"));
+        for _ in 0..200 {
+            w.tick_after(Duration::from_millis(10));
+            let shown = w.node.text.clone().unwrap_or_default();
+            if shown.contains("host=") {
+                assert!(shown.contains("viapi-ai"), "{shown}");
+                assert!(shown.contains("auth=undefined"), "{shown}");
+                assert!(!shown.contains("\"costUsd\":null"), "{shown}");
+                assert!(w.last_error.is_none(), "{:?}", w.last_error);
+                std::fs::remove_dir_all(&dir).ok();
+                return;
+            }
+        }
+        panic!("pi-ai run never settled: node={:?} last_error={:?}",
             w.node.text, w.last_error);
     }
 

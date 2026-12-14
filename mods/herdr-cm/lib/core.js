@@ -107,9 +107,15 @@ export function makeStore() {
 //  usage: {inputTokens, outputTokens, totalTokens},
 //  costUsd: number|null, finishReason}; demo / no provider
 // or API key rejects host-side. Keys never enter mod JS.
-// The shape is the one a vendored pi-ai subset would sit
-// behind later (vendor pending approval; see
-// docs/herdr-cm.md) — tools here do not depend on it.
+// The vendored pi-ai subset (vendor/pi-ai, lib/pi-ai.js)
+// sits behind this contract without changing it: lazy-loaded
+// on first LLM use, it prices host results whose costUsd is
+// null from the vendored catalog, and — when a platform
+// provides llmFetch, a host fetch that injects auth
+// host-side — runs the vendored provider transforms over
+// it. No current host provides llmFetch (rtui llmComplete
+// does HTTP host-side), so that path is mock-conformance
+// only today; see lib/pi-ai.js + docs/herdr-cm.md.
 const LLM_GUARD =
   "You are a tool-less assistant inside a herdr-cm script. " +
   "You have no tools and cannot run commands, read files, " +
@@ -219,7 +225,7 @@ export function resolveLlmOpts(opts) {
       "non-empty model patterns");
   }
   return { maxCalls, maxConcurrent, maxOutputTokens,
-    allow: allow.slice() };
+    allow: allow.slice(), config };
 }
 
 function modelAllowed(allow, model) {
@@ -235,7 +241,7 @@ function modelAllowed(allow, model) {
 // platform: { listTerminals(), notify(opts), spawn?(opts),
 //             wait?(opts), inspect?(opts),
 //             worktree?(action, params, opts),
-//             llmComplete?(params),
+//             llmComplete?(params), llmFetch?(url, init),
 //             sleep?(ms), live(): boolean, source(): string }
 // spawn/wait/inspect are optional platform capabilities:
 // absent (demo, a client without the typed hc binding) the
@@ -250,12 +256,33 @@ function modelAllowed(allow, model) {
 // llmComplete is likewise optional: absent (demo, a client
 // without the typed herdr.llmComplete binding) tools.llm.*
 // throw clearly; present, demo/no-key still reject
-// host-side and propagate. Keys stay host-side.
+// host-side and propagate. Keys stay host-side. llmFetch is
+// the optional host-fetch seam for the vendored pi-ai
+// transport (auth injected host-side, named model required);
+// no current host provides it.
 // check: optional budget/cancel check from runScript, called
 // before and after each tool call.
 // opts: per-job LLM limits, see resolveLlmOpts (runScript
 // passes its own opts through, so opts.config /
 // opts.maxLlmCalls there bound tools.llm.* for the job).
+// Lazy pi-ai adapter load, cached per realm: the vendored
+// subset (~370 KB with catalog) is parsed on first LLM use,
+// not at mod load. A load failure is cached too (a client
+// whose loader cannot resolve the vendor tree would fail
+// every retry the same way); llmDispatch then uses the plain
+// host result, costUsd left as the host reported it.
+let piAiLoad = null;
+function loadPiAi() {
+  if (!piAiLoad) {
+    piAiLoad = import("./pi-ai.js").catch((e) => {
+      piAiLoad = Promise.reject(e);
+      piAiLoad.catch(() => {});
+      throw e;
+    });
+  }
+  return piAiLoad;
+}
+
 export function makeTools(platform, audit, job, check, opts) {
   const llmOpts = resolveLlmOpts(opts);
   let calls = 0;
@@ -382,7 +409,11 @@ export function makeTools(platform, audit, job, check, opts) {
   // Host rejections (demo, no key, provider error)
   // propagate unchanged.
   const llmDispatch = async (name, params) => {
-    if (!platform || typeof platform.llmComplete !== "function")
+    const hasHost = platform &&
+      typeof platform.llmComplete === "function";
+    const hasFetch = platform &&
+      typeof platform.llmFetch === "function";
+    if (!hasHost && !hasFetch)
       throw llmUnavailable(name);
     if (llmCalls >= llmOpts.maxCalls)
       throw new Error("llm call budget exceeded (" +
@@ -392,11 +423,47 @@ export function makeTools(platform, audit, job, check, opts) {
     await llmAcquire();
     try {
       if (check) check();
-      const result = await platform.llmComplete(params);
-      if (!result || typeof result !== "object" ||
-          typeof result.text !== "string")
+      // Host-fetch path: vendored pi-ai transforms over a
+      // host fetch that injects auth host-side. Needs a named
+      // provider/model (the host default is host knowledge);
+      // without one, or if the adapter cannot load in this
+      // client, fall through to llmComplete when present. A
+      // completion failure after dispatch propagates — no
+      // silent second call to another path.
+      if (hasFetch && typeof params.model === "string" &&
+          params.model.includes("/")) {
+        let piAi = null;
+        try {
+          piAi = await loadPiAi();
+        } catch (_e) {
+          if (!hasHost) throw _e;
+        }
+        if (piAi) {
+          const result = await piAi.completeViaPiAi(params, {
+            hostFetch: platform.llmFetch,
+            config: llmOpts.config,
+          });
+          return settle(result);
+        }
+      }
+      if (!hasHost) throw llmUnavailable(name);
+      const hostResult = await platform.llmComplete(params);
+      if (!hostResult || typeof hostResult !== "object" ||
+          typeof hostResult.text !== "string")
         throw new Error(name + ": llmComplete returned a " +
           "malformed result (missing text)");
+      // Price a null costUsd from the vendored pi-ai catalog
+      // (unknown model stays null). Adapter load failure in
+      // this client leaves the host result untouched.
+      let result = hostResult;
+      if (hostResult.costUsd === null ||
+          hostResult.costUsd === undefined) {
+        try {
+          const piAi = await loadPiAi();
+          result = piAi.enrichLlmResult(
+            hostResult, llmOpts.config);
+        } catch (_e) { /* plain host result stands */ }
+      }
       return settle(result);
     } finally {
       llmRelease();

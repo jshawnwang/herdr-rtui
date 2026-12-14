@@ -1,0 +1,121 @@
+0003 — OpenAI host-fetch transport (local-only)
+
+Why: upstream api/openai-completions.js imports the `openai`
+SDK (24 MB unpacked) for one call site. Vendoring the SDK in
+a mod package is a non-starter, and herdr-cm keys must stay
+host-side: the transport is an injected host fetch that
+injects auth itself, so mod JS passes no apiKey and sets no
+authorization header. The message transforms, compat flags,
+reasoning handling, and usage/cost accounting stay pristine;
+only createClient + the auth check change. New shared code:
+dist/api/host-fetch.js (herdr-cm, contract documented there:
+fetch(url, {method, headers, body, signal?, timeoutMs?}) ->
+Response-shaped {status, headers, body, text?}; a real fetch
+Response satisfies it). SSE chunks are parsed with the
+vendored SseDecoder. An explicit apiKey (never in herdr-cm)
+still sends Bearer auth, preserving direct-use behavior.
+Local-only: upstream keeps the SDK by design.
+
+Apply to pi-ai/dist/api/openai-completions.js:
+
+--- a/dist/api/openai-completions.js
++++ b/dist/api/openai-completions.js
+@@ -1,4 +1,7 @@
+-import OpenAI from "openai";
++// herdr-cm patch 0003: no `openai` SDK; host-fetch transport
++// (./host-fetch.js), keys injected host-side. See vendor/patches/.
++import { iterateBodyBytes, joinUrl, postHostFetch } from "./host-fetch.js";
++import { SseDecoder } from "../utils/sse.js";
+ import { calculateCost, clampThinkingLevel } from "../models.js";
+ import { formatProviderError, normalizeProviderError } from "../utils/error-body.js";
+ import { AssistantMessageEventStream } from "../utils/event-stream.js";
+@@ -34,10 +37,14 @@
+     }
+     return false;
+ }
+-function getClientApiKey(provider, apiKey, headers) {
++function getClientApiKey(provider, apiKey, headers, fetchFn) {
+     if (apiKey)
+         return apiKey;
+     if (hasHeader(headers, "authorization") || hasHeader(headers, "cf-aig-authorization"))
++        return "unused";
++    // herdr-cm patch 0003: an injected host fetch injects auth
++    // host-side, so mod JS needs (and must not hold) no key.
++    if (typeof fetchFn === "function")
+         return "unused";
+     throw new Error(`No API key for provider: ${provider}`);
+ }
+@@ -117,7 +124,7 @@
+             }
+         };
+         try {
+-            const apiKey = getClientApiKey(model.provider, options?.apiKey, options?.headers);
++            const apiKey = getClientApiKey(model.provider, options?.apiKey, options?.headers, options?.fetch);
+             const compat = getCompat(model);
+             const grammarToolInputProperties = createGrammarToolInputProperties(getDeclaredTools(normalizedContext.messages), compat.supportsOpenAIGrammarTools);
+             const cacheRetention = resolveCacheRetention(options?.cacheRetention, options?.env);
+@@ -456,7 +463,7 @@
+     return stream;
+ };
+ export const streamSimple = (model, context, options) => {
+-    getClientApiKey(model.provider, options?.apiKey, options?.headers);
++    getClientApiKey(model.provider, options?.apiKey, options?.headers, options?.fetch);
+     const base = {
+         ...buildBaseOptions(model, context, options, options?.apiKey),
+         toolChoice: options?.toolChoice,
+@@ -495,13 +502,48 @@
+     if (optionsHeaders) {
+         Object.assign(headers, optionsHeaders);
+     }
+-    return new OpenAI({
+-        apiKey,
+-        baseURL: model.baseUrl,
+-        dangerouslyAllowBrowser: true,
+-        fetch,
+-        defaultHeaders: headers,
+-    });
++    // herdr-cm patch 0003: SDK client replaced by a host-fetch
++    // POST to {baseUrl}/chat/completions + SSE chunk iterator
++    // over the vendored SseDecoder. Auth: only sent when a real
++    // apiKey was passed in (never in herdr-cm, where the host
++    // fetch injects it); "unused" sends no authorization header.
++    const requestHeaders = {
++        "content-type": "application/json",
++        accept: "text/event-stream",
++        ...headers,
++    };
++    if (apiKey && apiKey !== "unused" &&
++        !hasHeader(requestHeaders, "authorization"))
++        requestHeaders.authorization = `Bearer ${apiKey}`;
++    const url = joinUrl(model.baseUrl, "/chat/completions");
++    return {
++        chat: {
++            completions: {
++                create: (params, requestOptions) => ({
++                    withResponse: async () => {
++                        const response = await postHostFetch(fetch, url, requestHeaders, params, requestOptions);
++                        return { data: iterateOpenAIChunks(response, requestOptions?.signal), response };
++                    },
++                }),
++            },
++        },
++    };
++}
++async function* iterateOpenAIChunks(response, signal) {
++    const sse = new SseDecoder();
++    const emit = function* (events) {
++        for (const event of events) {
++            if (!event.data || event.data === "[DONE]")
++                continue;
++            yield JSON.parse(event.data);
++        }
++    };
++    for await (const chunk of iterateBodyBytes(response.body)) {
++        if (signal?.aborted)
++            throw new Error("Request was aborted");
++        yield* emit(sse.push(chunk));
++    }
++    yield* emit(sse.end());
+ }
+ function buildParams(model, context, options, compat = getCompat(model), cacheRetention = resolveCacheRetention(options?.cacheRetention, options?.env), grammarToolInputProperties = createGrammarToolInputProperties(getDeclaredTools(context.messages), compat.supportsOpenAIGrammarTools)) {
+     const transcriptTools = resolveTranscriptTools(context.messages, compat.supportsMidConvoSystemMessages === true && compat.supportsMidConvoToolAdditions === true

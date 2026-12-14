@@ -72,9 +72,17 @@ herdr-app: copy this directory to
   clamps `maxTokens`; `models.allow` glob allowlist).
   Demo, no provider/key, or a client without the binding
   rejects clearly — nothing is faked. Example:
-  `scripts/llm-review.js`. pi-ai is **not** vendored yet
-  (pending approval); the host contract is shaped so a
-  pi-ai subset can sit behind it later.
+  `scripts/llm-review.js`. The pi-ai subset is vendored
+  (MIT, `vendor/pi-ai/`, patches 0003-0007 in
+  `vendor/UPSTREAM.md`) and lazy-loaded on first LLM use:
+  it prices host results whose `costUsd` is null from the
+  vendored catalog (unknown model stays null), and runs
+  the vendored OpenAI/Anthropic transforms over a host
+  fetch when a platform provides one (auth injected
+  host-side, named `provider/model` required). No current
+  host provides that fetch — rtui `llmComplete` does HTTP
+  host-side — so that path is mock-verified only, not a
+  live provider path. `tools.llm.*` API is unchanged.
 
 Scripts see `tools`, `ALL_TOOLS`, `text`/`console`/`exit`,
 `store`/`load`, and `sleep`. That is API

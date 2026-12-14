@@ -1,0 +1,276 @@
+0004 — Anthropic host-fetch transport (local-only)
+
+Why: upstream api/anthropic-messages.js imports
+@anthropic-ai/sdk (9.5 MB unpacked) for one call site plus
+`error instanceof Anthropic.APIError` checks. Same reasoning
+as 0003: POST {baseUrl}/v1/messages through the injected
+host fetch (auth host-side), synthesise the APIError shape
+(status/type/message/body, host-fetch.js) so the strict-tool
+and thread fallbacks keep working, and delete the
+PiAnthropic subclass + workload-identity federation client
+(~90 LOC): herdr-cm auth is host-side, so there is no SDK
+credential chain to suppress and no federation token
+exchange in mod JS. The `betas` array buildParams puts in
+the body becomes the anthropic-beta header and
+anthropic-version defaults to 2023-06-01, matching what the
+SDK sent. SSE parsing was already pi-ai's own and is
+pristine. Local-only.
+
+Apply to pi-ai/dist/api/anthropic-messages.js:
+
+--- a/dist/api/anthropic-messages.js
++++ b/dist/api/anthropic-messages.js
+@@ -1,5 +1,7 @@
+-import Anthropic, {} from "@anthropic-ai/sdk";
+-import { ANTHROPIC_FEDERATION_RULE_ID_ENV, ANTHROPIC_IDENTITY_TOKEN_FILE_ENV, ANTHROPIC_ORGANIZATION_ID_ENV, ANTHROPIC_SERVICE_ACCOUNT_ID_ENV, ANTHROPIC_WORKSPACE_ID_ENV, } from "../env-api-keys.js";
++// herdr-cm patch 0004: no `@anthropic-ai/sdk`; host-fetch
++// transport (./host-fetch.js), keys injected host-side,
++// federation/OAuth client variants dropped. See vendor/patches/.
++import { HostFetchApiError, joinUrl, postHostFetch } from "./host-fetch.js";
+ import { calculateCost } from "../models.js";
+ import { registerSessionResourceCleanup } from "../session-resources.js";
+ import { appendAssistantMessageDiagnostic } from "../utils/diagnostics.js";
+@@ -279,7 +281,7 @@
+         return { response: await send(thread.body), thread };
+     }
+     catch (error) {
+-        if (signal?.aborted || !(error instanceof Anthropic.APIError))
++        if (signal?.aborted || !(error instanceof HostFetchApiError))
+             throw error;
+         const errorCode = getThreadErrorCode(error);
+         const startNewThread = errorCode !== undefined && NEW_THREAD_ERRORS.has(errorCode);
+@@ -353,52 +355,20 @@
+         hasHeader(headers, "x-api-key") ||
+         hasHeader(headers, "cf-aig-authorization"));
+ }
+-function assertRequestAuth(provider, apiKey, headers) {
+-    if (!hasRequestAuth(apiKey, headers))
++function assertRequestAuth(provider, apiKey, headers, fetchFn) {
++    // herdr-cm patch 0004: an injected host fetch injects auth
++    // host-side, so mod JS needs (and must not hold) no key.
++    if (!hasRequestAuth(apiKey, headers) && typeof fetchFn !== "function")
+         throw new Error(`No API key for provider: ${provider}`);
+ }
+-/**
+- * Anthropic SDK client that never runs the SDK's own credential chain
+- * (ANTHROPIC_PROFILE config files, federation env vars). Without this, every
+- * client built with `apiKey: null, authToken: null` for header-owned auth would
+- * also resolve and exchange SDK credentials behind pi's auth resolver.
+- */
+-class PiAnthropic extends Anthropic {
+-    _shouldResolveDefaultCredentials() {
+-        return false;
+-    }
+-}
+-/**
+- * Workload identity federation config from the ANTHROPIC_* variables the
+- * Anthropic SDK documents; the SDK performs the token exchange and refresh.
+- * Only for the anthropic provider, since the exchange is an Anthropic API
+- * endpoint, and only when no key or auth header was resolved.
+- */
+-function getAnthropicFederation(model, apiKey, headers, env) {
+-    if (model.provider !== "anthropic" || hasRequestAuth(apiKey, headers))
+-        return undefined;
+-    const federationRuleId = getProviderEnvValue(ANTHROPIC_FEDERATION_RULE_ID_ENV, env);
+-    const organizationId = getProviderEnvValue(ANTHROPIC_ORGANIZATION_ID_ENV, env);
+-    const identityTokenFile = getProviderEnvValue(ANTHROPIC_IDENTITY_TOKEN_FILE_ENV, env);
+-    if (!federationRuleId || !organizationId || !identityTokenFile)
+-        return undefined;
+-    return {
+-        organization_id: organizationId,
+-        workspace_id: getProviderEnvValue(ANTHROPIC_WORKSPACE_ID_ENV, env),
+-        authentication: {
+-            type: "oidc_federation",
+-            federation_rule_id: federationRuleId,
+-            service_account_id: getProviderEnvValue(ANTHROPIC_SERVICE_ACCOUNT_ID_ENV, env),
+-            identity_token: { source: "file", path: identityTokenFile },
+-        },
+-    };
+-}
+-/**
+- * The SDK caches the federated access token per client, but pi creates a client
+- * per request. Keep one client for the current federation config and fetch, and
+- * clone it per request with `withOptions()`, which shares the token cache.
+- */
+-let federationClient;
++// herdr-cm patch 0004: PiAnthropic SDK subclass, workload
++// identity federation, and the cached federation client are
++// deleted: herdr-cm auth is host-side (host fetch injects it),
++// so there is no SDK credential chain to suppress and no
++// federation token exchange in mod JS.
++function getAnthropicFederation() {
++    return undefined;
++}
+ const ANTHROPIC_MESSAGE_EVENTS = new Set([
+     "message_start",
+     "message_delta",
+@@ -501,7 +471,7 @@
+                 const apiKey = options?.apiKey;
+                 const federation = getAnthropicFederation(model, apiKey, options?.headers, options?.env);
+                 if (!federation)
+-                    assertRequestAuth(model.provider, apiKey, options?.headers);
++                    assertRequestAuth(model.provider, apiKey, options?.headers, options?.fetch);
+                 let copilotDynamicHeaders;
+                 if (model.provider === "github-copilot") {
+                     const hasImages = hasCopilotVisionInput(normalizedContext.messages);
+@@ -560,7 +530,7 @@
+                     if (options?.signal?.aborted ||
+                         disablePreferredStrictTools ||
+                         !built.hasPreferredStrictTools ||
+-                        !(error instanceof Anthropic.APIError) ||
++                        !(error instanceof HostFetchApiError) ||
+                         error.status !== 400 ||
+                         error.type !== "invalid_request_error" ||
+                         !isStrictToolLimitErrorMessage(error.message)) {
+@@ -848,7 +818,7 @@
+ }
+ function streamSimpleWith(model, context, settings, options) {
+     if (!getAnthropicFederation(model, options?.apiKey, options?.headers, options?.env)) {
+-        assertRequestAuth(model.provider, options?.apiKey, options?.headers);
++        assertRequestAuth(model.provider, options?.apiKey, options?.headers, options?.fetch ?? settings?.fetch);
+     }
+     const base = {
+         ...settings,
+@@ -886,73 +856,76 @@
+     return apiKey.includes("sk-ant-oat");
+ }
+ function createClient(model, apiKey, optionsHeaders, fetch, dynamicHeaders, sessionId, federation, identity) {
+-    // Copilot: Bearer auth.
++    // herdr-cm patch 0004: SDK client replaced by a host-fetch
++    // POST to {baseUrl}/v1/messages. The SDK's beta.messages
++    // surface is kept as a plain object so the call site and
++    // its retry/fallback logic stay pristine. Auth headers are
++    // only set from an explicit apiKey (never in herdr-cm,
++    // where the host fetch injects auth host-side); the
++    // `betas` array buildParams puts in the body becomes the
++    // anthropic-beta header the SDK would have sent, and
++    // anthropic-version defaults to the SDK's pinned value.
++    let isOAuth = false;
++    let defaultHeaders;
+     if (model.provider === "github-copilot") {
+-        const client = new PiAnthropic({
+-            apiKey: null,
+-            authToken: apiKey ?? null,
+-            baseURL: model.baseUrl,
+-            dangerouslyAllowBrowser: true,
+-            fetch,
+-            defaultHeaders: mergeHeaders(getIdentityHeaders(model, identity), {
+-                accept: "application/json",
+-                "anthropic-dangerous-direct-browser-access": "true",
+-            }, model.headers, dynamicHeaders, optionsHeaders),
+-        });
+-        return { client, isOAuthToken: false };
+-    }
+-    // OAuth: Bearer auth, Claude Code identity headers instead of the client identity.
+-    if (apiKey && isOAuthToken(apiKey)) {
+-        const client = new PiAnthropic({
+-            apiKey: null,
+-            authToken: apiKey,
+-            baseURL: model.baseUrl,
+-            dangerouslyAllowBrowser: true,
+-            fetch,
+-            defaultHeaders: mergeHeaders({
+-                accept: "application/json",
+-                "anthropic-dangerous-direct-browser-access": "true",
+-                "user-agent": `claude-cli/${claudeCodeVersion}`,
+-                "x-app": "cli",
+-            }, model.headers, optionsHeaders),
+-        });
+-        return { client, isOAuthToken: true };
+-    }
+-    // API key, header-owned auth, or workload identity federation.
+-    const compat = getAnthropicCompat(model);
+-    const sessionAffinityHeaders = {};
+-    if (sessionId && compat.sendSessionAffinityHeaders) {
+-        const header = compat.sessionAffinityFormat === "openrouter" ? "x-session-id" : "x-session-affinity";
+-        sessionAffinityHeaders[header] = sessionId;
+-    }
+-    const defaultHeaders = mergeHeaders(getIdentityHeaders(model, identity), {
+-        accept: "application/json",
+-        "anthropic-dangerous-direct-browser-access": "true",
+-    }, sessionAffinityHeaders, model.headers, optionsHeaders);
+-    if (federation) {
+-        const key = JSON.stringify([model.baseUrl, federation]);
+-        if (federationClient?.key !== key || federationClient.fetch !== fetch) {
+-            const client = new PiAnthropic({
+-                apiKey: null,
+-                authToken: null,
+-                config: federation,
+-                baseURL: model.baseUrl,
+-                dangerouslyAllowBrowser: true,
+-                fetch,
+-            });
+-            federationClient = { key, fetch, client };
+-        }
+-        return { client: federationClient.client.withOptions({ defaultHeaders }), isOAuthToken: false };
+-    }
+-    const client = new PiAnthropic({
+-        apiKey: apiKey ?? null,
+-        authToken: null,
+-        baseURL: model.baseUrl,
+-        dangerouslyAllowBrowser: true,
+-        fetch,
+-        defaultHeaders,
+-    });
+-    return { client, isOAuthToken: false };
++        defaultHeaders = mergeHeaders(getIdentityHeaders(model, identity), {
++            accept: "application/json",
++            "anthropic-dangerous-direct-browser-access": "true",
++        }, model.headers, dynamicHeaders, optionsHeaders);
++        if (apiKey && !hasHeader(defaultHeaders, "authorization"))
++            defaultHeaders.authorization = `Bearer ${apiKey}`;
++    }
++    else if (apiKey && isOAuthToken(apiKey)) {
++        isOAuth = true;
++        defaultHeaders = mergeHeaders({
++            accept: "application/json",
++            "anthropic-dangerous-direct-browser-access": "true",
++            "user-agent": `claude-cli/${claudeCodeVersion}`,
++            "x-app": "cli",
++        }, model.headers, optionsHeaders);
++        if (!hasHeader(defaultHeaders, "authorization"))
++            defaultHeaders.authorization = `Bearer ${apiKey}`;
++    }
++    else {
++        const compat = getAnthropicCompat(model);
++        const sessionAffinityHeaders = {};
++        if (sessionId && compat.sendSessionAffinityHeaders) {
++            const header = compat.sessionAffinityFormat === "openrouter" ? "x-session-id" : "x-session-affinity";
++            sessionAffinityHeaders[header] = sessionId;
++        }
++        defaultHeaders = mergeHeaders(getIdentityHeaders(model, identity), {
++            accept: "application/json",
++            "anthropic-dangerous-direct-browser-access": "true",
++        }, sessionAffinityHeaders, model.headers, optionsHeaders);
++        if (apiKey && !hasHeader(defaultHeaders, "x-api-key") &&
++            !hasHeader(defaultHeaders, "authorization"))
++            defaultHeaders["x-api-key"] = apiKey;
++    }
++    const base = String(model.baseUrl || "").replace(/\/+$/, "");
++    const url = base.endsWith("/v1/messages") ? base
++        : base.endsWith("/v1") ? base + "/messages"
++        : joinUrl(base, "/v1/messages");
++    const client = {
++        beta: {
++            messages: {
++                create: (body, requestOptions) => ({
++                    asResponse: async () => {
++                        const { betas, ...payload } = body || {};
++                        const headers = {
++                            "content-type": "application/json",
++                            "anthropic-version": "2023-06-01",
++                            ...defaultHeaders,
++                        };
++                        if (Array.isArray(betas) && betas.length > 0 &&
++                            !hasHeader(headers, "anthropic-beta"))
++                            headers["anthropic-beta"] = betas.join(",");
++                        return postHostFetch(fetch, url, headers, payload, requestOptions, HostFetchApiError);
++                    },
++                }),
++            },
++        },
++    };
++    return { client, isOAuthToken: isOAuth };
+ }
+ function getBetaFeatures(model, context, options, { isOAuthToken, nativeToolChanges, messageThreads }) {
+     let configuredFeatures;
