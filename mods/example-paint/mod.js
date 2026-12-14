@@ -16,7 +16,7 @@
 //
 // Run: cargo run -p herdr-rtui -- --mod mods/example-paint/mod.js
 import { View, div, PathBuilder, Background } from "gpui-kit";
-import { v_flex, h_flex, Button } from "gpui-base";
+import { v_flex, Button } from "gpui-base";
 
 export default class PaintExample extends View {
   init(props, cx) {
@@ -82,9 +82,11 @@ export default class PaintExample extends View {
       .child(window.paint_path(frame, Background.solid("#8fa3bf")))
       .child(div().child("PathBuilder + paint_path"))
       .child(div().child("ticks " + this.ticks + " · braille letterbox"))
-      .child(h_flex().gap(16)
+      .child(v_flex().gap(8)
         .child(Button.new("paint-refresh").on_click((_e, cx) => cx.notify())
           .child("Refresh (r)"))
-        .child(Button.new("paint-quit").child("Quit (Ctrl+B q)")));
+        .child(Button.new("paint-quit")
+          .on_click((_e, cx) => { if (cx.quit) cx.quit(); })
+          .child("Quit (Ctrl+B q)")));
   }
 }
