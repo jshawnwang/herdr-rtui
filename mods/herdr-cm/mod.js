@@ -10,7 +10,9 @@
 // object, audit log. spawn/wait/inspect ride the typed hc
 // binding (terminal.run/wait/read/list) when the client
 // provides it with live hc; demo / a client without it
-// degrades with a clear error. llm still says not-yet.
+// degrades with a clear error. Worktrees ride the typed
+// herdr.worktree binding (create/list/remove/collect,
+// host-derived repo) the same way. llm still says not-yet.
 // See docs/herdr-cm.md.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Button } from "gpui-base";
@@ -54,6 +56,7 @@ export default class HerdrCm extends View {
   platformAdapter() {
     const notify = hostFn("notify");
     const hc = hostFn("hc");
+    const worktree = hostFn("worktree");
     // Typed hc call. herdr-rtui: herdr.hc(method, params,
     // {timeoutMs}) with an allowlist + caps, rejecting in
     // demo/snapshot. herdr-app: uses its hc()/notify where
@@ -125,6 +128,18 @@ export default class HerdrCm extends View {
           read,
         };
       },
+      // worktree(action, params, {timeoutMs}) -> typed
+      // herdr.worktree host op. herdr-rtui provides it with
+      // live hc; a client without it (herdr-app today, demo)
+      // throws clearly — parity UNVERIFIED, never faked.
+      worktree: async (action, params, opts) => {
+        if (!worktree) {
+          throw new Error("herdr.worktree binding not available " +
+            "in this client (worktrees need the typed host " +
+            "binding with live hc)");
+        }
+        return worktree(action, params, opts);
+      },
     };
   }
 
@@ -188,6 +203,10 @@ export default class HerdrCm extends View {
       ? "spawn/wait/inspect: typed hc binding (live)"
       : "spawn/wait/inspect: need live hc (demo rejects)", t.muted));
     kids.push(line("runner: vendored pi-codemode (same-realm, not a sandbox)", t.muted));
+    kids.push(line(isLive && hostFn("worktree")
+      ? "worktrees: typed herdr.worktree binding (live)"
+      : "worktrees: need live hc + host binding (demo rejects)",
+      t.muted));
     kids.push(line("llm: host binding slice, not faked here", t.muted));
     return v_flex().p(16).gap(8).bg(t.background).children(kids);
   }
