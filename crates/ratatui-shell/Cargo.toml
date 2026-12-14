@@ -9,6 +9,8 @@ description = "Declarative JS-mod UI tree rendered to Ratatui character cells"
 ratatui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Host llmComplete HTTP (typed op only; keys host-side).
+ureq = { version = "3", features = ["rustls", "json"] }
 
 [features]
 default = ["quickjs"]

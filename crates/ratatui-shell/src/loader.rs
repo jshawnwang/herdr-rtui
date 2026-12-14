@@ -1531,6 +1531,37 @@ globalThis.herdr = (() => {
       return globalThis.__rtui_host_request("worktree",
         JSON.stringify({ action: a, params: p, timeout_ms: timeoutMs }));
     },
+    // Typed llmComplete binding: configured provider/model
+    // only, keys host-side (api_key_env in herdr-cm config),
+    // budgets host-enforced. No generic fetch/exec, no key
+    // ever in mod JS (unknown params incl. apiKey reject
+    // host-side). Demo/check/snapshot reject clearly.
+    llmComplete: (params, opts) => {
+      if (!globalThis.__rtui_host_requests)
+        return Promise.reject(new Error(
+          "herdr.llmComplete is not available in demo/snapshot/check "
+          + "(no host request dispatcher); run the TUI live"));
+      if (!d.live)
+        return Promise.reject(new Error(
+          "herdr.llmComplete is not available in demo (no live hc)"));
+      const p = params === undefined || params === null ? {} : params;
+      if (typeof p !== "object" || Array.isArray(p))
+        return Promise.reject(new TypeError(
+          "herdr.llmComplete(params): params must be an object"));
+      let timeoutMs = null;
+      const t = (opts && opts.timeoutMs !== undefined)
+        ? opts.timeoutMs : p.timeoutMs;
+      if (t !== undefined) {
+        timeoutMs = Number(t);
+        if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
+          return Promise.reject(new TypeError(
+            "herdr.llmComplete opts.timeoutMs must be a positive number"));
+        timeoutMs = Math.floor(timeoutMs);
+      }
+      const { timeoutMs: _drop, ...rest } = p;
+      return globalThis.__rtui_host_request("llmComplete",
+        JSON.stringify({ params: rest, timeout_ms: timeoutMs }));
+    },
     // Compat: same guarded read as readFile(), promise of text.
     readTextFile: (path) => {
       try { return Promise.resolve(hostCall("readFile", path).text); }
@@ -1831,6 +1862,7 @@ export const telemetry = () => h().telemetry();
 export const exec = (...a) => h().exec(...a);
 export const hc = (...a) => h().hc(...a);
 export const worktree = (...a) => h().worktree(...a);
+export const llmComplete = (...a) => h().llmComplete(...a);
 export const readTextFile = (...a) => h().readTextFile(...a);
 export const writeTextFile = (...a) => h().writeTextFile(...a);
 export const knownAgents = (...a) => h().knownAgents(...a);
@@ -2934,15 +2966,19 @@ impl ModSession {
             serde_json::from_str(&json).unwrap_or_default();
         let mut out = Vec::new();
         for (id, op, params) in rows.into_iter().take(64) {
-            if op != "hc" && op != "worktree" {
+            if op != "hc" && op != "worktree" && op != "llmComplete" {
                 let _ = self.deliver(
                     id,
                     Err(format!("herdr.{op}: unknown host request op")),
                 );
-            } else if params.len() > 64 * 1024 {
+            } else if params.len() > if op == "llmComplete" {
+                256 * 1024
+            } else {
+                64 * 1024
+            } {
                 let _ = self.deliver(
                     id,
-                    Err(format!("herdr.{op}: params over 64 KiB cap")),
+                    Err(format!("herdr.{op}: params over cap")),
                 );
             } else {
                 out.push(crate::HostRequest { id, op, params });
@@ -3985,6 +4021,56 @@ mod tests {
         assert!(
             w.node.text.as_deref().unwrap()
                 .contains("herdr.worktree is not available in demo"),
+            "{:?}", w.node.text
+        );
+        assert!(w.take_requests().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn llm_complete_binding_queues_op_and_rejects_in_demo() {
+        let dir = temp_dir("llm-binding");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, concat!(
+            "import { action, llmComplete } from \"herdr\";\n",
+            "import { text } from \"ratatui-shell\";\n",
+            "let log = 'idle';\n",
+            "action(\"go\", async () => {\n",
+            "  try {\n",
+            "    const r = await llmComplete({prompt: 'hi'});\n",
+            "    log = 'text=' + r.text;\n",
+            "  } catch (e) { log = 'err=' + e.message; }\n",
+            "});\n",
+            "export default () => text(log);\n",
+        )).unwrap();
+        let live = HerdrData {
+            live: true,
+            source: "hc connected (test)".into(),
+            ..Default::default()
+        };
+        let mut w =
+            ModWatcher::new_with_host_requests(p.clone(), live).unwrap();
+        assert!(w.click("go"));
+        let reqs = w.take_requests();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert_eq!(reqs[0].op, "llmComplete");
+        assert!(w.deliver(
+            reqs[0].id,
+            Ok("{\"text\":\"yo\"}".into()),
+        ));
+        assert_eq!(w.node.text.as_deref(), Some("text=yo"));
+        let demo = HerdrData {
+            live: false,
+            source: "demo data (test)".into(),
+            ..Default::default()
+        };
+        let mut w = ModWatcher::new_with_host_requests(p, demo).unwrap();
+        assert!(w.click("go"));
+        w.tick_after(Duration::from_millis(10));
+        assert!(
+            w.node.text.as_deref().unwrap()
+                .contains("herdr.llmComplete is not available in demo"),
             "{:?}", w.node.text
         );
         assert!(w.take_requests().is_empty());

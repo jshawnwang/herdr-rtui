@@ -2199,6 +2199,7 @@ enum RequestTarget {
     Overlay { id: String, generation: u64 },
 }
 
+#[derive(Clone)]
 struct HostRequestJob {
     target: RequestTarget,
     request: ratatui_shell::HostRequest,
@@ -2211,6 +2212,9 @@ struct HostRequestJob {
     /// Host worktree root (settings `worktrees.directory`,
     /// else `<rtui_home>/worktrees`; empty = unconfigured).
     worktree_root: PathBuf,
+    /// herdr-cm config path (host-derived): llmComplete
+    /// reads providers/budgets + api_key_env refs from it.
+    llm_config_path: PathBuf,
 }
 
 /// Worktree root for `herdr.worktree`: settings
@@ -2228,6 +2232,25 @@ fn worktree_root(cfg: &config::Config) -> PathBuf {
     }
 }
 
+/// herdr-cm config path: $HERDR_CM_HOME, else
+/// $XDG_CONFIG_HOME/herdr-cm, else ~/.config/herdr-cm.
+fn llm_config_path() -> PathBuf {
+    if let Some(home) = std::env::var_os("HERDR_CM_HOME") {
+        if !home.is_empty() {
+            return PathBuf::from(home).join("config.toml");
+        }
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        if !xdg.is_empty() {
+            return PathBuf::from(xdg).join("herdr-cm/config.toml");
+        }
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .unwrap_or_default();
+    PathBuf::from(home).join(".config/herdr-cm/config.toml")
+}
+
 struct HostRequestDone {
     target: RequestTarget,
     id: u64,
@@ -2235,7 +2258,7 @@ struct HostRequestDone {
 }
 
 /// Bounded worker pool for async host requests
-/// (`herdr.hc` / `herdr.worktree`):
+/// (`herdr.hc` / `herdr.worktree` / `herdr.llmComplete`):
 /// 8 workers, at most 64 submitted-not-done; excess is
 /// rejected immediately (delivered as an error), never
 /// queued without bound. Results return on mpsc and are
@@ -2296,6 +2319,7 @@ impl HostRequestDispatcher {
         snap: &hc::Snapshot,
         workdir: Option<PathBuf>,
         worktree_root: PathBuf,
+        llm_config_path: PathBuf,
     ) -> Result<(), HostRequestDone> {
         if self.outstanding >= HOST_REQUEST_MAX_OUTSTANDING {
             return Err(HostRequestDone {
@@ -2314,6 +2338,7 @@ impl HostRequestDispatcher {
             live: snap.live,
             workdir,
             worktree_root,
+            llm_config_path,
         };
         let id = job.request.id;
         match self.job_tx.send(job) {
@@ -2565,6 +2590,21 @@ fn execute_host_request(job: &HostRequestJob) -> Result<String, String> {
             &ctx,
         )?;
         return cap_host_result("worktree", &result);
+    }
+    if job.request.op == "llmComplete" {
+        if !job.live {
+            return Err(
+                "herdr.llmComplete is not available in demo (no live hc)"
+                    .into(),
+            );
+        }
+        let ctx = ratatui_shell::llm::LlmContext {
+            config_path: job.llm_config_path.clone(),
+            live: job.live,
+        };
+        let result =
+            ratatui_shell::llm::execute(&job.request.params, &ctx)?;
+        return cap_host_result("llmComplete", &result);
     }
     if job.request.op != "hc" {
         return Err(format!(
@@ -6327,6 +6367,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         &snap,
                         data.workdir.clone().map(PathBuf::from),
                         worktree_root(&args.cfg),
+                        llm_config_path(),
                     ) {
                         rejected.push(done);
                     }
@@ -6343,6 +6384,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         &snap,
                         data.workdir.clone().map(PathBuf::from),
                         worktree_root(&args.cfg),
+                        llm_config_path(),
                     ) {
                         rejected.push(done);
                     }
@@ -8513,6 +8555,7 @@ mod tests {
             live: false,
             workdir: None,
             worktree_root: PathBuf::new(),
+            llm_config_path: PathBuf::new(),
         };
         assert!(execute_host_request(&job)
             .unwrap_err()
@@ -8529,10 +8572,22 @@ mod tests {
             live: false,
             workdir: None,
             worktree_root: PathBuf::new(),
+            llm_config_path: PathBuf::new(),
         };
         assert!(execute_host_request(&wt_job)
             .unwrap_err()
             .contains("herdr.worktree is not available in demo"));
+        let llm_job = HostRequestJob {
+            request: ratatui_shell::HostRequest {
+                id: 4,
+                op: "llmComplete".into(),
+                params: r#"{"params":{"prompt":"x"}}"#.into(),
+            },
+            ..wt_job.clone()
+        };
+        assert!(execute_host_request(&llm_job)
+            .unwrap_err()
+            .contains("herdr.llmComplete is not available in demo"));
         let bad_job = HostRequestJob {
             request: ratatui_shell::HostRequest {
                 id: 3,
@@ -8632,6 +8687,7 @@ mod tests {
                 },
                 &snap,
                 None,
+                PathBuf::new(),
                 PathBuf::new(),
             )
             .map_err(|_| "submit rejected")

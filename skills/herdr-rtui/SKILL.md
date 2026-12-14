@@ -207,6 +207,10 @@ create/list/remove/collect for worker worktrees (repo
 host-derived from selected terminal cwd, slug path/branch
 under `worktrees.directory` else `<rtui_home>/worktrees`,
 confirm-gated removal, capped summaries, demo rejects);
+`herdr.llmComplete(params, {timeoutMs})` is typed LLM
+(configured provider/model + allowlist, keys host-side via
+api_key_env, budgets, structured value + usage/cost, demo/
+no-key rejects, non-streaming #222, no generic fetch);
 `herdr.notify({title,body})` queues gesture-free, status +
 bell/OSC 9, rate-limited. Unsupported host APIs (`exec`,
 `run`, file IO/pickers, `watchFolder`, `terminalRows`) throw

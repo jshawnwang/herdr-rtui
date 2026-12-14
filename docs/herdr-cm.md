@@ -142,8 +142,57 @@ unverified.
    rejected explicitly; `stop()` is cooperative.
    Conformance: `vendor/conformance.mjs` + loader tests.
    Worktrees + result contract landed next (below).
-4. `llmComplete` host binding + pi-ai subset vendor,
-   `tools.llm.*` with budgets; ask overlay after that.
+4. `llmComplete` host binding (landed, below) +
+   `tools.llm.*` with budgets; pi-ai subset vendor and ask
+   overlay after that.
+
+## llmComplete slice (landed)
+
+Typed host op `herdr.llmComplete(params, {timeoutMs})` on
+the async request plumbing. Config is herdr-cm's own
+(`$HERDR_CM_HOME`, else `$XDG_CONFIG_HOME/herdr-cm`, else
+`~/.config/herdr-cm/config.toml`), read host-side per call:
+
+```toml
+[models]
+fast = "openai/gpt-4o-mini"      # default for llm.*
+allow = ["openai/*", "anthropic/*"]
+[providers.openai]
+kind = "openai"                  # OpenAI-compatible
+api_key_env = "OPENAI_API_KEY"   # reference only
+# base_url = "http://localhost:11434/v1"  # local server
+# input_cost_per_mtok = 0.15
+# output_cost_per_mtok = 0.60
+[providers.anthropic]
+kind = "anthropic"
+api_key_env = "ANTHROPIC_API_KEY"
+[budgets]
+max_llm_calls_per_job = 20
+max_concurrent_llm = 4
+```
+
+Params `{model?, provider?, system?, prompt?, input?,
+messages?, schema?, maxTokens?, temperature?}`; unknown
+params (including any apiKey) reject, roles are
+system/user/assistant only (tool-less inner LLM), provider
+must be configured and pass `models.allow`, `base_url` is
+https or http-localhost only. The key is read from the host
+environment named by `api_key_env`; it never enters mod JS,
+results, or error text (provider errors are truncated and
+redacted). Host budgets: process-wide calls/tokens/
+known-cost/concurrency + output cap. Result `{text,
+value?, provider, model, usage:{inputTokens,outputTokens,
+totalTokens}, costUsd|null, finishReason}`; `schema`
+requests JSON, parses it, retries once on invalid JSON.
+Demo/`--check`/`--snapshot`, missing config, unconfigured
+provider, allowlist miss, and unset key env all reject
+clearly — nothing faked (`kind = "mock"` exists only when
+explicitly configured, for tests/local dev). Non-streaming
+(timeout cap 300 s); streaming/abort granularity is #222,
+cooperative script cancel discards an in-flight result.
+No generic fetch/exec for mods. Live provider run remains
+UNVERIFIED until run with a real configured key; mock +
+payload/parser tests cover the host path.
 
 ## Worktrees slice (landed)
 
