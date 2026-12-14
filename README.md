@@ -4,6 +4,8 @@
 
 <p align="center"><img src="assets/logo.png" alt="herdr-rtui logo" width="220"></p>
 
+<p align="center"><strong>GUI is nice. But we're CLI people.</strong></p>
+
 A character-cell frontend of **herdr-core (`hc`)**: a Ratatui
 terminal client, built for machines where **herdr-app is too
 slow** — GPUI/wgpu rendering falls back to software (llvmpipe) on
