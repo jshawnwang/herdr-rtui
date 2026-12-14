@@ -1358,6 +1358,12 @@ pub struct Config {
     pub core: Option<String>,
     /// Where `core` came from, for --debug/--check.
     pub core_source: Option<String>,
+    /// Settings `worktrees.directory` (upstream herdr-app
+    /// key): root under which `herdr.worktree` creates
+    /// `<repo-slug>-<hash8>/<job>/<worker>`. None =
+    /// `<rtui_home>/worktrees`. `~/` expands; a relative
+    /// value resolves against the rtui home.
+    pub worktrees_directory: Option<PathBuf>,
     /// Default mod path from config/discovery, if any.
     pub default_mod: Option<PathBuf>,
     /// True only when settings named the default mod (`"mod"`).
@@ -1421,6 +1427,7 @@ impl Default for Config {
             hc_path: None,
             core: None,
             core_source: None,
+            worktrees_directory: None,
             default_mod: None,
             default_mod_explicit: false,
             session: None,
@@ -1547,7 +1554,7 @@ const APPLIED_KEYS: &[&str] = &[
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
     "show_tab_bar", "show_status_bar", "show_sidebar", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "overlay_windows",
-    "auto_launch_hc", "hc_path", "core",
+    "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
 const RECOGNIZED_KEYS: &[&str] = &[
     "zoom", "sounds", "wsl", "font", "font_size", "font_weight",
@@ -1555,8 +1562,28 @@ const RECOGNIZED_KEYS: &[&str] = &[
     "terminal_line_height", "terminal_cell_width", "terminal_scroll_speed",
     "ui_font", "telemetry", "clipboard_write", "copy_on_select",
     "pane_scrollbars", "minimum_contrast", "option_as_alt", "updates",
-    "layouts", "worktrees",
+    "layouts",
 ];
+
+/// `worktrees.directory` expansion: `~/…` against $HOME,
+/// absolute as-is, relative against the rtui home (never the
+/// process cwd, #120).
+fn expand_worktrees_dir(dir: &str, rtui_home: &Path) -> Option<PathBuf> {
+    if let Some(rest) = dir.strip_prefix("~/") {
+        // Never a literal `~` directory under the cwd.
+        return std::env::var_os("HOME")
+            .filter(|h| Path::new(h).is_absolute())
+            .map(|home| PathBuf::from(home).join(rest));
+    }
+    let path = PathBuf::from(dir);
+    if path.is_absolute() {
+        Some(path)
+    } else if rtui_home.as_os_str().is_empty() {
+        None
+    } else {
+        Some(rtui_home.join(path))
+    }
+}
 
 /// The upstream `core` key from a settings.json, and nothing
 /// else (see Config::load). Missing/broken file or a
@@ -2885,6 +2912,53 @@ impl Config {
                 }
                 None => self.report.errors.push(
                     "core must be a non-empty string (path to herdr-core); ignoring".into(),
+                ),
+            }
+        }
+        if let Some(v) = settings.get("worktrees") {
+            // Upstream shape: {"worktrees": {"directory": "…"}}.
+            // Only `directory` is applied; anything else in the
+            // object is reported, never silently dropped.
+            match v.as_object() {
+                Some(map) => {
+                    for key in map.keys() {
+                        if key != "directory" {
+                            self.report.errors.push(format!(
+                                "worktrees.{key} is not applied in herdr-rtui; ignoring"
+                            ));
+                        }
+                    }
+                    if let Some(dir) = map.get("directory") {
+                        match dir.as_str().filter(|d| !d.trim().is_empty()) {
+                            Some(dir) => {
+                                match expand_worktrees_dir(
+                                    dir.trim(),
+                                    &self.rtui_home,
+                                ) {
+                                    Some(path) => {
+                                        self.report.applied.push(format!(
+                                            "worktrees.directory={} (settings)",
+                                            path.display()
+                                        ));
+                                        self.worktrees_directory =
+                                            Some(path);
+                                    }
+                                    None => self.report.errors.push(
+                                        "worktrees.directory cannot be resolved (~/ without an absolute HOME, or relative without an rtui home); ignoring"
+                                            .into(),
+                                    ),
+                                }
+                            }
+                            None => self.report.errors.push(
+                                "worktrees.directory must be a non-empty string path; ignoring"
+                                    .into(),
+                            ),
+                        }
+                    }
+                }
+                None => self.report.errors.push(
+                    "worktrees must be an object like {\"directory\": \"…\"}; ignoring"
+                        .into(),
                 ),
             }
         }
@@ -4977,6 +5051,53 @@ mod tests {
         // reload as the renamed mod, position preserved.
         assert_eq!(cfg2.overlay_windows[0].mod_name, "braille-clock");
         assert_eq!(cfg2.overlay_windows[0].key, "braille-clock");
+    }
+
+    #[test]
+    fn worktrees_directory_setting_applied() {
+        // Upstream worktrees.directory: absolute as-is,
+        // relative against rtui home, bad shapes reported.
+        let mut cfg = Config::default();
+        cfg.rtui_home = PathBuf::from("/tmp/rtui-home");
+        let settings: Map<String, Value> = serde_json::from_str(
+            r#"{"worktrees":{"directory":"/data/wt"}}"#,
+        )
+        .unwrap();
+        cfg.apply_settings(&settings);
+        assert_eq!(
+            cfg.worktrees_directory.as_deref(),
+            Some(Path::new("/data/wt"))
+        );
+        assert!(cfg.report.applied.contains(&"worktrees".to_string()));
+        assert!(!cfg.report.recognized.contains(&"worktrees".to_string()));
+
+        let mut cfg = Config::default();
+        cfg.rtui_home = PathBuf::from("/tmp/rtui-home");
+        let settings: Map<String, Value> = serde_json::from_str(
+            r#"{"worktrees":{"directory":"wt","bogus":1}}"#,
+        )
+        .unwrap();
+        cfg.apply_settings(&settings);
+        assert_eq!(
+            cfg.worktrees_directory.as_deref(),
+            Some(Path::new("/tmp/rtui-home/wt"))
+        );
+        assert!(cfg
+            .report
+            .errors
+            .iter()
+            .any(|e| e.contains("worktrees.bogus")));
+
+        let mut cfg = Config::default();
+        let settings: Map<String, Value> =
+            serde_json::from_str(r#"{"worktrees":"/data/wt"}"#).unwrap();
+        cfg.apply_settings(&settings);
+        assert!(cfg.worktrees_directory.is_none());
+        assert!(cfg
+            .report
+            .errors
+            .iter()
+            .any(|e| e.contains("worktrees must be an object")));
     }
 
     /// Upstream `core` setting (herdr-app settings.rs
