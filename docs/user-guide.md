@@ -371,7 +371,11 @@ also says `demo: hc not found — start hc / set HC_SOCKET`). The
 status bar leads with the Focus pill (`Pane` / `Sidebar` / `Mod` /
 `Overlay`, or `Prefix…` / `Locked` while those flags are set, #163),
 key hints only — the input line (prompt + text + cursor) is the last
-row inside the terminal/output pane. Last-action feedback
+row inside the terminal/output pane. A long shell prompt
+(`user@host` plus a deep or versioned directory) is recognized and
+shown in full with the cursor at its end when it fits leaving typing
+room; on narrow panes it left-truncates (`…` plus the tail) so the
+`$`/`#`, cursor, and typing room survive. Last-action feedback
 jumps ahead of the hints/count so a narrow bar truncates
 static text before feedback; then terminal count, event
 state (`events: live` /
