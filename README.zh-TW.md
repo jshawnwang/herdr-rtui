@@ -301,9 +301,12 @@ JSON 物件也可以——該 JSON-tree 形式是
 `--no-default-features` 建置唯一支援的形式，在那裡
 imports 會報告需要 quickjs feature。按鈕在渲染時記錄
 hitboxes；點擊會派發其 `on_click` 動作——host 處理
-`refresh`、`quit` 與 `report_issue`（複製並開啟預填好的
-issue URL），mod 註冊的 fluent `.on_click(fn)`
-handlers 以 `(event, cx)` 執行，鍵盤 `r`/`q` 繼續能用。
+`refresh`、`close`（只關閉這個 mod，程式繼續執行）、`quit`
+與 `report_issue`（複製並開啟預填好的 issue URL），mod 註冊的
+fluent `.on_click(fn)` handlers 以 `(event, cx)` 執行
+（`cx.close()` 關閉 mod、`cx.quit()` 結束 TUI，兩者皆
+gesture-bound），鍵盤 `r`/`q` 繼續能用。內建 mod 按鈕寫
+`Close` 而非 Quit——`Ctrl+B q` 才是結束程式。
 
 節點：`v_flex`、`h_flex`、`div`、`text`、`paragraph`、
 `button`、`list`、`table`、`pty_pane`、`canvas`。

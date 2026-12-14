@@ -311,10 +311,13 @@ JSON object as the default export also works — that JSON-tree form
 is the only one supported in `--no-default-features` builds,
 where imports report that they need the quickjs feature. Buttons
 record hitboxes while rendering; clicking one dispatches its
-`on_click` action — the host handles `refresh`, `quit`, and
+`on_click` action — the host handles `refresh`, `close` (close
+this mod only, program keeps running), `quit`, and
 `report_issue` (copy + open the prefilled issue URL),
 fluent `.on_click(fn)` handlers registered by the mod run with
-`(event, cx)`, and keyboard `r`/`q` keep working.
+`(event, cx)` (`cx.close()` closes the mod, `cx.quit()` quits
+the TUI, both gesture-bound), and keyboard `r`/`q` keep working.
+Bundled mod buttons say `Close`, not Quit — `Ctrl+B q` quits.
 
 Nodes: `v_flex`, `h_flex`, `div`, `text`, `paragraph`, `button`,
 `list`, `table`, `pty_pane`, `canvas`. `gap`/`padding` are cells,
