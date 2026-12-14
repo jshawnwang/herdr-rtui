@@ -179,6 +179,10 @@ CONFIG:
                     ● ○ ! × ?) or ascii (* o ! x ?) for
                     fonts without the shapes; or "icons"
                     in settings.json
+  --space-color <m> per-space identity color: auto (default,
+                    deterministic hue per space name) or off;
+                    or "space_color" / "space_colors"
+                    per-name hex overrides in settings.json
   --no-tab-bar      hide the Zellij-style top tab bar
                     (or "show_tab_bar": false in settings.json)
   --no-status-bar   hide the bottom mode/help status bar
@@ -619,6 +623,10 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--icons" => {
                 a.overrides.icons =
                     Some(it.next().ok_or("--icons needs unicode or ascii")?);
+            }
+            "--space-color" => {
+                a.overrides.space_color =
+                    Some(it.next().ok_or("--space-color needs auto or off")?);
             }
             "--session" => {
                 a.overrides.session = Some(it.next().ok_or("--session needs a name")?);
@@ -4412,6 +4420,75 @@ fn machine_row_line(
     Line::from(spans)
 }
 
+/// Curated per-space identity hues (dark/light variants),
+/// contrast-checked against bundled themes in tests. Identity
+/// color only: state symbols keep their state color+shape.
+const SPACE_HUES_DARK: [&str; 8] = [
+    "#2dd4bf", "#60a5fa", "#a78bfa", "#f472b6",
+    "#fb923c", "#facc15", "#a3e635", "#22d3ee",
+];
+const SPACE_HUES_LIGHT: [&str; 8] = [
+    "#0f766e", "#2563eb", "#7c3aed", "#db2777",
+    "#ea580c", "#a16207", "#4d7c0f", "#0891b2",
+];
+
+/// Stable FNV-1a hash: same space name, same hue, every
+/// session and machine. No randomness, no animation.
+fn space_hue_index(name: &str) -> usize {
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in name.bytes() {
+        hash ^= b as u32;
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    // Splitmix-style finalizer: plain FNV low bits collide
+    // for similar names (herdr-rtui vs scratch both yellow).
+    hash ^= hash >> 16;
+    hash = hash.wrapping_mul(0x7feb_352d);
+    hash ^= hash >> 15;
+    (hash % 8) as usize
+}
+
+fn space_color_hex(name: &str, cfg: &config::Config) -> Option<String> {
+    if !cfg.space_color {
+        return None;
+    }
+    if let Some(hex) = cfg.space_colors.get(name) {
+        return Some(hex.clone());
+    }
+    let hues = if palette_is_light(cfg) {
+        SPACE_HUES_LIGHT
+    } else {
+        SPACE_HUES_DARK
+    };
+    Some(hues[space_hue_index(name)].to_string())
+}
+
+/// Identity color of the shown space, or the theme accent
+/// when space colors are off / no space is shown. Hue only —
+/// geometry never depends on this.
+fn current_space_color(app: &App, snap: &hc::Snapshot, cfg: &config::Config) -> Color {
+    app.shown_space(snap)
+        .and_then(|name| space_color_hex(&name, cfg))
+        .map(|hex| color(&hex))
+        .unwrap_or_else(|| color(&cfg.palette.accent))
+}
+
+/// Readable text color on a filled identity surface, by
+/// luminance of the fill.
+fn fg_on(fill: Color) -> Color {
+    match fill {
+        Color::Rgb(r, g, b) => {
+            let lum = 0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32;
+            if lum > 140.0 {
+                Color::Rgb(0x17, 0x19, 0x1d)
+            } else {
+                Color::Rgb(0xff, 0xff, 0xff)
+            }
+        }
+        _ => Color::Reset,
+    }
+}
+
 /// Tab labels (#97): `╭ 1 main ╮` active, `  2 shell4  `
 /// inactive — same width either way so click regions are
 /// stable. Names ellipsized; numbering matches prefix+1..9.
@@ -4552,6 +4629,7 @@ fn draw_tab_bar(
     }
     let chrome = color(&cfg.palette.chrome);
     let accent = color(&cfg.palette.accent);
+    let space = current_space_color(app, snap, cfg);
     let dim = Style::default().fg(color(&cfg.palette.dim)).bg(chrome);
     let right = tab_bar_right(snap, cfg);
     let button = report_issue_button_region(area.width, snap, cfg);
@@ -4560,7 +4638,7 @@ fn draw_tab_bar(
     let regions = tab_regions(area.width, app, right_len);
     let mut spans = vec![Span::styled(
         " herdr-rtui  ",
-        Style::default().fg(accent).bg(chrome).add_modifier(Modifier::BOLD),
+        Style::default().fg(space).bg(chrome).add_modifier(Modifier::BOLD),
     )];
     let mut used = 13usize;
     for (x0, _x1, i) in &regions {
@@ -4571,17 +4649,17 @@ fn draw_tab_bar(
         }
         let label = &labels[*i];
         if *i == app.active_tab {
-            // Rounded caps in accent, name accent-filled.
+            // Rounded caps + fill in the space identity color.
             let inner: String = label.chars().skip(1).take(label.chars().count() - 2).collect();
-            spans.push(Span::styled("\u{256d}", Style::default().fg(accent).bg(chrome)));
+            spans.push(Span::styled("\u{256d}", Style::default().fg(space).bg(chrome)));
             spans.push(Span::styled(
                 inner,
                 Style::default()
-                    .fg(color(&cfg.palette.background))
-                    .bg(accent)
+                    .fg(fg_on(space))
+                    .bg(space)
                     .add_modifier(Modifier::BOLD),
             ));
-            spans.push(Span::styled("\u{256e}", Style::default().fg(accent).bg(chrome)));
+            spans.push(Span::styled("\u{256e}", Style::default().fg(space).bg(chrome)));
         } else {
             spans.push(Span::styled(label.clone(), dim));
         }
@@ -5410,12 +5488,16 @@ fn draw(
                 let spaces = app.spaces(snap);
                 let sp = &spaces[i];
                 let active = app.shown_space(snap).as_deref() == Some(sp.name.as_str());
-                // Active space: accent + bold, no fill — the
-                // fill is reserved for the selected row.
+                // Space identity color on the name; active =
+                // bold, no fill (fill = selected row only).
+                // Status symbol keeps its state color.
+                let identity = space_color_hex(&sp.name, cfg)
+                    .map(|hex| color(&hex))
+                    .unwrap_or_else(|| color(&cfg.palette.accent));
                 let style = if active {
-                    Style::default()
-                        .fg(color(&cfg.palette.accent))
-                        .add_modifier(Modifier::BOLD)
+                    Style::default().fg(identity).add_modifier(Modifier::BOLD)
+                } else if cfg.space_color {
+                    Style::default().fg(identity)
                 } else {
                     Style::default().fg(color(&cfg.palette.foreground))
                 };
@@ -5526,7 +5608,11 @@ fn draw(
     // the active pane until Enter focuses the mod/PTY pane.
     let pane = PaneStyle {
         border: cfg.border_style,
-        accent: color(&cfg.palette.focus),
+        accent: if cfg.space_color {
+            current_space_color(app, snap, cfg)
+        } else {
+            color(&cfg.palette.focus)
+        },
         unfocused: color(&cfg.palette.border),
         padding: cfg.padding,
     };
@@ -5901,10 +5987,13 @@ fn draw(
                 .into_iter()
                 .map(|(text, kind)| {
                     let style = match kind {
-                        0 => Style::default()
-                            .fg(color(&cfg.palette.background))
-                            .bg(color(&cfg.palette.accent))
-                            .add_modifier(Modifier::BOLD),
+                        0 => {
+                            let fill = current_space_color(app, snap, cfg);
+                            Style::default()
+                                .fg(fg_on(fill))
+                                .bg(fill)
+                                .add_modifier(Modifier::BOLD)
+                        }
                         2 => Style::default().fg(color(&cfg.palette.dim)).bg(chrome),
                         _ => Style::default()
                             .fg(color(&cfg.palette.foreground))
@@ -11288,6 +11377,87 @@ mod tests {
         let uni = frame(&cfg, 80);
         for (a, b) in uni.iter().zip(&lines) {
             assert_eq!(display_width(a), display_width(b));
+        }
+    }
+
+    #[test]
+    fn space_base_color_deterministic_override_off_geometry() {
+        let cfg = config::Config::default();
+        // Deterministic: same name, same hue, every call.
+        assert_eq!(space_color_hex("api", &cfg), space_color_hex("api", &cfg));
+        assert!(SPACE_HUES_DARK.contains(&space_color_hex("api", &cfg).unwrap().as_str()));
+        // Override wins; off disables even overrides.
+        let mut cfg2 = cfg.clone();
+        cfg2.space_colors.insert("api".into(), "#ff8800".into());
+        assert_eq!(space_color_hex("api", &cfg2).as_deref(), Some("#ff8800"));
+        cfg2.space_color = false;
+        assert_eq!(space_color_hex("api", &cfg2), None);
+        // Every curated hue keeps >=3:1 vs bundled bg/chrome.
+        let lum = |hex: &str| {
+            let v = u32::from_str_radix(&hex[1..], 16).unwrap();
+            let lin = |c: u32| {
+                let c = c as f32 / 255.0;
+                if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * lin(v >> 16 & 255) + 0.7152 * lin(v >> 8 & 255) + 0.0722 * lin(v & 255)
+        };
+        for theme in ["graphite", "ink", "moss", "paper"] {
+            let palette = config::preset_palette(theme).unwrap();
+            let hues = if theme == "paper" { SPACE_HUES_LIGHT } else { SPACE_HUES_DARK };
+            for hue in hues {
+                for bg_hex in [&palette.background, &palette.chrome] {
+                    let (fg, bg) = (lum(hue), lum(bg_hex));
+                    let ratio = (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+                    assert!(ratio >= 3.0, "{theme} {hue} vs {bg_hex}: {ratio:.2}");
+                }
+            }
+        }
+        // fg_on picks readable text on fills.
+        assert_eq!(fg_on(Color::Rgb(0xf4, 0x72, 0xb6)), Color::Rgb(0x17, 0x19, 0x1d));
+        assert_eq!(fg_on(Color::Rgb(0x25, 0x63, 0xeb)), Color::Rgb(0xff, 0xff, 0xff));
+        // Frame: two spaces, different name colors in buffer;
+        // geometry identical with space colors off.
+        let snap = hc::demo_snapshot("demo");
+        let mod_path = std::env::temp_dir().join(format!(
+            "herdr-rtui-space-color-test-{}.js",
+            std::process::id()
+        ));
+        std::fs::write(&mod_path, r#"export default {"type":"text","text":"hi"};"#).unwrap();
+        let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+        let frame = |cfg: &config::Config| {
+            let mut term =
+                Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+            let mut hitboxes = Vec::new();
+            let app = App::default();
+            let layout = LayoutState::from_cfg(cfg);
+            term.draw(|f| {
+                draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", cfg, None, &layout, &mut overlay::OverlayStack::default())
+            })
+            .unwrap();
+            term.backend().buffer().clone()
+        };
+        let buf = frame(&cfg);
+        let row_text = |buf: &ratatui::buffer::Buffer, y: u16| -> String {
+            (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
+        };
+        // Space rows: herdr-rtui (row 2), scratch (row 5).
+        assert!(row_text(&buf, 2).contains("herdr-rtui (2)"), "{}", row_text(&buf, 2));
+        assert!(row_text(&buf, 5).contains("scratch (1)"), "{}", row_text(&buf, 5));
+        let fg_at = |buf: &ratatui::buffer::Buffer, y: u16, needle: &str| {
+            let row = row_text(buf, y);
+            let x = row.find(needle).unwrap() as u16;
+            buf[(x, y)].fg
+        };
+        let c1 = fg_at(&buf, 2, "herdr-rtui");
+        let c2 = fg_at(&buf, 5, "scratch");
+        assert_ne!(c1, c2, "different spaces, different base colors");
+        assert_eq!(c1, color(&space_color_hex("herdr-rtui", &cfg).unwrap()));
+        // State symbol color is NOT the identity color.
+        assert_eq!(Some(buf[(1, 2)].fg), status_style(StatusKind::Blocked, &cfg).fg);
+        let off = config::Config { space_color: false, ..cfg.clone() };
+        let buf_off = frame(&off);
+        for y in 0..24 {
+            assert_eq!(row_text(&buf, y), row_text(&buf_off, y), "geometry row {y}");
         }
     }
 

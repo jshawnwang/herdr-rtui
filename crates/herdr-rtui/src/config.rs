@@ -46,7 +46,8 @@
 //! settings keys (`mod`, `layout`, `session`, `socket`,
 //! `sidebar_width`, `border_style`, `padding`, `show_tab_bar`,
 //! `show_status_bar`, `show_sidebar`, `auto_launch_hc`,
-//! `hc_path`, `icons`, `hotkeys`
+//! `hc_path`, `icons`, `space_color`,
+//! `space_colors`, `hotkeys`
 //! enable/disable/remap). Unknown keys
 //! are ignored and reported, never fatal; malformed files are
 //! reported and that layer falls back to defaults.
@@ -1369,6 +1370,11 @@ pub struct Config {
     pub show_status_bar: bool,
     /// Chrome status-symbol set (rtui extension). Default unicode.
     pub icons: IconSet,
+    /// Per-space identity color (rtui extension): true = auto
+    /// (deterministic hue per space name), false = off.
+    pub space_color: bool,
+    /// Per-space color overrides: name -> #rrggbb.
+    pub space_colors: BTreeMap<String, String>,
     /// Auto-launch hc on TUI startup when no socket answers
     /// (rtui extension, issue #33). Default true; never applies
     /// to `--demo` / `--check` / `--snapshot`.
@@ -1453,6 +1459,8 @@ impl Default for Config {
             show_tab_bar: true,
             show_status_bar: true,
             icons: IconSet::Unicode,
+            space_color: true,
+            space_colors: BTreeMap::new(),
             auto_launch_hc: true,
             hc_path: None,
             core: None,
@@ -1492,6 +1500,7 @@ pub struct Overrides {
     pub show_status_bar: Option<bool>,
     pub show_sidebar: Option<bool>,
     pub icons: Option<String>,
+    pub space_color: Option<String>,
     pub auto_launch_hc: Option<bool>,
     pub hc_path: Option<PathBuf>,
     pub session: Option<String>,
@@ -1583,7 +1592,7 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
 const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
-    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "main_split", "mod_sizes",
+    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "space_color", "space_colors", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "overlay_windows",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
@@ -2513,6 +2522,9 @@ impl Config {
         if let Some(i) = &over.icons {
             self.set_icons(i, "cli");
         }
+        if let Some(v) = &over.space_color {
+            self.set_space_color(v, "cli");
+        }
         if let Some(b) = over.auto_launch_hc {
             self.auto_launch_hc = b;
             self.report.applied.push(format!("auto_launch_hc={b} (cli)"));
@@ -2597,6 +2609,26 @@ impl Config {
                 self.icons = IconSet::Unicode;
                 self.report.errors.push(format!(
                     "invalid icons {value:?} (unicode|ascii); falling back to unicode"
+                ));
+            }
+        }
+    }
+
+    /// `space_color`: auto|off identity hue per space.
+    fn set_space_color(&mut self, value: &str, source: &str) {
+        match value.trim() {
+            "auto" => {
+                self.space_color = true;
+                self.report.applied.push(format!("space_color=auto ({source})"));
+            }
+            "off" => {
+                self.space_color = false;
+                self.report.applied.push(format!("space_color=off ({source})"));
+            }
+            _ => {
+                self.space_color = true;
+                self.report.errors.push(format!(
+                    "invalid space_color {value:?} (auto|off); falling back to auto"
                 ));
             }
         }
@@ -2934,6 +2966,43 @@ impl Config {
                             .into(),
                     );
                 }
+            }
+        }
+        if let Some(v) = settings.get("space_color") {
+            match v.as_str() {
+                Some(v) => self.set_space_color(v, "settings"),
+                None => {
+                    self.space_color = true;
+                    self.report.errors.push(
+                        "space_color must be a string (auto|off); falling back to auto"
+                            .into(),
+                    );
+                }
+            }
+        }
+        if let Some(v) = settings.get("space_colors") {
+            match v.as_object() {
+                Some(map) => {
+                    for (name, hex) in map {
+                        match hex.as_str().filter(|h| valid_hex_color(h)) {
+                            Some(h) => {
+                                self.space_colors.insert(name.clone(), h.to_string());
+                            }
+                            None => self.report.errors.push(format!(
+                                "space_colors[{name:?}] must be #rrggbb; skipped"
+                            )),
+                        }
+                    }
+                    if !self.space_colors.is_empty() {
+                        self.report.applied.push(format!(
+                            "space_colors={} override(s) (settings)",
+                            self.space_colors.len()
+                        ));
+                    }
+                }
+                None => self.report.errors.push(
+                    "space_colors must be an object {name: #rrggbb}; ignored".into(),
+                ),
             }
         }
         if let Some(v) = settings.get("auto_launch_hc") {
@@ -3678,13 +3747,14 @@ impl Config {
             self.layout_name.as_deref().unwrap_or("-")
         );
         let _ = writeln!(out, 
-            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
+            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
             self.border_style.name(),
             self.padding,
             self.show_tab_bar,
             self.show_status_bar,
             self.sidebar_visible,
             self.icons.name(),
+            if self.space_color { "auto" } else { "off" },
             self.sidebar_width,
             self.main_split,
             self.mod_sizes,
@@ -4064,6 +4134,39 @@ mod tests {
         let cfg = Config::load(&over);
         assert_eq!(cfg.icons, IconSet::Unicode);
         assert!(cfg.report.errors.iter().any(|e| e.contains("icons")));
+    }
+
+    #[test]
+    fn space_color_config_override_and_off() {
+        assert!(Config::default().space_color);
+        let app = tmp("spacecolor-app");
+        let rtui = tmp("spacecolor-rtui");
+        write(
+            &rtui.join("settings.json"),
+            r##"{"space_color":"off","space_colors":{"api":"#ff8800","bad":"red"}}"##,
+        );
+        let over = Overrides {
+            app_home: Some(app.clone()),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        };
+        let cfg = Config::load(&over);
+        assert!(!cfg.space_color);
+        assert_eq!(cfg.space_colors.get("api").map(String::as_str), Some("#ff8800"));
+        assert!(!cfg.space_colors.contains_key("bad"), "invalid hex skipped");
+        assert!(cfg.report.errors.iter().any(|e| e.contains("space_colors")));
+        assert!(!cfg.report.unknown.contains(&"space_color".to_string()));
+        assert!(!cfg.report.unknown.contains(&"space_colors".to_string()));
+        // CLI wins; invalid falls back to auto with error.
+        let cfg = Config::load(&Overrides {
+            space_color: Some("auto".into()),
+            ..over.clone()
+        });
+        assert!(cfg.space_color);
+        write(&rtui.join("settings.json"), r#"{"space_color":"rainbow"}"#);
+        let cfg = Config::load(&over);
+        assert!(cfg.space_color);
+        assert!(cfg.report.errors.iter().any(|e| e.contains("space_color")));
     }
 
     #[test]
