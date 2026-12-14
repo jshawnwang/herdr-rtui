@@ -387,4 +387,302 @@ ok("llm models.allow + max_output_tokens clamp");
   ok("config providers/models.allow/budgets parsing");
 }
 
+
+// --- vendored pi-ai subset (patches 0003-0007) --------------
+// Mock host-fetch only: no live provider, no key anywhere.
+{
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const vendorDir = path.join(
+    path.dirname(fileURLToPath(import.meta.url)), "pi-ai");
+  const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true })
+    .flatMap((e) => e.isDirectory()
+      ? walk(path.join(dir, e.name))
+      : [path.join(dir, e.name)]);
+  const jsFiles = walk(path.join(vendorDir, "dist"))
+    .filter((f) => f.endsWith(".js"));
+  assert.ok(jsFiles.length >= 43, jsFiles.length);
+  const processFiles = [];
+  for (const file of jsFiles) {
+    const src = fs.readFileSync(file, "utf8")
+      .split("\n").filter((l) => !l.trimStart().startsWith("//"))
+      .join("\n");
+    for (const m of src.matchAll(
+        /(?:from|import)\s*\(?\s*["']([^"']+)["']/g)) {
+      assert.ok(m[1].startsWith("."),
+        file + " bare import " + m[1]);
+    }
+    assert.ok(!/["']node:/.test(src), file + " node: specifier");
+    if (/\bprocess\./.test(src))
+      processFiles.push(path.basename(file));
+  }
+  // identity.js reads process only behind a typeof guard.
+  assert.deepEqual(processFiles, ["identity.js"]);
+  ok("pi-ai vendor tree: relative imports only, no node:");
+}
+
+const { calculateCost } = await import("./pi-ai/dist/models.js");
+const { transformMessages } = await import(
+  "./pi-ai/dist/api/transform-messages.js");
+const { parseClassifierUsage, requiredNumber,
+  postClassifierRequest } = await import(
+  "./pi-ai/dist/api/classifier-shared.js");
+const { parseStreamingJson } = await import(
+  "./pi-ai/dist/utils/json-parse.js");
+const piAi = await import("../lib/pi-ai.js");
+
+// cost: tiers + 1h cache-write 2x, from vendored calculateCost
+{
+  const model = { cost: { input: 2, output: 10, cacheRead: 0.2,
+    cacheWrite: 2.5, tiers: [{ inputTokensAbove: 100,
+      input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5 }] } };
+  const usage = { input: 1000000, output: 100000, cacheRead: 0,
+    cacheWrite: 1000000, cacheWrite1h: 500000, totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
+      total: 0 } };
+  calculateCost(model, usage);
+  // tier rates (input total > 100): input 4 + output 2 +
+  // cacheWrite (5*0.5 + 4*2*0.5) = 4+2+6.5
+  assert.equal(usage.cost.total, 12.5);
+  ok("pi-ai calculateCost tiers + cache-write 1h");
+}
+
+// transforms: cross-model thinking dropped, text kept
+{
+  const model = { provider: "anthropic", api: "anthropic-messages",
+    id: "claude-x", input: ["text"] };
+  const out = transformMessages([
+    { role: "user", content: "hi", timestamp: 0 },
+    { role: "assistant", provider: "openai",
+      api: "openai-completions", model: "gpt-x",
+      content: [{ type: "thinking", thinking: "secret" },
+        { type: "text", text: "answer" }],
+      usage: {}, stopReason: "stop", timestamp: 0 },
+  ], model, undefined);
+  const assistant = out.find((m) => m.role === "assistant");
+  assert.deepEqual(assistant.content,
+    [{ type: "text", text: "answer" }]);
+  ok("pi-ai transformMessages cross-model");
+}
+
+// classifier shapes + host-fetch post (no auth header set)
+{
+  const model = { provider: "openai", baseUrl: "https://x/v1",
+    cost: { input: 1, output: 0, cacheRead: 0.1,
+      cacheWrite: 0.1 } };
+  const usage = parseClassifierUsage(
+    { input_tokens: 100, output_tokens: 0,
+      input_tokens_details: { cached_tokens: 40 } }, model);
+  assert.equal(usage.input, 60);
+  assert.equal(usage.cacheRead, 40);
+  assert.ok(usage.cost.total > 0);
+  assert.equal(requiredNumber("t", 3, "score"), 3);
+  assert.throws(() => requiredNumber("t", "x", "score"));
+  let seen;
+  const body = await postClassifierRequest("t",
+    "https://x/v1/classify", model, { q: 1 }, {
+      fetch: async (url, init) => {
+        seen = { url, init };
+        return { status: 200, ok: true, headers: {},
+          json: async () => ({ answers: [] }),
+          text: async () => "{}" };
+      },
+    });
+  assert.deepEqual(body, { answers: [] });
+  assert.ok(!("authorization" in seen.init.headers),
+    seen.init.headers);
+  ok("pi-ai classifier usage + host-fetch post");
+}
+
+// partial-json inline replacement via parseStreamingJson
+assert.deepEqual(parseStreamingJson('{"a": 1, "b": "x'),
+  { a: 1, b: "x" });
+assert.deepEqual(parseStreamingJson('{"a": tru'), {});
+assert.deepEqual(parseStreamingJson('[1, 2'), [1, 2]);
+assert.deepEqual(parseStreamingJson('not json'), {});
+ok("pi-ai streaming partial JSON");
+
+// telemetry/env/auth stubs: no key resolution in mod JS
+{
+  const telemetry = await import("./pi-ai/dist/telemetry.js");
+  const observed = telemetry.observeModelRequest(
+    { provider: "x", id: "y" }, {}, false);
+  observed.onEvent({ type: "text_end" });
+  observed.onResult(null);
+  const env = await import("./pi-ai/dist/env-api-keys.js");
+  assert.equal(env.getEnvApiKey("openai"), undefined);
+  assert.equal(env.findEnvKeys("anthropic"), undefined);
+  const auth = await import("./pi-ai/dist/auth/resolve.js");
+  assert.equal(await auth.resolveProviderAuth(), undefined);
+  await assert.rejects(
+    auth.refreshStoredOAuthCredential(null, "openai"),
+    /host-side/);
+  ok("pi-ai telemetry/env/auth stubs");
+}
+
+// adapter: catalog lookup + cost enrichment, unknown stays null
+{
+  const entry = piAi.lookupCatalogModel(
+    "anthropic", "claude-opus-4-8");
+  assert.equal(entry.api, "anthropic-messages");
+  assert.equal(piAi.lookupCatalogModel("openai", "gpt-4.1").api,
+    "openai-completions");
+  const enriched = piAi.enrichLlmResult({
+    text: "x", provider: "anthropic",
+    model: "anthropic/claude-opus-4-8",
+    usage: { inputTokens: 1000000, outputTokens: 1000000,
+      totalTokens: 2000000 }, costUsd: null }, null);
+  assert.equal(enriched.costUsd,
+    entry.cost.input + entry.cost.output);
+  const unknown = piAi.enrichLlmResult({
+    text: "x", provider: "mock", model: "mock/default",
+    usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+    costUsd: null }, null);
+  assert.equal(unknown.costUsd, null);
+  ok("pi-ai catalog + cost enrichment");
+}
+
+// adapter over mock host-fetch: OpenAI completions SSE
+const enc = new TextEncoder();
+const sseResponse = (lines) => ({
+  status: 200,
+  headers: { "content-type": "text/event-stream" },
+  body: (async function* () {
+    for (const line of lines) yield enc.encode(line);
+  })(),
+});
+{
+  let seen;
+  const hostFetch = async (url, init) => {
+    seen = { url, init };
+    return sseResponse([
+      "data: " + JSON.stringify({ id: "c1", model: "gpt-4.1",
+        choices: [{ index: 0,
+          delta: { role: "assistant", content: "Hel" },
+          finish_reason: null }] }) + "\n\n",
+      "data: " + JSON.stringify({ id: "c1", model: "gpt-4.1",
+        choices: [{ index: 0, delta: { content: "lo" },
+          finish_reason: "stop" }],
+        usage: { prompt_tokens: 10, completion_tokens: 5,
+          total_tokens: 15 } }) + "\n\n",
+      "data: [DONE]\n\n",
+    ]);
+  };
+  const out = await piAi.completeViaPiAi(
+    { model: "openai/gpt-4.1", system: "GUARD",
+      prompt: "hi", maxTokens: 64 }, { hostFetch });
+  assert.equal(out.text, "Hello");
+  assert.equal(out.usage.totalTokens, 15);
+  assert.ok(out.costUsd > 0);
+  assert.equal(seen.url,
+    "https://api.openai.com/v1/chat/completions");
+  assert.ok(!("authorization" in seen.init.headers),
+    seen.init.headers);
+  const payload = JSON.parse(seen.init.body);
+  assert.equal(payload.messages[0].role, "system");
+  assert.equal(payload.messages[0].content, "GUARD");
+  assert.ok(!("tools" in payload), payload);
+  ok("pi-ai openai host-fetch transport (mock)");
+}
+
+// adapter over mock host-fetch: Anthropic messages SSE +
+// structured schema with one repair retry
+{
+  const seen = [];
+  let call = 0;
+  const hostFetch = async (url, init) => {
+    seen.push({ url, init });
+    call++;
+    const text = call === 1 ? "not json"
+      : JSON.stringify({ ok: true });
+    const ev = (event, data) =>
+      "event: " + event + "\ndata: " +
+      JSON.stringify(data) + "\n\n";
+    return sseResponse([
+      ev("message_start", { type: "message_start",
+        message: { id: "m1", model: "claude-opus-4-8",
+          usage: { input_tokens: 20, output_tokens: 1 } } }),
+      ev("content_block_start", { type: "content_block_start",
+        index: 0, content_block: { type: "text", text: "" } }),
+      ev("content_block_delta", { type: "content_block_delta",
+        index: 0,
+        delta: { type: "text_delta", text } }),
+      ev("content_block_stop",
+        { type: "content_block_stop", index: 0 }),
+      ev("message_delta", { type: "message_delta",
+        delta: { stop_reason: "end_turn" },
+        usage: { output_tokens: 7 } }),
+      ev("message_stop", { type: "message_stop" }),
+    ]);
+  };
+  const out = await piAi.completeViaPiAi(
+    { model: "anthropic/claude-opus-4-8", system: "GUARD",
+      prompt: "hi", maxTokens: 64,
+      schema: { type: "object",
+        properties: { ok: { type: "boolean" } } } },
+    { hostFetch });
+  assert.deepEqual(out.value, { ok: true });
+  assert.equal(call, 2);
+  assert.equal(seen[0].url, "https://api.anthropic.com/v1/messages");
+  assert.equal(seen[0].init.headers["anthropic-version"],
+    "2023-06-01");
+  assert.ok(!("x-api-key" in seen[0].init.headers));
+  assert.ok(!("authorization" in seen[0].init.headers));
+  const payload = JSON.parse(seen[0].init.body);
+  assert.ok(JSON.stringify(payload.system).includes("GUARD"));
+  assert.ok(!("tools" in payload), payload);
+  ok("pi-ai anthropic host-fetch transport + schema repair");
+}
+
+// provider HTTP error surfaces status/type, never a fake result
+{
+  const hostFetch = async () => ({
+    status: 401, headers: {},
+    text: async () => JSON.stringify({ error: {
+      type: "authentication_error", message: "bad key" } }),
+    body: (async function* () {})(),
+  });
+  await assert.rejects(piAi.completeViaPiAi(
+    { model: "anthropic/claude-opus-4-8", prompt: "hi" },
+    { hostFetch }), /401.*bad key/);
+  ok("pi-ai provider error shape");
+}
+
+// core wiring: llmFetch-only platform + named model rides
+// pi-ai; unnamed model without llmComplete stays unavailable;
+// host llmComplete result gets catalog-priced cost.
+{
+  const hostFetch = async () => sseResponse([
+    "data: " + JSON.stringify({ id: "c1", model: "gpt-4.1",
+      choices: [{ index: 0, delta: { content: "via pi-ai" },
+        finish_reason: "stop" }],
+      usage: { prompt_tokens: 3, completion_tokens: 2,
+        total_tokens: 5 } }) + "\n\n",
+    "data: [DONE]\n\n",
+  ]);
+  r = await runScript(
+    'return await tools.llm.ask({prompt: "hi", ' +
+    'model: "openai/gpt-4.1"});',
+    { ...platform, llmFetch: hostFetch }, job());
+  assert.equal(r.ok, true, r.text);
+  assert.ok(r.text.includes("via pi-ai"), r.text);
+  r = await runScript('return await tools.llm.ask("hi");',
+    { ...platform, llmFetch: hostFetch }, job());
+  assert.equal(r.ok, false);
+  assert.ok(r.text.includes("not available"), r.text);
+  r = await runScript(
+    'return await tools.llm.ask({prompt: "hi", ' +
+    'model: "anthropic/claude-opus-4-8"});',
+    { ...platform, llmComplete: async () => ({
+      text: "host answer", provider: "anthropic",
+      model: "anthropic/claude-opus-4-8",
+      usage: { inputTokens: 1000000, outputTokens: 0,
+        totalTokens: 1000000 },
+      costUsd: null, finishReason: "stop" }) }, job());
+  assert.equal(r.ok, true, r.text);
+  assert.ok(!r.text.includes('"costUsd": null'), r.text);
+  ok("core llmFetch pi-ai path + host cost enrichment");
+}
+
 console.log("conformance: " + n + " checks passed");
