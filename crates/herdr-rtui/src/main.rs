@@ -4,7 +4,7 @@
 //! Keys (#163): Focus (Pane/Sidebar/Mod/Overlay) +
 //! prefix_pending + locked. Start in Pane; Pane Tab/Esc
 //! belong to the program, plain Tab cycles in Sidebar/Mod
-//! only, prefix+Tab/hjkl/Esc/Enter move focus, prefix+g
+//! only, prefix+Tab/hjkl/Esc/Enter move focus, Ctrl+g
 //! toggles locked, prefix+q quits. Up/Down or j/k select
 //! a terminal in Sidebar, Enter focuses Pane, r refresh.
 //! Mouse click focuses the clicked pane (sidebar click selects).
@@ -222,7 +222,7 @@ DIAGNOSTICS:
 
 KEYS: (#163) start in Pane; Pane Tab/Esc belong to the
 program, plain Tab cycles in Sidebar/Mod only, prefix+Tab/
-hjkl/Esc/Enter move focus, prefix+g locked toggle, j/k select
+hjkl/Esc/Enter move focus, Ctrl+g locked toggle, j/k select
 in Sidebar, typing + Enter submits a line, prefix+q quits;
 plain q does not. Prefix (default Ctrl+B, must be a
 ctrl/alt/cmd chord) is configurable; essential prefix
@@ -1213,13 +1213,10 @@ struct App {
     /// like help). None = closed.
     picker: Option<ModPicker>,
     /// #163 flags: prefix one-shot pending, and locked
-    /// (only prefix+g intercepted; keys reserved for the
-    /// program until raw attach). Locked prefix buffering:
-    /// when the prefix key arrived while locked and waits
-    /// for the next key / flush timeout.
+    /// (only Ctrl+g intercepted; every other key incl. the
+    /// prefix is reserved for the program until raw attach).
     prefix_pending: bool,
     locked: bool,
-    locked_prefix_since: Option<std::time::Instant>,
 }
 
 impl Default for App {
@@ -1242,7 +1239,6 @@ impl Default for App {
             picker: None,
             prefix_pending: false,
             locked: false,
-            locked_prefix_since: None,
         }
     }
 }
@@ -1597,7 +1593,6 @@ impl App {
             self.focus_pane = FocusPane::Pane;
         }
         self.locked = start_locked && self.focus_pane == FocusPane::Pane;
-        self.locked_prefix_since = None;
     }
     /// #163 spatial focus, dock-aware (#195): h/l across
     /// Sidebar <-> Pane <-> right dock (mirrored for a left
@@ -5238,8 +5233,8 @@ fn help_sections(
                     e("prefix+?", "?", "this help (toggle)", "help"),
                 ]),
                 g("q", "quit", &[e("prefix+q", "q", "quit", "quit")]),
-                g("g", "locked toggle (keys reserved for program)", &[
-                    e("prefix+g", "g", "locked toggle (keys reserved for program)", "locked_toggle"),
+                g("Ctrl+g", "locked toggle (keys reserved for program)", &[
+                    e("ctrl+g", "Ctrl+g", "locked toggle (keys reserved for program)", "locked_toggle"),
                 ]),
                 g(
                     "Tab / Shift-Tab",
@@ -5315,7 +5310,7 @@ fn help_sections(
                 g("typing + Enter", "send a line to the terminal", &[]),
                 g("Ctrl+A/E/U/K/W", "line editing (also arrows, Home/End)", &[]),
                 g("Tab / Shift-Tab / Esc", "reserved for the program (not delivered until raw attach)", &[]),
-                g("Locked", "prefix+g: only prefix+g intercepted, prefix buffered", &[]),
+                g("Locked", "Ctrl+g: only Ctrl+g intercepted, all else reserved", &[]),
             ],
         ),
         section(
@@ -5865,7 +5860,7 @@ fn draw(
         // fit whole at 60/80 instead of truncating mid-chord.
         let narrow = geo.status_bar.width < 100;
         let (mode, hints): (String, String) = if app.locked && narrow {
-            ("Locked ".into(), format!(" {pretty} g unlock "))
+            ("Locked ".into(), " Ctrl+g unlock ".into())
         } else if app.prefix_pending && narrow {
             ("Prefix\u{2026} ".into(), " one key \u{00b7} Esc \u{00b7} ? help \u{00b7} q quit ".into())
         } else if app.picker.is_some() && narrow {
@@ -5898,12 +5893,12 @@ fn draw(
         } else if app.locked {
             (
                 "Locked ".into(),
-                format!(" keys reserved for program · {pretty} g unlock "),
+                " keys reserved for program · Ctrl+g unlock ".into(),
             )
         } else if app.prefix_pending {
             (
                 "Prefix… ".into(),
-                format!(" {pretty} then one key · Esc back · ? help · q quit · g locked "),
+                format!(" {pretty} then one key · Esc back · ? help · q quit "),
             )
         } else if app.picker.is_some() {
             ("Overlay ".into(), " mods · j/k move · Enter switch · Esc cancel ".into())
@@ -6154,15 +6149,6 @@ enum KeyDispatch {
     /// No binding claimed the key: selection keys, Ctrl+C and
     /// the built-in handler may run.
     Fallthrough,
-}
-
-/// #163 locked prefix buffering: a lone prefix key while
-/// locked flushes (reserved for the program) after this
-/// long instead of waiting forever for the next key.
-const LOCKED_PREFIX_FLUSH: Duration = Duration::from_millis(500);
-
-fn locked_prefix_expired(since: Option<std::time::Instant>, now: std::time::Instant) -> bool {
-    since.is_some_and(|t| now.duration_since(t) >= LOCKED_PREFIX_FLUSH)
 }
 
 fn resolve_key_dispatch(
@@ -7038,15 +7024,6 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     watcher.set_data(herdr_data(&snap, &app, &args));
                 }
             }
-            // #163: lone buffered prefix while locked flushes
-            // after LOCKED_PREFIX_FLUSH (reserved, honest).
-            if app.locked && locked_prefix_expired(app.locked_prefix_since, std::time::Instant::now()) {
-                app.locked_prefix_since = None;
-                last_action = Some(format!(
-                    "locked: {} reserved for program (not delivered until raw attach)",
-                    args.cfg.prefix.describe()
-                ));
-            }
             terminal
                 .draw(|f| {
                     draw(
@@ -7091,51 +7068,24 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     Event::Key(key)
                         if key.kind != crossterm::event::KeyEventKind::Release =>
                     {
-                        // #163 locked gate: only the prefix+g
-                        // sequence is intercepted. The prefix
-                        // key is buffered; g unlocks, any other
-                        // next key flushes prefix+key in order
-                        // (both reserved for the program —
-                        // honestly not delivered until raw
-                        // attach, never typed into the draft).
-                        // Every other key is reserved too.
+                        // Locked gate: ONLY Ctrl+g is
+                        // intercepted (unlocks). Every other
+                        // key incl. the prefix is reserved for
+                        // the program — honestly not delivered
+                        // until raw attach, never typed into
+                        // the draft.
                         if app.locked {
-                            let chord = chord_for_key(&key);
-                            if app.locked_prefix_since.is_some() {
-                                app.locked_prefix_since = None;
-                                // Essential prefix+g always
-                                // unlocks (trap-proofing): no
-                                // config can override it.
-                                let unlock = chord.as_ref().is_some_and(|c| {
-                                    let mut pc = c.clone();
-                                    pc.prefix = true;
-                                    config::essential_prefix_action(&pc)
-                                        == Some(config::Action::LockedToggle)
-                                });
-                                if unlock {
-                                    app.locked = false;
-                                    last_action = Some("unlocked".into());
-                                    watcher.set_data(herdr_data(&snap, &app, &args));
-                                } else {
-                                    last_action = Some(format!(
-                                        "locked: {}+{} reserved for program — {} g unlocks",
-                                        args.cfg.prefix.describe(),
-                                        chord.map(|c| c.describe()).unwrap_or_else(|| "?".into()),
-                                        prefix_label(&args.cfg.prefix)
-                                    ));
-                                }
-                            } else if chord.as_ref() == Some(&args.cfg.prefix) {
-                                app.locked_prefix_since =
-                                    Some(std::time::Instant::now());
-                                last_action = Some(format!(
-                                    "locked: {} buffered — g unlocks",
-                                    args.cfg.prefix.describe()
-                                ));
+                            if chord_for_key(&key).as_ref().is_some_and(|c| {
+                                config::essential_lock_action(c).is_some()
+                            }) {
+                                app.locked = false;
+                                last_action = Some("unlocked".into());
+                                watcher.set_data(herdr_data(&snap, &app, &args));
                             } else {
-                                last_action = Some(format!(
-                                    "locked — keys reserved for program · {} g unlocks",
-                                    prefix_label(&args.cfg.prefix)
-                                ));
+                                last_action = Some(
+                                    "locked \u{2014} keys reserved for program \u{00b7} Ctrl+g unlocks"
+                                        .into(),
+                                );
                             }
                             continue;
                         }
@@ -7395,6 +7345,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             // > core prefix table > mod.
                             let loaded_mod = mod_short_name(&watcher.path);
                             let lookup = |c: &config::Chord| {
+                                // Essential Ctrl+g lock cannot
+                                // be remapped/disabled away.
+                                config::essential_lock_action(c).or_else(|| {
                                 args.cfg
                                     .lookup_binding(
                                         c,
@@ -7410,6 +7363,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         )
                                     })
                                     .or_else(|| mod_bindings.get(c).cloned())
+                                })
                             };
                             // Prefix entry always works
                             // (essential keys are trap-proof),
@@ -7671,15 +7625,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 config::Action::LockedToggle => {
                                     if app.locked {
                                         app.locked = false;
-                                        app.locked_prefix_since = None;
-                                        last_action = Some("unlocked".into());
+                                                                                last_action = Some("unlocked".into());
                                     } else if app.focused() {
                                         app.locked = true;
-                                        app.locked_prefix_since = None;
-                                        last_action = Some(format!(
-                                            "locked — {} g unlocks; keys reserved for program",
-                                            prefix_label(&args.cfg.prefix)
-                                        ));
+                                                                                last_action = Some(
+                                            "locked \u{2014} Ctrl+g unlocks; keys reserved for program"
+                                                .into(),
+                                        );
                                     } else {
                                         last_action = Some(
                                             "locked only from Pane focus".into(),
@@ -9361,11 +9313,16 @@ mod tests {
         assert_eq!(app.focus_pane, FocusPane::Mod);
         assert!(app.focus_spatial(FocusDir::Up, true, 3, ModDock::Bottom));
         assert_eq!(app.focus_pane, FocusPane::Pane);
-        // Locked prefix buffer expiry (500ms flush).
-        let t0 = std::time::Instant::now();
-        assert!(!locked_prefix_expired(None, t0));
-        assert!(!locked_prefix_expired(Some(t0), t0 + Duration::from_millis(499)));
-        assert!(locked_prefix_expired(Some(t0), t0 + Duration::from_millis(500)));
+        // Lock: essential Ctrl+g only, single chord.
+        assert_eq!(
+            config::essential_lock_action(&config::parse_chord("ctrl+g").unwrap()),
+            Some(config::Action::LockedToggle)
+        );
+        assert_eq!(
+            config::builtin_prefix_action(
+                &config::parse_chord("prefix+g").unwrap(), true, &Default::default()),
+            None
+        );
         // prefix+prefix = SendPrefix; prefix+Esc with no
         // binding cancels; unknown prefix key is consumed.
         let prefix = config::parse_chord("ctrl+b").unwrap();

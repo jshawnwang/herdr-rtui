@@ -195,7 +195,7 @@ pub enum Action {
     FocusDown,
     FocusUp,
     FocusRight,
-    /// Toggle locked (#163 core `prefix+g` both ways).
+    /// Toggle locked (essential Ctrl+g, both ways).
     LockedToggle,
     /// Literal prefix to the Pane (`prefix+prefix`);
     /// reserved until raw attach, never faked.
@@ -540,8 +540,23 @@ pub fn command_from_value(value: &Value) -> Result<String, String> {
     }
 }
 
+/// Essential lock chord: Ctrl+g toggles locked directly
+/// (single chord, no prefix layer — lock exists to avoid key
+/// conflicts, so it must not itself be a two-step sequence).
+/// Cannot be remapped/disabled away; binding another chord to
+/// locked_toggle is still allowed.
+pub fn essential_lock_action(chord: &Chord) -> Option<Action> {
+    if !chord.prefix && chord.ctrl && !chord.alt && !chord.cmd && !chord.shift
+        && chord.key == "g"
+    {
+        Some(Action::LockedToggle)
+    } else {
+        None
+    }
+}
+
 /// Essential prefix keys (#163 PR2 trap-proofing): prefix
-/// entry, focus cycle/back, quit, locked toggle, and help
+/// entry, focus cycle/back, quit, and help
 /// must always work. `hotkeys: false`, remap/disable, and
 /// keys.json `""`/overrides cannot remove them; attempts are
 /// refused and reported in --check with a remedy. Optional
@@ -552,7 +567,6 @@ pub fn essential_prefix_action(chord: &Chord) -> Option<Action> {
     }
     match chord.key.as_str() {
         "q" if !chord.shift => Some(Action::Quit),
-        "g" if !chord.shift => Some(Action::LockedToggle),
         "tab" if !chord.shift => Some(Action::FocusNext),
         "tab" if chord.shift => Some(Action::FocusPrev),
         "esc" if !chord.shift => Some(Action::Unfocus),
@@ -566,7 +580,7 @@ pub fn essential_prefix_action(chord: &Chord) -> Option<Action> {
 /// key table and help. Keep in sync with
 /// `builtin_prefix_action` below.
 pub const CORE_PREFIX_SPECS: &[&str] = &[
-    "prefix+q", "prefix+?", "prefix+g", "prefix+tab",
+    "prefix+q", "prefix+?", "prefix+tab",
     "prefix+shift+tab", "prefix+esc", "prefix+enter",
     "prefix+h", "prefix+j", "prefix+k", "prefix+l",
     "prefix+b", "prefix+c", "prefix+n", "prefix+p",
@@ -671,9 +685,8 @@ pub fn builtin_prefix_action(
         // #163 core prefix table (built-in, mod-independent;
         // user keys.json wins, mods are shadowed). Plain
         // Tab/Esc in Pane belong to the program, so focus
-        // movement lives here; locked toggles with g both
-        // ways for consistency with every other prefix key.
-        "g" if !chord.shift => Some(Action::LockedToggle),
+        // movement lives here. Lock is essential Ctrl+g
+        // (single chord), deliberately NOT prefix+g.
         "tab" if !chord.shift => Some(Action::FocusNext),
         "tab" if chord.shift => Some(Action::FocusPrev),
         "h" if !chord.shift => Some(Action::FocusLeft),
@@ -3170,6 +3183,13 @@ impl Config {
         if let Some(v) = settings.get("prefix") {
             match v.as_str() {
                 Some(p) => match parse_chord(p) {
+                    Ok(c) if essential_lock_action(&c).is_some() => {
+                        self.prefix = parse_chord("ctrl+b").unwrap();
+                        self.report.errors.push(
+                            "prefix \"ctrl+g\" conflicts with the essential Ctrl+g lock toggle; falling back to ctrl+b"
+                                .into(),
+                        );
+                    }
                     Ok(c) if !c.prefix && (c.ctrl || c.alt || c.cmd) => {
                         self.prefix = c;
                     }
@@ -3707,8 +3727,7 @@ impl Config {
         let _ = writeln!(out, "  [Locked]");
         let _ = writeln!(
             out,
-            "    prefix+g ({} then g) -> locked_toggle (core, essential; only sequence intercepted while locked)",
-            self.prefix.describe()
+            "    ctrl+g -> locked_toggle (core, essential; only chord intercepted while locked)"
         );
         if !self.report.bindings_ignored.is_empty() {
             let _ = writeln!(out, "  [Ignored / unknown / unsupported]");
@@ -4291,10 +4310,16 @@ mod tests {
             builtin_prefix_action(&parse_chord("prefix+q").unwrap(), false, &cfg.hotkey_remap),
             Some(Action::Quit)
         );
+        // Lock is essential Ctrl+g only; prefix+g no longer toggles.
         assert_eq!(
             builtin_prefix_action(&parse_chord("prefix+g").unwrap(), false, &cfg.hotkey_remap),
+            None
+        );
+        assert_eq!(
+            essential_lock_action(&parse_chord("ctrl+g").unwrap()),
             Some(Action::LockedToggle)
         );
+        assert_eq!(essential_lock_action(&parse_chord("ctrl+shift+g").unwrap()), None);
         // Optional core key disabled via keys.json "".
         assert_eq!(
             cfg.lookup_binding(&parse_chord("prefix+c").unwrap(), true, None, None),
@@ -4768,9 +4793,8 @@ mod tests {
             // #151: quit is built in, not legacy-mod-only.
             ("prefix+q", Action::Quit),
             ("prefix+?", Action::Help),
-            // #163 core table: locked, focus cycle/spatial,
-            // unfocus/focus, reload.
-            ("prefix+g", Action::LockedToggle),
+            // #163 core table: focus cycle/spatial,
+            // unfocus/focus, reload. (Lock = essential Ctrl+g.)
             ("prefix+tab", Action::FocusNext),
             ("prefix+shift+tab", Action::FocusPrev),
             ("prefix+h", Action::FocusLeft),

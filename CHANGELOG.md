@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Fixed
+- Locked mode is now a single chord: **Ctrl+g** toggles lock both ways (was `prefix+g`, two layers for a feature that exists to avoid key conflicts). While locked only Ctrl+g is intercepted; every other key incl. the prefix is reserved for the program. Ctrl+g is essential (cannot be remapped away) and `prefix: "ctrl+g"` is refused as a conflict.
 - Mod could not be turned off (overlay kind): picker re-selecting an open overlay mod re-opened it instead of closing, and `(none)` closed only the dock, so an overlay mod had no picker off switch despite the footer promising "re-select closes". Now re-selecting the current ● mod turns it off for every kind (dock/main/none/overlay), `(none — turn off mods)` turns off the dock plus all open overlays naming what turned off, feedback for a persisted default says it returns on restart and names the clear route (`Shift+S` on none), and a turned-off dock mod no longer runs timers/hot-reload/hotkeys until re-opened.
 
 ### Changed

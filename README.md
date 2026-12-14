@@ -546,7 +546,7 @@ prefix-pending + locked flags, starting in Pane. Pane
 Tab/Shift-Tab/Esc belong to the program (reserved, not
 delivered until raw attach); plain Tab cycles focus in
 Sidebar/Mod only; `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc`/
-`prefix+Enter` move focus, `prefix+g` toggles locked,
+`prefix+Enter` move focus, `Ctrl+g` toggles locked,
 `prefix+m` opens the mod picker (bundled + installed mods,
 type to filter, Enter opens the mod docked by its manifest
 `place`/`size` — right split by default; the None row or
@@ -725,7 +725,7 @@ and ctrl/alt/cmd chords are intercepted. Config:
 be a ctrl/alt/cmd chord (invalid values fall back to
 `ctrl+b`, reported in `--check` and the status bar).
 Essential prefix keys — entry, `prefix+Tab`/`Esc`/`Enter`
-focus, `prefix+q` quit, `prefix+g` locked, `prefix+?`
+focus, `prefix+q` quit, `Ctrl+g` locked, `prefix+?`
 help — always work: `hotkeys: false`, remap/disable, and
 keys.json `""`/overrides cannot trap you (attempts are
 refused and reported); optional core/mod keys still
@@ -751,7 +751,7 @@ as a mod — prefix `ctrl+b` (verified against herdrdev/herdr
 master `src/config/model.rs`): `prefix+q` quit (detach),
 `prefix+n/p` next/previous, `prefix+1..9` select,
 `prefix+h/j/k/l` spatial focus, `prefix+tab` /
-`prefix+shift+tab` cycle focus, `prefix+g` locked toggle,
+`prefix+shift+tab` cycle focus, `Ctrl+g` locked toggle,
 `prefix+esc`/`prefix+enter` unfocus/focus, `prefix+b` toggle sidebar, `prefix+?`
 help, `prefix+shift+r` reload config, and new panes/tabs
 (#78, #97): `prefix+c` new tab, `prefix+v` split vertical (beside),

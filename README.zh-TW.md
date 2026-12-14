@@ -525,7 +525,7 @@ offset。在 TUI 中（#163）：Focus（Pane/Sidebar/Mod/Overlay）
 Tab/Shift-Tab/Esc 屬於程式（保留，raw attach 前不遞送）；
 plain Tab 只在 Sidebar/Mod 循環 focus；`prefix+Tab`/
 `prefix+h/j/k/l`/`prefix+Esc`/`prefix+Enter` 移動 focus，
-`prefix+g` 切換 locked，`prefix+m` 開啟 mod picker
+`Ctrl+g` 切換 locked，`prefix+m` 開啟 mod picker
 （bundled + installed mods，打字篩選，Enter 依 manifest `place`/`size` 開啟 mod 並 dock——預設右側分割；None 列或重選目前 mod 則關閉），
 `prefix+L`（`prefix+shift+l`）循環切換 layout（六個 bundled
 preset + rtui home 的 `layouts/*.json`，root look + 引用的
@@ -692,7 +692,7 @@ settings.json 中 `"prefix": "ctrl+b"`、`"hotkeys": false`，
 chord（無效值 fallback 到 `ctrl+b`，並在 `--check` 與
 狀態列報告）。Essential prefix 鍵——進入 prefix、
 `prefix+Tab`/`Esc`/`Enter` focus、`prefix+q` 離開、
-`prefix+g` locked、`prefix+?` help——永遠可用：
+`Ctrl+g` locked、`prefix+?` help——永遠可用：
 `hotkeys: false`、remap/disable、keys.json `""`/覆寫都
 不能把你困住（嘗試會被拒絕並報告）；optional core/mod
 鍵仍可停用。`keys.json` section 是真的 scoped：
@@ -716,7 +716,7 @@ Settings 也接受 `"start_focus": "pane"|"sidebar"` 與
 `src/config/model.rs` 驗證）：`prefix+q` quit（detach）、
 `prefix+n/p` 下一個／上一個、`prefix+1..9` 選取、
 `prefix+h/j/k/l` 空間 focus、`prefix+tab`／
-`prefix+shift+tab` 循環 focus、`prefix+g` locked 切換、
+`prefix+shift+tab` 循環 focus、`Ctrl+g` locked 切換、
 `prefix+esc`/`prefix+enter` unfocus/focus、`prefix+b` 切換側邊欄、
 `prefix+?` help、`prefix+shift+r` reload config，以及新 pane／分頁
 （#78、#97）：`prefix+c` 新分頁、`prefix+v` 垂直分割（旁邊）、
