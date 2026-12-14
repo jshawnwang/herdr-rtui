@@ -27,6 +27,11 @@ herdr-app：將此目錄複製到
 - 透過受限的 `tools` 物件執行內附範例腳本
   （`tools.herdr.list`、`tools.herdr.notify`），附稽核
   紀錄、工具呼叫預算、store/結果上限與協作式取消。
+  腳本執行器是 vendored pi-codemode 子集（MIT，
+  `vendor/UPSTREAM.md`）加上 same-realm launcher：腳本
+  也看得到 `ALL_TOOLS`、`text`/`console`/`exit`、同步
+  `store`/`load` 與 `sleep`。fan-out 範例：
+  `scripts/fan-out.js`。
 - `tools.herdr.spawn/wait/inspect` 在 client 提供 typed
   `hc` binding 且 hc live 時，透過 `terminal.run` /
   `terminal.wait` / `terminal.read`+`list` 執行；demo 或
@@ -36,7 +41,8 @@ herdr-app：將此目錄複製到
   呼叫；herdr-app GUI 行為未驗證（UNVERIFIED）。設計與
   M0 spike 見 `docs/herdr-cm.md`（英文）。
 
-腳本只看得到 `tools`、`store`、`load`。這是 API 限制，
+腳本看得到 `tools`、`ALL_TOOLS`、`text`/`console`/`exit`、
+`store`/`load` 與 `sleep`。這是 API 限制，
 不是安全沙箱：腳本在受信任的 mod realm 中執行，每段
 同步執行由 host interrupt 界定。只執行你信任來源的腳本。
 
