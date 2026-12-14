@@ -175,6 +175,25 @@ def check_demo_labelled(binary, outdir):
            if not picker_missing and not pages_missing else
            f"picker missing {picker_missing}, pages missing {pages_missing}")
 
+    # Status honesty (#229): try page must not claim REAL hc before
+    # the boot check passes — neutral "waiting for boot check" first,
+    # REAL status only after the shell reports "Shell ready (", an
+    # explicit failure status on "HC FAILED", and the bounded visible
+    # setup retry for transient first-boot I/O errors.
+    real_at = try_html.find("status.textContent='REAL hc")
+    ready_at = try_html.find("tail.includes('Shell ready (')")
+    honesty_missing = [n for n in (
+        "waiting for boot check", "HC FAILED", "setup attempt",
+        "bootState==='booting'",
+    ) if n not in try_html]
+    if not (0 <= ready_at < real_at):
+        honesty_missing.append("REAL status gated on Shell ready")
+    report("PASS" if not honesty_missing else "FAIL",
+           "demo/try-status-honesty",
+           "try status claims REAL hc only after Shell ready; "
+           "HC FAILED shows failure; setup retry bounded+visible"
+           if not honesty_missing else
+           f"status honesty missing {honesty_missing}")
     # Dev version must name its PR and be a prerelease of the
     # NEXT patch (<next-patch>-pr<PR>-<MMDDHHMM>, e.g. last
     # release 0.2.9 -> 0.2.10-pr111-12122229): semver sorts
