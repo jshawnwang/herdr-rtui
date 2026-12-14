@@ -58,7 +58,7 @@ use std::time::Duration;
 
 /// Build version: dev musl builds stamp
 /// `<next-patch>-pr<PR>-<MMDDHHMM>` (e.g. last release
-/// 0.2.8 -> 0.2.9-pr111-12122229, issue #94) via
+/// 0.2.9 -> 0.2.10-pr111-12122229, issue #94) via
 /// HERDR_RTUI_BUILD_VERSION; normal builds report the
 /// workspace (last released) version.
 const BASE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -8457,7 +8457,7 @@ mod tests {
         let md = ratatui_shell::changelog::CHANGELOG_MD;
         assert!(md.starts_with("# Changelog"));
         // Changelog tracks the base release, not a dev stamp
-        // (VERSION may be 0.2.9-pr111-12122229 in dev builds).
+        // (VERSION may be 0.2.10-pr111-12122229 in dev builds).
         assert!(md.contains(&format!("## {BASE_VERSION}")));
         let entries = ratatui_shell::changelog::entries();
         // Unreleased, or the next patch's release-prep section
