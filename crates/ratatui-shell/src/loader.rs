@@ -1496,6 +1496,41 @@ globalThis.herdr = (() => {
       return globalThis.__rtui_host_request("hc",
         JSON.stringify({ method: m, params: p, timeout_ms: timeoutMs }));
     },
+    // Typed worktree binding: create/list/remove/collect
+    // only, repo host-derived from the selected terminal's
+    // cwd (params.repo rejected host-side), validated again
+    // host-side with per-action timeout + result caps.
+    // Generic exec/run stay denied (#119). Demo/check/
+    // snapshot reject clearly, like hc.
+    worktree: (action, params, opts) => {
+      const a = String(action ?? "");
+      const allowed = ["create", "list", "remove", "collect"];
+      if (!allowed.includes(a))
+        return Promise.reject(new Error(
+          "herdr.worktree(\"" + a + "\") is not allowed in herdr-rtui: "
+          + "typed actions are " + allowed.join(", ")));
+      if (!globalThis.__rtui_host_requests)
+        return Promise.reject(new Error(
+          "herdr.worktree is not available in demo/snapshot/check "
+          + "(no host request dispatcher); run the TUI with live hc"));
+      if (!d.live)
+        return Promise.reject(new Error(
+          "herdr.worktree is not available in demo (no live hc)"));
+      const p = params === undefined || params === null ? {} : params;
+      if (typeof p !== "object" || Array.isArray(p))
+        return Promise.reject(new TypeError(
+          "herdr.worktree(action, params): params must be an object"));
+      let timeoutMs = null;
+      if (opts && opts.timeoutMs !== undefined) {
+        timeoutMs = Number(opts.timeoutMs);
+        if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
+          return Promise.reject(new TypeError(
+            "herdr.worktree opts.timeoutMs must be a positive number"));
+        timeoutMs = Math.floor(timeoutMs);
+      }
+      return globalThis.__rtui_host_request("worktree",
+        JSON.stringify({ action: a, params: p, timeout_ms: timeoutMs }));
+    },
     // Compat: same guarded read as readFile(), promise of text.
     readTextFile: (path) => {
       try { return Promise.resolve(hostCall("readFile", path).text); }
@@ -1795,6 +1830,7 @@ export const closeOverlay = (x) => h().closeOverlay(x);
 export const telemetry = () => h().telemetry();
 export const exec = (...a) => h().exec(...a);
 export const hc = (...a) => h().hc(...a);
+export const worktree = (...a) => h().worktree(...a);
 export const readTextFile = (...a) => h().readTextFile(...a);
 export const writeTextFile = (...a) => h().writeTextFile(...a);
 export const knownAgents = (...a) => h().knownAgents(...a);
@@ -2898,7 +2934,7 @@ impl ModSession {
             serde_json::from_str(&json).unwrap_or_default();
         let mut out = Vec::new();
         for (id, op, params) in rows.into_iter().take(64) {
-            if op != "hc" {
+            if op != "hc" && op != "worktree" {
                 let _ = self.deliver(
                     id,
                     Err(format!("herdr.{op}: unknown host request op")),
@@ -2906,7 +2942,7 @@ impl ModSession {
             } else if params.len() > 64 * 1024 {
                 let _ = self.deliver(
                     id,
-                    Err("herdr.hc: params over 64 KiB cap".into()),
+                    Err(format!("herdr.{op}: params over 64 KiB cap")),
                 );
             } else {
                 out.push(crate::HostRequest { id, op, params });
@@ -3885,6 +3921,73 @@ mod tests {
                 .contains("not available in demo (no live hc)"),
             "{:?}", w.node.text
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn worktree_binding_queues_op_and_rejects_in_demo() {
+        // herdr.worktree queues op "worktree" for the host
+        // dispatcher; bad actions reject in JS; demo rejects
+        // clearly instead of touching git.
+        let dir = temp_dir("worktree-binding");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, concat!(
+            "import { action, worktree } from \"herdr\";\n",
+            "import { text } from \"ratatui-shell\";\n",
+            "let log = 'idle';\n",
+            "action(\"go\", async () => {\n",
+            "  try {\n",
+            "    const r = await worktree(\"list\", {});\n",
+            "    log = 'entries=' + r.entries.length;\n",
+            "  } catch (e) { log = 'err=' + e.message; }\n",
+            "});\n",
+            "action(\"bad\", async () => {\n",
+            "  try { await worktree(\"exec\", {}); log = 'bad-allowed'; }\n",
+            "  catch (e) { log = 'bad=' + e.message; }\n",
+            "});\n",
+            "export default () => text(log);\n",
+        )).unwrap();
+        let live = HerdrData {
+            live: true,
+            source: "hc connected (test)".into(),
+            ..Default::default()
+        };
+        let mut w =
+            ModWatcher::new_with_host_requests(p.clone(), live).unwrap();
+        assert!(w.click("go"));
+        let reqs = w.take_requests();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert_eq!(reqs[0].op, "worktree");
+        assert!(reqs[0].params.contains("\"list\""), "{}", reqs[0].params);
+        assert!(w.deliver(
+            reqs[0].id,
+            Ok("{\"entries\":[{\"path\":\"/repo\"}]}".into()),
+        ));
+        assert_eq!(w.node.text.as_deref(), Some("entries=1"));
+        // Non-allowlisted action rejects in JS, queues nothing.
+        assert!(w.click("bad"));
+        w.tick_after(Duration::from_millis(10));
+        assert!(
+            w.node.text.as_deref().unwrap().contains("not allowed"),
+            "{:?}", w.node.text
+        );
+        assert!(w.take_requests().is_empty());
+        // Demo data with dispatcher: clear reject.
+        let demo = HerdrData {
+            live: false,
+            source: "demo data (test)".into(),
+            ..Default::default()
+        };
+        let mut w = ModWatcher::new_with_host_requests(p, demo).unwrap();
+        assert!(w.click("go"));
+        w.tick_after(Duration::from_millis(10));
+        assert!(
+            w.node.text.as_deref().unwrap()
+                .contains("herdr.worktree is not available in demo"),
+            "{:?}", w.node.text
+        );
+        assert!(w.take_requests().is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -4967,7 +5070,7 @@ mod tests {
                 assert!(shown.contains("ok"), "{shown}");
                 assert!(shown.contains("fanned"), "{shown}");
                 assert!(shown.contains("\"k\":2"), "{shown}");
-                assert!(shown.contains("\"all\":7"), "{shown}");
+                assert!(shown.contains("\"all\":12"), "{shown}");
                 assert!(w.last_error.is_none(), "{:?}", w.last_error);
                 std::fs::remove_dir_all(&dir).ok();
                 return;

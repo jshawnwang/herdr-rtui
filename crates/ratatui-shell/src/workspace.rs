@@ -292,6 +292,18 @@ const NULL_PATH: &str = "/dev/null";
 /// reconfigure the command; system/global git config is ignored
 /// entirely. Submodules are never entered.
 fn git_command(ctx: &WorkspaceContext, args: &[&str], extra_config: &[String]) -> Command {
+    git_command_in(&ctx.workdir, args, extra_config, false)
+}
+
+/// `mutating` drops `GIT_OPTIONAL_LOCKS=0`: read-only polls
+/// must never take the index lock, but a real mutation
+/// (worktree add/remove, branch -d) needs its locks.
+pub(crate) fn git_command_in(
+    dir: &Path,
+    args: &[&str],
+    extra_config: &[String],
+    mutating: bool,
+) -> Command {
     let mut cmd = Command::new("git");
     cmd.arg("--no-pager");
     for kv in [
@@ -305,13 +317,16 @@ fn git_command(ctx: &WorkspaceContext, args: &[&str], extra_config: &[String]) -
         "diff.external=".to_string(),
         "protocol.allow=never".to_string(),
         "status.submoduleSummary=false".to_string(),
+        // Paths in porcelain output stay literal UTF-8, never
+        // C-quoted, so parsers see the real path.
+        "core.quotePath=false".to_string(),
     ] {
         cmd.arg("-c").arg(kv);
     }
     for kv in extra_config {
         cmd.arg("-c").arg(kv);
     }
-    cmd.arg("-C").arg(&ctx.workdir).args(args);
+    cmd.arg("-C").arg(dir).args(args);
     cmd.env_clear();
     // Allowlist only what git needs to run at all; notably no
     // GIT_* is inherited.
@@ -323,8 +338,10 @@ fn git_command(ctx: &WorkspaceContext, args: &[&str], extra_config: &[String]) -
             cmd.env(key, v);
         }
     }
-    cmd.env("GIT_OPTIONAL_LOCKS", "0")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
+    if !mutating {
+        cmd.env("GIT_OPTIONAL_LOCKS", "0");
+    }
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", NULL_PATH)
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -337,11 +354,75 @@ fn git_command(ctx: &WorkspaceContext, args: &[&str], extra_config: &[String]) -
 /// timeout and output cap. Args are host-chosen; a user path is
 /// only ever passed after `--` as a validated relative path.
 fn run_git(ctx: &WorkspaceContext, args: &[&str]) -> Result<String, String> {
-    // Enumerate drivers first, then run with them neutralised.
-    // Fail closed: if enumeration fails or is truncated we do
-    // not run status/diff at all.
-    let overrides = driver_overrides(ctx)?;
-    run_git_raw(ctx, args, &overrides)
+    run_git_in(
+        &ctx.workdir,
+        args,
+        Instant::now() + GIT_TIMEOUT,
+        false,
+    )
+    .and_then(|run| run.into_stdout())
+}
+
+/// One hardened git run: driver overrides enumerated first
+/// (fail closed), then the command with stdout+stderr drained
+/// concurrently and capped. `deadline` bounds the whole run
+/// (enumeration included); `mutating` allows git its locks.
+pub(crate) fn run_git_in(
+    dir: &Path,
+    args: &[&str],
+    deadline: Instant,
+    mutating: bool,
+) -> Result<GitRun, String> {
+    let overrides = driver_overrides_in(dir, deadline)?;
+    run_git_raw_in(dir, args, &overrides, deadline, mutating)
+}
+
+/// Result of a hardened git run. Non-zero exit is data, not
+/// an error: callers like worktree remove need the stderr.
+/// Stored stdout/stderr are capped at `GIT_OUTPUT_CAP` each;
+/// excess is drained and discarded (never blocks git) and
+/// flagged truncated.
+#[derive(Debug, Clone)]
+pub(crate) struct GitRun {
+    pub success: bool,
+    pub stdout: String,
+    pub stderr: String,
+    pub stdout_truncated: bool,
+    pub stderr_truncated: bool,
+}
+
+impl GitRun {
+    /// Read-only-call shape: stdout, or the first stderr line
+    /// as the error. Truncated stdout fails closed rather
+    /// than parsing a partial listing as complete.
+    fn into_stdout(self) -> Result<String, String> {
+        if !self.success {
+            let first = self
+                .stderr
+                .lines()
+                .next()
+                .unwrap_or("git failed")
+                .trim();
+            return Err(format!("git: {first}"));
+        }
+        if self.stdout_truncated {
+            return Err("git: output over 256 KiB cap".into());
+        }
+        Ok(self.stdout)
+    }
+
+    /// First non-empty stderr/stdout line, for error reports.
+    pub(crate) fn first_line(&self) -> String {
+        self.stderr
+            .lines()
+            .chain(self.stdout.lines())
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("git failed")
+            .chars()
+            .take(300)
+            .collect()
+    }
 }
 
 /// Overrides that neutralise every exec-capable driver named in
@@ -355,12 +436,21 @@ fn run_git(ctx: &WorkspaceContext, args: &[&str]) -> Result<String, String> {
 /// cannot be expressed unambiguously in `-c name=value` (contains
 /// `=`, whitespace, or control characters) fails closed instead
 /// of running with a possibly-unoverridden driver.
-fn driver_overrides(ctx: &WorkspaceContext) -> Result<Vec<String>, String> {
-    let text = run_git_raw(ctx, &["config", "--null", "--list"], &[])?;
-    if text.len() > GIT_OUTPUT_CAP {
+fn driver_overrides_in(
+    dir: &Path,
+    deadline: Instant,
+) -> Result<Vec<String>, String> {
+    let run = run_git_raw_in(
+        dir,
+        &["config", "--null", "--list"],
+        &[],
+        deadline,
+        false,
+    )?;
+    if run.stdout_truncated || run.stdout.len() > GIT_OUTPUT_CAP {
         return Err("git: config too large to audit drivers".into());
     }
-    driver_overrides_from_config(&text)
+    driver_overrides_from_config(&run.into_stdout()?)
 }
 
 fn driver_overrides_from_config(text: &str) -> Result<Vec<String>, String> {
@@ -417,49 +507,89 @@ fn driver_overrides_from_config(text: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-fn run_git_raw(
-    ctx: &WorkspaceContext,
+fn run_git_raw_in(
+    dir: &Path,
     args: &[&str],
     extra_config: &[String],
-) -> Result<String, String> {
-    let mut child = git_command(ctx, args, extra_config)
+    deadline: Instant,
+    mutating: bool,
+) -> Result<GitRun, String> {
+    if Instant::now() >= deadline {
+        return Err("git: timed out".into());
+    }
+    let mut child = git_command_in(dir, args, extra_config, mutating)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("git: {e}"))?;
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout
-            .by_ref()
-            .take((GIT_OUTPUT_CAP + 1) as u64)
-            .read_to_end(&mut buf);
-        buf
-    });
-    let deadline = Instant::now() + GIT_TIMEOUT;
+    // Drain both pipes concurrently, storing only the cap:
+    // a git that fills either pipe must never deadlock
+    // against our wait, and excess output is discarded.
+    let drain = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut stored = Vec::new();
+            let mut truncated = false;
+            if let Some(mut pipe) = pipe {
+                let mut buf = [0u8; 8192];
+                loop {
+                    match pipe.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let room =
+                                GIT_OUTPUT_CAP.saturating_sub(stored.len());
+                            if room > 0 {
+                                stored.extend_from_slice(
+                                    &buf[..n.min(room)],
+                                );
+                            }
+                            if n > room {
+                                truncated = true;
+                            }
+                        }
+                    }
+                }
+            }
+            (stored, truncated)
+        })
+    };
+    let out_reader = drain(
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
+    let err_reader = drain(
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    );
     let status = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s,
             Ok(None) if Instant::now() > deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("git: timed out (2s)".into());
+                let _ = out_reader.join();
+                let _ = err_reader.join();
+                return Err("git: timed out".into());
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
             Err(e) => return Err(format!("git: {e}")),
         }
     };
-    let out = reader.join().unwrap_or_default();
-    if !status.success() {
-        let mut err = String::new();
-        if let Some(mut stderr) = child.stderr.take() {
-            let _ = stderr.read_to_string(&mut err);
-        }
-        let first = err.lines().next().unwrap_or("git failed").trim();
-        return Err(format!("git: {first}"));
-    }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    let (out, stdout_truncated) =
+        out_reader.join().unwrap_or_default();
+    let (err, stderr_truncated) =
+        err_reader.join().unwrap_or_default();
+    Ok(GitRun {
+        success: status.success(),
+        stdout: String::from_utf8_lossy(&out).into_owned(),
+        stderr: String::from_utf8_lossy(&err).into_owned(),
+        stdout_truncated,
+        stderr_truncated,
+    })
 }
 
 /// `{branch, entries: [{path, status}], demo, error?}` — a
