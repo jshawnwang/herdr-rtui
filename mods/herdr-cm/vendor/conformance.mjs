@@ -12,7 +12,9 @@ import { parseCodemodeSource } from
 import { renderDeclarations } from
   "./pi-codemode/dist/declarations.js";
 import { runScript } from "../lib/core.js";
-import { parseConfig } from "../lib/config.js";
+import { parseConfig, loadConfig } from "../lib/config.js";
+import { handoverScript, handoverPlan, llmPreflight }
+  from "../lib/handover.js";
 
 let n = 0;
 const ok = (name) => { n++; console.log("ok -", name); };
@@ -142,7 +144,11 @@ const llmPlatform = {
         : props.category
           ? { category: "bug", priority: "high",
               summary: "s", nextAction: "fix" }
-          : { ok: true };
+          : props.done
+            ? { done: ["wrote the parser"],
+                todo: ["add tests for empty input"],
+                risks: [], next: "add the tests" }
+            : { ok: true };
     return {
       text: value ? JSON.stringify(value) : "mock answer",
       ...(value ? { value } : {}),
@@ -751,6 +757,116 @@ const sseResponse = (lines) => ({
   assert.ok(r.text.includes("mock: all healthy"), r.text);
   ok("doctor mock fan-out + verdict");
   ok("groq config parse + groq-ask mock end-to-end + reject");
+}
+
+// handover.js end-to-end against MOCK platform (labelled
+// mock): spawn A -> wait/inspect -> llm.summarize brief ->
+// spawn B with brief in env -> notify -> structured result.
+{
+  const spawns = [];
+  const notes = [];
+  const handoverPlatform = {
+    ...llmPlatform,
+    spawn: async (o) => {
+      spawns.push(o);
+      return { terminal: "t-" + spawns.length };
+    },
+    wait: async () => ({ exit_code: 0 }),
+    inspect: async () => ({ status: "done",
+      read: { text: "done: wrote the parser" } }),
+    notify: async (o) => { notes.push(o); return { delivered: true }; },
+  };
+  const src = readFileSync(
+    new URL("../scripts/handover.js", import.meta.url), "utf8");
+  r = await runScript(src, handoverPlatform, job());
+  assert.equal(r.ok, true, r.text);
+  assert.equal(spawns.length, 2);
+  assert.ok(spawns[1].env.HERDR_CM_BRIEF.includes("add the tests"),
+    spawns[1].env);
+  assert.ok(!spawns[1].argv.join(" ").includes("add the tests"),
+    "brief must ride env, not the shell line");
+  assert.equal(notes.length, 1);
+  assert.ok(notes[0].title.includes("handover A -> B -> you"), notes[0]);
+  assert.deepEqual(r.audit, ["herdr.spawn", "herdr.wait",
+    "herdr.inspect", "llm.summarize", "herdr.spawn",
+    "herdr.wait", "herdr.inspect", "herdr.notify"]);
+  assert.ok(r.text.includes('"next": "add the tests"'), r.text);
+  ok("handover.js mock end-to-end (mock)");
+}
+
+// built-in handover: config only, no user JS. Config
+// parses [agents.*]/[handover]; generated shipped script
+// runs mock end-to-end (labelled mock); bad argv rejects.
+{
+  const { config, unknown } = parseConfig(
+    '[agents.a]\nargv = ["agent-a", "--go"]\n' +
+    '[agents.b]\nargv = ["agent-b"]\n' +
+    '[handover]\nfrom = "a"\nto = "b"\n' +
+    'model = "mock/fast"\n');
+  assert.deepEqual(unknown, [], unknown);
+  const plan = handoverPlan(config);
+  assert.deepEqual(plan.fromArgv, ["agent-a", "--go"]);
+  assert.equal(plan.model, "mock/fast");
+  assert.throws(() => handoverPlan(
+    { agents: { a: { argv: [] } }, handover: {} }),
+    /agents\.a/);
+  const spawns = [];
+  const notes = [];
+  r = await runScript(handoverScript(config), {
+    ...llmPlatform,
+    spawn: async (o) => { spawns.push(o);
+      return { terminal: "t-" + spawns.length }; },
+    wait: async () => ({ exit_code: 0 }),
+    inspect: async () => ({ status: "done",
+      read: { text: "done: wrote the parser" } }),
+    notify: async (o) => { notes.push(o);
+      return { delivered: true }; },
+  }, job());
+  assert.equal(r.ok, true, r.text);
+  assert.deepEqual(spawns[0].argv, ["agent-a", "--go"]);
+  assert.ok(spawns[1].env.HERDR_CM_BRIEF
+    .includes("add the tests"));
+  assert.ok(notes[0].title.includes("handover a -> b -> you"));
+  ok("built-in handover config-only (mock)");
+}
+
+// Reviewer blockers: strict config (typo'd from/to never
+// falls back to stand-ins), stand-ins labelled, LLM
+// preflight rejects pre-spawn, host path passthrough.
+{
+  assert.throws(() => handoverPlan({
+    agents: { a: { argv: ["x"] }, b: { argv: ["y"] } },
+    handover: { from: "typo", to: "b" },
+  }), /agents\.typo.*configured agents: a, b/);
+  assert.throws(() => handoverPlan({
+    agents: { b: { argv: ["y"] } }, handover: { to: "b" },
+  }), /agents\.a/);
+  assert.equal(handoverPlan({}).standIns, true);
+  assert.equal(handoverPlan({
+    agents: { a: { argv: ["x"] }, b: { argv: ["y"] } },
+  }).standIns, false);
+  assert.throws(() => llmPreflight({}), /no LLM model/);
+  assert.throws(() => llmPreflight({
+    models: { fast: "groq/m" }, providers: {},
+  }), /provider 'groq'.*not configured/);
+  assert.deepEqual(llmPreflight({
+    models: { fast: "mock/fast" },
+    providers: { mock: { kind: "mock" } },
+  }), { model: "mock/fast", provider: "mock",
+    kind: "mock" });
+  // Host-resolved full path is read verbatim (no ~/.config
+  // re-derivation); home fallback still appends.
+  let seen = "";
+  const loaded = await loadConfig(async (path) => {
+    seen = path;
+    return '[agents.a]\nargv = ["sleep-marker-a"]\n' +
+      '[agents.b]\nargv = ["sleep-marker-b"]\n';
+  }, "/tmp/cm-home/config.toml");
+  assert.equal(seen, "/tmp/cm-home/config.toml");
+  assert.equal(loaded.state, "ok");
+  assert.deepEqual(
+    handoverPlan(loaded.config).fromArgv, ["sleep-marker-a"]);
+  ok("handover strict config + preflight + host path");
 }
 
 console.log("conformance: " + n + " checks passed");
