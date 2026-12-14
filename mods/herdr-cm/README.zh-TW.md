@@ -1,0 +1,43 @@
+# herdr-cm
+
+以 mod 形式提供的 codemode 風格編排：一支腳本在
+herdr-core 終端機中展開多個 worker、等待真正的完成、
+收集有上限的結構化結果，並通知你。內建於 herdr-rtui；
+同一套件也可安裝到 herdr-app。沒有 CLI — 只有面板、
+腳本與快捷鍵。
+
+[English](README.md)
+
+## 執行
+
+herdr-rtui：從 mod picker（`prefix+m`）開啟，或
+
+```sh
+cargo run -p herdr-rtui -- --mod mods/herdr-cm/mod.js
+```
+
+herdr-app：將此目錄複製到
+`~/.config/herdr-app/mods/herdr-cm/`，把 `mod.js` 改名為
+`main.js`，保留 `mod.json` 與 `lib/`。
+
+## 第一切片（誠實範圍）
+
+- 工作面板，清楚顯示 live/demo 與設定狀態 — demo 會
+  明確標示 demo，絕不假裝 live。
+- 透過受限的 `tools` 物件執行內附範例腳本
+  （`tools.herdr.list`、`tools.herdr.notify`），附稽核
+  紀錄、工具呼叫預算、store/結果上限與協作式取消。
+- `tools.herdr.spawn/wait/inspect` 與 `tools.llm.*` 需要
+  host binding 切片；目前會拋出清楚的錯誤，不會假造
+  結果。設計與 M0 spike 見 `docs/herdr-cm.md`（英文）。
+
+腳本只看得到 `tools`、`store`、`load`。這是 API 限制，
+不是安全沙箱：腳本在受信任的 mod realm 中執行，每段
+同步執行由 host interrupt 界定。只執行你信任來源的腳本。
+
+## 設定
+
+自有設定，兩個 client 共用：
+`~/.config/herdr-cm/config.toml`。密鑰永不寫入檔案，
+只寫環境變數參照（`api_key_env = "OPENAI_API_KEY"`）。
+找不到設定檔時面板會明示，並套用預設值。
