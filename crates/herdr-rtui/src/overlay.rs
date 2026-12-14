@@ -298,6 +298,28 @@ impl OverlayStack {
         Some((o.name, o.spec.key, o.spec.keep))
     }
 
+    /// Close every overlay of one mod (picker re-select =
+    /// turn off). Returns closed names.
+    pub fn close_by_name(&mut self, name: &str) -> Vec<String> {
+        let ids: Vec<String> = self
+            .overlays
+            .iter()
+            .filter(|o| o.name == name)
+            .map(|o| o.id.clone())
+            .collect();
+        ids.iter()
+            .filter_map(|id| self.close(id).map(|(n, _, _)| n))
+            .collect()
+    }
+
+    /// Close all overlays (picker none = turn off mods).
+    pub fn close_all(&mut self) -> Vec<String> {
+        let ids: Vec<String> = self.overlays.iter().map(|o| o.id.clone()).collect();
+        ids.iter()
+            .filter_map(|id| self.close(id).map(|(n, _, _)| n))
+            .collect()
+    }
+
     /// Esc: close the top dialog/popup. Windows are not
     /// closed by Esc (upstream: Esc goes to the mod; hr has
     /// no keystroke path into JS yet, so it falls through).
@@ -807,6 +829,33 @@ mod tests {
             overlay,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn close_by_name_and_close_all_turn_off() {
+        // Picker re-select / none semantics: an open overlay
+        // mod can always be turned off by name, and none
+        // closes every overlay.
+        let cfg = Config::default();
+        let mut stack = OverlayStack::default();
+        for tag in ["clock-a", "clock-b"] {
+            stack
+                .open_entry(
+                    &temp_entry(tag, Some(OverlaySpec::default())),
+                    OverlaySpec::default(),
+                    serde_json::json!({}),
+                    &HerdrData::default(),
+                    &cfg,
+                )
+                .unwrap();
+        }
+        assert_eq!(stack.names().len(), 2);
+        assert_eq!(stack.close_by_name("clock-a"), vec!["clock-a".to_string()]);
+        assert_eq!(stack.names(), vec!["clock-b".to_string()]);
+        assert!(stack.close_by_name("clock-a").is_empty(), "already off");
+        assert_eq!(stack.close_all(), vec!["clock-b".to_string()]);
+        assert!(stack.names().is_empty());
+        assert!(stack.close_all().is_empty());
     }
 
     fn draw_stack(stack: &mut OverlayStack) -> String {

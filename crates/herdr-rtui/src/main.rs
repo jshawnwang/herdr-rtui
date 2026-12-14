@@ -815,7 +815,7 @@ impl TabState {
 /// or an entry (index into `ModPicker::filtered`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PickerRow {
-    /// "(none — close mod)" row (#195), always first.
+    /// "(none — turn off mods)" row (#195), always first.
     NoneEntry,
     Header(config::ModSourceKind),
     Entry(usize),
@@ -1067,7 +1067,7 @@ fn draw_picker(
             PickerRow::NoneEntry => {
                 let marker = if picker.selected_is_none() { "▸ " } else { "  " };
                 let current = if mod_enabled { "" } else { " ●" };
-                let text = format!("{marker}(none — close mod){current}");
+                let text = format!("{marker}(none — turn off mods){current}");
                 lines.push(Line::from(Span::styled(
                     text,
                     if picker.selected_is_none() {
@@ -1142,7 +1142,7 @@ fn draw_picker(
     )));
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" mods — dock or float, None closes dock ")
+        .title(" mods — Enter open/close, none turns all off ")
         .border_style(accent)
         .style(
             Style::default()
@@ -5301,8 +5301,8 @@ fn help_sections(
                 g("i", "report issue", &[
                     e("prefix+i", "i", "report issue", "report_issue"),
                 ]),
-                g("m", "mod picker (dock or float / None closes dock)", &[
-                    e("prefix+m", "m", "mod picker (dock or float / None closes dock)", "mod_picker"),
+                g("m", "mod picker (re-select or none turns mod off)", &[
+                    e("prefix+m", "m", "mod picker (re-select or none turns mod off)", "mod_picker"),
                 ]),
                 g("Shift+l", "switch layout (next; session only)", &[
                     e("prefix+shift+l", "Shift+l", "switch layout (next; session only)", "layout_switch"),
@@ -5938,7 +5938,7 @@ fn draw(
                 },
             )
         };
-        let timers = if watcher.timer_count() > 0 {
+        let timers = if layout.mod_shown() && watcher.timer_count() > 0 {
             format!(" · timers {}", watcher.timer_count())
         } else {
             String::new()
@@ -6610,11 +6610,21 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     config::exe_dir().as_deref(),
                     &args.cfg.rtui_home,
                 );
-                let current = mod_short_name(&watcher.path);
+                // Preselect the running mod so Enter toggles
+                // it off: dock mod, else the top overlay.
+                let current = if layout.mod_dock != ModDock::Hidden {
+                    mod_short_name(&watcher.path)
+                } else {
+                    overlays
+                        .names()
+                        .last()
+                        .cloned()
+                        .unwrap_or_else(|| mod_short_name(&watcher.path))
+                };
                 app.picker = Some(ModPicker::new(
                     entries,
                     &current,
-                    layout.mod_dock != ModDock::Hidden,
+                    layout.mod_dock != ModDock::Hidden || !overlays.names().is_empty(),
                 ));
                 last_action = Some(
                     "mod picker: j/k move, type to filter, Enter open/close, Esc cancel"
@@ -6682,11 +6692,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 )
             }};
         }
-        // Close the enabled dock mod (#195 picker None /
-        // toggle): full-width terminal again; focus never
-        // stays on the vanished mod pane. Open overlay
-        // windows (#192) are untouched: None closes the
-        // dock, kept windows keep/reopen as declared.
+        // Turn the dock mod off (picker re-select): full-width
+        // terminal again; focus never stays on the vanished
+        // mod pane. If it is the persisted default, say it
+        // returns on restart and name the clear route.
         macro_rules! close_mod {
             ($why:expr) => {{
                 let name = layout
@@ -6700,11 +6709,59 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         app.focus_pane = FocusPane::Sidebar;
                     }
                 }
+                let default_note = if args.cfg.default_mod_explicit
+                    && args
+                        .cfg
+                        .default_mod
+                        .as_deref()
+                        .is_some_and(|d| mod_short_name(d) == name)
+                {
+                    " \u{00b7} default mod: returns on restart (Shift+S on none clears)"
+                } else {
+                    ""
+                };
                 last_action = Some(format!(
-                    "mod closed: {name} ({}) — {} m picker",
+                    "mod off: {name} ({}){default_note} \u{2014} {} m picker",
                     $why,
                     prefix_label(&args.cfg.prefix)
                 ));
+                watcher.set_data(herdr_data(&snap, &app, &args));
+            }};
+        }
+        // Picker none: turn off EVERYTHING — dock mod and all
+        // open overlays — naming what turned off.
+        macro_rules! turn_off_all {
+            () => {{
+                let mut off: Vec<String> = Vec::new();
+                if layout.mod_dock != ModDock::Hidden {
+                    off.push(
+                        layout
+                            .mod_name
+                            .clone()
+                            .unwrap_or_else(|| mod_short_name(&watcher.path)),
+                    );
+                    layout.close_mod();
+                }
+                off.extend(overlays.close_all());
+                persist_kept!();
+                app.picker = None;
+                if app.focus_pane == FocusPane::Mod {
+                    if !app.focus(snap.terminals.len()) {
+                        app.focus_pane = FocusPane::Sidebar;
+                    }
+                }
+                last_action = Some(if off.is_empty() {
+                    format!(
+                        "mods already off \u{2014} {} m picker",
+                        prefix_label(&args.cfg.prefix)
+                    )
+                } else {
+                    format!(
+                        "mods off: {} \u{2014} {} m picker",
+                        off.join(", "),
+                        prefix_label(&args.cfg.prefix)
+                    )
+                });
                 watcher.set_data(herdr_data(&snap, &app, &args));
             }};
         }
@@ -6719,7 +6776,20 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         macro_rules! picker_choose {
             ($entry:expr) => {{
                 let entry: config::ModInfo = $entry;
-                if entry.overlay.is_some() {
+                if entry.overlay.is_some()
+                    && overlays.names().iter().any(|n| n == &entry.name)
+                {
+                    // Re-selecting the current overlay mod
+                    // turns it OFF (footer promise, every kind).
+                    let closed = overlays.close_by_name(&entry.name);
+                    persist_kept!();
+                    app.picker = None;
+                    last_action = Some(format!(
+                        "mod off: {} (overlay closed) \u{2014} {} m picker",
+                        closed.join(", "),
+                        prefix_label(&args.cfg.prefix)
+                    ));
+                } else if entry.overlay.is_some() {
                     match overlays.open_entry(
                         &entry,
                         config::OverlaySpec::default(),
@@ -6790,7 +6860,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             // #104: at the loop top, make the live input draft belong to
         // the selected terminal before anything is drawn or handled.
         app.sync_input_draft(&snap);
-        watcher.poll();
+        // Turned-off mod is truly off: no timers/hot-reload
+        // until re-opened (watcher stays loaded for instant
+        // re-open, but does not run).
+        if layout.mod_dock != ModDock::Hidden {
+            watcher.poll();
+        }
             // Overlay sessions tick beside the dock mod
             // (#192); queued self-close/open effects drain
             // here (timer openOverlay is gesture-dropped in
@@ -7191,7 +7266,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     }
                                 }
                                 if choose_none {
-                                    close_mod!("none");
+                                    turn_off_all!();
                                 } else if let Some(entry) = choose {
                                     picker_choose!(entry);
                                 }
@@ -8509,7 +8584,7 @@ report_issue_effects(&args, &snap),
                                     last_action =
                                         Some("mod picker cancelled".into());
                                 } else if choose_none {
-                                    close_mod!("none");
+                                    turn_off_all!();
                                 } else if let Some(entry) = choose {
                                     picker_choose!(entry);
                                 }
@@ -11055,7 +11130,7 @@ mod tests {
         // change the claim like every other core key.
         let cfg = config::Config::default();
         let text = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
-        assert!(text.contains("mod picker (dock or float / None closes dock)"), "{text}");
+        assert!(text.contains("mod picker (re-select or none turns mod off)"), "{text}");
         let mut cfg = config::Config::default();
         cfg.hotkey_remap.insert("prefix+m".into(), String::new());
         let text = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
@@ -11101,8 +11176,8 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(frame.contains("mods — dock or float, None closes dock"), "{frame}");
-        assert!(frame.contains("(none — close mod)"), "none row: {frame}");
+        assert!(frame.contains("mods — Enter open/close, none turns all off"), "{frame}");
+        assert!(frame.contains("(none — turn off mods)"), "none row: {frame}");
         assert!(frame.contains("Bundled"), "{frame}");
         assert!(frame.contains("Installed"), "{frame}");
         assert!(frame.contains("herdr ●"), "current marked: {frame}");
