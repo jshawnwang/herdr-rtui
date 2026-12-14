@@ -543,8 +543,8 @@ fetch, no async hc calls from mods) — timers and promises only.
 (`scroll` = lines up from the tail) pin a terminal / scrollback
 offset. In the TUI (#163): Focus (Pane/Sidebar/Mod/Overlay) +
 prefix-pending + locked flags, starting in Pane. Pane
-Tab/Shift-Tab/Esc belong to the program (reserved, not
-delivered until raw attach); plain Tab cycles focus in
+Tab/Shift-Tab/Esc/Up/Down are delivered to the program
+via hc `terminal.keys`; plain Tab cycles focus in
 Sidebar/Mod only; `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc`/
 `prefix+Enter` move focus, `Ctrl+g` toggles locked, prefix pause shows which-key, `prefix+z` zoom,
 `prefix+m` opens the mod picker (bundled + installed mods,
@@ -556,7 +556,11 @@ presets + rtui-home `layouts/*.json`, root look + referenced
 mod docked by its place — layout presets are `place: main`
 and fill the main area; session-only; `prefix+l` stays
 focus-right, plain Ctrl+L stays with the program),
-typing edits a line buffer, Enter submits the line,
+typing edits a line buffer, Enter submits the line
+(bare Enter with an empty draft sends a real Enter key —
+the recovery when a paste-guarding agent TUI swallowed the
+submit Enter and lines piled onto one input line; Ctrl+C
+interrupts the program, copy wins with a selection),
 Ctrl+B q (`prefix+q`) quits; plain q does not. Mouse click focuses a pane; sidebar click selects.
 Mouse: click mod buttons; left-drag selects text over the frame
 and copies on release via OSC 52 (`copied N chars` in the status

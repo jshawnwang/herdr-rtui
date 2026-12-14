@@ -522,7 +522,7 @@ pending 計時器）是載入錯誤，不是 hang。仍然沒有 async
 （`scroll` = 從尾端往上幾行）釘住終端機／scrollback
 offset。在 TUI 中（#163）：Focus（Pane/Sidebar/Mod/Overlay）
 + prefix-pending + locked flags，啟動時在 Pane。Pane 的
-Tab/Shift-Tab/Esc 屬於程式（保留，raw attach 前不遞送）；
+Tab/Shift-Tab/Esc/Up/Down 透過 hc `terminal.keys` 遞送給程式；
 plain Tab 只在 Sidebar/Mod 循環 focus；`prefix+Tab`/
 `prefix+h/j/k/l`/`prefix+Esc`/`prefix+Enter` 移動 focus，
 `Ctrl+g` 切換 locked、prefix 停頓顯示 which-key、`prefix+z` zoom，`prefix+m` 開啟 mod picker
@@ -531,7 +531,10 @@ plain Tab 只在 Sidebar/Mod 循環 focus；`prefix+Tab`/
 preset + rtui home 的 `layouts/*.json`，root look + 引用的
 mod 依其 place dock——layout preset 是 `place: main`，填滿
 main area；只限本次 session；`prefix+l` 仍是 focus-right，單獨
-Ctrl+L 仍屬於程式），打字編輯行緩衝、Enter 送出行、
+Ctrl+L 仍屬於程式），打字編輯行緩衝、Enter 送出行
+（空草稿時單按 Enter 送出真正的 Enter 鍵——agent TUI 的
+paste 防護吞掉送出 Enter、文字堆在同一行時的救援；
+Ctrl+C 中斷程式，有選取時複製優先）、
 Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。滑鼠點擊聚焦 pane；
 點擊側邊欄選取。滑鼠：點擊 mod 按鈕；左拖在畫面上選取
 文字、放開時透過 OSC 52 複製（狀態列顯示
