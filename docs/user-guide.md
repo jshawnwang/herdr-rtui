@@ -381,7 +381,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | --- | --- |
 | `Tab` / `Shift-Tab` | Cycle focus in Sidebar/Mod only; in Pane, Tab/Shift-Tab/Esc belong to the program (reserved, not delivered until raw attach). Start Focus is Pane when a terminal exists, Sidebar when none (#163) |
 | `prefix+Tab` / `prefix+Shift+Tab`, `prefix+h/j/k/l`, `prefix+Esc`, `prefix+Enter` | Core prefix focus keys: cycle focus, spatial focus, unfocus, focus Pane. Precedence: user keys.json > core > mod; hr ships no chord defaults |
-| `prefix+g` | Locked toggle both ways: only the prefix+g sequence is intercepted, the prefix key is buffered (other next key flushes both in order, lone prefix flushes after 500 ms); keys are reserved for the program, honestly not delivered until raw attach |
+| `Ctrl+g` | Locked toggle both ways (single chord, no prefix layer): only Ctrl+g is intercepted while locked; every other key incl. the prefix is reserved for the program, honestly not delivered until raw attach. Essential: cannot be remapped/disabled away; `prefix: "ctrl+g"` is refused as a conflict |
 | `j` / `Down`, `k` / `Up` | Select terminal in the sidebar |
 | `s` / click a space | Switch space (#110): its first terminal is selected; terminals stay nested under their space. Spaces group terminals by record space, else cwd folder, else `main` (hc has no spaces RPC); `space.next`/`space.prev`/`space.select:<n>` in keys.json do the same |
 | `m` / click a machine | Select a machine below the terminals; `f` filters terminals to it, `Enter` new terminal on it, `y` copy address. `(none reported by hc)` when hc lists none |
@@ -788,7 +788,7 @@ command (`q -> app.palette`) is consumed and reported
 `unsupported: …` instead of falling through. Binding the prefix chord itself, or
 disabling/remapping/overriding an essential prefix key
 (entry, `prefix+Tab`/`Esc`/`Enter`, `prefix+q`,
-`prefix+g`, `prefix+?`), is refused and reported —
+`Ctrl+g`, `prefix+?`), is refused and reported —
 config cannot trap you. Unbound ctrl/alt/cmd chords never
 fall through to their plain key (exact modifier matching:
 `Alt+]` does not resize, `Ctrl+q` does not hint-quit,
