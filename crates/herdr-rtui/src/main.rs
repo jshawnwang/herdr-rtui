@@ -2554,7 +2554,7 @@ fn check(args: &Args) -> Result<(), String> {
 }
 
 /// New-issue page the report points at (issue #38).
-const ISSUES_NEW_URL: &str = "https://github.com/shawn111/herdr-rtui/issues/new";
+const ISSUES_NEW_URL: &str = "https://github.com/jshawnwang/herdr-rtui/issues/new";
 
 /// Redact the home directory prefix to `~` so a pasted report
 /// does not carry a username. Pure: home is passed in.
@@ -8528,7 +8528,7 @@ mod tests {
         assert!(md.contains("mod: mods/report-issue/mod.js"), "{md}");
 
         let url = report_issue_url(&md);
-        assert!(url.starts_with("https://github.com/shawn111/herdr-rtui/issues/new?title="), "{url}");
+        assert!(url.starts_with("https://github.com/jshawnwang/herdr-rtui/issues/new?title="), "{url}");
         assert!(url.contains("&body="), "{url}");
         assert!(!url.contains(' '), "URL must be encoded: {url}");
         assert!(url.contains("%23%23%20Diagnostics"), "{url}");
@@ -8899,7 +8899,7 @@ mod tests {
         assert_eq!(effects.len(), 2);
         match &effects[1] {
             ratatui_shell::HostEffect::OpenUrl(url) => assert!(
-                url.starts_with("https://github.com/shawn111/herdr-rtui/issues/new"),
+                url.starts_with("https://github.com/jshawnwang/herdr-rtui/issues/new"),
                 "{url}"
             ),
             other => panic!("expected OpenUrl, got {other:?}"),
