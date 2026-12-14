@@ -3318,7 +3318,7 @@ mod tests {
         )).unwrap();
         let data = HerdrData {
             report_markdown: "## Diagnostics".into(),
-            report_url: "https://github.com/shawn111/herdr-rtui/issues/new?title=x".into(),
+            report_url: "https://github.com/jshawnwang/herdr-rtui/issues/new?title=x".into(),
             ..Default::default()
         };
         let mut w = ModWatcher::new_with(p, data).unwrap();
@@ -3328,9 +3328,9 @@ mod tests {
         assert!(w.click("go"));
         assert_eq!(w.take_effects(), vec![
             crate::HostEffect::CopyText(
-                "https://github.com/shawn111/herdr-rtui/issues/new?title=x".into()),
+                "https://github.com/jshawnwang/herdr-rtui/issues/new?title=x".into()),
             crate::HostEffect::OpenUrl(
-                "https://github.com/shawn111/herdr-rtui/issues/new?title=x".into()),
+                "https://github.com/jshawnwang/herdr-rtui/issues/new?title=x".into()),
         ], "http/javascript URLs dropped");
         assert!(crate::validate_open_url("https://example.com/x").is_ok());
         assert!(crate::validate_open_url("https://exa mple.com/").is_err());
