@@ -6,6 +6,7 @@
 // deterministic cases are dropped: same-realm cannot
 // claim them (see patches/0001). Exits nonzero on failure.
 import assert from "node:assert";
+import { readFileSync } from "node:fs";
 import { parseCodemodeSource } from
   "./pi-codemode/dist/source.js";
 import { renderDeclarations } from
@@ -683,6 +684,73 @@ const sseResponse = (lines) => ({
   assert.equal(r.ok, true, r.text);
   assert.ok(!r.text.includes('"costUsd": null'), r.text);
   ok("core llmFetch pi-ai path + host cost enrichment");
+}
+
+
+// Groq example: config parses; groq-ask.js end-to-end shape
+// against a MOCK provider (labelled mock — live Groq call
+// is UNVERIFIED, no key used); no-llm platform rejects.
+{
+  const { config, unknown } = parseConfig([
+    "[models]",
+    'fast = "groq/openai/gpt-oss-120b"',
+    'allow = ["groq/*"]',
+    "[providers.groq]",
+    'kind = "openai"',
+    'base_url = "https://api.groq.com/openai/v1"',
+    'api_key_env = "GROQ_API_KEY"',
+  ].join("\n"));
+  assert.deepEqual(unknown, []);
+  assert.equal(config.models.fast, "groq/openai/gpt-oss-120b");
+  assert.equal(config.providers.groq.kind, "openai");
+  assert.equal(config.providers.groq.base_url,
+    "https://api.groq.com/openai/v1");
+  assert.equal(config.providers.groq.api_key_env, "GROQ_API_KEY");
+  const src = readFileSync(
+    new URL("../scripts/groq-ask.js", import.meta.url), "utf8");
+  const mockPlatform = {
+    ...platform,
+    inspect: async (o) => ({ terminal: o.terminal,
+      status: "done", text: "mock-date\ngroq-ask-ok" }),
+    llmComplete: async (params) => ({
+      text: "mock summary: ended with groq-ask-ok",
+      provider: "mock", model: params.model || "mock/default",
+      usage: { inputTokens: 10, outputTokens: 5,
+        totalTokens: 15 },
+      costUsd: null, finishReason: "stop" }),
+  };
+  r = await runScript(src, mockPlatform, job(), { config });
+  assert.equal(r.ok, true, r.text);
+  assert.ok(r.text.includes('"exitCode": 0'), r.text);
+  assert.ok(r.text.includes("mock summary"), r.text);
+  assert.ok(r.text.includes('"model":'), r.text);
+  assert.ok(r.text.includes('"usage":'), r.text);
+  r = await runScript(src, platform, job(), { config });
+  assert.equal(r.ok, false);
+
+  // doctor: 3 parallel workers + triage verdict (mock)
+  const src2 = readFileSync(
+    new URL("../scripts/doctor.js", import.meta.url), "utf8");
+  const mock2 = {
+    ...mockPlatform,
+    llmComplete: async (params) => ({
+      text: JSON.stringify({ category: "health",
+        priority: "low", summary: "mock: all healthy",
+        nextAction: "none" }),
+      value: { category: "health", priority: "low",
+        summary: "mock: all healthy", nextAction: "none" },
+      provider: "mock", model: params.model || "mock/default",
+      usage: { inputTokens: 20, outputTokens: 10,
+        totalTokens: 30 },
+      costUsd: null, finishReason: "stop" }),
+  };
+  r = await runScript(src2, mock2, job(), { config });
+  assert.equal(r.ok, true, r.text);
+  assert.ok(r.text.includes('"name": "disk"'), r.text);
+  assert.ok(r.text.includes('"failed": 0'), r.text);
+  assert.ok(r.text.includes("mock: all healthy"), r.text);
+  ok("doctor mock fan-out + verdict");
+  ok("groq config parse + groq-ask mock end-to-end + reject");
 }
 
 console.log("conformance: " + n + " checks passed");

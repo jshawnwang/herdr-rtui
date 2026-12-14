@@ -83,7 +83,8 @@ herdr-app: copy this directory to
   clamps `maxTokens`; `models.allow` glob allowlist).
   Demo, no provider/key, or a client without the binding
   rejects clearly — nothing is faked. Example:
-  `scripts/llm-review.js`. The pi-ai subset is vendored
+  `scripts/llm-review.js`; real end-to-end Groq example:
+  `scripts/doctor.js` (below). The pi-ai subset is vendored
   (MIT, `vendor/pi-ai/`, patches 0003-0007 in
   `vendor/UPSTREAM.md`) and lazy-loaded on first LLM use:
   it prices host results whose `costUsd` is null from the
@@ -144,6 +145,43 @@ api_key_env = "ANTHROPIC_API_KEY"
 ```
 
 ```toml
+# Groq (free tier, no card; OpenAI-compatible) — good for
+# testing. Free limits/models change; check the provider.
+# Key: console.groq.com/keys, then export GROQ_API_KEY=...
+# in the shell that launches the client (never in this file).
+[models]
+fast = "groq/openai/gpt-oss-120b"
+allow = ["groq/*"]
+[providers.groq]
+kind = "openai"
+base_url = "https://api.groq.com/openai/v1"
+api_key_env = "GROQ_API_KEY"
+```
+
+Zero-signup test option: Kilo Gateway free models work
+keyless (rate-limited per IP; prompts may be logged/used
+for training — harmless test data only, never secrets or
+private code):
+
+```toml
+[models]
+fast = "kilo/kilo-auto/free"
+allow = ["kilo/*"]
+[providers.kilo]
+kind = "openai"
+base_url = "https://api.kilo.ai/api/gateway"
+# no api_key_env: keyless (a dummy key gets 401)
+```
+
+Other free tiers, same shape (`kind = "openai"` + your own
+key env): OpenRouter `:free` models
+(`base_url = "https://openrouter.ai/api/v1"`) and Gemini
+(`base_url =
+"https://generativelanguage.googleapis.com/v1beta/openai/"`;
+free-tier prompts may be used for training). Groq/OpenRouter/Gemini live calls are UNVERIFIED here
+(no key used); Kilo was live-tested keyless (below).
+
+```toml
 # Local Ollama (OpenAI-compatible; dummy env value)
 [models]
 fast = "local/qwen3:8b"
@@ -166,10 +204,66 @@ kind = "mock"
 Missing config, unset key env, or a model outside
 `models.allow` rejects clearly — nothing is faked.
 
+## How to call
+
+Minimal annotated calls — copy one, change the args. Every
+call is `await`; failures throw (demo / no config / no key
+rejects clearly, nothing faked). LLM calls share the return
+shape `{text, value?, model, usage, costUsd}` (`value` =
+structured result when a schema applies).
+
+```js
+// spawn a worker terminal -> {terminal, ...}
+const s = await tools.herdr.spawn({ argv: ["sh", "-c", "make test"] });
+// wait for real completion -> {exit_code, ...}
+const w = await tools.herdr.wait({ terminal: s.terminal });
+// read its tail (capped) -> {status, text, ...}
+const seen = await tools.herdr.inspect({ terminal: s.terminal, lines: 40 });
+// notify the human -> {delivered, ...}
+await tools.herdr.notify({ title: "done", body: "exit " + w.exit_code });
+// spawn in a fresh worktree (host-derived path/branch)
+const s2 = await tools.herdr.spawn({ argv: ["sh", "-c", "make"],
+  worktree: { job: "fix1", worker: "a" } });  // -> {terminal, worktree:{path, branch}}
+```
+
+```js
+// ask: one question -> {text, value?, model, usage, costUsd}
+const a = await tools.llm.ask({ prompt: "Name one risk", input: text });
+// summarize -> {text, model, usage, costUsd}
+const sum = await tools.llm.summarize({ input: logTail, maxWords: 30 });
+// triage -> value: {category, priority, summary, nextAction}
+const t = await tools.llm.triage({ input: logTail });
+// review a diff -> value: {verdict, summary, findings:[{severity, message}]}
+const r = await tools.llm.review({ diff });
+```
+
+Optional per LLM call: `model: "provider/model"` (must pass
+`models.allow`), `schema: {...}` for your own structured
+`value`. Untrusted `input`/`diff` is delimited as data.
+
 ## Script examples
 
 Bundled: `scripts/list-terminals.js`, `scripts/fan-out.js`,
-`scripts/llm-review.js`. More shapes (run from the panel):
+`scripts/llm-review.js`, `scripts/groq-ask.js`,
+`scripts/doctor.js`.
+
+doctor.js — the easy magic example, and why codemode: `scripts/doctor.js` (also the
+panel's **Run example script**; `scripts/groq-ask.js` is the
+single-worker version). One script, many tools: code does
+the loop/parallel/branch work, the LLM only where judgment
+is needed, and the result is structured + capped instead of
+a screen dump. Steps: 1) put the Groq (or Kilo) config
+above in `~/.config/herdr-cm/config.toml`; 2) export the key
+env in the launching shell (`GROQ_API_KEY=...`; Kilo
+needs none — omit `api_key_env`); 3) enable herdr-cm (`Ctrl+B` then
+`m`) — green `CM●` when hc is live; 4) click **Run example
+script**. It fans out 3 workers in parallel (disk / memory /
+uptime checks in real terminals), waits and collects capped
+output, branches in code, asks the LLM for a structured
+triage verdict, notifies, and returns `{workers:
+[{name, exitCode}], failed, verdict, model, usage,
+costUsd}`. No config, no key, or demo rejects clearly —
+nothing is faked.
 
 ```js
 // ask — one question, structured result

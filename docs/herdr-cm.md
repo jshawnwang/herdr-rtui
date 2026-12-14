@@ -433,7 +433,17 @@ both carry state. No job count: running-job state is not
 host-visible, so none is shown rather than faked. Enable:
 mod picker (`prefix+m`) → herdr-cm, or `--mod
 mods/herdr-cm/mod.js`; herdr-app copy + rename `main.js`
-(GUI UNVERIFIED). Config examples (OpenAI / Anthropic /
-local Ollama dummy env / mock) and script examples
-(ask / triage / fan-out + summarize) live in
+(GUI UNVERIFIED). Config examples (OpenAI / Anthropic / Groq free tier
+`groq/openai/gpt-oss-120b` via
+`https://api.groq.com/openai/v1` + `GROQ_API_KEY` env /
+local Ollama dummy env / mock; OpenRouter `:free` and
+Gemini free alternatives noted) and script examples
+(ask / triage / fan-out + summarize, plus real
+end-to-end `scripts/doctor.js` = panel Run example:
+3 parallel workers, collect capped, code branches, LLM
+triage verdict, notify, return `{workers, failed,
+verdict, model, usage, costUsd}`; `groq-ask.js` single-
+worker variant; Kilo keyless zero-signup config noted
+(prompts may train — harmless data only), live-tested;
+live Groq call UNVERIFIED, no key used) live in
 `mods/herdr-cm/README.md` + `README.zh-TW.md`.

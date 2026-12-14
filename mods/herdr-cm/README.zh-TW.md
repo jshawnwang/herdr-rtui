@@ -138,6 +138,42 @@ api_key_env = "ANTHROPIC_API_KEY"
 ```
 
 ```toml
+# Groq（免費層、免卡；OpenAI-compatible）— 適合測試。
+# 免費額度／model 會變，請以 provider 公告為準。
+# Key：console.groq.com/keys，然後在啟動 client 的
+# shell 中 export GROQ_API_KEY=...（永不寫入此檔）。
+[models]
+fast = "groq/openai/gpt-oss-120b"
+allow = ["groq/*"]
+[providers.groq]
+kind = "openai"
+base_url = "https://api.groq.com/openai/v1"
+api_key_env = "GROQ_API_KEY"
+```
+
+零註冊測試選項：Kilo Gateway 免費 model 可免 key
+（依 IP 限流；prompt 可能被記錄／用於訓練 — 只送無害
+測試資料，永不送密鑰或私人程式碼）：
+
+```toml
+[models]
+fast = "kilo/kilo-auto/free"
+allow = ["kilo/*"]
+[providers.kilo]
+kind = "openai"
+base_url = "https://api.kilo.ai/api/gateway"
+# no api_key_env: keyless (a dummy key gets 401)
+```
+
+其他免費層同形狀（`kind = "openai"` + 自己的 key 環境
+變數）：OpenRouter `:free` models
+（`base_url = "https://openrouter.ai/api/v1"`）與 Gemini
+（`base_url =
+"https://generativelanguage.googleapis.com/v1beta/openai/"`；
+免費層 prompt 可能被用於訓練）。Groq/OpenRouter/Gemini 的 live 呼叫在此 UNVERIFIED
+（未使用任何 key）；Kilo 已免 key live 測試（見下）。
+
+```toml
 # 本地 Ollama（OpenAI-compatible；dummy 環境變數值）
 [models]
 fast = "local/qwen3:8b"
@@ -160,10 +196,64 @@ kind = "mock"
 找不到設定檔、環境變數未設定、或 model 不在
 `models.allow` 內時會清楚拒絕 — 不會假造。
 
+## 如何呼叫
+
+最小註解範例 — 複製一個、改參數即可。每個呼叫都要
+`await`；失敗會 throw（demo／無設定／無 key 清楚拒絕，
+不假造）。LLM 呼叫共用回傳形狀
+`{text, value?, model, usage, costUsd}`（有 schema 時
+`value` 為結構化結果）。
+
+```js
+// spawn worker terminal -> {terminal, ...}
+const s = await tools.herdr.spawn({ argv: ["sh", "-c", "make test"] });
+// 等待真實完成 -> {exit_code, ...}
+const w = await tools.herdr.wait({ terminal: s.terminal });
+// 讀尾端輸出（有上限）-> {status, text, ...}
+const seen = await tools.herdr.inspect({ terminal: s.terminal, lines: 40 });
+// 通知人 -> {delivered, ...}
+await tools.herdr.notify({ title: "done", body: "exit " + w.exit_code });
+// 在新 worktree 中 spawn（path/branch 由 host 推導）
+const s2 = await tools.herdr.spawn({ argv: ["sh", "-c", "make"],
+  worktree: { job: "fix1", worker: "a" } });  // -> {terminal, worktree:{path, branch}}
+```
+
+```js
+// ask：一個問題 -> {text, value?, model, usage, costUsd}
+const a = await tools.llm.ask({ prompt: "Name one risk", input: text });
+// summarize -> {text, model, usage, costUsd}
+const sum = await tools.llm.summarize({ input: logTail, maxWords: 30 });
+// triage -> value: {category, priority, summary, nextAction}
+const t = await tools.llm.triage({ input: logTail });
+// review diff -> value: {verdict, summary, findings:[{severity, message}]}
+const r = await tools.llm.review({ diff });
+```
+
+LLM 呼叫可選：`model: "provider/model"`（須通過
+`models.allow`）、`schema: {...}` 自訂結構化 `value`。
+不可信的 `input`/`diff` 會被界定為資料。
+
 ## 腳本範例
 
 內附：`scripts/list-terminals.js`、`scripts/fan-out.js`、
-`scripts/llm-review.js`。其他形狀（從面板執行）：
+`scripts/llm-review.js`、`scripts/groq-ask.js`、
+`scripts/doctor.js`。
+
+doctor.js — 簡單的魔法範例，也是為什麼 codemode：`scripts/doctor.js`（也是
+面板的 **Run example script**；`scripts/groq-ask.js` 是
+單 worker 版）。一個腳本、多種工具：迴圈／平行／分支由
+程式碼做，LLM 只用在需要判斷的地方，結果是結構化且有
+上限，不是畫面傾印。步驟：1) 把上面的 Groq（或 Kilo）
+設定放進 `~/.config/herdr-cm/config.toml`；2) 在啟動
+shell export key 環境變數（`GROQ_API_KEY=...`；Kilo
+不需 key — 省略 `api_key_env`）；3) 啟用 herdr-cm（`Ctrl+B` 再按
+`m`）— hc live 時綠色 `CM●`；4) 點 **Run example
+script**。它平行 fan-out 3 個 worker（disk／memory／
+uptime 檢查，真實 terminal）、等待並收集有上限的輸出、
+在程式碼中分支、請 LLM 給結構化 triage verdict、只在 high priority 時通知，
+並回傳 `{workers: [{name, exitCode}], failed, verdict,
+model, usage, costUsd}`。無設定、無 key 或 demo 時清楚
+拒絕 — 不假造。
 
 ```js
 // ask — 一個問題，結構化結果
