@@ -4,6 +4,8 @@
 
 <p align="center"><img src="assets/logo.png" alt="herdr-rtui logo" width="220"></p>
 
+<p align="center"><strong>GUI 很好，但我們是 CLI 派的。</strong></p>
+
 一個以字元格呈現的 **herdr-core（`hc`）前端**：以 Ratatui 撰寫的
 終端機用戶端，專為 **herdr-app 太慢**的機器而做：GPUI/wgpu
 渲染在無頭（headless）／
