@@ -711,7 +711,8 @@ Settings 也接受 `"start_focus": "pane"|"sidebar"` 與
 `prefix+?` help、`prefix+shift+r` reload config，以及新 pane／分頁
 （#78、#97）：`prefix+c` 新分頁、`prefix+v` 垂直分割（旁邊）、
 `prefix+minus` 水平分割（下方）、`prefix+x`／`prefix+shift+x`
-關閉 pane／分頁（終端機繼續運行）——即時模式透過 `hc run --bg`
+關閉分割 pane，否則關閉分頁——不會關閉 mod dock
+（`prefix+m` → None 才關閉 mod；終端機繼續運行）——即時模式透過 `hc run --bg`
 啟動 shell、選取並聚焦它，分割保留前一個終端機可見（點擊任一
 pane 選取；最多兩個 pane，再分割會取代較舊的那個）；demo 模式
 加上標示 demo 的 pane。新 pane 按鍵與 `prefix+?` 也是內建的，
