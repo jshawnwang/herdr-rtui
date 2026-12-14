@@ -397,6 +397,16 @@ allowlist 的非同步 binding——只允許 `terminal.run` /
 per-method timeout 上限與 256 KiB 結果上限，由有界的
 dispatcher 在背景執行；demo/`--check`/`--snapshot` 與其他
 method 都會清楚拒絕（未驗證的 method 不會送出）。
+`herdr.worktree(action, params, {timeoutMs})` 是同形狀的
+worker worktree binding——只允許 `create` / `list` /
+`remove` / `collect`，repo 由 host 從選取終端機的 cwd
+衍生，路徑／branch 由驗證過的 job/worker slug 組成，位於
+settings `worktrees.directory`（否則
+`<rtui_home>/worktrees`）之下，有 per-action timeout 上限，
+移除需確認（預設 `ask`、dirty 需明確 force、刪 branch
+只用 `git branch -d`、prune 只做 dry-run），collect 只回
+有上限的摘要、永不回 patch 文字；demo/`--check`/
+`--snapshot` 時與 `hc` 一樣清楚拒絕。
 `herdr.notify({title, body})` 不需手勢即可排隊，以狀態列
 加 bell/OSC 9 顯示，並有 rate limit 與合併（每 2 秒 1 則）。
 通用 `exec`/`run` 仍被拒絕。其他沒有 rtui 等價物的 host

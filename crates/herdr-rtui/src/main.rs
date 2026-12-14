@@ -2204,6 +2204,28 @@ struct HostRequestJob {
     request: ratatui_shell::HostRequest,
     socket: Option<PathBuf>,
     live: bool,
+    /// Workdir captured at submit (selected terminal cwd,
+    /// else process cwd): `herdr.worktree` derives its repo
+    /// from this, never from mod-supplied params.
+    workdir: Option<PathBuf>,
+    /// Host worktree root (settings `worktrees.directory`,
+    /// else `<rtui_home>/worktrees`; empty = unconfigured).
+    worktree_root: PathBuf,
+}
+
+/// Worktree root for `herdr.worktree`: settings
+/// `worktrees.directory` wins, else `<rtui_home>/worktrees`
+/// (empty when there is no rtui home — the op then errors
+/// clearly instead of writing somewhere cwd-relative).
+fn worktree_root(cfg: &config::Config) -> PathBuf {
+    if let Some(dir) = &cfg.worktrees_directory {
+        return dir.clone();
+    }
+    if cfg.rtui_home.as_os_str().is_empty() {
+        PathBuf::new()
+    } else {
+        cfg.rtui_home.join("worktrees")
+    }
 }
 
 struct HostRequestDone {
@@ -2212,7 +2234,8 @@ struct HostRequestDone {
     result: Result<String, String>,
 }
 
-/// Bounded worker pool for async host requests (`herdr.hc`):
+/// Bounded worker pool for async host requests
+/// (`herdr.hc` / `herdr.worktree`):
 /// 8 workers, at most 64 submitted-not-done; excess is
 /// rejected immediately (delivered as an error), never
 /// queued without bound. Results return on mpsc and are
@@ -2271,13 +2294,16 @@ impl HostRequestDispatcher {
         target: RequestTarget,
         request: ratatui_shell::HostRequest,
         snap: &hc::Snapshot,
+        workdir: Option<PathBuf>,
+        worktree_root: PathBuf,
     ) -> Result<(), HostRequestDone> {
         if self.outstanding >= HOST_REQUEST_MAX_OUTSTANDING {
             return Err(HostRequestDone {
                 target,
                 id: request.id,
                 result: Err(format!(
-                    "herdr.hc: too many host requests outstanding (max {HOST_REQUEST_MAX_OUTSTANDING})"
+                    "herdr.{}: too many host requests outstanding (max {HOST_REQUEST_MAX_OUTSTANDING})",
+                    request.op
                 )),
             });
         }
@@ -2286,6 +2312,8 @@ impl HostRequestDispatcher {
             request,
             socket: snap.socket.clone(),
             live: snap.live,
+            workdir,
+            worktree_root,
         };
         let id = job.request.id;
         match self.job_tx.send(job) {
@@ -2488,12 +2516,17 @@ fn validate_hc_request(
     Ok((method, params, timeout_ms))
 }
 
-/// Cap a serialized hc result before delivery to JS.
-fn cap_hc_result(value: &serde_json::Value) -> Result<String, String> {
+/// Cap a serialized host-request result before delivery to
+/// JS (256 KiB, hc and worktree alike). Oversize rejects,
+/// never silently truncates.
+fn cap_host_result(
+    op: &str,
+    value: &serde_json::Value,
+) -> Result<String, String> {
     let json = value.to_string();
     if json.len() > HC_RESULT_CAP {
         return Err(format!(
-            "herdr.hc: result over {} KiB cap ({} bytes) — narrow the request (e.g. fewer read lines)",
+            "herdr.{op}: result over {} KiB cap ({} bytes) — narrow the request (e.g. fewer read lines)",
             HC_RESULT_CAP / 1024,
             json.len()
         ));
@@ -2501,9 +2534,38 @@ fn cap_hc_result(value: &serde_json::Value) -> Result<String, String> {
     Ok(json)
 }
 
+fn cap_hc_result(value: &serde_json::Value) -> Result<String, String> {
+    cap_host_result("hc", value)
+}
+
 /// Execute one host request on a worker thread. Demo / no
 /// socket rejects clearly; nothing is faked.
 fn execute_host_request(job: &HostRequestJob) -> Result<String, String> {
+    if job.request.op == "worktree" {
+        // Same demo/live gate as hc (also enforced in JS and
+        // in worktree::execute): demo never touches git.
+        if !job.live {
+            return Err(
+                "herdr.worktree is not available in demo (no live hc)"
+                    .into(),
+            );
+        }
+        let workdir = job
+            .workdir
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let ctx = ratatui_shell::worktree::WorktreeContext {
+            workdir,
+            root: job.worktree_root.clone(),
+            live: job.live,
+        };
+        let result = ratatui_shell::worktree::execute(
+            &job.request.params,
+            &ctx,
+        )?;
+        return cap_host_result("worktree", &result);
+    }
     if job.request.op != "hc" {
         return Err(format!(
             "herdr.{}: unknown host request op",
@@ -6263,6 +6325,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         },
                         req,
                         &snap,
+                        data.workdir.clone().map(PathBuf::from),
+                        worktree_root(&args.cfg),
                     ) {
                         rejected.push(done);
                     }
@@ -6277,6 +6341,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         },
                         req,
                         &snap,
+                        data.workdir.clone().map(PathBuf::from),
+                        worktree_root(&args.cfg),
                     ) {
                         rejected.push(done);
                     }
@@ -8445,10 +8511,39 @@ mod tests {
             },
             socket: None,
             live: false,
+            workdir: None,
+            worktree_root: PathBuf::new(),
         };
         assert!(execute_host_request(&job)
             .unwrap_err()
             .contains("not available in demo"));
+        // Worktree op: same demo gate; unknown ops rejected.
+        let wt_job = HostRequestJob {
+            target: RequestTarget::Dock { generation: 1 },
+            request: ratatui_shell::HostRequest {
+                id: 2,
+                op: "worktree".into(),
+                params: r#"{"action":"list","params":{}}"#.into(),
+            },
+            socket: None,
+            live: false,
+            workdir: None,
+            worktree_root: PathBuf::new(),
+        };
+        assert!(execute_host_request(&wt_job)
+            .unwrap_err()
+            .contains("herdr.worktree is not available in demo"));
+        let bad_job = HostRequestJob {
+            request: ratatui_shell::HostRequest {
+                id: 3,
+                op: "exec".into(),
+                params: "{}".into(),
+            },
+            ..wt_job
+        };
+        assert!(execute_host_request(&bad_job)
+            .unwrap_err()
+            .contains("unknown host request op"));
     }
 
     #[test]
@@ -8536,6 +8631,8 @@ mod tests {
                         .into(),
                 },
                 &snap,
+                None,
+                PathBuf::new(),
             )
             .map_err(|_| "submit rejected")
             .unwrap();

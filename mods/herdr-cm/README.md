@@ -41,6 +41,21 @@ herdr-app: copy this directory to
   the adapter calls `hc()`/`notify()` where present with
   the same shape; herdr-app GUI behaviour is UNVERIFIED.
   Design + M0 spike: `docs/herdr-cm.md`.
+- Worker worktrees: `tools.herdr.worktree.create/list/
+  remove/collect`, `tools.herdr.spawn({argv, worktree:
+  {job, worker, base}})` (creates the worktree, spawns in
+  it with job/worker/branch labels), and
+  `tools.herdr.collect({terminal, job, worker})` (wait +
+  inspect tail + diff summary, capped, no patch text).
+  The repo/path/branch are host-derived (selected
+  terminal's repo; `<worktrees.directory or
+  ~/.config/herdr-rtui/worktrees>/<repo>-<hash>/<job>/
+  <worker>`, branch `herdr-cm/<job>/<worker>`) — scripts
+  cannot pick a repo or run git themselves. Removal
+  defaults to `cleanup: "ask"` (structured needsConfirm),
+  dirty needs explicit `force`, branch deletion is
+  `git branch -d` only, prune is dry-run only. Demo and
+  clients without the binding throw clearly.
 
 Scripts see `tools`, `ALL_TOOLS`, `text`/`console`/`exit`,
 `store`/`load`, and `sleep`. That is API

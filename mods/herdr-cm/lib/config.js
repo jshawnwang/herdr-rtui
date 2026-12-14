@@ -14,6 +14,13 @@ export const DEFAULTS = {
     script_timeout_ms: 1800000,
   },
   notify: { backend: "auto", redact: true },
+  // Cleanup policy for worker worktrees: "ask" (default,
+  // remove returns needsConfirm), "keep", or "remove".
+  // worktree.root / branch_prefix stay known keys but are
+  // not applied: the host derives root (settings
+  // worktrees.directory, else <rtui_home>/worktrees) and
+  // branch (herdr-cm/<job>/<worker>) — mods cannot choose.
+  worktree: { cleanup: "ask" },
 };
 
 const KNOWN = new Set([
@@ -57,6 +64,11 @@ export function parseConfig(text) {
       node = node[parts[i]];
     }
     node[parts[parts.length - 1]] = v;
+  }
+  if (!["keep", "remove", "ask"].includes(out.worktree.cleanup)) {
+    unknown.push("worktree.cleanup=" + out.worktree.cleanup +
+      " (must be keep|remove|ask; using ask)");
+    out.worktree.cleanup = "ask";
   }
   return { config: out, unknown };
 }

@@ -82,13 +82,19 @@ export function makeStore() {
 }
 
 // platform: { listTerminals(), notify(opts), spawn?(opts),
-//             wait?(opts), inspect?(opts), llmAsk?,
+//             wait?(opts), inspect?(opts),
+//             worktree?(action, params, opts), llmAsk?,
 //             sleep?(ms), live(): boolean, source(): string }
 // spawn/wait/inspect are optional platform capabilities:
 // absent (demo, a client without the typed hc binding) the
 // tool throws a clear not-available error, never a fake
 // result. Present, they map to the typed allowlist
 // (terminal.run / terminal.wait / terminal.read+list).
+// worktree is likewise optional: absent (demo, herdr-app
+// until it grows the binding) tools.herdr.worktree.* and
+// spawn({worktree}) throw clearly. Present, it maps to the
+// typed herdr.worktree host op (create/list/remove/collect;
+// repo host-derived, no generic exec).
 // check: optional budget/cancel check from runScript, called
 // before and after each tool call.
 export function makeTools(platform, audit, job, check) {
@@ -114,19 +120,75 @@ export function makeTools(platform, audit, job, check) {
     throw new Error(what + " is not available yet: needs the " +
       "host binding slice (see docs/herdr-cm.md)");
   };
+  const worktreeUnavailable = () => new Error(
+    "herdr.worktree is not available: needs the typed " +
+    "worktree host binding with live hc " +
+    "(demo / this client cannot manage worktrees)");
+  // One typed worktree call. `counted` = the caller already
+  // ran guard() for this tool call (spawn/collect compose
+  // several host calls under one tool-call budget entry, but
+  // each still lands in the audit log).
+  const worktreeCall = async (action, params, counted) => {
+    if (!counted) guard("herdr.worktree." + action);
+    else audit.push("herdr.worktree." + action);
+    if (!platform || typeof platform.worktree !== "function")
+      throw worktreeUnavailable();
+    const { timeoutMs, ...rest } = params || {};
+    return settle(await platform.worktree(action, rest,
+      timeoutMs ? { timeoutMs } : undefined));
+  };
+  const worktreeTool = (action) => (params) =>
+    worktreeCall(action, params || {}, false);
   return {
     herdr: {
       list: async () => {
         guard("herdr.list");
         return settle(await platform.listTerminals());
       },
+      // spawn({argv|line, cwd?, env?, labels?, parent?,
+      //        timeoutMs?, worktree?: {job, worker, base?,
+      //        timeoutMs?}})
+      // With worktree: creates the worker worktree first
+      // (typed host op), then spawns with cwd = its path and
+      // herdr-cm job/worker/branch labels. cwd + worktree
+      // together throw — the worktree owns the cwd.
       spawn: async (opts) => {
         guard("herdr.spawn");
+        const o = opts || {};
         if (!platform || typeof platform.spawn !== "function")
           throw new Error("herdr.spawn is not available: " +
             "needs the typed hc binding with live hc " +
             "(demo / this client cannot spawn)");
-        return settle(await platform.spawn(opts || {}));
+        if (o.worktree !== undefined) {
+          if (o.cwd !== undefined)
+            throw new Error("herdr.spawn: cwd and worktree " +
+              "conflict — worktree sets cwd to the created path");
+          const wt = o.worktree || {};
+          if (!wt.job || !wt.worker)
+            throw new Error("herdr.spawn: worktree.job and " +
+              "worktree.worker are required");
+          const created = await worktreeCall("create", {
+            job: wt.job, worker: wt.worker,
+            ...(wt.base !== undefined ? { base: wt.base } : {}),
+            ...(wt.timeoutMs !== undefined
+              ? { timeoutMs: wt.timeoutMs } : {}),
+          }, true);
+          const { worktree: _wt, ...rest } = o;
+          const result = settle(await platform.spawn({
+            ...rest,
+            cwd: created.path,
+            labels: {
+              ...(o.labels || {}),
+              "herdr-cm.job": wt.job,
+              "herdr-cm.worker": wt.worker,
+              "herdr-cm.branch": created.branch,
+            },
+          }));
+          return result && typeof result === "object"
+            ? { ...result, worktree: created }
+            : { terminal: result, worktree: created };
+        }
+        return settle(await platform.spawn(o));
       },
       wait: async (opts) => {
         guard("herdr.wait");
@@ -141,6 +203,89 @@ export function makeTools(platform, audit, job, check) {
           throw new Error("herdr.inspect is not available: " +
             "needs the typed hc binding with live hc");
         return settle(await platform.inspect(opts || {}));
+      },
+      // Typed worktree ops (host-derived repo/path/branch;
+      // see docs/herdr-cm.md). remove defaults cleanup
+      // "ask": without confirm it returns needsConfirm
+      // instead of removing; dirty needs force: true.
+      worktree: {
+        create: worktreeTool("create"),
+        list: worktreeTool("list"),
+        remove: worktreeTool("remove"),
+        collect: worktreeTool("collect"),
+      },
+      // collect({terminal?, job?, worker?, base?, lines?,
+      //          timeoutMs?, waitTimeoutMs?}): the result
+      // contract in one call — wait for the terminal (real
+      // exit code), inspect its tail, collect the worktree
+      // diff summary. Wait/inspect failures are captured
+      // (the terminal may already be gone) and collection
+      // still runs; a worktree collect failure throws.
+      // Inspect text is capped; truncated says so.
+      collect: async (opts) => {
+        guard("herdr.collect");
+        const o = opts || {};
+        const hasTerminal = !!(o.terminal || o.address || o.id);
+        const hasWorktree = !!(o.job && o.worker);
+        if (!hasTerminal && !hasWorktree)
+          throw new Error("herdr.collect: pass terminal " +
+            "and/or job+worker");
+        const out = { truncated: false };
+        if (hasTerminal) {
+          audit.push("herdr.wait");
+          try {
+            if (!platform || typeof platform.wait !== "function")
+              throw new Error("herdr.wait is not available: " +
+                "needs the typed hc binding with live hc");
+            out.wait = settle(await platform.wait({
+              terminal: o.terminal || o.address || o.id,
+              ...(o.waitTimeoutMs !== undefined
+                ? { timeoutMs: o.waitTimeoutMs } : {}),
+            }));
+          } catch (e) {
+            out.waitError = String((e && e.message) || e);
+          }
+          audit.push("herdr.inspect");
+          try {
+            if (!platform || typeof platform.inspect !== "function")
+              throw new Error("herdr.inspect is not available: " +
+                "needs the typed hc binding with live hc");
+            const inspected = settle(await platform.inspect({
+              terminal: o.terminal || o.address || o.id,
+              lines: o.lines ?? 50,
+              ...(o.timeoutMs !== undefined
+                ? { timeoutMs: o.timeoutMs } : {}),
+            }));
+            // Cap any long text the inspect carried (read
+            // tail) so collect stays a summary, not a dump.
+            const capText = (value) => {
+              if (typeof value === "string" && value.length > 8000) {
+                out.truncated = true;
+                return value.slice(0, 8000);
+              }
+              if (Array.isArray(value)) return value.map(capText);
+              if (value && typeof value === "object") {
+                const copy = {};
+                for (const [k, v] of Object.entries(value))
+                  copy[k] = capText(v);
+                return copy;
+              }
+              return value;
+            };
+            out.inspect = capText(inspected);
+          } catch (e) {
+            out.inspectError = String((e && e.message) || e);
+          }
+        }
+        if (hasWorktree) {
+          out.worktree = await worktreeCall("collect", {
+            job: o.job, worker: o.worker,
+            ...(o.base !== undefined ? { base: o.base } : {}),
+            ...(o.timeoutMs !== undefined
+              ? { timeoutMs: o.timeoutMs } : {}),
+          }, true);
+        }
+        return out;
       },
       notify: async (opts) => {
         guard("herdr.notify");
@@ -260,15 +405,21 @@ export function runScript(source, platform, job, opts) {
       // output/store caps are upstream's. Our guard/audit/
       // budget checks live in makeTools above.
       const flat = [];
-      for (const [ns, group] of Object.entries(tools)) {
-        for (const [name, fn] of Object.entries(group)) {
-          flat.push({
-            name: ns + "__" + name,
-            description: "tools." + ns + "." + name,
-            execute: (args) => fn(args || {}),
-          });
+      const walk = (prefix, node) => {
+        for (const [name, value] of Object.entries(node)) {
+          const path = prefix ? prefix + "." + name : name;
+          if (typeof value === "function") {
+            flat.push({
+              name: path.split(".").join("__"),
+              description: "tools." + path,
+              execute: (args) => value(args || {}),
+            });
+          } else if (value && typeof value === "object") {
+            walk(path, value);
+          }
         }
-      }
+      };
+      walk("", tools);
       const sandbox = new CodemodeSandboxBase(
         { tools: flat, timeoutMs: budgetMs },
         makeSameRealmLauncher(sleep),

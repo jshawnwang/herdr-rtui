@@ -41,6 +41,21 @@ herdr-app：將此目錄複製到
   呼叫；herdr-app GUI 行為未驗證（UNVERIFIED）。設計與
   M0 spike 見 `docs/herdr-cm.md`（英文）。
 
+- Worker worktree：`tools.herdr.worktree.create/list/
+  remove/collect`、`tools.herdr.spawn({argv, worktree:
+  {job, worker, base}})`（先建立 worktree，再在其中 spawn
+  並帶 job/worker/branch 標籤）、以及
+  `tools.herdr.collect({terminal, job, worker})`（wait +
+  inspect 尾段 + diff 摘要，有上限、不回傳 patch 文字）。
+  Repo／路徑／branch 都由 host 衍生（選取終端機的 repo；
+  `<worktrees.directory 或 ~/.config/herdr-rtui/worktrees>/
+  <repo>-<hash>/<job>/<worker>`，branch 為
+  `herdr-cm/<job>/<worker>`）——腳本不能自選 repo，也不能
+  自己跑 git。移除預設 `cleanup: "ask"`（回傳結構化
+  needsConfirm），dirty 需明確 `force`，刪 branch 只用
+  `git branch -d`，prune 只做 dry-run。Demo 與沒有此
+  binding 的 client 會清楚拋錯。
+
 腳本看得到 `tools`、`ALL_TOOLS`、`text`/`console`/`exit`、
 `store`/`load` 與 `sleep`。這是 API 限制，
 不是安全沙箱：腳本在受信任的 mod realm 中執行，每段
