@@ -431,6 +431,9 @@ MOD_MARKERS = {
     "paint-clock": ["paint clock", "PathBuilder clock", "ticks"],
     "example-compat": ["herdr-app style", "3 agent(s)", "[ Count (click me) ]"],
     "example-counter": ["counter", "0 click(s)", "[ reset ]"],
+    "example-button": ["button", "clicked 0 time(s)", "[ Click me ]"],
+    "example-toggle": ["toggle", "state: OFF", "[ ] notifications"],
+    "example-progress": ["progress", "0%", "[ Pause ]", "[ Reset ]"],
     "example-flowchart": ["[ Prompt", "Blocked?", "release pipeline"],
     "example-help": ["Move / focus", "Prefix: Ctrl+B, then", "this help (toggle)"],
     "example-imports": ["helper.js", "t3 shell"],
@@ -572,6 +575,36 @@ def check_gallery(mods):
     else:
         report("PASS", "gallery/previews",
                f"{len(previews)} previews = {len(names)} mods")
+    # herdr-app labels (#231): mods/README table and gallery
+    # cards must cover every mod dir with the same label, so
+    # the two surfaces cannot drift (gallery once said 25
+    # mods and missed example-stdlib entirely).
+    readme = dict(re.findall(
+        r"^\| \[([a-z0-9-]+)\]\([^)]+\) \|.*\| (yes\\\*|partial|no \(rtui-only\)) \|",
+        read("mods/README.md"), re.M))
+    gallery = dict(re.findall(
+        r'\["([a-z0-9-]+)", "[^"]*", "(yes|partial|no)"\]',
+        read("docs/gallery.html")))
+    readme = {k: ("yes" if v.startswith("yes")
+                    else "partial" if v == "partial" else "no")
+              for k, v in readme.items()}
+    problems = []
+    if set(readme) != names:
+        problems.append(
+            f"mods/README rows {sorted(names ^ set(readme))} != mod dirs")
+    if set(gallery) != names:
+        problems.append(
+            f"gallery cards {sorted(names ^ set(gallery))} != mod dirs")
+    drift = sorted(k for k in names
+                   if readme.get(k) != gallery.get(k))
+    if drift:
+        problems.append(f"label drift README vs gallery: {drift}")
+    report("FAIL" if problems else "PASS", "gallery/herdr-app-labels",
+           "; ".join(problems) if problems else
+           f"{len(names)} mods labelled in README + gallery, "
+           f"{sum(1 for v in readme.values() if v == 'yes')} herdr-app yes, "
+           f"{sum(1 for v in readme.values() if v == 'partial')} partial, "
+           f"{sum(1 for v in readme.values() if v == 'no')} rtui-only")
 
 
 def main():
