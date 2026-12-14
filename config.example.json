@@ -17,6 +17,7 @@
   "mod_sizes": {
     "braille-clock": 32
   },
+  "icons": "unicode",
   "padding": 0,
   "prefix": "ctrl+b",
   "session": "default",

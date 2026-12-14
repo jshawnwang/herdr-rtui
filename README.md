@@ -71,7 +71,10 @@ that reports supported / converted / approximated /
 not supported, herdr-app-like
 config, legacy prefix hotkeys, mouse select-and-copy, six layout
 presets, a files + git-diff viewer, an in-app changelog viewer, a
-a default **[ Report issue ]** button in the tab bar (plus
+compact colored status symbols (`●` live/working, `!` blocked,
+`○` idle/demo; `"icons": "ascii"` for fonts without the shapes),
+a default **[ Report issue ]** button in the tab bar (`[report]`
+below 100 columns; plus
 `Ctrl+B i` and `--report-issue` diagnostics + prefilled issue
 URL, no mod to load), and 34 bundled mods (33 runnable + the converter fixture; start
 from the tiny `example-button` / `example-toggle` /

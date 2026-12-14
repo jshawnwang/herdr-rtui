@@ -46,7 +46,7 @@
 //! settings keys (`mod`, `layout`, `session`, `socket`,
 //! `sidebar_width`, `border_style`, `padding`, `show_tab_bar`,
 //! `show_status_bar`, `show_sidebar`, `auto_launch_hc`,
-//! `hc_path`, `hotkeys`
+//! `hc_path`, `icons`, `hotkeys`
 //! enable/disable/remap). Unknown keys
 //! are ignored and reported, never fatal; malformed files are
 //! reported and that layer falls back to defaults.
@@ -1302,6 +1302,33 @@ pub struct Report {
     pub sources: Vec<String>,
 }
 
+/// Chrome status-symbol set (settings `icons`, rtui
+/// extension): `unicode` (default) draws ● ○ ! × ?; `ascii`
+/// draws * o ! x ? for terminals/fonts without the geometric
+/// shapes. Shape always differs per state, never color alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IconSet {
+    #[default]
+    Unicode,
+    Ascii,
+}
+
+impl IconSet {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "unicode" => Some(Self::Unicode),
+            "ascii" => Some(Self::Ascii),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Unicode => "unicode",
+            Self::Ascii => "ascii",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub app_home: PathBuf,
@@ -1340,6 +1367,8 @@ pub struct Config {
     pub show_tab_bar: bool,
     /// Bottom mode/help status bar (rtui extension). Default true.
     pub show_status_bar: bool,
+    /// Chrome status-symbol set (rtui extension). Default unicode.
+    pub icons: IconSet,
     /// Auto-launch hc on TUI startup when no socket answers
     /// (rtui extension, issue #33). Default true; never applies
     /// to `--demo` / `--check` / `--snapshot`.
@@ -1423,6 +1452,7 @@ impl Default for Config {
             padding: 0,
             show_tab_bar: true,
             show_status_bar: true,
+            icons: IconSet::Unicode,
             auto_launch_hc: true,
             hc_path: None,
             core: None,
@@ -1461,6 +1491,7 @@ pub struct Overrides {
     pub show_tab_bar: Option<bool>,
     pub show_status_bar: Option<bool>,
     pub show_sidebar: Option<bool>,
+    pub icons: Option<String>,
     pub auto_launch_hc: Option<bool>,
     pub hc_path: Option<PathBuf>,
     pub session: Option<String>,
@@ -1552,7 +1583,7 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
 const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
-    "show_tab_bar", "show_status_bar", "show_sidebar", "main_split", "mod_sizes",
+    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "overlay_windows",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
@@ -2479,6 +2510,9 @@ impl Config {
         if let Some(b) = over.show_sidebar {
             self.set_show_bar("show_sidebar", b, "cli");
         }
+        if let Some(i) = &over.icons {
+            self.set_icons(i, "cli");
+        }
         if let Some(b) = over.auto_launch_hc {
             self.auto_launch_hc = b;
             self.report.applied.push(format!("auto_launch_hc={b} (cli)"));
@@ -2547,6 +2581,25 @@ impl Config {
             _ => self.show_status_bar = value,
         }
         self.report.applied.push(format!("{key}={value} ({source})"));
+    }
+
+    /// `icons`: unicode|ascii status symbols. Invalid values
+    /// are reported and fall back to unicode, never fatal.
+    fn set_icons(&mut self, value: &str, source: &str) {
+        match IconSet::parse(value) {
+            Some(i) => {
+                self.icons = i;
+                self.report
+                    .applied
+                    .push(format!("icons={} ({source})", i.name()));
+            }
+            None => {
+                self.icons = IconSet::Unicode;
+                self.report.errors.push(format!(
+                    "invalid icons {value:?} (unicode|ascii); falling back to unicode"
+                ));
+            }
+        }
     }
 
     fn set_theme(&mut self, name: &str, appearance: Option<&str>) {
@@ -2868,6 +2921,18 @@ impl Config {
                             .errors
                             .push(format!("{key} must be a boolean (true|false); falling back to true"));
                     }
+                }
+            }
+        }
+        if let Some(v) = settings.get("icons") {
+            match v.as_str() {
+                Some(i) => self.set_icons(i, "settings"),
+                None => {
+                    self.icons = IconSet::Unicode;
+                    self.report.errors.push(
+                        "icons must be a string (unicode|ascii); falling back to unicode"
+                            .into(),
+                    );
                 }
             }
         }
@@ -3613,12 +3678,13 @@ impl Config {
             self.layout_name.as_deref().unwrap_or("-")
         );
         let _ = writeln!(out, 
-            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
+            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
             self.border_style.name(),
             self.padding,
             self.show_tab_bar,
             self.show_status_bar,
             self.sidebar_visible,
+            self.icons.name(),
             self.sidebar_width,
             self.main_split,
             self.mod_sizes,
@@ -3961,6 +4027,43 @@ mod tests {
             "{:?}",
             cfg.report.errors
         );
+    }
+
+    #[test]
+    fn icons_config_settings_cli_and_fallback() {
+        assert_eq!(Config::default().icons, IconSet::Unicode);
+        let app = tmp("icons-app");
+        let rtui = tmp("icons-rtui");
+        write(&rtui.join("settings.json"), r#"{"icons":"ascii"}"#);
+        let over = Overrides {
+            app_home: Some(app.clone()),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        };
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.icons, IconSet::Ascii);
+        assert!(cfg.report.applied.iter().any(|a| a.contains("icons=ascii")));
+        assert!(!cfg.report.unknown.contains(&"icons".to_string()));
+        // CLI wins over settings.
+        let cfg = Config::load(&Overrides {
+            icons: Some("unicode".into()),
+            ..over.clone()
+        });
+        assert_eq!(cfg.icons, IconSet::Unicode);
+        // Invalid: reported, falls back to unicode.
+        write(&rtui.join("settings.json"), r#"{"icons":"nerd"}"#);
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.icons, IconSet::Unicode);
+        assert!(
+            cfg.report.errors.iter().any(|e| e.contains("icons")),
+            "{:?}",
+            cfg.report.errors
+        );
+        // Non-string: same fallback.
+        write(&rtui.join("settings.json"), r#"{"icons":3}"#);
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.icons, IconSet::Unicode);
+        assert!(cfg.report.errors.iter().any(|e| e.contains("icons")));
     }
 
     #[test]

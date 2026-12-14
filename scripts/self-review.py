@@ -274,8 +274,8 @@ def check_demo_labelled(binary, outdir):
     rc, hidden, _ = run([binary, "--snapshot", "--demo",
                          "--no-config", "--no-sidebar"])
     (outdir / "snapshot-no-sidebar.txt").write_text(hidden)
-    if rc == 0 and "spaces (" not in hidden and "machines" not in hidden \
-            and "terminal:" in hidden:
+    if rc == 0 and "spaces" not in hidden and "machines" not in hidden \
+            and "t1 claude" in hidden:
         report("PASS", "frame/sidebar-hidden",
                "--no-sidebar frame has no sidebar, terminal full width")
     else:
@@ -330,13 +330,14 @@ def check_frame_nonsense(snap, label):
         report("FAIL", f"frame/real-tabs[{label}]",
                f"tab bar is labels, not real tabs: {bar.strip()[:70]}")
 
-    # Agent status badge + selectable machines (#74/#71):
-    # working/blocked/idle must be visible in the sidebar
-    # (not ellipsized away), machines header must say how
-    # to select one.
-    if "[working]" in snap and "[blocked]" in snap and "machines (m/click" in snap:
+    # Agent status symbols + selectable machines (#74/#71):
+    # working/blocked/idle symbols visible in the sidebar
+    # (names not ellipsized away by [status] text), machine
+    # row is "@ name (count)".
+    if "● t1" in snap and "! t2" in snap and "@ this machine" in snap \
+            and "[working]" not in snap:
         report("PASS", f"frame/status-machines[{label}]",
-               "status badges + selectable machines header visible")
+               "status symbols + @ machine row visible, names fit")
     else:
         report("FAIL", f"frame/status-machines[{label}]",
                "status badge or machines header missing from frame")
@@ -345,7 +346,7 @@ def check_frame_nonsense(snap, label):
     # nested under each (no separate terminals section),
     # machines below.
     order = [snap.find(x) for x in
-             ("spaces (s/click)", "machines (m/click")]
+             ("herdr-rtui (2)", "machines")]
     if (all(i >= 0 for i in order) and order == sorted(order)
             and "— terminals" not in snap):
         report("PASS", f"frame/spaces-machines[{label}]",
@@ -371,7 +372,7 @@ def check_no_mod_default(snap, label):
     starts at the top border row with its title."""
     lines = snap.splitlines()
     top = lines[1] if len(lines) > 1 else ""
-    if "mod:" not in snap and "terminal:" in top:
+    if "mod:" not in snap and "t1 claude" in top:
         report("PASS", f"frame/no-mod-default[{label}]",
                "sidebar + terminal full height, no mod pane")
     else:
