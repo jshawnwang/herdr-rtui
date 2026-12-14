@@ -832,6 +832,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "quickjs")]
     fn close_by_name_and_close_all_turn_off() {
         // Picker re-select / none semantics: an open overlay
         // mod can always be turned off by name, and none
