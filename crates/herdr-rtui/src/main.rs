@@ -2135,13 +2135,16 @@ fn osc9_notify(title: &str, body: &str) -> String {
 
 /// Execute host effects queued by a mod: copy via OSC 52,
 /// open https URLs, notify via status + bell/OSC 9
-/// (rate-limited). Returns status message.
+/// (rate-limited). Returns (status message, quit requested):
+/// a mod `cx.quit()` must reach the loop at every call site,
+/// never be swallowed as a status line.
 fn execute_effects(
     terminal: &mut Terminal<ratatui::backend::CrosstermBackend<Stdout>>,
     effects: Vec<ratatui_shell::HostEffect>,
     notify_limiter: &mut NotifyLimiter,
-) -> Option<String> {
+) -> (Option<String>, bool) {
     let mut msgs = Vec::new();
+    let mut quit = false;
     for effect in effects {
         match effect {
             ratatui_shell::HostEffect::CopyText(text) => {
@@ -2174,9 +2177,13 @@ fn execute_effects(
             | ratatui_shell::HostEffect::CloseOverlay(_) => {
                 msgs.push("overlay effect outside TUI loop (dropped)".into());
             }
+            ratatui_shell::HostEffect::Quit => quit = true,
         }
     }
-    if msgs.is_empty() { None } else { Some(msgs.join("; ")) }
+    (
+        if msgs.is_empty() { None } else { Some(msgs.join("; ")) },
+        quit,
+    )
 }
 
 
@@ -6069,7 +6076,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         }
         // Host effects from any mod session (#121/#192):
         // copy/open execute; openOverlay/closeOverlay drive
-        // the stack. Returns a status message if any.
+        // the stack. Returns (status message, quit requested)
+        // — every caller must break on quit (cx.quit()).
         macro_rules! handle_effects {
             ($effects:expr) => {{
                 let mut msgs: Vec<String> = Vec::new();
@@ -6101,14 +6109,19 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         other => plain.push(other),
                     }
                 }
-                if let Some(msg) = execute_effects(&mut terminal, plain, &mut notify_limiter) {
+                let (msg, quit) =
+                    execute_effects(&mut terminal, plain, &mut notify_limiter);
+                if let Some(msg) = msg {
                     msgs.push(msg);
                 }
-                if msgs.is_empty() {
-                    None
-                } else {
-                    Some(msgs.join("; "))
-                }
+                (
+                    if msgs.is_empty() {
+                        None
+                    } else {
+                        Some(msgs.join("; "))
+                    },
+                    quit,
+                )
             }};
         }
         // Close the enabled dock mod (#195 picker None /
@@ -6228,7 +6241,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 let data = herdr_data(&snap, &app, &args);
                 let mut effects = watcher.take_effects();
                 effects.extend(overlays.poll(&data));
-                if let Some(msg) = handle_effects!(effects) {
+                let (msg, quit) = handle_effects!(effects);
+                if quit {
+                    break;
+                }
+                if let Some(msg) = msg {
                     last_action = Some(msg);
                 }
                 // Async host requests: dispatch queued herdr.hc
@@ -6287,7 +6304,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 // effects from async continuations.
                 let mut effects = watcher.take_effects();
                 effects.extend(overlays.poll(&data));
-                if let Some(msg) = handle_effects!(effects) {
+                let (msg, quit) = handle_effects!(effects);
+                if quit {
+                    break;
+                }
+                if let Some(msg) = msg {
                     last_action = Some(msg);
                 }
             }
@@ -7269,7 +7290,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
 &mut terminal,
 report_issue_effects(&args, &snap),
 &mut notify_limiter,
-);
+)
+.0;
                                 }
                                 config::Action::TabNext
                                 | config::Action::TabPrev
@@ -7529,10 +7551,13 @@ report_issue_effects(&args, &snap),
                                         last_action = Some(format!(
                                             "unsupported: {name} (mod registered no handler)"
                                         ));
-                                    } else if let Some(msg) =
-                                        handle_effects!(watcher.take_effects())
-                                    {
-                                        last_action = Some(msg);
+                                    } else {
+                                        let (msg, quit_effect) =
+                                            handle_effects!(watcher.take_effects());
+                                        quit = quit_effect;
+                                        if let Some(msg) = msg {
+                                            last_action = Some(msg);
+                                        }
                                     }
                                 }
                                 config::Action::Unsupported(name) => {
@@ -7726,6 +7751,7 @@ report_issue_effects(&args, &snap),
                                             vec![ratatui_shell::HostEffect::CopyText(key.clone())],
                                             &mut notify_limiter,
                                         )
+                                        .0
                                         .or(Some(format!("copied machine address {key} (OSC 52)")));
                                     }
                                 }
@@ -8136,7 +8162,8 @@ report_issue_effects(&args, &snap),
 &mut terminal,
 report_issue_effects(&args, &snap),
 &mut notify_limiter,
-);
+)
+.0;
                                     }
                                     _ => {
                                         if let Some(w) =
@@ -8148,9 +8175,11 @@ report_issue_effects(&args, &snap),
                                             .watcher_mut(&id)
                                             .map(|w| w.take_effects())
                                             .unwrap_or_default();
-                                        if let Some(msg) =
-                                            handle_effects!(effects)
-                                        {
+                                        let (msg, quit) = handle_effects!(effects);
+                                        if quit {
+                                            break;
+                                        }
+                                        if let Some(msg) = msg {
                                             last_action = Some(msg);
                                         }
                                     }
@@ -8218,7 +8247,8 @@ report_issue_effects(&args, &snap),
 &mut terminal,
 report_issue_effects(&args, &snap),
 &mut notify_limiter,
-);
+)
+.0;
                                     } else if ratatui_shell::action_at(&hitboxes, sel.anchor.0, sel.anchor.1)
                                         == Some(ratatui_shell::PTY_PANE_ACTION)
                                         && !snap.terminals.is_empty()
@@ -8294,16 +8324,21 @@ report_issue_effects(&args, &snap),
 &mut terminal,
 report_issue_effects(&args, &snap),
 &mut notify_limiter,
-);
+)
+.0;
                                             }
                                             // Compat .on_click(fn)
                                             // handlers registered by
                                             // the mod itself.
                                             _ => {
                                                 watcher.click(&action);
-                                                if let Some(msg) =
-                                                    handle_effects!(watcher.take_effects())
-                                                {
+                                                let (msg, quit) = handle_effects!(
+                                                    watcher.take_effects()
+                                                );
+                                                if quit {
+                                                    break;
+                                                }
+                                                if let Some(msg) = msg {
                                                     last_action = Some(msg);
                                                 }
                                             }
