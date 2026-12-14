@@ -938,7 +938,10 @@ quickjs feature.
 
 Buttons are mouse-clickable: host actions `refresh` and `quit`, plus
 mod-registered fluent `.on_click(fn)` handlers called with
-`(event, cx)`. A mod can also register named actions with
+`(event, cx)`. Inside a click/hotkey handler, `cx.quit()` quits the
+TUI (gesture-bound like copy/open — a timer or render call cannot);
+gpui-style mods that also install in herdr-app should call it guarded
+(`if (cx.quit) cx.quit()`). A mod can also register named actions with
 `action(name, fn)` from `"herdr"`; a `button(label, name)` click or
 a mod hotkey bound to `name` dispatches to `fn(event, cx)`. Mods
 register hotkeys with
@@ -999,7 +1002,8 @@ herdr-app uses (`node:` spellings resolve to the same modules);
 Herdr-app-style mods run within honest limits: fluent chains
 (`v_flex().p(16).gap(12).child("text")`), `View` subclass with
 `init(props, cx)` / `render(cx)`, `cx.notify()` re-render,
-`cx.spawn`/`timer`/`sleep`, gpui-base components approximated,
+`cx.spawn`/`timer`/`sleep`, `cx.quit()` in click handlers,
+gpui-base components approximated,
 pixel→cell style mapping (~8 px/cell, hex colors on cells, semibold =
 bold). Unknown/GPU-only methods (hover, rounded, shadow, absolute,
 mouse-move/key/scroll handlers) are no-ops — degrade, never crash.
