@@ -74,12 +74,14 @@ OVERLAY_SCRIPT = [
 
 # Paint-clock scenario (#211): --mod paint-clock docks right;
 # watch it tick (second hand + digital seconds + ticks
-# counter advance once a second), then click its Quit button
-# (100x30: "[ Quit (Ctrl+B q) ]" at row 22, cols 70-88) —
-# the button must quit the TUI (cx.quit), not sit dead.
+# counter advance once a second), then click its Close
+# button (100x30: "[ Close ]" at row 22) — Close quits the
+# MOD only (cx.close), program stays alive; prefix+q then
+# quits the TUI, proving it survived the Close click.
 PAINT_CLOCK_SCRIPT = [
-    (2.6, _sgr(0, 75, 22), "press paint-clock Quit"),
-    (3.2, _sgr(0, 75, 22, release=True), "release Quit (exits)"),
+    (2.6, _sgr(0, 73, 22), "press paint-clock Close"),
+    (3.2, _sgr(0, 73, 22, release=True), "release Close (mod off, app alive)"),
+    (4.2, b"\x02q", "prefix+q quit"),
 ]
 
 
@@ -204,7 +206,7 @@ def main():
         "--scenario",
         choices=["keys", "overlay", "paint-clock"],
         default="keys",
-        help="keys: #163 key script; overlay: #192 clock window drag/Esc/close; paint-clock: #211 docked paint clock ticking, Quit button click exits",
+        help="keys: #163 key script; overlay: #192 clock window drag/Esc/close; paint-clock: docked paint clock ticking, Close button closes mod only, prefix+q quits",
     )
     parser.add_argument(
         "--no-asciinema",

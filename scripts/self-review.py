@@ -475,7 +475,7 @@ MOD_MARKERS = {
     # before) the current release, so the current button is
     # not necessarily the `>` one. Update markers at each
     # release prep.
-    "changelog": ["[ > Unreleased ]", "[ 0.2.9 (current) ]", "[ 0.2.8 ]", "== Changed =="],
+    "changelog": ["[ > Unreleased ]", "[ 0.2.9 (current) ]", "[ 0.2.8 ]", "== Fixed =="],
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
     "example-async": ["clock:", "ticks:", "t3 shell"],
@@ -483,9 +483,9 @@ MOD_MARKERS = {
     # pane, face + digital inside; no strip expansion.
     "braille-clock": ["Clock", "×", "local time"],
     "example-canvas": ["canvas scene", "line/circle/rect/points", "ticks"],
-    "example-paint": ["paint scene", "PathBuilder + paint_path", "ticks", "[ Quit (Ctrl+B q) ]"],
+    "example-paint": ["paint scene", "PathBuilder + paint_path", "ticks", "[ Close ]"],
     "herdr-cm": ["herdr-cm", "codemode mod", "Run example script"],
-    "paint-clock": ["paint clock", "PathBuilder clock", "ticks", "[ Quit (Ctrl+B q) ]"],
+    "paint-clock": ["paint clock", "PathBuilder clock", "ticks", "[ Close ]"],
     "example-compat": ["herdr-app style", "3 agent(s)", "[ Count (click me) ]"],
     "example-counter": ["counter", "0 click(s)", "[ reset ]"],
     "example-button": ["button", "clicked 0 time(s)", "[ Click me ]"],
