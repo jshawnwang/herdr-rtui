@@ -103,6 +103,8 @@ pub struct Snapshot {
     pub diagnostic: Vec<String>,
     /// True when demo is because no hc answered (not `--demo`).
     pub hc_missing: bool,
+    /// Events feed disconnected: data may be stale.
+    pub stale: bool,
 }
 
 /// Session names become path components (`<session>.sock`,
@@ -1133,7 +1135,7 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
         }],
         socket: None,
         diagnostic: vec![reason.to_string()],
-        hc_missing: false,
+        hc_missing: false, stale: false,
     }
 }
 
@@ -1265,7 +1267,7 @@ pub fn snapshot_with(
                         machines,
                         socket: Some(path.clone()),
                         diagnostic,
-                        hc_missing: false,
+                        hc_missing: false, stale: false,
                     };
                 }
                 Err(e) => diagnostic
@@ -2613,7 +2615,7 @@ fn debug_hc_from(
                             machines,
                             socket: Some(path.clone()),
                             diagnostic: diagnostic.clone(),
-                            hc_missing: false,
+                            hc_missing: false, stale: false,
                         });
                     }
                 }
@@ -3028,7 +3030,7 @@ use std::io::{BufReader, Write};
             machines: Vec::new(),
             socket: Some(path.clone()),
             diagnostic: Vec::new(),
-            hc_missing: false,
+            hc_missing: false, stale: false,
         };
         let lines = read_terminal(&snap, "t7").unwrap();
         assert_eq!(lines, vec!["$ ls", "file.txt"]);
@@ -3350,7 +3352,7 @@ use std::io::{BufReader, Write};
     #[test]
     fn auto_launch_decision_and_command() {
         let missing = missing_hc_snapshot(vec![], false);
-        let live = Snapshot { live: true, hc_missing: false, ..missing.clone() };
+        let live = Snapshot { live: true, hc_missing: false, stale: false, ..missing.clone() };
         assert!(should_auto_launch(false, true, &missing, false));
         assert!(!should_auto_launch(true, true, &missing, false), "--demo never launches");
         assert!(!should_auto_launch(false, false, &missing, false), "disabled");

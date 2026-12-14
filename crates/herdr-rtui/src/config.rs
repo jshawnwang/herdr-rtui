@@ -211,6 +211,8 @@ pub enum Action {
     ModPicker,
     /// Full-screen zoom toggle (prefix+z): view state only.
     ZoomToggle,
+    /// Force full redraw/repaint (prefix+ctrl+r).
+    Redraw,
     /// Switch layout (#194, core `prefix+shift+l`, upstream
     /// `layout.switch`): None cycles to the next layout,
     /// Some(name) switches to that layout. `prefix+l` stays
@@ -387,6 +389,7 @@ impl Action {
             Action::ReportIssue => "report_issue".into(),
             Action::ModPicker => "mod_picker".into(),
             Action::ZoomToggle => "zoom_toggle".into(),
+            Action::Redraw => "redraw".into(),
             Action::LayoutSwitch(None) => "layout_switch".into(),
             Action::LayoutSwitch(Some(n)) => format!("layout_switch:{n}"),
             Action::NewTerminal => "new_terminal".into(),
@@ -443,6 +446,7 @@ pub fn action_for_command(cmd: &str) -> Action {
         "report_issue" | "report.issue" => Action::ReportIssue,
         "mod_picker" | "mod.picker" | "mods.picker" => Action::ModPicker,
         "zoom_toggle" | "zoom.toggle" => Action::ZoomToggle,
+        "redraw" => Action::Redraw,
         // Upstream `layout.switch` (#194): no arg cycles,
         // `:name` / `{args:{name}}` switches to that layout.
         "layout_switch" | "layout.switch" => match arg {
@@ -592,7 +596,7 @@ pub const CORE_PREFIX_SPECS: &[&str] = &[
     "prefix+5", "prefix+6", "prefix+7", "prefix+8",
     "prefix+9", "prefix+x", "prefix+shift+x", "prefix+v",
     "prefix+-", "prefix+i", "prefix+shift+r", "prefix+m",
-    "prefix+shift+l", "prefix+z",
+    "prefix+shift+l", "prefix+z", "prefix+r", "prefix+ctrl+r",
 ];
 
 /// Settings remap/disable value for a chord, accepting every
@@ -633,6 +637,12 @@ pub fn builtin_prefix_action(
     hotkeys_enabled: bool,
     remap: &std::collections::BTreeMap<String, String>,
 ) -> Option<Action> {
+    // prefix+ctrl+r = redraw (ctrl+l would steal program keys,
+    // prefix+l is focus-right, prefix+shift+r reloads config).
+    if chord.prefix && chord.ctrl && !chord.alt && !chord.cmd && !chord.shift
+        && chord.key == "r" {
+        return Some(Action::Redraw);
+    }
     if !chord.prefix || chord.ctrl || chord.alt || chord.cmd {
         return None;
     }
@@ -701,6 +711,7 @@ pub fn builtin_prefix_action(
         "esc" if !chord.shift => Some(Action::Unfocus),
         "enter" if !chord.shift => Some(Action::Focus),
         "r" if chord.shift => Some(Action::ReloadConfig),
+        "r" if !chord.shift => Some(Action::Refresh),
         k if !chord.shift
             && k.len() == 1
             && k.as_bytes()[0].is_ascii_digit()
