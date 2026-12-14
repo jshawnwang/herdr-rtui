@@ -563,6 +563,21 @@ def check_links():
            "; ".join(sorted(set(broken))[:8]) if broken
            else "all local links resolve")
 
+    # Account renamed shawn111 -> jshawnwang (2026-12-14): GitHub
+    # Pages URLs do not redirect after a username change, and the
+    # old repo redirect dies if the old name is claimed, so live
+    # docs must not carry the old owner name. Historical review
+    # records are deliberately not scanned.
+    stale_owner = [rel for rel in (
+        "README.md", "README.zh-TW.md", "docs/user-guide.md",
+        "docs/index.html", "docs/index.zh-TW.html",
+        "docs/gallery.html", "docs/try.html", "AGENTS.md",
+        "npm/README.md", "npm/package.json")
+        if "shawn111" in read(rel)]
+    report("PASS" if not stale_owner else "FAIL", "docs/owner-links",
+           f"old owner name in {stale_owner}" if stale_owner
+           else "live docs use jshawnwang, no shawn111")
+
 
 def check_gallery(mods):
     previews = {p.stem for p in (ROOT / "assets/gallery").glob("*.png")}
