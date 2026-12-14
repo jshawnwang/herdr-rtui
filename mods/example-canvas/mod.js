@@ -47,6 +47,6 @@ export default function render() {
       { type: "points", points: [[0.165, 0.77]], fg: "#ffc440" },
     ], { height: 9, title: " canvas scene " }),
     paragraph(`${clock}  ticks ${ticks}  line/circle/rect/points, braille 2x4 dots/cell`),
-    h_flex([button("Refresh (r)", "refresh"), button("Quit (Ctrl+B q)", "quit")], { gap: 2 }),
+    h_flex([button("Refresh (r)", "refresh"), button("Close", "close")], { gap: 2 }),
   ], { gap: 1 });
 }

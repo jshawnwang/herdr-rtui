@@ -23,6 +23,6 @@ export default function render() {
       text(`* ${a.title} — ${a.status}${a.focused ? " (selected)" : ""}`,
            { fg: dot[a.status] || t.muted })),
     paragraph(live() ? "live" : "demo: " + source(), { fg: t.muted }),
-    h_flex([button("Refresh (r)", "refresh"), button("Quit (Ctrl+B q)", "quit")], { gap: 2 }),
+    h_flex([button("Refresh (r)", "refresh"), button("Close", "close")], { gap: 2 }),
   ], { gap: 1 });
 }

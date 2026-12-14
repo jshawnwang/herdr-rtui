@@ -42,6 +42,6 @@ export default function render() {
     h_flex(cols.map(column), { gap: 1, weight: 9 }),
     paragraph("j/k moves the sidebar selection; cards follow agent status live.",
       { fg: t.muted }),
-    h_flex([button("Refresh (r)", "refresh"), button("Quit (Ctrl+B q)", "quit")], { gap: 2 }),
+    h_flex([button("Refresh (r)", "refresh"), button("Close", "close")], { gap: 2 }),
   ], { gap: 1 });
 }

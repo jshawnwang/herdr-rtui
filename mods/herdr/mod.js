@@ -28,7 +28,7 @@ export default function render() {
     h_flex([
       button("Refresh (r)", "refresh"),
       button("Report issue", "report_issue"),
-      button(`Quit (${p} q)`, "quit"),
+      button("Close", "close"),
     ], { gap: 1 }),
   ], { gap: 1 });
 }

@@ -44,7 +44,7 @@ export default function render() {
     h_flex([
       button("[ Start ]", "refresh", { weight: 2, bold: true, fg: BLACK, bg: GRAY }),
       button("Agents", "refresh", { weight: 2, fg: BLACK, bg: GRAY }),
-      button("Quit (Ctrl+B q)", "quit", { weight: 2, fg: BLACK, bg: GRAY }),
+      button("Close", "close", { weight: 2, fg: BLACK, bg: GRAY }),
       paragraph((live() ? "hc live" : source()) + " ", { fg: BLACK, bg: GRAY, weight: 4 }),
     ], { gap: 1 }),
     paragraph("no drivers were harmed. drag-select + copy still works (OSC 52).",

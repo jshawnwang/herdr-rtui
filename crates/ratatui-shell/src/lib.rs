@@ -776,6 +776,12 @@ pub enum HostEffect {
     /// Gesture-bound in JS like copy/open, so a timer, load,
     /// or render call can never quit the app under the user.
     Quit,
+    /// `cx.close()` from a click/hotkey handler: close THIS
+    /// mod only (dock pane or overlay), program keeps
+    /// running. Gesture-bound like `cx.quit()`. The host
+    /// knows which session queued it, so a mod can never
+    /// close another mod.
+    CloseSelf,
 }
 
 /// An async host request a mod queued (`herdr.hc(...)` /

@@ -400,7 +400,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `r` | Refresh snapshot + mod data |
 | `Esc` (sidebar) | Clear the machine/space filter; never quits (#151) |
 | `Ctrl+B` then `q` (`prefix+q`) | Quit (built-in essential, any focus; configured prefix honored, cannot be remapped/disabled/overridden away). Plain `q`, `Esc`, and `Ctrl+C` without a selection do not quit (#151) |
-| Mouse click | Focus the clicked pane; sidebar click also selects that terminal; mod buttons (`refresh`, `quit`, `.on_click`) still click |
+| Mouse click | Focus the clicked pane; sidebar click also selects that terminal; mod buttons (`refresh`, `close`, `quit`, `.on_click`) still click |
 | Mouse left-drag | Select text over the frame; copies on release (OSC 52) |
 | Mouse drag separator | Drag the sidebar/main border to resize the sidebar (16 cells minimum, at most half the frame width, leaving the main pane at least 20 cells when the frame allows); drag the mod dock separator to resize the dock. One cell of grab tolerance; release saves to settings.json (`sidebar_width` / per-mod `mod_sizes`) |
 | `[` / `]` | Narrow / widen the sidebar by 2 cells (saved) |
@@ -1015,12 +1015,15 @@ A plain JSON default export works too — and is the only form in
 `--no-default-features` builds, where imports report they need the
 quickjs feature.
 
-Buttons are mouse-clickable: host actions `refresh` and `quit`, plus
-mod-registered fluent `.on_click(fn)` handlers called with
-`(event, cx)`. Inside a click/hotkey handler, `cx.quit()` quits the
-TUI (gesture-bound like copy/open — a timer or render call cannot);
-gpui-style mods that also install in herdr-app should call it guarded
-(`if (cx.quit) cx.quit()`). A mod can also register named actions with
+Buttons are mouse-clickable: host actions `refresh`, `close`
+(close this mod only — dock pane or overlay, program keeps
+running) and `quit` (quit the TUI), plus mod-registered fluent
+`.on_click(fn)` handlers called with `(event, cx)`. Inside a
+click/hotkey handler, `cx.close()` closes the mod and `cx.quit()`
+quits the TUI (both gesture-bound like copy/open — a timer or
+render call cannot); gpui-style mods that also install in
+herdr-app should call them guarded (`if (cx.close) cx.close()`).
+Bundled mods use `Close`, not Quit — `Ctrl+B q` is the app quit. A mod can also register named actions with
 `action(name, fn)` from `"herdr"`; a `button(label, name)` click or
 a mod hotkey bound to `name` dispatches to `fn(event, cx)`. Mods
 register hotkeys with
@@ -1081,7 +1084,7 @@ herdr-app uses (`node:` spellings resolve to the same modules);
 Herdr-app-style mods run within honest limits: fluent chains
 (`v_flex().p(16).gap(12).child("text")`), `View` subclass with
 `init(props, cx)` / `render(cx)`, `cx.notify()` re-render,
-`cx.spawn`/`timer`/`sleep`, `cx.quit()` in click handlers,
+`cx.spawn`/`timer`/`sleep`, `cx.close()`/`cx.quit()` in click handlers,
 gpui-base components approximated,
 pixel→cell style mapping (~8 px/cell, hex colors on cells, semibold =
 bold). Unknown/GPU-only methods (hover, rounded, shadow, absolute,

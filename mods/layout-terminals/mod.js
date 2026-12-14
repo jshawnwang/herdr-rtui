@@ -47,6 +47,6 @@ export default function render() {
       { fg: t.muted }),
     ...(grid.length ? grid : [paragraph("no terminals yet — start one in hc", { fg: t.muted })]),
     div([pty_pane({ weight: 1 })], { title: " selected terminal ", padding: 0, weight: 5 }),
-    h_flex([button("Refresh (r)", "refresh"), button("Quit (Ctrl+B q)", "quit")], { gap: 2 }),
+    h_flex([button("Refresh (r)", "refresh"), button("Close", "close")], { gap: 2 }),
   ], { gap: 1 });
 }
