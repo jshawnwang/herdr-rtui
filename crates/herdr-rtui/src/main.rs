@@ -175,6 +175,10 @@ CONFIG:
   --padding <0|1|2> horizontal cells inside pane borders
                     (default 0, tight Zellij-style; 0 vertical,
                     0 outer margin); or "padding" in settings.json
+  --icons <set>     chrome status symbols: unicode (default,
+                    ● ○ ! × ?) or ascii (* o ! x ?) for
+                    fonts without the shapes; or "icons"
+                    in settings.json
   --no-tab-bar      hide the Zellij-style top tab bar
                     (or "show_tab_bar": false in settings.json)
   --no-status-bar   hide the bottom mode/help status bar
@@ -611,6 +615,10 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--padding" => {
                 a.overrides.padding =
                     Some(it.next().ok_or("--padding needs 0, 1 or 2")?);
+            }
+            "--icons" => {
+                a.overrides.icons =
+                    Some(it.next().ok_or("--icons needs unicode or ascii")?);
             }
             "--session" => {
                 a.overrides.session = Some(it.next().ok_or("--session needs a name")?);
@@ -1398,23 +1406,18 @@ impl App {
     /// key, status/detail, how many terminals it owns.
     fn machine_detail(&self, snap: &hc::Snapshot) -> Option<String> {
         let m = self.selected_machine_entry(snap)?;
-        let key = Self::machine_key(m);
-        let count = snap
-            .terminals
-            .iter()
-            .filter(|t| {
-                t.machine.as_deref() == Some(key.as_str())
-                    || t.address.starts_with(&format!("{key}/"))
-            })
-            .count();
-        let state = m.status.as_deref().unwrap_or(&m.detail);
+        let count = machine_terminal_count(snap, m);
+        let state = match machine_state(m) {
+            MachineState::Connected => "connected",
+            MachineState::Unreachable => "unreachable",
+            MachineState::Local => "local",
+            MachineState::Unknown => {
+                let raw = m.status.as_deref().unwrap_or(&m.detail);
+                if raw.is_empty() { "unknown" } else { raw }
+            }
+        };
         Some(format!(
-            "machine {key}{} · {count} terminal{}",
-            if state.is_empty() {
-                String::new()
-            } else {
-                format!(" ({state})")
-            },
+            "{state} \u{00b7} {count} terminal{}",
             if count == 1 { "" } else { "s" }
         ))
     }
@@ -3942,7 +3945,6 @@ fn spaces_of(snap: &hc::Snapshot) -> Vec<SpaceInfo> {
 /// hit-testing share this list so rows never drift apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidebarRow {
-    SpaceHeader,
     Space(usize),
     FilterHeader,
     Terminal(usize),
@@ -3951,14 +3953,12 @@ enum SidebarRow {
     Machine(usize),
     MachineEmpty,
     MachineDetail,
-    MachineActions,
 }
 
 fn sidebar_rows(snap: &hc::Snapshot, app: &App) -> Vec<SidebarRow> {
     let mut rows = Vec::new();
     // herdr-app left sidebar (#110): spaces with their
     // terminals nested under each, machines below.
-    rows.push(SidebarRow::SpaceHeader);
     if app.machine_filter && app.selected_machine.is_some() {
         rows.push(SidebarRow::FilterHeader);
     }
@@ -3975,16 +3975,16 @@ fn sidebar_rows(snap: &hc::Snapshot, app: &App) -> Vec<SidebarRow> {
         }
         rows.extend(nested.into_iter().map(SidebarRow::Terminal));
     }
-    rows.push(SidebarRow::MachineHeader);
     if snap.machines.is_empty() {
-        // hc reported none (common locally): say so instead
-        // of hiding the section Shawn expects on the left.
+        // hc reported none (common locally): one collapsed
+        // line instead of header + empty rows.
         rows.push(SidebarRow::MachineEmpty);
     } else {
+        rows.push(SidebarRow::MachineHeader);
         rows.extend((0..snap.machines.len()).map(SidebarRow::Machine));
         if app.selected_machine.is_some() {
+            // Detail only; action keys live in the status bar.
             rows.push(SidebarRow::MachineDetail);
-            rows.push(SidebarRow::MachineActions);
         }
     }
     rows
@@ -4171,6 +4171,247 @@ fn apply_resize_drag(
     }
 }
 
+
+/// One chrome status state. Normal state (live/working) is a
+/// single vivid symbol; abnormal state (demo/blocked/error)
+/// stays explicit. Shape always differs per state — color is
+/// energy/contrast, never the only signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StatusKind {
+    Live,
+    Working,
+    Blocked,
+    Idle,
+    Demo,
+    Error,
+    Unknown,
+}
+
+fn status_kind(status: Option<&str>) -> Option<StatusKind> {
+    match status {
+        None => None,
+        Some("working") => Some(StatusKind::Working),
+        Some("blocked") => Some(StatusKind::Blocked),
+        Some("idle" | "done" | "live" | "running") => Some(StatusKind::Idle),
+        Some("error" | "failed") => Some(StatusKind::Error),
+        Some(_) => Some(StatusKind::Unknown),
+    }
+}
+
+fn status_symbol(kind: StatusKind, icons: config::IconSet) -> &'static str {
+    use config::IconSet::{Ascii, Unicode};
+    match (kind, icons) {
+        (StatusKind::Live | StatusKind::Working, Unicode) => "\u{25cf}",
+        (StatusKind::Live | StatusKind::Working, Ascii) => "*",
+        (StatusKind::Idle | StatusKind::Demo, Unicode) => "\u{25cb}",
+        (StatusKind::Idle | StatusKind::Demo, Ascii) => "o",
+        (StatusKind::Blocked, _) => "!",
+        (StatusKind::Error, Unicode) => "\u{00d7}",
+        (StatusKind::Error, Ascii) => "x",
+        (StatusKind::Unknown, _) => "?",
+    }
+}
+
+/// Vivid semantic symbol colors (dark/light variants): the
+/// bundled accents are muted blue-grey, so live/working use a
+/// success green to read alive against dim idle/demo. None =
+/// palette dim. Contrast vs every bundled theme is asserted
+/// in tests; whole theme palettes are untouched.
+fn status_color_hex(kind: StatusKind, light: bool) -> Option<&'static str> {
+    match (kind, light) {
+        (StatusKind::Live | StatusKind::Working, false) => Some("#3ddc84"),
+        (StatusKind::Live | StatusKind::Working, true) => Some("#0a7d33"),
+        (StatusKind::Blocked, false) => Some("#ffb020"),
+        (StatusKind::Blocked, true) => Some("#9a6200"),
+        (StatusKind::Error, false) => Some("#ff5c5c"),
+        (StatusKind::Error, true) => Some("#c81e1e"),
+        (StatusKind::Idle | StatusKind::Demo | StatusKind::Unknown, _) => None,
+    }
+}
+
+fn palette_is_light(cfg: &config::Config) -> bool {
+    // Relative luminance of the theme background.
+    let bg = &cfg.palette.background;
+    if !config::valid_hex_color(bg) {
+        return false;
+    }
+    let v = u32::from_str_radix(&bg[1..], 16).unwrap_or(0);
+    let lin = |c: u32| {
+        let c = c as f32 / 255.0;
+        if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(v >> 16 & 255) + 0.7152 * lin(v >> 8 & 255) + 0.0722 * lin(v & 255) > 0.5
+}
+
+fn status_style(kind: StatusKind, cfg: &config::Config) -> Style {
+    match status_color_hex(kind, palette_is_light(cfg)) {
+        Some(hex) => Style::default().fg(color(hex)).add_modifier(Modifier::BOLD),
+        None => Style::default().fg(color(&cfg.palette.dim)),
+    }
+}
+
+fn status_span(kind: StatusKind, cfg: &config::Config) -> Span<'static> {
+    Span::styled(status_symbol(kind, cfg.icons), status_style(kind, cfg))
+}
+
+/// Sidebar row with a colored status symbol: prefix + symbol
+/// + ellipsized rest, total never over `width` cells, so a
+/// long label can hide neither the symbol nor the border.
+fn sidebar_status_line(
+    prefix: &str,
+    kind: Option<StatusKind>,
+    rest: &str,
+    width: usize,
+    style: Style,
+    cfg: &config::Config,
+) -> Line<'static> {
+    let Some(kind) = kind else {
+        let text = ellipsize(&format!("{prefix}{rest}"), width);
+        // Selected row: highlight fills the full inner width
+        // (no > marker; fill + bold is the cue).
+        let text = if style.bg.is_some() {
+            format!("{text:<width$}", width = width)
+        } else {
+            text
+        };
+        return Line::from(Span::styled(text, style));
+    };
+    let budget = width.saturating_sub(display_width(prefix) + 2);
+    let mut sym = status_span(kind, cfg);
+    if let Some(bg) = style.bg {
+        sym.style = sym.style.bg(bg);
+    }
+    let mut spans = vec![
+        Span::styled(prefix.to_string(), style),
+        sym,
+        Span::styled(format!(" {}", ellipsize(rest, budget)), style),
+    ];
+    if let Some(bg) = style.bg {
+        let used: usize = spans.iter().map(|sp| display_width(&sp.content)).sum();
+        if used < width {
+            spans.push(Span::styled(
+                " ".repeat(width - used),
+                Style::default().bg(bg),
+            ));
+        }
+    }
+    Line::from(spans)
+}
+
+/// Machine reachability for the `@` host marker. Machines are
+/// neutral/state-colored only — no per-machine hue, so they
+/// never fight the space identity color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MachineState {
+    Connected,
+    Unreachable,
+    Unknown,
+    Local,
+}
+
+fn machine_state(m: &hc::Entry) -> MachineState {
+    let text = format!(
+        "{} {}",
+        m.status.as_deref().unwrap_or_default(),
+        m.detail
+    )
+    .to_ascii_lowercase();
+    if m.label == "this machine"
+        || m.label == "local"
+        || text.split_whitespace().any(|w| w == "local")
+    {
+        MachineState::Local
+    } else if text.contains("unreachable")
+        || text.contains("offline")
+        || text.contains("disconnected")
+    {
+        MachineState::Unreachable
+    } else if text.contains("connected")
+        || text.contains("online")
+        || text.contains("reachable")
+        || text.contains("live")
+    {
+        MachineState::Connected
+    } else {
+        MachineState::Unknown
+    }
+}
+
+fn machine_terminal_count(snap: &hc::Snapshot, m: &hc::Entry) -> usize {
+    let key = App::machine_key(m);
+    let local = machine_state(m) == MachineState::Local;
+    snap.terminals
+        .iter()
+        .filter(|t| {
+            t.machine.as_deref() == Some(key.as_str())
+                || (!key.is_empty() && t.address.starts_with(&format!("{key}/")))
+                || (local && t.machine.is_none())
+        })
+        .count()
+}
+
+/// `@ name (count)` (+ dim `(local)`), ellipsized to budget.
+/// `@` is ASCII-safe in both icon sets; its color is state:
+/// green connected/local, warning unreachable, dim unknown.
+fn machine_row_line(
+    marker: &str,
+    m: &hc::Entry,
+    count: usize,
+    width: usize,
+    style: Style,
+    cfg: &config::Config,
+) -> Line<'static> {
+    let state = machine_state(m);
+    let at_style = match state {
+        MachineState::Connected | MachineState::Local => {
+            status_style(StatusKind::Live, cfg)
+        }
+        MachineState::Unreachable => status_style(StatusKind::Blocked, cfg),
+        MachineState::Unknown => Style::default().fg(color(&cfg.palette.dim)),
+    };
+    let mut at = Span::styled("@", at_style);
+    if let Some(bg) = style.bg {
+        at.style = at.style.bg(bg);
+    }
+    let local_suffix = if state == MachineState::Local && m.label != "this machine" {
+        " (local)"
+    } else {
+        ""
+    };
+    let name_style = if state == MachineState::Unreachable && style.bg.is_none() {
+        Style::default().fg(color(&cfg.palette.dim))
+    } else {
+        style
+    };
+    let budget = width
+        .saturating_sub(display_width(marker) + 2 + display_width(local_suffix));
+    let mut spans = vec![
+        Span::styled(marker.to_string(), style),
+        at,
+        Span::styled(
+            format!(" {}", ellipsize(&format!("{} ({count})", m.label), budget)),
+            name_style,
+        ),
+    ];
+    if !local_suffix.is_empty() {
+        let mut dim = Style::default().fg(color(&cfg.palette.dim));
+        if let Some(bg) = style.bg {
+            dim = dim.bg(bg);
+        }
+        spans.push(Span::styled(local_suffix, dim));
+    }
+    if let Some(bg) = style.bg {
+        let used: usize = spans.iter().map(|sp| display_width(&sp.content)).sum();
+        if used < width {
+            spans.push(Span::styled(
+                " ".repeat(width - used),
+                Style::default().bg(bg),
+            ));
+        }
+    }
+    Line::from(spans)
+}
+
 /// Tab labels (#97): `╭ 1 main ╮` active, `  2 shell4  `
 /// inactive — same width either way so click regions are
 /// stable. Names ellipsized; numbering matches prefix+1..9.
@@ -4198,7 +4439,7 @@ fn tab_regions(width: u16, app: &App, right_len: usize) -> Vec<(u16, u16, usize)
     let avail_end = (width as usize).saturating_sub(right_len + 1);
     let mut start = 0usize;
     let total_from = |from: usize| -> usize {
-        13 + labels[from..].iter().map(|l| l.chars().count() + 1).sum::<usize>()
+        13 + labels[from..].iter().map(|l| display_width(l) + 1).sum::<usize>()
     };
     while start < app.active_tab && total_from(start) > avail_end {
         start += 1;
@@ -4206,7 +4447,7 @@ fn tab_regions(width: u16, app: &App, right_len: usize) -> Vec<(u16, u16, usize)
     let mut regions = Vec::new();
     let mut x = 13usize;
     for (i, label) in labels.iter().enumerate().skip(start) {
-        let w = label.chars().count();
+        let w = display_width(label);
         if x + w > avail_end && i != app.active_tab {
             break;
         }
@@ -4230,23 +4471,41 @@ fn tab_at(width: u16, app: &App, right_len: usize, x: u16) -> Option<usize> {
 /// built-in `prefix+i` / `--report-issue`: copy the prefilled
 /// issue URL + open it; nothing is sent automatically.
 const REPORT_ISSUE_BUTTON: &str = "[ Report issue ]";
+const REPORT_ISSUE_BUTTON_COMPACT: &str = "[report]";
 
-fn tab_bar_right(snap: &hc::Snapshot) -> &'static str {
-    if snap.live {
-        "\u{25cf} hc live "
-    } else if snap.hc_missing {
-        "\u{25cb} demo \u{2014} hc not found "
+/// Full button on wide terminals, compact below 100 cols so
+/// tabs keep their space; same click target either way.
+fn report_issue_button(width: u16) -> &'static str {
+    if width >= 100 {
+        REPORT_ISSUE_BUTTON
     } else {
-        "\u{25cb} demo "
+        REPORT_ISSUE_BUTTON_COMPACT
+    }
+}
+
+/// Right-end state marker: live is the expected default, so a
+/// single vivid symbol; demo / no-hc are abnormal and keep
+/// their word so demo never looks real.
+fn tab_bar_right(snap: &hc::Snapshot, cfg: &config::Config) -> String {
+    if snap.live {
+        format!("{} ", status_symbol(StatusKind::Live, cfg.icons))
+    } else if snap.hc_missing {
+        format!("{} no hc ", status_symbol(StatusKind::Demo, cfg.icons))
+    } else {
+        format!("{} demo ", status_symbol(StatusKind::Demo, cfg.icons))
     }
 }
 
 /// Column span of the report-issue button: left of the
 /// live/demo marker with a one-cell gap. `None` on narrow
 /// terminals where it would crowd out brand + tabs.
-fn report_issue_button_region(width: u16, snap: &hc::Snapshot) -> Option<(u16, u16)> {
-    let right_len = tab_bar_right(snap).chars().count();
-    let btn_len = REPORT_ISSUE_BUTTON.chars().count();
+fn report_issue_button_region(
+    width: u16,
+    snap: &hc::Snapshot,
+    cfg: &config::Config,
+) -> Option<(u16, u16)> {
+    let right_len = display_width(&tab_bar_right(snap, cfg));
+    let btn_len = display_width(report_issue_button(width));
     let end = (width as usize).checked_sub(right_len + 1)?;
     let start = end.checked_sub(btn_len)?;
     // Keep brand (13 cells) + at least one tab clear.
@@ -4257,9 +4516,9 @@ fn report_issue_button_region(width: u16, snap: &hc::Snapshot) -> Option<(u16, u
 /// + live/demo marker. Draw and tab click share this so a
 /// tab can never hide under (or be clicked through) the
 /// button.
-fn tab_bar_right_len(width: u16, snap: &hc::Snapshot) -> usize {
-    tab_bar_right(snap).chars().count()
-        + report_issue_button_region(width, snap)
+fn tab_bar_right_len(width: u16, snap: &hc::Snapshot, cfg: &config::Config) -> usize {
+    display_width(&tab_bar_right(snap, cfg))
+        + report_issue_button_region(width, snap, cfg)
             .map_or(0, |(a, b)| (b - a) as usize + 1)
 }
 
@@ -4272,7 +4531,7 @@ fn report_issue_button_at(
 ) -> bool {
     cfg.show_tab_bar
         && y == 0
-        && report_issue_button_region(width, snap)
+        && report_issue_button_region(width, snap, cfg)
             .is_some_and(|(a, b)| x >= a && x < b)
 }
 
@@ -4294,9 +4553,9 @@ fn draw_tab_bar(
     let chrome = color(&cfg.palette.chrome);
     let accent = color(&cfg.palette.accent);
     let dim = Style::default().fg(color(&cfg.palette.dim)).bg(chrome);
-    let right = tab_bar_right(snap);
-    let button = report_issue_button_region(area.width, snap);
-    let right_len = tab_bar_right_len(area.width, snap);
+    let right = tab_bar_right(snap, cfg);
+    let button = report_issue_button_region(area.width, snap, cfg);
+    let right_len = tab_bar_right_len(area.width, snap, cfg);
     let labels = tab_labels(app);
     let regions = tab_regions(area.width, app, right_len);
     let mut spans = vec![Span::styled(
@@ -4326,24 +4585,24 @@ fn draw_tab_bar(
         } else {
             spans.push(Span::styled(label.clone(), dim));
         }
-        used += label.chars().count();
+        used += display_width(label);
     }
     let pad = (area.width as usize).saturating_sub(used + right_len);
     spans.push(Span::styled(" ".repeat(pad), Style::default().bg(chrome)));
     if button.is_some() {
         spans.push(Span::styled(
-            REPORT_ISSUE_BUTTON,
+            report_issue_button(area.width),
             Style::default().fg(accent).bg(chrome).add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::styled(" ", Style::default().bg(chrome)));
     }
+    let kind = if snap.live { StatusKind::Live } else { StatusKind::Demo };
+    let mut sym = status_span(kind, cfg);
+    sym.style = sym.style.bg(chrome);
+    spans.push(sym);
     spans.push(Span::styled(
-        right,
-        if snap.live {
-            Style::default().fg(accent).bg(chrome).add_modifier(Modifier::BOLD)
-        } else {
-            dim
-        },
+        right.chars().skip(1).collect::<String>(),
+        dim,
     ));
     f.render_widget(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(chrome)),
@@ -4716,6 +4975,31 @@ fn status_line_segments(
     } else {
         vec![(mode, 0), (hints, 1), (count, 1), (detail, 2)]
     }
+}
+
+/// Fit status segments into `width` cells in priority order:
+/// whole segments while they fit, the next ellipsized with …
+/// if at least 8 cells remain, the rest dropped. The bar
+/// never truncates mid-chord against the edge.
+fn fit_status_segments(
+    segments: Vec<(String, u8)>,
+    width: usize,
+) -> Vec<(String, u8)> {
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    for (text, kind) in segments {
+        let w = display_width(&text);
+        if used + w <= width {
+            used += w;
+            out.push((text, kind));
+        } else if width.saturating_sub(used) >= 8 {
+            out.push((ellipsize(&text, width - used), kind));
+            break;
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 /// One built-in shortcut in the help table: chord spec (for
@@ -5122,41 +5406,32 @@ fn draw(
     )
         .into_iter()
         .map(|row| match row {
-            SidebarRow::SpaceHeader => Line::from(Span::styled(
-                ellipsize("— spaces (s/click) —", sidebar_text_width),
-                dim_style,
-            )),
             SidebarRow::Space(i) => {
                 let spaces = app.spaces(snap);
                 let sp = &spaces[i];
                 let active = app.shown_space(snap).as_deref() == Some(sp.name.as_str());
-                let marker = if active { ">" } else { " " };
-                // Compact status symbol so name + count fit
-                // the 22-cell sidebar: ! blocked, ● working,
-                // ○ idle/other.
-                let badge = match sp.status.as_deref() {
-                    Some("blocked") => "! ",
-                    Some("working") => "\u{25cf} ",
-                    Some(_) => "\u{25cb} ",
-                    None => "",
-                };
+                // Active space: accent + bold, no fill — the
+                // fill is reserved for the selected row.
                 let style = if active {
-                    sel_style
+                    Style::default()
+                        .fg(color(&cfg.palette.accent))
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(color(&cfg.palette.foreground))
                 };
-                Line::from(Span::styled(
-                    ellipsize(
-                        &format!("{marker}{badge}{} ({})", sp.name, sp.terminals),
-                        sidebar_text_width,
-                    ),
+                sidebar_status_line(
+                    "",
+                    status_kind(sp.status.as_deref()),
+                    &format!("{} ({})", sp.name, sp.terminals),
+                    sidebar_text_width,
                     style,
-                ))
+                    cfg,
+                )
             }
             SidebarRow::FilterHeader => Line::from(Span::styled(
                 ellipsize(
                     &format!(
-                        "— filter: {} (f clear) —",
+                        "filter: {}",
                         app.selected_machine_key(snap).unwrap_or_default()
                     ),
                     sidebar_text_width,
@@ -5164,19 +5439,22 @@ fn draw(
                 dim_style,
             )),
             SidebarRow::EmptyFilter => Line::from(Span::styled(
-                ellipsize("    (no terminals here)", sidebar_text_width),
+                ellipsize("    (no terminals)", sidebar_text_width),
                 dim_style,
             )),
             SidebarRow::Terminal(i) => {
                 let t = &snap.terminals[i];
-                let marker = if i == app.selected { ">" } else { " " };
-                let badge = t
-                    .status
-                    .as_deref()
-                    .map(|st| format!("[{st}] "))
-                    .unwrap_or_default();
+                // Detail that just restates the status word
+                // ("working (demo)") is dropped — the symbol
+                // already says it, the label keeps the cells.
+                let detail_restates_status = t.status.as_deref().is_some_and(|st| {
+                    t.detail == st
+                        || t.detail.starts_with(&format!("{st} "))
+                        || t.detail.starts_with(&format!("{st}("))
+                });
                 let detail = if t.detail.is_empty()
-                    || t.status.as_deref() == Some(t.detail.as_str())
+                    || detail_restates_status
+                    || t.machine.as_deref() == Some(t.detail.as_str())
                 {
                     String::new()
                 } else {
@@ -5187,49 +5465,56 @@ fn draw(
                 } else {
                     Style::default().fg(color(&cfg.palette.foreground))
                 };
-                Line::from(Span::styled(
-                    ellipsize(
-                        &format!("  {marker}{badge}{}{detail}", t.label),
-                        sidebar_text_width,
+                // Symbol, not [status] text: the label keeps
+                // the cells the word used to eat.
+                sidebar_status_line(
+                    "  ",
+                    status_kind(t.status.as_deref()),
+                    &format!(
+                        "{}{detail}{}",
+                        t.label,
+                        // Remote owner suffix only when it
+                        // disambiguates (>1 machine).
+                        match &t.machine {
+                            Some(m) if snap.machines.len() > 1 => {
+                                format!(" @{m}")
+                            }
+                            _ => String::new(),
+                        }
                     ),
+                    sidebar_text_width,
                     style,
-                ))
+                    cfg,
+                )
             }
             SidebarRow::MachineHeader => Line::from(Span::styled(
-                ellipsize("— machines (m/click) —", sidebar_text_width),
+                ellipsize("machines", sidebar_text_width),
                 dim_style,
             )),
             SidebarRow::MachineEmpty => Line::from(Span::styled(
-                ellipsize("  (none reported by hc)", sidebar_text_width),
+                ellipsize("machines \u{2014} none", sidebar_text_width),
                 dim_style,
             )),
             SidebarRow::Machine(i) => {
                 let m = &snap.machines[i];
                 let selected = app.selected_machine == Some(i);
-                let marker = if selected { ">" } else { " " };
                 let style = if selected {
                     sel_style
                 } else {
                     Style::default().fg(color(&cfg.palette.foreground))
                 };
-                Line::from(Span::styled(
-                    ellipsize(
-                        &format!("{marker}{} {}", m.label, m.detail),
-                        sidebar_text_width,
-                    ),
+                machine_row_line(
+                    "",
+                    m,
+                    machine_terminal_count(snap, m),
+                    sidebar_text_width,
                     style,
-                ))
+                    cfg,
+                )
             }
             SidebarRow::MachineDetail => Line::from(Span::styled(
                 ellipsize(
                     &format!("  {}", app.machine_detail(snap).unwrap_or_default()),
-                    sidebar_text_width,
-                ),
-                dim_style,
-            )),
-            SidebarRow::MachineActions => Line::from(Span::styled(
-                ellipsize(
-                    "  Enter new · y copy · f filter · i invite",
                     sidebar_text_width,
                 ),
                 dim_style,
@@ -5250,11 +5535,9 @@ fn draw(
             // Focus is the status pill + border accent; the
             // title stays short enough for the 22-cell sidebar.
             if snap.live {
-                "spaces (hc)"
-            } else if snap.hc_missing {
-                "spaces (DEMO: no hc)"
+                "spaces"
             } else {
-                "spaces (DEMO)"
+                "spaces \u{00b7} demo"
             },
             app.focus_pane == FocusPane::Sidebar,
         )
@@ -5283,7 +5566,10 @@ fn draw(
     if mod_area.width > 0 && mod_area.height > 0 {
         let main_block = pane
             .block(
-                &format!("mod: {}", mod_short_name(&watcher.path)),
+                &ellipsize(
+                    &format!("mod: {}", mod_short_name(&watcher.path)),
+                    (mod_area.width as usize).saturating_sub(4),
+                ),
                 app.focus_pane == FocusPane::Mod
                     || (app.focused() && geo.output.is_none()),
             )
@@ -5326,40 +5612,46 @@ fn draw(
         for (area, term_idx) in panes {
             let term = term_idx.and_then(|i| snap.terminals.get(i));
             let is_selected = term_idx == Some(app.selected);
-            // #90: demo must not look like a real shell —
-            // say so in the title, not only in the status bar.
-            // #74: agent status + read failure ride the title,
-            // so a stale-but-kept screen is labelled as such.
-            let status_suffix = term
-                .and_then(|t| t.status.as_deref())
-                .map(|st| format!(" [{st}]"))
-                .unwrap_or_default();
-            let read_suffix = if term.is_some_and(|t| t.read_error.is_some()) {
-                " [read failed \u{2014} last good shown]"
+            // Title: label + colored status symbol (+ demo
+            // word when demo, #90; + compact read-failed
+            // marker, #74). No prefix/hint phrases — focus is
+            // the border accent + cursor + status pill. The
+            // label ellipsizes to the pane budget so the title
+            // never jams mid-phrase into the border.
+            let kind = term.and_then(|t| status_kind(t.status.as_deref()));
+            let read_failed = term.is_some_and(|t| t.read_error.is_some());
+            let demo_suffix = if snap.live { "" } else { " \u{00b7} demo" };
+            let read_suffix = if read_failed {
+                format!(" {} read", status_symbol(StatusKind::Error, cfg.icons))
             } else {
-                ""
+                String::new()
             };
-            // Narrow split panes drop the prefix so the
-            // status + hint still fit (#74).
-            let prefix = if area.width < 50 { "" } else { "terminal: " };
-            let title = match term {
-                Some(t) if is_selected && app.focused() && !snap.live => {
-                    format!("{prefix}{}{status_suffix} [typing here \u{2014} demo, no shell]{read_suffix}", t.label)
-                }
-                Some(t) if is_selected && app.focused() => {
-                    format!("{prefix}{}{status_suffix} [typing here]{read_suffix}", t.label)
-                }
-                Some(t) if is_selected && !snap.live => {
-                    format!("{prefix}{}{status_suffix} \u{2014} click to type (demo, no shell){read_suffix}", t.label)
-                }
-                Some(t) if is_selected => {
-                    format!("{prefix}{}{status_suffix} \u{2014} click to type here{read_suffix}", t.label)
-                }
-                Some(t) => format!("{prefix}{}{status_suffix} \u{2014} click to select{read_suffix}", t.label),
-                None => "terminal".to_string(),
-            };
+            let suffix_w = kind.map_or(0, |_| 2)
+                + display_width(demo_suffix)
+                + display_width(&read_suffix);
+            let budget = (area.width as usize)
+                .saturating_sub(4)
+                .saturating_sub(suffix_w);
+            let label = term.map_or("terminal", |t| t.label.as_str());
+            let mut title_spans = vec![Span::raw(ellipsize(label, budget))];
+            if let Some(kind) = kind {
+                title_spans.push(Span::raw(" "));
+                title_spans.push(status_span(kind, cfg));
+            }
+            if !demo_suffix.is_empty() {
+                title_spans.push(Span::styled(
+                    demo_suffix,
+                    Style::default().fg(color(&cfg.palette.dim)),
+                ));
+            }
+            if !read_suffix.is_empty() {
+                title_spans.push(Span::styled(
+                    read_suffix,
+                    status_style(StatusKind::Error, cfg),
+                ));
+            }
             let block = pane
-                .block(&title, is_selected && app.focused())
+                .block_line(Line::from(title_spans), is_selected && app.focused())
                 .style(Style::default().fg(color(&cfg.palette.foreground)).bg(color(&cfg.palette.background)));
             let inner = block.inner(area);
             f.render_widget(block, area);
@@ -5483,7 +5775,41 @@ fn draw(
         // hard-coded Ctrl+B, never vim mode labels.
         let chrome = color(&cfg.palette.chrome);
         let pretty = prefix_label(&cfg.prefix);
-        let (mode, hints): (String, String) = if app.locked {
+        // Short hint variants below 100 cols so hints + count
+        // fit whole at 60/80 instead of truncating mid-chord.
+        let narrow = geo.status_bar.width < 100;
+        let (mode, hints): (String, String) = if app.locked && narrow {
+            ("Locked ".into(), format!(" {pretty} g unlock "))
+        } else if app.prefix_pending && narrow {
+            ("Prefix\u{2026} ".into(), " one key \u{00b7} Esc \u{00b7} ? help \u{00b7} q quit ".into())
+        } else if app.picker.is_some() && narrow {
+            ("Overlay ".into(), " j/k \u{00b7} Enter \u{00b7} Esc ".into())
+        } else if app.focused() && narrow {
+            (
+                "Pane ".into(),
+                if snap.live {
+                    format!(" Enter send \u{00b7} {pretty} ? help ")
+                } else {
+                    format!(" Enter echo (demo) \u{00b7} {pretty} ? help ")
+                },
+            )
+        } else if app.focus_pane == FocusPane::Mod && narrow && !app.locked && !app.prefix_pending {
+            ("Mod ".into(), format!(" Tab Pane \u{00b7} {pretty} hjkl \u{00b7} {pretty} ? "))
+        } else if narrow && !app.locked && !app.prefix_pending && app.picker.is_none()
+            && overlays.top_modal().is_none() && app.help.is_none() && !app.focused()
+        {
+            (
+                "Sidebar ".into(),
+                if app.selected_machine.is_some() {
+                    " j/k \u{00b7} Enter new \u{00b7} y \u{00b7} f \u{00b7} m ".to_string()
+                } else {
+                    format!(
+                        " Tab {} \u{00b7} j/k \u{00b7} Enter \u{00b7} {pretty} ? ",
+                        if layout.mod_shown() { "Mod" } else { "Pane" }
+                    )
+                },
+            )
+        } else if app.locked {
             (
                 "Locked ".into(),
                 format!(" keys reserved for program · {pretty} g unlock "),
@@ -5568,7 +5894,10 @@ fn draw(
             if snap.terminals.len() == 1 { "" } else { "s" }
         );
         let line = Line::from(
-            status_line_segments(mode, hints, count, detail, last_action.is_some())
+            fit_status_segments(
+                status_line_segments(mode, hints, count, detail, last_action.is_some()),
+                geo.status_bar.width as usize,
+            )
                 .into_iter()
                 .map(|(text, kind)| {
                     let style = match kind {
@@ -8187,7 +8516,7 @@ report_issue_effects(&args, &snap),
                                         && tab_at(
                                             frame.width,
                                             &app,
-                                            tab_bar_right_len(frame.width, &snap),
+                                            tab_bar_right_len(frame.width, &snap, &args.cfg),
                                             mouse.column,
                                         )
                                         .is_some_and(|i| app.switch_tab(i, &snap))
@@ -9094,7 +9423,7 @@ mod tests {
         assert_eq!(app.selected_machine_key(&snap).as_deref(), Some("box"));
         assert_eq!(
             app.machine_detail(&snap).as_deref(),
-            Some("machine box (connected) \u{b7} 1 terminal")
+            Some("connected \u{b7} 1 terminal")
         );
         // Filter: only box's terminal; j/k stay inside it.
         app.machine_filter = true;
@@ -9105,7 +9434,6 @@ mod tests {
         app.select_visible(&snap, true);
         assert_eq!(app.selected, 1, "clamps inside filter");
         let rows = sidebar_rows(&snap, &app);
-        assert_eq!(rows[0], SidebarRow::SpaceHeader);
         assert!(rows.contains(&SidebarRow::FilterHeader));
         assert!(rows.contains(&SidebarRow::Terminal(1)));
         assert!(!rows.contains(&SidebarRow::Terminal(0)));
@@ -9137,12 +9465,10 @@ mod tests {
         assert_eq!(app.visible_terminals(&snap), vec![0, 1, 2]);
         assert_eq!(app.shown_space(&snap).as_deref(), Some("herdr-rtui"));
         let rows = sidebar_rows(&snap, &app);
-        assert_eq!(rows[0], SidebarRow::SpaceHeader);
-        assert_eq!(rows[1], SidebarRow::Space(0));
+        assert_eq!(rows[0], SidebarRow::Space(0));
         assert_eq!(
-            rows[..6],
+            rows[..5],
             [
-                SidebarRow::SpaceHeader,
                 SidebarRow::Space(0),
                 SidebarRow::Terminal(0),
                 SidebarRow::Terminal(1),
@@ -9956,9 +10282,9 @@ mod tests {
         // main height. Input directly under the demo output
         // lines, no blank gap (#58).
         assert!(!text.contains("mod:"), "no mod pane by default:\n{text}");
-        assert!(lines[1].contains("terminal: t1"), "terminal title row 1: {}", lines[1]);
+        assert!(lines[1].contains("t1 claude \u{25cf} \u{00b7} demo"), "terminal title row 1: {}", lines[1]);
         // #90: demo title + prompt are labelled no-shell/echo.
-        assert!(lines[1].contains("demo, no shell"), "demo title: {}", lines[1]);
+        assert!(!lines[1].contains("typing here"), "no hint phrase in title: {}", lines[1]);
         assert!(lines[20].contains("not sent anywhere"), "last output: {}", lines[20]);
         assert!(lines[21].contains("demo$ ls"), "labelled demo prompt under output: {}", lines[21]);
         assert!(!lines[27].contains("$ ls"), "not at pane bottom: {}", lines[27]);
@@ -9988,7 +10314,7 @@ mod tests {
             ..config::Config::default()
         };
         let text = draw_text(&cfg, &App::default());
-        assert!(text.contains("Sidebar") && text.contains("spaces (DEMO)"), "{text}");
+        assert!(text.contains("Sidebar") && text.contains("spaces \u{00b7} demo"), "{text}");
         assert!(!text.contains('┬') && !text.contains('├'), "{text}");
         // Sidebar hidden (show_sidebar false / Ctrl+B b):
         // no spaces/machines column, main pane takes the
@@ -9999,28 +10325,31 @@ mod tests {
             ..config::Config::default()
         };
         let text = draw_text(&cfg, &App::default());
-        assert!(!text.contains("spaces (DEMO)"), "sidebar hidden:\n{text}");
+        assert!(!text.contains("spaces \u{00b7} demo"), "sidebar hidden:\n{text}");
         assert!(!text.contains("machines"), "sidebar hidden:\n{text}");
         assert!(
             text.lines().nth(1).unwrap().starts_with('╭'),
             "main pane full width: {}",
             text.lines().nth(1).unwrap()
         );
-        assert!(text.contains("terminal: t1"), "{text}");
+        assert!(text.contains("t1 claude"), "{text}");
     }
 
     #[test]
     fn report_issue_button_default_chrome() {
         let snap = hc::demo_snapshot("demo data (--demo)");
         let cfg = config::Config::default();
-        let (a, b) = report_issue_button_region(100, &snap).unwrap();
+        let (a, b) = report_issue_button_region(100, &snap, &cfg).unwrap();
         assert_eq!((b - a) as usize, REPORT_ISSUE_BUTTON.chars().count());
         assert!(report_issue_button_at(&cfg, &snap, 100, a, 0));
         assert!(report_issue_button_at(&cfg, &snap, 100, b - 1, 0));
         assert!(!report_issue_button_at(&cfg, &snap, 100, b, 0), "gap/marker");
         assert!(!report_issue_button_at(&cfg, &snap, 100, a, 1), "tab row only");
-        // Narrow terminal: omitted rather than overlapping.
-        assert_eq!(report_issue_button_region(40, &snap), None);
+        // Narrow: compact [report] still fits at 40 cols;
+        // very narrow: omitted rather than overlapping.
+        let (a40, b40) = report_issue_button_region(40, &snap, &cfg).unwrap();
+        assert_eq!((b40 - a40) as usize, REPORT_ISSUE_BUTTON_COMPACT.len());
+        assert_eq!(report_issue_button_region(32, &snap, &cfg), None);
         // Tab bar hidden by config: no phantom click target
         // (prefix+i / --report-issue still work).
         let cfg = config::Config { show_tab_bar: false, ..cfg };
@@ -10422,8 +10751,8 @@ mod tests {
             .map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect::<Vec<_>>().join("\n");
         assert!(text.contains("t1 claude"), "first pane:\n{text}");
-        assert!(text.contains("click to select"), "other pane hint:\n{text}");
-        assert!(text.contains("typing here"), "new pane focused:\n{text}");
+        assert!(!text.contains("click to select"), "no hint phrases in titles:\n{text}");
+        assert!(!text.contains("typing here"), "no hint phrases in titles:\n{text}");
         assert!(!text.contains("type command"), "no placeholder:\n{text}");
     }
 
@@ -10781,6 +11110,184 @@ mod tests {
                 status.contains(&hint),
                 "full hint at {width} cols, status: {status}"
             );
+        }
+    }
+
+    #[test]
+    fn status_symbols_both_sets_and_vivid_colors() {
+        use config::IconSet::{Ascii, Unicode};
+        let kinds = [
+            (StatusKind::Live, "●", "*"),
+            (StatusKind::Working, "●", "*"),
+            (StatusKind::Idle, "○", "o"),
+            (StatusKind::Demo, "○", "o"),
+            (StatusKind::Blocked, "!", "!"),
+            (StatusKind::Error, "×", "x"),
+            (StatusKind::Unknown, "?", "?"),
+        ];
+        for (kind, uni, asc) in kinds {
+            assert_eq!(status_symbol(kind, Unicode), uni, "{kind:?}");
+            assert_eq!(status_symbol(kind, Ascii), asc, "{kind:?}");
+        }
+        assert_eq!(status_kind(Some("working")), Some(StatusKind::Working));
+        assert_eq!(status_kind(Some("blocked")), Some(StatusKind::Blocked));
+        assert_eq!(status_kind(Some("idle")), Some(StatusKind::Idle));
+        assert_eq!(status_kind(Some("weird")), Some(StatusKind::Unknown));
+        assert_eq!(status_kind(None), None);
+        // Vivid state colors keep >=3:1 contrast against the
+        // background and chrome of every bundled theme; idle
+        // stays dim (energy contrast reads as state).
+        let lum = |hex: &str| {
+            let v = u32::from_str_radix(&hex[1..], 16).unwrap();
+            let lin = |c: u32| {
+                let c = c as f32 / 255.0;
+                if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * lin(v >> 16 & 255) + 0.7152 * lin(v >> 8 & 255) + 0.0722 * lin(v & 255)
+        };
+        for theme in ["graphite", "ink", "moss", "paper"] {
+            let palette = config::preset_palette(theme).unwrap();
+            let cfg = config::Config { palette: palette.clone(), ..Default::default() };
+            let light = palette_is_light(&cfg);
+            assert_eq!(light, theme == "paper", "{theme}");
+            for kind in [StatusKind::Live, StatusKind::Blocked, StatusKind::Error] {
+                let fg = lum(status_color_hex(kind, light).unwrap());
+                for bg_hex in [&palette.background, &palette.chrome] {
+                    let bg = lum(bg_hex);
+                    let ratio = (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+                    assert!(ratio >= 3.0, "{theme} {kind:?} vs {bg_hex}: {ratio:.2}");
+                }
+                assert!(status_style(kind, &cfg).add_modifier.contains(Modifier::BOLD));
+            }
+            assert_eq!(status_color_hex(StatusKind::Idle, light), None);
+        }
+    }
+
+    #[test]
+    fn cjk_tab_regions_use_display_width() {
+        let mut app = App::default();
+        app.tabs[0].name = "你好世界".into(); // 8 cells, 4 chars
+        app.tabs.push(TabState::new("shell"));
+        let labels = tab_labels(&app);
+        assert_eq!(display_width(&labels[0]), 14); // ╭ 1 你好世界 ╮
+        let regions = tab_regions(100, &app, 10);
+        assert_eq!(regions[0], (13, 27, 0), "CJK tab spans its cells");
+        assert_eq!(regions[1].0, 28, "next tab after one gap");
+        assert_eq!(tab_at(100, &app, 10, 26), Some(0));
+        assert_eq!(tab_at(100, &app, 10, 28), Some(1));
+    }
+
+    #[test]
+    fn machine_rows_state_count_and_budget() {
+        let cfg = config::Config::default();
+        let style = Style::default();
+        let text = |line: &Line| {
+            line.spans.iter().map(|sp| sp.content.as_ref()).collect::<String>()
+        };
+        let mut m = entry("box", "box");
+        m.detail = "connected".into();
+        assert_eq!(machine_state(&m), MachineState::Connected);
+        assert_eq!(text(&machine_row_line("", &m, 2, 20, style, &cfg)), "@ box (2)");
+        m.detail = "unreachable".into();
+        assert_eq!(machine_state(&m), MachineState::Unreachable);
+        let line = machine_row_line("", &m, 0, 20, style, &cfg);
+        assert_eq!(text(&line), "@ box (0)");
+        // Warning-colored @, dim name.
+        assert_eq!(line.spans[1].style.fg, status_style(StatusKind::Blocked, &cfg).fg);
+        assert_eq!(line.spans[2].style.fg, Some(color(&cfg.palette.dim)));
+        m.detail = String::new();
+        assert_eq!(machine_state(&m), MachineState::Unknown);
+        let mut local = entry("laptop", "laptop");
+        local.detail = "local".into();
+        assert_eq!(machine_state(&local), MachineState::Local);
+        assert_eq!(
+            text(&machine_row_line("", &local, 3, 20, style, &cfg)),
+            "@ laptop (3) (local)"
+        );
+        // 22-cell sidebar budget: ellipsized, never over.
+        let long = entry("a-very-long-machine-name", "a-very-long-machine-name");
+        let line = machine_row_line("", &long, 12, 20, style, &cfg);
+        assert!(display_width(&text(&line)) <= 20, "{}", text(&line));
+        assert!(text(&line).contains('…'));
+        // Empty machines collapse to one row; no actions row.
+        let mut snap = hc::demo_snapshot("demo");
+        snap.machines.clear();
+        let rows = sidebar_rows(&snap, &App::default());
+        assert!(rows.contains(&SidebarRow::MachineEmpty));
+        assert!(!rows.contains(&SidebarRow::MachineHeader));
+        // Local count includes machine-less terminals.
+        let snap = hc::demo_snapshot("demo");
+        assert_eq!(machine_terminal_count(&snap, &snap.machines[0]), 3);
+    }
+
+    #[test]
+    fn chrome_fits_widths_60_80_100_120() {
+        // Stability contract: fixed budgets, defined shrink
+        // (report full->[report], hints long->short, names
+        // ellipsize), right marker + mode pill never pushed
+        // off, nothing jams the border.
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let mod_path = std::env::temp_dir().join(format!(
+            "herdr-rtui-chrome-widths-test-{}.js",
+            std::process::id()
+        ));
+        std::fs::write(&mod_path, r#"export default {"type":"text","text":"hi"};"#).unwrap();
+        let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+        let frame = |cfg: &config::Config, width: u16| -> Vec<String> {
+            let mut term =
+                Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+            let mut hitboxes = Vec::new();
+            let app = App::default();
+            let layout = LayoutState::from_cfg(cfg);
+            term.draw(|f| {
+                draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", cfg, None, &layout, &mut overlay::OverlayStack::default())
+            })
+            .unwrap();
+            let buf = term.backend().buffer();
+            (0..buf.area.height)
+                .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+                .collect()
+        };
+        let cfg = config::Config::default();
+        for width in [60u16, 80, 100, 120] {
+            let lines = frame(&cfg, width);
+            let top = &lines[0];
+            assert!(top.contains("○ demo"), "{width} marker: {top}");
+            if width >= 100 {
+                assert!(top.contains("[ Report issue ]"), "{width}: {top}");
+            } else {
+                assert!(top.contains("[report]"), "{width}: {top}");
+                assert!(!top.contains("[ Report issue ]"), "{width}: {top}");
+            }
+            let all = lines.join("\n");
+            assert!(!all.contains("[working]") && !all.contains("[blocked]"), "{width}:\n{all}");
+            assert!(all.contains("t1 claude"), "{width} name visible:\n{all}");
+            assert!(all.contains("@ this machine (3)"), "{width} machine row:\n{all}");
+            assert!(!all.contains("Enter new · y copy"), "{width} no actions row:\n{all}");
+            // Title ellipsized inside its budget, border intact.
+            assert!(lines[1].contains("t1 claude ● · demo"), "{width} title: {}", lines[1]);
+            assert!(lines[1].trim_end().ends_with('╮'), "{width}: {}", lines[1]);
+            // Status: pill + short hints + count fit whole.
+            let status = lines.last().unwrap();
+            assert!(status.starts_with("Sidebar"), "{width}: {status}");
+            assert!(status.contains("3 terminals"), "{width}: {status}");
+            if width < 100 {
+                assert!(status.contains("Ctrl+B ?"), "{width} short hints: {status}");
+            }
+            // Deterministic: same inputs, identical frame.
+            assert_eq!(lines, frame(&cfg, width), "{width} deterministic");
+        }
+        // ASCII icons: same geometry, ASCII symbols only.
+        let ascii = config::Config { icons: config::IconSet::Ascii, ..cfg.clone() };
+        let lines = frame(&ascii, 80);
+        let all = lines.join("\n");
+        assert!(lines[0].contains("o demo"), "ascii marker: {}", lines[0]);
+        assert!(all.contains("t1 claude * · demo"), "ascii title:\n{all}");
+        assert!(!all.contains('●') && !all.contains('○'), "no unicode symbols:\n{all}");
+        // Geometry identical across icon sets (hue/shape only).
+        let uni = frame(&cfg, 80);
+        for (a, b) in uni.iter().zip(&lines) {
+            assert_eq!(display_width(a), display_width(b));
         }
     }
 
