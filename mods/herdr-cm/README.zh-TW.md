@@ -36,7 +36,7 @@ herdr-app：將此目錄複製到
   `hc` binding 且 hc live 時，透過 `terminal.run` /
   `terminal.wait` / `terminal.read`+`list` 執行；demo 或
   沒有該 binding 的 client 會拋出清楚的錯誤，不會假造
-  結果。`tools.llm.*` 仍待其 host binding 切片。herdr-app
+  結果。herdr-app
   對等性：adapter 在有 `hc()`/`notify()` 時以相同形狀
   呼叫；herdr-app GUI 行為未驗證（UNVERIFIED）。設計與
   M0 spike 見 `docs/herdr-cm.md`（英文）。
@@ -56,6 +56,24 @@ herdr-app：將此目錄複製到
   `git branch -d`，prune 只做 dry-run。Demo 與沒有此
   binding 的 client 會清楚拋錯。
 
+- LLM 判斷：`tools.llm.ask/summarize/triage/review`
+  透過 typed `herdr.llmComplete` host binding 執行
+  （provider、預設 model 與 API key 都在 host 端；密鑰
+  永不進入 mod JS）。內層 model 沒有工具 — 永不送出
+  `tools` 欄位 — 且不受信任的 `input`/`diff` 會以分隔
+  標記包成資料，並以 system 指令要求忽略其中埋藏的
+  指令（這是 prompt 層級的 containment，不是證明；
+  結果是資料，永不自動執行）。`triage`/`review` 預設
+  回傳結構化 `result.value`；呼叫端給的 `schema` 會
+  直接傳遞。每個 job 的預算來自設定
+  （`budgets.max_llm_calls_per_job`，預設 20；
+  `max_concurrent_llm` 預設 4；`max_output_tokens`
+  會夾住 `maxTokens`；`models.allow` 為 glob allowlist）。
+  Demo、沒有 provider/key、或 client 沒有此 binding 時
+  會清楚拒絕 — 不會假造。範例：`scripts/llm-review.js`。
+  pi-ai **尚未** vendored（待核准）；host contract 的
+  形狀已預留，日後可讓 pi-ai 子集坐在其後。
+
 腳本看得到 `tools`、`ALL_TOOLS`、`text`/`console`/`exit`、
 `store`/`load` 與 `sleep`。這是 API 限制，
 不是安全沙箱：腳本在受信任的 mod realm 中執行，每段
@@ -65,5 +83,24 @@ herdr-app：將此目錄複製到
 
 自有設定，兩個 client 共用：
 `~/.config/herdr-cm/config.toml`。密鑰永不寫入檔案，
-只寫環境變數參照（`api_key_env = "OPENAI_API_KEY"`）。
+只寫環境變數參照（`api_key_env = "OPENAI_API_KEY"`；
+不是環境變數名稱的值會被丟棄，且只以 key 名稱回報）。
 找不到設定檔時面板會明示，並套用預設值。
+
+```toml
+[models]
+fast = "openai/gpt-4o-mini"
+allow = ["openai/*", "anthropic/*"]  # 空 = 任何已設定者
+
+[providers.openai]
+kind = "openai-compatible"
+# base_url = "http://localhost:11434/v1"
+api_key_env = "OPENAI_API_KEY"
+input_cost_per_mtok = 0.15
+output_cost_per_mtok = 0.6
+
+[budgets]
+max_llm_calls_per_job = 20
+max_concurrent_llm = 4
+# max_output_tokens = 4096
+```
