@@ -355,8 +355,9 @@ pane else the tab (the terminal keeps running in hc) — never
 the mod dock; `prefix+m` → None closes that, and x on the last
 tab with a mod docked says so in the status bar. Each
 tab keeps its own selected terminal, input line, split and
-focus. The right end shows `● hc live`, `○ demo`, or
-`○ demo — hc not found` when no core answered (the status bar then
+focus. The right end shows a vivid green `●` when hc is live
+(normal state stays quiet), `○ demo`, or `○ no hc` when no core
+answered (abnormal state keeps its word; the status bar then
 also says `demo: hc not found — start hc / set HC_SOCKET`). The
 status bar leads with the Focus pill (`Pane` / `Sidebar` / `Mod` /
 `Overlay`, or `Prefix…` / `Locked` while those flags are set, #163),
@@ -484,6 +485,7 @@ for both, and herdr-app ignores keys it does not know.
 | `mod_sizes` (rtui extension) | Per-mod dock size in cells, e.g. `{"braille-clock": 36}`: written by `{`/`}`/drag resize, wins over that mod's manifest `size` only. Manifest `size` over 100 is read as upstream pixels (~10px per cell) |
 | `main_split` (legacy, ignored) | Pre-#195 top-strip percent. `0` matches the new no-mod default; any saved value is reported ignored in `--check` and never reinterpreted as a dock size — remove it; dock sizes live in `mod_sizes` |
 | `border_style` (rtui extension) | Pane border lines, Zellij-style: `rounded` (default, `╭─╮│╰─╯`), `plain`, `heavy`, `double`, or `none`; CLI `--border-style` wins; invalid values are reported in `--check` and fall back to `rounded`. Title sits in the top border; focused pane is accent+bold, unfocused dim. Colors: `colors.border` / `colors.border_focus` (rtui extension token; focus defaults to `accent`) |
+| `icons` (rtui extension) | Chrome status symbols: `unicode` (default, `● ○ ! × ?`) or `ascii` (`* o ! x ?`) for fonts without the shapes; CLI `--icons` wins; invalid values are reported in `--check` and fall back to `unicode`. Colors are semantic (green live/working, amber blocked, red error, dim idle/demo) and shape always differs, never color alone |
 | `padding` (rtui extension) | Horizontal cells inside pane borders, `0` (default, tight Zellij-style: 0 outer margin, connected shared borders) / `1` / `2`; 0 vertical padding always; CLI `--padding` wins; invalid values reported in `--check`, fall back to `0`. `padding > 0` is deliberate air: mod panes no longer share the frame's side borders |
 | `show_tab_bar` (rtui extension) | Zellij-style top tab bar, `true` (default) / `false`; CLI `--no-tab-bar` wins; non-boolean values reported in `--check`, fall back to `true` |
 | `show_status_bar` (rtui extension) | Bottom mode/help status bar, `true` (default) / `false`; CLI `--no-status-bar` wins; non-boolean values reported in `--check`, fall back to `true` |
@@ -717,9 +719,21 @@ Machines: click a machine row or press `m` to select it, `f`
 filters terminals to that machine, `y` copies its address, Enter
 starts a new terminal on it (`hc run --on <machine>`), `i` reports
 that herd invite RPC params are unverified (not sent). Terminal
-rows show agent status badges (`[working]`/`[blocked]`/`[idle]`)
-when hc reports them; a failed `terminal.read` keeps the last
-good screen and labels it in the pane title.
+rows show a colored status symbol when hc reports one — green
+`●` working, amber `!` blocked, dim `○` idle, red `×` error,
+`?` unknown (shape differs too, never color alone; settings
+`"icons": "ascii"` / `--icons ascii` switches to `* o ! x ?` for
+fonts without the shapes). Machines read `@ name (count)`: the
+`@` is green when connected/local, amber when unreachable, dim
+when unknown, with a dim `(local)` suffix for the local machine;
+selecting one shows `state · N terminals` under it, and the
+action keys live in the status bar. Selection is the full-row
+highlight + bold (no `>` marker); the active space is accent +
+bold with no fill. A failed `terminal.read` keeps the last good
+screen and marks the pane title `× read`. Chrome has fixed
+budgets: the report button is `[report]` below 100 columns,
+hints shorten below 100, titles/names ellipsize with `…`, and
+the live/demo marker and mode pill are never pushed off.
 
 ## Keyboard, mouse, and legacy hotkeys
 
@@ -1163,7 +1177,8 @@ The report contains no terminal contents, no environment
 variables, and no secrets (home paths are shortened to `~`), and
 nothing is sent automatically — you review and paste it yourself.
 In-app, by default — no mod to load: the tab bar always shows
-a **[ Report issue ]** button (whatever mod is open, or none),
+a **[ Report issue ]** button (`[report]` below 100 columns;
+whatever mod is open, or none),
 the `herdr` dashboard mod has the same button, and `prefix+i` (`ctrl+b`, then `i`) is a
 built-in binding. All three copy the prefilled issue URL
 (diagnostics included) and open it in your browser; review,
@@ -1186,8 +1201,8 @@ of hard-coding a key list or Ctrl+B in a mod.
 
 **It shows demo / no real terminal.**
 Demo means no `hc` socket answered and auto-launch did not fix it
-— the tab bar says `○ demo — hc not found` and the sidebar
-`DEMO: no hc`; the status bar says why (`install hc`,
+— the tab bar says `○ no hc` and the sidebar title
+`spaces · demo`; the status bar says why (`install hc`,
 `auto-launch failed`, or `socket not answering`). Step by step:
 
 1. Just run `herdr-rtui` (no `--demo`): with auto-launch on
