@@ -171,8 +171,13 @@ export default v_flex([text(source()), table([["terminal","detail"],
   64 KiB read/diff caps. Compat `readTextFile(path)` resolves
   through the same guard; `watchFolder` unsupported. Viewer:
   `mods/files-diff/mod.js` (click select, `prefix+d` toggle).
-- Examples: `mods/README.md` indexes 25 mods (24 runnable + converter
-  fixture). Verify any mod
+- Examples: `mods/README.md` indexes 34 mods (33 runnable + converter
+  fixture), each labelled herdr-app yes* (gpui style,
+  code-compatible, GUI unverified), partial (herdr-cm
+  only: live/source imports + relative ./lib unverified
+  in herdr-app), or no (rtui-only:
+  ratatui-shell / rtui host bindings). Smallest starts:
+  `example-button`, `example-toggle`, `example-progress`. Verify any mod
   with `herdr-rtui --check --demo --no-config --mod <path>`.
 
 ## herdr-app compat + convert-mod

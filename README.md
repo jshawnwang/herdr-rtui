@@ -73,8 +73,12 @@ config, legacy prefix hotkeys, mouse select-and-copy, six layout
 presets, a files + git-diff viewer, an in-app changelog viewer, a
 a default **[ Report issue ]** button in the tab bar (plus
 `Ctrl+B i` and `--report-issue` diagnostics + prefilled issue
-URL, no mod to load), and 24 example/layout mods, each snapshotted in CI and previewed in the
-gallery. Builds for Linux (glibc + musl), macOS (Apple Silicon +
+URL, no mod to load), and 34 bundled mods (33 runnable + the converter fixture; start
+from the tiny `example-button` / `example-toggle` /
+`example-progress`), each snapshotted in CI, previewed in the
+gallery, and labelled there and in `mods/README.md` for
+herdr-app support (yes = code-compatible, GUI unverified;
+partial = herdr-cm only; no = rtui-only). Builds for Linux (glibc + musl), macOS (Apple Silicon +
 Intel), Windows x86_64, and Android arm64 (Termux; prebuilt archive
 is the no-QuickJS JSON-mod build, native build for full JS).
 Windows live-`hc` transport is not verified yet, so Windows runs in

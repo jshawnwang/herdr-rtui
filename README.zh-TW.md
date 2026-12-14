@@ -70,8 +70,11 @@ approximated / not supported
 滑鼠選取複製、六種版面預設、檔案 + git diff 檢視器、應用內
 changelog 檢視器、分頁列上預設的 **[ Report issue ]** 按鈕
 （另有 `Ctrl+B i` 與 `--report-issue` 診斷資訊 + 預填好的
-issue URL，不必載入 mod），以及 24 個範例／版面 mods，每個都在 CI 中
-snapshot 並在畫廊預覽。提供 Linux（glibc + musl）、macOS
+issue URL，不必載入 mod），以及 34 個內建 mods（33 個可執行 + converter fixture；可從
+小巧的 `example-button` / `example-toggle` /
+`example-progress` 開始），每個都在 CI 中 snapshot、在畫廊
+預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
+（yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。提供 Linux（glibc + musl）、macOS
 （Apple Silicon + Intel）、Windows x86_64 與 Android arm64
 （Termux；預先編譯封存檔是無 QuickJS 的 JSON-mod 版本，
 完整 JS 需原生編譯）的建置。Windows 的即時 `hc` 傳輸尚未驗證，
