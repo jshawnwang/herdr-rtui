@@ -4,11 +4,11 @@ name: release
 # - Auto DEV build: every push to main (i.e. every merged PR)
 #   builds Linux musl only (x86_64 + aarch64 for the unkernel
 #   try page), version stamped <next-patch>-pr<PR>-<MMDDHHMM>
-#   (Asia/Taipei, e.g. last release 0.2.8 in Cargo.toml +
-#   PR #111 merged -> 0.2.9-pr111-12122229; semver: a
-#   prerelease of the NEXT patch sorts after 0.2.8 and
-#   before 0.2.9, whereas 0.2.8-pr111-... would sort
-#   before the already-released 0.2.8. PR number from the squash-merge
+#   (Asia/Taipei, e.g. last release 0.2.9 in Cargo.toml +
+#   PR #111 merged -> 0.2.10-pr111-12122229; semver: a
+#   prerelease of the NEXT patch sorts after 0.2.9 and
+#   before 0.2.10, whereas 0.2.9-pr111-... would sort
+#   before the already-released 0.2.9. PR number from the squash-merge
 #   subject "(#111)" / merge commit, pr0 when none is found,
 #   or the pr_number input on a manual run), and
 #   publishes it to the rolling `dev` prerelease (fixed tag +
@@ -42,11 +42,11 @@ on:
         type: boolean
         default: false
       tag:
-        description: "Full release tag (strict vX.Y.Z, e.g. v0.2.9); required when full=true and must match the tag ref this run is dispatched from, ignored for dev"
+        description: "Full release tag (strict vX.Y.Z, e.g. v0.2.10); required when full=true and must match the tag ref this run is dispatched from, ignored for dev"
         required: false
         type: string
       pr_number:
-        description: "Dev version PR number override (e.g. 111 -> 0.2.9-pr111-MMDDHHMM); default = derive from HEAD commit"
+        description: "Dev version PR number override (e.g. 111 -> 0.2.10-pr111-MMDDHHMM); default = derive from HEAD commit"
         required: false
         type: string
 
@@ -94,17 +94,17 @@ jobs:
             fi
             tag="$REF_NAME"
             if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error::full release tag must be strict vX.Y.Z (e.g. v0.2.9), got: $tag"
+              echo "::error::full release tag must be strict vX.Y.Z (e.g. v0.2.10), got: $tag"
               exit 1
             fi
             version="${tag#v}"
           else
             full=false
             # Cargo.toml holds the last RELEASED version, so the
-            # dev base is the next patch: 0.2.8 released ->
-            # dev 0.2.9-pr<PR>-<stamp> (semver prerelease of
-            # 0.2.9: > 0.2.8, < 0.2.9). Stamping the released
-            # base (0.2.8-pr...) would sort BEFORE 0.2.8.
+            # dev base is the next patch: 0.2.9 released ->
+            # dev 0.2.10-pr<PR>-<stamp> (semver prerelease of
+            # 0.2.10: > 0.2.9, < 0.2.10). Stamping the released
+            # base (0.2.9-pr...) would sort BEFORE 0.2.9.
             # After a formal release, sync Cargo.toml/npm/status
             # to that release; dev then rolls to its next patch.
             released="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
@@ -239,7 +239,7 @@ jobs:
         shell: bash
         env:
           # Stamp --version on the shipped binary only (dev:
-          # 0.2.9-pr111-12122229; full: tag version). Scoped to this
+          # 0.2.10-pr111-12122229; full: tag version). Scoped to this
           # step so the Test step above runs unstamped.
           HERDR_RTUI_BUILD_VERSION: ${{ needs.setup.outputs.version }}
         run: |
