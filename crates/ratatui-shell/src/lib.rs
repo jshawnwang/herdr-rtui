@@ -769,6 +769,11 @@ pub enum HostEffect {
     /// shows status + bell/OSC. Queueing is capped in JS
     /// and validated (lengths) on drain.
     Notify { title: String, body: String },
+    /// `cx.quit()` from a click/hotkey handler: exit the TUI,
+    /// same as the host `quit` button action / `prefix+q`.
+    /// Gesture-bound in JS like copy/open, so a timer, load,
+    /// or render call can never quit the app under the user.
+    Quit,
 }
 
 /// An async host request a mod queued (`herdr.hc(...)`):
