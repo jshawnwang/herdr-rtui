@@ -194,6 +194,41 @@ def check_demo_labelled(binary, outdir):
            "HC FAILED shows failure; setup retry bounded+visible"
            if not honesty_missing else
            f"status honesty missing {honesty_missing}")
+
+    # BusyBox permission + clock (owner report 2026-12-14): the
+    # mounted /work/herdr-rtui arrives 0644, so ./herdr-rtui was
+    # Permission denied while the PATH wrapper worked, and the
+    # mod picker was empty because bundled discovery looks next
+    # to the real binary (/tmp/bin/mods), never the cwd. Boot
+    # must chmod the /work copies, copy the one clock mod next
+    # to the binary, and prove both in the boot output.
+    clock_missing = [n for n in (
+        "chmod +x /tmp/bin/herdr-rtui-real /tmp/bin/hc "
+        "/work/herdr-rtui /work/hc",
+        "cp -r /work/mods/braille-clock /work/mods/paint-clock "
+        "/tmp/bin/mods/",
+        "[ -x /work/herdr-rtui ]",
+        "mods/braille-clock",
+        "herdr-rtui --list-mods",
+        "./herdr-rtui --version",
+        "two clock examples are included, side by side: "
+        "braille-clock + paint-clock",
+    ) if n not in try_html]
+    # Two clock examples sit side by side in gallery + mods
+    # README (owner: keep both clocks, put them closer).
+    for rel in ("docs/gallery.html", "mods/README.md"):
+        text = read(rel)
+        b_at, p_at = text.find("braille-clock"), text.find("paint-clock")
+        between = text[b_at:p_at] if 0 <= b_at < p_at else "?"
+        if between.count("\n") != 1:
+            clock_missing.append(f"{rel}: clocks not adjacent")
+    report("PASS" if not clock_missing else "FAIL",
+           "demo/try-clock-permission",
+           "try boot chmods /work binaries, copies both clock "
+           "examples next to the real binary, proves "
+           "./herdr-rtui + --list-mods in boot output"
+           if not clock_missing else
+           f"try clock/permission missing {clock_missing}")
     # Dev version must name its PR and be a prerelease of the
     # NEXT patch (<next-patch>-pr<PR>-<MMDDHHMM>, e.g. last
     # release 0.2.9 -> 0.2.10-pr111-12122229): semver sorts
