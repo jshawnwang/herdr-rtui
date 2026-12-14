@@ -5,10 +5,12 @@
 // ~/.config/herdr-app/mods/herdr-cm/, rename mod.js to
 // main.js, keep mod.json). No CLI: panel + scripts only.
 //
-// First slice: job panel, plain live/demo + config status,
-// run the bundled example script through the restricted
-// tools object, audit log. spawn/wait/llm need the host
-// binding slice and say so plainly instead of faking it.
+// Job panel, plain live/demo + config status, run the
+// bundled example script through the restricted tools
+// object, audit log. spawn/wait/inspect ride the typed hc
+// binding (terminal.run/wait/read/list) when the client
+// provides it with live hc; demo / a client without it
+// degrades with a clear error. llm still says not-yet.
 // See docs/herdr-cm.md.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Button } from "gpui-base";
@@ -51,6 +53,23 @@ export default class HerdrCm extends View {
 
   platformAdapter() {
     const notify = hostFn("notify");
+    const hc = hostFn("hc");
+    // Typed hc call. herdr-rtui: herdr.hc(method, params,
+    // {timeoutMs}) with an allowlist + caps, rejecting in
+    // demo/snapshot. herdr-app: uses its hc()/notify where
+    // present — same call shape assumed, GUI parity
+    // UNVERIFIED; any throw/reject propagates as the tool
+    // error instead of a faked result.
+    const callHc = async (method, params, timeoutMs) => {
+      if (!hc) {
+        throw new Error("herdr.hc binding not available " +
+          "in this client (spawn/wait/inspect need live hc)");
+      }
+      return hc(method, params,
+        timeoutMs ? { timeoutMs } : undefined);
+    };
+    const terminalOf = (opts) =>
+      opts.terminal || opts.address || opts.id || null;
     return {
       listTerminals: async () =>
         terminals().map((t) => ({
@@ -60,14 +79,51 @@ export default class HerdrCm extends View {
       notify: async (opts) => {
         if (!notify) {
           return { delivered: false,
-            reason: "notify binding not available in this client yet" };
+            reason: "notify binding not available in this client" };
         }
         try {
-          await notify({ title: opts.title, body: opts.body });
-          return { delivered: true };
+          const queued = await notify(
+            { title: opts.title, body: opts.body });
+          // rtui returns false when its queue is full (host
+          // rate-limit coalescing still counts as delivered).
+          return queued === false
+            ? { delivered: false, reason: "notify queue full (dropped)" }
+            : { delivered: true };
         } catch (e) {
           return { delivered: false, reason: String(e.message || e) };
         }
+      },
+      // spawn({argv|cwd|env|labels|parent|timeoutMs}) or
+      // spawn({line, ...}) -> terminal.run result.
+      spawn: async (opts) => {
+        const params = {};
+        for (const k of ["argv", "line", "cwd", "env", "labels", "parent"])
+          if (opts[k] !== undefined) params[k] = opts[k];
+        return callHc("terminal.run", params, opts.timeoutMs);
+      },
+      // wait({terminal, timeoutMs}) -> terminal.wait result
+      // (exit_code/signal from hc, never screen-inferred).
+      wait: async (opts) => {
+        const terminal = terminalOf(opts);
+        if (!terminal)
+          throw new Error("herdr.wait: opts.terminal is required");
+        return callHc("terminal.wait", { terminal }, opts.timeoutMs);
+      },
+      // inspect({terminal, lines}) -> snapshot status +
+      // terminal.read; inspect({}) -> terminal.list.
+      inspect: async (opts) => {
+        const terminal = terminalOf(opts);
+        if (!terminal) return callHc("terminal.list", {});
+        const read = await callHc("terminal.read",
+          { terminal, lines: opts.lines ?? 0 }, opts.timeoutMs);
+        const row = terminals().find(
+          (t) => t.address === terminal || t.label === terminal);
+        return {
+          terminal,
+          status: row ? row.status : null,
+          title: row ? row.title : null,
+          read,
+        };
       },
     };
   }
@@ -128,8 +184,10 @@ export default class HerdrCm extends View {
     } else {
       kids.push(line("example: list terminals + notify", t.muted));
     }
-    kids.push(line(
-      "spawn/wait/llm: host binding slice, not faked here", t.muted));
+    kids.push(line(isLive
+      ? "spawn/wait/inspect: typed hc binding (live)"
+      : "spawn/wait/inspect: need live hc (demo rejects)", t.muted));
+    kids.push(line("llm: host binding slice, not faked here", t.muted));
     return v_flex().p(16).gap(8).bg(t.background).children(kids);
   }
 }

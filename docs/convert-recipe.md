@@ -88,10 +88,15 @@ Search `TODO(convert-mod)`. Top unsupported across 160 mods
 
 - Visual-only (rounded, hover, cursor, tooltip, opacity,
   absolute/relative): leave removed. Cells have no hover.
-- Host actions (`run()`, `exec()`, `nextCommand()`, `notify()`,
-  `hc()`, `watchFolder()`): no rtui equivalent yet. Keep the
-  TODO, surface the loss in your report; if the mod's core
-  purpose is that action, say so — don't fake it.
+- Host actions (`run()`, `exec()`, `nextCommand()`,
+  `watchFolder()`): no rtui equivalent. Keep the TODO,
+  surface the loss in your report; if the mod's core purpose
+  is that action, say so — don't fake it. `notify()` and
+  `hc()` are Approximated now: notify is status + bell/OSC 9
+  rate-limited (not an OS toast); hc is a typed allowlist
+  (`terminal.run/wait/read/list`, caps, demo/snapshot
+  reject) — a mod calling other hc methods still gets a
+  clear runtime rejection, so check its methods by hand.
   `openOverlay()`/`closeOverlay()` work since #192
   (dialog/popup/window in cells, gesture-bound, px→cells;
   `spec.layout` still unsupported) — convert-mod reports them

@@ -109,6 +109,10 @@ pub struct OverlayStack {
     /// Click stashed by `mouse_up` for the TUI loop to
     /// dispatch (the mouse guard cannot carry the action).
     pending_click: Option<(String, String)>,
+    /// TUI only: overlay mods may queue async host requests
+    /// (`herdr.hc`); snapshot/check stacks leave this false
+    /// so the binding rejects clearly there.
+    pub host_requests: bool,
 }
 
 impl OverlayStack {
@@ -241,7 +245,11 @@ impl OverlayStack {
         };
         props_obj.insert("overlay".into(), serde_json::Value::String(id.clone()));
         data.props = serde_json::Value::Object(props_obj);
-        let watcher = ModWatcher::new_with(path, data)
+        let watcher = if self.host_requests {
+            ModWatcher::new_with_host_requests(path, data)
+        } else {
+            ModWatcher::new_with(path, data)
+        }
             .map_err(|e| format!("{} failed to load: {e}", entry.name))?;
         let pos = spec
             .key
@@ -323,6 +331,43 @@ impl OverlayStack {
             effects.extend(o.watcher.take_effects());
         }
         effects
+    }
+
+    /// Drain async host requests from every overlay session,
+    /// tagged (overlay id, session generation) so the host
+    /// dispatcher can drop stale deliveries (closed overlay /
+    /// hot reload) instead of settling the wrong session.
+    pub fn take_requests(
+        &mut self,
+    ) -> Vec<(String, u64, ratatui_shell::HostRequest)> {
+        let mut out = Vec::new();
+        for o in &mut self.overlays {
+            let generation = o.watcher.generation();
+            for req in o.watcher.take_requests() {
+                out.push((o.id.clone(), generation, req));
+            }
+        }
+        out
+    }
+
+    /// Deliver a host-request result to an overlay session.
+    /// False (dropped) when the overlay is gone or its
+    /// session generation moved on.
+    pub fn deliver(
+        &mut self,
+        overlay_id: &str,
+        generation: u64,
+        request_id: u64,
+        result: Result<String, String>,
+    ) -> bool {
+        let Some(o) = self.overlays.iter_mut().find(|o| o.id == overlay_id)
+        else {
+            return false;
+        };
+        if o.watcher.generation() != generation {
+            return false;
+        }
+        o.watcher.deliver(request_id, result)
     }
 
     /// Kept windows to persist: open `keep:true` windows with
@@ -873,4 +918,77 @@ mod tests {
         assert_eq!(stack.mouse_down(0, 29), OverlayMouse::Persist);
         assert!(stack.overlays.is_empty(), "popup dismissed beside");
     }
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn overlay_host_requests_forward_and_drop_stale() {
+        // Overlay mods queue herdr.hc like the dock mod;
+        // deliveries for a stale generation or a closed
+        // overlay are dropped, never settled.
+        let dir = std::env::temp_dir()
+            .join(format!("rtui-overlay-hc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let main = dir.join("mod.js");
+        std::fs::write(&main, concat!(
+            "import { action, hc } from \"herdr\";\n",
+            "import { text } from \"ratatui-shell\";\n",
+            "let log = 'idle';\n",
+            "action(\"go\", async () => {\n",
+            "  const r = await hc(\"terminal.list\", {});\n",
+            "  log = 'listed=' + r.terminals.length;\n",
+            "});\n",
+            "export default () => text(log);\n",
+        )).unwrap();
+        let entry = ModInfo {
+            name: "hcish".into(),
+            main: Some(main),
+            dir: dir.clone(),
+            title: Some("HC".into()),
+            ..Default::default()
+        };
+        let cfg = Config::default();
+        let data = HerdrData {
+            live: true,
+            source: "hc connected (test)".into(),
+            ..Default::default()
+        };
+        let mut stack = OverlayStack::default();
+        stack.host_requests = true;
+        stack
+            .open_entry(
+                &entry,
+                OverlaySpec::default(),
+                serde_json::json!({}),
+                &data,
+                &cfg,
+            )
+            .unwrap();
+        assert!(stack.overlays[0].watcher.click("go"));
+        let reqs = stack.take_requests();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        let (id, generation, req) = reqs.into_iter().next().unwrap();
+        // Stale generation: dropped, promise untouched.
+        assert!(!stack.deliver(
+            &id,
+            generation + 1,
+            req.id,
+            Ok("{\"terminals\":[]}".into()),
+        ));
+        assert_eq!(stack.overlays[0].watcher.pending_requests(), 1);
+        // Current generation: settles and re-renders.
+        assert!(stack.deliver(
+            &id,
+            generation,
+            req.id,
+            Ok("{\"terminals\":[{\"address\":\"t1\"}]}".into()),
+        ));
+        assert_eq!(
+            stack.overlays[0].watcher.node.text.as_deref(),
+            Some("listed=1")
+        );
+        // Closed overlay: dropped.
+        stack.close(&id);
+        assert!(!stack.deliver(&id, generation, req.id, Ok("{}".into())));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
 }

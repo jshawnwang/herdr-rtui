@@ -190,8 +190,13 @@ from terminals; `props()` is `{}` for the dock mod, spec props +
 `openOverlay({mod,kind,props})`/`closeOverlay(id)` work (#192:
 dialog/popup/window, gesture-bound, manifest `overlay:{...}`
 defaults, kept windows persist in settings `overlay_windows`;
-`spec.layout` throws). Unsupported host APIs (`exec`, `hc`, `run`,
-`notify`, file IO/pickers, `watchFolder`, `terminalRows`) throw
+`spec.layout` throws). `herdr.hc(method, params, {timeoutMs})`
+is typed/allowlisted async (`terminal.run/wait/read/list`
+only, timeout + 256 KiB result caps, rejects in
+demo/check/snapshot and for other methods);
+`herdr.notify({title,body})` queues gesture-free, status +
+bell/OSC 9, rate-limited. Unsupported host APIs (`exec`,
+`run`, file IO/pickers, `watchFolder`, `terminalRows`) throw
 clearly.
 
 Audit before porting — report is the deliverable, nothing silently

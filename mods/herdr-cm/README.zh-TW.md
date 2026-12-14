@@ -20,16 +20,21 @@ herdr-app：將此目錄複製到
 `~/.config/herdr-app/mods/herdr-cm/`，把 `mod.js` 改名為
 `main.js`，保留 `mod.json` 與 `lib/`。
 
-## 第一切片（誠實範圍）
+## 目前範圍（誠實）
 
 - 工作面板，清楚顯示 live/demo 與設定狀態 — demo 會
   明確標示 demo，絕不假裝 live。
 - 透過受限的 `tools` 物件執行內附範例腳本
   （`tools.herdr.list`、`tools.herdr.notify`），附稽核
   紀錄、工具呼叫預算、store/結果上限與協作式取消。
-- `tools.herdr.spawn/wait/inspect` 與 `tools.llm.*` 需要
-  host binding 切片；目前會拋出清楚的錯誤，不會假造
-  結果。設計與 M0 spike 見 `docs/herdr-cm.md`（英文）。
+- `tools.herdr.spawn/wait/inspect` 在 client 提供 typed
+  `hc` binding 且 hc live 時，透過 `terminal.run` /
+  `terminal.wait` / `terminal.read`+`list` 執行；demo 或
+  沒有該 binding 的 client 會拋出清楚的錯誤，不會假造
+  結果。`tools.llm.*` 仍待其 host binding 切片。herdr-app
+  對等性：adapter 在有 `hc()`/`notify()` 時以相同形狀
+  呼叫；herdr-app GUI 行為未驗證（UNVERIFIED）。設計與
+  M0 spike 見 `docs/herdr-cm.md`（英文）。
 
 腳本只看得到 `tools`、`store`、`load`。這是 API 限制，
 不是安全沙箱：腳本在受信任的 mod realm 中執行，每段

@@ -403,12 +403,20 @@ fields. File/git access is read-only and bounded:
 directory (labelled process-cwd fallback; demo fixture in
 `--demo`), paths guarded to the workdir/config homes, reads
 capped at 64 KiB — see `mods/files-diff/`. Compat
-`readTextFile` resolves through the same guard. Host APIs
-with no rtui equivalent — `exec`, `hc`, `run` (app commands),
-`notify`, file pickers, `writeTextFile`,
-`nextCommand`, `watchFolder`, `terminalRows` — throw a clear
-"not supported in herdr-rtui" error if called, never silently
-pretend.
+`readTextFile` resolves through the same guard.
+`herdr.hc(method, params, {timeoutMs})` is a typed,
+allowlisted async binding — `terminal.run` / `terminal.wait`
+/ `terminal.read` / `terminal.list` only, per-method timeout
+caps, 256 KiB result cap, executed off-thread by a bounded
+dispatcher; it rejects clearly in demo/`--check`/`--snapshot`
+and for any other method (unverified methods are not sent).
+`herdr.notify({title, body})` queues without a gesture and
+shows in the status bar with bell/OSC 9, rate-limited and
+coalesced (1 per 2 s). Generic `exec`/`run` stay denied.
+Other host APIs with no rtui equivalent — file pickers,
+`writeTextFile`, `nextCommand`, `watchFolder`,
+`terminalRows` — throw a clear "not supported in
+herdr-rtui" error if called, never silently pretend.
 
 Mod overlays (#192, upstream `openOverlay` semantics): a mod can
 float above the panes as a dialog (centered, dims, Esc closes), a
