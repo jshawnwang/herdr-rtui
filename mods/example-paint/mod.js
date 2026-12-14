@@ -85,8 +85,8 @@ export default class PaintExample extends View {
       .child(v_flex().gap(8)
         .child(Button.new("paint-refresh").on_click((_e, cx) => cx.notify())
           .child("Refresh (r)"))
-        .child(Button.new("paint-quit")
-          .on_click((_e, cx) => { if (cx.quit) cx.quit(); })
-          .child("Quit (Ctrl+B q)")));
+        .child(Button.new("paint-close")
+          .on_click((_e, cx) => { if (cx.close) cx.close(); })
+          .child("Close")));
   }
 }
