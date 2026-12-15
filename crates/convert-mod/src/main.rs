@@ -319,9 +319,9 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("setShared", Category::Approximated, "in-memory, re-renders this mod"),
     ("checking", Category::Supported, "always false"),
     ("run", Category::NotSupported, "app commands do not exist in rtui; use on_click actions refresh/quit"),
-    ("exec", Category::NotSupported, "mods cannot run programs in rtui"),
+    ("exec", Category::Approximated, "upstream shape: argv only, real env, {code,stdout,stderr} + truncated flag, 8 MiB/stream cap, timeout 30s default/600s cap, max 4 concurrent; options.on rejected (#71), demo/snapshot/check reject (#353)"),
     ("hc", Category::Approximated, "typed allowlist only: terminal.run/wait/read/list, per-method timeout + 256 KiB result caps, rejects in demo/snapshot; other methods rejected"),
-    ("worktree", Category::Approximated, "typed create/list/remove/collect only; repo host-derived from selected terminal cwd, path/branch from job/worker slugs, per-action timeout + 256 KiB result caps, rejects in demo/snapshot; no generic exec"),
+    ("worktree", Category::Approximated, "typed create/list/remove/collect only; repo host-derived from selected terminal cwd, path/branch from job/worker slugs, per-action timeout + 256 KiB result caps, rejects in demo/snapshot"),
     ("llmComplete", Category::Approximated, "typed configured provider/model only (OpenAI-compatible/Anthropic/mock), keys host-side via api_key_env, budgets + allowlist, structured value + usage/cost, rejects in demo/snapshot; no generic fetch, non-streaming (#222)"),
     ("readTextFile", Category::Approximated, "guarded read under workdir/config roots, 64 KiB cap, promise of text"),
     ("workdir", Category::Supported, "selected terminal cwd (or labelled process cwd; demo fixture)"),
@@ -341,7 +341,7 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("watchFolder", Category::NotSupported, "use setInterval polling of snapshot data"),
     ("terminalRows", Category::NotSupported, "use pty_pane / terminal output lines"),
     ("setWindowTitle", Category::Approximated, "no-op"),
-    ("setBadge", Category::Approximated, "no-op"),
+    ("setBadge", Category::Approximated, "status-bar badge slot, not a dock icon (refs #355): text capped at 4 cells, control chars stripped, last call wins, owner close clears, click opens/focuses the owning mod, semantic glyphs coloured (! amber, × red, ●/✓ green, ○ dim)"),
     ("setAgentOrder", Category::Approximated, "no-op; sidebar order is host-owned"),
     ("window", Category::Approximated, "always null"),
     ("layouts", Category::Approximated, "always []"),
@@ -2017,7 +2017,7 @@ export default class M extends View {\n\
         assert!(r.count(Category::Supported) > 0, "{}", r.render_text("f"));
         assert!(r.count(Category::Converted) >= 2, "gpui imports");
         assert!(r.count(Category::Approximated) > 0, "styles/agents");
-        assert!(r.count(Category::NotSupported) >= 4, "hover/exec/rounded/cursor");
+        assert!(r.count(Category::NotSupported) >= 3, "hover/rounded/cursor");
         let text = r.render_text("fixture.js");
         for heading in ["Supported", "Converted", "Approximated", "Not supported"] {
             assert!(text.contains(heading), "{text}");
@@ -2035,8 +2035,11 @@ export default class M extends View {\n\
         assert!(!conv.output.contains("gpui-kit"), "{}", conv.output);
         assert!(conv.output.contains("TODO(convert-mod)"), "{}", conv.output);
         // Unsupported statements commented, not silently dropped.
-        assert!(conv.output.contains("exec(\"ls\""), "{}", conv.output);
-        assert!(conv.output.contains("TODO(convert-mod): exec()"), "{}", conv.output);
+        assert!(conv.output.contains("TODO(convert-mod): .rounded()"), "{}", conv.output);
+        // exec is Approximated since #353: the call survives
+        // conversion unmarked (live TUI runs it; demo rejects).
+        assert!(conv.output.contains("await exec(\"ls\", []);"), "{}", conv.output);
+        assert!(!conv.output.contains("TODO(convert-mod): exec()"), "{}", conv.output);
         // Supported code survives.
         assert!(conv.output.contains("agents().length"), "{}", conv.output);
         assert!(conv.output.contains("cx.notify()"), "{}", conv.output);
@@ -2157,14 +2160,15 @@ export default class M extends View {\n\
     #[test]
     fn multiline_unsupported_call_fully_commented() {
         // Gallery mods: unsupported calls spanning lines.
-        // (openOverlay is supported since #192; exec is not.)
-        let src = "import { exec } from \"herdr\";\n\
-            exec({ cmd: \"x\", props: {\n\
+        // (openOverlay is supported since #192, exec since
+        // #353; writeTextFile is not.)
+        let src = "import { writeTextFile } from \"herdr\";\n\
+            writeTextFile({ cmd: \"x\", props: {\n\
               title: \"Delete?\",\n\
             } });\n\
             export default div().child(\"ok\");\n";
         let conv = convert(src, "g.js");
-        assert!(conv.output.contains("(void 0 /* TODO(convert-mod): exec()"),
+        assert!(conv.output.contains("(void 0 /* TODO(convert-mod): writeTextFile()"),
             "{}", conv.output);
         assert!(conv.output.contains("title:"), "{}", conv.output);
         assert!(conv.output.contains("} }) */);"), "{}", conv.output);
@@ -2173,14 +2177,15 @@ export default class M extends View {\n\
 
     #[test]
     fn unsupported_promise_chain_fully_commented() {
-        // External mods: exec(...) newline .then/.catch chain.
-        let src = "import { exec, div } from \"herdr\";\n\
-            exec(\"git\", [])\n\
+        // External mods: writeTextFile(...) newline
+        // .then/.catch chain.
+        let src = "import { writeTextFile, div } from \"herdr\";\n\
+            writeTextFile(\"git\", [])\n\
               .then((r) => r.code)\n\
               .catch((e) => String(e));\n\
             export default div().child(\"ok\");\n";
         let conv = convert(src, "g.js");
-        assert!(conv.output.contains("(void 0 /* TODO(convert-mod): exec()"),
+        assert!(conv.output.contains("(void 0 /* TODO(convert-mod): writeTextFile()"),
             "{}", conv.output);
         assert!(conv.output.contains(".catch((e) => String(e)) */);"),
             "{}", conv.output);
@@ -2221,8 +2226,8 @@ export default class M extends View {\n\
 
     #[test]
     fn span_removal_keeps_unrelated_code_on_line() {
-        let src = "import { exec } from \"herdr\";\n\
-            exec(\"x\"); keep(); const y = exec(\"z\");\n\
+        let src = "import { writeTextFile } from \"herdr\";\n\
+            writeTextFile(\"x\"); keep(); const y = writeTextFile(\"z\");\n\
             export default div().rounded(\n  6\n).child(\"ok\");\n";
         let conv = convert(src, "span.js");
         assert!(conv.output.contains("; keep();"), "{}", conv.output);
@@ -2245,11 +2250,11 @@ export default class M extends View {\n\
 
     #[test]
     fn aliased_and_namespace_imports_converted() {
-        let src = "import { exec as runCmd } from \"herdr\";\n\
+        let src = "import { writeTextFile as runCmd } from \"herdr\";\n\
             import * as herdr from \"herdr\";\n\
             runCmd(\"ls\"); herdr.notify({}); keep();\n";
         let conv = convert(src, "alias.js");
-        assert!(conv.output.contains("TODO(convert-mod): exec()"),
+        assert!(conv.output.contains("TODO(convert-mod): writeTextFile()"),
             "{}", conv.output);
         // notify() is approximated now (status + bell/OSC),
         // so it survives conversion unmarked.

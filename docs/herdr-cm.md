@@ -119,7 +119,8 @@ unverified.
    (8 workers, 64 outstanding), typed allowlist
    `terminal.run/wait/read/list` with per-method timeout
    caps + 256 KiB result cap + demo/snapshot/check clear
-   reject (generic `exec`/`run` stay denied, unverified
+   reject (generic `exec`/`run` stay denied at that slice;
+   exec landed later as #353, unverified
    methods rejected), `notify` queued without a gesture,
    rate-limited/coalesced status + bell/OSC 9.
    `tools.herdr.spawn/wait/inspect` wired through the mod's
@@ -190,15 +191,16 @@ clearly — nothing faked (`kind = "mock"` exists only when
 explicitly configured, for tests/local dev). Non-streaming
 (timeout cap 300 s); streaming/abort granularity is #222,
 cooperative script cancel discards an in-flight result.
-No generic fetch/exec for mods. Live provider run remains
+No generic fetch for mods (`herdr.exec` exists since #353;
+llmComplete itself never execs). Live provider run remains
 UNVERIFIED until run with a real configured key; mock +
 payload/parser tests cover the host path.
 
 ## Worktrees slice (landed)
 
 Typed host op `herdr.worktree(action, params, {timeoutMs})`,
-actions `create|list|remove|collect` only — no generic
-exec/shell. Scripts use `tools.herdr.worktree.{create,list,
+actions `create|list|remove|collect` only — the op itself
+takes no shell string. Scripts use `tools.herdr.worktree.{create,list,
 remove,collect}`, `tools.herdr.spawn({argv, worktree:
 {job, worker, base}})` (creates first, spawns with
 cwd = worktree path + `herdr-cm.job/worker/branch` labels;

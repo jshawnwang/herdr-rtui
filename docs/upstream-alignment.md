@@ -103,7 +103,12 @@ capability declaration in `mod.json`, no per-API grant prompt, and no
 trust-by-source tier. The herdr-app home is not layered or auto-loaded;
 sharing a mod is import-only, so installing it into hr's home is the trust
 decision. Honestly, this is not a sandbox: only install mods you trust.
-`run`/`exec` stay denied (`PermissionDenied`); no grant can turn them on.
+`run` stays denied (`PermissionDenied`). `exec` matches
+upstream `herdr.d.ts` since #353 (argv, real env,
+`{code, stdout, stderr}` + rtui `truncated` flag, 8 MiB/stream,
+timeout 30 s/600 s cap, `options.on` rejected unverified
+#71, demo/check/snapshot reject where upstream check runs
+init for real).
 
 Protections that have landed, keeping untrusted code from running or
 acting unprompted:
