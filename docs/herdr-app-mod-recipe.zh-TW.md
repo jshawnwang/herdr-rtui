@@ -54,9 +54,13 @@ herdr-app 截圖（`herdr-app shot`）才能說 GUI verified，
 
 ## GUI shot（headless）
 
-需要 X + GPU libs（如 Xvfb、libxkbcommon-x11、Vulkan
-loader）或真桌面。驗證後再補 exact recipe；之前就說
-GUI unverified，不要猜。
+2026-12-15 herdr-app 0.1.21 驗證：Xvfb + lavapipe
+（`VK_ICD_FILENAMES=.../lvp_icd.json`）、isolated HOME、
+hc on PATH、`pane.split --direction right --mod <name>`、
+等待、`herdr-app shot out.png`。Percent path 座標在
+upstream 畫不出來；sized relative container
+（`div().relative().h(288)`，layer
+`.absolute().top(0).left(0).size_full()`）+ pixel 座標可以。
 
 ## 常見失敗
 
@@ -64,6 +68,8 @@ GUI unverified，不要猜。
 - `cannot resolve module ratatui-shell` → upstream builtins
   是 `gpui-kit/gpui/gpui-base/gpui-shell/gpui-fps/
   gpui-component/herdr` + 自己檔案。
+- Check 通過但 GUI 無畫面 → paint_path height 0 / percent
+  座標；sized container + pixel 座標。
 - Braille 實心塊 → bg rect 畫進 rtui route。
 - 狀態一直 reset → `init` 沒 guard。
 - `reload stranded cx.timer.every` WARN：rtui reload 已知
