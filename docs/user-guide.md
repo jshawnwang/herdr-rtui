@@ -350,8 +350,9 @@ the frame (`├┤┬┴┼` junctions, rounded outer corners, title in the
 top border, focused pane accent+bold, unfocused dim) — and a
 status/help bar (bottom). The tab bar shows real switchable
 tabs (`╭ 1 main ╮` active, dim inactive; a tab showing a
-split reads `main·2p` — two panes max, and splitting again
-is refused with feedback instead of silently hiding a pane):
+split reads `main·Np` — e.g. `main·4p` for four panes;
+there is no pane-count limit, and nothing is silently
+hidden):
 click a tab, or
 `prefix+c` new tab (spawns a shell terminal), `prefix+n`/`p`
 cycle, `prefix+1`..`9` select, `prefix+x` closes the split
@@ -413,7 +414,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `[` / `]` | Narrow / widen the sidebar by 2 cells (saved) |
 | `{` / `}` | Shrink / grow the mod dock by 2 columns (right/left dock, clamped 16–80) or 1 row (bottom/top, 5–30); saved per mod in `mod_sizes` (dragging the separator works too). With no mod docked they hint how to open one. Narrow handling: a side dock shrinks so the terminal keeps 40 columns; only when even a 24-column dock would squeeze it does the dock fall back to the bottom (12 rows) until the frame widens; resizing that fallback saves the height, and widening re-clamps it into the side range |
 | `Ctrl+B` then `c` | New tab (#97): live spawns a shell terminal (`hc run --bg`), selects + focuses it in the new tab; demo adds a labelled demo pane |
-| `Ctrl+B` then `v` / `-` | Split vertical (beside) / horizontal (below): new terminal focused, previous stays visible; click either pane to select. Two panes max (tab label `·2p` while split): splitting again is refused before anything spawns, feedback naming terminal that would have been hidden — `Ctrl+B x` closes split first, or select it in sidebar. Selecting a terminal outside split shows it alone — typing target always visible, status pill names it in every state (`Pane t3`, `Sidebar t1`, `Locked t2`, `Overlay t3`, `Prefix… t3`, `Zoom t3`) |
+| `Ctrl+B` then `v` / `-` | Split vertical (beside) / horizontal (below) into the tab's split tree (no pane limit; same-axis splits reuse the parent, other-axis splits nest): new terminal focused, every pane stays visible; click any pane or `prefix+hjkl` to focus it. Tab label `·Np` while split (e.g. `main·4p`); a split that would leave a pane under 8x4 cells is refused before anything spawns. `Ctrl+B x` closes the focused pane and collapses its parent. Selecting a terminal outside the tree shows it alone — typing target always visible, status pill names it in every state (`Pane t3`, `Sidebar t1`, `Locked t2`, `Overlay t3`, `Prefix… t3`, `Zoom t3`) |
 | `Ctrl+C` / `y` (selection) | Copy the current selection again |
 | `Esc` (selection) | Clear the selection |
 
@@ -831,11 +832,16 @@ built in, so they work with no mod open, without loading
 legacy-hotkeys (#152).
 Live new tabs/panes spawn a shell
 via `hc run --bg` and are selected + focused; splits show the
-previous terminal beside/below (click to select, two panes
-max — tab label `·2p` while split, splitting again refused
-with feedback naming the terminal that would have been
-hidden; `prefix+x` closes the split first, or select it in
-the sidebar);
+previous terminal beside/below, as a split tree with no
+pane limit (herdr-app layout model: splitting along the
+same axis reuses the parent row/column, splitting along
+the other axis nests; tab label `·Np` while split;
+`prefix+hjkl`/arrows and click focus any pane;
+`prefix+x` closes the focused pane, its share returns
+to the neighbor it was split from, and a single-child
+parent collapses; a split that would leave a pane
+smaller than 8x4 cells is refused before spawning with
+feedback, never silently hiding a pane);
 demo mode adds a labelled demo pane instead. Legacy bindings
 with no rtui equivalent yet (zoom, pickers, resize,
 settings) are listed in the mod's panel, not registered. Legacy `~/.config/herdr/config.toml` is not parsed;
