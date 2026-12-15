@@ -22,10 +22,10 @@
 set -eu
 
 HC_VERSION="0.1.23"
-HC_FORK_COMMIT="15ab0fffc43eb853ab0876f4ddb69259ba3863cd"
+HC_FORK_COMMIT="e724820bbff025546164ca8255852ce40a1e6607"
 HC_TARGET="linux-aarch64"
-HC_TARBALL_SHA256="7f348a32815e9aad9c97b8ec472bb1e7dd7f96937193e1d56af7b551a2b95126"
-HC_BINARY_SHA256="db26525a4f0d6731972fce4368ebbcf344d7b56a9f454c53cc5a60bd886627de"
+HC_TARBALL_SHA256="05cc2bd1711b6fe842aa809ff3bc3e2ac04fc692b19a8bfca5455423cbdef0e1"
+HC_BINARY_SHA256="179cb6d9dce8d16b524409ccb8a2e6a934e70f449334fdfeaa6738cd2249bca9"
 HC_URL="https://github.com/jshawnwang/herdr-core/releases/download/dev/herdr-core-${HC_TARGET}.tar.gz"
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
