@@ -544,25 +544,24 @@ Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。滑鼠點擊聚焦 pane；
 `copied N chars`；Ctrl+C/y 重新複製選取、Esc 清除；
 Shift+拖曳是 OSC 52 關閉時你終端機自己的選取 fallback）。
 
-它如何跟 hc 說話，誠實版：這是**讀取輪詢，不是 attach
-串流**。Host 大約每秒為選取終端機輪詢
-`terminal.read {terminal, lines: 0}`（只讀畫面——要求
-歷史行會讓 hc 拼接 alt-screen scrollback，agent 工作時
-約 25 秒，#74），並以
-`terminal.send {terminal, text}` 送出整行（不在 UI
-thread 上；hc 可能等人的 draft 或約 3 秒安靜才遞送，
-並拒絕被 block 的程式）。這符合 plain-mode RPCs：
-`terminal.send` 是貼上 + Enter，`terminal.keys` 是安靜
-等待後的 named keys——兩者都不是原始按鍵。原始串流存在
-（framed connection 上的 `terminal.attach`，DATA frames
-帶終端機 bytes），但渲染它需要 VT emulator／cell buffer，
-這個用戶端還沒有；那是真 attach pane 誠實的下一步，
-連同 resize（RESIZE frames）與超出 `terminal.read`
-回傳的 scrollback。在那之前，pane 會把大於 pane 的畫面
-裁切到內容（#74）：shell／串流輸出跟隨尾端，置中的
-agent UI 則顯示最密集的視窗並去除共同縮排（否則
-200x120 的 hc 終端機會渲染成一片空白）。Demo 模式下
-pane 顯示清楚標示的模擬
+它如何跟 hc 說話，誠實版：選取的即時終端機是
+**attach** 的——framed `terminal.attach` 以 pane 內部
+尺寸連接，原始 bytes 雙向傳輸，透過 VT grid
+（`vt100` crate，MIT）渲染，游標是程式自己的。打字是
+原始按鍵、像正常 shell：shell 歷史／補全、
+`vim`／`less` 在它們的游標位置、Esc／`:q!`、Ctrl+C
+中斷、resize 會傳播（RESIZE frames）、程式的滑鼠回報
+會被轉發（Shift+拖曳保留本機選取）、程式未接管滑鼠時
+滾輪捲動 scrollback，點擊狀態列切換焦點——即使外層
+multiplexer 吃掉 prefix chord，也有看得見的離開
+全螢幕程式路線。Attach 會以 pane 尺寸接管終端機 grid，
+所以同一終端機的第二個檢視者共享該尺寸。
+`terminal.read` 輪詢（只讀畫面，約每秒一次）仍供應
+側邊欄／mod 資料、未選取的分割 pane 與 fallback：
+demo 模式、attach 被拒／不可用（狀態列會說明原因）、
+main-place mod 版面保留標示清楚的 draft 輸入列 +
+`terminal.send` 行送出，並把大於 pane 的畫面裁切到
+內容（#74）。Demo 模式下 pane 顯示清楚標示的模擬
 輸出，送出的行 echo 進去，所以互動可以離線測試。
 
 ### 即時更新
@@ -822,14 +821,16 @@ pickers、resize、settings、scrollback、copy mode）列在 mod
   `herdr-rtui --debug` 會印出完整 trace。
 
 即時驗證（upstream `hc` 0.1.23）：`terminal.list` 解碼、
-`terminal.read` 輪詢、`terminal.send` 行送出、以及
-`events.subscribe` 更新。
+`terminal.read` 輪詢、`terminal.send` 行送出、
+`events.subscribe` 更新，以及 framed `terminal.attach`
+（原始按鍵、vim 插入／resize／離開、VT grid 游標）。
 
 未驗證／不宣稱：
 
-- Framed `terminal.attach` 串流（原始 bytes + VT
-  emulator）——未實作；pane 輪詢 `terminal.read` 並送出
-  整行。Adapter 防禦性解碼並 fallback 到 raw JSON。
+- 未選取分割 pane 與 main-place mod 版面內的 attach
+  （那些仍輪詢 `terminal.read` + draft 列）；shell／vim／
+  less 基本行為以外的 agent-TUI attach 行為。Adapter
+  防禦性解碼並 fallback 到輪詢 + draft。
 - Windows 即時 `hc` 傳輸（named pipe / TCP 未驗證）——
   那裡是 demo 模式。Invite 過期、non-admin peer 權利。
 - Google AI Mode 提案中超出上述的任何東西（crate
@@ -841,10 +842,7 @@ Socket adapter 本身只連到既有 socket，讀取 timeout 800 ms。
 
 ## 下一步
 
-1. **Attach 串流** —— framed `terminal.attach` + pane 中
-   的 VT emulator／cell buffer（原始 bytes、RESIZE、真
-   按鍵），取代讀取輪詢。
-2. **Windows 即時 hc** —— 驗證 named-pipe/TCP 傳輸，
+1. **Windows 即時 hc** —— 驗證 named-pipe/TCP 傳輸，
    讓 Windows 建置離開 demo-only 模式。
 
 ## 致謝／靈感
