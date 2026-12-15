@@ -4883,10 +4883,15 @@ fn pane_at(
         // Clicking elsewhere keeps sidebar focus.
         // Fold-marker zone (refs #311 A): the first two
         // inner cells of a space row, where draw puts
-        // `▾ `/`▸ ` — inner offset is border + horizontal
-        // padding, exactly as `inner_area` in draw.
+        // `▾ `/`▸ ` — inner offset is left border (only
+        // when the sidebar is not flush to the screen
+        // edge, refs #314) + horizontal padding, exactly
+        // as `inner_area` in draw.
         let inner_x = geo.sidebar.x
-            + if cfg.border_style.border_type().is_some() {
+            + if cfg.border_style.border_type().is_some()
+                && outer_borders(geo.sidebar, geo.pane_area)
+                    .contains(Borders::LEFT)
+            {
                 1
             } else {
                 0
@@ -5104,6 +5109,7 @@ enum StatusKind {
     Working,
     Blocked,
     Idle,
+    Done,
     Demo,
     Error,
     Unknown,
@@ -5112,9 +5118,13 @@ enum StatusKind {
 fn status_kind(status: Option<&str>) -> Option<StatusKind> {
     match status {
         None => None,
-        Some("working") => Some(StatusKind::Working),
+        // Only states core actually reports (#314): blocked
+        // is needs-you (amber), never folded into error.
+        Some("working" | "running") => Some(StatusKind::Working),
         Some("blocked") => Some(StatusKind::Blocked),
-        Some("idle" | "done" | "live" | "running") => Some(StatusKind::Idle),
+        Some("idle") => Some(StatusKind::Idle),
+        Some("done") => Some(StatusKind::Done),
+        Some("live") => Some(StatusKind::Live),
         Some("error" | "failed") => Some(StatusKind::Error),
         Some(_) => Some(StatusKind::Unknown),
     }
@@ -5127,6 +5137,8 @@ fn status_symbol(kind: StatusKind, icons: config::IconSet) -> &'static str {
         (StatusKind::Live | StatusKind::Working, Ascii) => "*",
         (StatusKind::Idle | StatusKind::Demo, Unicode) => "\u{25cb}",
         (StatusKind::Idle | StatusKind::Demo, Ascii) => "o",
+        (StatusKind::Done, Unicode) => "\u{2713}",
+        (StatusKind::Done, Ascii) => "+",
         (StatusKind::Blocked, _) => "!",
         (StatusKind::Error, Unicode) => "\u{00d7}",
         (StatusKind::Error, Ascii) => "x",
@@ -5147,6 +5159,8 @@ fn status_color_hex(kind: StatusKind, light: bool) -> Option<&'static str> {
         (StatusKind::Blocked, true) => Some("#9a6200"),
         (StatusKind::Error, false) => Some("#ff5c5c"),
         (StatusKind::Error, true) => Some("#c81e1e"),
+        (StatusKind::Done, false) => Some("#2ea36b"),
+        (StatusKind::Done, true) => Some("#0a7d33"),
         (StatusKind::Idle | StatusKind::Demo | StatusKind::Unknown, _) => None,
     }
 }
@@ -5174,6 +5188,22 @@ fn status_style(kind: StatusKind, cfg: &config::Config) -> Style {
 
 fn status_span(kind: StatusKind, cfg: &config::Config) -> Span<'static> {
     Span::styled(status_symbol(kind, cfg.icons), status_style(kind, cfg))
+}
+
+/// Plain status word paired with the icon+color wherever
+/// there is room (#314); tight slots keep icon+color only.
+/// Same word in sidebar, pane title, and status bar.
+fn status_word(kind: StatusKind) -> &'static str {
+    match kind {
+        StatusKind::Live => "live",
+        StatusKind::Working => "working",
+        StatusKind::Blocked => "blocked",
+        StatusKind::Idle => "idle",
+        StatusKind::Done => "done",
+        StatusKind::Demo => "demo",
+        StatusKind::Error => "error",
+        StatusKind::Unknown => "unknown",
+    }
 }
 
 /// herdr-cm (CodeMode) bottom-status indicator: a fixed
@@ -5434,11 +5464,22 @@ fn sidebar_status_line(
     if let Some(bg) = style.bg {
         sym.style = sym.style.bg(bg);
     }
+    // Icon+color+word where the word fits whole (#314);
+    // otherwise icon+color only, name ellipsized as before.
+    let word = status_word(kind);
+    let show_word = display_width(rest) + 1 + display_width(word) <= budget;
     let mut spans = vec![
         Span::styled(prefix.to_string(), style),
         sym,
         Span::styled(format!(" {}", ellipsize(rest, budget)), style),
     ];
+    if show_word {
+        let mut w = Span::styled(format!(" {word}"), status_style(kind, cfg));
+        if let Some(bg) = style.bg {
+            w.style = w.style.bg(bg);
+        }
+        spans.push(w);
+    }
     if let Some(bg) = style.bg {
         let used: usize = spans.iter().map(|sp| display_width(&sp.content)).sum();
         if used < width {
@@ -6302,18 +6343,38 @@ fn unfocus_feedback(was_zoomed: bool, zoom_off: bool) -> String {
     }
 }
 
+/// Segment style kinds: 0 mode pill, 1 normal, 2 dim,
+/// 3..=6 status kinds (working/blocked/idle-ish/error) so
+/// the status segment shares the sidebar icon/color mapping.
+fn status_segment_kind(kind: StatusKind) -> u8 {
+    match kind {
+        StatusKind::Live | StatusKind::Working | StatusKind::Done => 3,
+        StatusKind::Blocked => 4,
+        StatusKind::Idle | StatusKind::Demo | StatusKind::Unknown => 5,
+        StatusKind::Error => 6,
+    }
+}
+
 fn status_line_segments(
     mode: String,
     hints: String,
     count: String,
     detail: String,
+    status: Option<(String, u8)>,
     feedback_first: bool,
 ) -> Vec<(String, u8)> {
-    if feedback_first {
+    // Status (#314) sits after count, before detail: wide
+    // bars show icon+color+word, detail ellipsizes first.
+    let mut segs = if feedback_first {
         vec![(mode, 0), (detail, 2), (count, 1), (hints, 1)]
     } else {
         vec![(mode, 0), (hints, 1), (count, 1), (detail, 2)]
+    };
+    if let Some(status) = status {
+        let at = if feedback_first { 4 } else { 3 };
+        segs.insert(at.min(segs.len()), status);
     }
+    segs
 }
 
 /// Fit status segments into `width` cells in priority order:
@@ -6730,7 +6791,8 @@ fn draw_which_key(f: &mut Frame, cfg: &config::Config, app: &App, snap: &hc::Sna
     if area.height < 6 || area.width < 20 { return; }
     let mod_bindings = cfg.resolve_mod_hotkeys(&watcher.hotkeys).0;
     let entries = which_key_entries(cfg, &mod_bindings);
-    let inner_w = area.width.saturating_sub(2) as usize;
+    // #314: full-width strip, no far-left/far-right border.
+    let inner_w = area.width as usize;
     let rows = which_key_rows(&entries, inner_w, cfg);
     if rows.is_empty() { return; }
     let h = (rows.len() as u16 + 2).min(area.height.saturating_sub(2));
@@ -6742,7 +6804,7 @@ fn draw_which_key(f: &mut Frame, cfg: &config::Config, app: &App, snap: &hc::Sna
         .and_then(|n| space_color_hex(&n, cfg))
         .map(|hex| color(&hex))
         .unwrap_or_else(|| color(&cfg.palette.accent));
-    let block = Block::default().borders(Borders::ALL)
+    let block = Block::default().borders(Borders::TOP | Borders::BOTTOM)
         .border_style(Style::default().fg(identity))
         .title(format!(" {} \u{2026} \u{00b7} Esc cancel ", prefix_label(&cfg.prefix)))
         .style(Style::default().bg(color(&cfg.palette.chrome)));
@@ -6798,6 +6860,25 @@ fn draw_help(f: &mut Frame, cfg: &config::Config, lines: &[String], scroll: u16)
     );
 }
 
+/// Border sides for a pane rect inside `pane_area` (#314):
+/// a side flush with the far-left/far-right screen edge
+/// gets no vertical border line — content sits flush,
+/// saving the column; internal dividers keep theirs (and
+/// stay the resize handle). Top/bottom lines always stay.
+fn outer_borders(
+    rect: ratatui::layout::Rect,
+    pane_area: ratatui::layout::Rect,
+) -> Borders {
+    let mut borders = Borders::ALL;
+    if rect.x <= pane_area.x {
+        borders -= Borders::LEFT;
+    }
+    if rect.x + rect.width >= pane_area.x + pane_area.width {
+        borders -= Borders::RIGHT;
+    }
+    borders
+}
+
 fn draw(
     f: &mut Frame,
     snap: &hc::Snapshot,
@@ -6830,8 +6911,18 @@ fn draw(
     let bordered = cfg.border_style.border_type().is_some();
     let mod_area = geo.main;
 
+    // #314: sidebar left edge is the screen edge (no border
+    // column there); only an internal right divider eats a
+    // cell (zoomed sidebar: neither side does).
+    let sidebar_borders = outer_borders(cols[0], pane_area);
+    let sidebar_border_cells = if bordered {
+        sidebar_borders.contains(Borders::LEFT) as usize
+            + sidebar_borders.contains(Borders::RIGHT) as usize
+    } else {
+        0
+    };
     let sidebar_text_width = (cols[0].width as usize)
-        .saturating_sub(if bordered { 2 } else { 0 } + 2 * cfg.padding.min(2) as usize);
+        .saturating_sub(sidebar_border_cells + 2 * cfg.padding.min(2) as usize);
     // Sidebar rows (#71/#74): status badge first so
     // ellipsizing a long label can never hide
     // working/blocked/idle; machines selectable with
@@ -6995,11 +7086,12 @@ fn draw(
         format!("spaces \u{00b7} demo{scroll_hint}")
     };
     let sidebar_block = pane
-        .block(
+        .block_edges(
             // Focus is the status pill + border accent; the
             // title stays short enough for the 22-cell sidebar.
             &sidebar_title,
             app.focus_pane == FocusPane::Sidebar,
+            sidebar_borders,
         )
         .style(Style::default().fg(color(&cfg.palette.foreground)).bg(color(&cfg.palette.chrome)));
     if cfg.sidebar_visible && cols[0].width > 0 {
@@ -7024,21 +7116,23 @@ fn draw(
     // rect otherwise, terminal takes the full main area).
     let mut main_inner = ratatui::layout::Rect { width: 0, height: 0, ..mod_area };
     if mod_area.width > 0 && mod_area.height > 0 {
+        let mod_borders = outer_borders(mod_area, pane_area);
         let main_block = pane
-            .block(
+            .block_edges(
                 &ellipsize(
                     &format!("mod: {}", mod_short_name(&watcher.path)),
                     (mod_area.width as usize).saturating_sub(4),
                 ),
                 app.focus_pane == FocusPane::Mod
                     || (app.focused() && geo.output.is_none()),
+                mod_borders,
             )
             .style(Style::default().fg(color(&cfg.palette.foreground)).bg(color(&cfg.palette.background)));
         let inner = main_block.inner(mod_area);
         main_inner = inner;
         f.render_widget(main_block, mod_area);
         if bordered && cfg.padding == 0 {
-            ratatui_shell::render_styled_in_frame(f, inner, mod_area, &watcher.node, hitboxes, &pane);
+            ratatui_shell::render_styled_in_frame_edges(f, inner, mod_area, &watcher.node, hitboxes, &pane, mod_borders);
         } else {
             let inner = inner.inner(Margin {
                 horizontal: cfg.padding.min(2),
@@ -7097,18 +7191,30 @@ fn draw(
             } else {
                 String::new()
             };
+            let label = term.map_or("terminal", |t| t.label.as_str());
+            // Icon+color+word where label + word fit whole
+            // (#314); tight split panes keep icon+color only.
+            let word_w = kind.map_or(0, |k| 1 + display_width(status_word(k)));
             let suffix_w = kind.map_or(0, |_| 2)
                 + display_width(demo_suffix)
                 + display_width(&read_suffix)
                 + display_width(&scroll_suffix);
+            let show_word = kind.is_some()
+                && display_width(label) + suffix_w + word_w + 4 <= area.width as usize;
+            let suffix_w = suffix_w + if show_word { word_w } else { 0 };
             let budget = (area.width as usize)
                 .saturating_sub(4)
                 .saturating_sub(suffix_w);
-            let label = term.map_or("terminal", |t| t.label.as_str());
             let mut title_spans = vec![Span::raw(ellipsize(label, budget))];
             if let Some(kind) = kind {
                 title_spans.push(Span::raw(" "));
                 title_spans.push(status_span(kind, cfg));
+                if show_word {
+                    title_spans.push(Span::styled(
+                        format!(" {}", status_word(kind)),
+                        status_style(kind, cfg),
+                    ));
+                }
             }
             if !demo_suffix.is_empty() {
                 title_spans.push(Span::styled(
@@ -7128,8 +7234,11 @@ fn draw(
                     Style::default().fg(color(&cfg.palette.accent)),
                 ));
             }
-            let block = pane
-                .block_line(Line::from(title_spans), is_selected && app.focused())
+            let block = pane.block_line_edges(
+                Line::from(title_spans),
+                is_selected && app.focused(),
+                outer_borders(area, pane_area),
+            )
                 .style(Style::default().fg(color(&cfg.palette.foreground)).bg(color(&cfg.palette.background)));
             let inner = block.inner(area);
             f.render_widget(block, area);
@@ -7256,8 +7365,11 @@ fn draw(
             _ => &[],
         };
         for (x, y, glyph) in stamps {
-            if *x >= pane_area.x
-                && *x < pane_area.x + pane_area.width
+            // #314: no tee glyph on a far-left/far-right
+            // outer column (bottom/top dock divider ends
+            // flush there); internal stamps unchanged.
+            if *x > pane_area.x
+                && *x < pane_area.x + pane_area.width.saturating_sub(1)
                 && *y >= pane_area.y
                 && *y < pane_area.y + pane_area.height
             {
@@ -7428,9 +7540,35 @@ fn draw(
             snap.live,
         );
         let cm_text = cm_indicator(cm, cfg.icons);
+        // Selected-terminal status, icon+color+word, wide
+        // bars only (#314: word where there is room; tight
+        // bars keep sidebar/title icon+color + CM slot).
+        // Demo/stale is labelled, never dressed as live.
+        let status_seg = if geo.status_bar.width >= 110 {
+            let (kind, word) = if !snap.live {
+                (StatusKind::Demo, if snap.hc_missing { "no hc" } else { "demo" })
+            } else if snap.stale {
+                (StatusKind::Demo, "stale")
+            } else {
+                match snap
+                    .terminals
+                    .get(app.selected)
+                    .and_then(|t| status_kind(t.status.as_deref()))
+                {
+                    Some(kind) => (kind, status_word(kind)),
+                    None => (StatusKind::Unknown, status_word(StatusKind::Unknown)),
+                }
+            };
+            Some((
+                format!("│ {} {} ", status_symbol(kind, cfg.icons), word),
+                status_segment_kind(kind),
+            ))
+        } else {
+            None
+        };
         let line = Line::from(
             fit_status_segments(
-                status_line_segments(mode, hints, count, detail, last_action.is_some()),
+                status_line_segments(mode, hints, count, detail, status_seg, last_action.is_some()),
                 (geo.status_bar.width as usize).saturating_sub(4),
             )
                 .into_iter()
@@ -7444,6 +7582,10 @@ fn draw(
                                 .add_modifier(Modifier::BOLD)
                         }
                         2 => Style::default().fg(color(&cfg.palette.dim)).bg(chrome),
+                        3 => status_style(StatusKind::Working, cfg).bg(chrome),
+                        4 => status_style(StatusKind::Blocked, cfg).bg(chrome),
+                        5 => status_style(StatusKind::Idle, cfg).bg(chrome),
+                        6 => status_style(StatusKind::Error, cfg).bg(chrome),
                         _ => Style::default()
                             .fg(color(&cfg.palette.foreground))
                             .bg(chrome),
@@ -11522,6 +11664,7 @@ mod tests {
                 " Tab Pane \u{00b7} j/k \u{00b7} Ctrl+B ? ".into(),
                 "\u{2502} 3 terminals ".into(),
                 "\u{2502} detail".into(),
+                None,
                 false,
             ),
             56,
@@ -12413,8 +12556,10 @@ mod tests {
         let geo = pane_geometry(frame, &cfg, &layout);
         let rows = [SidebarRow::Space(0), SidebarRow::Terminal(0), SidebarRow::Space(1)];
         let y = geo.sidebar.y + 1;
-        // Bordered, padding 0: inner x = sidebar.x + 1.
-        let ix = geo.sidebar.x + 1;
+        // Bordered, padding 0: sidebar flush to the left
+        // screen edge has no left border (refs #314), so
+        // inner x = sidebar.x.
+        let ix = geo.sidebar.x;
         assert_eq!(pane_at(&geo, &cfg, ix, y, &rows),
                    Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0)))));
         assert_eq!(pane_at(&geo, &cfg, ix + 1, y, &rows),
@@ -13396,7 +13541,11 @@ mod tests {
             &LayoutState { sidebar_width: 22, mod_dock: ModDock::Right, mod_size: 40, mod_name: Some("test".into()) },
         );
         assert!(docked.contains("mod:"), "docked mod title:\n{docked}");
-        assert!(docked.contains('┤'), "inner pane tee:\n{docked}");
+        // #314: inner pane flush to the far-right edge omits
+        // that side (no ┤ tee there); its title line runs
+        // flush to the edge instead.
+        assert!(!docked.contains('┤'), "no outer tee:\n{docked}");
+        assert!(docked.contains(" inner "), "inner pane title:\n{docked}");
         assert!(docked.lines().nth(1).unwrap().contains('┬'), "dock top junction:\n{docked}");
         assert!(!text.contains("││"), "no double verticals:\n{text}");
         assert!(lines[29].starts_with("Sidebar"), "status bar: {}", lines[29]);
@@ -13417,7 +13566,7 @@ mod tests {
         // main height. Input directly under the demo output
         // lines, no blank gap (#58).
         assert!(!text.contains("mod:"), "no mod pane by default:\n{text}");
-        assert!(lines[1].contains("t1 claude \u{25cf} \u{00b7} demo"), "terminal title row 1: {}", lines[1]);
+        assert!(lines[1].contains("t1 claude \u{25cf} working \u{00b7} demo"), "terminal title row 1: {}", lines[1]);
         // #90: demo title + prompt are labelled no-shell/echo.
         assert!(!lines[1].contains("typing here"), "no hint phrase in title: {}", lines[1]);
         assert!(lines[20].contains("not sent anywhere"), "last output: {}", lines[20]);
@@ -13442,7 +13591,8 @@ mod tests {
         };
         let text = draw_text(&cfg, &App::default());
         assert!(!text.contains("╭ main ╮") && !text.contains("Sidebar  Tab"), "{text}");
-        assert!(text.lines().next().unwrap().starts_with('╭'), "{text}");
+        // #314: no outer corner at the far-left edge.
+        assert!(text.lines().next().unwrap().starts_with(" spaces"), "{text}");
         // Borderless still draws chrome + titles, no pane glyphs.
         let cfg = config::Config {
             border_style: ratatui_shell::BorderStyle::None,
@@ -13463,8 +13613,8 @@ mod tests {
         assert!(!text.contains("spaces \u{00b7} demo"), "sidebar hidden:\n{text}");
         assert!(!text.contains("machines"), "sidebar hidden:\n{text}");
         assert!(
-            text.lines().nth(1).unwrap().starts_with('╭'),
-            "main pane full width: {}",
+            text.lines().nth(1).unwrap().starts_with(" t1 claude"),
+            "main pane full width, borderless left edge (#314): {}",
             text.lines().nth(1).unwrap()
         );
         assert!(text.contains("t1 claude"), "{text}");
@@ -14266,6 +14416,7 @@ mod tests {
                 " hints ".into(),
                 "│ 3 terminals ".into(),
                 "│ detail".into(),
+                None,
                 feedback,
             )
             .into_iter()
@@ -14450,6 +14601,21 @@ mod tests {
     }
 
     #[test]
+    fn outer_borders_only_internal_dividers() {
+        // #314: far-left/far-right flush panes omit that
+        // vertical side; internal split leaves keep both.
+        let area = ratatui::layout::Rect { x: 0, y: 1, width: 100, height: 20 };
+        let r = |x, w| ratatui::layout::Rect { x, y: 1, width: w, height: 20 };
+        assert_eq!(outer_borders(r(0, 22), area), Borders::ALL - Borders::LEFT);
+        assert_eq!(outer_borders(r(60, 40), area), Borders::ALL - Borders::RIGHT);
+        assert_eq!(outer_borders(r(22, 38), area), Borders::ALL);
+        assert_eq!(
+            outer_borders(r(0, 100), area),
+            Borders::TOP | Borders::BOTTOM
+        );
+    }
+
+    #[test]
     fn status_symbols_both_sets_and_vivid_colors() {
         use config::IconSet::{Ascii, Unicode};
         let kinds = [
@@ -14459,6 +14625,7 @@ mod tests {
             (StatusKind::Demo, "○", "o"),
             (StatusKind::Blocked, "!", "!"),
             (StatusKind::Error, "×", "x"),
+            (StatusKind::Done, "✓", "+"),
             (StatusKind::Unknown, "?", "?"),
         ];
         for (kind, uni, asc) in kinds {
@@ -14468,7 +14635,27 @@ mod tests {
         assert_eq!(status_kind(Some("working")), Some(StatusKind::Working));
         assert_eq!(status_kind(Some("blocked")), Some(StatusKind::Blocked));
         assert_eq!(status_kind(Some("idle")), Some(StatusKind::Idle));
+        assert_eq!(status_kind(Some("done")), Some(StatusKind::Done));
+        assert_eq!(status_kind(Some("running")), Some(StatusKind::Working));
+        assert_eq!(status_kind(Some("live")), Some(StatusKind::Live));
         assert_eq!(status_kind(Some("weird")), Some(StatusKind::Unknown));
+        // #314: needs-you (blocked) is distinct from error in
+        // symbol, color, and word; every kind has a word.
+        assert_ne!(status_symbol(StatusKind::Blocked, Unicode),
+                   status_symbol(StatusKind::Error, Unicode));
+        assert_ne!(status_color_hex(StatusKind::Blocked, false),
+                   status_color_hex(StatusKind::Error, false));
+        for (kind, word) in [
+            (StatusKind::Working, "working"),
+            (StatusKind::Blocked, "blocked"),
+            (StatusKind::Idle, "idle"),
+            (StatusKind::Done, "done"),
+            (StatusKind::Demo, "demo"),
+            (StatusKind::Error, "error"),
+            (StatusKind::Unknown, "unknown"),
+        ] {
+            assert_eq!(status_word(kind), word, "{kind:?}");
+        }
         assert_eq!(status_kind(None), None);
         // Vivid state colors keep >=3:1 contrast against the
         // background and chrome of every bundled theme; idle
@@ -14486,7 +14673,7 @@ mod tests {
             let cfg = config::Config { palette: palette.clone(), ..Default::default() };
             let light = palette_is_light(&cfg);
             assert_eq!(light, theme == "paper", "{theme}");
-            for kind in [StatusKind::Live, StatusKind::Blocked, StatusKind::Error] {
+            for kind in [StatusKind::Live, StatusKind::Blocked, StatusKind::Error, StatusKind::Done] {
                 let fg = lum(status_color_hex(kind, light).unwrap());
                 for bg_hex in [&palette.background, &palette.chrome] {
                     let bg = lum(bg_hex);
@@ -14601,14 +14788,30 @@ mod tests {
             assert!(all.contains("@ this machine (3)"), "{width} machine row:\n{all}");
             assert!(!all.contains("Enter new · y copy"), "{width} no actions row:\n{all}");
             // Title ellipsized inside its budget, border intact.
-            assert!(lines[1].contains("t1 claude ● · demo"), "{width} title: {}", lines[1]);
-            assert!(lines[1].trim_end().ends_with('╮'), "{width}: {}", lines[1]);
+            assert!(lines[1].contains("t1 claude ● working · demo"), "{width} title: {}", lines[1]);
+            // #314: far-left/far-right outer edges borderless
+            // (top/bottom lines flush), internal divider intact.
+            assert!(lines[1].trim_end().ends_with('─'), "{width}: {}", lines[1]);
+            for line in &lines[1..lines.len() - 1] {
+                let first = line.chars().next().unwrap();
+                let last = line.chars().last().unwrap();
+                assert!(!"│╭╰├".contains(first), "{width} left edge: {line}");
+                assert!(!"│╮╯┤".contains(last), "{width} right edge: {line}");
+            }
+            assert!(lines[2].contains('│'), "{width} divider: {}", lines[2]);
+            // Sidebar icon+color+word where it fits.
+            assert!(all.contains("● claude working"), "{width} sidebar:\n{all}");
+            assert!(all.contains("! codex blocked"), "{width} sidebar:\n{all}");
             // Status: pill + short hints + count fit whole.
             let status = lines.last().unwrap();
             assert!(status.starts_with("Sidebar t1"), "{width}: {status}");
             assert!(status.contains("3 terminals"), "{width}: {status}");
             if width < 100 {
                 assert!(status.contains("Ctrl+B ?"), "{width} short hints: {status}");
+            }
+            if width >= 110 {
+                // Status-bar icon+word segment, demo labelled.
+                assert!(status.contains("○ demo"), "{width} status seg: {status}");
             }
             // Deterministic: same inputs, identical frame.
             assert_eq!(lines, frame(&cfg, width), "{width} deterministic");
@@ -14618,7 +14821,8 @@ mod tests {
         let lines = frame(&ascii, 80);
         let all = lines.join("\n");
         assert!(lines[0].contains("o demo"), "ascii marker: {}", lines[0]);
-        assert!(all.contains("t1 claude * · demo"), "ascii title:\n{all}");
+        assert!(all.contains("t1 claude * working · demo"), "ascii title:\n{all}");
+        assert!(all.contains("* claude working"), "ascii sidebar:\n{all}");
         assert!(!all.contains('●') && !all.contains('○'), "no unicode symbols:\n{all}");
         // Geometry identical across icon sets (hue/shape only).
         let uni = frame(&cfg, 80);
@@ -14701,8 +14905,10 @@ mod tests {
         assert_eq!(c1, color(&space_color_hex("herdr-rtui", &cfg).unwrap()));
         // Fold marker first (refs #311), then the state
         // symbol, whose color is NOT the identity color.
-        assert_eq!(buf[(1, 2)].symbol(), "\u{25be}");
-        assert_eq!(Some(buf[(3, 2)].fg), status_style(StatusKind::Blocked, &cfg).fg);
+        // #314: no left border column, so the marker sits
+        // flush at x=0 and the symbol at x=2.
+        assert_eq!(buf[(0, 2)].symbol(), "\u{25be}");
+        assert_eq!(Some(buf[(2, 2)].fg), status_style(StatusKind::Blocked, &cfg).fg);
         let off = config::Config { space_color: false, ..cfg.clone() };
         let buf_off = frame(&off);
         for y in 0..24 {
