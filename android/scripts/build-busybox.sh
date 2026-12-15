@@ -53,8 +53,22 @@ done
 
 cd "$work_dir"
 echo "downloading busybox-$BUSYBOX_VERSION.tar.bz2"
-curl -fsSL -o busybox.tar.bz2 \
-    "https://busybox.net/downloads/busybox-$BUSYBOX_VERSION.tar.bz2"
+# busybox.net timed out from CI (run 49444493072); try mirrors, the
+# pinned sha256 below decides what is acceptable either way.
+downloaded=""
+for url in \
+    "https://busybox.net/downloads/busybox-$BUSYBOX_VERSION.tar.bz2" \
+    "https://www.busybox.net/downloads/busybox-$BUSYBOX_VERSION.tar.bz2" \
+    "https://distfiles.alpinelinux.org/distfiles/v3.20/busybox-$BUSYBOX_VERSION.tar.bz2"; do
+    echo "trying $url"
+    if curl -fsSL --connect-timeout 20 --max-time 180 \
+        --retry 2 --retry-delay 5 -o busybox.tar.bz2 "$url"; then
+        downloaded="$url"
+        break
+    fi
+done
+[ -n "$downloaded" ] || { echo "error: BusyBox download failed" >&2; exit 1; }
+echo "downloaded from $downloaded"
 echo "$BUSYBOX_SHA256  busybox.tar.bz2" | sha256sum -c -
 tar -xjf busybox.tar.bz2
 cd "busybox-$BUSYBOX_VERSION"
