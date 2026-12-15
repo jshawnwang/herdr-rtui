@@ -1,0 +1,151 @@
+0001 — strip the APU, shadow sound registers (local-only)
+
+Why: upstream APU drives a WebAudio worklet
+(apu/simple-audio-queue.worklet.js). The mod realm has no
+audio binding, so the whole apu/ tree is dropped from the
+vendor subset. Memory must not import it.
+
+What: memory.ts loses the APU import/field/constructor arg.
+Sound registers 0xff10-0xff26 and wave RAM 0xff30-0xff3f
+become plain shadow bytes: writes are stored, reads return
+the last write (so a game polling NR52 sees what it wrote).
+No sound is produced. The mod constructs
+Memory(gpu, interruptController, timerController).
+
+Apply to emulator/src/memory/memory.ts before transpiling:
+
+--- a/emulator/src/memory/memory.ts
++++ b/emulator/src/memory/memory.ts
+@@ -1,7 +1,6 @@
+ import { Cartridge } from "@/cartridge/cartridge";
+ import { input } from "@/input/input";
+ import { GPU } from "@/gpu/gpu";
+-import { APU } from "@/apu/apu";
+ import {InterruptController} from "@/cpu/interrupt-request-register";
+ import {TimerController} from "@/cpu/timer-controller";
+ import { convertUint8ToInt8 } from "@/helpers/binary-helpers";
+@@ -9,18 +8,19 @@
+ export class Memory {
+   cartridge: Cartridge = new Cartridge(new DataView(new ArrayBuffer(0)));
+   gpu: GPU;
+-  apu: APU;
++  // herdr-rtui patch 0001: APU stripped; shadow bytes for
++  // 0xff10-0xff3f (sound registers + wave RAM), see patches/.
++  private apuShadow = new Uint8Array(0x30);
+   interruptController: InterruptController;
+   timerController: TimerController;
+ 
+   private readonly memoryBuffer: ArrayBuffer;
+   memoryBytes: Uint8Array;
+ 
+-  constructor(gpu: GPU, apu: APU, interruptController: InterruptController, timerController: TimerController) {
++  constructor(gpu: GPU, interruptController: InterruptController, timerController: TimerController) {
+     this.memoryBuffer = new ArrayBuffer(0x10000);
+     this.memoryBytes = new Uint8Array(this.memoryBuffer);
+     this.gpu = gpu;
+-    this.apu = apu;
+     this.interruptController = interruptController;
+     this.timerController = timerController;
+   }
+@@ -47,10 +47,14 @@
+     }
+ 
+     if (this.isAccessingWaveRam(address)) {
+-      return this.apu.sound3.waveformRam[address - 0xff30];
++      return this.apuShadow[address - 0xff10];
+     }
+ 
+     if (this.isAccessingExternalRegisters(address)) {
++      // APU registers: shadow bytes (patch 0001)
++      if (address >= 0xff10 && address <= 0xff26) {
++        return this.apuShadow[address - 0xff10];
++      }
+       switch (address) {
+         // Input
+         case 0xff00: return input.reportInput();
+@@ -61,30 +65,10 @@
+         case 0xff06: return this.timerController.tma.value;
+         case 0xff07: return this.timerController.tac.value;
+ 
+-        // APU
+-        case 0xff10: return this.apu.sound1.nr10SweepControl.value;
+-        case 0xff11: return this.apu.sound1.nr11LengthAndDutyCycle.value;
+-        case 0xff12: return this.apu.sound1.nr12EnvelopeControl.value;
+-        case 0xff13: return this.apu.sound1.nr13LowOrderFrequency.value;
+-        case 0xff14: return this.apu.sound1.nr14HighOrderFrequency.value;
+-
+-        case 0xff16: return this.apu.sound2.nr21LengthAndDutyCycle.value;
+-        case 0xff17: return this.apu.sound2.nr22EnvelopeControl.value;
+-        case 0xff18: return this.apu.sound2.nr23LowOrderFrequency.value;
+-        case 0xff19: return this.apu.sound2.nr24HighOrderFrequency.value;
+-
+-        case 0xff1a: return this.apu.sound3.nr30SoundOff.value;
+-        case 0xff1b: return this.apu.sound3.nr31Length.value;
+-        case 0xff1c: return this.apu.sound3.nr32OutputLevel.value;
+-        case 0xff1d: return this.apu.sound3.nr33LowOrderFrequency.value;
+-        case 0xff1e: return this.apu.sound3.nr34HighOrderFrequency.value;
+-
+-        case 0xff20: return this.apu.sound4.nr41Length.value;
+-        case 0xff21: return this.apu.sound4.nr42EnvelopeControl.value;
+-        case 0xff22: return this.apu.sound4.nr43Polynomial.value;
+-        case 0xff23: return this.apu.sound4.nr44ContinuousSelection.value;
+ 
+-        case 0xff26: return this.apu.nr52SoundEndFlag.value;
++
++
++
+ 
+ 
+         // GPU
+@@ -147,11 +131,16 @@
+     }
+ 
+     if (this.isAccessingWaveRam(address)) {
+-      this.apu.sound3.waveformRam[address - 0xff30] = value;
++      this.apuShadow[address - 0xff10] = value;
+       return;
+     }
+ 
+     if (this.isAccessingExternalRegisters(address)) {
++      // APU registers: shadow bytes (patch 0001)
++      if (address >= 0xff10 && address <= 0xff26) {
++        this.apuShadow[address - 0xff10] = value;
++        return;
++      }
+       switch (address) {
+         // Input
+         case 0xff00: input.setInputToCheck(value); return;
+@@ -162,30 +151,10 @@
+         case 0xff06: this.timerController.tma.value = value; return;
+         case 0xff07: this.timerController.writeTac(value); return;
+ 
+-        // APU
+-        case 0xff10: this.apu.sound1.nr10SweepControl.value = value; return;
+-        case 0xff11: this.apu.sound1.nr11LengthAndDutyCycle.value = value; return;
+-        case 0xff12: this.apu.sound1.nr12EnvelopeControl.value = value; return;
+-        case 0xff13: this.apu.sound1.nr13LowOrderFrequency.value = value; return;
+-        case 0xff14: this.apu.sound1.writeNr14(value); return;
+-
+-        case 0xff16: this.apu.sound2.nr21LengthAndDutyCycle.value = value; return;
+-        case 0xff17: this.apu.sound2.nr22EnvelopeControl.value = value; return;
+-        case 0xff18: this.apu.sound2.nr23LowOrderFrequency.value = value; return;
+-        case 0xff19: this.apu.sound2.writeNr24(value); return;
+-
+-        case 0xff1a: this.apu.sound3.nr30SoundOff.value = value; return;
+-        case 0xff1b: this.apu.sound3.nr31Length.value = value; return;
+-        case 0xff1c: this.apu.sound3.nr32OutputLevel.value = value; return;
+-        case 0xff1d: this.apu.sound3.nr33LowOrderFrequency.value = value; return;
+-        case 0xff1e: this.apu.sound3.writeNr34(value); return;
+-
+-        case 0xff20: this.apu.sound4.nr41Length.value = value; return;
+-        case 0xff21: this.apu.sound4.nr42EnvelopeControl.value = value; return;
+-        case 0xff22: this.apu.sound4.nr43Polynomial.value = value; return;
+-        case 0xff23: this.apu.sound4.writeNr44(value); return;
+ 
+-        case 0xff26: this.apu.nr52SoundEndFlag.value = value; return;
++
++
++
+ 
+         // GPU
+         case 0xff40: this.gpu.lcdControl.value = value; return;

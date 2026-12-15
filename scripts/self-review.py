@@ -861,6 +861,10 @@ def main():
     check_dead_buttons(all_mod_dirs)
     if mods:
         check_gallery(all_mod_dirs)
+    rc, out, _ = run(["python3", "scripts/sync-gameboy-gallery.py",
+                      "--check"])
+    report("PASS" if rc == 0 else "FAIL", "gameboy/gallery-sync",
+           out.strip().splitlines()[-1] if out.strip() else "")
 
     fails = [r for r in results if r[0] == "FAIL"]
     warns = [r for r in results if r[0] == "WARN"]

@@ -1,0 +1,562 @@
+0004 — QuickJS performance (local-only)
+
+Why: the mod realm is the QuickJS interpreter with host
+wall budgets (load 1000 ms, tick 250 ms). Upstream code
+written for a JIT browser runs ~130 ms/GB frame there
+(measured, Tobu Tobu Girl); realtime needs <=16 and the
+demo gate was <=40. This patch removes per-cycle /
+per-instruction / per-pixel call and allocation overhead
+only; semantics are preserved (attract frame histograms
+identical before/after; batched timer verified against
+the per-cycle reference over randomized trials). Result
+~50 ms/frame drawing, ~32 ms skipping scanline draw:
+slow-motion attract demo, labelled as such in the mod.
+
+What:
+- timer-controller.ts: updateTimers counts falling edges
+  of the TAC-selected DIV bit over the interval instead
+  of looping per cycle (70,224 cycles/frame, three calls
+  each); exact per-cycle path while a TIMA reload is
+  pending (4-cycle delay + interrupt timing).
+- memory.ts: cached IE register (0xffff) synced on
+  write; isAccessing* range checks inlined at call sites.
+  (Diff below is against the 0001-patched memory.ts.)
+- cpu.ts: interrupt fast path when nothing pending+
+  enabled (reads cached IE); opcode fetch inlined.
+- cartridge.ts + mbc1/mbc3: cached ROM size (getter
+  allocated a sizes array per MBC read); typed-array
+  reads instead of DataView getUint8/getInt8/getUint16
+  and per-read closures.
+- gpu.ts: pixel shade/write inlined in background,
+  window, and sprite lines (was getPixelInTileLine +
+  colors lookup + setPixel per pixel); sprite scan is a
+  manual loop stopping at 10 (upstream TODO suggested
+  the same).
+- cpu-register*.ts: registers backed by Uint8Array
+  instead of DataView get/set per access.
+
+Apply to emulator/src/ before transpiling (memory.ts
+after 0001):
+
+diff --git a/emulator/src/cpu/timer-controller.ts b/emulator/src/cpu/timer-controller.ts
+index d3b039e..dc76b3d 100644
+--- a/emulator/src/cpu/timer-controller.ts
++++ b/emulator/src/cpu/timer-controller.ts
+@@ -48,19 +48,51 @@ export class TimerController {
+   }
+ 
+   updateTimers(cycles: number) {
+-    for (let i = 0; i < cycles; i++) {
++    // herdr-rtui patch 0004: batched timer (see patches/).
++    let remaining = cycles;
++    while (remaining > 0) {
++      if (this.isReloadPending) {
++        // Exact per-cycle path until the reload fires.
++        const tac = this.tac.value;
++        const oldSignal = this.timerClockSignal(this.div, tac);
++        this.div = (this.div + 1) & 0xffff;
++        const newSignal = this.timerClockSignal(this.div, tac);
++        if (oldSignal === 1 && newSignal === 0) {
++          this.tickTimaOnce();
++        }
++        this.tickReloadDelayOnce();
++        remaining--;
++        continue;
++      }
+       const tac = this.tac.value;
+-      const oldSignal = this.timerClockSignal(this.div, tac);
+-
+-      this.div = (this.div + 1) & 0xffff;
+-
+-      const newSignal = this.timerClockSignal(this.div, tac);
+-
+-      if (oldSignal === 1 && newSignal === 0) {
++      if ((tac & 0b100) === 0) {
++        this.div = (this.div + remaining) & 0xffff;
++        return;
++      }
++      const bit = this.clockBitForTac(tac);
++      const period = 1 << (bit + 1);
++      const half = 1 << bit;
++      // Cycles until the selected DIV bit first falls.
++      const first = ((this.div >> bit) & 1)
++        ? half - (this.div & (half - 1))
++        : period - (this.div & (period - 1));
++      if (remaining < first) {
++        this.div = (this.div + remaining) & 0xffff;
++        return;
++      }
++      const edges = 1 + Math.floor((remaining - first) / period);
++      let consumed = remaining;
++      for (let e = 0; e < edges; e++) {
+         this.tickTimaOnce();
++        if (this.isReloadPending) {
++          // Overflow at this edge: advance DIV to it and
++          // let the per-cycle path handle the reload.
++          consumed = first + e * period;
++          break;
++        }
+       }
+-
+-      this.tickReloadDelayOnce();
++      this.div = (this.div + consumed) & 0xffff;
++      remaining -= consumed;
+     }
+   }
+ 
+diff --git a/emulator/src/cpu/cpu.ts b/emulator/src/cpu/cpu.ts
+index 76d24d6..3a195bc 100644
+--- a/emulator/src/cpu/cpu.ts
++++ b/emulator/src/cpu/cpu.ts
+@@ -76,14 +76,22 @@ export class CPU {
+   }
+ 
+   tick(): number {
+-    this.handleInterrupts();
++    // herdr-rtui patch 0004: interrupt fast path + fetch inline.
++    if ((this.interruptController.value & this.memory.interruptEnable) !== 0) {
++      this.handleInterrupts();
++    }
+ 
+     if (this.isHalted) {
+       this.timerController.updateTimers(4);
+       return 4;
+     }
+ 
+-    const operation = this.getOperation();
++    const pc = this.registers.programCounter;
++    const operation = this.operations[this.memory.readByte(pc.value)];
++    pc.value++;
++    if (!operation) {
++      throw new Error("unknown opcode at " + (pc.value - 1).toString(16));
++    }
+     operation.execute();
+ 
+     this.timerController.updateTimers(operation.cycleTime);
+@@ -135,7 +143,8 @@ export class CPU {
+   }
+ 
+   private handleInterrupts() {
+-    const firedInterrupts = this.interruptController.value & this.getInterruptEnableRegisterValue();
++    // herdr-rtui patch 0004: cached IE (memory.ts).
++    const firedInterrupts = this.interruptController.value & this.memory.interruptEnable;
+ 
+     if (firedInterrupts > 0) {
+       this.isHalted = false;
+diff --git a/emulator/src/cartridge/cartridge.ts b/emulator/src/cartridge/cartridge.ts
+index f4ae252..d6f32dc 100644
+--- a/emulator/src/cartridge/cartridge.ts
++++ b/emulator/src/cartridge/cartridge.ts
+@@ -12,21 +12,28 @@ export class Cartridge {
+   protected gameDataView: DataView;
+   protected gameBytes: Uint8Array;
+ 
++  // herdr-rtui patch 0004: cached header fields.
++  readonly cachedRomSize: number;
++
+   constructor(gameDataView: DataView) {
+     this.gameDataView = gameDataView;
+     this.gameBytes = new Uint8Array(gameDataView.buffer);
++    const sizes = [0x08000, 0x010000, 0x020000, 0x040000,
++      0x080000, 0x100000, 0x200000, 4096, 8192];
++    this.cachedRomSize = sizes[this.gameBytes[0x148]];
+   }
+ 
+   readByte(address: number) {
+-    return this.gameDataView.getUint8(address);
++    return this.gameBytes[address];
+   }
+ 
+   readSignedByte(address: number) {
+-    return this.gameDataView.getInt8(address);
++    const v = this.gameBytes[address];
++    return v > 127 ? v - 256 : v;
+   }
+ 
+   readWord(address: number) {
+-    return this.gameDataView.getUint16(address, true);
++    return this.gameBytes[address] | (this.gameBytes[address + 1] << 8);
+   }
+ 
+   writeByte(address: number, value: number) {
+@@ -40,9 +47,13 @@ export class Cartridge {
+   get title(): string {
+     const titleAreaStartOffset = 0x134;
+     const titleAreaEndOffset = 0x143;
+-    const textDecoder = new TextDecoder();
+     const titleBytes = this.gameBytes.subarray(titleAreaStartOffset, titleAreaEndOffset);
+-    return textDecoder.decode(titleBytes);
++    let title = "";
++    for (const byte of titleBytes) {
++      if (byte === 0) break;
++      title += String.fromCharCode(byte);
++    }
++    return title;
+   }
+ 
+   get typeName(): string {
+diff --git a/emulator/src/cartridge/mbc1-cartridge.ts b/emulator/src/cartridge/mbc1-cartridge.ts
+index e1c532f..dc5ad77 100644
+--- a/emulator/src/cartridge/mbc1-cartridge.ts
++++ b/emulator/src/cartridge/mbc1-cartridge.ts
+@@ -73,19 +73,19 @@ export class Mbc1Cartridge extends Cartridge {
+   }
+ 
+   override readByte(address: number): number {
+-    const cartridgeRead = (address: number) => this.gameDataView.getUint8(address);
++    const cartridgeRead = (address: number) => this.gameBytes[address];
+     const sramRead = (address: number) => this.ramDataView.getUint8(address);
+     return this.read(address, cartridgeRead, sramRead);
+   }
+ 
+   override readSignedByte(address: number): number {
+-    const cartridgeRead = (address: number) => this.gameDataView.getInt8(address);
++    const cartridgeRead = (address: number) => { const v = this.gameBytes[address]; return v > 127 ? v - 256 : v; };
+     const sramRead = (address: number) => this.ramDataView.getInt8(address);
+     return this.read(address, cartridgeRead, sramRead);
+   }
+ 
+   override readWord(address: number): number {
+-    const cartridgeRead = (address: number) => this.gameDataView.getUint16(address, true);
++    const cartridgeRead = (address: number) => this.gameBytes[address] | (this.gameBytes[address + 1] << 8);
+     const sramRead = (address: number) => this.ramDataView.getUint16(address, true);
+     return this.read(address, cartridgeRead, sramRead);
+   }
+@@ -99,13 +99,13 @@ export class Mbc1Cartridge extends Cartridge {
+       } else {
+         const bankNumber = this.bank2 << 5;
+         const bankCorrectedAddress = (bankNumber << 14) + maskedAddress;
+-        const wrappedForSize = bankCorrectedAddress & (this.romSize - 1);
++        const wrappedForSize = bankCorrectedAddress & (this.cachedRomSize - 1);
+         return readFromCartridge(wrappedForSize);
+       }
+     } else if (address >= 0x4000 && address <= 0x7fff) {
+       const bankNumber = (this.bank2 << 5) + this.bank1;
+       const bankCorrectedAddress = (bankNumber << 14) + maskedAddress;
+-      const wrappedForSize = bankCorrectedAddress & (this.romSize - 1);
++      const wrappedForSize = bankCorrectedAddress & (this.cachedRomSize - 1);
+       return readFromCartridge(wrappedForSize);
+     } else {
+       if (!this.isRamEnabled) {
+diff --git a/emulator/src/cartridge/mbc3-cartridge.ts b/emulator/src/cartridge/mbc3-cartridge.ts
+index d72dffe..dd770f6 100644
+--- a/emulator/src/cartridge/mbc3-cartridge.ts
++++ b/emulator/src/cartridge/mbc3-cartridge.ts
+@@ -59,19 +59,19 @@ export class Mbc3Cartridge extends Cartridge {
+ 
+ 
+   override readByte(address: number): number {
+-    const cartridgeRead = (address: number) => this.gameDataView.getUint8(address);
++    const cartridgeRead = (address: number) => this.gameBytes[address];
+     const sramRead = (address: number) => this.ramDataView.getUint8(address);
+     return this.read(address, cartridgeRead, sramRead);
+   }
+ 
+   override readSignedByte(address: number): number {
+-    const cartridgeRead = (address: number) => this.gameDataView.getInt8(address);
++    const cartridgeRead = (address: number) => { const v = this.gameBytes[address]; return v > 127 ? v - 256 : v; };
+     const sramRead = (address: number) => this.ramDataView.getInt8(address);
+     return this.read(address, cartridgeRead, sramRead);
+   }
+ 
+   override readWord(address: number): number {
+-    const cartridgeRead = (address: number) => this.gameDataView.getUint16(address, true);
++    const cartridgeRead = (address: number) => this.gameBytes[address] | (this.gameBytes[address + 1] << 8);
+     const sramRead = (address: number) => this.ramDataView.getUint16(address, true);
+     return this.read(address, cartridgeRead, sramRead);
+   }
+@@ -84,7 +84,7 @@ export class Mbc3Cartridge extends Cartridge {
+     } else if (address >= 0x4000 && address <= 0x7fff) {
+       const bankNumber = this.romBank;
+       const bankCorrectedAddress = (bankNumber << 14) + maskedAddress;
+-      const wrappedForSize = bankCorrectedAddress & (this.romSize - 1);
++      const wrappedForSize = bankCorrectedAddress & (this.cachedRomSize - 1);
+       return readFromCartridge(wrappedForSize);
+     } else {
+       // RAM or RTC
+diff --git a/emulator/src/gpu/gpu.ts b/emulator/src/gpu/gpu.ts
+index 8a060ba..5e73511 100644
+--- a/emulator/src/gpu/gpu.ts
++++ b/emulator/src/gpu/gpu.ts
+@@ -196,13 +196,16 @@ export class GPU {
+         higherByte = this.vram[currentTileLineBytePosition + 1];
+       }
+ 
+-      const paletteIndex = this.getPixelInTileLine(xPosInTile, lowerByte, higherByte, false);
++      const bitPos = 7 - xPosInTile;
++      const paletteIndex = ((lowerByte >> bitPos) & 1) | (((higherByte >> bitPos) & 1) << 1);
+       backgroundLineValues.push(paletteIndex);
+ 
+       const paletteColor = palette[paletteIndex];
+-      const color = this.colors[paletteColor];
++      const gray = paletteColor === 0 ? 255 : paletteColor === 1 ? 192 : paletteColor === 2 ? 96 : 0;
+ 
+-      this.drawImageData.setPixel(screenX, lineY, color.red, color.green, color.blue);
++      const px = (lineY * 160 + screenX) * 4;
++      const data = this.drawImageData.data;
++      data[px] = gray; data[px + 1] = gray; data[px + 2] = gray; data[px + 3] = 255;
+     }
+ 
+     return backgroundLineValues;
+@@ -260,12 +263,15 @@ export class GPU {
+         higherByte = this.vram[lineAddr + 1];
+       }
+ 
+-      const paletteIndex = this.getPixelInTileLine(xPosInTile, lowerByte, higherByte, false);
++      const bitPos = 7 - xPosInTile;
++      const paletteIndex = ((lowerByte >> bitPos) & 1) | (((higherByte >> bitPos) & 1) << 1);
+       windowLineValues[screenX] = paletteIndex;
+ 
+       const paletteColor = palette[paletteIndex];
+-      const color = this.colors[paletteColor];
+-      this.drawImageData.setPixel(screenX, lineY, color.red, color.green, color.blue);
++      const gray = paletteColor === 0 ? 255 : paletteColor === 1 ? 192 : paletteColor === 2 ? 96 : 0;
++      const px = (lineY * 160 + screenX) * 4;
++      const data = this.drawImageData.data;
++      data[px] = gray; data[px + 1] = gray; data[px + 2] = gray; data[px + 3] = 255;
+     }
+ 
+     this.windowLinesDrawn++;
+@@ -276,24 +282,23 @@ export class GPU {
+     const spriteOffsetY = -16;
+     const maxObjectsPerLine = 10;
+ 
+-    // TODO: change loop type and break out of loop when the length is 10, which saves the slice later.
+-    const intersectingSprites = this.sprites.filter(sprite => {
+-      const { x, y } = sprite;
+-
++    // herdr-rtui patch 0004: manual scan, stop at 10.
++    const intersectingSprites = [];
++    const lastLineOfSprite = this.lcdControl.objectHeight - 1;
++    for (const sprite of this.sprites) {
++      const x = sprite.x;
++      const y = sprite.y;
+       if (x === 0 || y == 0 || x >= 168 || y >= 160) {
+-        return false;
++        continue;
+       }
+-
+-      const spriteY = y + spriteOffsetY;
+-
+-      let scanlineIntersectsYAt = this.lineY.value - spriteY;
+-      const lastLineOfSprite = this.lcdControl.objectHeight - 1;
+-
+-      return scanlineIntersectsYAt >= 0 && scanlineIntersectsYAt <= lastLineOfSprite;
+-    });
++      const scanlineIntersectsYAt = this.lineY.value - (y + spriteOffsetY);
++      if (scanlineIntersectsYAt >= 0 && scanlineIntersectsYAt <= lastLineOfSprite) {
++        intersectingSprites.push(sprite);
++        if (intersectingSprites.length >= maxObjectsPerLine) break;
++      }
++    }
+ 
+     this.prioritizedSprites = intersectingSprites
+-        .slice(0, maxObjectsPerLine)
+         .sort((oamRegisterA, oamRegisterB) => {
+           return (oamRegisterB.x - oamRegisterA.x) || (oamRegisterB.index - oamRegisterA.index);
+         })
+@@ -353,7 +358,8 @@ export class GPU {
+           continue;
+         }
+ 
+-        const paletteIndex = this.getPixelInTileLine(xPixelInTile, lowerByte, higherByte, isFlippedHorizontal);
++        const sBitPos = isFlippedHorizontal ? xPixelInTile : 7 - xPixelInTile;
++        const paletteIndex = ((lowerByte >> sBitPos) & 1) | (((higherByte >> sBitPos) & 1) << 1);
+ 
+         // palette 0 is transparent, so we can stop here
+         if (paletteIndex === 0) {
+@@ -362,9 +368,10 @@ export class GPU {
+ 
+         const palette = this.getPalette(this.objectPalettes[paletteNumber].value);
+         const paletteColor = palette[paletteIndex];
+-        const color = this.colors[paletteColor];
+-
+-        this.drawImageData.setPixel(spriteX + xPixelInTile, lineY, color.red, color.green, color.blue);
++        const gray = paletteColor === 0 ? 255 : paletteColor === 1 ? 192 : paletteColor === 2 ? 96 : 0;
++        const px = (lineY * 160 + spriteX + xPixelInTile) * 4;
++        const data = this.drawImageData.data;
++        data[px] = gray; data[px + 1] = gray; data[px + 2] = gray; data[px + 3] = 255;
+       }
+     });
+   }
+diff --git a/emulator/src/cpu/internal-registers/cpu-register.ts b/emulator/src/cpu/internal-registers/cpu-register.ts
+index ab66743..bd698ed 100644
+--- a/emulator/src/cpu/internal-registers/cpu-register.ts
++++ b/emulator/src/cpu/internal-registers/cpu-register.ts
+@@ -3,9 +3,9 @@ export class CpuRegister {
+   readonly code: number;
+ 
+   protected readonly offset: number;
+-  protected readonly dataView: DataView;
++  protected readonly dataView: Uint8Array;
+ 
+-  constructor(name: string, offset: number, dataView: DataView, code: number) {
++  constructor(name: string, offset: number, dataView: Uint8Array, code: number) {
+     this.name = name;
+     this.offset = offset;
+     this.dataView = dataView;
+@@ -13,20 +13,21 @@ export class CpuRegister {
+   }
+ 
+   get value() {
+-      return this.dataView.getUint8(this.offset);
++      return this.dataView[this.offset];
+   }
+ 
+   set value(newValue: number) {
+-      this.dataView.setUint8(this.offset, newValue);
++      this.dataView[this.offset] = newValue;
+   }
+ }
+ 
+ export class DoubleCpuRegister extends CpuRegister {
+   override get value() {
+-    return this.dataView.getUint16(this.offset, true);
++    return this.dataView[this.offset] | (this.dataView[this.offset + 1] << 8);
+   }
+ 
+   override set value(newValue: number) {
+-    this.dataView.setUint16(this.offset, newValue, true);
++    this.dataView[this.offset] = newValue & 0xff;
++    this.dataView[this.offset + 1] = (newValue >> 8) & 0xff;
+   }
+ }
+diff --git a/emulator/src/cpu/internal-registers/cpu-register-collection.ts b/emulator/src/cpu/internal-registers/cpu-register-collection.ts
+index 8f2ae6b..061945c 100644
+--- a/emulator/src/cpu/internal-registers/cpu-register-collection.ts
++++ b/emulator/src/cpu/internal-registers/cpu-register-collection.ts
+@@ -46,7 +46,7 @@ import { CpuRegister, DoubleCpuRegister } from "@/cpu/internal-registers/cpu-reg
+ import { CpuFlagRegister } from "@/cpu/internal-registers/cpu-flag-register";
+ 
+ export class CpuRegisterCollection {
+-  private registersView: DataView;
++  private registersView: Uint8Array;
+ 
+   baseRegisters: CpuRegister[];
+   registerPairs: CpuRegister[];
+@@ -69,7 +69,7 @@ export class CpuRegisterCollection {
+   stackPointer: CpuRegister;
+ 
+   constructor() {
+-    this.registersView = new DataView(new ArrayBuffer(12));
++    this.registersView = new Uint8Array(12) /* patch 0004 */;
+     this.F = new CpuFlagRegister('F', 0, this.registersView, -1);
+     this.A = new CpuRegister('A', 1, this.registersView, 0b111);
+     this.C = new CpuRegister('C', 2, this.registersView, 0b001);
+@@ -92,6 +92,6 @@ export class CpuRegisterCollection {
+   }
+ 
+   reset() {
+-    this.registersView = new DataView(new ArrayBuffer(12));
++    this.registersView = new Uint8Array(12) /* patch 0004 */;
+   }
+ }
+diff --git a/emulator/src/memory/memory.ts b/emulator/src/memory/memory.ts
+index c443aa9..9789e4c 100644
+--- a/emulator/src/memory/memory.ts
++++ b/emulator/src/memory/memory.ts
+@@ -34,23 +34,23 @@ export class Memory {
+   }
+ 
+   readByte(address: number) {
+-    if (this.isAccessingCartridge(address)) {
++    if ((address <= 0x7fff || (address >= 0xa000 && address <= 0xbfff))) {
+       return this.cartridge.readByte(address);
+     }
+ 
+-    if (this.isAccessingVram(address)) {
++    if ((address >= 0x8000 && address <= 0x9fff)) {
+       return this.gpu.vram[address - 0x8000];
+     }
+ 
+-    if (this.isAccessingOam(address)) {
++    if ((address >= 0xfe00 && address <= 0xfe9f)) {
+       return this.gpu.oam[address - 0xfe00];
+     }
+ 
+-    if (this.isAccessingWaveRam(address)) {
++    if ((address >= 0xff30 && address <= 0xff3f)) {
+       return this.apuShadow[address - 0xff10];
+     }
+ 
+-    if (this.isAccessingExternalRegisters(address)) {
++    if ((address >= 0xff00 && address <= 0xff7f)) {
+       // APU registers: shadow bytes (patch 0001)
+       if (address >= 0xff10 && address <= 0xff26) {
+         return this.apuShadow[address - 0xff10];
+@@ -96,7 +96,7 @@ export class Memory {
+   }
+ 
+   readSignedByte(address: number) {
+-    if (this.isAccessingCartridge(address)) {
++    if ((address <= 0x7fff || (address >= 0xa000 && address <= 0xbfff))) {
+       return this.cartridge.readSignedByte(address);
+     } else {
+       const value = this.readByte(address);
+@@ -105,7 +105,7 @@ export class Memory {
+   }
+ 
+   readWord(address: number) {
+-    if (this.isAccessingCartridge(address)) {
++    if ((address <= 0x7fff || (address >= 0xa000 && address <= 0xbfff))) {
+       return this.cartridge.readWord(address);
+     } else {
+       const lo = this.readByte(address);
+@@ -115,27 +115,27 @@ export class Memory {
+   }
+ 
+   writeByte(address: number, value: number) {
+-    if (this.isAccessingCartridge(address)) {
++    if ((address <= 0x7fff || (address >= 0xa000 && address <= 0xbfff))) {
+       this.cartridge.writeByte(address, value);
+       return;
+     }
+ 
+-    if (this.isAccessingVram(address)) {
++    if ((address >= 0x8000 && address <= 0x9fff)) {
+       this.gpu.vram[address - 0x8000] = value;
+       return;
+     }
+ 
+-    if (this.isAccessingOam(address)) {
++    if ((address >= 0xfe00 && address <= 0xfe9f)) {
+       this.gpu.oam[address - 0xfe00] = value;
+       return;
+     }
+ 
+-    if (this.isAccessingWaveRam(address)) {
++    if ((address >= 0xff30 && address <= 0xff3f)) {
+       this.apuShadow[address - 0xff10] = value;
+       return;
+     }
+ 
+-    if (this.isAccessingExternalRegisters(address)) {
++    if ((address >= 0xff00 && address <= 0xff7f)) {
+       // APU registers: shadow bytes (patch 0001)
+       if (address >= 0xff10 && address <= 0xff26) {
+         this.apuShadow[address - 0xff10] = value;
+@@ -175,11 +175,12 @@ export class Memory {
+       }
+     }
+ 
++    if (address === 0xffff) this.interruptEnable = value;
+     this.memoryBytes[address] = value;
+   }
+ 
+   writeWord(address: number, value: number) {
+-    if (this.isAccessingCartridge(address)) {
++    if ((address <= 0x7fff || (address >= 0xa000 && address <= 0xbfff))) {
+       this.cartridge.writeWord(address, value);
+     } else {
+       this.writeByte(address, value & 0xFF);
+@@ -208,6 +209,10 @@ export class Memory {
+   }
+ 
+   private lastDmaValue = 0;
++  // herdr-rtui patch 0004: cached IE register (0xffff) so
++  // the CPU interrupt check avoids a full readByte per
++  // instruction. Kept in sync in writeByte below.
++  interruptEnable = 0;
+   private dmaTransfer(value: number) {
+     this.lastDmaValue = value;
+     const startAddress = value * 0x100;
