@@ -1458,9 +1458,33 @@ enum ChromeKind {
     Help,
     Refresh,
     Cm,
+    /// Mod status-bar badge (refs #355): click opens /
+    /// focuses the owning mod.
+    ModBadge,
     ReportIssue,
     /// Menu-only (refs #301: quit is never a bar symbol).
     Quit,
+}
+
+/// Which mod session owns the status-bar badge (#355).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BadgeOwner {
+    /// The docked mod (its name is in `ModBadge::mod_name`;
+    /// a switch to another dock mod invalidates it).
+    Dock,
+    /// An overlay mod, by overlay id.
+    Overlay(String),
+}
+
+/// One mod's status-bar badge: sanitized text (<= 4
+/// cells), owner for lifecycle + click-to-open, and the
+/// owner's first registered hotkey for the hover hint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ModBadge {
+    text: String,
+    owner: BadgeOwner,
+    mod_name: String,
+    hotkey: Option<String>,
 }
 
 #[derive(Debug)]
@@ -1528,6 +1552,11 @@ struct App {
     /// Chrome symbol pressed but not yet released: fires
     /// only on same-target release, brighter while held.
     pressed_chrome: Option<ChromeKind>,
+    /// Mod status-bar badge (refs #355): the last
+    /// `setBadge(text)` across mods, with its owner so
+    /// closing/erroring the owner clears it. Session-only;
+    /// never persisted, never outlives the app.
+    badge: Option<ModBadge>,
     /// #163 flags: prefix one-shot pending, and locked
     /// (only Ctrl+g intercepted; every other key incl. the
     /// prefix is reserved for the program until raw attach).
@@ -1568,6 +1597,7 @@ impl Default for App {
             menu: None,
             hover_chrome: None,
             pressed_chrome: None,
+            badge: None,
             prefix_pending: false,
             prefix_since: None,
             zoom: None,
@@ -2852,6 +2882,11 @@ fn execute_effects(
             // overlay id); the TUI loop intercepts it.
             ratatui_shell::HostEffect::CloseSelf => {
                 msgs.push("close effect outside TUI loop (dropped)".into());
+            }
+            // SetBadge needs the issuing session as owner
+            // (#355); the TUI loop intercepts it.
+            ratatui_shell::HostEffect::SetBadge(_) => {
+                msgs.push("badge effect outside TUI loop (dropped)".into());
             }
         }
     }
@@ -5719,6 +5754,214 @@ fn cm_style(state: CmState, cfg: &config::Config) -> Style {
     status_style(kind, cfg)
 }
 
+/// Mod status-bar badge (refs #355): `setBadge(text)` from
+/// a mod, shown left of the chrome icons so the icons and
+/// the CM slot never shift — the badge eats detail text
+/// (lowest priority) instead. Width cap in cells; wider
+/// text truncates (documented, no ellipsis: it is an icon,
+/// not a sentence).
+const BADGE_MAX_CELLS: usize = 4;
+
+/// Sanitize badge text: control chars (incl. newlines)
+/// stripped, ends trimmed, capped at `BADGE_MAX_CELLS`
+/// display cells (width-aware: CJK/emoji count 2, a char
+/// that would overflow the cap is dropped). Empty after
+/// cleaning = clear (`None`). Never panics on bad input.
+fn sanitize_badge(text: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for c in text.chars() {
+        if c.is_control() {
+            continue;
+        }
+        let w = char_width(c);
+        if used + w > BADGE_MAX_CELLS {
+            continue;
+        }
+        used += w;
+        out.push(c);
+    }
+    let out = out.trim().to_string();
+    (!out.is_empty()).then_some(out)
+}
+
+/// Badge text as displayed under the icon set: ascii mode
+/// maps known semantic glyphs to their ascii equivalents
+/// (same table as `status_symbol` / chrome glyphs);
+/// arbitrary mod text passes through as-is — the mod's
+/// responsibility, documented in the user guide.
+fn badge_display(text: &str, icons: config::IconSet) -> String {
+    if icons == config::IconSet::Unicode {
+        return text.to_string();
+    }
+    text.chars()
+        .map(|c| match c {
+            '\u{25cf}' => '*',
+            '\u{25cb}' => 'o',
+            '\u{2713}' => '+',
+            '\u{00d7}' => 'x',
+            '\u{21c5}' => 'v',
+            '\u{25c6}' => 'M',
+            '\u{25c0}' => '<',
+            '\u{25b6}' => '>',
+            '\u{2261}' => '=',
+            '\u{2197}' => '^',
+            other => other,
+        })
+        .collect()
+}
+
+/// Semantic kind for a whole-badge glyph: `!` amber
+/// (blocked/needs-you), `×` red, `●`/`✓` green,
+/// `○` dim, `⇅` amber. Anything else (a count, a
+/// letter, arbitrary text) gets badge styling instead.
+fn badge_kind(text: &str) -> Option<StatusKind> {
+    match text {
+        "!" | "\u{21c5}" => Some(StatusKind::Blocked),
+        "\u{00d7}" => Some(StatusKind::Error),
+        "\u{25cf}" => Some(StatusKind::Live),
+        "\u{2713}" => Some(StatusKind::Done),
+        "\u{25cb}" => Some(StatusKind::Idle),
+        _ => None,
+    }
+}
+
+/// Resting badge style on the chrome background: semantic
+/// color for known glyphs, accent pill otherwise.
+fn badge_style(text: &str, cfg: &config::Config) -> Style {
+    match badge_kind(text) {
+        Some(kind) => status_style(kind, cfg),
+        None => {
+            let accent = color(&cfg.palette.accent);
+            Style::default()
+                .fg(fg_on(accent))
+                .bg(accent)
+                .add_modifier(Modifier::BOLD)
+        }
+    }
+}
+
+/// Badge slot geometry for a status bar of `width` cells:
+/// `(x_offset_from_bar_left, cells, display_text)`. The
+/// badge sits one space left of the chrome icon cluster
+/// (or of the CM slot when the cluster is off/narrow), so
+/// essential chrome never moves. `None` when there is no
+/// badge or the bar is too narrow to keep the mode pill
+/// readable (the ≡ menu row still names it then).
+fn badge_layout(
+    cfg: &config::Config,
+    app: &App,
+    width: u16,
+) -> Option<(usize, usize, String)> {
+    let badge = app.badge.as_ref()?;
+    if width < 20 {
+        return None;
+    }
+    let display = badge_display(&badge.text, cfg.icons);
+    let cells = display_width(&display);
+    let icons = if cfg.click_bar == config::ClickBar::Off || width < 40 {
+        0
+    } else if chrome_compact(cfg, width) {
+        4
+    } else {
+        10
+    };
+    // CM slot (3) + icon cluster + badge + one gap space.
+    let x = (width as usize).checked_sub(3 + icons + cells + 1)?;
+    if x < 12 {
+        return None;
+    }
+    Some((x, cells, display))
+}
+
+/// Whether the badge owner is still alive: dock owner =
+/// dock shown under the same mod name with no mod error;
+/// overlay owner = that overlay still open, no error.
+/// Closing/switching/erroring the owner clears the badge;
+/// another mod closing never touches it (refs #355).
+fn badge_owner_alive(
+    badge: &ModBadge,
+    dock_hidden: bool,
+    dock_mod_name: Option<&str>,
+    dock_error: bool,
+    overlays: &[(String, bool)],
+) -> bool {
+    match &badge.owner {
+        BadgeOwner::Dock => {
+            !dock_hidden
+                && !dock_error
+                && dock_mod_name
+                    .map_or(true, |name| name == badge.mod_name)
+        }
+        BadgeOwner::Overlay(id) => overlays
+            .iter()
+            .any(|(oid, error)| oid == id && !error),
+    }
+}
+
+/// What clicking the badge does, decided purely so the
+/// mouse/menu dispatch stays a thin shell (refs #355).
+#[derive(Debug, PartialEq, Eq)]
+enum BadgeClick {
+    /// Focus the docked mod pane.
+    FocusDock,
+    /// Raise this overlay to the top.
+    RaiseOverlay(String),
+    /// Owner has no pane to focus (place=none) or is gone;
+    /// the string is the honest status feedback.
+    Feedback(String),
+}
+
+fn badge_click(
+    badge: &ModBadge,
+    dock_hidden: bool,
+    dock_shown: bool,
+    overlay_open: bool,
+    prefix: &str,
+) -> BadgeClick {
+    match &badge.owner {
+        BadgeOwner::Dock if dock_shown => BadgeClick::FocusDock,
+        BadgeOwner::Dock if !dock_hidden => BadgeClick::Feedback(
+            format!(
+                "{} badge: mod has no pane (place none) \u{2014} {prefix} m picker",
+                badge.mod_name
+            ),
+        ),
+        BadgeOwner::Overlay(id) if overlay_open => {
+            BadgeClick::RaiseOverlay(id.clone())
+        }
+        _ => BadgeClick::Feedback(format!(
+            "{} badge: mod closed \u{2014} {prefix} m picker",
+            badge.mod_name
+        )),
+    }
+}
+
+/// Hover/menu hint for the badge: names the mod, the
+/// badge, and the owner's registered hotkey if it has one.
+fn badge_hint(badge: &ModBadge, cfg: &config::Config) -> String {
+    let display = badge_display(&badge.text, cfg.icons);
+    match &badge.hotkey {
+        Some(hotkey) => format!(
+            "{} badge {display} \u{00b7} click opens \u{00b7} {hotkey}",
+            badge.mod_name
+        ),
+        None => format!(
+            "{} badge {display} \u{00b7} click opens",
+            badge.mod_name
+        ),
+    }
+}
+
+/// Registered hotkey spec as the user presses it:
+/// `prefix+.` -> `Ctrl+B .` (configured prefix named).
+fn pretty_mod_hotkey(spec: &str, cfg: &config::Config) -> String {
+    match spec.strip_prefix("prefix+") {
+        Some(rest) => format!("{} {rest}", prefix_label(&cfg.prefix)),
+        None => spec.to_string(),
+    }
+}
+
 /// hc `terminal.keys` name for a key event, when one exists.
 /// Recovery keys (enter/esc/tab/arrows/ctrl+c) and, in locked
 /// mode, plain chars go to the program through this — a
@@ -6745,7 +6988,9 @@ struct ChromeTarget {
     x: u16,
     y: u16,
     w: u16,
-    glyph: &'static str,
+    /// Display glyph(s): one cell for chrome symbols, up
+    /// to 4 cells for the mod badge (dynamic text, #355).
+    glyph: String,
     label: String,
     hint: String,
     enabled: bool,
@@ -6789,7 +7034,10 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         ChromeKind::Help => "?",
         // Coloured letter, not a rare glyph (refs #301).
         ChromeKind::Refresh => "r",
-        ChromeKind::Cm | ChromeKind::ReportIssue | ChromeKind::Quit => "",
+        ChromeKind::Cm
+        | ChromeKind::ModBadge
+        | ChromeKind::ReportIssue
+        | ChromeKind::Quit => "",
     }
 }
 
@@ -6819,7 +7067,7 @@ fn chrome_targets(
                 x: $x,
                 y: $y,
                 w: 1,
-                glyph: chrome_glyph(kind, cfg, cfg.sidebar_visible),
+                glyph: chrome_glyph(kind, cfg, cfg.sidebar_visible).to_string(),
                 label: $label.to_string(),
                 hint: $hint,
                 enabled: $enabled,
@@ -6871,7 +7119,7 @@ fn chrome_targets(
             );
             if let Some(t) = out.last_mut() {
                 t.w = b - a;
-                t.glyph = report_issue_button(frame.width);
+                t.glyph = report_issue_button(frame.width).to_string();
             }
         }
     }
@@ -7029,11 +7277,34 @@ fn chrome_targets(
             x: cm_x,
             y: geo.status_bar.y,
             w: 3,
-            glyph: "",
+            glyph: String::new(),
             label: "herdr-cm".into(),
             hint: "click opens menu".into(),
             enabled: true,
         });
+        // Mod badge (refs #355): clickable slot left of
+        // the icon cluster; click opens/focuses the owner.
+        // Absent entirely when click_bar=off (the badge
+        // still renders as status, just not clickable) —
+        // chrome_targets already returned empty then.
+        if let (Some(badge), Some((x, cells, display))) = (
+            &app.badge,
+            badge_layout(cfg, app, geo.status_bar.width),
+        ) {
+            out.push(ChromeTarget {
+                kind: ChromeKind::ModBadge,
+                x: geo.status_bar.x + x as u16,
+                y: geo.status_bar.y,
+                w: cells as u16,
+                glyph: display.clone(),
+                label: format!("{} badge {display}", badge.mod_name),
+                hint: match &badge.hotkey {
+                    Some(hotkey) => format!("click opens \u{00b7} {hotkey}"),
+                    None => "click opens".into(),
+                },
+                enabled: true,
+            });
+        }
     }
     out
 }
@@ -7055,14 +7326,24 @@ fn chrome_at(
 
 /// Cells the status-bar chrome icons + CM slot reserve, so
 /// status segments never slide under them (refs #301).
-fn status_chrome_reserve(cfg: &config::Config, width: u16) -> usize {
-    if cfg.click_bar == config::ClickBar::Off || width < 40 {
+/// The mod badge (#355) reserves its cells + one gap on
+/// top, in every click_bar mode (visible as status even
+/// when not clickable).
+fn status_chrome_reserve(
+    cfg: &config::Config,
+    app: &App,
+    width: u16,
+) -> usize {
+    let base = if cfg.click_bar == config::ClickBar::Off || width < 40 {
         4
     } else if chrome_compact(cfg, width) {
         4 + 4
     } else {
         4 + 10
-    }
+    };
+    base + badge_layout(cfg, app, width)
+        .map(|(_, cells, _)| cells + 1)
+        .unwrap_or(0)
 }
 
 /// ≡ menu rows (refs #301): less-used actions one click
@@ -7090,7 +7371,7 @@ fn menu_items(
     let (below_hint, below_ok) = split_hint(SplitDir::Horizontal, "-");
     let close_pane_ok = app.split.as_ref().is_some_and(|t| t.contains(&address))
         || app.tabs.len() > 1;
-    vec![
+    let mut items = vec![
         ("new tab".into(), format!("{prefix} c"), ChromeKind::NewTab, true),
         ("split beside".into(), beside_hint, ChromeKind::SplitBeside(sel), beside_ok),
         ("split below".into(), below_hint, ChromeKind::SplitBelow(sel), below_ok),
@@ -7161,7 +7442,23 @@ fn menu_items(
         ("help".into(), format!("{prefix} ?"), ChromeKind::Help, true),
         ("report issue".into(), format!("{prefix} i"), ChromeKind::ReportIssue, true),
         ("quit".into(), format!("{prefix} q"), ChromeKind::Quit, true),
-    ]
+    ];
+    // Mod badge (refs #355): keyboard route to the badge
+    // owner, and where the badge is named when the bar is
+    // too narrow / click_bar=off for a clickable slot.
+    if let Some(badge) = &app.badge {
+        items.insert(
+            8,
+            (
+                format!("open {} (badge {})", badge.mod_name,
+                        badge_display(&badge.text, cfg.icons)),
+                badge_hint(badge, cfg),
+                ChromeKind::ModBadge,
+                true,
+            ),
+        );
+    }
+    items
 }
 
 fn menu_rect(frame: ratatui::layout::Rect, row_count: usize) -> ratatui::layout::Rect {
@@ -7217,14 +7514,13 @@ fn stamp_chrome(
         } else {
             Style::default().fg(accent).bg(bg).add_modifier(Modifier::BOLD)
         };
-        let buf = f.buffer_mut();
-        for (i, ch) in t.glyph.chars().enumerate() {
-            let x = t.x + i as u16;
-            if x < buf.area.x + buf.area.width && t.y < buf.area.y + buf.area.height {
-                let cell = &mut buf[(x, t.y)];
-                cell.set_char(ch);
-                cell.set_style(style);
-            }
+        // Width-aware: the mod badge glyph can be up to 4
+        // cells incl. double-width CJK/emoji (#355).
+        if t.x < f.area().x + f.area().width
+            && t.y < f.area().y + f.area().height
+        {
+            f.buffer_mut()
+                .set_stringn(t.x, t.y, &t.glyph, t.w as usize, style);
         }
     }
 }
@@ -7256,7 +7552,15 @@ fn draw_menu(
         .iter()
         .enumerate()
         .map(|(i, (label, hint, kind, enabled))| {
-            let glyph = chrome_glyph(*kind, cfg, cfg.sidebar_visible);
+            // Badge row glyph is the badge itself (#355).
+            let glyph = if *kind == ChromeKind::ModBadge {
+                app.badge
+                    .as_ref()
+                    .map(|b| badge_display(&b.text, cfg.icons))
+                    .unwrap_or_default()
+            } else {
+                chrome_glyph(*kind, cfg, cfg.sidebar_visible).to_string()
+            };
             let left = format!(" {glyph} {label}");
             let hint = ellipsize(hint, inner_w.saturating_sub(display_width(&left) + 2));
             let pad = inner_w
@@ -8834,7 +9138,7 @@ fn draw(
             fit_status_segments(
                 status_line_segments(mode, hints, count, detail, status_seg, last_action.is_some()),
                 (geo.status_bar.width as usize)
-                    .saturating_sub(status_chrome_reserve(cfg, geo.status_bar.width)),
+                    .saturating_sub(status_chrome_reserve(cfg, app, geo.status_bar.width)),
             )
                 .into_iter()
                 .map(|(text, kind)| {
@@ -8891,6 +9195,43 @@ fn draw(
                     f.buffer_mut()[(slot.x + dx, slot.y)].set_bg(bg);
                 }
             }
+        }
+        // Mod badge (refs #355): left of the icon cluster,
+        // semantic color / accent pill; hover + press
+        // backgrounds like CM. Rendered in every click_bar
+        // mode — off only removes the click target.
+        if let (Some(badge), Some((x, cells, display))) = (
+            &app.badge,
+            badge_layout(cfg, app, geo.status_bar.width),
+        ) {
+            let slot = ratatui::layout::Rect {
+                x: geo.status_bar.x + x as u16,
+                width: cells as u16,
+                ..geo.status_bar
+            };
+            // Semantic glyphs sit on the chrome bg; the
+            // accent pill keeps its own bg.
+            let mut style = badge_style(&badge.text, cfg);
+            if badge_kind(&badge.text).is_some() {
+                style = style.bg(chrome);
+            }
+            if app.pressed_chrome == Some(ChromeKind::ModBadge) {
+                let accent = color(&cfg.palette.accent);
+                style = Style::default()
+                    .fg(fg_on(accent))
+                    .bg(accent)
+                    .add_modifier(Modifier::BOLD);
+            } else if app.hover_chrome == Some(ChromeKind::ModBadge) {
+                style = style.bg(color(&cfg.palette.selection));
+                if badge_kind(&badge.text).is_none() {
+                    style = style.fg(color(&cfg.palette.accent));
+                }
+            }
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(display, style)))
+                    .style(Style::default().bg(chrome)),
+                slot,
+            );
         }
         // Status-bar chrome icons (refs #301): ≡ ? r ◆ ◀
         // left of the CM slot, colour = clickable.
@@ -8954,7 +9295,7 @@ fn snapshot(args: &Args) -> Result<(), String> {
     // stays Hidden for it (initial_layout overlay-wins).
     let explicit_overlay = args.explicit_overlay();
     let data = herdr_data(&snap, &app, &args);
-    let watcher = if explicit_overlay.is_some() {
+    let mut watcher = if explicit_overlay.is_some() {
         args.default_watcher(data.clone(), false)?
     } else {
         args.watcher(data.clone(), false)?
@@ -8968,6 +9309,65 @@ fn snapshot(args: &Args) -> Result<(), String> {
             &data,
             &args.cfg,
         )?;
+    }
+    // Badge (refs #355): drain queued setBadge effects so
+    // the snapshot frame shows the mod's status-bar icon.
+    // Other effects are dropped, never executed here
+    // (snapshot copies/opens/notifies nothing).
+    {
+        let mut badge_effects: Vec<(
+            Option<String>,
+            ratatui_shell::HostEffect,
+        )> = watcher
+            .take_effects()
+            .into_iter()
+            .map(|e| (None, e))
+            .collect();
+        badge_effects.extend(
+            overlays
+                .take_effects()
+                .into_iter()
+                .map(|(id, e)| (Some(id), e)),
+        );
+        for (source, effect) in badge_effects {
+            if let ratatui_shell::HostEffect::SetBadge(text) = effect {
+                app.badge = text
+                    .as_deref()
+                    .and_then(sanitize_badge)
+                    .map(|clean| {
+                        let (owner, mod_name, hotkeys) = match &source {
+                            Some(id) => (
+                                BadgeOwner::Overlay(id.clone()),
+                                overlays
+                                    .overlays
+                                    .iter()
+                                    .find(|o| &o.id == id)
+                                    .map(|o| o.name.clone())
+                                    .unwrap_or_else(|| "mod".into()),
+                                overlays
+                                    .watcher_mut(id)
+                                    .map(|w| w.hotkeys.clone())
+                                    .unwrap_or_default(),
+                            ),
+                            None => (
+                                BadgeOwner::Dock,
+                                layout.mod_name.clone().unwrap_or_else(
+                                    || mod_short_name(&watcher.path),
+                                ),
+                                watcher.hotkeys.clone(),
+                            ),
+                        };
+                        ModBadge {
+                            text: clean,
+                            owner,
+                            mod_name,
+                            hotkey: hotkeys.first().map(|(key, _)| {
+                                pretty_mod_hotkey(key, &args.cfg)
+                            }),
+                        }
+                    });
+            }
+        }
     }
     // COLUMNS/LINES override the 100x30 snapshot frame (#195:
     // docked wide mods need a wider frame to prove markers).
@@ -9665,6 +10065,72 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 }
                             }
                         }
+                        ratatui_shell::HostEffect::SetBadge(text) => {
+                            // Last call wins across mods
+                            // (upstream); owner tracked so
+                            // closing/erroring the owner
+                            // clears it (#355). An explicit
+                            // clear from any mod clears, also
+                            // upstream. Sanitized + capped
+                            // here; empty after cleaning is
+                            // a clear, never a crash.
+                            match text
+                                .as_deref()
+                                .and_then(sanitize_badge)
+                            {
+                                Some(clean) => {
+                                    let (owner, mod_name, hotkeys) =
+                                        match &source {
+                                            Some(id) => (
+                                                BadgeOwner::Overlay(
+                                                    id.clone(),
+                                                ),
+                                                overlays
+                                                    .overlays
+                                                    .iter()
+                                                    .find(|o| &o.id == id)
+                                                    .map(|o| {
+                                                        o.name.clone()
+                                                    })
+                                                    .unwrap_or_else(
+                                                        || "mod".into(),
+                                                    ),
+                                                overlays
+                                                    .watcher_mut(id)
+                                                    .map(|w| {
+                                                        w.hotkeys.clone()
+                                                    })
+                                                    .unwrap_or_default(),
+                                            ),
+                                            None => (
+                                                BadgeOwner::Dock,
+                                                layout
+                                                    .mod_name
+                                                    .clone()
+                                                    .unwrap_or_else(|| {
+                                                        mod_short_name(
+                                                            &watcher.path,
+                                                        )
+                                                    }),
+                                                watcher.hotkeys.clone(),
+                                            ),
+                                        };
+                                    app.badge = Some(ModBadge {
+                                        text: clean,
+                                        owner,
+                                        mod_name,
+                                        hotkey: hotkeys
+                                            .first()
+                                            .map(|(key, _)| {
+                                                pretty_mod_hotkey(
+                                                    key, &args.cfg,
+                                                )
+                                            }),
+                                    });
+                                }
+                                None => app.badge = None,
+                            }
+                        }
                         other => plain.push(other),
                     }
                 }
@@ -9808,6 +10274,43 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         .push_back(config::Action::ReportIssue),
                     ChromeKind::Quit => {
                         pending_actions.push_back(config::Action::Quit)
+                    }
+                    ChromeKind::ModBadge => {
+                        app.menu = None;
+                        if let Some(badge) = app.badge.clone() {
+                            let overlay_open = match &badge.owner {
+                                BadgeOwner::Overlay(id) => overlays
+                                    .overlays
+                                    .iter()
+                                    .any(|o| &o.id == id),
+                                BadgeOwner::Dock => false,
+                            };
+                            match badge_click(
+                                &badge,
+                                layout.mod_dock == ModDock::Hidden,
+                                layout.mod_shown(),
+                                overlay_open,
+                                &prefix_label(&args.cfg.prefix),
+                            ) {
+                                BadgeClick::FocusDock => {
+                                    app.focus_pane = FocusPane::Mod;
+                                    last_action = Some(format!(
+                                        "mod: {} (badge)",
+                                        badge.mod_name
+                                    ));
+                                }
+                                BadgeClick::RaiseOverlay(id) => {
+                                    overlays.raise(&id);
+                                    last_action = Some(format!(
+                                        "mod: {} (badge)",
+                                        badge.mod_name
+                                    ));
+                                }
+                                BadgeClick::Feedback(msg) => {
+                                    last_action = Some(msg);
+                                }
+                            }
+                        }
                     }
                 }
                 watcher.set_data(herdr_data(&snap, &app, &args));
@@ -10058,6 +10561,28 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 }
                 if let Some(msg) = msg {
                     last_action = Some(msg);
+                }
+                // Badge owner lifecycle (#355): closing,
+                // switching, or erroring the owning mod
+                // clears the badge before the next draw;
+                // another mod closing never touches it.
+                if let Some(badge) = &app.badge {
+                    let overlay_state: Vec<(String, bool)> = overlays
+                        .overlays
+                        .iter()
+                        .map(|o| {
+                            (o.id.clone(), o.watcher.last_error.is_some())
+                        })
+                        .collect();
+                    if !badge_owner_alive(
+                        badge,
+                        layout.mod_dock == ModDock::Hidden,
+                        layout.mod_name.as_deref(),
+                        watcher.last_error.is_some(),
+                        &overlay_state,
+                    ) {
+                        app.badge = None;
+                    }
                 }
             }
             tick += 1;
@@ -13165,8 +13690,11 @@ mod tests {
             kind(ChromeKind::ZoomPane(0)).unwrap(),
             kind(ChromeKind::ClosePane(0)).unwrap(),
         );
-        assert_eq!((sb.glyph, sbl.glyph, zm.glyph, cp.glyph),
-                   ("|", "-", "\u{2197}", "\u{00d7}"));
+        assert_eq!(
+            (sb.glyph.as_str(), sbl.glyph.as_str(),
+             zm.glyph.as_str(), cp.glyph.as_str()),
+            ("|", "-", "\u{2197}", "\u{00d7}")
+        );
         assert!(sb.x < sbl.x && sbl.x < zm.x && zm.x < cp.x, "order | - max x");
         assert_eq!(cp.x, 99, "close flush to right edge (#314)");
         assert!(sb.enabled && sbl.enabled, "split enabled: {}", sb.hint);
@@ -13222,7 +13750,9 @@ mod tests {
         // ASCII escape hatch covers every glyph.
         let ascii = config::Config { icons: config::IconSet::Ascii, ..cfg.clone() };
         let ta = chrome_targets(frame, &ascii, &app, &snap, &layout);
-        let glyph = |k: ChromeKind| ta.iter().find(|t| t.kind == k).unwrap().glyph;
+        let glyph = |k: ChromeKind| {
+            ta.iter().find(|t| t.kind == k).unwrap().glyph.clone()
+        };
         assert_eq!(glyph(ChromeKind::ClosePane(0)), "x");
         assert_eq!(glyph(ChromeKind::ZoomPane(0)), "^");
         assert_eq!(glyph(ChromeKind::Menu), "=");
@@ -13241,6 +13771,244 @@ mod tests {
         assert!(tm.iter().filter(|t| t.kind == ChromeKind::ModPicker).count() >= 2,
             "mod header + status picker");
     }
+    #[test]
+    fn mod_badge_sanitize_display_kind() {
+        // #355 validation: control/newline stripped, cap 4
+        // cells width-aware, empty = clear, never crash.
+        assert_eq!(sanitize_badge("!").as_deref(), Some("!"));
+        assert_eq!(sanitize_badge(" 3 ").as_deref(), Some("3"));
+        assert_eq!(sanitize_badge("").as_deref(), None);
+        assert_eq!(sanitize_badge("   ").as_deref(), None);
+        assert_eq!(sanitize_badge("\n\r\t\u{7}").as_deref(), None);
+        assert_eq!(sanitize_badge("a\nb").as_deref(), Some("ab"));
+        assert_eq!(sanitize_badge("abcdef").as_deref(), Some("abcd"));
+        // CJK double-width: two chars fill the 4-cell cap.
+        assert_eq!(sanitize_badge("你好世界").as_deref(), Some("你好"));
+        assert_eq!(sanitize_badge("a你b").as_deref(), Some("a你b"));
+        // A wide char that would overflow is dropped, not
+        // split: "abc" + wide = 5 cells, wide dropped.
+        assert_eq!(sanitize_badge("abc你").as_deref(), Some("abc"));
+        // Ascii mapping: known glyphs map, arbitrary passes.
+        use config::IconSet::{Ascii, Unicode};
+        assert_eq!(badge_display("●", Ascii), "*");
+        assert_eq!(badge_display("○", Ascii), "o");
+        assert_eq!(badge_display("✓", Ascii), "+");
+        assert_eq!(badge_display("×", Ascii), "x");
+        assert_eq!(badge_display("⇅", Ascii), "v");
+        assert_eq!(badge_display("●3", Ascii), "*3");
+        assert_eq!(badge_display("你好", Ascii), "你好");
+        assert_eq!(badge_display("●", Unicode), "●");
+        // Semantic kinds; counts/letters get pill styling.
+        assert_eq!(badge_kind("!"), Some(StatusKind::Blocked));
+        assert_eq!(badge_kind("×"), Some(StatusKind::Error));
+        assert_eq!(badge_kind("●"), Some(StatusKind::Live));
+        assert_eq!(badge_kind("✓"), Some(StatusKind::Done));
+        assert_eq!(badge_kind("○"), Some(StatusKind::Idle));
+        assert_eq!(badge_kind("3"), None);
+        assert_eq!(badge_kind("●3"), None);
+        let cfg = config::Config::default();
+        assert_eq!(badge_style("!", &cfg).fg,
+                   status_style(StatusKind::Blocked, &cfg).fg);
+        assert_eq!(badge_style("3", &cfg).bg,
+                   Some(color(&cfg.palette.accent)));
+    }
+
+    #[test]
+    fn mod_badge_slot_targets_and_owner() {
+        // #355: slot left of the cluster at 60/80/100,
+        // compact keeps it, off = visible but no target,
+        // hover names mod + badge + hotkey, menu row is
+        // the keyboard route, owner lifecycle clears.
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let badge = ModBadge {
+            text: "!".into(),
+            owner: BadgeOwner::Dock,
+            mod_name: "example-badge".into(),
+            hotkey: Some("Ctrl+B .".into()),
+        };
+        let app = App { badge: Some(badge.clone()), ..Default::default() };
+        for width in [60u16, 80, 100] {
+            let frame = ratatui::layout::Rect::new(0, 0, width, 24);
+            let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+            let t = targets.iter()
+                .find(|t| t.kind == ChromeKind::ModBadge)
+                .unwrap_or_else(|| panic!("{width}: badge target"));
+            let cm = targets.iter()
+                .find(|t| t.kind == ChromeKind::Cm).unwrap();
+            let menu = targets.iter()
+                .filter(|t| t.kind == ChromeKind::Menu)
+                .max_by_key(|t| t.x).unwrap();
+            assert!(t.x + t.w < menu.x, "{width}: badge left of cluster");
+            assert_eq!(cm.x + cm.w, width, "{width}: CM flush right");
+            assert_eq!(t.glyph, "!");
+            assert_eq!(t.label, "example-badge badge !");
+            assert!(t.hint.contains("click opens")
+                    && t.hint.contains("Ctrl+B ."), "{width}: {}", t.hint);
+            assert_eq!(
+                chrome_at(frame, &cfg, &app, &snap, &layout, t.x, t.y)
+                    .unwrap().kind,
+                ChromeKind::ModBadge,
+                "{width}: hit test"
+            );
+            // Reserve grows by badge + gap; segments yield.
+            let plain = App::default();
+            assert_eq!(
+                status_chrome_reserve(&cfg, &app, width),
+                status_chrome_reserve(&cfg, &plain, width) + 2,
+                "{width}: reserve"
+            );
+        }
+        // Compact config at 100 keeps the badge.
+        let compact = config::Config {
+            click_bar: config::ClickBar::Compact, ..cfg.clone()
+        };
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 24);
+        assert!(chrome_targets(frame, &compact, &app, &snap, &layout)
+            .iter().any(|t| t.kind == ChromeKind::ModBadge));
+        // Off: no targets at all, but the slot still
+        // renders (layout exists) left of CM.
+        let off = config::Config {
+            click_bar: config::ClickBar::Off, ..cfg.clone()
+        };
+        assert!(chrome_targets(frame, &off, &app, &snap, &layout).is_empty());
+        let (x, cells, display) = badge_layout(&off, &app, 100).unwrap();
+        assert_eq!((cells, display.as_str()), (1, "!"));
+        assert_eq!(x, 100 - 3 - 1 - 1, "off: badge left of CM");
+        // Too narrow: no slot (menu row still names it).
+        assert!(badge_layout(&cfg, &app, 19).is_none());
+        // Menu row: keyboard route, names mod + badge.
+        let items = menu_items(&cfg, &app, &snap, &layout);
+        let row = items.iter()
+            .find(|(_, _, k, _)| *k == ChromeKind::ModBadge)
+            .expect("badge menu row");
+        assert!(row.0.contains("example-badge") && row.0.contains('!'),
+                "{}", row.0);
+        assert!(row.3, "badge row enabled");
+        // No badge: no row, no target.
+        let plain = App::default();
+        assert!(!menu_items(&cfg, &plain, &snap, &layout)
+            .iter().any(|(_, _, k, _)| *k == ChromeKind::ModBadge));
+        // Owner lifecycle: dock close/switch/error clears;
+        // another overlay closing does not.
+        assert!(badge_owner_alive(&badge, false,
+                Some("example-badge"), false, &[]));
+        assert!(!badge_owner_alive(&badge, true,
+                Some("example-badge"), false, &[]), "dock closed");
+        assert!(!badge_owner_alive(&badge, false,
+                Some("other-mod"), false, &[]), "dock switched");
+        assert!(!badge_owner_alive(&badge, false,
+                Some("example-badge"), true, &[]), "owner error");
+        let overlay_badge = ModBadge {
+            owner: BadgeOwner::Overlay("overlay-1".into()),
+            ..badge.clone()
+        };
+        assert!(badge_owner_alive(&overlay_badge, true, None, false,
+                &[("overlay-1".into(), false),
+                  ("overlay-2".into(), false)]));
+        assert!(badge_owner_alive(&overlay_badge, true, None, false,
+                &[("overlay-1".into(), false)]),
+            "other overlay closing keeps badge");
+        assert!(!badge_owner_alive(&overlay_badge, true, None, false,
+                &[("overlay-2".into(), false)]), "owner overlay closed");
+        assert!(!badge_owner_alive(&overlay_badge, true, None, false,
+                &[("overlay-1".into(), true)]), "owner overlay error");
+        // Click decision: focus dock / raise overlay /
+        // honest feedback for place=none and gone owner.
+        assert_eq!(badge_click(&badge, false, true, false, "Ctrl+B"),
+                   BadgeClick::FocusDock);
+        assert_eq!(badge_click(&overlay_badge, true, false, true, "Ctrl+B"),
+                   BadgeClick::RaiseOverlay("overlay-1".into()));
+        assert!(matches!(
+            badge_click(&badge, false, false, false, "Ctrl+B"),
+            BadgeClick::Feedback(m) if m.contains("place none")));
+        assert!(matches!(
+            badge_click(&badge, true, false, false, "Ctrl+B"),
+            BadgeClick::Feedback(m) if m.contains("mod closed")));
+        // Hotkey pretty-print names the configured prefix.
+        assert_eq!(pretty_mod_hotkey("prefix+.", &cfg), "Ctrl+B .");
+        assert_eq!(pretty_mod_hotkey("ctrl+.", &cfg), "ctrl+.");
+    }
+
+    #[test]
+    fn mod_badge_frame_widths_and_modes() {
+        // #355 drawn frame: badge visible at 60/80/100 in
+        // full/compact/off, ascii maps the glyph, CM and
+        // cluster never shift, nothing overflows the bar.
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let mod_path = std::env::temp_dir().join(format!(
+            "herdr-rtui-badge-frame-test-{}.js",
+            std::process::id()
+        ));
+        std::fs::write(&mod_path, r#"export default {"type":"text","text":"hi"};"#)
+            .unwrap();
+        let watcher =
+            ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+        let frame = |cfg: &config::Config, width: u16| -> String {
+            let mut term = Terminal::new(
+                ratatui::backend::TestBackend::new(width, 24),
+            )
+            .unwrap();
+            let mut hitboxes = Vec::new();
+            let app = App {
+                badge: Some(ModBadge {
+                    text: "●".into(),
+                    owner: BadgeOwner::Dock,
+                    mod_name: "example-badge".into(),
+                    hotkey: Some("Ctrl+B .".into()),
+                }),
+                ..Default::default()
+            };
+            let layout = LayoutState::from_cfg(cfg);
+            term.draw(|f| {
+                draw(f, &snap, &watcher, &mut hitboxes, None, &app,
+                     "events: demo", cfg, None, &layout,
+                     &mut overlay::OverlayStack::default(), None);
+            })
+            .unwrap();
+            let buf = term.backend().buffer();
+            (0..buf.area.width)
+                .map(|x| buf[(x, buf.area.height - 1)].symbol())
+                .collect()
+        };
+        let cfg = config::Config::default();
+        // Full (80/100): badge left of the whole cluster.
+        for width in [80u16, 100] {
+            let status = frame(&cfg, width);
+            assert!(status.contains("● ≡ ? r ◆ ◀ CM"),
+                    "{width} full badge: {status}");
+            assert_eq!(display_width(status.trim_end()), width as usize,
+                       "{width} no overflow");
+        }
+        // Compact automatic at 60: badge + ≡ ? + CM.
+        let status = frame(&cfg, 60);
+        assert!(status.contains("● ≡ ? CM"), "60 compact badge: {status}");
+        assert_eq!(display_width(status.trim_end()), 60);
+        // Compact config at 100: same compact cluster.
+        let compact = config::Config {
+            click_bar: config::ClickBar::Compact, ..cfg.clone()
+        };
+        assert!(frame(&compact, 100).contains("● ≡ ? CM"),
+                "compact cfg badge");
+        // Off: badge visible as status, no cluster, CM last.
+        let off = config::Config {
+            click_bar: config::ClickBar::Off, ..cfg.clone()
+        };
+        let status = frame(&off, 100);
+        assert!(status.trim_end().ends_with("● CM○"),
+                "off badge visible: {status}");
+        assert!(!status.contains('≡'), "off: no cluster: {status}");
+        // Ascii: ● maps to *, cluster glyphs ascii too.
+        let ascii = config::Config {
+            icons: config::IconSet::Ascii, ..cfg.clone()
+        };
+        let status = frame(&ascii, 100);
+        assert!(status.contains("* = ? r M < CM"),
+                "ascii badge: {status}");
+        assert!(!status.contains('●'), "ascii no unicode badge");
+    }
+
     #[test]
     fn typing_target_always_visible_and_zoom_single_pane() {
         // Tree shows t2/t3; selecting t1 (sidebar/tab) must

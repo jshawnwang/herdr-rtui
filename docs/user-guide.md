@@ -55,8 +55,8 @@ archive) or a repo checkout (`cargo run -p herdr-rtui -- ...`).
 | #18 | Zellij-style borders + tight padding | [Configuration](#configuration) | `herdr-rtui --demo --border-style rounded --padding 0` |
 | #19 | Termux (Android arm64) | [Termux](#termux-android) | in Termux: `sh scripts/install-termux.sh` |
 
-Current release: **v0.2.9** (`herdr-rtui --version`). 35 mods ship in
-`mods/` (34 runnable + the converter fixture); each is
+Current release: **v0.2.9** (`herdr-rtui --version`). 36 mods ship in
+`mods/` (35 runnable + the converter fixture); each is
 snapshotted in CI, previewed in the gallery, and labelled
 for herdr-app support there and in `mods/README.md`.
 
@@ -429,7 +429,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `r` | Refresh snapshot + mod data |
 | `Esc` (sidebar) | Clear the machine/space filter; never quits (#151) |
 | `Ctrl+B` then `q` (`prefix+q`) | Quit (built-in essential, any focus; configured prefix honored, cannot be remapped/disabled/overridden away). Plain `q`, `Esc`, and `Ctrl+C` without a selection do not quit (#151) |
-| Mouse click | Coloured chrome symbols are clickable (no brackets, refs #301): tab `+` new tab and `×` close tab, pane-header top-right `▤` stack view, `\|` split beside, `-` split below, `↗` maximize, `×` close pane (splits/zoom/close act on the clicked pane; split is never dimmed just because panes already exist — only an honest size/tree refusal dims it, with the reason on hover), mod-header `◆` picker / `×` close mod, status-bar `≡` menu (`prefix+=`; quit lives only there), `?` help, `r` refresh, `◆` mod picker, `◀`/`▶` sidebar toggle, and the CM slot opens the menu. Hover highlights and names the action + shortcut in the status bar; press is brighter; `×` is red on hover only; disabled symbols are dim and clicking one says why. `"click_bar": "compact"` (automatic under 80 columns, so at 60 refresh/zoom live in the `≡` menu) or `"off"` (keyboard only; legacy tab/sidebar/pane focus clicks stay), or `--click-bar full\|compact\|off`; `"icons": "ascii"` swaps every glyph (`S x ^ < > M =`). Every mouse action has a keyboard route. Otherwise: focus the clicked pane; sidebar click also selects that terminal; sidebar title click focuses Sidebar; **status-bar click cycles focus** (route out of full-screen programs when an outer multiplexer eats the prefix); mod buttons (`refresh`, `close`, `quit`, `.on_click`) still click. In an attached pane, program mouse reporting is forwarded and wheel scrolls scrollback when the program did not claim the mouse; Shift+drag is local selection. Wheel over the sidebar scrolls the spaces/machines rows (3 lines per notch, selection/focus unchanged; the sidebar title shows `↑`/`↓` for the directions still available, ascii `^`/`v`; any selection change — `j`/`k`, click, `s` — returns the window to the selected row) (refs #311, wheel part of #104) |
+| Mouse click | Coloured chrome symbols are clickable (no brackets, refs #301): tab `+` new tab and `×` close tab, pane-header top-right `▤` stack view, `\|` split beside, `-` split below, `↗` maximize, `×` close pane (splits/zoom/close act on the clicked pane; split is never dimmed just because panes already exist — only an honest size/tree refusal dims it, with the reason on hover), mod-header `◆` picker / `×` close mod, status-bar `≡` menu (`prefix+=`; quit lives only there), `?` help, `r` refresh, `◆` mod picker, `◀`/`▶` sidebar toggle, the CM slot opens the menu, and a mod badge (`setBadge`, refs #355) left of the cluster opens/focuses its owning mod. Hover highlights and names the action + shortcut in the status bar; press is brighter; `×` is red on hover only; disabled symbols are dim and clicking one says why. `"click_bar": "compact"` (automatic under 80 columns, so at 60 refresh/zoom live in the `≡` menu; the mod badge stays) or `"off"` (keyboard only; legacy tab/sidebar/pane focus clicks stay; the mod badge stays visible, not clickable), or `--click-bar full\|compact\|off`; `"icons": "ascii"` swaps every glyph (`S x ^ < > M =`). Every mouse action has a keyboard route. Otherwise: focus the clicked pane; sidebar click also selects that terminal; sidebar title click focuses Sidebar; **status-bar click cycles focus** (route out of full-screen programs when an outer multiplexer eats the prefix); mod buttons (`refresh`, `close`, `quit`, `.on_click`) still click. In an attached pane, program mouse reporting is forwarded and wheel scrolls scrollback when the program did not claim the mouse; Shift+drag is local selection. Wheel over the sidebar scrolls the spaces/machines rows (3 lines per notch, selection/focus unchanged; the sidebar title shows `↑`/`↓` for the directions still available, ascii `^`/`v`; any selection change — `j`/`k`, click, `s` — returns the window to the selected row) (refs #311, wheel part of #104) |
 | Mouse left-drag | Select text clamped to the pane the drag started in — highlight and copied text never cross into a neighboring split pane, sidebar, or mod dock; copies on release (OSC 52), soft-wrapped lines as the original single line |
 | Mouse drag separator | Drag the sidebar/main border to resize the sidebar (16 cells minimum, at most half the frame width, leaving the main pane at least 20 cells when the frame allows); drag the mod dock separator to resize the dock. One cell of grab tolerance; release saves to settings.json (`sidebar_width` / per-mod `mod_sizes`) |
 | `[` / `]` | Narrow / widen the sidebar by 2 cells (saved) |
@@ -906,9 +906,9 @@ submitted lines echo into it.
 
 A mod is a real ES module default-exporting a tree — or a render
 function for async/stateful mods. Start from the examples:
-[`mods/README.md`](../mods/README.md) indexes 35 mods (34 runnable
+[`mods/README.md`](../mods/README.md) indexes 36 mods (35 runnable
 plus the converter fixture)
-(button, toggle, progress, counter, clock, paint clock, canvas, agents dashboard, monitor, help, theme, layout, flowchart,
+(button, toggle, badge, progress, counter, clock, paint clock, canvas, agents dashboard, monitor, help, theme, layout, flowchart,
 imports, async, compat, legacy hotkeys, …). Each row is
 labelled **herdr-app: yes\*** (gpui-kit/gpui-base style,
 code-compatible and installable in herdr-app by renaming
@@ -942,7 +942,7 @@ Host modules:
   `worktree(action, params, {timeoutMs})`,
   `llmComplete(params, {timeoutMs})`,
   `exec(command, args?, {cwd?, on?, timeout?})`,
-  `notify({title, body})`,
+  `notify({title, body})`, `setBadge(text)`,
   plus compat `agents()`, `spaces()`,
   `panes()`, `props()`, `theme()`, `platform()` (`"rtui"`),
   `hotkey(key, action)`. `changelog()` returns the embedded
@@ -1058,7 +1058,36 @@ Host modules:
   notify), returns `false` only when its queue is full, and
   the host shows it in the status bar with bell/OSC 9,
   rate-limited to 1 per 2 s with extras coalesced and
-  counted on the next shown notification. Data is the host's current hc snapshot,
+  counted on the next shown notification. `setBadge(text)`
+  is the upstream badge API (text on the app icon there;
+  here a status-bar slot left of the `≡ ? r ◆ ◀` cluster,
+  refs #355): the text is the mod's icon/label (`"!"`,
+  `"3"`, `"●"`), `null`/`""` clears, last call wins across
+  mods, and closing, switching away from, or erroring the
+  owning mod clears it (another mod closing does not). It
+  does not outlive the app — set it when the mod starts
+  and when the text changes, not on every render. Known
+  glyphs get semantic colour (`!`/`⇅` amber, `×` red,
+  `●`/`✓` green, `○` dim); anything else gets an accent
+  pill. The upstream signature stays pure — there is no
+  colour argument. Text is capped at 4 display cells
+  (width-aware: CJK/emoji count 2; wider text truncates,
+  no ellipsis), control characters and newlines are
+  stripped, and a non-string/non-null argument throws a
+  `TypeError` instead of crashing. `"icons": "ascii"` maps
+  known glyphs (`●`->`*`, `○`->`o`, `✓`->`+`, `×`->`x`,
+  `⇅`->`v`); arbitrary text passes through as-is, the
+  mod's responsibility. Clicking the badge opens/focuses
+  the owning mod (dock pane focused, overlay raised);
+  hover names the mod, the badge, and its first
+  registered hotkey if it has one. `"click_bar": "off"`
+  keeps the badge visible as status but not clickable
+  (the `≡` menu row `open <mod> (badge …)` and the mod's
+  own hotkey stay as keyboard routes); compact mode keeps
+  the badge and eats detail text instead of pushing the
+  chrome icons or CM slot. See `mods/example-badge/`
+  (click or `prefix+.` cycles ○ -> ● -> ! -> cleared).
+  Data is the host's current hc snapshot,
   refreshed on load, hot reload, selection/focus change, output
   polls, live events, and manual refresh. `terminals()` entries:
   `{label, detail, address, output, cwd}` (`cwd` null when the

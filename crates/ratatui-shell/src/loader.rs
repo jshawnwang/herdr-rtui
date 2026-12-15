@@ -729,7 +729,7 @@ if (typeof globalThis.localStorage === "undefined") {
     quit: () => {
       if (globalThis.__rtui_gesture
           && globalThis.__rtui_effects
-            .filter((e) => e[0] !== "notify").length < 4)
+            .filter((e) => e[0] !== "notify" && e[0] !== "setBadge").length < 4)
         globalThis.__rtui_effects.push(["quit"]);
       return null;
     },
@@ -741,7 +741,7 @@ if (typeof globalThis.localStorage === "undefined") {
     close: () => {
       if (globalThis.__rtui_gesture
           && globalThis.__rtui_effects
-            .filter((e) => e[0] !== "notify").length < 4)
+            .filter((e) => e[0] !== "notify" && e[0] !== "setBadge").length < 4)
         globalThis.__rtui_effects.push(["close"]);
       return null;
     },
@@ -1275,7 +1275,7 @@ globalThis.herdr = (() => {
   // selected terminal's working directory). The native side
   // enforces the path guard + caps and returns a JSON envelope.
   const gestureEffects = () => globalThis.__rtui_effects
-    .filter((e) => e[0] !== "notify").length;
+    .filter((e) => e[0] !== "notify" && e[0] !== "setBadge").length;
   const hostCall = (op, arg) => {
     if (typeof globalThis.__rtui_host_call !== "function")
       throw new Error("herdr." + op + " is not available in this build");
@@ -1433,7 +1433,26 @@ globalThis.herdr = (() => {
     window: () => null,
     placement: () => null,
     setWindowTitle: () => null,
-    setBadge: () => null,
+    // Status-bar badge (refs #355): upstream setBadge puts
+    // text on the app icon; in cells it is a slot in the
+    // status bar. Not gesture-bound (set at load / on state
+    // change, like notify). null/undefined/"" clears; a
+    // number stringifies (setBadge(3)); anything else is a
+    // TypeError, never a crash. Queued calls coalesce to
+    // the last one — last call wins, even before the host
+    // drains. The host sanitizes + caps (<= 4 cells).
+    setBadge: (text) => {
+      let s;
+      if (text === null || text === undefined || text === "") s = "";
+      else if (typeof text === "string") s = text.slice(0, 64);
+      else if (typeof text === "number") s = String(text).slice(0, 64);
+      else throw new TypeError(
+        "herdr.setBadge(text): text must be a string or null");
+      globalThis.__rtui_effects = globalThis.__rtui_effects
+        .filter((e) => e[0] !== "setBadge");
+      globalThis.__rtui_effects.push(["setBadge", s]);
+      return null;
+    },
     playSound: () => null,
     setAgentOrder: () => null,
     // Overlay host effects (#192, upstream OverlaySpec):
@@ -1863,10 +1882,11 @@ globalThis.__rtui_hotkeys_json = () => {
   globalThis.__rtui_click = (action) => {
     const fn = globalThis.__rtui_click_handlers.get(action);
     if (!fn) return JSON.stringify({ handled: false });
-  // Preserve queued notify effects (not gesture-bound);
-  // stale gesture effects from an undrained entry drop.
+  // Preserve queued notify/setBadge effects (not
+  // gesture-bound); stale gesture effects from an
+  // undrained entry drop.
   globalThis.__rtui_effects = globalThis.__rtui_effects
-    .filter((e) => e[0] === "notify");
+    .filter((e) => e[0] === "notify" || e[0] === "setBadge");
   globalThis.__rtui_gesture = true;
     try {
       const r = fn({ click_count: 1,
@@ -3032,6 +3052,13 @@ impl ModSession {
                     Some(crate::HostEffect::HandoverState(value)),
                 "quit" => Some(crate::HostEffect::Quit),
                 "close" => Some(crate::HostEffect::CloseSelf),
+                // Badge text is capped again host-side
+                // (sanitize + <= 4 cells); "" clears.
+                "setBadge" if value.len() <= 256 => Some(
+                    crate::HostEffect::SetBadge(
+                        (!value.is_empty()).then_some(value),
+                    ),
+                ),
                 "notify" if value.len() <= 200 => row.get(2).cloned()
                     .filter(|body| body.len() <= 1000)
                     .map(|body| crate::HostEffect::Notify {
@@ -3905,6 +3932,63 @@ mod tests {
         assert!(crate::validate_open_url("https://example.com/x").is_ok());
         assert!(crate::validate_open_url("https://exa mple.com/").is_err());
         assert!(crate::validate_open_url("file:///etc/passwd").is_err());
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn set_badge_effects_queue_coalesce_clear() {
+        // #355: setBadge is not gesture-bound (load/timer
+        // queue like notify), queued calls coalesce to the
+        // last one, null/"" clears, numbers stringify, bad
+        // types throw TypeError, and a click does not drop
+        // a queued badge.
+        let dir = temp_dir("badge");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, concat!(
+            "import { action, setBadge } from \"herdr\";\n",
+            "import { text, button } from \"ratatui-shell\";\n",
+            "let log = 'load';\n",
+            "setBadge('○'); setBadge('●');\n",
+            "setTimeout(() => setBadge('!'), 0);\n",
+            "action(\"count\", () => setBadge(3));\n",
+            "action(\"clear\", () => setBadge(null));\n",
+            "action(\"empty\", () => setBadge(''));\n",
+            "action(\"bad\", () => {\n",
+            "  try { setBadge({}); log = 'bad-allowed'; }\n",
+            "  catch (e) { log = 'bad=' + e.constructor.name; }\n",
+            "});\n",
+            "export default () => text(log);\n",
+        )).unwrap();
+        let mut w = ModWatcher::new_with(p, HerdrData::default()).unwrap();
+        // Load calls coalesced: only the last survives.
+        assert_eq!(w.take_effects(), vec![
+            crate::HostEffect::SetBadge(Some("●".into())),
+        ]);
+        // Timer call queues without a gesture.
+        w.tick_after(Duration::from_millis(10));
+        assert_eq!(w.take_effects(), vec![
+            crate::HostEffect::SetBadge(Some("!".into())),
+        ]);
+        // Click handler: number stringifies.
+        assert!(w.click("count"));
+        assert_eq!(w.take_effects(), vec![
+            crate::HostEffect::SetBadge(Some("3".into())),
+        ]);
+        // null and "" both clear.
+        assert!(w.click("clear"));
+        assert_eq!(w.take_effects(), vec![
+            crate::HostEffect::SetBadge(None),
+        ]);
+        assert!(w.click("empty"));
+        assert_eq!(w.take_effects(), vec![
+            crate::HostEffect::SetBadge(None),
+        ]);
+        // Bad type throws, queues nothing.
+        assert!(w.click("bad"));
+        assert!(w.take_effects().is_empty());
+        assert!(w.node.text.as_deref().unwrap().contains("bad=TypeError"),
+                "{:?}", w.node.text);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[cfg(feature = "quickjs")]

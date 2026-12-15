@@ -566,6 +566,9 @@ MOD_MARKERS = {
     "example-counter": ["counter", "0 click(s)", "[ reset ]"],
     "example-button": ["button", "clicked 0 time(s)", "[ Click me ]"],
     "example-toggle": ["toggle", "state: OFF", "[ ] notifications"],
+    # Badge slot in the status bar, left of the ≡ cluster
+    # (refs #355): "○ ≡" proves icon + position.
+    "example-badge": ["badge — status-bar icon", "badge: ○", "[ Cycle badge ]", "○ ≡"],
     "example-progress": ["progress", "0%", "[ Pause ]", "[ Reset ]"],
     "example-flowchart": ["[ Prompt", "Blocked?", "release pipeline"],
     "example-help": ["Move / focus", "Prefix: Ctrl+B, then", "this help (toggle)"],

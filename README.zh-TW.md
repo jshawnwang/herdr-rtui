@@ -77,12 +77,14 @@ accent 顏色的滑鼠可點 chrome 符號、無括號（分頁 `+`/`×`、
 pane 標題右上 `▤` stack view、`|` 向右分割、`-` 向下分割、`↗` 最大化、`×` 關閉
 ——分割作用在被點的 pane——狀態列 `≡` 選單 / `?` 說明 /
 `r` 重新整理 / `◆` mod 選擇器 / `◀` 側邊欄，CM 開啟選單；
+mod 可用 `setBadge(text)` 設定自己的狀態列 badge 圖示
+（語意顏色、點擊聚焦該 mod、hover 顯示 mod 名稱 + 快捷鍵）；
 hover 顯示動作 + 快捷鍵，quit 只在選單裡，
 `"click_bar": "compact"|"off"` 或 `--click-bar` 可精簡／移除，
 80 欄以下自動 compact）、分頁列上預設的 **Report issue** 按鈕
 （100 欄以下顯示 `report`）
 （另有 `Ctrl+B i` 與 `--report-issue` 診斷資訊 + 預填好的
-issue URL，不必載入 mod），以及 35 個內建 mods（34 個可執行 + converter fixture；可從
+issue URL，不必載入 mod），以及 36 個內建 mods（35 個可執行 + converter fixture；可從
 小巧的 `example-button` / `example-toggle` /
 `example-progress` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援

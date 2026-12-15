@@ -364,6 +364,35 @@ impl OverlayStack {
         effects
     }
 
+    /// Raise an overlay to the top of the stack (badge
+    /// click-to-open, refs #355). False when not open.
+    pub fn raise(&mut self, id: &str) -> bool {
+        let Some(pos) = self.overlays.iter().position(|o| o.id == id)
+        else {
+            return false;
+        };
+        let overlay = self.overlays.remove(pos);
+        self.overlays.push(overlay);
+        true
+    }
+
+    /// Drain queued host effects without ticking timers
+    /// (snapshot: evaluate once, never wait for timers).
+    pub fn take_effects(
+        &mut self,
+    ) -> Vec<(String, ratatui_shell::HostEffect)> {
+        let mut effects = Vec::new();
+        for o in &mut self.overlays {
+            effects.extend(
+                o.watcher
+                    .take_effects()
+                    .into_iter()
+                    .map(|e| (o.id.clone(), e)),
+            );
+        }
+        effects
+    }
+
     /// Drain async host requests from every overlay session,
     /// tagged (overlay id, session generation) so the host
     /// dispatcher can drop stale deliveries (closed overlay /
