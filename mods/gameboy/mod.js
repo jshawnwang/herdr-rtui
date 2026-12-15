@@ -51,7 +51,7 @@ const CYCLES_PER_FRAME = 70224; // 154 lines x 456 dots
 // Host budgets: load 1000 ms, tick 250 ms (wall). Stay well
 // inside both even on a loaded machine: pre-run a slice at
 // load, then adapt frames per tick to measured frame cost.
-const LOAD_PRERUN_MS = 150;
+const LOAD_PRERUN_MS = 30; // unkernel/WASM hosts are far slower; parse+decode already eats load budget
 // Tick budget is 250 ms wall; a whole GB frame can exceed
 // it on a loaded machine and the host interrupt freezes
 // the mod. So ticks run an adaptive cycle slice (target
@@ -121,7 +121,7 @@ function reset() {
   frameCycles = 0;
   attract = true;
   msPerFrame = 0;
-  cyclesPerTick = CYCLES_PER_FRAME / 2;
+  cyclesPerTick = MIN_CYCLES_PER_TICK; // grow adaptively; first tick must not trip interrupt on slow hosts
   for (const k of Object.keys(releaseAt)) delete releaseAt[k];
   // Pre-run a load-budget slice toward the title (scanline
   // drawing skipped; CPU/GPU timing and interrupts run for
@@ -130,12 +130,12 @@ function reset() {
   gpu.drawScanline = () => {};
   const deadline = Date.now() + LOAD_PRERUN_MS;
   while (frame < GAMES[gameIndex].titleFrame && Date.now() < deadline) {
-    runCycles(CYCLES_PER_FRAME / 4);
+    runCycles(CYCLES_PER_FRAME / 16);
   }
   gpu.drawScanline = drawScanline;
   const t0 = Date.now();
-  runCycles(CYCLES_PER_FRAME / 4);
-  msPerFrame = (Date.now() - t0) * 4;
+  runCycles(CYCLES_PER_FRAME / 16);
+  msPerFrame = (Date.now() - t0) * 16;
 }
 
 // Attract script, by absolute frame since reset. Deterministic:
