@@ -61,11 +61,13 @@ const TICK_WORK_MS = 60;
 const MAX_CYCLES_PER_TICK = 3 * 70224;
 const MIN_CYCLES_PER_TICK = 70224 / 8;
 const TITLE_FRAME = 420;       // attract title settled by here
-// DMG greens, light to dark. Canvas bg is the lightest shade;
-// dots are drawn for shades 1..3, darkest last so it wins a
-// shared braille cell's single fg.
-const SHADE_FG = [null, "#8bac0f", "#306230", "#0f380f"];
-const SCREEN_BG = "#9bbc0f";
+// DMG greens with widened separation (authentic palette
+// shades 0/1 are too close to read as braille dots):
+// canvas bg is the lightest shade; dots are drawn for
+// shades 1..3, darkest last so it wins a shared braille
+// cell's single fg.
+const SHADE_FG = [null, "#6f8f1f", "#2f6b2f", "#0b2e13"];
+const SCREEN_BG = "#cfe08a";
 const XS = Array.from({ length: W }, (_, x) => (x + 0.5) / W);
 const YS = Array.from({ length: H }, (_, y) => (y + 0.5) / H);
 
@@ -247,7 +249,7 @@ export default function render() {
     button(label, action, { weight: label.length + 4 });
   return v_flex([
     text(`gameboy demo · Tobu · ${mode} · ${speed} · ${msPerFrame.toFixed(0)}ms`,
-      { bold: true, fg: "#9bbc0f" }),
+      { bold: true, fg: "#cfe08a" }),
     canvas(screenShapes(), { height: 16, bg: SCREEN_BG, title: " gameboy " }),
     h_flex([
       btn("◀", "gb_left"), btn("▲", "gb_up"),
