@@ -197,8 +197,8 @@ pub enum Action {
     FocusRight,
     /// Toggle locked (essential Ctrl+g, both ways).
     LockedToggle,
-    /// Literal prefix to the Pane (`prefix+prefix`);
-    /// reserved until raw attach, never faked.
+    /// Literal prefix to the Pane (`prefix+prefix`): raw
+    /// bytes when attached, honest no-delivery in fallback.
     SendPrefix,
     ToggleSidebar,
     Help,
@@ -252,8 +252,8 @@ pub enum Action {
     /// consumes the key, shadows core/mod, never traps
     /// essential prefix keys (those are refused at load).
     Disabled,
-    /// `send:` binding mapped to a draft-editor action until
-    /// raw attach can deliver the real bytes (#163 PR2).
+    /// `send:` binding mapped to a draft-editor action;
+    /// attached Pane delivers the original key raw instead.
     Draft(DraftAction),
     /// Named action with no rtui equivalent (reported, no-op).
     Unsupported(String),
