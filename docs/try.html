@@ -128,7 +128,12 @@ if(DISTROS[preselect])distroRadios.forEach(r=>r.checked=r.value===preselect);
 const chosenDistro=()=>DISTROS[distroRadios.find(r=>r.checked)?.value]||DISTROS.busybox;
 function tarFiles(buf){ // minimal ustar reader: name -> Uint8Array
   const out={},u=new Uint8Array(buf),dec=new TextDecoder();
-  for(let o=0;o+512<=u.length;){const name=dec.decode(u.subarray(o,o+100)).split('\0')[0];
+  for(let o=0;o+512<=u.length;){const short=dec.decode(u.subarray(o,o+100)).split('\0')[0];
+    // ustar long names (>100 chars, e.g. gameboy vendor paths)
+    // split into prefix (offset 345) + name; ignoring the
+    // prefix truncates filenames and breaks module imports.
+    const prefix=dec.decode(u.subarray(o+345,o+500)).split('\0')[0];
+    const name=prefix?prefix+'/'+short:short;
     if(!name)break;const size=parseInt(dec.decode(u.subarray(o+124,o+136)).trim()||'0',8);
     if(u[o+156]===48||u[o+156]===0)out[name]=u.slice(o+512,o+512+size);
     o+=512+Math.ceil(size/512)*512;}
