@@ -1101,7 +1101,7 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                     "working… (simulated)".into(),
                     "Try the real thing:".into(),
                     "  herdr-rtui            auto-launches hc + a real shell".into(),
-                    "  prefix c / v / -      new terminal / split (2 panes max)".into(),
+                    "  prefix c / v / -      new terminal / split beside/below (tree)".into(),
                     "  Tab, Enter            focus this pane and type".into(),
                     "  j / k                 select a terminal on the left".into(),
                     "  prefix b              hide/show the left sidebar".into(),

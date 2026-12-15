@@ -264,3 +264,28 @@ herdr-core process/integration tests (`tests/settings.rs`
 etc. — they test the core binary, not a client; socket rule
 ported as unit tests instead). Broader upstream suites
 (config/mods/keys) are a follow-up candidate, not this PR.
+
+## Layout tree alignment (2026-12-15, #293)
+
+Pinned upstream: herdrdev/herdr-app
+`3b155aa71d8945d8fc3c5fbeb2be9ac711ce7885`
+(`src/layout.rs`). rtui's per-tab split is now the same
+tree shape, adapted from pixels to cells:
+
+| Step | Upstream | rtui |
+| --- | --- | --- |
+| Node | Block / Row{children} / Column{children} / Stack | Leaf(address) / Row / Column; no Stack (no stacked-pane UI yet) |
+| Split | Same-axis parent reused, insert after target, new pane takes half the target's weight; otherwise wrap target in a new container | Same (`PaneTree::split(target, dir, new)`, target-addressed so a later mouse slice can split any clicked pane) |
+| Remove | Share returns to previous neighbor (else next); single-child row/column collapses; stack/root identity kept | Same share/collapse; per-tab root may collapse to a leaf (= single pane, `App.split = None`) |
+| Limit | No pane-count limit | No limit; a split that would render a pane under 8x4 cells is refused before spawning, with feedback |
+| Geometry | Weights -> pixel rects | Weights -> cell rects, siblings share the border line |
+| Resize | Drag separator adjusts weights | Not yet — separate follow-up issue; weights are stored so resize needs no model change |
+
+Imported/adapted upstream tests (in
+`crates/herdr-rtui/src/main.rs`):
+`splits_reuse_a_same_axis_parent_and_wrap_otherwise`,
+`closing_a_split_gives_its_share_back_to_the_pane_it_came_from`,
+`removing_collapses_single_children_but_keeps_stacks_and_the_root`
+(adapted: no Stack, root collapses to leaf). Sync note:
+re-diff `layout.rs` split/remove against this section
+when upstream moves.
