@@ -60,6 +60,7 @@
 - Try-page Debian first-boot flakiness + status honesty (#229): boot setup copying `herdr-rtui`/`hc` into `/tmp/bin` now retries up to 5 times with each attempt visible in the terminal (first Debian launch could hit transient `cp`/`chmod` Input/output errors, leaving `hc: Permission denied`; a fresh retry passed — root cause not established, persistent failure still ends in `HC FAILED`). The page status no longer claims `REAL hc` immediately after spawn: it shows a neutral "waiting for boot check" until the shell reports `Shell ready` (hc live), and an explicit failure status if it reports `HC FAILED`. (Pages/dev only.)
 
 ### Changed
+- Mainpage looking-forward section extended (EN/繁中) with the dogfood vision — human + Muse, same agent, same pane, watched live from desktop/Android/web over the Tailscale machine route, approve-from-phone when blocked, honest event status, friction becomes bugs — with pieces-today labels and fork-consumption wording corrected to "switching to" (PR open at writing); not shipped end-to-end.
 - Mainpage story space gains a looking-forward section (EN/繁中): Android app merged/sideload status with hc-live-on-device UNVERIFIED, hc fork rolling dev builds, Tailscale machine-route plan (upstream design + unmerged prototype) and unkernel+Tailscale web idea — honest merged/dev/unverified labels, no APK/Play Store claim.
 - Borderless outer edges + icon/color status (refs #314):
   far-left/right edges flush, dividers stay handles; status
