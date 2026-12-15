@@ -13,7 +13,7 @@ fieldset label{display:block;margin:.35rem 0;cursor:pointer}fieldset input{accen
 .accent{color:#39ff14}.cyan{color:#00d4ff}code{color:#39ff14}
 </style></head><body><main>
 <h1>Try herdr-rtui <span class="accent">(real hc + real shell)</span></h1>
-<p class="muted">Launch below runs <b>real herdr-core (hc) + a real shell + real herdr-rtui</b> in unkernel Linux, in the base system you pick: <b>BusyBox, Alpine, or Debian</b>. It launches into a <b>shell prompt</b> (does not auto-enter the TUI): click terminal, try <code>echo hello; ls; cat /etc/os-release</code>, then type <code>herdr-rtui</code> to enter, <b>Ctrl+B c</b> new pane, <b>Ctrl+B v</b> split, <b>Ctrl+B m</b> mod picker (two clock examples are included, side by side: braille-clock + paint-clock), <b>{</b>/<b>}</b> resize the docked mod, mouse click/type. The instant demo above is fallback only.</p>
+<p class="muted">Launch below runs <b>real herdr-core (hc) + a real shell + real herdr-rtui</b> in unkernel Linux, in the base system you pick: <b>BusyBox, Alpine, or Debian</b>. It launches into a <b>shell prompt</b> (does not auto-enter the TUI): click terminal, try <code>echo hello; ls; cat /etc/os-release</code>, then type <code>herdr-rtui</code> to enter, <b>Ctrl+B c</b> new pane, <b>Ctrl+B v</b> split, <b>Ctrl+B m</b> mod picker (two clock examples side by side: braille-clock + paint-clock, plus the gameboy killer demo — Tobu + Libbet homebrew, slow-motion), <b>{</b>/<b>}</b> resize the docked mod, mouse click/type. The instant demo above is fallback only.</p>
 <div id="term" tabindex="0" aria-label="herdr-rtui demo terminal"><pre id="frame"></pre></div>
 <p><button id="restart">Restart demo</button> <span id="status" class="muted"></span></p>
 <h2>Real binary in browser (unkernel)</h2>
@@ -151,15 +151,25 @@ btn.onclick=async()=>{
     const bin=pick(files,'/herdr-rtui'),hc=pick(hcfiles,'herdr-core');
     if(!bin)throw new Error('herdr-rtui binary not found in tarball');
     if(!hc)throw new Error('herdr-core (hc) binary not found in tarball');
-    // Two clock examples, side by side in the picker: mount
-    // only braille-clock + paint-clock (entry + manifest),
-    // not every bundled mod.
+    // Two clock examples, side by side in the picker, plus
+    // the gameboy killer demo: mount only braille-clock +
+    // paint-clock (entry + manifest) and the full gameboy
+    // mod tree (vendored core + embedded ROMs), not every
+    // bundled mod.
     const mods={};for(const name of ['braille-clock','paint-clock']){
       const clock={};for(const [n,v] of Object.entries(files)){
         const m=n.match(new RegExp('mods/'+name+'/(mod\\.js|mod\\.json)$'));
         if(m)clock[m[1]]=v;}
       if(!clock['mod.js'])throw new Error(name+' mod not found in tarball');
       mods[name]=clock;}
+    const gameboy={};for(const [n,v] of Object.entries(files)){
+      const m=n.match(/mods\/gameboy\/(.+)$/);if(!m)continue;
+      const parts=m[1].split('/');let node=gameboy;
+      for(const part of parts.slice(0,-1))node=node[part]??={};
+      node[parts[parts.length-1]]=v;}
+    if(!gameboy['mod.js']||!gameboy['rom.js']||!gameboy['rom-libbet.js'])
+      throw new Error('gameboy mod not found in tarball');
+    mods.gameboy=gameboy;
     status.textContent='booting Linux ('+distro.label+')…';
     const vm=await createKernel({memoryMiB:512,
       ...(distro.url?{distro:distro.url}:{}),
@@ -185,7 +195,7 @@ btn.onclick=async()=>{
     // (#229: cp/chmod "Input/output error", then hc Permission denied;
     // fresh retry passed). Retry a bounded number of times with each
     // attempt visible; a persistent failure still ends in HC FAILED.
-    const boot=['mkdir -p /tmp/rt /tmp/state /tmp/cache /tmp/bin /tmp/home','for i in 1 2 3 4 5; do cp /work/herdr-rtui /tmp/bin/herdr-rtui-real && cp /work/hc /tmp/bin/hc && chmod +x /tmp/bin/herdr-rtui-real /tmp/bin/hc /work/herdr-rtui /work/hc && mkdir -p /tmp/bin/mods && cp -r /work/mods/braille-clock /work/mods/paint-clock /tmp/bin/mods/ && [ -x /tmp/bin/herdr-rtui-real ] && [ -x /tmp/bin/hc ] && [ -x /work/herdr-rtui ] && [ -f /tmp/bin/mods/braille-clock/mod.js ] && [ -f /tmp/bin/mods/paint-clock/mod.js ] && break; echo "setup attempt $i failed, retrying..."; sleep 1; done','printf \'#!/bin/sh\nexec /tmp/bin/herdr-rtui-real --no-config --hc-path /tmp/bin/hc "$@"\n\' > /tmp/bin/herdr-rtui; chmod +x /tmp/bin/herdr-rtui','cd /work','export PATH=/tmp/bin:/work:/usr/local/bin:/usr/bin:/bin HOME=/tmp/home SHELL=/bin/sh XDG_RUNTIME_DIR=/tmp/rt XDG_STATE_HOME=/tmp/state XDG_CACHE_HOME=/tmp/cache HC_BIN=/tmp/bin/hc HC_SESSION=default','echo "base: '+distro.label+' ($(id -un) uid=$(id -u))"','[ -f /etc/os-release ] && grep -E "^(NAME|VERSION_ID)=" /etc/os-release || echo "os-release: none/unreadable"','echo "hc: $(hc --version 2>&1)"','hc run --bg --name shell /bin/sh; echo "hc run exit=$?"','sleep 1','hc ls; echo "hc ls exit=$?"','herdr-rtui --check; echo "check exit=$?"','herdr-rtui --list-mods; echo "list-mods exit=$?"','./herdr-rtui --version; echo "dot-slash exit=$?"','if hc ls >/dev/null 2>&1; then echo ""; echo "Shell ready ('+distro.label+'). Type herdr-rtui to enter the TUI."; echo "Try first: echo hello; ls; hc ls"; else echo "HC FAILED above - shell for debug: ls -la /work /tmp/bin; hc --help"; fi; exec /bin/sh'].join('; ');
+    const boot=['mkdir -p /tmp/rt /tmp/state /tmp/cache /tmp/bin /tmp/home','for i in 1 2 3 4 5; do cp /work/herdr-rtui /tmp/bin/herdr-rtui-real && cp /work/hc /tmp/bin/hc && chmod +x /tmp/bin/herdr-rtui-real /tmp/bin/hc /work/herdr-rtui /work/hc && mkdir -p /tmp/bin/mods && cp -r /work/mods/braille-clock /work/mods/paint-clock /work/mods/gameboy /tmp/bin/mods/ && [ -x /tmp/bin/herdr-rtui-real ] && [ -x /tmp/bin/hc ] && [ -x /work/herdr-rtui ] && [ -f /tmp/bin/mods/braille-clock/mod.js ] && [ -f /tmp/bin/mods/paint-clock/mod.js ] && [ -f /tmp/bin/mods/gameboy/mod.js ] && break; echo "setup attempt $i failed, retrying..."; sleep 1; done','printf \'#!/bin/sh\nexec /tmp/bin/herdr-rtui-real --no-config --hc-path /tmp/bin/hc "$@"\n\' > /tmp/bin/herdr-rtui; chmod +x /tmp/bin/herdr-rtui','cd /work','export PATH=/tmp/bin:/work:/usr/local/bin:/usr/bin:/bin HOME=/tmp/home SHELL=/bin/sh XDG_RUNTIME_DIR=/tmp/rt XDG_STATE_HOME=/tmp/state XDG_CACHE_HOME=/tmp/cache HC_BIN=/tmp/bin/hc HC_SESSION=default','echo "base: '+distro.label+' ($(id -un) uid=$(id -u))"','[ -f /etc/os-release ] && grep -E "^(NAME|VERSION_ID)=" /etc/os-release || echo "os-release: none/unreadable"','echo "hc: $(hc --version 2>&1)"','hc run --bg --name shell /bin/sh; echo "hc run exit=$?"','sleep 1','hc ls; echo "hc ls exit=$?"','herdr-rtui --check; echo "check exit=$?"','herdr-rtui --list-mods; echo "list-mods exit=$?"','./herdr-rtui --version; echo "dot-slash exit=$?"','if hc ls >/dev/null 2>&1; then echo ""; echo "Shell ready ('+distro.label+'). Type herdr-rtui to enter the TUI."; echo "Try first: echo hello; ls; hc ls"; else echo "HC FAILED above - shell for debug: ls -la /work /tmp/bin; hc --help"; fi; exec /bin/sh'].join('; ');
     const pty=await vm.spawn('/bin/sh',['-c',boot],{cols:100,rows:30,env:{TERM:'xterm-256color',HOME:'/tmp/home',SHELL:'/bin/sh',PATH:'/tmp/bin:/work:/usr/local/bin:/usr/bin:/bin'}});
     term.onData(d=>pty.write(d));
     // Status honesty (#229): never claim REAL hc before the boot
