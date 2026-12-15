@@ -15104,18 +15104,20 @@ mod tests {
         let app = App::default();
         let snap = hc::demo_snapshot("test");
         let bounds = selection_bounds(&geo, &cfg, &app, &snap, 5, 5);
-        assert_eq!(bounds.x, 1);
+        // Flush left edge is borderless (#314/#351):
+        // sidebar interior starts at column 0.
+        assert_eq!(bounds.x, 0);
         assert_eq!(bounds.x + bounds.width - 1, 26, "sidebar interior right edge");
         let sel = Selection { anchor: (5, 5), head: (90, 25), bounds: Some(bounds), terminal: false };
         let ((sx, sy), (ex, ey)) = sel.ordered();
         assert_eq!((sx, sy), (5, 5));
-        assert!(ex <= 26 && ey < geo.pane_area.y + geo.pane_area.height - 1, "clamped: {ex},{ey}");
-        assert_eq!(sel.row_range(10, 100), Some((1, 26)), "middle rows = pane interior");
+        assert!(ex <= 26 && ey < geo.pane_area.y + geo.pane_area.height, "clamped: {ex},{ey}");
+        assert_eq!(sel.row_range(10, 100), Some((0, 26)), "middle rows = pane interior");
         let buffer = ratatui::buffer::Buffer::with_lines(
             (0..30).map(|_| "x".repeat(100)).collect::<Vec<_>>(),
         );
         let text = selection_text(&buffer, &sel, None);
-        assert!(text.lines().all(|l| l.chars().count() <= 26), "{text}");
+        assert!(text.lines().all(|l| l.chars().count() <= 27), "{text}");
         // Drag starting in output pane clamps to its interior.
         let out = geo.output.unwrap();
         let bounds = selection_bounds(&geo, &cfg, &app, &snap, 60, out.y + 2);
@@ -15857,7 +15859,11 @@ mod tests {
         );
         assert!(!lines[0].contains("terminals"), "no label tabs: {}", lines[0]);
         assert!(lines[1].contains('┬'), "sidebar/terminal top junction: {}", lines[1]);
-        assert!(lines[28].contains('┴'), "bottom junction: {}", lines[28]);
+        // Borderless bottom edge (#351): no ┴ junction
+        // row; the sidebar divider continues into the
+        // reclaimed interior row above the status bar.
+        assert!(!lines[28].contains('┴'), "no bottom junction: {}", lines[28]);
+        assert!(lines[28].contains('│'), "divider continues: {}", lines[28]);
         // Docked mod: inner bordered panes share tee junctions.
         let docked = draw_text_layout(
             &cfg,
@@ -15896,7 +15902,7 @@ mod tests {
         assert!(lines[20].contains("not sent anywhere"), "last output: {}", lines[20]);
         assert!(lines[21].contains("demo$ ls"), "labelled demo prompt under output: {}", lines[21]);
         assert!(!lines[27].contains("$ ls"), "not at pane bottom: {}", lines[27]);
-        assert!(lines[28].contains('┴'), "pane bottom border: {}", lines[28]);
+        assert!(!lines[28].contains('┴'), "borderless bottom (#351): {}", lines[28]);
         // Empty input: normal shell PS1 + cursor, no
         // placeholder text (#96).
         let app = App { selected: 0, focus_pane: FocusPane::Pane, input: String::new(), input_cursor: 0, split: None, ..Default::default() };
