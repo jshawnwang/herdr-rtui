@@ -587,8 +587,12 @@ buttons; left-drag selects text clamped to
 the pane it started in (never over a neighboring split pane)
 and copies on release via OSC 52 — a soft-wrapped line copies
 as the original single line, hard line breaks stay (`copied N chars` in the status
-bar; Ctrl+C/y re-copy a selection, Esc clears it; Shift+drag is
-your terminal's own selection fallback where OSC 52 is off).
+bar; Ctrl+C/y re-copy a selection, Esc clears it). Plain drag
+stays in the starting pane; **Shift+drag** (Shift held at press)
+selects across split panes on purpose — copy takes pane-interior
+text only, no border/title noise. Where your terminal intercepts
+Shift+drag itself, its own native selection happens instead
+(borders included); rtui never sees those events.
 
 How it talks to hc, honestly: the selected live terminal is
 **attached** — framed `terminal.attach` at the pane-interior

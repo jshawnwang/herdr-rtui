@@ -558,8 +558,11 @@ spaces/machines 清單（標題顯示 `↑`/`↓`）；settings.json 的
 滑鼠：點擊彩色 chrome 符號（見上）或 mod 按鈕；左拖選取文字時
 限制在起始 pane 內（不會越過相鄰的分割 pane）、放開時透過 OSC 52 複製
 （自動折行的長行複製回原本的單行，真正的換行保留）（狀態列顯示
-`copied N chars`；Ctrl+C/y 重新複製選取、Esc 清除；
-Shift+拖曳是 OSC 52 關閉時你終端機自己的選取 fallback）。
+`copied N chars`；Ctrl+C/y 重新複製選取、Esc 清除）。
+一般拖曳限制在起始 pane；**Shift+拖曳**（按下時按住 Shift）
+可刻意跨分割 pane 選取——複製只取 pane 內部文字，不含邊框／標題。
+若你的終端機自行攔截 Shift+拖曳，則是終端機自己的原生選取
+（含邊框），rtui 收不到那些事件。
 
 它如何跟 hc 說話，誠實版：選取的即時終端機是
 **attach** 的——framed `terminal.attach` 以 pane 內部
