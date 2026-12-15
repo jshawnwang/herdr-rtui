@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- rtui-ish dark theme across the whole layer, not just the pane. -->
+    <style name="Theme.HerdrRtui" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0B0E14</item>
+        <item name="android:colorBackground">#0B0E14</item>
+        <item name="android:textColorPrimary">#D6DEEB</item>
+        <item name="android:textColorSecondary">#7A8699</item>
+        <item name="android:colorAccent">#7EE787</item>
+        <item name="android:statusBarColor">#0B0E14</item>
+        <item name="android:navigationBarColor">#0B0E14</item>
+        <item name="android:fontFamily">monospace</item>
+    </style>
+</resources>

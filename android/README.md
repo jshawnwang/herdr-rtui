@@ -1,0 +1,147 @@
+# herdr-rtui for Android — the layer
+
+Android UI is just a layer; it calls the same herdr-rtui. One binary,
+one config, one set of mods, one name. This app owns the phone-shaped
+frame — touch, keyboard, tabs, theme, notifications — and herdr-rtui
+owns hc, spaces, status, panes and mods. No second client logic in
+Kotlin to drift.
+
+Small is the target. No package system: a fixed bundle updated by APK,
+plus binaries the user drops into `~/bin` themselves.
+
+## Slice 2: local hc bundled, rtui connects live (#309)
+
+- `hc` (herdr-core) ships in the APK as `libhc.so`: the official
+  linux-aarch64 **statically linked** binary (pinned 0.1.23, tarball
+  + binary sha256 verified in CI by `scripts/fetch-hc.sh`, ELF gate:
+  aarch64, no interpreter, no dynamic deps). No hardcoded app paths —
+  HOME / `XDG_*` / `HC_SOCKET` env points it at app-private storage,
+  so the same file also runs in Termux (below).
+- On launch the app auto-starts the local core with a BusyBox ash
+  shell terminal (`hc server start`, then `hc run --bg --name shell`
+  only if no terminal is live). `hc` / `herdr-core` are on PATH in
+  the shell; `$HC_BIN` + `$HC_SOCKET` are set, so `herdr-rtui`
+  connects live to the local core instead of demo. A managed
+  `~/.config/herdr-core/config.toml` points hc's shell at BusyBox
+  ash (remove its marker line to own the file).
+- Failure is visible, never a silent demo: the status chip shows
+  `hc: live …` or `hc: FAILED …` with the reason, and the same line
+  is written to `~/hc-status.txt` and printed by the shell profile.
+- CI also uploads a standalone `herdr-rtui-hc-android` artifact:
+  the same binary as plain `hc`, plus `hc.sha256`, `LICENSE`,
+  `THIRD-PARTY-NOTICES`, `VERSION.txt`.
+
+### Termux test (same binary, no APK)
+
+Download the `herdr-rtui-hc-android` artifact from the android
+workflow run, unzip it, then in Termux:
+
+```sh
+cp hc "$PREFIX/bin/hc"
+chmod +x "$PREFIX/bin/hc"
+hc --version                 # expect: hc 0.1.23
+hc run --bg --name shell "$SHELL"
+hc ls                        # expect a live "shell" terminal
+herdr-rtui --check           # expect live hc, not demo
+```
+
+Verify the download first: `sha256sum -c hc.sha256` next to the
+binary. In Termux, hc keeps its socket under `$PREFIX/tmp` (rtui's
+socket search already tries there); no env setup needed.
+
+## Slice 1: UI + BusyBox shell spike
+
+- Bottom tabs: Inbox / Pane / Shell. Inbox and Pane are honest
+  placeholders in slice 1; Shell is real and is the front door for now.
+- Shell tab: BusyBox `ash` in a PTY (Termux terminal libraries),
+  multiple sessions, extra-keys rows, always-visible toolbar with
+  sticky/lock Ctrl and Alt (tap arms, double-tap locks), a Ctrl-B
+  shortcut panel with labelled buttons, and a composer line with a
+  raw-typing toggle. Pinch changes font size.
+- Built-in BusyBox provides basic utilities only (trimmed applet set,
+  see `busybox/config-fragment`): `ls cp mv rm grep sed awk vi tar
+  gzip unzip wget ping ps kill find xargs sha256sum diff patch …`.
+  Applet names dispatch by symlink to the bundled binary.
+- `herdr-rtui` is callable from the shell when CI bundled the Android
+  build (`libherdr-rtui.so`); that build is the JSON-mods
+  (`--no-default-features`) variant, same honest label as the Termux
+  prebuilt, until the QuickJS Android build is green. If a build has
+  no bundled binary, the shell says so plainly instead of faking it.
+- HOME is app-private files; config and mods are plain files there.
+  `~/bin` is first on PATH, ready for user binaries.
+
+## Roadmap
+
+1. **Pane**: same herdr-rtui full-screen in the terminal surface,
+   gestures and shortcut panel sending the chords rtui already knows.
+2. **Inbox**: needs-you cards (approvals, blocked, done) rendered by
+   the layer from a machine-readable herdr-rtui state mode; tapping a
+   card lands in that pane.
+3. **User binaries instead of a package system**: import or download
+   an aarch64 Android binary into `~/bin` and run it from the shell —
+   a newer herdr-rtui dev build, `ssh`, whatever the user brings
+   (`hc` itself is bundled since slice 2). Import shows
+   name/size/sha256 and never auto-runs.
+4. **Codemode system UI**: codemode events dynamically using
+   system-level Android UI — a script calls `tools.ui.*` with a small
+   declarative schema (ask/confirm/choice/input/file/biometric/
+   notify/share), this layer renders it natively (sheet, notification
+   actions, picker), and the human answer resumes the script as a
+   structured value. Same script, dynamic UI per device. Capability
+   allowlist and per-capability consent are part of that slice.
+
+## Build
+
+CI builds a debug APK (`.github/workflows/android.yml`): BusyBox from
+pinned upstream source, the pinned static hc binary
+(`scripts/fetch-hc.sh`), herdr-rtui for `aarch64-linux-android`, then
+Gradle `assembleDebug`. The APK and the standalone hc binary are
+uploaded as workflow artifacts; there is no release publishing and
+no signing secret — debug signing only, sideload it to try.
+
+Locally you need JDK 17, Gradle 8.9, the Android SDK/NDK, and Rust
+with the `aarch64-linux-android` target:
+
+```sh
+sh android/scripts/build-busybox.sh
+sh android/scripts/fetch-hc.sh
+gradle -p android assembleDebug
+```
+
+## Licences
+
+- herdr-rtui and this layer: see the repository `LICENSE`.
+- Terminal emulator/view: Termux libraries
+  (`com.termux.termux-app:terminal-view:0.118.0` from JitPack, with
+  `terminal-emulator` as its dependency), Apache-2.0. The GPL Termux
+  app code and `termux-shared` are not used.
+- BusyBox: GPL-2.0-only, shipped as a separate binary
+  (`libbusybox.so`), never linked into herdr-rtui. Corresponding
+  source: upstream BusyBox 1.36.1 tarball
+  (sha256 `b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314`)
+  plus `android/busybox/config-fragment` and
+  `android/scripts/build-busybox.sh` in this repository — that script
+  is the complete build recipe.
+- herdr-core (`hc`): Apache-2.0, shipped unmodified as a separate
+  binary (`libhc.so`), never linked into herdr-rtui. Pinned official
+  0.1.23 linux-aarch64 release tarball (sha256
+  `7ea2d4a3ed1d5b8b93331f72666aabf6e219dc73c1791a84ab4ff4a6ef93483d`,
+  binary sha256
+  `87417ce9148f3d6fe9e9da0db11e8f43281d5b4e7ec499cb23a940b16d203054`)
+  fetched by `android/scripts/fetch-hc.sh`; its `LICENSE` +
+  `THIRD-PARTY-NOTICES` ship in the APK assets under `herdr-core/`
+  and in the standalone artifact.
+
+## UNVERIFIED
+
+- Everything on a real device: BusyBox ash session, applet symlink
+  exec from app data, `herdr-rtui` launch, phone-width layout,
+  soft-keyboard behaviour, background-process limits.
+- `hc` running locally on Android (slice 2 bundles it; CI proves
+  the APK contents and the ELF shape, not device exec): static
+  binary exec from `nativeLibraryDir`, Unix socket in app-private
+  storage, PTY shell terminal under hc, core surviving in the
+  background, and the same binary in Termux. Device verification
+  is the human step after the slice-2 PR.
+- QuickJS/JS mods in-app (JSON mods only, as labelled above).
+- https in BusyBox `wget` with the trimmed config.

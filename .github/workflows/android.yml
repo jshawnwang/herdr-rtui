@@ -1,0 +1,106 @@
+name: android
+
+# Android layer debug APK in CI (slice 1 shell + slice 2 local hc).
+# No release publishing, no signing secrets, debug signing only.
+on:
+  pull_request:
+    paths:
+      - "android/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: debug APK (arm64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Build BusyBox (basic utilities, GPL-2.0)
+        run: sh android/scripts/build-busybox.sh
+
+      - name: Fetch hc (pinned herdr-core static aarch64, Apache-2.0)
+        run: sh android/scripts/fetch-hc.sh
+
+      - name: Install stable Rust (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: aarch64-linux-android-apk
+
+      - name: Build herdr-rtui for Android (JSON mods, no QuickJS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ndk="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-}}}"
+          if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
+            ndk="$(ls -d /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -1)"
+          fi
+          test -n "$ndk" && test -d "$ndk"
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$bin/aarch64-linux-android26-clang"
+          export CXX_aarch64_linux_android="$bin/aarch64-linux-android26-clang++"
+          export AR_aarch64_linux_android="$bin/llvm-ar"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android26-clang"
+          # Same honest label as the Termux prebuilt: JSON mods only
+          # until the QuickJS Android build is green.
+          cargo build --locked --release --no-default-features \
+            -p herdr-rtui --target aarch64-linux-android
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/release/herdr-rtui \
+            android/app/src/main/jniLibs/arm64-v8a/libherdr-rtui.so
+          ls -l android/app/src/main/jniLibs/arm64-v8a/
+
+      - name: Build debug APK
+        run: gradle -p android assembleDebug --stacktrace
+
+      - name: Report APK size and contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=$(ls android/app/build/outputs/apk/debug/*.apk | head -1)
+          echo "APK: $apk"
+          ls -lh "$apk"
+          sha256sum "$apk"
+          unzip -l "$apk" | grep -E "lib/|\.so" || true
+          # The bundled core must actually be in the APK (refs #309).
+          unzip -l "$apk" | grep -q "lib/arm64-v8a/libhc.so"
+          unzip -l "$apk" | grep -q "assets/herdr-core/LICENSE"
+          echo "standalone hc (Termux test binary):"
+          ls -l android/hc-android-artifact/
+          cat android/hc-android-artifact/hc.sha256
+          file android/hc-android-artifact/hc || true
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: herdr-rtui-android-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload standalone hc artifact (Termux test)
+        uses: actions/upload-artifact@v4
+        with:
+          name: herdr-rtui-hc-android
+          path: android/hc-android-artifact/*
+          if-no-files-found: error

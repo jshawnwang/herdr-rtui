@@ -241,13 +241,29 @@ Small screen tips:
   `ctrl+b` prefix mod (`mods/legacy-hotkeys`) avoids needing
   function/arrow keys for common actions.
 
-Reaching `hc`: herdr-core itself is not packaged for Termux
-here. Options, honestly: run herdr-rtui in `--demo` on the
-phone; run `hc` in the same Termux (if you build herdr-core
-there, the socket search above finds it); or SSH from Termux to
-a machine running `hc` + herdr-rtui and run rtui there — the
-usual setup, and the socket never leaves that machine. There is
-no verified remote-socket forwarding path yet, so `--socket`
+Reaching `hc`: the Android app bundles a local `hc` (herdr-core,
+pinned official linux-aarch64 static binary) and auto-starts it, so
+in the app herdr-rtui connects live. The same binary runs in
+Termux: the android CI workflow uploads it as the
+`herdr-rtui-hc-android` artifact (`hc` + `hc.sha256` + licences).
+Unzip it, then:
+
+```sh
+sha256sum -c hc.sha256
+cp hc "$PREFIX/bin/hc"
+chmod +x "$PREFIX/bin/hc"
+hc --version                 # hc 0.1.23
+hc run --bg --name shell "$SHELL"
+hc ls
+herdr-rtui --check           # live hc, not demo
+```
+
+It is statically linked (no interpreter, no dynamic deps) and
+keeps its socket under `$PREFIX/tmp`, which the socket search
+above already tries. UNVERIFIED on a real device until a human
+runs exactly this; if it fails, `--demo` and SSH from Termux to a
+machine running `hc` + herdr-rtui remain the fallbacks, and there
+is still no verified remote-socket forwarding path, so `--socket`
 only helps for a socket that already exists on the phone.
 
 ## First run: demo vs real hc
