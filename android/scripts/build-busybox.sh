@@ -34,16 +34,22 @@ clang="$llvm_bin/aarch64-linux-android${API_LEVEL}-clang"
 [ -x "$clang" ] || { echo "error: $clang not found" >&2; exit 1; }
 
 # BusyBox expects a GNU-style $(CROSS_COMPILE)gcc/ar/strip/... prefix.
-# Shim those names onto the NDK clang/llvm tools.
+# Shim those names onto the NDK clang/llvm tools. Wrapper scripts, not
+# symlinks: the NDK clang driver is itself a script that resolves its
+# sibling `clang` relative to its own path, so a symlink in another
+# directory breaks it (CI run 49443671748).
 shim_dir="$work_dir/shim"
 mkdir -p "$shim_dir"
-ln -s "$clang" "$shim_dir/aarch64-linux-android-gcc"
-ln -s "$llvm_bin/llvm-ar" "$shim_dir/aarch64-linux-android-ar"
-ln -s "$llvm_bin/llvm-strip" "$shim_dir/aarch64-linux-android-strip"
-ln -s "$llvm_bin/llvm-nm" "$shim_dir/aarch64-linux-android-nm"
-ln -s "$llvm_bin/llvm-objcopy" "$shim_dir/aarch64-linux-android-objcopy"
-ln -s "$llvm_bin/llvm-objdump" "$shim_dir/aarch64-linux-android-objdump"
-ln -s "$llvm_bin/ld.lld" "$shim_dir/aarch64-linux-android-ld"
+for pair in "gcc:$clang" "ar:$llvm_bin/llvm-ar" \
+    "strip:$llvm_bin/llvm-strip" "nm:$llvm_bin/llvm-nm" \
+    "objcopy:$llvm_bin/llvm-objcopy" "objdump:$llvm_bin/llvm-objdump" \
+    "ld:$llvm_bin/ld.lld"; do
+    name=${pair%%:*}
+    target=${pair#*:}
+    printf '#!/bin/sh\nexec "%s" "$@"\n' "$target" \
+        >"$shim_dir/aarch64-linux-android-$name"
+    chmod +x "$shim_dir/aarch64-linux-android-$name"
+done
 
 cd "$work_dir"
 echo "downloading busybox-$BUSYBOX_VERSION.tar.bz2"
@@ -78,10 +84,13 @@ CONFIG_SYSROOT="$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
 EOF
 
 # Fill remaining symbols with defaults; never prompt in CI.
-yes "" | make oldconfig >/dev/null
+# HOSTCC is the host compiler for BusyBox's own build tools (fixdep);
+# without it the cross shim gets used for host binaries.
+yes "" | make HOSTCC="${HOSTCC:-cc}" oldconfig >/dev/null
 
 make -j"$(nproc 2>/dev/null || echo 4)" \
-    ARCH=arm64 CROSS_COMPILE="$shim_dir/aarch64-linux-android-"
+    ARCH=arm64 HOSTCC="${HOSTCC:-cc}" \
+    CROSS_COMPILE="$shim_dir/aarch64-linux-android-"
 
 mkdir -p "$out_dir"
 cp busybox "$out_dir/libbusybox.so"
