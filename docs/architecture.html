@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>herdr-rtui architecture — proposal</title>
+<meta name="description" content="Proposal: herdr-shell core + ui-backends (gpui, ratatui, headless, android). Not shipped upstream.">
+<link rel="icon" href="assets/logo-icon.png">
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('hr-theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');}catch(e){document.documentElement.dataset.theme='dark';}</script>
+<style>
+:root{--bg:#0e131f;--panel:#111827;--card:#161e30;--fg:#e8ecf4;--muted:#9aa7bd;--border:#26324d;--green:#39ff14;--cyan:#00d4ff;--sel:#1d2a44;--term:#0a0f18;--amber:#ffb454}
+[data-theme=light]{--bg:#f4f1e8;--panel:#ece7da;--card:#fffdf6;--fg:#22242a;--muted:#5c6270;--border:#c9c2ae;--green:#1a7f1a;--cyan:#0066aa;--sel:#ddd5bd;--term:#101623;--amber:#9a6200}
+*{box-sizing:border-box}html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--fg);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;line-height:1.55;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+a{color:var(--cyan)}code{color:var(--green)}
+.topbar{display:flex;align-items:center;gap:1rem;padding:.45rem .9rem;border-bottom:1px solid var(--border);background:var(--panel);flex-wrap:wrap}
+.brand{font-weight:700;display:flex;align-items:center;gap:.45rem;color:var(--fg);text-decoration:none}.brand img{width:22px;height:22px;border-radius:5px;display:block}
+.topbar .spacer{flex:1}
+.topbar button,.topbar a.nav{font:inherit;background:none;border:1px solid var(--border);border-radius:6px;color:var(--fg);padding:.15rem .6rem;cursor:pointer;text-decoration:none}
+.statusbar{padding:.3rem .9rem;border-top:1px solid var(--border);background:var(--panel);color:var(--muted);font-size:.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+main{flex:1;overflow:auto;min-height:0;max-width:920px;width:100%;margin:0 auto;padding:1.2rem 1.25rem 4rem}
+h1{font-size:1.6rem;color:var(--cyan);margin:.2rem 0}h2{color:var(--cyan);margin-top:2rem}
+.tag{color:var(--muted)}.warn{color:var(--amber);border:1px solid var(--amber);border-radius:8px;padding:.6rem .9rem}
+pre{background:var(--term);color:#e8ecf4;border:1px solid var(--border);border-radius:12px;padding:1rem;overflow-x:auto;font-size:.88rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:1rem}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1rem}.card h3{color:var(--green);margin:.2rem 0}.card p{color:var(--muted);margin:0}
+footer{color:var(--muted);margin-top:3rem;font-size:.9rem}
+</style>
+</head>
+<body>
+<header class="topbar"><a class="brand" href="index.html"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</a><span class="spacer"></span><a class="nav" href="architecture.zh-TW.html">繁體中文</a><a class="nav" href="index.html#story">← spaces</a><button id="theme-btn" type="button">☀ light</button></header>
+<main>
+<h1>architecture — a proposal</h1>
+<p class="warn">Proposal, not shipped upstream. Not accepted, not posted yet. Today reality is labelled as today.</p>
+<h2>Today: current architecture</h2>
+<pre>        herdr-core (hc daemon, our fork bundled)
+        terminals · machines · events
+                    ▲
+                    │ RPC + terminal attach
+        ┌───────────┴──────────────────┐
+        │  herdr-rtui (Rust binary)    │
+        │  hc client · VT grid ·       │
+        │  spaces / splits / input     │
+        │  ratatui-shell adapter       │
+        │  vendored herdr-shell        │
+        │  pinned, patches 0001–0006   │
+        │  QuickJS mods                │
+        └───────────┬──────────────────┘
+     ┌──────────────┼────────────────┐
+   TUI          Android          Web try
+ desktop     thin layer,      unkernel,
+             same binary      same binary</pre>
+<p>One binary everywhere: desktop TUI, Android thin layer around it, and the web try page running it in unkernel. Mods are QuickJS on the vendored herdr-shell; the adapter turns shell snapshots into ratatui cells, unsupported surface is a loud error.</p>
+<h2>Proposal: ui-backends</h2>
+<h2>Two cores, clear names</h2>
+<p><strong>herdr-core (hc)</strong> is the daemon: terminals, machines, events, persistence. <strong>herdr-shell core</strong> is the shared mod runtime: mod spec, QuickJS, UI node tree, handlers. Clients should share the second and talk to the first — write a mod once, run it in GUI and terminal.</p>
+<pre>            herdr-core (hc daemon)
+        terminals · machines · events
+                    ▲
+                    │ RPC
+        ┌───────────┴───────────┐
+        │   herdr-shell core    │
+        │ mod spec · QuickJS    │
+        │ UI tree · handlers    │
+        └───────────┬───────────┘
+                    │ UiBackend trait
+     ┌──────┬───────┼────────┬─────────┐
+   gpui  ratatui  headless  android
+ herdr-app herdr-rtui check   future</pre>
+<h2>ui-backends/</h2>
+<div class="grid">
+<div class="card"><h3>gpui</h3><p>herdr-app, the GUI.</p></div>
+<div class="card"><h3>ratatui</h3><p>herdr-rtui, this terminal client.</p></div>
+<div class="card"><h3>headless</h3><p>check / tests / snapshots, no window.</p></div>
+<div class="card"><h3>android</h3><p>Future native. Today: thin layer around the rtui binary.</p></div>
+</div>
+<h2>The plug: one trait, compiled together</h2>
+<pre>trait UiBackend {
+    fn capabilities(&amp;self) -&gt; Capabilities;
+    fn materialize(&amp;mut self, snapshot: UiSnapshot);
+    fn dispatch(&amp;mut self, event: UiEvent) -&gt; HandlerResult;
+}</pre>
+<p>Backends compile together behind feature flags — no dynamic <code>.so</code> plugins. The maintenance win: no vendored fork, no patch rebase every upstream release; a mod written once runs in GUI and terminal, with capabilities negotiated honestly.</p>
+<h2>Today reality</h2>
+<p>Today herdr-rtui vendors herdr-shell, pinned, with patches <code>0001–0006</code> (headless seams and friends). A <code>ratatui-shell</code> adapter (<code>snapshot_to_ui_node</code>) prototypes the materialize step. Unsupported surface is a loud error, never a silent blank.</p>
+<h2>Risks, honestly</h2>
+<p>Who owns the trait — upstream or us? The pixel→cell contract: GUI geometry must degrade to character cells without lying. Canvas / PathBuilder: free-form paint has no exact cell equivalent; capability flags must say so, and mods must cope.</p>
+<footer>herdr-rtui · <a href="index.html">home</a> · <a href="https://github.com/jshawnwang/herdr-rtui">⭐ star on GitHub</a></footer>
+</main>
+<footer class="statusbar">CM○ idle · web chrome · not hc live · proposal</footer>
+<script>
+var b=document.getElementById('theme-btn');
+function label(){{b.textContent=document.documentElement.dataset.theme==='light'?'☾ dark':'☀ light';}}
+b.onclick=function(){{var t=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=t;try{{localStorage.setItem('hr-theme',t);}}catch(e){{}}label();}};
+label();
+</script>
+</body>
+</html>

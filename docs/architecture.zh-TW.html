@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>herdr-rtui 架構 — 提案</title>
+<meta name="description" content="提案：herdr-shell core + ui-backends（gpui、ratatui、headless、android）。尚未出貨到上游。">
+<link rel="icon" href="assets/logo-icon.png">
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('hr-theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');}catch(e){document.documentElement.dataset.theme='dark';}</script>
+<style>
+:root{--bg:#0e131f;--panel:#111827;--card:#161e30;--fg:#e8ecf4;--muted:#9aa7bd;--border:#26324d;--green:#39ff14;--cyan:#00d4ff;--sel:#1d2a44;--term:#0a0f18;--amber:#ffb454}
+[data-theme=light]{--bg:#f4f1e8;--panel:#ece7da;--card:#fffdf6;--fg:#22242a;--muted:#5c6270;--border:#c9c2ae;--green:#1a7f1a;--cyan:#0066aa;--sel:#ddd5bd;--term:#101623;--amber:#9a6200}
+*{box-sizing:border-box}html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--fg);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;line-height:1.55;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+a{color:var(--cyan)}code{color:var(--green)}
+.topbar{display:flex;align-items:center;gap:1rem;padding:.45rem .9rem;border-bottom:1px solid var(--border);background:var(--panel);flex-wrap:wrap}
+.brand{font-weight:700;display:flex;align-items:center;gap:.45rem;color:var(--fg);text-decoration:none}.brand img{width:22px;height:22px;border-radius:5px;display:block}
+.topbar .spacer{flex:1}
+.topbar button,.topbar a.nav{font:inherit;background:none;border:1px solid var(--border);border-radius:6px;color:var(--fg);padding:.15rem .6rem;cursor:pointer;text-decoration:none}
+.statusbar{padding:.3rem .9rem;border-top:1px solid var(--border);background:var(--panel);color:var(--muted);font-size:.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+main{flex:1;overflow:auto;min-height:0;max-width:920px;width:100%;margin:0 auto;padding:1.2rem 1.25rem 4rem}
+h1{font-size:1.6rem;color:var(--cyan);margin:.2rem 0}h2{color:var(--cyan);margin-top:2rem}
+.tag{color:var(--muted)}.warn{color:var(--amber);border:1px solid var(--amber);border-radius:8px;padding:.6rem .9rem}
+pre{background:var(--term);color:#e8ecf4;border:1px solid var(--border);border-radius:12px;padding:1rem;overflow-x:auto;font-size:.88rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:1rem}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1rem}.card h3{color:var(--green);margin:.2rem 0}.card p{color:var(--muted);margin:0}
+footer{color:var(--muted);margin-top:3rem;font-size:.9rem}
+</style>
+</head>
+<body>
+<header class="topbar"><a class="brand" href="index.zh-TW.html"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</a><span class="spacer"></span><a class="nav" href="architecture.html">EN</a><a class="nav" href="index.zh-TW.html#story">← spaces</a><button id="theme-btn" type="button">☀ light</button></header>
+<main>
+<h1>架構 — 一個提案</h1>
+<p class="warn">提案，尚未出貨到上游。未被接受、也還沒貼出。今天的現實會標明是今天。</p>
+<h2>今天：目前架構</h2>
+<pre>        herdr-core (hc daemon, our fork bundled)
+        terminals · machines · events
+                    ▲
+                    │ RPC + terminal attach
+        ┌───────────┴──────────────────┐
+        │  herdr-rtui (Rust binary)    │
+        │  hc client · VT grid ·       │
+        │  spaces / splits / input     │
+        │  ratatui-shell adapter       │
+        │  vendored herdr-shell        │
+        │  pinned, patches 0001–0006   │
+        │  QuickJS mods                │
+        └───────────┬──────────────────┘
+     ┌──────────────┼────────────────┐
+   TUI          Android          Web try
+ desktop     thin layer,      unkernel,
+             same binary      same binary</pre>
+<p>到處同一個 binary：桌面 TUI、Android 薄層包著它、網頁 try 在 unkernel 裡跑它。Mods 是 vendored herdr-shell 上的 QuickJS；adapter 把 shell snapshot 轉成 ratatui cells，不支援的 surface 是大聲的 error。</p>
+<h2>提案：ui-backends</h2>
+<h2>兩個 core，名字分清楚</h2>
+<p><strong>herdr-core (hc)</strong> 是 daemon：terminals、machines、events、持久化。<strong>herdr-shell core</strong> 是共用的 mod runtime：mod spec、QuickJS、UI node tree、handlers。Client 應該共用後者、和前者對話 — mod 寫一次，GUI 和終端機都能跑。</p>
+<pre>            herdr-core (hc daemon)
+        terminals · machines · events
+                    ▲
+                    │ RPC
+        ┌───────────┴───────────┐
+        │   herdr-shell core    │
+        │ mod spec · QuickJS    │
+        │ UI tree · handlers    │
+        └───────────┬───────────┘
+                    │ UiBackend trait
+     ┌──────┬───────┼────────┬─────────┐
+   gpui  ratatui  headless  android
+ herdr-app herdr-rtui check   future</pre>
+<h2>ui-backends/</h2>
+<div class="grid">
+<div class="card"><h3>gpui</h3><p>herdr-app，GUI。</p></div>
+<div class="card"><h3>ratatui</h3><p>herdr-rtui，這個終端機 client。</p></div>
+<div class="card"><h3>headless</h3><p>check / tests / snapshots，無視窗。</p></div>
+<div class="card"><h3>android</h3><p>未來原生。今天：rtui binary 外的薄層。</p></div>
+</div>
+<h2>插頭：一個 trait，一起編譯</h2>
+<pre>trait UiBackend {
+    fn capabilities(&amp;self) -&gt; Capabilities;
+    fn materialize(&amp;mut self, snapshot: UiSnapshot);
+    fn dispatch(&amp;mut self, event: UiEvent) -&gt; HandlerResult;
+}</pre>
+<p>Backend 以 feature flags 一起編譯 — 不用 dynamic <code>.so</code> plugin。維護上的贏面：不用 vendored fork、不用每次上游 release 都 rebase patch；mod 寫一次，GUI 和終端機都能跑，capabilities 誠實協商。</p>
+<h2>今天的現實</h2>
+<p>今天 herdr-rtui vendor 了 herdr-shell，pinned，帶 patches <code>0001–0006</code>（headless seams 等）。<code>ratatui-shell</code> adapter（<code>snapshot_to_ui_node</code>）原型化了 materialize 這一步。不支援的 surface 是大聲的 error，絕不默默空白。</p>
+<h2>風險，誠實說</h2>
+<p>Trait 歸誰擁有 — 上游還是我們？Pixel→cell 契約：GUI 幾何必須降級到 character cells 而不說謊。Canvas / PathBuilder：自由繪圖沒有精確的 cell 等價物；capability flags 必須明說，mod 必須能應付。</p>
+<footer>herdr-rtui · <a href="index.zh-TW.html">首頁</a> · <a href="https://github.com/jshawnwang/herdr-rtui">⭐ 在 GitHub 給我們一顆星</a></footer>
+</main>
+<footer class="statusbar">CM○ idle · web chrome · not hc live · proposal</footer>
+<script>
+var b=document.getElementById('theme-btn');
+function label(){{b.textContent=document.documentElement.dataset.theme==='light'?'☾ dark':'☀ light';}}
+b.onclick=function(){{var t=document.documentElement.dataset.theme==='light'?'dark':'light';document.documentElement.dataset.theme=t;try{{localStorage.setItem('hr-theme',t);}}catch(e){{}}label();}};
+label();
+</script>
+</body>
+</html>
