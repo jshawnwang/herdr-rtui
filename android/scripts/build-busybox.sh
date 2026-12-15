@@ -14,7 +14,7 @@ set -eu
 
 BUSYBOX_VERSION="1.36.1"
 BUSYBOX_SHA256="b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314"
-API_LEVEL="26"
+API_LEVEL="28" # bionic glob() for ash, API 28+
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 out_dir=${1:-"$repo_root/android/app/src/main/jniLibs/arm64-v8a"}
@@ -92,7 +92,7 @@ while IFS= read -r line; do
 done <"$repo_root/android/busybox/config-fragment"
 
 cat >>.config <<EOF
-CONFIG_EXTRA_CFLAGS="-DANDROID -D__ANDROID__ -D__ANDROID_API__=$API_LEVEL -D_GNU_SOURCE -Wno-implicit-function-declaration -Os"
+CONFIG_EXTRA_CFLAGS="-DANDROID -D__ANDROID__ -D__ANDROID_API__=$API_LEVEL -D_GNU_SOURCE -Wno-error=implicit-function-declaration -Os"
 CONFIG_CROSS_COMPILER_PREFIX="$shim_dir/aarch64-linux-android-"
 CONFIG_SYSROOT="$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
 EOF
