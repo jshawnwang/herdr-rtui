@@ -767,25 +767,259 @@ impl FocusPane {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FocusDir { Left, Down, Up, Right }
 
-/// Split direction for the two visible terminal panes (#78).
-/// Vertical = side by side, Horizontal = stacked.
+/// Split direction (#78 prefix+v / -).
+/// Vertical = side by side (a row), Horizontal = stacked
+/// (a column).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SplitDir {
     Vertical,
     Horizontal,
 }
 
-/// Two terminal panes visible at once (#78 prefix+v / -):
-/// `first` is left/top, `second` right/bottom (addresses).
-/// The selected terminal is one of them; input lives in its
-/// sub-pane. Two panes max, honestly: splitting again is
-/// refused (see `split_refusal`) instead of silently
-/// evicting the non-selected pane — no pane tree yet.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SplitPane {
-    dir: SplitDir,
-    first: String,
-    second: String,
+/// Split tree for one tab (#293), mirroring herdr-app
+/// `src/layout.rs` (ref 3b155aa): a leaf is a terminal
+/// address; Row/Column children carry weight shares of
+/// their parent. `split(target, dir, new)` reuses a
+/// same-axis parent (insert after target, new pane takes
+/// half the target's share) and wraps the target in a new
+/// container otherwise; `remove` returns the share to the
+/// previous neighbor (else next) and collapses a
+/// single-child container. No pane-count limit. Adapted
+/// to cells: weights become rects in `rects`; the per-tab
+/// root may collapse to a leaf (upstream keeps stack/root
+/// identity; rtui has no Stack node). `App.split` is
+/// `None` for a single pane, `Some(tree)` for 2+ panes.
+/// The target-addressed `split` is the click-ready API a
+/// later mouse-chrome slice uses for per-pane split
+/// buttons on ANY pane, not only the focused one.
+#[derive(Debug, Clone, PartialEq)]
+enum PaneTree {
+    Leaf(String),
+    Row(Vec<(f32, PaneTree)>),
+    Column(Vec<(f32, PaneTree)>),
+}
+
+impl PaneTree {
+    fn leaf(address: &str) -> Self {
+        PaneTree::Leaf(address.to_string())
+    }
+    /// Two-pane tree: target first, new pane beside/below.
+    fn pair(target: &str, dir: SplitDir, new: &str) -> Self {
+        let children = vec![
+            (0.5, PaneTree::leaf(target)),
+            (0.5, PaneTree::leaf(new)),
+        ];
+        match dir {
+            SplitDir::Vertical => PaneTree::Row(children),
+            SplitDir::Horizontal => PaneTree::Column(children),
+        }
+    }
+    fn terminals(&self) -> Vec<String> {
+        match self {
+            PaneTree::Leaf(a) => vec![a.clone()],
+            PaneTree::Row(children) | PaneTree::Column(children) => {
+                children.iter().flat_map(|(_, c)| c.terminals()).collect()
+            }
+        }
+    }
+    fn pane_count(&self) -> usize {
+        match self {
+            PaneTree::Leaf(_) => 1,
+            PaneTree::Row(children) | PaneTree::Column(children) => {
+                children.iter().map(|(_, c)| c.pane_count()).sum()
+            }
+        }
+    }
+    fn contains(&self, address: &str) -> bool {
+        match self {
+            PaneTree::Leaf(a) => a == address,
+            PaneTree::Row(children) | PaneTree::Column(children) => {
+                children.iter().any(|(_, c)| c.contains(address))
+            }
+        }
+    }
+    /// Split `target` beside/below with `new` (upstream
+    /// semantics, see type docs). False when target is not
+    /// in this tree or `new` already is — never evicts.
+    fn split(&mut self, target: &str, dir: SplitDir, new: &str) -> bool {
+        if target == new || self.contains(new) || !self.contains(target) {
+            return false;
+        }
+        let same_axis = matches!(
+            (&*self, dir),
+            (PaneTree::Row(_), SplitDir::Vertical)
+                | (PaneTree::Column(_), SplitDir::Horizontal)
+        );
+        match self {
+            PaneTree::Leaf(_) => {
+                *self = PaneTree::pair(target, dir, new);
+                true
+            }
+            PaneTree::Row(children) | PaneTree::Column(children) => {
+                if let Some(pos) = children.iter().position(
+                    |(_, c)| matches!(c, PaneTree::Leaf(a) if a == target),
+                ) {
+                    if same_axis {
+                        // Reuse this parent: new pane takes
+                        // half of the target's share.
+                        let half = children[pos].0 / 2.0;
+                        children[pos].0 = half;
+                        children.insert(pos + 1, (half, PaneTree::leaf(new)));
+                    } else {
+                        // Wrap the target in a container
+                        // along the new axis, share kept.
+                        let (_, old) = children[pos].clone();
+                        children[pos].1 = match dir {
+                            SplitDir::Vertical => PaneTree::Row(vec![
+                                (0.5, old),
+                                (0.5, PaneTree::leaf(new)),
+                            ]),
+                            SplitDir::Horizontal => PaneTree::Column(vec![
+                                (0.5, old),
+                                (0.5, PaneTree::leaf(new)),
+                            ]),
+                        };
+                    }
+                    return true;
+                }
+                children
+                    .iter_mut()
+                    .any(|(_, c)| c.contains(target) && c.split(target, dir, new))
+            }
+        }
+    }
+    /// Remove `target`; returns the neighbor address focus
+    /// should land on (the sibling that received the share:
+    /// previous, else next; closest leaf of that sibling).
+    /// A container left with one child collapses to it.
+    /// None when target is absent or is the only pane.
+    fn remove(&mut self, target: &str) -> Option<String> {
+        let mut collapse = false;
+        let focus = {
+            let children = match self {
+                PaneTree::Leaf(_) => return None,
+                PaneTree::Row(children) | PaneTree::Column(children) => children,
+            };
+            if let Some(pos) = children
+                .iter()
+                .position(|(_, c)| matches!(c, PaneTree::Leaf(a) if a == target))
+            {
+                if children.len() < 2 {
+                    return None;
+                }
+                let (share, _) = children.remove(pos);
+                let neighbor = if pos > 0 { pos - 1 } else { 0 };
+                children[neighbor].0 += share;
+                let terms = children[neighbor].1.terminals();
+                collapse = children.len() == 1;
+                if pos > 0 {
+                    terms.last().cloned()
+                } else {
+                    terms.first().cloned()
+                }
+            } else {
+                let mut found = None;
+                for (_, child) in children.iter_mut() {
+                    if child.contains(target) {
+                        found = child.remove(target);
+                        break;
+                    }
+                }
+                found
+            }
+        };
+        if collapse {
+            if let PaneTree::Row(children) | PaneTree::Column(children) = self {
+                if children.len() == 1 {
+                    let (_, only) = children.remove(0);
+                    *self = only;
+                }
+            }
+        }
+        focus
+    }
+    /// Cell rects per leaf, in `terminals()` order.
+    /// Sibling panes share the border line when bordered.
+    fn rects(
+        &self,
+        area: ratatui::layout::Rect,
+        bordered: bool,
+    ) -> Vec<(String, ratatui::layout::Rect)> {
+        match self {
+            PaneTree::Leaf(a) => vec![(a.clone(), area)],
+            PaneTree::Row(children) => {
+                let widths = allocate(
+                    area.width,
+                    &children.iter().map(|(w, _)| *w).collect::<Vec<_>>(),
+                    bordered,
+                );
+                let overlap = if bordered { 1 } else { 0 };
+                let mut x = area.x;
+                let mut out = Vec::new();
+                for ((_, child), w) in children.iter().zip(widths) {
+                    let rect = ratatui::layout::Rect { x, width: w, ..area };
+                    out.extend(child.rects(rect, bordered));
+                    x = x.saturating_add(w.saturating_sub(overlap));
+                }
+                out
+            }
+            PaneTree::Column(children) => {
+                let heights = allocate(
+                    area.height,
+                    &children.iter().map(|(w, _)| *w).collect::<Vec<_>>(),
+                    bordered,
+                );
+                let overlap = if bordered { 1 } else { 0 };
+                let mut y = area.y;
+                let mut out = Vec::new();
+                for ((_, child), h) in children.iter().zip(heights) {
+                    let rect = ratatui::layout::Rect { y, height: h, ..area };
+                    out.extend(child.rects(rect, bordered));
+                    y = y.saturating_add(h.saturating_sub(overlap));
+                }
+                out
+            }
+        }
+    }
+}
+
+/// Split `span` cells among weighted siblings sharing a
+/// border line (bordered): pane sizes sum to
+/// `span + (n-1)`, proportional to weights, each at least
+/// 3 when the span can afford it, exact total always.
+fn allocate(span: u16, weights: &[f32], bordered: bool) -> Vec<u16> {
+    let n = weights.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let total = span as i32 + if bordered { n as i32 - 1 } else { 0 };
+    let min = if total >= 3 * n as i32 { 3 } else { 1 };
+    let wsum: f32 = weights.iter().sum::<f32>().max(f32::EPSILON);
+    let mut sizes: Vec<i32> = weights
+        .iter()
+        .map(|w| ((total as f32 * w / wsum).floor() as i32).max(min))
+        .collect();
+    // Fix rounding drift on the largest panes first.
+    loop {
+        let diff = total - sizes.iter().sum::<i32>();
+        if diff == 0 {
+            break;
+        }
+        let step = diff.signum();
+        // Largest pane absorbs drift; ties go to the
+        // earliest pane (first pane gets the odd cell).
+        let idx = (0..n)
+            .filter(|&i| step > 0 || sizes[i] > min)
+            .fold(None, |best: Option<usize>, i| match best {
+                Some(b) if sizes[b] >= sizes[i] => Some(b),
+                _ => Some(i),
+            });
+        match idx {
+            Some(i) => sizes[i] += step,
+            None => break,
+        }
+    }
+    sizes.iter().map(|&v| v.max(0) as u16).collect()
 }
 
 /// One switchable tab (#97): its own selected terminal,
@@ -803,7 +1037,7 @@ struct TabState {
     input_owner: Option<String>,
     input: String,
     input_cursor: usize,
-    split: Option<SplitPane>,
+    split: Option<PaneTree>,
     focus_pane: FocusPane,
 }
 
@@ -1210,7 +1444,7 @@ struct App {
     /// Terminal address that owns the live `input` buffer (#104).
     input_owner: Option<String>,
     focus_pane: FocusPane,
-    split: Option<SplitPane>,
+    split: Option<PaneTree>,
     /// Line being typed while the PTY pane is focused.
     input: String,
     /// Cursor position in `input`, in chars (0..=char count).
@@ -1555,9 +1789,14 @@ impl App {
         true
     }
     fn tab_label(&self) -> String {
-        // Follows the panes: a split tab says so, so the
-        // two-pane model is visible wherever tabs are named.
-        let panes = if self.split.is_some() { " \u{b7} 2 panes" } else { "" };
+        // Follows the panes: a split tab names its pane
+        // count wherever tabs are named (`main · 4 panes`).
+        let count = self.split.as_ref().map_or(1, |t| t.pane_count());
+        let panes = if count > 1 {
+            format!(" \u{b7} {count} panes")
+        } else {
+            String::new()
+        };
         format!(
             "tab {}/{} {}{}",
             self.active_tab + 1,
@@ -2742,68 +2981,128 @@ fn demo_new_terminal(snap: &mut hc::Snapshot) -> usize {
     snap.terminals.len() - 1
 }
 
-/// Split panes actually on screen, as terminal indices.
-/// Invariant: the typing target (selected terminal) is
-/// always visible. If selection moved outside the split
-/// (sidebar select, tab switch), the selected terminal
-/// takes the whole output area and the split state is
-/// kept for when selection returns to a split member —
-/// typing must never go to an invisible terminal. Zooming
-/// the Pane likewise shows only the focused (selected)
-/// terminal, not the whole split area.
-fn visible_split(
+/// Split panes actually on screen, as (terminal index,
+/// rect) in tree order. Invariant: the typing target
+/// (selected terminal) is always visible. If selection
+/// moved outside the tree (sidebar select, tab switch),
+/// the selected terminal takes the whole output area and
+/// the tree is kept for when selection returns to a tree
+/// member — typing must never go to an invisible
+/// terminal. Zooming the Pane likewise shows only the
+/// focused (selected) terminal. A frame too small to give
+/// every pane a bordered rect falls back to the selected
+/// pane alone; the tab label still reads `main·Np`, so
+/// the hidden panes are signalled, never silent, and
+/// widening restores the tree. (Creating a split that
+/// cannot render is refused up front: `split_refusal`.)
+fn visible_panes(
     app: &App,
     snap: &hc::Snapshot,
     output: ratatui::layout::Rect,
-) -> Option<(usize, usize, SplitDir)> {
+    bordered: bool,
+) -> Option<Vec<(usize, ratatui::layout::Rect)>> {
     if app.zoom == Some(FocusPane::Pane) {
         return None;
     }
-    let sp = app.split.as_ref()?;
-    let first = snap.terminals.iter().position(|t| t.address == sp.first)?;
-    let second = snap.terminals.iter().position(|t| t.address == sp.second)?;
-    (first != second
-        && (app.selected == first || app.selected == second)
-        && output.width >= 12
-        && output.height >= 6)
-        .then_some((first, second, sp.dir))
+    pane_rects(app, snap, output, bordered)
 }
 
-/// Sub-rects for a split terminal pane (#78), sharing the
-/// border line between them when bordered.
-fn split_rects(
+/// Tree pane rects ignoring zoom (spatial focus switches
+/// the zoomed pane in place, so it needs the conceptual
+/// layout). None when there is no tree, a leaf no longer
+/// resolves, selection is outside the tree, or a pane
+/// rect would be smaller than a bordered 3x3.
+fn pane_rects(
+    app: &App,
+    snap: &hc::Snapshot,
     output: ratatui::layout::Rect,
-    dir: SplitDir,
     bordered: bool,
-) -> (ratatui::layout::Rect, ratatui::layout::Rect) {
-    let overlap = if bordered { 1 } else { 0 };
-    match dir {
-        SplitDir::Vertical => {
-            let first_w = ((output.width + 1) / 2).max(3).min(output.width.saturating_sub(2).max(3));
-            (
-                ratatui::layout::Rect { width: first_w, ..output },
-                ratatui::layout::Rect {
-                    x: output.x + first_w - overlap,
-                    width: output.width - first_w + overlap,
-                    ..output
-                },
-            )
+) -> Option<Vec<(usize, ratatui::layout::Rect)>> {
+    let tree = app.split.as_ref()?;
+    let selected = snap.terminals.get(app.selected)?;
+    if !tree.contains(&selected.address) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (address, rect) in tree.rects(output, bordered) {
+        if rect.width < 3
+            || rect.height < 3
+            || rect.x + rect.width > output.x + output.width
+            || rect.y + rect.height > output.y + output.height
+        {
+            return None;
         }
-        SplitDir::Horizontal => {
-            let first_h = ((output.height + 1) / 2).max(3).min(output.height.saturating_sub(2).max(3));
-            (
-                ratatui::layout::Rect { height: first_h, ..output },
-                ratatui::layout::Rect {
-                    y: output.y + first_h - overlap,
-                    height: output.height - first_h + overlap,
-                    ..output
-                },
-            )
+        let idx = snap.terminals.iter().position(|t| t.address == address)?;
+        if out.iter().any(|(i, _)| *i == idx) {
+            return None;
+        }
+        out.push((idx, rect));
+    }
+    (out.len() >= 2).then_some(out)
+}
+
+/// Spatial neighbor pane in the tree (#293): the pane
+/// whose rect lies in `dir` from the selected pane,
+/// nearest first, preferring perpendicular overlap.
+/// None at the tree edge — caller falls through to
+/// Sidebar/Mod spatial focus.
+fn pane_neighbor(
+    app: &App,
+    snap: &hc::Snapshot,
+    output: ratatui::layout::Rect,
+    bordered: bool,
+    dir: FocusDir,
+) -> Option<usize> {
+    let panes = pane_rects(app, snap, output, bordered)?;
+    let cur = panes.iter().find(|(i, _)| *i == app.selected)?.1;
+    let center = |r: ratatui::layout::Rect| {
+        (
+            r.x as i32 * 2 + r.width as i32,
+            r.y as i32 * 2 + r.height as i32,
+        )
+    };
+    let (cx, cy) = center(cur);
+    let mut best: Option<(i32, i32, usize)> = None;
+    for (idx, r) in panes {
+        if idx == app.selected {
+            continue;
+        }
+        let (rx, ry) = center(r);
+        // Directional gap past the shared border, and
+        // perpendicular center distance (doubled cells).
+        let (gap, perp, overlap) = match dir {
+            FocusDir::Right if r.x > cur.x && r.x >= cur.x + cur.width - 1 => (
+                (r.x - (cur.x + cur.width - 1)) as i32,
+                (ry - cy).abs(),
+                r.y < cur.y + cur.height && cur.y < r.y + r.height,
+            ),
+            FocusDir::Left if r.x < cur.x && r.x + r.width - 1 <= cur.x => (
+                (cur.x - (r.x + r.width - 1)) as i32,
+                (ry - cy).abs(),
+                r.y < cur.y + cur.height && cur.y < r.y + r.height,
+            ),
+            FocusDir::Down if r.y > cur.y && r.y >= cur.y + cur.height - 1 => (
+                (r.y - (cur.y + cur.height - 1)) as i32,
+                (rx - cx).abs(),
+                r.x < cur.x + cur.width && cur.x < r.x + r.width,
+            ),
+            FocusDir::Up if r.y < cur.y && r.y + r.height - 1 <= cur.y => (
+                (cur.y - (r.y + r.height - 1)) as i32,
+                (rx - cx).abs(),
+                r.x < cur.x + cur.width && cur.x < r.x + r.width,
+            ),
+            _ => continue,
+        };
+        let score = (if overlap { gap } else { gap + 1000 }, perp, idx);
+        if best.is_none_or(|b| score < b) {
+            best = Some(score);
         }
     }
+    best.map(|(_, _, idx)| idx)
 }
 
-/// Which split sub-pane terminal (index) is at (x, y), if any.
+/// Which split sub-pane terminal (index) is at (x, y), if
+/// any. Later panes win shared border lines.
 fn split_click_index(
     geo: &Geometry,
     cfg: &config::Config,
@@ -2813,27 +3112,20 @@ fn split_click_index(
     y: u16,
 ) -> Option<usize> {
     let output = geo.output?;
-    let (first_i, second_i, dir) = visible_split(app, snap, output)?;
     let bordered = cfg.border_style.border_type().is_some();
-    let (first, second) = split_rects(output, dir, bordered);
-    let inside = |r: ratatui::layout::Rect| {
-        x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
-    };
-    // Second wins the shared border line.
-    if inside(second) {
-        Some(second_i)
-    } else if inside(first) {
-        Some(first_i)
-    } else {
-        None
-    }
+    let panes = visible_panes(app, snap, output, bordered)?;
+    panes
+        .iter()
+        .rev()
+        .find(|(_, r)| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+        .map(|(i, _)| *i)
 }
 
-/// Refresh the non-selected split pane's output too (#78).
+/// Refresh every non-selected tree pane's output too.
 fn refresh_split_output(snap: &mut hc::Snapshot, app: &App) {
-    if let Some(split) = &app.split {
-        for address in [&split.first, &split.second] {
-            if let Some(i) = snap.terminals.iter().position(|t| &t.address == address) {
+    if let Some(tree) = &app.split {
+        for address in tree.terminals() {
+            if let Some(i) = snap.terminals.iter().position(|t| t.address == address) {
                 if i != app.selected {
                     refresh_output(snap, i);
                 }
@@ -4817,21 +5109,26 @@ fn fg_on(fill: Color) -> Color {
 /// Tab labels (#97): `╭ 1 main ╮` active, `  2 shell4  `
 /// inactive — same width either way so click regions are
 /// stable. Names ellipsized; numbering matches prefix+1..9.
-/// A tab showing a split carries a `·2p` suffix (two panes)
-/// that follows the panes: present while split, gone after
-/// `prefix+x` closes the split. The active tab's split lives
-/// in `app.split`; inactive tabs keep theirs in `TabState`.
+/// A tab showing a split tree carries a `·Np` suffix
+/// (N panes, e.g. `main·4p`) that follows the panes:
+/// present while split, gone after `prefix+x` closes the
+/// last split pane. The active tab's tree lives in
+/// `app.split`; inactive tabs keep theirs in `TabState`.
 fn tab_labels(app: &App) -> Vec<String> {
     app.tabs
         .iter()
         .enumerate()
         .map(|(i, t)| {
-            let split = if i == app.active_tab {
-                app.split.is_some()
+            let count = if i == app.active_tab {
+                app.split.as_ref().map_or(1, |tree| tree.pane_count())
             } else {
-                t.split.is_some()
+                t.split.as_ref().map_or(1, |tree| tree.pane_count())
             };
-            let suffix = if split { "\u{b7}2p" } else { "" };
+            let suffix = if count > 1 {
+                format!("\u{b7}{count}p")
+            } else {
+                String::new()
+            };
             let name = format!("{}{}", ellipsize(&t.name, 14), suffix);
             if i == app.active_tab {
                 format!("\u{256d} {} {} \u{256e}", i + 1, name)
@@ -5394,42 +5691,58 @@ fn close_nothing_hint(mod_shown: bool, prefix: &str) -> String {
     }
 }
 
-/// Refusal feedback for `prefix+v`/`prefix+-` when the tab
-/// already shows two panes. The model is two panes max (no
-/// tree yet); splitting again used to silently evict the
-/// non-selected pane, so the pane the user was watching
-/// vanished with no explanation. Now the split is refused
-/// before anything spawns, naming the terminal(s) that
-/// would have been hidden, the limit, and the routes back:
-/// `{prefix} x` closes the split first, and the named
-/// terminal stays selectable in the sidebar either way.
-/// `selected` is the currently selected terminal address —
-/// it would have stayed visible, so it is not named.
+/// Refusal feedback for `prefix+v`/`prefix+-` when the
+/// split cannot happen honestly (#293). There is no
+/// pane-count limit and nothing is ever evicted; a split
+/// is refused before anything spawns only when the
+/// target pane is outside this tab's tree (splitting it
+/// would strand the tree) or a resulting pane would be
+/// smaller than 8x4 cells at the current size. `output`
+/// is the current terminal-pane area (None when a mod
+/// fills the main area); `prefix` is the configured
+/// chord's display name, never hard-coded.
 fn split_refusal(
-    split: &SplitPane,
-    selected: Option<&str>,
-    snap: &hc::Snapshot,
+    app: &App,
+    target: &str,
+    dir: SplitDir,
+    output: Option<ratatui::layout::Rect>,
+    bordered: bool,
     prefix: &str,
-) -> String {
-    let hidden: Vec<String> = [&split.first, &split.second]
-        .into_iter()
-        .filter(|addr| Some(addr.as_str()) != selected)
-        .map(|addr| {
-            snap.terminals
-                .iter()
-                .find(|t| &t.address == addr)
-                .map(|t| ellipsize(&t.label, 24))
-                .unwrap_or_else(|| ellipsize(addr, 24))
-        })
-        .collect();
-    let names = if hidden.is_empty() {
-        "the other pane".to_string()
-    } else {
-        hidden.join(" + ")
+) -> Option<String> {
+    let mut tree = match &app.split {
+        Some(tree) => {
+            if !tree.contains(target) {
+                return Some(format!(
+                    "split refused \u{2014} {target} is outside this tab's {}-pane tree; select a split pane first (click / {prefix} hjkl), nothing hidden",
+                    tree.pane_count()
+                ));
+            }
+            tree.clone()
+        }
+        None => PaneTree::leaf(target),
     };
-    format!(
-        "two panes max — split would hide {names}; {prefix} x closes split first, or select it in sidebar"
-    )
+    let output = match output {
+        Some(output) => output,
+        None => {
+            return Some(
+                "split refused \u{2014} no terminal pane area (mod fills main); close the mod first, nothing spawned"
+                    .into(),
+            )
+        }
+    };
+    if !tree.split(target, dir, "\u{0}new-pane") {
+        return Some("split refused \u{2014} target pane not in this tab".into());
+    }
+    if tree
+        .rects(output, bordered)
+        .iter()
+        .any(|(_, r)| r.width < 8 || r.height < 4)
+    {
+        return Some(format!(
+            "pane too small to split here \u{2014} each pane needs 8x4 cells; widen the terminal or close a pane ({prefix} x), nothing spawned"
+        ));
+    }
+    None
 }
 
 /// Status-bar segments in draw order: (text, style kind)
@@ -5711,10 +6024,10 @@ fn help_sections(
                 ),
                 g(
                     "v / -",
-                    "split beside/below \u{b7} 2 panes max",
+                    "split beside/below \u{b7} tree, no limit",
                     &[
-                        e("prefix+v", "v", "split vertical (beside, 2 panes max)", "split_vertical"),
-                        e("prefix+-", "-", "split horizontal (below, 2 panes max)", "split_horizontal"),
+                        e("prefix+v", "v", "split vertical (beside, tree)", "split_vertical"),
+                        e("prefix+-", "-", "split horizontal (below, tree)", "split_horizontal"),
                     ],
                 ),
                 g("i", "report issue", &[
@@ -6161,19 +6474,22 @@ fn draw(
     // sharing the dock's border line. Drag that line (or
     // `{` / `}`) to resize the dock.
     if let Some(output_area) = geo.output {
-        // One terminal pane, or two split sub-panes (#78):
-        // previous + new, input in the selected one only.
-        // Typing target always visible (see visible_split):
-        // selection outside the split, or Pane zoom, shows
-        // the selected terminal alone.
-        let split_terms = visible_split(app, snap, output_area);
-        let panes: Vec<(ratatui::layout::Rect, Option<usize>)> = match split_terms {
-            Some((first, second, dir)) => {
-                let (a, b) = split_rects(output_area, dir, bordered);
-                vec![(a, Some(first)), (b, Some(second))]
-            }
-            None => vec![(output_area, snap.terminals.get(app.selected).map(|_| app.selected))],
-        };
+        // One terminal pane, or the tab's split tree
+        // (#293): every leaf pane, input in the selected
+        // one only. Typing target always visible (see
+        // visible_panes): selection outside the tree, or
+        // Pane zoom, shows the selected terminal alone.
+        let panes: Vec<(ratatui::layout::Rect, Option<usize>)> =
+            match visible_panes(app, snap, output_area, bordered) {
+                Some(tree_panes) => tree_panes
+                    .into_iter()
+                    .map(|(idx, rect)| (rect, Some(idx)))
+                    .collect(),
+                None => vec![(
+                    output_area,
+                    snap.terminals.get(app.selected).map(|_| app.selected),
+                )],
+            };
         for (area, term_idx) in panes {
             let term = term_idx.and_then(|i| snap.terminals.get(i));
             let is_selected = term_idx == Some(app.selected);
@@ -7601,10 +7917,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         if let Some(a) = app.selected_address(&snap) {
                             want.push(a);
                         }
-                        if let Some(split) = &app.split {
-                            for a in [&split.first, &split.second] {
-                                if !want.contains(a) {
-                                    want.push(a.clone());
+                        if let Some(tree) = &app.split {
+                            for a in tree.terminals() {
+                                if !want.contains(&a) {
+                                    want.push(a);
                                 }
                             }
                         }
@@ -8285,27 +8601,30 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         _ => FocusDir::Right,
                                     };
                                     let was_zoomed = app.zoom.is_some();
-                                    // Split panes first: h/l (vertical
-                                    // split) and j/k (horizontal) move
-                                    // selection across the split.
+                                    // Tree panes first (#293):
+                                    // hjkl/arrows move selection
+                                    // spatially across nested
+                                    // panes (zoomed: switch the
+                                    // zoomed pane in place).
                                     let mut moved = false;
                                     if app.focused() {
-                                        if let Some(split) = app.split.clone() {
-                                            let want = match (split.dir, dir) {
-                                                (SplitDir::Vertical, FocusDir::Left) => Some(split.first.clone()),
-                                                (SplitDir::Vertical, FocusDir::Right) => Some(split.second.clone()),
-                                                (SplitDir::Horizontal, FocusDir::Up) => Some(split.first.clone()),
-                                                (SplitDir::Horizontal, FocusDir::Down) => Some(split.second.clone()),
-                                                _ => None,
-                                            };
-                                            if let Some(addr) = want {
-                                                if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
-                                                    if i != app.selected {
-                                                        app.selected = i;
-                                                        refresh_output(&mut snap, app.selected);
-                                                        moved = true;
-                                                    }
-                                                }
+                                        let frame = last_frame
+                                            .as_ref()
+                                            .map(|b| b.area)
+                                            .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                                        let geo = pane_geometry(frame, &args.cfg, &layout);
+                                        if let Some(output) = geo.output {
+                                            let bordered = args
+                                                .cfg
+                                                .border_style
+                                                .border_type()
+                                                .is_some();
+                                            if let Some(i) = pane_neighbor(
+                                                &app, &snap, output, bordered, dir,
+                                            ) {
+                                                app.selected = i;
+                                                refresh_output(&mut snap, app.selected);
+                                                moved = true;
                                             }
                                         }
                                     }
@@ -8635,23 +8954,65 @@ report_issue_effects(&args, &snap),
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::CloseTab => {
-                                    // prefix+x: close split pane
-                                    // first, else the tab. The
-                                    // terminal keeps running.
-                                    // Never the mod dock — when
-                                    // nothing can close, the hint
-                                    // says so and names the picker
-                                    // route, or x reads as dead.
-                                    if app.split.take().is_some() {
-                                        last_action = Some(
-                                            "pane closed (terminal still running)".into(),
-                                        );
+                                    // prefix+x: close the
+                                    // selected split pane first
+                                    // (tree collapses, focus
+                                    // lands on the neighbor that
+                                    // took its share), else the
+                                    // tab. The terminal keeps
+                                    // running. Never the mod
+                                    // dock — when nothing can
+                                    // close, the hint says so.
+                                    let selected_addr =
+                                        app.selected_address(&snap);
+                                    let in_tree = match (&app.split, &selected_addr) {
+                                        (Some(tree), Some(addr)) => {
+                                            tree.contains(addr)
+                                        }
+                                        _ => false,
+                                    };
+                                    if in_tree {
+                                        let addr = selected_addr.unwrap();
+                                        let mut tree = app.split.take().unwrap();
+                                        let neighbor = tree.remove(&addr);
+                                        // Root collapsed to a
+                                        // leaf = single pane.
+                                        app.split = match tree {
+                                            PaneTree::Leaf(_) => None,
+                                            tree => Some(tree),
+                                        };
+                                        if let Some(neighbor) = neighbor {
+                                            if let Some(i) = snap
+                                                .terminals
+                                                .iter()
+                                                .position(|t| t.address == neighbor)
+                                            {
+                                                app.selected = i;
+                                            }
+                                        }
+                                        app.focus_pane = FocusPane::Pane;
+                                        refresh_output(&mut snap, app.selected);
+                                        refresh_split_output(&mut snap, &app);
+                                        last_action = Some(format!(
+                                            "pane closed (terminal still running) \u{2014} {}",
+                                            app.tab_label()
+                                        ));
                                     } else if app.close_tab(&snap) {
                                         refresh_output(&mut snap, app.selected);
                                         refresh_split_output(&mut snap, &app);
                                         last_action = Some(format!(
                                             "tab closed \u{2014} {}",
                                             app.tab_label()
+                                        ));
+                                    } else if app.split.is_some() {
+                                        // Last tab, selection
+                                        // outside its tree: x
+                                        // cannot close the tab,
+                                        // name the route to a
+                                        // tree pane instead.
+                                        last_action = Some(format!(
+                                            "last tab \u{2014} select a split pane to close it (click / {} hjkl)",
+                                            prefix_label(&args.cfg.prefix)
                                         ));
                                     } else {
                                         last_action = Some(close_nothing_hint(
@@ -8671,11 +9032,12 @@ report_issue_effects(&args, &snap),
                                     // select + focus it; splits
                                     // keep the previous terminal
                                     // visible beside/below it.
-                                    // Two panes max: a split that
-                                    // would evict a visible pane is
-                                    // refused before spawning, with
-                                    // feedback naming what would
-                                    // have been hidden.
+                                    // Split tree (#293): no pane
+                                    // limit, nothing evicted. A
+                                    // split is refused before
+                                    // spawning only when it
+                                    // cannot render honestly
+                                    // (see split_refusal).
                                     let dir = match action {
                                         config::Action::SplitVertical => {
                                             Some(SplitDir::Vertical)
@@ -8689,15 +9051,27 @@ report_issue_effects(&args, &snap),
                                         app.selected_address(&snap);
                                     let is_new_tab =
                                         action == config::Action::NewTab;
-                                    let refusal = match (dir, &app.split) {
-                                        (Some(_), Some(split)) => Some(
+                                    let refusal = match (dir, &prev_address) {
+                                        (Some(d), Some(prev)) => {
+                                            let frame = last_frame
+                                                .as_ref()
+                                                .map(|b| b.area)
+                                                .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                                            let geo = pane_geometry(
+                                                frame, &args.cfg, &layout,
+                                            );
                                             split_refusal(
-                                                split,
-                                                prev_address.as_deref(),
-                                                &snap,
+                                                &app,
+                                                prev,
+                                                d,
+                                                geo.output,
+                                                args.cfg
+                                                    .border_style
+                                                    .border_type()
+                                                    .is_some(),
                                                 &prefix_label(&args.cfg.prefix),
-                                            ),
-                                        ),
+                                            )
+                                        }
                                         _ => None,
                                     };
                                     let finish = |app: &mut App,
@@ -8717,21 +9091,41 @@ report_issue_effects(&args, &snap),
                                         }
                                         app.selected = idx;
                                         app.focus_pane = FocusPane::Pane;
-                                        app.split = match (dir, &prev_address) {
-                                            (Some(d), Some(prev))
-                                                if snap.terminals[idx].address
-                                                    != *prev =>
-                                            {
-                                                Some(SplitPane {
-                                                    dir: d,
-                                                    first: prev.clone(),
-                                                    second: snap.terminals[idx]
-                                                        .address
-                                                        .clone(),
-                                                })
+                                        if let (Some(d), Some(prev)) =
+                                            (dir, &prev_address)
+                                        {
+                                            // Split the target pane
+                                            // in the tree (click-
+                                            // ready API); a single
+                                            // pane grows a tree.
+                                            // Zoom exits so the
+                                            // whole tree shows.
+                                            let new_addr = snap.terminals[idx]
+                                                .address
+                                                .clone();
+                                            if new_addr != *prev {
+                                                match &mut app.split {
+                                                    Some(tree) => {
+                                                        tree.split(prev, d, &new_addr);
+                                                    }
+                                                    None => {
+                                                        app.split = Some(
+                                                            PaneTree::pair(
+                                                                prev, d, &new_addr,
+                                                            ),
+                                                        );
+                                                    }
+                                                }
+                                                app.zoom = None;
                                             }
-                                            _ => None,
-                                        };
+                                        } else if is_new_tab {
+                                            app.split = None;
+                                        }
+                                        // New terminal alone keeps
+                                        // the tree: selection is
+                                        // outside it (shown alone)
+                                        // until a tree pane is
+                                        // reselected.
                                         format!(
                                             "{what}: {} (typing here)",
                                             snap.terminals[idx].label
@@ -8739,7 +9133,7 @@ report_issue_effects(&args, &snap),
                                     };
                                     if let Some(msg) = refusal {
                                         // Refused: nothing spawns,
-                                        // both panes stay visible.
+                                        // every pane stays visible.
                                         last_action = Some(msg);
                                     } else if snap.live {
                                         let before: Vec<String> = snap
@@ -9870,32 +10264,241 @@ mod tests {
     }
     #[test]
     fn typing_target_always_visible_and_zoom_single_pane() {
-        // Split shows t2/t3; selecting t1 (sidebar/tab) must
+        // Tree shows t2/t3; selecting t1 (sidebar/tab) must
         // not leave typing aimed at an invisible terminal:
-        // visible_split yields None so t1 renders alone,
-        // split state kept. Zooming Pane also yields None
-        // (focused terminal only, not the split area).
+        // visible_panes yields None so t1 renders alone,
+        // tree kept. Zooming Pane also yields None (focused
+        // terminal only, not the whole tree).
         let snap = hc::demo_snapshot("test");
         let area = ratatui::layout::Rect::new(0, 0, 97, 36);
         let mut app = App {
             selected: 1,
             focus_pane: FocusPane::Pane,
-            split: Some(SplitPane {
-                dir: SplitDir::Vertical,
-                first: "t2".into(),
-                second: "t3".into(),
-            }),
+            split: Some(PaneTree::pair("t2", SplitDir::Vertical, "t3")),
             ..Default::default()
         };
-        assert_eq!(visible_split(&app, &snap, area), Some((1, 2, SplitDir::Vertical)));
+        let panes = visible_panes(&app, &snap, area, true).unwrap();
+        assert_eq!(
+            panes.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
         app.selected = 0;
-        assert_eq!(visible_split(&app, &snap, area), None);
-        assert!(app.split.is_some(), "split state kept for return");
+        assert_eq!(visible_panes(&app, &snap, area, true), None);
+        assert!(app.split.is_some(), "tree kept for return");
         app.selected = 2;
         app.zoom = Some(FocusPane::Pane);
-        assert_eq!(visible_split(&app, &snap, area), None);
+        assert_eq!(visible_panes(&app, &snap, area, true), None);
         app.zoom = Some(FocusPane::Sidebar);
-        assert_eq!(visible_split(&app, &snap, area), Some((1, 2, SplitDir::Vertical)));
+        assert!(visible_panes(&app, &snap, area, true).is_some());
+    }
+    // Upstream layout tests imported/adapted from
+    // herdrdev/herdr-app src/layout.rs @ 3b155aa (Apache-2.0,
+    // same as rtui); mapping in docs/upstream-alignment.md.
+    #[test]
+    fn splits_reuse_a_same_axis_parent_and_wrap_otherwise() {
+        // a -row-> b, b -row-> c: parent gains a third
+        // child (no nesting); c -column-> d nests.
+        let mut tree = PaneTree::leaf("a");
+        assert!(tree.split("a", SplitDir::Vertical, "b"));
+        assert!(tree.split("b", SplitDir::Vertical, "c"));
+        match &tree {
+            PaneTree::Row(children) => assert_eq!(children.len(), 3),
+            other => panic!("expected row of 3, got {other:?}"),
+        }
+        assert!(tree.split("c", SplitDir::Horizontal, "d"));
+        assert_eq!(tree.terminals(), vec!["a", "b", "c", "d"]);
+        match &tree {
+            PaneTree::Row(children) => {
+                assert_eq!(children.len(), 3);
+                assert!(matches!(&children[2].1, PaneTree::Column(c) if c.len() == 2));
+                // Shares: a 1/2, b 1/4, column 1/4.
+                assert!((children[0].0 - 0.5).abs() < 1e-6);
+                assert!((children[1].0 - 0.25).abs() < 1e-6);
+                assert!((children[2].0 - 0.25).abs() < 1e-6);
+            }
+            other => panic!("expected row, got {other:?}"),
+        }
+        // No limit: keep splitting any pane, incl. a
+        // non-focused target (click-ready API).
+        assert!(tree.split("a", SplitDir::Horizontal, "e"));
+        assert_eq!(tree.terminals(), vec!["a", "e", "b", "c", "d"]);
+        assert!(!tree.split("a", SplitDir::Vertical, "e"), "duplicate refused");
+        assert!(!tree.split("gone", SplitDir::Vertical, "f"));
+    }
+    #[test]
+    fn closing_a_split_gives_its_share_back_to_the_pane_it_came_from() {
+        let mut tree = PaneTree::leaf("a");
+        tree.split("a", SplitDir::Vertical, "b");
+        tree.split("b", SplitDir::Vertical, "c");
+        // Close c: share returns to b (previous neighbor),
+        // focus lands on b, a/b back to halves.
+        assert_eq!(tree.remove("c").as_deref(), Some("b"));
+        assert_eq!(tree.terminals(), vec!["a", "b"]);
+        match &tree {
+            PaneTree::Row(children) => {
+                assert!((children[0].0 - 0.5).abs() < 1e-6);
+                assert!((children[1].0 - 0.5).abs() < 1e-6);
+            }
+            other => panic!("expected row, got {other:?}"),
+        }
+        // Close the first pane: share goes to the next.
+        let mut tree = PaneTree::leaf("a");
+        tree.split("a", SplitDir::Vertical, "b");
+        tree.split("b", SplitDir::Vertical, "c");
+        assert_eq!(tree.remove("a").as_deref(), Some("b"));
+        match &tree {
+            PaneTree::Row(children) => {
+                assert!((children[0].0 - 0.75).abs() < 1e-6, "{children:?}");
+                assert!((children[1].0 - 0.25).abs() < 1e-6);
+            }
+            other => panic!("expected row, got {other:?}"),
+        }
+    }
+    #[test]
+    fn removing_collapses_single_children_but_keeps_stacks_and_the_root() {
+        // Adapted: rtui has no Stack node and the per-tab
+        // root may collapse to a leaf (single pane).
+        let mut tree = PaneTree::leaf("a");
+        tree.split("a", SplitDir::Vertical, "b");
+        tree.split("b", SplitDir::Horizontal, "c");
+        // Close c: column collapses back to leaf b.
+        assert_eq!(tree.remove("c").as_deref(), Some("b"));
+        assert_eq!(
+            tree,
+            PaneTree::Row(vec![
+                (0.5, PaneTree::leaf("a")),
+                (0.5, PaneTree::leaf("b")),
+            ])
+        );
+        // Close b: root collapses to leaf a.
+        assert_eq!(tree.remove("b").as_deref(), Some("a"));
+        assert_eq!(tree, PaneTree::leaf("a"));
+        assert_eq!(tree.remove("a"), None, "only pane stays");
+    }
+    #[test]
+    fn four_pane_tree_visible_clickable_spatial_at_common_widths() {
+        // Upstream shape row,row,column at 60/80/100/120
+        // cols: all four panes render >= 8x4, click selects
+        // each, spatial focus walks the nesting.
+        let snap = hc::Snapshot {
+            source: "hc connected (test)".into(),
+            live: true,
+            terminals: vec![
+                entry("t1 shell", "t1"),
+                entry("t2 shell", "t2"),
+                entry("t3 shell", "t3"),
+                entry("t4 shell", "t4"),
+            ],
+            machines: Vec::new(),
+            socket: None,
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        };
+        let mut tree = PaneTree::leaf("t1");
+        tree.split("t1", SplitDir::Vertical, "t2");
+        tree.split("t2", SplitDir::Vertical, "t3");
+        tree.split("t3", SplitDir::Horizontal, "t4");
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        for width in [60u16, 80, 100, 120] {
+            let geo = pane_geometry(
+                ratatui::layout::Rect::new(0, 0, width, 24),
+                &cfg,
+                &layout,
+            );
+            let output = geo.output.unwrap();
+            let app = App {
+                selected: 0,
+                focus_pane: FocusPane::Pane,
+                split: Some(tree.clone()),
+                ..Default::default()
+            };
+            let panes = visible_panes(&app, &snap, output, true)
+                .unwrap_or_else(|| panic!("4 panes visible at {width} cols"));
+            assert_eq!(panes.len(), 4, "{width} cols");
+            for (_, rect) in &panes {
+                assert!(
+                    rect.width >= 8 && rect.height >= 4,
+                    "{width} cols: {rect:?}"
+                );
+            }
+            // Click each pane center selects that terminal.
+            for (idx, rect) in &panes {
+                assert_eq!(
+                    split_click_index(
+                        &geo,
+                        &cfg,
+                        &app,
+                        &snap,
+                        rect.x + rect.width / 2,
+                        rect.y + rect.height / 2,
+                    ),
+                    Some(*idx),
+                    "{width} cols click {idx}"
+                );
+            }
+            // Spatial: t1 -l-> t2 -l-> t3 -j-> t4 -k-> t3,
+            // t4 -h-> t2, t2 -h-> t1; t1 -h-> edge (sidebar).
+            let neighbor = |selected: usize, dir: FocusDir| {
+                let app = App {
+                    selected,
+                    focus_pane: FocusPane::Pane,
+                    split: Some(tree.clone()),
+                    ..Default::default()
+                };
+                pane_neighbor(&app, &snap, output, true, dir)
+            };
+            assert_eq!(neighbor(0, FocusDir::Right), Some(1), "{width}");
+            assert_eq!(neighbor(1, FocusDir::Right), Some(2), "{width}");
+            assert_eq!(neighbor(2, FocusDir::Down), Some(3), "{width}");
+            assert_eq!(neighbor(3, FocusDir::Up), Some(2), "{width}");
+            assert_eq!(neighbor(3, FocusDir::Left), Some(1), "{width}");
+            assert_eq!(neighbor(1, FocusDir::Left), Some(0), "{width}");
+            assert_eq!(neighbor(0, FocusDir::Left), None, "{width} edge");
+            // Drawn frame: tab label reads main·4p and each
+            // pane's own top border carries its terminal
+            // title (not just the sidebar listing).
+            let mod_path = std::env::temp_dir().join(format!(
+                "herdr-rtui-split-tree-test-{width}-{}.js",
+                std::process::id()
+            ));
+            std::fs::write(&mod_path, r#"export default {"type":"text","text":"x"};"#)
+                .unwrap();
+            let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+            let mut term = Terminal::new(ratatui::backend::TestBackend::new(width, 24))
+                .unwrap();
+            let mut hitboxes = Vec::new();
+            term.draw(|f| {
+                draw(
+                    f,
+                    &snap,
+                    &watcher,
+                    &mut hitboxes,
+                    None,
+                    &app,
+                    "events: live",
+                    &cfg,
+                    None,
+                    &layout,
+                    &mut overlay::OverlayStack::default(),
+                )
+            })
+            .unwrap();
+            let buf = term.backend().buffer();
+            let top: String =
+                (0..buf.area.width).map(|x| buf[(x, 0)].symbol()).collect();
+            assert!(top.contains("main\u{b7}4p"), "{width} tab bar: {top:?}");
+            for (idx, rect) in &panes {
+                let title: String = (rect.x..rect.x + rect.width)
+                    .map(|x| buf[(x, rect.y)].symbol())
+                    .collect();
+                assert!(
+                    title.contains(&format!("t{}", idx + 1)),
+                    "{width} pane {idx} title {title:?}"
+                );
+            }
+        }
     }
     #[test]
     fn pill_names_target_and_zoom_focus_never_invisible() {
@@ -9990,69 +10593,68 @@ mod tests {
                 assert!(display_width(&text) <= w, "w={w}: {text:?}");
             }
         }
-        // Which-key states the two-pane model, not just "split".
+        // Which-key states the tree model, not just "split",
+        // and never a pane limit.
         assert!(
-            entries.iter().any(|r| r[0] == "v / -" && r[1].contains("2 panes max")),
+            entries.iter().any(|r| r[0] == "v / -" && r[1].contains("no limit")),
+            "{entries:?}"
+        );
+        assert!(
+            !entries.iter().any(|r| r[1].contains("panes max")),
             "{entries:?}"
         );
     }
     #[test]
-    fn split_refusal_names_hidden_terminal_and_route() {
-        // Two panes max, honestly: splitting again must refuse
-        // and name the terminal that would have been hidden
-        // (the non-selected pane), the limit, and the routes
-        // back — never silently evict it.
-        let snap = hc::Snapshot {
-            source: "hc connected (test)".into(),
-            live: true,
-            terminals: vec![
-                entry("t1 shell", "t1"),
-                entry("t2 agent", "t2"),
-                entry("t3 shell", "t3"),
-            ],
-            machines: Vec::new(),
-            socket: None,
-            diagnostic: Vec::new(),
-            hc_missing: false,
-            stale: false,
+    fn split_refusal_only_for_size_or_outside_tree() {
+        // No pane-count limit (#293): splitting a 4-pane
+        // tree again is fine at 100 cols; refusal is only
+        // for a pane that cannot render at 8x4, a target
+        // outside the tree, or no pane area — before
+        // anything spawns, nothing hidden.
+        let area = ratatui::layout::Rect::new(0, 0, 79, 28);
+        let mut tree = PaneTree::leaf("t1");
+        tree.split("t1", SplitDir::Vertical, "t2");
+        tree.split("t2", SplitDir::Vertical, "t3");
+        tree.split("t3", SplitDir::Horizontal, "t4");
+        let app = App {
+            selected: 3,
+            focus_pane: FocusPane::Pane,
+            split: Some(tree),
+            ..Default::default()
         };
-        let split = SplitPane {
-            dir: SplitDir::Vertical,
-            first: "t1".into(),
-            second: "t2".into(),
-        };
-        // Selected t2 would stay; t1 is the one at risk.
-        let msg = split_refusal(&split, Some("t2"), &snap, "Ctrl+B");
-        assert!(msg.contains("two panes max"), "{msg}");
-        assert!(msg.contains("would hide t1 shell"), "{msg}");
-        assert!(!msg.contains("t2 agent"), "selected stays, unnamed: {msg}");
-        assert!(msg.contains("Ctrl+B x closes split first"), "{msg}");
-        assert!(msg.contains("select it in sidebar"), "{msg}");
-        // Selected outside the split: both panes are at risk.
-        let msg = split_refusal(&split, Some("t3"), &snap, "Ctrl+A");
-        assert!(msg.contains("t1 shell + t2 agent"), "{msg}");
+        assert_eq!(
+            split_refusal(&app, "t4", SplitDir::Vertical, Some(area), true, "Ctrl+B"),
+            None,
+            "5th pane allowed"
+        );
+        // Tiny area: honest size refusal, configured prefix.
+        let tiny = ratatui::layout::Rect::new(0, 0, 20, 10);
+        let msg = split_refusal(&app, "t4", SplitDir::Vertical, Some(tiny), true, "Ctrl+A")
+            .unwrap();
+        assert!(msg.contains("too small to split"), "{msg}");
         assert!(msg.contains("Ctrl+A x"), "configured prefix named: {msg}");
-        // Stale address falls back to the address itself.
-        let stale = SplitPane { first: "gone".into(), ..split.clone() };
-        let msg = split_refusal(&stale, Some("t2"), &snap, "Ctrl+B");
-        assert!(msg.contains("would hide gone"), "{msg}");
-        // Help states the model too.
+        assert!(!msg.contains("panes max"), "{msg}");
+        // Target outside the tree: refused, tree named.
+        let msg = split_refusal(&app, "t9", SplitDir::Vertical, Some(area), true, "Ctrl+B")
+            .unwrap();
+        assert!(msg.contains("outside this tab's 4-pane tree"), "{msg}");
+        // No pane area (mod fills main).
+        let msg = split_refusal(&app, "t4", SplitDir::Vertical, None, true, "Ctrl+B").unwrap();
+        assert!(msg.contains("no terminal pane area"), "{msg}");
+        // Help states the tree model too.
         let cfg = config::Config::default();
         let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
-        assert!(help.contains("split beside/below \u{b7} 2 panes max"), "{help}");
+        assert!(help.contains("split beside/below \u{b7} tree, no limit"), "{help}");
+        assert!(!help.contains("2 panes max"), "{help}");
     }
     #[test]
     fn tab_label_follows_split_panes() {
-        // The tab label follows the panes: `·2p` while split,
-        // gone once the split closes; inactive tabs keep
-        // their own marker.
+        // The tab label follows the panes: `·Np` while
+        // split, gone once the last split pane closes;
+        // inactive tabs keep their own marker.
         let mut app = App::default();
         assert_eq!(tab_labels(&app), vec!["\u{256d} 1 main \u{256e}".to_string()]);
-        app.split = Some(SplitPane {
-            dir: SplitDir::Vertical,
-            first: "t1".into(),
-            second: "t2".into(),
-        });
+        app.split = Some(PaneTree::pair("t1", SplitDir::Vertical, "t2"));
         assert_eq!(
             tab_labels(&app),
             vec!["\u{256d} 1 main\u{b7}2p \u{256e}".to_string()]
@@ -10083,11 +10685,7 @@ mod tests {
         assert_eq!(app.tab_label(), "tab 1/1 main");
         // Inactive tab with its own split keeps its marker.
         app.tabs.push(TabState::new("shell"));
-        app.tabs[1].split = Some(SplitPane {
-            dir: SplitDir::Horizontal,
-            first: "t1".into(),
-            second: "t2".into(),
-        });
+        app.tabs[1].split = Some(PaneTree::pair("t1", SplitDir::Horizontal, "t2"));
         let labels = tab_labels(&app);
         assert!(!labels[0].contains("2p"), "{labels:?}");
         assert!(labels[1].contains("shell\u{b7}2p"), "{labels:?}");
@@ -12021,19 +12619,23 @@ mod tests {
         let layout = LayoutState::from_cfg(&cfg);
         let geo = pane_geometry(ratatui::layout::Rect::new(0, 0, 100, 30), &cfg, &layout);
         let output = geo.output.unwrap();
-        let (a, b) = split_rects(output, SplitDir::Vertical, true);
-        assert!(a.width >= 10 && b.width >= 10 && b.x > a.x);
-        let (a, b) = split_rects(output, SplitDir::Horizontal, true);
-        assert!(a.height >= 5 && b.height >= 5 && b.y > a.y);
+        let pair = PaneTree::pair("t1", SplitDir::Vertical, "t2");
+        let rects = pair.rects(output, true);
+        assert!(rects[0].1.width >= 10 && rects[1].1.width >= 10);
+        assert!(rects[1].1.x > rects[0].1.x);
+        let pair = PaneTree::pair("t1", SplitDir::Horizontal, "t2");
+        let rects = pair.rects(output, true);
+        assert!(rects[0].1.height >= 5 && rects[1].1.height >= 5);
+        assert!(rects[1].1.y > rects[0].1.y);
 
         let mut app = App { selected: idx, focus_pane: FocusPane::Pane, ..App::default() };
-        app.split = Some(SplitPane {
-            dir: SplitDir::Vertical,
-            first: snap.terminals[0].address.clone(),
-            second: snap.terminals[idx].address.clone(),
-        });
+        app.split = Some(PaneTree::pair(
+            &snap.terminals[0].address.clone(),
+            SplitDir::Vertical,
+            &snap.terminals[idx].address.clone(),
+        ));
         // Clicking the first sub-pane selects terminal 0.
-        let (first, _second) = split_rects(output, SplitDir::Vertical, true);
+        let first = app.split.as_ref().unwrap().rects(output, true)[0].1;
         assert_eq!(
             split_click_index(&geo, &cfg, &app, &snap, first.x + 2, first.y + 2),
             Some(0)
@@ -12839,11 +13441,11 @@ fn main() {
         app.selected = idx;
         app.input = "ls".into();
         app.input_cursor = 2;
-        app.split = Some(SplitPane {
-            dir: SplitDir::Vertical,
-            first: snap.terminals[0].address.clone(),
-            second: snap.terminals[idx].address.clone(),
-        });
+        app.split = Some(PaneTree::pair(
+            &snap.terminals[0].address.clone(),
+            SplitDir::Vertical,
+            &snap.terminals[idx].address.clone(),
+        ));
         assert_eq!(app.tab_label(), "tab 2/2 shell4");
         // prefix+p back: main input restored, no split.
         assert!(app.cycle_tab(false, &snap));
