@@ -175,6 +175,26 @@ def check_demo_labelled(binary, outdir):
            if not picker_missing and not pages_missing else
            f"picker missing {picker_missing}, pages missing {pages_missing}")
 
+    # Tailscale spike (#338): opt-in only, ephemeral, keys memory-only.
+    # Default launch must pass no net; joining must be an explicit
+    # checkbox, state must never touch localStorage/IndexedDB, and
+    # disconnect must logout + drop state. Failure stays visible.
+    ts_missing = [n for n in (
+        'id="ts-join"', "ephemeral:true", "onTailscale:tsOnEvent",
+        "tsVm?.tailscale?.logout()", "tsState=null",
+        "wisp.invalid", "login needed", "failed ·",
+        "UNVERIFIED until tested",
+    ) if n not in try_html]
+    if "localStorage.setItem('kw.tailscale'" in try_html or \
+            "indexedDB" in try_html.split("ts-join")[1].split("</fieldset>")[0].replace(
+                "never localStorage/IndexedDB", ""):
+        ts_missing.append("tailscale state persisted")
+    if 'id="ts-join" checked' in try_html:
+        ts_missing.append("tailscale on by default")
+    report("PASS" if not ts_missing else "FAIL", "demo/try-tailscale",
+           "try tailscale opt-in ephemeral, memory-only keys, "
+           "logout cleanup, failure visible"
+           if not ts_missing else f"tailscale missing {ts_missing}")
     # Status honesty (#229): try page must not claim REAL hc before
     # the boot check passes — neutral "waiting for boot check" first,
     # REAL status only after the shell reports "Shell ready (", an
