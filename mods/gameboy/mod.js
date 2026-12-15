@@ -25,7 +25,8 @@
 // MIT/CC BY, official ROMs base64-embedded (mods cannot
 // read binary files). No commercial ROM, no boot ROM.
 import { View, div, PathBuilder, Background } from "gpui-kit";
-import { v_flex, h_flex, Button } from "gpui-base";
+import { v_flex, h_flex } from "gpui-base";
+import { theme } from "herdr";
 import { Buffer } from "buffer";
 import { GPU } from "./vendor/core/gpu/gpu.js";
 import { CPU } from "./vendor/core/cpu/cpu.js";
@@ -214,7 +215,7 @@ function tick() {
 // both apps). 2x2 aggregate to darkest shade, horizontal
 // runs merged, cached per frame. 4x4 aggregate: dock
 // is ~32 cells wide, finer rects only cost host raster.
-let pathCache = null, pathFrame = -1;
+let pathCache = null, pathFrame = -1, timerOn = false;
 function screenPaths() {
   if (pathCache && pathFrame === frame) return pathCache;
   const data = gpu.displayImageData.data;
@@ -250,6 +251,8 @@ function screenPaths() {
 export default class Gameboy extends View {
   init(props, cx) {
     if (!cpu) reset(); // rtui compat may re-init on reload
+    if (timerOn) return; // one timer; reloads strand extras
+    timerOn = true;
     let n = 0;
     // Notify every 4th tick: paint_path raster is the
     // expensive part in rtui braille route.
@@ -257,20 +260,35 @@ export default class Gameboy extends View {
   }
 
   render(cx) {
+    // Match herdr-app default mods (agents/changes/
+    // workspace-status): theme tokens, semibold header +
+    // bordered chip, 11-13px text, px14 header, div chips
+    // (rounded, raised, hover) instead of Button.
+    const t = theme();
     const mode = attract ? "attract" : "playing";
     const gameFps = Math.round(cyclesPerTick / CYCLES_PER_FRAME * 20);
     const speed = frame < GAMES[gameIndex].titleFrame ? "booting"
       : gameFps >= 60 ? "realtime" : `slow-mo ~${gameFps}/60`;
-    const btn = (id, label, fn) => Button.new(id)
-      .on_click((_e, cx) => { fn(); cx.notify(); }).child(label);
-    const pressBtn = (id, label, flag) =>
-      btn(id, label, () => press(flag));
+    const chip = (id, label, fn) => div().id(id)
+      .px(8).py(4).rounded(7).bg(t.raised)
+      .hover((s) => s.bg(t.hover)).cursor_pointer()
+      .text_size(12.5).text_color(t.foreground)
+      .on_click((_e, cx) => { fn(); cx.notify(); })
+      .child(label);
+    const pressChip = (id, label, flag) =>
+      chip(id, label, () => press(flag));
     const { paths } = screenPaths();
-    // Upstream: cx.paint_path; rtui compat: window.paint_path.
     const paint = cx.paint_path ? cx.paint_path.bind(cx) : window.paint_path;
-    let el = v_flex().p(8).gap(8)
-      .child(div().font_semibold().child(
-        `gameboy demo · ${GAMES[gameIndex].label} · ${mode} · ${speed} · ${msPerFrame.toFixed(0)}ms`));
+    let el = v_flex().size_full().min_h(0).overflow_hidden()
+      .bg(t.background).text_color(t.foreground).text_size(13)
+      .child(h_flex().h(42).flex_none().px(14).gap(8).items_center()
+        .border_b(1).border_color(t.border)
+        .child(div().font_semibold().child("Gameboy"))
+        .child(div().px(5).py(1).rounded(4).border_1()
+          .border_color(t.border).text_size(10).text_color(t.muted)
+          .child(GAMES[gameIndex].label))
+        .child(div().text_size(11).text_color(t.dim)
+          .child(`${mode} · ${speed}`)));
     // Bg rect only upstream: rtui braille route would fill
     // every dot with it (solid block, game unreadable).
     if (cx.paint_path) {
@@ -283,29 +301,34 @@ export default class Gameboy extends View {
         Background.solid(SHADE_FG[shade])));
     }
     return el
-      .child(h_flex().gap(4)
-        .child(pressBtn("gb-left", "◀", "isPressingLeft"))
-        .child(pressBtn("gb-up", "▲", "isPressingUp"))
-        .child(pressBtn("gb-down", "▼", "isPressingDown"))
-        .child(pressBtn("gb-right", "▶", "isPressingRight")))
-      .child(h_flex().gap(4)
-        .child(pressBtn("gb-b", "B", "isPressingB"))
-        .child(pressBtn("gb-a", "A", "isPressingA")))
-      .child(h_flex().gap(4)
-        .child(pressBtn("gb-select", "Sel", "isPressingSelect"))
-        .child(pressBtn("gb-start", "Start", "isPressingStart"))
-        .child(btn("gb-attract", attract ? "Att✓" : "Att✗",
-          () => { attract = !attract; if (attract) clearInput(); })))
-      .child(h_flex().gap(4)
-        .child(btn("gb-reset", "Reset", () => reset()))
-        .child(Button.new("gb-close")
-          .on_click((_e, cx) => { if (cx.close) cx.close(); })
-          .child("Close")))
-      .child(h_flex().gap(4)
-        .child(btn("gb-game", "Game:" + GAMES[gameIndex].label, () => {
-          gameIndex = (gameIndex + 1) % GAMES.length;
-          pathCache = null;
-          reset();
-        })));
+      .child(v_flex().px(14).py(8).gap(6)
+        .child(h_flex().gap(6)
+          .child(pressChip("gb-left", "◀", "isPressingLeft"))
+          .child(pressChip("gb-up", "▲", "isPressingUp"))
+          .child(pressChip("gb-down", "▼", "isPressingDown"))
+          .child(pressChip("gb-right", "▶", "isPressingRight")))
+        .child(h_flex().gap(6)
+          .child(pressChip("gb-b", "B", "isPressingB"))
+          .child(pressChip("gb-a", "A", "isPressingA")))
+        .child(h_flex().gap(6)
+          .child(pressChip("gb-select", "Sel", "isPressingSelect"))
+          .child(pressChip("gb-start", "Start", "isPressingStart"))
+          .child(chip("gb-attract", attract ? "Att✓" : "Att✗",
+            () => { attract = !attract; if (attract) clearInput(); })))
+        .child(h_flex().gap(6)
+          .child(chip("gb-reset", "Reset", () => reset()))
+          .child(div().id("gb-close").px(8).py(4).rounded(7)
+            .bg(t.raised).hover((s) => s.bg(t.hover))
+            .cursor_pointer().text_size(12.5)
+            .on_click((_e, cx) => { if (cx.close) cx.close(); })
+            .child("Close")))
+        .child(h_flex().gap(6)
+          .child(chip("gb-game", "Game:" + GAMES[gameIndex].label, () => {
+            gameIndex = (gameIndex + 1) % GAMES.length;
+            pathCache = null;
+            reset();
+          })))
+        .child(div().text_size(11).text_color(t.dim)
+          .child(`gameboy demo · ${msPerFrame.toFixed(0)}ms/frame · tap = short press`)));
   }
 }

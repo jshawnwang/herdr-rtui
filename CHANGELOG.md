@@ -83,6 +83,7 @@
 ## 0.2.9 — 2026-12-14
 
 ### Added
+- `gameboy` shell matches herdr-app mod pattern: theme tokens, header + chip, div-chip joypad (#326).
 - `gameboy` now installs in both herdr-app (`herdr-app check` 0.1.21 passed, GUI unverified) and herdr-rtui: upstream-shaped shell, right dock (#292).
 - Vendored herdr-shell headless runtime (#193): herdr-app's herdr-shell is now vendored as a headless patch stack (`vendor/herdr-shell`, pinned in `UPSTREAM.toml`) with a daily sync canary, a forbidden-deps guard (no GPUI/wgpu/Wayland/X11/font-kit/Cranelift in the graph), a vendor size budget, headless runtime seams, a Ratatui adapter for the vendored semantic seam, and an async core in the `herdr-shell-headless` proof binary (relative imports, props, `cx.spawn`/`timer`/`sleep`). This is upstream-alignment groundwork toward sharing the mod runtime with herdr-app; the shipped TUI still runs mods on ratatui-shell, so there is no user-visible behavior change from this item alone.
 - Upstream sync automation (#193): the daily `upstream-sync` workflow now opens one updating sync PR when vendored herdr-shell drift is clean (patch stack applies; forbidden-deps guard, workspace check, headless tests, vendor size budget pass), and files/updates one drift issue when it is broken. Pin advances only inside that PR for human merge after the full matrix; bot diff allowlisted to `vendor/herdr-shell/**` + `Cargo.lock`, never workflow files. `scripts/upstream-sync-apply.sh` + fixture tests; canary remains read-only detection.
