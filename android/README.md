@@ -9,6 +9,32 @@ Kotlin to drift.
 Small is the target. No package system: a fixed bundle updated by APK,
 plus binaries the user drops into `~/bin` themselves.
 
+## Slice 3: app runs herdr-rtui on launch
+
+- The default/front-door tab is **herdr-rtui** itself: on launch the
+  app auto-starts local hc (slice 2), then a herdr-rtui session
+  (bundled `libherdr-rtui.so`, same env as the shell — `HC_BIN` /
+  `HC_SOCKET`, HOME config/mods) runs in the terminal surface, live
+  against the local core. Extra keys, sticky Ctrl/Alt, the Ctrl-B
+  panel and the composer work with that session; **Shell** stays a
+  tab/session, **Inbox** stays a clearly labelled placeholder.
+- Honest failure: if rtui is not bundled or exits, the session
+  prints the reason (plus `~/hc-status.txt`) and falls back to an
+  interactive shell in the same session — never a silent demo or a
+  placeholder presented as live. Type `herdr-rtui` to retry.
+- Android layout profile (managed, marker-guarded
+  `~/.config/herdr-rtui/settings.json`, user edit wins): portrait
+  single-pane full-width, sidebar starts hidden as a drawer
+  (`prefix+b` / ◀ toggles spaces/machines), `click_bar: compact`,
+  `space_fold: accordion`. Bottom nav Inbox / herdr-rtui / Shell,
+  status chip + composer + extra keys around the surface. Same
+  binary/config/mods — no second Kotlin hc client; the layer only
+  sends chords/clicks/composer lines to the rtui PTY. Responsive
+  `layout_profile: auto|android|desktop` inside rtui (landscape
+  split returns automatically) is a filed follow-up.
+- UNVERIFIED until a device pass: rtui render/input on the phone,
+  hc live chip, background behaviour, touch targets/swipe.
+
 ## Slice 2: local hc bundled, rtui connects live (#309)
 
 - `hc` (herdr-core) ships in the APK as `libhc.so`: the official
@@ -51,8 +77,9 @@ socket search already tries there); no env setup needed.
 
 ## Slice 1: UI + BusyBox shell spike
 
-- Bottom tabs: Inbox / Pane / Shell. Inbox and Pane are honest
-  placeholders in slice 1; Shell is real and is the front door for now.
+- Bottom tabs: Inbox / herdr-rtui / Shell (slice 1 had Inbox / Pane /
+  Shell placeholders with Shell as front door; slice 3 makes
+  herdr-rtui the front door).
 - Shell tab: BusyBox `ash` in a PTY (Termux terminal libraries),
   multiple sessions, extra-keys rows, always-visible toolbar with
   sticky/lock Ctrl and Alt (tap arms, double-tap locks), a Ctrl-B
@@ -72,8 +99,8 @@ socket search already tries there); no env setup needed.
 
 ## Roadmap
 
-1. **Pane**: same herdr-rtui full-screen in the terminal surface,
-   gestures and shortcut panel sending the chords rtui already knows.
+1. ~~**Pane**: same herdr-rtui full-screen in the terminal surface~~
+   — done in slice 3 as the herdr-rtui front-door tab.
 2. **Inbox**: needs-you cards (approvals, blocked, done) rendered by
    the layer from a machine-readable herdr-rtui state mode; tapping a
    card lands in that pane.
