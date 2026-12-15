@@ -55,7 +55,9 @@ Watch it run: [herdr-rtui --demo on asciinema](https://asciinema.org/a/CNOACekh3
 if it is still unlinked, otherwise it may expire)
 
 **Documentation:** [user guide](docs/user-guide.md) (install, config,
-keys, mods, troubleshooting) ·
+keys, mods, troubleshooting) · [hc-tailscale prototype bridge](docs/hc-tailscale.md)
+(peer-side tailnet listener + WhoIs allowlist for hc; design in
+[docs/hc-tailscale-design.md](docs/hc-tailscale-design.md)) ·
 [gallery](https://jshawnwang.github.io/herdr-rtui/gallery.html)
 (every mod previewed from a real snapshot, incl. the six layout
 presets: Herdr / Terminals / Code / Board / Pasture / 1998) · agent skill: `herdr-rtui --skill`

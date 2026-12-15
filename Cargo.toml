@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ratatui-shell", "crates/herdr-rtui", "crates/convert-mod", "crates/herdr-shell-headless"]
+members = ["crates/ratatui-shell", "crates/herdr-rtui", "crates/convert-mod", "crates/herdr-shell-headless", "crates/hc-tailscale"]
 exclude = ["vendor/herdr-shell", "vendor/herdr-shell/rquickjs-compat"]
 
 [workspace.package]

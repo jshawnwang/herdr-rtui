@@ -52,7 +52,9 @@ not supported；不會有東西被默默丟棄）。除了 UI／渲染層之外�
 認領／保存，否則可能過期）
 
 **文件：** [使用者指南](docs/user-guide.md)（安裝、設定、按鍵、
-mods、疑難排解）·
+mods、疑難排解）· [hc-tailscale 原型 bridge](docs/hc-tailscale.zh-TW.md)
+（hc 的 peer 端 tailnet listener + WhoIs allowlist；設計文件
+[docs/hc-tailscale-design.md](docs/hc-tailscale-design.md) 為英文）·
 [畫廊](https://jshawnwang.github.io/herdr-rtui/gallery.html)
 （每個 mod 都以真實 snapshot 預覽，包含六種版面預設：
 Herdr / Terminals / Code / Board / Pasture / 1998）·
