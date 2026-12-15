@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
@@ -96,7 +97,20 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         bootstrapFiles()
-        setContentView(buildLayout())
+        val rootView = buildLayout()
+        setContentView(rootView)
+        // Keyboard resize fallback (targetSdk 35 edge-to-edge can ignore
+        // adjustResize): visible-frame height diff = keyboard height.
+        rootView.viewTreeObserver.addOnGlobalLayoutListener {
+            val frame = Rect()
+            rootView.getWindowVisibleDisplayFrame(frame)
+            val screenH = rootView.rootView.height
+            val keyboardH = (screenH - frame.bottom).coerceAtLeast(0)
+            val pad = if (keyboardH > screenH / 6) keyboardH else 0
+            if (rootView.paddingBottom != pad) {
+                rootView.setPadding(0, 0, 0, pad)
+            }
+        }
         startLocalHc()
         // Front door: herdr-rtui live against local hc. Its session
         // waits for the hc socket, then execs rtui (shell fallback
