@@ -66,6 +66,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
 
     private lateinit var terminalView: TerminalView
     private lateinit var statusChip: TextView
+    private lateinit var headerRow: LinearLayout
     private lateinit var sessionRow: LinearLayout
     private lateinit var panelRow: HorizontalScrollView
     private lateinit var composerRow: LinearLayout
@@ -395,6 +396,11 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         // One line only (space expensive): full socket/status detail
         // stays in ~/hc-status.txt, not on screen.
         statusChip.text = hcStatus.substringBefore(" · socket")
+        // Top hidden when healthy; only failure earns screen space.
+        if (::headerRow.isInitialized) {
+            headerRow.visibility =
+                if (hcStatus.contains("live")) View.GONE else View.VISIBLE
+        }
     }
 
     // ---- layout ---------------------------------------------------------
@@ -447,7 +453,8 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         }
 
         // Header: name + honest status chip.
-        val header = LinearLayout(this).apply {
+        headerRow = LinearLayout(this).apply {
+            visibility = View.GONE
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(2), dp(8), dp(2))
@@ -459,8 +466,8 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             maxLines = 1
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        header.addView(statusChip)
-        root.addView(header)
+        headerRow.addView(statusChip)
+        root.addView(headerRow)
 
         inboxView = placeholder(
             "Inbox — needs-you list (later slice)",
@@ -791,6 +798,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             if (index >= 0) sessionNames[index] = sessionNames[index] + " (exited)"
             rebuildSessionChips()
             statusChip.text = "session exited"
+            if (::headerRow.isInitialized) headerRow.visibility = View.VISIBLE
         }
     }
 
