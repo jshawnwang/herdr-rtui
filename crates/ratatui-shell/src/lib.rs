@@ -28,6 +28,7 @@
 pub mod adapter;
 pub mod changelog;
 pub mod workspace;
+pub mod exec;
 pub mod llm;
 pub mod worktree;
 pub mod loader;
@@ -796,7 +797,8 @@ pub enum HostEffect {
 }
 
 /// An async host request a mod queued (`herdr.hc(...)` /
-/// `herdr.worktree(...)` / `herdr.llmComplete(...)`):
+/// `herdr.worktree(...)` / `herdr.llmComplete(...)` /
+/// `herdr.exec(...)`):
 /// JS mints `id`, stores the promise in its pending
 /// registry, and the host drains these with
 /// `ModWatcher::take_requests`, executes off-thread, and

@@ -2,7 +2,12 @@
 //! working directory (or the process cwd — see [`crate::HerdrData`]),
 //! file listing/reading, and git status/diff.
 //!
-//! Safety model: mods get no exec and no writes. The host runs
+//! Safety model for *these* bindings: read-only, no writes
+//! through them. (Mods can run programs via the separate
+//! upstream-shaped `herdr.exec` binding, refs #353 — an
+//! installed mod is trusted code, so the path guard here is
+//! about accidents and honest labelling, not a sandbox; see
+//! [`crate::exec`].) The host runs
 //! only fixed read-only `git status` / `git diff` commands (with a
 //! timeout and output cap), hardened so repo config/attributes
 //! cannot execute commands via fsmonitor/hooks/textconv/external
