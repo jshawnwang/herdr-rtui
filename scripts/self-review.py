@@ -480,7 +480,7 @@ MOD_MARKERS = {
     # before) the current release, so the current button is
     # not necessarily the `>` one. Update markers at each
     # release prep.
-    "changelog": ["[ > Unreleased ]", "[ 0.2.9 (current) ]", "[ 0.2.8 ]", "== Fixed =="],
+    "changelog": ["[ > Unreleased ]", "[ 0.2.9 (current) ]", "[ 0.2.8 ]", "== Changed =="],  # first Unreleased section in snapshot viewport
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
     "example-async": ["clock:", "ticks:", "t3 shell"],
@@ -490,7 +490,7 @@ MOD_MARKERS = {
     "example-canvas": ["canvas scene", "line/circle/rect/points", "ticks"],
     # Killer demo (#292): first frame is the emulated title
     # screen (pre-run at load), attract on, joypad visible.
-    "gameboy": ["gameboy demo", "Libbet", "attract", "[ Start ]", "booting"],
+    "gameboy": ["gameboy demo", "Tobu", "attract", "[ Start ]", "booting"],
     "example-paint": ["paint scene", "PathBuilder + paint_path", "ticks", "[ Close ]"],
     "herdr-cm": ["herdr-cm", "codemode mod", "Run example script"],
     "paint-clock": ["paint clock", "PathBuilder clock", "ticks", "[ Close ]"],
