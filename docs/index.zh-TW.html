@@ -35,6 +35,8 @@ h1.slogan{font-size:2.3rem;line-height:1.25;margin:1.2rem 0 0}
 .subslogan{font-size:1.05rem;font-weight:600;color:var(--muted);margin:.2rem 0 0}
 .buttons{margin:1.2rem 0}.buttons a{display:inline-block;margin:.2rem .3rem .2rem 0;padding:.5rem 1rem;border:1px solid var(--green);border-radius:8px;color:var(--green);text-decoration:none}
 .buttons a.alt{border-color:var(--cyan);color:var(--cyan)}
+.buttons a.star{border-color:#e3b341;color:#e3b341;font-weight:700}
+.buttons a.star:hover{background:var(--sel)}
 .preview{width:100%;border-radius:12px;border:1px solid var(--border)}
 .muted{color:var(--muted)}h2{color:var(--cyan);margin-top:.2rem}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:.9rem}
@@ -96,8 +98,8 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   </nav>
   <main>
   <section id="home" data-pane="home" class="on">
-    <h1 class="slogan">GUI 很好，<br>但我們是 CLI 派的。</h1>
-    <p class="subslogan">終端機優先，mod 驅動。</p>
+    <h1 class="slogan">快速的 Ratatui client，<br>為 CLI 愛好者而做。</h1>
+    <p class="subslogan">我們愛 shell — 而 QuickJS 是 AI 的新 shell。</p>
     <div class="shiny">
       <a class="c1" href="#try" data-goto="try">✦ 瀏覽器裡的真 Linux</a>
       <a class="c2" href="#handover" data-goto="handover">⇅ 試試 handover</a>
@@ -108,11 +110,11 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
       <a class="c7" href="#mods" data-goto="mods">🧩 JS mods，hot reload</a>
       <a class="c8" href="#story" data-goto="story">🐶 Dogfood：同一個 agent、同一個 pane</a>
     </div>
-    <p>herdr-rtui 是 herdr-core 的 Ratatui 終端機用戶端：字元格、無 GPU、可透過 SSH 使用，並支援 JavaScript mods。</p>
+    <p>剛開始自己 dogfood — 真的很喜歡。Static musl binary、內建 hc、內建 JS mods（也能自己寫）、split panes、鍵盤優先 + 滑鼠友善。不用安裝，在瀏覽器裡試真的 hc + 真的 shell。</p>
     <div class="buttons">
-      <a href="try.html">▶ 即時試用</a>
+      <a href="try.html">▶ 在瀏覽器試真的 hc + shell</a>
       <a class="alt" href="#download" data-goto="download">安裝</a>
-      <a class="alt" href="https://github.com/jshawnwang/herdr-rtui">GitHub</a>
+      <a class="star" href="https://github.com/jshawnwang/herdr-rtui">⭐ 給我們一顆星</a>
     </div>
   </section>
   <section id="try" data-pane="try">
@@ -135,7 +137,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   <section id="features" data-pane="features">
     <h2>功能</h2>
     <a href="https://asciinema.org/a/CNOACekh3KRor9i0"><img class="preview" src="assets/preview.gif" alt="herdr-rtui 預覽"></a>
-    <p>GPU 終端機 app 在無頭／無 GPU 的機器上會退回軟體渲染，感覺很慢。herdr-rtui 只畫字元格 — 不用 GPUI、不用 wgpu、不用 X11/Wayland。即時狀態留在無頭的 herdr-core；這是一個薄而快的檢視介面，並支援 JavaScript mods。</p>
+    <p>同一個 herdr-core，輕很多：character cells、static musl binary、內建 hc 自動啟動。Split panes、tabs、spaces — 鍵盤優先、滑鼠友善的 chrome，還有內建 JavaScript mods。</p>
     <div class="grid">
     <div class="card"><h3>JS mods</h3><p>支援 ES imports 的 QuickJS mods：<code>import { terminals } from "herdr"</code>、<code>"ratatui-shell"</code> 的 builders、熱重載。</p></div>
     <div class="card"><h3>PTY pane</h3><p>選取終端機、聚焦其 pane、讀取即時輸出、送回整行。</p></div>
@@ -213,6 +215,7 @@ export default v_flex(
   </section>
   <section id="story" data-pane="story">
     <h2>這是怎麼做出來的</h2>
+    <p>和 Muse 搭檔打造 — issue → PR → CI → 真實運行證據，全部公開。一顆星能幫我們繼續走下去 ⭐</p>
     <p>真正的 vibe coding：一個晚上，人透過手機語音掌舵、AIs 建置、測試與 CI 證明它能跑。想法先在與 <a href="https://gemini.google.com/">Gemini</a>（Google AI Mode）的對話中成形，Muse 把它做出來，之後 Gemini 又建議了 Critic → Evidence → Fix 的 self-review 關卡。後來麻糬——我太太手機上的另一個 Muse——開始開「麻糬檢查」的 review issues（全是真的 P1！），我太太於是問：<em>「你到底在跟誰聊天？」</em>答案是大家：Gemini 出想法、Muse 建置、麻糬檢查、好友的 pairmux 給靈感——而什麼算準備好，仍由人決定。完整故事在 <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/README.zh-TW.md#這是怎麼做出來的真正的-vibe-coding">README（繁體中文）</a>。</p>
 
     <h2>展望：Android + 你的機器</h2>
@@ -223,7 +226,7 @@ export default v_flex(
     <p><strong>Dogfood 夢想：同一個 agent、同一個 pane。</strong>長遠來看，這是為了一起工作 — 人和 Muse 在同一個 agent、同一個 pane 裡，日常 dogfood。Muse 在 hc 終端機裡工作，你即時看著 — 從桌面 rtui、Android app、或網頁 unkernel — 同一個 session，透過那條 Tailscale machine route 連到。你隨時跳進來、在同一個 pane 打字；agent 卡住時，你從手機核准（herdr-cm 的 CM⇅ needs-you 收件匣、Android 通知）。Working / waiting / done 來自 hc 事件，誠實狀態，絕不靠猜畫面。我們遇到的每個摩擦都變成一個 herdr bug，立案、修好 — 在 herdr-rtui 裡面打造 herdr-rtui。今天的拼圖：Android app 已合併、rtui front door/layout 在 PR 中、hc fork dev release 已上線、fork 上的 hc-tailscale in-core 進行中（上游討論中，尚無上游 PR）、unkernel 內建 Tailscale client spike 已開始、mod JS/Android bindings 設計已立案。還沒端到端出貨 — 這正是「展望」的部分。來一起看著它發生。</p>
 
     <p><strong>分享單一 pane（設計中、進行中 — 尚未出貨）。</strong>像分享螢幕，但有範圍、會過期、可撤銷。今天上游 hc 可以 <code>attach --observe</code> 唯讀看一個終端機，但連上 core API 就是完全控制 — 沒有範圍受限的 guest 分享。我們的 fork 計畫：把一個 pane 分享成它自己的 endpoint，guest 像加 machine 一樣加入，他的世界就是那個 pane — 在 hc server 端強制執行，絕不靠隱藏 UI。模式有唯讀與 pointer（彩色游標、ping、高亮 — 只有存在感，永遠不能打字）；control 之後再說。每位 guest 都有強制 token（長隨機、只顯示一次、只存 hash）與到期時間 — 15 分 / 1 小時 / 8 小時，預設 1 小時；過期永遠失效，線上 guest 會被切斷並告知誠實原因，隨時可撤銷，稽核不含秘密。路徑：先 local，再 LAN（per-share TLS、指紋綁定 invite/QR，intranet/離線友善），Tailscale scoped grant 之後；純 LAN token-only 與 tailscale-only 都被否決。多個分享彼此隔離 — endpoint、token、到期各自獨立 — 與 hc-tailscale 共用存取基礎，但 pairing code 不是 share token。實作正在開始；slice 合併時會更新這裡。</p>
-    <footer>herdr-rtui · Apache-2.0 · <a href="https://herdr.dev/">herdr-core</a> 的前端（Apache-2.0）· 以 Ratatui + QuickJS 建置 · 邊框靈感來自 <a href="https://zellij.dev/">Zellij</a> · 靈感亦來自同事兼好友的 <a href="https://github.com/treeleaves30760/pairmux">pairmux</a> · 麻糬（太太的 Muse）檢查 · 想法與 self-review 迴圈，謝謝 <a href="https://gemini.google.com/">Gemini</a> · <a href="https://github.com/jshawnwang/herdr-rtui/issues">回報問題</a></footer>
+    <footer>herdr-rtui · Apache-2.0 · <a href="https://herdr.dev/">herdr-core</a> 的前端（Apache-2.0）· 以 Ratatui + QuickJS 建置 · 邊框靈感來自 <a href="https://zellij.dev/">Zellij</a> · 靈感亦來自同事兼好友的 <a href="https://github.com/treeleaves30760/pairmux">pairmux</a> · 麻糬（太太的 Muse）檢查 · 想法與 self-review 迴圈，謝謝 <a href="https://gemini.google.com/">Gemini</a> · <a href="https://github.com/jshawnwang/herdr-rtui/issues">回報問題</a> · <a href="https://github.com/jshawnwang/herdr-rtui">⭐ 在 GitHub 給我們一顆星</a></footer>
   </section>
   </main>
   <aside class="dock" id="dock">

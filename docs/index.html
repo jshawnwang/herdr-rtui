@@ -35,6 +35,8 @@ h1.slogan{font-size:2.3rem;line-height:1.25;margin:1.2rem 0 0}
 .subslogan{font-size:1.05rem;font-weight:600;color:var(--muted);margin:.2rem 0 0}
 .buttons{margin:1.2rem 0}.buttons a{display:inline-block;margin:.2rem .3rem .2rem 0;padding:.5rem 1rem;border:1px solid var(--green);border-radius:8px;color:var(--green);text-decoration:none}
 .buttons a.alt{border-color:var(--cyan);color:var(--cyan)}
+.buttons a.star{border-color:#e3b341;color:#e3b341;font-weight:700}
+.buttons a.star:hover{background:var(--sel)}
 .preview{width:100%;border-radius:12px;border:1px solid var(--border)}
 .muted{color:var(--muted)}h2{color:var(--cyan);margin-top:.2rem}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:.9rem}
@@ -96,8 +98,8 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   </nav>
   <main>
   <section id="home" data-pane="home" class="on">
-    <h1 class="slogan">GUI is nice.<br>But we're CLI people.</h1>
-    <p class="subslogan">Terminal-first, mod-powered.</p>
+    <h1 class="slogan">A fast Ratatui client for herdr-core,<br>made for CLI lovers.</h1>
+    <p class="subslogan">We love the shell — and QuickJS is a new shell for AI.</p>
     <div class="shiny">
       <a class="c1" href="#try" data-goto="try">✦ Real Linux in your browser</a>
       <a class="c2" href="#handover" data-goto="handover">⇅ Try handover</a>
@@ -108,11 +110,11 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
       <a class="c7" href="#mods" data-goto="mods">🧩 JS mods, hot reload</a>
       <a class="c8" href="#story" data-goto="story">🐶 Dogfood: same agent, same pane</a>
     </div>
-    <p>herdr-rtui is a Ratatui terminal client for herdr-core: character cells, no GPU, works over SSH, with JavaScript mods.</p>
+    <p>Just started dogfooding it myself — and I really like it. Static musl binary, bundled hc, built-in JS mods (and write your own), split panes, keyboard-first + mouse-friendly. Try real hc + a real shell in your browser, no install.</p>
     <div class="buttons">
-      <a href="try.html">▶ Try live</a>
+      <a href="try.html">▶ Try real hc + shell in your browser</a>
       <a class="alt" href="#download" data-goto="download">Install</a>
-      <a class="alt" href="https://github.com/jshawnwang/herdr-rtui">GitHub</a>
+      <a class="star" href="https://github.com/jshawnwang/herdr-rtui">⭐ Star on GitHub</a>
     </div>
   </section>
   <section id="try" data-pane="try">
@@ -135,7 +137,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   <section id="features" data-pane="features">
     <h2>Features</h2>
     <a href="https://asciinema.org/a/CNOACekh3KRor9i0"><img class="preview" src="assets/preview.gif" alt="herdr-rtui preview"></a>
-    <p>GPU terminal apps fall back to software rendering on headless / no-GPU machines and feel slow. herdr-rtui draws character cells only — no GPUI, no wgpu, no X11/Wayland. Live state stays in headless herdr-core; this is a thin, fast view on it, with JavaScript mods.</p>
+    <p>Same herdr-core, much lighter: character cells, a static musl binary, bundled hc that auto-launches. Split panes, tabs, spaces — keyboard-first, mouse-friendly chrome, and JavaScript mods built in.</p>
     <div class="grid">
     <div class="card"><h3>JS mods</h3><p>QuickJS mods with ES imports: <code>import { terminals } from "herdr"</code>, builders from <code>"ratatui-shell"</code>, hot reload.</p></div>
     <div class="card"><h3>PTY pane</h3><p>Select a terminal, focus its pane, read live output, submit lines back.</p></div>
@@ -213,6 +215,7 @@ export default v_flex(
   </section>
   <section id="story" data-pane="story">
     <h2>How this was built</h2>
+    <p>Built with Muse as my pair — issue → PR → CI → real-run evidence, all in the open. A star helps us keep going ⭐</p>
     <p>True vibe coding: one evening, a human steering by voice from a phone, AIs building, tests and CI proving it runs. The idea was shaped in conversation with <a href="https://gemini.google.com/">Gemini</a> (Google AI Mode), Muse built it, and Gemini later suggested the Critic → Evidence → Fix self-review gate. Then 麻糬 — another Muse, on my wife's phone — started filing 麻糬檢查 review issues (real P1s!), which prompted my wife to ask: <em>"Who are you chatting with?"</em> Everybody, apparently: Gemini for ideas, Muse for building, 麻糬 for reviews, a good friend's pairmux for inspiration — and a human still decides what is ready. The full story is in the <a href="https://github.com/jshawnwang/herdr-rtui#how-this-was-built--true-vibe-coding">README</a>.</p>
 
     <h2>Looking forward: Android + your machines</h2>
@@ -223,7 +226,7 @@ export default v_flex(
     <p><strong>The dogfood dream: same agent, same pane.</strong> Long term, this is for working together — a human and Muse in the same agent, the same pane, as daily dogfood. Muse works in an hc terminal you watch live, from desktop rtui, the Android app, or the web unkernel page — one session, reached through that Tailscale machine route. You jump in anytime and type in the same pane; when the agent is blocked, you approve from your phone (herdr-cm's CM⇅ needs-you inbox, Android notifications). Working / waiting / done comes from hc events, honest status, never screen-guessed. And every friction we hit becomes a herdr bug, filed and fixed — building herdr-rtui inside herdr-rtui. Pieces today: Android app merged, rtui front door/layout in PR, hc fork dev releases live, hc-tailscale in-core on the fork in progress (upstream discussion, no upstream PR yet), unkernel built-in Tailscale client spike started, mod JS/Android bindings design filed. Not shipped end-to-end — that's the looking-forward part. Come watch it happen.</p>
 
     <p><strong>Sharing one pane (design, in progress — not shipped).</strong> Like sharing a screen, but scoped, expiring, revocable. Today upstream hc can <code>attach --observe</code> one terminal read-only, yet connecting to the core API means full control — there is no scoped guest sharing. Our fork plan: share ONE pane as its own endpoint, the guest adds it like a machine, and their world is that pane — enforced server-side in hc, never by hiding UI. Modes are read-only and pointer (a colored cursor, ping, highlight — presence only, never typing); control is deferred. Every guest gets a mandatory token (long random, shown once, stored hash-only) with expiry — 15m / 1h / 8h, default 1h; expired is dead forever, a live guest is cut with an honest reason, revoke anytime, audit without secrets. Routes: local first, then LAN with per-share TLS and a fingerprint-pinned invite/QR (intranet/offline friendly), Tailscale scoped grant later; plain LAN token-only and tailscale-only were both rejected. Multiple shares stay isolated — separate endpoints, tokens, expiries — sharing access primitives with hc-tailscale, though a pairing code is not a share token. Implementation is starting; we'll update this when slices merge.</p>
-    <footer>herdr-rtui · Apache-2.0 · frontend of <a href="https://herdr.dev/">herdr-core</a> (Apache-2.0) · built with Ratatui + QuickJS · border inspiration from <a href="https://zellij.dev/">Zellij</a> · also inspired by <a href="https://github.com/treeleaves30760/pairmux">pairmux</a>, by a colleague and good friend · reviews by 麻糬 (my wife's Muse) · idea &amp; self-review loop with thanks to <a href="https://gemini.google.com/">Gemini</a> · <a href="https://github.com/jshawnwang/herdr-rtui/issues">report an issue</a></footer>
+    <footer>herdr-rtui · Apache-2.0 · frontend of <a href="https://herdr.dev/">herdr-core</a> (Apache-2.0) · built with Ratatui + QuickJS · border inspiration from <a href="https://zellij.dev/">Zellij</a> · also inspired by <a href="https://github.com/treeleaves30760/pairmux">pairmux</a>, by a colleague and good friend · reviews by 麻糬 (my wife's Muse) · idea &amp; self-review loop with thanks to <a href="https://gemini.google.com/">Gemini</a> · <a href="https://github.com/jshawnwang/herdr-rtui/issues">report an issue</a> · <a href="https://github.com/jshawnwang/herdr-rtui">⭐ star us on GitHub</a></footer>
   </section>
   </main>
   <aside class="dock" id="dock">
