@@ -4,3 +4,6 @@ app/build/
 local.properties
 # Native binaries are built in CI, never committed.
 app/src/main/jniLibs/**/*.so
+# Fetched in CI by scripts/fetch-hc.sh, never committed.
+hc-android-artifact/
+app/src/main/assets/herdr-core/
