@@ -19,10 +19,10 @@
 //!   Raw streaming is `terminal.attach {terminal, cols, rows}` on
 //!   a framed connection (`hello {framed:true}`, then
 //!   `[channel u32 LE][kind u8][len u32 LE][payload]` frames;
-//!   DATA = raw terminal bytes both ways, RESIZE/FOCUS/CREDIT/
-//!   CLOSE control it). Rendering that stream needs a VT
-//!   emulator, so this client polls `terminal.read` and submits
-//!   whole lines with `terminal.send` instead — see README.
+//!   DATA = raw terminal bytes both ways, RESIZE/CREDIT/CLOSE
+//!   control it). The selected live terminal uses it (see
+//!   attach.rs, #287); polling + `terminal.send` remains the
+//!   labelled fallback.
 //! - Live updates (verified 2026-12-11, schema + schema/README.md
 //!   "Events"): `events.subscribe {}` (all filters optional:
 //!   `terminal`, `children_of`, `labels`, `docs`) replies
