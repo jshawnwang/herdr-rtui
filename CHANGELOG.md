@@ -4,6 +4,10 @@
 
 ### Changed
 
+- Borderless outer edges + icon/color status (refs #314):
+  far-left/right edges flush, dividers stay handles; status
+  word where it fits, `✓` done, blocked ≠ error, demo labelled.
+
 - Agent workflow docs: topic flow R → I → R (request/review in R,
   dedicated implementation chat per topic, human review in R as the
   close gate) replaces the job-specific Reviewer chat as the default
