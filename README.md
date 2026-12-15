@@ -80,13 +80,15 @@ mouse-clickable chrome symbols in accent colour, no brackets
 (tab `+`/`×`, pane-header top-right `▤` stack view, `|` split beside,
 `-` split below, `↗` maximize, `×` close — splits act on the clicked pane —
 status-bar `≡` menu / `?` help / `r` refresh / `◆` mod picker /
-`◀` sidebar, CM opens the menu; hover names the action +
+`◀` sidebar, CM opens the menu; a mod can set its own status-bar
+badge icon with `setBadge(text)` (semantic colour, click focuses
+the mod, hover names mod + hotkey); hover names the action +
 shortcut, quit is menu-only, `"click_bar": "compact"|"off"` or
 `--click-bar` trims/removes them, compact is automatic under
 80 columns), a default **Report issue** button in the tab bar
 (`report` below 100 columns; plus
 `Ctrl+B i` and `--report-issue` diagnostics + prefilled issue
-URL, no mod to load), and 35 bundled mods (34 runnable + the converter fixture; start
+URL, no mod to load), and 36 bundled mods (35 runnable + the converter fixture; start
 from the tiny `example-button` / `example-toggle` /
 `example-progress`), each snapshotted in CI, previewed in the
 gallery, and labelled there and in `mods/README.md` for
