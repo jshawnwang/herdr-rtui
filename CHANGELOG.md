@@ -6,11 +6,13 @@
 - Split tree per tab, no pane limit (#293): `main·Np`, hjkl/click focus, close collapses; resize later.
 - Mainpage v4 + download space (Pages only): project page EN/繁中 now looks like herdr-rtui — top bar with language + dark/light switch (prefers-color-scheme start, persisted), sidebar spaces with per-space colors as the only navigation (home/try/features/run it/download/handover/mods/story, one pane at a time, j/k + Enter, Ctrl+B ? help, Ctrl+B t theme), docked braille-cell clock mod (paint-clock geometry/colors, picker switches to braille-clock, Refresh/Close/Reopen), status `CM○ idle · web chrome · not hc live`. New download space: latest stable v0.2.9 vs rolling dev prerelease, copyable commands, dev stamp fetched at runtime from try/version.txt (never hardcoded). Try pane keeps the full unkernel hero with distro launch chips. Handover space: honest in-pane demo simulation of the herdr-cm human→subagent→human loop (CM○/CM●/CM⇅, click or 1/2 keys, labelled demo, no LLM). No hc-live claim before launch; unkernel not embedded in-pane. Self-review local-links check now resolves query-string links (`try.html?distro=…`) and validates the distro value.
 
+- Sidebar space fold + wheel scroll (refs #311, wheel part of #104): `▾`/`▸` marker click folds a space, name click switches (click current space again folds it), `h`/`l` in Sidebar focus, opt-in `"space_fold": "accordion"` keeps only the active space expanded (default manual, fold state session-only), wheel over the sidebar scrolls the list with an `↑`/`↓` title hint.
 - Try page (unkernel) now mounts the `gameboy` killer demo beside the two clocks (#292).
 - Try page tar reader now honors ustar prefix, so gameboy vendor paths are not truncated (#292).
 - Try page tar reader now honors GNU LongLink names too (#292).
 - `gameboy` load pre-run shrinks for slow (unkernel/WASM) hosts so mod load cannot trip the interrupt (#292).
 - `gameboy` load pre-run is now zero; ticks fast-forward, for phone/WASM load budgets (#292).
+- `gameboy` defaults to Libbet (faster boot on slow hosts); Game button switches to Tobu (#292).
 - `gameboy` killer-demo mod (#292): Tobu + Libbet homebrew, braille slow-motion; mods 34 -> 35.
 - Raw terminal attach (refs #287): the selected live terminal is always attached at pane-interior size (framed `terminal.attach`, DATA/CREDIT/RESIZE/CLOSE) and rendered through a VT grid (`vt100` crate, MIT, pinned 0.15 — newer needs unicode-width >= 0.2.1 vs ratatui 0.29's exact 0.2.0), so the cursor is the program's own and typing is raw keystrokes like a normal shell: `vim` cursor in the buffer, `hjkl`/arrows, `i` insert at cursor, Esc `:wq`/`:q!` on the command line exiting to the shell prompt, `less` Space/`q`, shell history/completion, Ctrl+C interrupt, literal prefix (`prefix+prefix`), bracketed paste when requested. Resize propagates to hc + grid; program mouse reporting is forwarded (Shift+drag = local selection), wheel scrolls 1000-line scrollback when the program did not claim the mouse, and clicking the status bar cycles focus (sidebar title click focuses Sidebar) — a visible route out of full-screen programs when an outer multiplexer eats the prefix chord. Attach failure/demo/main-place layouts keep the labelled polling + draft-row fallback with the reason in the status bar; attaching claims the terminal grid at pane size (second viewers share it). Non-selected split panes still poll.
 
@@ -55,6 +57,18 @@
 - Try-page Debian first-boot flakiness + status honesty (#229): boot setup copying `herdr-rtui`/`hc` into `/tmp/bin` now retries up to 5 times with each attempt visible in the terminal (first Debian launch could hit transient `cp`/`chmod` Input/output errors, leaving `hc: Permission denied`; a fresh retry passed — root cause not established, persistent failure still ends in `HC FAILED`). The page status no longer claims `REAL hc` immediately after spawn: it shows a neutral "waiting for boot check" until the shell reports `Shell ready` (hc live), and an explicit failure status if it reports `HC FAILED`. (Pages/dev only.)
 
 ### Changed
+- Try + gallery pages follow mainpage chrome (shared top bar with logo/back-to-spaces/theme toggle, pinned honest status bar, light theme; try boot/distro/report unchanged, gallery cards unchanged) and stale preview/gallery/demo images refreshed from the current UI (`--snapshot --demo`, labelled demo).
+
+- Agent workflow docs: topic flow R → I → R (request/review in R,
+  dedicated implementation chat per topic, human review in R as the
+  close gate) replaces the job-specific Reviewer chat as the default
+  in `docs/Agents/MUSE.md` and `AGENTS.md` STOP rule 8; canonical
+  test-environment list 1–8 documented (local real hc, downloaded
+  dev, Google Cloud Shell, unkernel try, CI, demo partial,
+  herdr-app check-passed/GUI, agent's own herdr-rtui), with the
+  rule that reports name environment + version and `UNVERIFIED:`
+  names environments not run.
+
 - Per-space base color: each space gets a deterministic identity hue (stable hash of the name into a curated 8-hue palette, contrast-checked against bundled themes; same name, same color, every session/machine). Applied as hue only — space name, active tab fill, focused pane border, mode pill, brand — geometry never moves when switching spaces, background unchanged, and state symbols keep their state color+shape so identity and status never fight. Settings `"space_color": "auto"|"off"` (default auto, `--space-color` CLI) and `"space_colors": {"name": "#rrggbb"}` overrides (rtui extensions); invalid values fall back with `--check` errors. Text on filled surfaces picks fg by luminance.
 - Chrome stability + color: long labels no longer break the layout at narrow widths. Live is a single vivid green `●` (demo/no-hc keep their word: `○ demo` / `○ no hc`), sidebar terminals/spaces use colored status symbols (`●` working, `!` blocked, `○` idle, `×` error, `?` unknown; shape differs, never color alone) instead of `[working]` text that truncated names, machines read `@ name (count)` with a state-colored `@` (green connected/local, amber unreachable, dim unknown, dim `(local)` suffix; empty machines collapse to one line, action keys move to the status bar), selection is full-row highlight + bold with no `>` marker (active space: accent + bold, no fill), pane titles are `label ●` (+ `· demo` / `× read`) ellipsized to the pane budget instead of jamming hint phrases into the border, the report button is `[report]` below 100 columns, status hints shorten below 100 and segments ellipsize/drop in priority order instead of truncating mid-chord, and tab click regions use display width so CJK tab names align. New settings `"icons": "unicode"|"ascii"` (rtui extension, `--icons` CLI) switches symbols to `* o ! x ?` for fonts without the shapes; invalid values fall back to unicode with a `--check` error. Frame tests cover 60/80/100/120 columns.
 - GitHub account renamed `shawn111` → `jshawnwang`: project page, try page, and gallery links now point at `jshawnwang.github.io/herdr-rtui/` (GitHub Pages URLs do not redirect after a username change), and live repo links — README EN/繁體中文, project page EN/繁體中文, gallery, user guide, report-issue URLs, npm installer/package metadata, Pages/release workflows, and install/publish scripts — point at `jshawnwang/herdr-rtui` instead of relying on the old-name redirect. Historical review/changelog records keep the old name as written at the time. `scripts/self-review.py` now fails if the old owner name reappears in live docs.
@@ -587,7 +601,6 @@
   guard. Gallery now previews 23 mods.
 
 ### Changed
-- Try + gallery pages follow mainpage chrome (shared top bar with logo/back-to-spaces/theme toggle, pinned honest status bar, light theme; try boot/distro/report unchanged, gallery cards unchanged) and stale preview/gallery/demo images refreshed from the current UI (`--snapshot --demo`, labelled demo).
 
 - Compat + converter, measured against real mods: all 24
   mods shipped in herdr-app's `defaults/mods/` load,
