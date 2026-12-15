@@ -238,7 +238,7 @@ real, unknown sections ignored+reported; hr ships no
 chord defaults. --check prints the effective key table.
 Mouse click focuses a pane / selects a terminal / clicks mod
 buttons; coloured chrome symbols are clickable (tab + / ×,
-pane-header | split beside, - split below, maximize, × close,
+pane-header stack, | split beside, - split below, maximize, × close,
 status ≡ menu / ? help / r refresh / mod / sidebar, CM menu;
 hover names the action + shortcut, --click-bar compact|off);
 left-drag selects text in the starting pane
@@ -1054,6 +1054,9 @@ struct TabState {
     input: String,
     input_cursor: usize,
     split: Option<PaneTree>,
+    /// Stack view on for this tab (refs #351): view state
+    /// only, session-only, follows the tab's split tree.
+    stack: bool,
     focus_pane: FocusPane,
 }
 
@@ -1067,6 +1070,7 @@ impl TabState {
             input: String::new(),
             input_cursor: 0,
             split: None,
+            stack: false,
             focus_pane: FocusPane::Sidebar,
         }
     }
@@ -1445,6 +1449,8 @@ enum ChromeKind {
     SplitBeside(usize),
     SplitBelow(usize),
     ZoomPane(usize),
+    /// Stack view toggle on this pane (refs #351).
+    StackPane(usize),
     ClosePane(usize),
     ToggleSidebar,
     ModPicker,
@@ -1531,6 +1537,11 @@ struct App {
     prefix_since: Option<std::time::Instant>,
     /// Zoomed surface (view state, never persisted layout).
     zoom: Option<FocusPane>,
+    /// Stack view for the active tab (refs #351): the
+    /// tab's split tree shown as title rows + one expanded
+    /// pane. View state only, session-only; saved/loaded
+    /// with the tab like `split`.
+    stack: bool,
     locked: bool,
 }
 
@@ -1561,6 +1572,7 @@ impl Default for App {
             prefix_pending: false,
             prefix_since: None,
             zoom: None,
+            stack: false,
             locked: false,
         }
     }
@@ -1988,6 +2000,7 @@ impl App {
         tab.input_drafts = self.input_drafts.clone();
         tab.input_owner = self.input_owner.clone();
             tab.split = self.split.clone();
+            tab.stack = self.stack;
             tab.focus_pane = self.focus_pane;
         }
     }
@@ -1998,6 +2011,7 @@ impl App {
         self.input_drafts = tab.input_drafts;
         self.input_owner = tab.input_owner;
         self.split = tab.split;
+        self.stack = tab.stack;
         self.focus_pane = tab.focus_pane;
         if let Some(addr) = &tab.selected_address {
             if let Some(i) = snap.terminals.iter().position(|t| &t.address == addr) {
@@ -2043,6 +2057,7 @@ impl App {
         self.input.clear();
         self.input_cursor = 0;
         self.split = None;
+        self.stack = false;
         self.focus_pane = FocusPane::Pane;
     }
     /// Close the active tab (prefix+x with no split). The
@@ -3429,6 +3444,14 @@ fn visible_panes(
     if app.zoom == Some(FocusPane::Pane) {
         return None;
     }
+    // Stack view (refs #351): only the expanded pane is a
+    // pane rect; collapsed panes are title rows (drawn by
+    // draw(), clicked via split_click_index), never resized
+    // to one row in hc. selected_pane_inner therefore
+    // claims exactly the expanded interior.
+    if let Some(stack) = stack_layout(app, snap, output) {
+        return Some(vec![stack.expanded]);
+    }
     pane_rects(app, snap, output, bordered)
 }
 
@@ -3464,6 +3487,186 @@ fn pane_rects(
         out.push((idx, rect));
     }
     (out.len() >= 2).then_some(out)
+}
+
+/// Terminal indices of the active tab's split tree, in
+/// tree order, when the selected terminal is one of them.
+/// None: no tree, a leaf no longer resolves, or selection
+/// is outside the tree (shown alone; typing target first).
+fn stack_indices(app: &App, snap: &hc::Snapshot) -> Option<Vec<usize>> {
+    let tree = app.split.as_ref()?;
+    let selected = snap.terminals.get(app.selected)?;
+    if !tree.contains(&selected.address) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for address in tree.terminals() {
+        let idx = snap.terminals.iter().position(|t| t.address == address)?;
+        if out.contains(&idx) {
+            return None;
+        }
+        out.push(idx);
+    }
+    (out.len() >= 2).then_some(out)
+}
+
+/// Stack view actually on screen (refs #351): toggled on
+/// for this tab, selection inside its tree, not zoomed.
+/// The flag alone is not enough — selection outside the
+/// tree shows that terminal alone and the pill must not
+/// claim Stack for it.
+fn stack_active(app: &App, snap: &hc::Snapshot) -> bool {
+    app.stack && app.zoom.is_none() && stack_indices(app, snap).is_some()
+}
+
+/// Stack geometry (refs #351): one-line title rows for
+/// the collapsed panes on top in tree order, the selected
+/// pane expanded below at full width / remaining height —
+/// its top border is its title row, named once. The title block is capped at
+/// half the output height; past that it windows around the
+/// selected pane and the last block row is an honest
+/// "+N more" row, so the expanded pane always keeps at
+/// least half the height. Pure view geometry: the split
+/// tree and its weights are never touched, so toggling off
+/// restores the exact split.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StackLayout {
+    /// Visible title rows: (terminal index, row rect).
+    titles: Vec<(usize, ratatui::layout::Rect)>,
+    /// "+N more" row: (row rect, hidden title count).
+    more: Option<(ratatui::layout::Rect, usize)>,
+    /// Expanded pane: (terminal index, rect).
+    expanded: (usize, ratatui::layout::Rect),
+}
+
+fn stack_layout(
+    app: &App,
+    snap: &hc::Snapshot,
+    output: ratatui::layout::Rect,
+) -> Option<StackLayout> {
+    if !app.stack || app.zoom.is_some() {
+        return None;
+    }
+    if output.width < 8 || output.height < 5 {
+        return None;
+    }
+    let indices = stack_indices(app, snap)?;
+    // Collapsed panes only: the expanded pane's own top
+    // border is its title row (marker + status + name +
+    // header icons) — named once, no wasted row (#351).
+    let collapsed: Vec<usize> = indices
+        .iter()
+        .copied()
+        .filter(|i| *i != app.selected)
+        .collect();
+    let n = collapsed.len();
+    let sel_pos = indices
+        .iter()
+        .position(|i| *i == app.selected)?
+        .min(n.saturating_sub(1));
+    // Title block cap: half the pane height; expanded
+    // keeps the rest (its header row included).
+    let cap = ((output.height / 2) as usize).max(1).min(n);
+    let (visible, more_count) = if n <= cap {
+        (n, 0)
+    } else {
+        // One block row is the "+N more" row itself.
+        (cap - 1, n - (cap - 1))
+    };
+    let start = sel_pos.saturating_sub(visible / 2).min(n - visible);
+    let row = |dy: u16| ratatui::layout::Rect {
+        x: output.x,
+        y: output.y + dy,
+        width: output.width,
+        height: 1,
+    };
+    let titles = collapsed[start..start + visible]
+        .iter()
+        .enumerate()
+        .map(|(i, idx)| (*idx, row(i as u16)))
+        .collect();
+    let block = visible + usize::from(more_count > 0);
+    let more = (more_count > 0).then(|| (row(visible as u16), more_count));
+    let expanded = (
+        app.selected,
+        ratatui::layout::Rect {
+            x: output.x,
+            y: output.y + block as u16,
+            width: output.width,
+            height: output.height - block as u16,
+        },
+    );
+    Some(StackLayout {
+        titles,
+        more,
+        expanded,
+    })
+}
+
+/// Toggle stack view (refs #351), returning status
+/// feedback. Defined edges: while zoomed, the toggle
+/// lands in stack (zoom off, stack on); a single pane is
+/// an honest no-op naming why; selection outside the tree
+/// names the route back instead of stacking a tree the
+/// typing target is not in.
+fn toggle_stack(app: &mut App, snap: &hc::Snapshot, prefix: &str) -> String {
+    let count = app.split.as_ref().map_or(1, |t| t.pane_count());
+    if count < 2 {
+        return format!(
+            "stack needs 2+ panes \u{2014} split first ({prefix} v / {prefix} -), nothing changed"
+        );
+    }
+    if stack_indices(app, snap).is_none() {
+        return format!(
+            "stack: select a split pane first (click / {prefix} hjkl) \u{2014} selection is outside this tab's {count}-pane tree"
+        );
+    }
+    if app.zoom.is_some() {
+        // Zoomed (any surface): land in stack.
+        app.zoom = None;
+        app.stack = true;
+        app.focus_pane = FocusPane::Pane;
+        return format!("stack view \u{2014} {prefix} j/k cycle, {prefix} Shift+s split view");
+    }
+    app.stack = !app.stack;
+    app.focus_pane = FocusPane::Pane;
+    if app.stack {
+        format!(
+            "stack view \u{2014} {prefix} j/k cycle, click a title, {prefix} Shift+s split view"
+        )
+    } else {
+        "split view \u{2014} exact split restored".into()
+    }
+}
+
+/// Cycle the expanded pane within the stack (refs #351),
+/// wrapping in tree order. Feedback names the new typing
+/// target; None when stack is not active.
+fn cycle_stack(app: &mut App, snap: &hc::Snapshot, forward: bool) -> Option<String> {
+    if !stack_active(app, snap) {
+        return None;
+    }
+    let indices = stack_indices(app, snap)?;
+    let pos = indices.iter().position(|i| *i == app.selected)?;
+    let n = indices.len();
+    let next = if forward {
+        (pos + 1) % n
+    } else {
+        (pos + n - 1) % n
+    };
+    app.selected = indices[next];
+    app.sidebar_scroll = None;
+    app.focus_pane = FocusPane::Pane;
+    let address = snap
+        .terminals
+        .get(app.selected)
+        .map(|t| t.address.clone())
+        .unwrap_or_default();
+    Some(format!(
+        "stack {}/{} \u{2014} {address} (typing here)",
+        next + 1,
+        n
+    ))
 }
 
 /// Spatial neighbor pane in the tree (#293): the pane
@@ -3537,6 +3740,19 @@ fn split_click_index(
     y: u16,
 ) -> Option<usize> {
     let output = geo.output?;
+    // Stack title rows (refs #351): clicking a title
+    // expands + focuses that pane (the Down handler
+    // selects it; the expanded pane below is the usual
+    // visible_panes hit).
+    if let Some(stack) = stack_layout(app, snap, output) {
+        if let Some((idx, _)) = stack
+            .titles
+            .iter()
+            .find(|(_, r)| x >= r.x && x < r.x + r.width && y == r.y)
+        {
+            return Some(*idx);
+        }
+    }
     let bordered = cfg.border_style.border_type().is_some();
     let panes = visible_panes(app, snap, output, bordered)?;
     panes
@@ -3577,16 +3793,7 @@ fn selected_pane_inner(
                 .map(|(_, rect)| rect)
         })
         .unwrap_or(output);
-    let inner = if bordered && area.width > 2 && area.height > 2 {
-        ratatui::layout::Rect {
-            x: area.x + 1,
-            y: area.y + 1,
-            width: area.width - 2,
-            height: area.height - 2,
-        }
-    } else {
-        area
-    };
+    let inner = pane_inner(area, geo.pane_area, bordered);
     (inner.width >= 10 && inner.height >= 3).then_some(inner)
 }
 
@@ -5023,16 +5230,11 @@ fn windowed_sidebar_rows(snap: &hc::Snapshot, app: &App, height: usize) -> Vec<S
     sidebar_window(&sidebar_rows(snap, app), app, height).to_vec()
 }
 
-/// Sidebar rows that fit: title/border row on top, plus the bottom
-/// border when bordered; vertical padding is zero (#108).
-fn sidebar_inner_height(geo: &Geometry, cfg: &config::Config) -> usize {
-    geo.sidebar.height.saturating_sub(
-        if cfg.border_style.border_type().is_some() {
-            2
-        } else {
-            1
-        },
-    ) as usize
+/// Sidebar rows that fit: title row on top only; the
+/// bottom row is reclaimed interior (#351), vertical
+/// padding is zero (#108).
+fn sidebar_inner_height(geo: &Geometry, _cfg: &config::Config) -> usize {
+    geo.sidebar.height.saturating_sub(1) as usize
 }
 
 /// What a sidebar click selected (#71).
@@ -5231,6 +5433,23 @@ fn selection_bounds(
     let inside = |r: ratatui::layout::Rect| {
         x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
     };
+    // Stack title / "+N more" rows (refs #351): a
+    // selection starting there clamps to that row — even
+    // Shift+drag never leaks into collapsed panes.
+    if geo.output.is_some_and(inside) {
+        let output = geo.output.unwrap();
+        if let Some(stack) = stack_layout(app, snap, output) {
+            let title_row = stack
+                .titles
+                .iter()
+                .map(|(_, r)| *r)
+                .chain(stack.more.map(|(r, _)| r))
+                .find(|r| inside(*r));
+            if let Some(r) = title_row {
+                return (r, false);
+            }
+        }
+    }
     let cross_pane = shift && geo.output.is_some_and(inside);
     let pane = if cross_pane {
         geo.output.unwrap()
@@ -5257,18 +5476,14 @@ fn selection_bounds(
     } else {
         return (geo.pane_area, false);
     };
-    let bounds =
-        if cfg.border_style.border_type().is_some() && pane.width > 2 && pane.height > 2 {
-            ratatui::layout::Rect {
-                x: pane.x + 1,
-                y: pane.y + 1,
-                width: pane.width - 2,
-                height: pane.height - 2,
-            }
-        } else {
-            pane
-        };
-    (bounds, cross_pane)
+    (
+        pane_inner(
+            pane,
+            geo.pane_area,
+            cfg.border_style.border_type().is_some(),
+        ),
+        cross_pane,
+    )
 }
 
 /// Pane interiors for cross-pane copy extraction (#350):
@@ -5284,21 +5499,12 @@ fn cross_pane_interiors(
         return Vec::new();
     };
     let bordered = cfg.border_style.border_type().is_some();
-    let inset = |r: ratatui::layout::Rect| {
-        if bordered && r.width > 2 && r.height > 2 {
-            ratatui::layout::Rect {
-                x: r.x + 1,
-                y: r.y + 1,
-                width: r.width - 2,
-                height: r.height - 2,
-            }
-        } else {
-            r
-        }
-    };
     match visible_panes(app, snap, output, bordered) {
-        Some(panes) => panes.iter().map(|(_, r)| inset(*r)).collect(),
-        None => vec![inset(output)],
+        Some(panes) => panes
+            .iter()
+            .map(|(_, r)| pane_inner(*r, geo.pane_area, bordered))
+            .collect(),
+        None => vec![pane_inner(output, geo.pane_area, bordered)],
     }
 }
 
@@ -6567,6 +6773,27 @@ fn split_refusal(
     if !tree.split(target, dir, "\u{0}new-pane") {
         return Some("split refused \u{2014} target pane not in this tab".into());
     }
+    // Stacked (refs #351): the new pane joins the tree
+    // expanded+focused, still stacked — its rendered size
+    // is the stack expanded rect (full width, height after
+    // the capped title block), not its split-tree rect, so
+    // the 8x4 tree check would refuse splits that render
+    // fine. Refuse only when the expanded pane itself
+    // would be unusable.
+    if app.stack && app.zoom.is_none() {
+        // Collapsed title rows only; expanded header is
+        // its title row (#351).
+        let n = tree.pane_count().saturating_sub(1);
+        let cap = ((output.height / 2) as usize).max(1).min(n);
+        let block = if n <= cap { n } else { cap };
+        let expanded_h = output.height.saturating_sub(block as u16);
+        if output.width < 8 || expanded_h < 4 {
+            return Some(format!(
+                "pane too small to split here \u{2014} stacked pane needs 8x4 cells; widen the terminal or close a pane ({prefix} x), nothing spawned"
+            ));
+        }
+        return None;
+    }
     if tree
         .rects(output, bordered)
         .iter()
@@ -6615,6 +6842,9 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         ChromeKind::SplitBelow(_) => "-",
         ChromeKind::ZoomPane(_) => {
             if ascii { "^" } else { "\u{2197}" }
+        }
+        ChromeKind::StackPane(_) => {
+            if ascii { "S" } else { "\u{25a4}" }
         }
         ChromeKind::ToggleSidebar => match (ascii, sidebar_visible) {
             (true, true) => "<",
@@ -6788,6 +7018,30 @@ fn chrome_targets(
                 );
                 x = x.saturating_sub(2);
             }
+            // Stack toggle (refs #351), left of the splits:
+            // acts on this pane (stacks with it expanded, or
+            // back to split view). Dim only when there is
+            // nothing to stack, with the honest reason.
+            let stackable = app
+                .split
+                .as_ref()
+                .is_some_and(|t| t.pane_count() >= 2 && t.contains(&address));
+            push!(
+                ChromeKind::StackPane(idx),
+                x,
+                y,
+                if app.stack && app.zoom.is_none() {
+                    "split view"
+                } else {
+                    "stack view"
+                },
+                if stackable {
+                    format!("{prefix} Shift+s")
+                } else {
+                    "stack needs 2+ panes \u{2014} split first".into()
+                },
+                stackable,
+            );
         }
     }
     // Mod pane header top-right: picker + close mod.
@@ -6917,6 +7171,26 @@ fn menu_items(
             format!("{prefix} z"),
             ChromeKind::ZoomPane(sel),
             true,
+        ),
+        (
+            if app.stack && app.zoom.is_none() {
+                "split view".into()
+            } else {
+                "stack view".into()
+            },
+            if app.split.as_ref().is_some_and(|t| {
+                t.pane_count() >= 2 && t.contains(&address)
+            }) {
+                format!("{prefix} Shift+s")
+            } else if app.split.as_ref().is_some_and(|t| t.pane_count() >= 2) {
+                "select a split pane first".into()
+            } else {
+                "stack needs 2+ panes".into()
+            },
+            ChromeKind::StackPane(sel),
+            app.split.as_ref().is_some_and(|t| {
+                t.pane_count() >= 2 && t.contains(&address)
+            }),
         ),
         (
             "close pane".into(),
@@ -7414,6 +7688,16 @@ fn help_sections(
                 g("z", "zoom focused surface (toggle)", &[
                     e("prefix+z", "z", "zoom focused surface (toggle)", "zoom_toggle"),
                 ]),
+                g(
+                    "Shift+s",
+                    "stack view over split tree (toggle; j/k cycle, click title)",
+                    &[e(
+                        "prefix+shift+s",
+                        "Shift+s",
+                        "stack view toggle",
+                        "stack_toggle",
+                    )],
+                ),
                 g("r / Ctrl+r", "refresh now / force redraw", &[
                     e("prefix+r", "r", "refresh now", "refresh"),
                     e("prefix+ctrl+r", "Ctrl+r", "force redraw", "redraw"),
@@ -7637,11 +7921,15 @@ fn draw_help(f: &mut Frame, cfg: &config::Config, lines: &[String], scroll: u16)
     );
 }
 
-/// Border sides for a pane rect inside `pane_area` (#314):
-/// a side flush with the far-left/far-right screen edge
-/// gets no vertical border line — content sits flush,
-/// saving the column; internal dividers keep theirs (and
-/// stay the resize handle). Top/bottom lines always stay.
+/// Border sides for a pane rect inside `pane_area`
+/// (#314/#351): a side flush with the far-left/far-right
+/// screen edge gets no vertical border line, and a bottom
+/// flush with the pane area's bottom gets no horizontal
+/// line either — space is expensive, so the row above the
+/// status bar (or the screen's bottom row) is usable
+/// interior, not a separator; status separation is by
+/// background/color/pill. Internal dividers keep theirs
+/// (and stay the resize handle); the top title line stays.
 fn outer_borders(
     rect: ratatui::layout::Rect,
     pane_area: ratatui::layout::Rect,
@@ -7653,7 +7941,36 @@ fn outer_borders(
     if rect.x + rect.width >= pane_area.x + pane_area.width {
         borders -= Borders::RIGHT;
     }
+    if rect.y + rect.height >= pane_area.y + pane_area.height {
+        borders -= Borders::BOTTOM;
+    }
     borders
+}
+
+/// Interior of a pane rect exactly as draw() renders it:
+/// insets only where a border line is actually drawn
+/// (outer_borders). Attach size, selection bounds, and
+/// the drawn grid must agree cell-for-cell, including the
+/// reclaimed bottom row (#351).
+fn pane_inner(
+    area: ratatui::layout::Rect,
+    pane_area: ratatui::layout::Rect,
+    bordered: bool,
+) -> ratatui::layout::Rect {
+    if !bordered || area.width == 0 || area.height == 0 {
+        return area;
+    }
+    let borders = outer_borders(area, pane_area);
+    let left = borders.contains(Borders::LEFT) as u16;
+    let right = borders.contains(Borders::RIGHT) as u16;
+    let top = borders.contains(Borders::TOP) as u16;
+    let bottom = borders.contains(Borders::BOTTOM) as u16;
+    ratatui::layout::Rect {
+        x: area.x + left,
+        y: area.y + top,
+        width: area.width.saturating_sub(left + right),
+        height: area.height.saturating_sub(top + bottom),
+    }
 }
 
 fn draw(
@@ -7716,8 +8033,9 @@ fn draw(
     // Rows + window computed once: draw, the title scroll
     // indicator, and (via windowed_sidebar_rows, same
     // start logic) click hit-testing all agree.
-    let sidebar_height =
-        cols[0].height.saturating_sub(if bordered { 2 } else { 1 }) as usize;
+    // Title row only: the bottom row is reclaimed
+    // interior (#351), bordered or not.
+    let sidebar_height = cols[0].height.saturating_sub(1) as usize;
     let all_sidebar_rows = sidebar_rows(snap, app);
     let sidebar_start =
         sidebar_window_start(&all_sidebar_rows, app, sidebar_height);
@@ -7927,6 +8245,112 @@ fn draw(
     // sharing the dock's border line. Drag that line (or
     // `{` / `}`) to resize the dock.
     if let Some(output_area) = geo.output {
+        // Stack title rows (refs #351): one line per pane
+        // in tree order on top, expanded pane below (the
+        // panes loop draws it via visible_panes). No extra
+        // border lines; internal divider columns are kept
+        // by insetting the text, outer edges stay flush.
+        if let Some(stack) = stack_layout(app, snap, output_area) {
+            let left_inset = if bordered && output_area.x > pane_area.x {
+                1
+            } else {
+                0
+            };
+            let right_inset =
+                if bordered && output_area.x + output_area.width < pane_area.x + pane_area.width {
+                    1
+                } else {
+                    0
+                };
+            let text_rect = |r: ratatui::layout::Rect| ratatui::layout::Rect {
+                x: r.x + left_inset,
+                width: r.width.saturating_sub(left_inset + right_inset),
+                ..r
+            };
+            for (idx, rect) in &stack.titles {
+                let rect = text_rect(*rect);
+                if rect.width < 4 {
+                    continue;
+                }
+                let term = snap.terminals.get(*idx);
+                let expanded = *idx == app.selected;
+                let marker = match (cfg.icons, expanded) {
+                    (config::IconSet::Unicode, true) => "\u{25be}",
+                    (config::IconSet::Unicode, false) => "\u{25b8}",
+                    (config::IconSet::Ascii, true) => "v",
+                    (config::IconSet::Ascii, false) => ">",
+                };
+                let kind = term
+                    .and_then(|t| status_kind(t.status.as_deref()))
+                    .unwrap_or(StatusKind::Unknown);
+                let base = if expanded {
+                    Style::default()
+                        .fg(color(&cfg.palette.accent))
+                        .bg(color(&cfg.palette.selection))
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(color(&cfg.palette.foreground))
+                        .bg(color(&cfg.palette.background))
+                };
+                // Icon+name first at any width: the name
+                // budget is what remains after marker+icon;
+                // status word and address join only whole.
+                let width = rect.width as usize;
+                let name_budget = width.saturating_sub(4);
+                let name = term.map_or_else(
+                    || "terminal".to_string(),
+                    |t| terminal_row_text(t, 1, name_budget),
+                );
+                let mut spans = vec![
+                    Span::styled(format!("{marker} "), base),
+                    {
+                        let mut sym = status_span(kind, cfg);
+                        sym.style = sym.style.bg(base.bg.unwrap());
+                        sym
+                    },
+                    Span::styled(format!(" {}", ellipsize(&name, name_budget)), base),
+                ];
+                let used: usize = spans.iter().map(|sp| display_width(&sp.content)).sum();
+                let word = status_word(kind);
+                if used + 1 + display_width(word) <= width {
+                    let mut w = Span::styled(format!(" {word}"), status_style(kind, cfg));
+                    w.style = w.style.bg(base.bg.unwrap());
+                    spans.push(w);
+                }
+                let used: usize = spans.iter().map(|sp| display_width(&sp.content)).sum();
+                if let Some(t) = term {
+                    let addr = format!(" \u{b7} {}", t.address);
+                    if !name.contains(&t.address) && used + display_width(&addr) <= width {
+                        spans.push(Span::styled(addr, base));
+                    }
+                }
+                let used: usize = spans.iter().map(|sp| display_width(&sp.content)).sum();
+                if used < width {
+                    spans.push(Span::styled(
+                        " ".repeat(width - used),
+                        Style::default().bg(base.bg.unwrap()),
+                    ));
+                }
+                f.render_widget(Paragraph::new(Line::from(spans)), rect);
+            }
+            if let Some((rect, hidden)) = stack.more {
+                let rect = text_rect(rect);
+                let text = format!(
+                    "  +{hidden} more \u{00b7} {} j/k cycles",
+                    prefix_label(&cfg.prefix)
+                );
+                f.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        ellipsize(&text, rect.width as usize),
+                        Style::default()
+                            .fg(color(&cfg.palette.dim))
+                            .bg(color(&cfg.palette.background)),
+                    ))),
+                    rect,
+                );
+            }
+        }
         // One terminal pane, or the tab's split tree
         // (#293): every leaf pane, input in the selected
         // one only. Typing target always visible (see
@@ -7981,14 +8405,14 @@ fn draw(
                 + display_width(&read_suffix)
                 + display_width(&scroll_suffix);
             // Reserve the top-right chrome icons (refs
-            // #301: | - maximize ×, compact drops maximize)
-            // so title/status never run under them.
+            // #301/#351: stack | - maximize ×, compact drops
+            // maximize) so title/status never run under them.
             let chrome_w = if cfg.click_bar == config::ClickBar::Off || area.width < 12 {
                 0
             } else if chrome_compact(cfg, f.area().width) || area.width < 18 {
-                6
-            } else {
                 8
+            } else {
+                10
             };
             let show_word = kind.is_some()
                 && display_width(label) + suffix_w + word_w + 4 + chrome_w
@@ -7998,8 +8422,55 @@ fn draw(
                 .saturating_sub(4)
                 .saturating_sub(chrome_w)
                 .saturating_sub(suffix_w);
-            let mut title_spans = vec![Span::raw(ellipsize(label, budget))];
-            if let Some(kind) = kind {
+            // Stack view (#351): the expanded pane's top
+            // border IS its title row — marker + status
+            // icon/color/word + name/address, named once,
+            // header icons on the same row. Don't show
+            // useless duplicated information.
+            let in_stack = is_selected && stack_active(app, snap);
+            let mut title_spans = if in_stack {
+                let marker = match cfg.icons {
+                    config::IconSet::Unicode => "\u{25be} ",
+                    config::IconSet::Ascii => "v ",
+                };
+                let name = term.map_or_else(
+                    || "terminal".to_string(),
+                    |t| terminal_row_text(t, 1, budget),
+                );
+                let mut spans = vec![
+                    Span::styled(
+                        marker,
+                        Style::default()
+                            .fg(color(&cfg.palette.accent))
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ];
+                if let Some(k) = kind {
+                    spans.push(status_span(k, cfg));
+                    spans.push(Span::raw(" "));
+                }
+                spans.push(Span::styled(
+                    ellipsize(&name, budget),
+                    Style::default()
+                        .fg(color(&cfg.palette.accent))
+                        .add_modifier(Modifier::BOLD),
+                ));
+                if let Some(k) = kind {
+                    spans.push(Span::styled(
+                        format!(" {}", status_word(k)),
+                        status_style(k, cfg),
+                    ));
+                }
+                if let Some(t) = term {
+                    if !name.contains(&t.address) {
+                        spans.push(Span::raw(format!(" \u{b7} {}", t.address)));
+                    }
+                }
+                spans
+            } else {
+                vec![Span::raw(ellipsize(label, budget))]
+            };
+            if let Some(kind) = kind.filter(|_| !in_stack) {
                 title_spans.push(Span::raw(" "));
                 title_spans.push(status_span(kind, cfg));
                 if show_word {
@@ -8198,6 +8669,7 @@ fn draw(
                     ChromeKind::SplitBeside(_)
                         | ChromeKind::SplitBelow(_)
                         | ChromeKind::ZoomPane(_)
+                        | ChromeKind::StackPane(_)
                         | ChromeKind::ClosePane(_)
                         | ChromeKind::CloseMod
                         | ChromeKind::ModPicker
@@ -8229,6 +8701,24 @@ fn draw(
             .map(|t| t.address.as_str());
         let (mode, hints): (String, String) = if app.zoom.is_some() {
             (mode_pill("Zoom", target), format!(" {pretty} z back "))
+        } else if stack_active(app, snap)
+            && !app.locked
+            && !app.prefix_pending
+            && app.picker.is_none()
+            && app.help.is_none()
+        {
+            // Stack pill (refs #351): mode + typing target,
+            // cycle/split routes named.
+            (
+                mode_pill("Stack", target),
+                if narrow {
+                    format!(" {pretty} j/k \u{00b7} Shift+s split ")
+                } else {
+                    format!(
+                        " {pretty} j/k cycle \u{00b7} click title \u{00b7} {pretty} Shift+s split view "
+                    )
+                },
+            )
         } else if app.locked && narrow {
             (mode_pill("Locked", target), " Ctrl+g unlock ".into())
         } else if app.prefix_pending && narrow {
@@ -9343,6 +9833,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         app.focus_pane = FocusPane::Pane;
                         pending_actions
                             .push_back(config::Action::ZoomToggle);
+                    }
+                    ChromeKind::StackPane(i) => {
+                        app.selected = i;
+                        app.sidebar_scroll = None;
+                        app.focus_pane = FocusPane::Pane;
+                        pending_actions
+                            .push_back(config::Action::StackToggle);
                     }
                     ChromeKind::ClosePane(i) => {
                         app.selected = i;
@@ -10567,13 +11064,36 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         _ => FocusDir::Right,
                                     };
                                     let was_zoomed = app.zoom.is_some();
+                                    // Stack view (refs #351):
+                                    // j/k cycle the expanded
+                                    // pane in tree order (wrap);
+                                    // h/l stay region focus, so
+                                    // they skip the spatial tree
+                                    // neighbor below.
+                                    let mut stack_msg = None;
+                                    if app.focused() && stack_active(&app, &snap) {
+                                        stack_msg = match dir {
+                                            FocusDir::Down => {
+                                                cycle_stack(&mut app, &snap, true)
+                                            }
+                                            FocusDir::Up => {
+                                                cycle_stack(&mut app, &snap, false)
+                                            }
+                                            FocusDir::Left | FocusDir::Right => None,
+                                        };
+                                        if stack_msg.is_some() {
+                                            refresh_output(&mut snap, app.selected);
+                                        }
+                                    }
+                                    let in_stack =
+                                        app.focused() && stack_active(&app, &snap);
                                     // Tree panes first (#293):
                                     // hjkl/arrows move selection
                                     // spatially across nested
                                     // panes (zoomed: switch the
                                     // zoomed pane in place).
-                                    let mut moved = false;
-                                    if app.focused() {
+                                    let mut moved = stack_msg.is_some();
+                                    if app.focused() && !in_stack {
                                         let frame = last_frame
                                             .as_ref()
                                             .map(|b| b.area)
@@ -10608,7 +11128,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             dock,
                                         );
                                     }
-                                    last_action = Some(if moved {
+                                    last_action = Some(if let Some(msg) = stack_msg {
+                                        msg
+                                    } else if moved {
                                         format!(
                                             "focus {}{}",
                                             app.focus_pane.label(),
@@ -10709,8 +11231,28 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 config::Action::ZoomToggle => {
                                     app.zoom = if app.zoom.is_some() { None } else { Some(app.focus_pane) };
                                     last_action = Some(if app.zoom.is_some() {
-                                        format!("zoom {} \u{2014} {} z back", app.focus_pane.label(), prefix_label(&args.cfg.prefix))
+                                        format!(
+                                            "zoom {} \u{2014} {} z back{}",
+                                            app.focus_pane.label(),
+                                            prefix_label(&args.cfg.prefix),
+                                            if app.stack { " to stack" } else { "" }
+                                        )
+                                    } else if stack_active(&app, &snap) {
+                                        "zoom off \u{00b7} stack view".into()
                                     } else { "zoom off".into() });
+                                }
+                                config::Action::StackToggle => {
+                                    // Stack view (refs #351):
+                                    // view-only toggle over
+                                    // this tab's split tree.
+                                    last_action = Some(toggle_stack(
+                                        &mut app,
+                                        &snap,
+                                        &prefix_label(&args.cfg.prefix),
+                                    ));
+                                    refresh_output(&mut snap, app.selected);
+                                    refresh_split_output(&mut snap, &app);
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::Menu => {
                                     // ≡ menu (refs #301):
@@ -11019,10 +11561,26 @@ report_issue_effects(&args, &snap),
                                             }
                                         }
                                         app.focus_pane = FocusPane::Pane;
+                                        // Down to one pane
+                                        // auto-exits stack
+                                        // (refs #351), said
+                                        // out loud.
+                                        let stack_off = app.stack
+                                            && app.split.is_none();
+                                        if stack_off {
+                                            app.stack = false;
+                                        }
                                         refresh_output(&mut snap, app.selected);
                                         refresh_split_output(&mut snap, &app);
                                         last_action = Some(format!(
-                                            "pane closed (terminal still running) \u{2014} {}",
+                                            "pane closed (terminal still running){} \u{2014} {}",
+                                            if stack_off {
+                                                " \u{00b7} stack off (one pane)"
+                                            } else if app.stack {
+                                                " \u{00b7} stacked"
+                                            } else {
+                                                ""
+                                            },
                                             app.tab_label()
                                         ));
                                     } else if app.close_tab(&snap) {
@@ -11155,8 +11713,13 @@ report_issue_effects(&args, &snap),
                                         // until a tree pane is
                                         // reselected.
                                         format!(
-                                            "{what}: {} (typing here)",
-                                            snap.terminals[idx].label
+                                            "{what}: {} (typing here{})",
+                                            snap.terminals[idx].label,
+                                            if app.stack && dir.is_some() {
+                                                " \u{00b7} stacked"
+                                            } else {
+                                                ""
+                                            }
                                         )
                                     };
                                     if let Some(msg) = refusal {
@@ -11959,6 +12522,7 @@ report_issue_effects(&args, &snap),
                                 if let ChromeKind::SplitBeside(i)
                                 | ChromeKind::SplitBelow(i)
                                 | ChromeKind::ZoomPane(i)
+                                | ChromeKind::StackPane(i)
                                 | ChromeKind::ClosePane(i) = target.kind
                                 {
                                     app.selected = i;
@@ -12108,11 +12672,31 @@ report_issue_effects(&args, &snap),
                                         &geo, &args.cfg, &app, &snap,
                                         mouse.column, mouse.row,
                                     ) {
-                                        // Click a split sub-pane:
-                                        // select + focus that terminal.
+                                        // Click a split sub-pane
+                                        // (or a stack title row,
+                                        // refs #351): select +
+                                        // focus that terminal.
+                                        let was_stack = stack_active(&app, &snap);
                                         app.selected = i;
                                         app.sidebar_scroll = None;
                                         app.focus_pane = FocusPane::Pane;
+                                        if was_stack {
+                                            if let Some(indices) =
+                                                stack_indices(&app, &snap)
+                                            {
+                                                if let Some(pos) = indices
+                                                    .iter()
+                                                    .position(|x| *x == i)
+                                                {
+                                                    last_action = Some(format!(
+                                                        "stack {}/{} \u{2014} {} (typing here)",
+                                                        pos + 1,
+                                                        indices.len(),
+                                                        snap.terminals[i].address
+                                                    ));
+                                                }
+                                            }
+                                        }
                                         refresh_output(&mut snap, app.selected);
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                     } else if let Some((pane, hit)) = pane_at(
@@ -12351,11 +12935,20 @@ report_issue_effects(&args, &snap),
                                         &geo, &args.cfg, &app, &snap,
                                         sel.anchor.0, sel.anchor.1,
                                     ) {
-                                        app.selected = i;
-                                        app.sidebar_scroll = None;
-                                        app.focus_pane = FocusPane::Pane;
-                                        refresh_output(&mut snap, app.selected);
-                                        watcher.set_data(herdr_data(&snap, &app, &args));
+                                        // Stack (refs #351): the
+                                        // Down press already
+                                        // expanded this title and
+                                        // the title window may
+                                        // have shifted; re-hit-
+                                        // testing on Up could
+                                        // select a different pane.
+                                        if !stack_active(&app, &snap) {
+                                            app.selected = i;
+                                            app.sidebar_scroll = None;
+                                            app.focus_pane = FocusPane::Pane;
+                                            refresh_output(&mut snap, app.selected);
+                                            watcher.set_data(herdr_data(&snap, &app, &args));
+                                        }
                                     } else if let Some((pane, _hit)) = pane_at(
                                         &geo,
                                         &args.cfg,
@@ -13011,12 +13604,10 @@ mod tests {
         let layout = LayoutState::from_cfg(&cfg);
         let frame = ratatui::layout::Rect::new(0, 0, 100, 24);
         let output = pane_geometry(frame, &cfg, &layout).output.unwrap();
-        let inset = |r: ratatui::layout::Rect| ratatui::layout::Rect {
-            x: r.x + 1,
-            y: r.y + 1,
-            width: r.width - 2,
-            height: r.height - 2,
-        };
+        // Drawn interior (#351): insets only where a
+        // border line is drawn; bottom row reclaimed.
+        let pane_area = pane_geometry(frame, &cfg, &layout).pane_area;
+        let inset = |r: ratatui::layout::Rect| pane_inner(r, pane_area, true);
         let app = App {
             selected: 2,
             focus_pane: FocusPane::Pane,
@@ -13052,11 +13643,329 @@ mod tests {
         let zoom_output = zoomed_geometry(frame, &cfg, &layout, FocusPane::Pane)
             .output
             .unwrap();
+        let zoom_area =
+            zoomed_geometry(frame, &cfg, &layout, FocusPane::Pane).pane_area;
         assert_eq!(
             selected_pane_inner(frame, &cfg, &layout, &zoomed, &snap),
-            Some(inset(zoom_output)),
-            "zoomed: zoom output"
+            Some(pane_inner(zoom_output, zoom_area, true)),
+            "zoomed: zoom output, bottom row reclaimed"
         );
+    }
+    #[test]
+    fn stack_view_toggle_cycle_geometry_351() {
+        // #351 option A: view-only stack over the existing
+        // split tree. Chord: prefix+shift+s, never prefix+s.
+        let none = std::collections::BTreeMap::new();
+        assert_eq!(
+            config::builtin_prefix_action(
+                &config::parse_chord("prefix+shift+s").unwrap(),
+                true,
+                &none
+            ),
+            Some(config::Action::StackToggle)
+        );
+        assert_eq!(
+            config::builtin_prefix_action(&config::parse_chord("prefix+s").unwrap(), true, &none),
+            None,
+            "prefix+s stays legacy settings"
+        );
+        assert_eq!(config::Action::StackToggle.name(), "stack_toggle");
+        assert_eq!(
+            config::action_for_command("stack_toggle"),
+            config::Action::StackToggle
+        );
+        // Remappable/disableable like other core actions.
+        let mut remap = std::collections::BTreeMap::new();
+        remap.insert("prefix+shift+s".to_string(), String::new());
+        assert_eq!(
+            config::builtin_prefix_action(
+                &config::parse_chord("prefix+shift+s").unwrap(),
+                true,
+                &remap
+            ),
+            None,
+            "disabled in keys.json"
+        );
+        remap.insert("prefix+shift+s".to_string(), "refresh".to_string());
+        assert_eq!(
+            config::builtin_prefix_action(
+                &config::parse_chord("prefix+shift+s").unwrap(),
+                true,
+                &remap
+            ),
+            Some(config::Action::Refresh)
+        );
+
+        let snap = hc::Snapshot {
+            source: "hc connected (test)".into(),
+            live: true,
+            terminals: (1..=10)
+                .map(|i| {
+                    let mut e = entry(&format!("t{i} shell"), &format!("t{i}"));
+                    e.status = Some("idle".into());
+                    e
+                })
+                .collect(),
+            machines: Vec::new(),
+            socket: None,
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        };
+        // Single pane: honest no-op naming why.
+        let mut single = App {
+            selected: 0,
+            focus_pane: FocusPane::Pane,
+            ..Default::default()
+        };
+        let msg = toggle_stack(&mut single, &snap, "Ctrl+B");
+        assert!(!single.stack && msg.contains("2+ panes"), "{msg}");
+
+        // Three panes, unequal weights: toggle on/off must
+        // restore the exact tree and rects.
+        let mut tree = PaneTree::leaf("t1");
+        tree.split("t1", SplitDir::Vertical, "t2");
+        tree.split("t2", SplitDir::Horizontal, "t3");
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 24);
+        let output = pane_geometry(frame, &cfg, &layout).output.unwrap();
+        let mut app = App {
+            selected: 1,
+            focus_pane: FocusPane::Pane,
+            split: Some(tree.clone()),
+            ..Default::default()
+        };
+        let split_rects = visible_panes(&app, &snap, output, true).unwrap();
+        let msg = toggle_stack(&mut app, &snap, "Ctrl+B");
+        assert!(app.stack && msg.contains("stack view"), "{msg}");
+        assert_eq!(app.split.as_ref().unwrap(), &tree, "tree untouched");
+        let stack = stack_layout(&app, &snap, output).unwrap();
+        assert_eq!(
+            stack.titles.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            vec![0, 2],
+            "collapsed titles in tree order; expanded header is its title row"
+        );
+        assert!(stack.more.is_none());
+        assert_eq!(stack.expanded.0, 1);
+        assert_eq!(stack.expanded.1.width, output.width, "full width");
+        assert_eq!(stack.expanded.1.y, output.y + 2, "below 2 collapsed titles");
+        assert_eq!(
+            visible_panes(&app, &snap, output, true).unwrap(),
+            vec![stack.expanded],
+            "only expanded is a pane rect"
+        );
+        // Attach claims exactly the expanded interior.
+        let e = stack.expanded.1;
+        assert_eq!(
+            selected_pane_inner(frame, &cfg, &layout, &app, &snap),
+            Some(ratatui::layout::Rect {
+                x: e.x + 1,
+                y: e.y + 1,
+                // Left divider only; right/bottom flush,
+                // bottom row reclaimed (#351).
+                width: e.width - 1,
+                height: e.height - 1,
+            })
+        );
+        // Title click hit + selection clamp to the title row.
+        let (tidx, trect) = stack.titles[1];
+        let geo = pane_geometry(frame, &cfg, &layout);
+        assert_eq!(
+            split_click_index(&geo, &cfg, &app, &snap, trect.x + 3, trect.y),
+            Some(tidx)
+        );
+        assert_eq!(
+            selection_bounds(&geo, &cfg, &app, &snap, trect.x + 3, trect.y, false),
+            (trect, false),
+            "selection never leaks from a title row"
+        );
+        // Cycle wraps both ways, naming the typing target.
+        let msg = cycle_stack(&mut app, &snap, true).unwrap();
+        assert_eq!(app.selected, 2);
+        assert!(msg.contains("stack 3/3") && msg.contains("t3"), "{msg}");
+        cycle_stack(&mut app, &snap, true);
+        assert_eq!(app.selected, 0, "wraps to first");
+        cycle_stack(&mut app, &snap, false);
+        assert_eq!(app.selected, 2, "wraps back to last");
+        app.selected = 1;
+        // Zoom from stack: full-screen, back to stack.
+        app.zoom = Some(FocusPane::Pane);
+        assert!(stack_layout(&app, &snap, output).is_none());
+        assert_eq!(visible_panes(&app, &snap, output, true), None);
+        app.zoom = None;
+        assert!(stack_active(&app, &snap), "z again returns to stack");
+        // Toggle while zoomed lands in stack (defined).
+        app.stack = false;
+        app.zoom = Some(FocusPane::Pane);
+        toggle_stack(&mut app, &snap, "Ctrl+B");
+        assert!(app.stack && app.zoom.is_none(), "zoomed toggle -> stack");
+        // Toggle off restores exact split rects/weights.
+        toggle_stack(&mut app, &snap, "Ctrl+B");
+        assert!(!app.stack);
+        assert_eq!(app.split.as_ref().unwrap(), &tree);
+        assert_eq!(
+            visible_panes(&app, &snap, output, true).unwrap(),
+            split_rects,
+            "exact split restored"
+        );
+        // Selection outside the tree: honest refusal.
+        app.selected = 5;
+        let msg = toggle_stack(&mut app, &snap, "Ctrl+B");
+        assert!(!app.stack && msg.contains("outside"), "{msg}");
+        app.selected = 1;
+
+        // Many panes: title block capped at half height,
+        // windowed around selected, honest +N more.
+        let mut big = PaneTree::leaf("t1");
+        for i in 2..=10 {
+            assert!(big.split(&format!("t{}", i - 1), SplitDir::Vertical, &format!("t{i}")));
+        }
+        let mut app = App {
+            selected: 7,
+            focus_pane: FocusPane::Pane,
+            split: Some(big),
+            stack: true,
+            ..Default::default()
+        };
+        let small = ratatui::layout::Rect::new(0, 0, 80, 12);
+        let stack = stack_layout(&app, &snap, small).unwrap();
+        assert_eq!(stack.titles.len(), 5, "cap 6 = 5 collapsed titles + more row");
+        assert_eq!(stack.more.map(|(_, n)| n), Some(4), "9 collapsed - 5 visible");
+        assert!(
+            stack.titles.iter().all(|(i, _)| *i != 7),
+            "expanded pane has no title row; its header names it"
+        );
+        assert_eq!(stack.expanded.1.height, 6, "expanded keeps half");
+        // Split while stacked: refusal uses stack geometry.
+        let narrow = ratatui::layout::Rect::new(0, 0, 30, 24);
+        assert!(
+            split_refusal(&app, "t8", SplitDir::Vertical, Some(narrow), true, "Ctrl+B").is_none(),
+            "stacked split renders expanded, not tree rect"
+        );
+        app.stack = false;
+        assert!(
+            split_refusal(&app, "t8", SplitDir::Vertical, Some(narrow), true, "Ctrl+B").is_some(),
+            "same split refused in split view at 30 cols"
+        );
+
+        // Closing the expanded pane expands a neighbor;
+        // stack follows the tab across tab switches.
+        let mut app = App {
+            selected: 1,
+            focus_pane: FocusPane::Pane,
+            split: Some(tree.clone()),
+            stack: true,
+            ..Default::default()
+        };
+        let mut t = app.split.take().unwrap();
+        let neighbor = t.remove("t2").unwrap();
+        app.split = Some(t);
+        app.selected = snap
+            .terminals
+            .iter()
+            .position(|x| x.address == neighbor)
+            .unwrap();
+        assert_eq!(
+            stack_layout(&app, &snap, output).unwrap().expanded.0,
+            app.selected,
+            "neighbor expanded after close"
+        );
+        app.tabs.push(TabState::new("two"));
+        assert!(app.switch_tab(1, &snap));
+        assert!(!app.stack, "other tab not stacked");
+        assert!(app.switch_tab(0, &snap));
+        assert!(app.stack, "stack follows its tab");
+
+        // Chrome: stack icon + menu entry, dim when single.
+        let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+        let st = targets
+            .iter()
+            .find(|t| t.kind == ChromeKind::StackPane(app.selected))
+            .expect("stack header icon");
+        assert!(st.enabled && st.glyph == "\u{25a4}", "{st:?}");
+        let items = menu_items(&cfg, &app, &snap, &layout);
+        assert!(
+            items.iter().any(|(label, _, k, e)| label == "split view"
+                && matches!(k, ChromeKind::StackPane(_))
+                && *e),
+            "menu offers split view while stacked"
+        );
+        let single_targets = chrome_targets(frame, &cfg, &single, &snap, &layout);
+        let st = single_targets
+            .iter()
+            .find(|t| matches!(t.kind, ChromeKind::StackPane(_)))
+            .expect("stack icon on single pane");
+        assert!(!st.enabled && st.hint.contains("2+ panes"), "{st:?}");
+        // Help names the chord + action.
+        let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
+        assert!(
+            help.contains("Shift+s") && help.contains("stack view"),
+            "{help}"
+        );
+
+        // Drawn frame at 60 cols: titles, pill, compact
+        // header icons, borderless outer edges.
+        let mut app = App {
+            selected: 1,
+            focus_pane: FocusPane::Pane,
+            split: Some(tree),
+            stack: true,
+            ..Default::default()
+        };
+        app.tabs[0].split = app.split.clone();
+        let mod_path =
+            std::env::temp_dir().join(format!("herdr-rtui-stack-test-{}.js", std::process::id()));
+        std::fs::write(&mod_path, r#"export default {"type":"text","text":"x"};"#).unwrap();
+        let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(60, 24)).unwrap();
+        let mut hitboxes = Vec::new();
+        term.draw(|f| {
+            draw(
+                f,
+                &snap,
+                &watcher,
+                &mut hitboxes,
+                None,
+                &app,
+                "events: live",
+                &cfg,
+                None,
+                &layout,
+                &mut overlay::OverlayStack::default(),
+                None,
+            );
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let rows: Vec<String> = (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let all = rows.join("\n");
+        assert!(
+            all.contains("\u{25b8}") && all.contains("\u{25be}"),
+            "title markers:\n{all}"
+        );
+        assert!(all.contains("Stack t2"), "stack pill:\n{all}");
+        assert!(all.contains("\u{25a4}"), "stack header icon:\n{all}");
+        let bottom = &rows[rows.len() - 2];
+        assert!(
+            !bottom.contains("\u{2500}\u{2500}\u{2500}")
+                && !bottom.contains("\u{2570}"),
+            "bottom row reclaimed, no border line above status: {bottom:?}"
+        );
+        for row in &rows[1..rows.len() - 1] {
+            let first = row.chars().next().unwrap_or(' ');
+            let last = row.chars().last().unwrap_or(' ');
+            assert!(
+                !"\u{2502}\u{256d}\u{2570}\u{251c}".contains(first),
+                "left outer edge borderless: {row:?}"
+            );
+            assert!(
+                !"\u{2502}\u{256e}\u{256f}\u{2524}".contains(last),
+                "right outer edge borderless: {row:?}"
+            );
+        }
     }
     #[test]
     fn pill_names_target_and_zoom_focus_never_invisible() {
@@ -14316,18 +15225,20 @@ mod tests {
         let app = App::default();
         let snap = hc::demo_snapshot("test");
         let (bounds, _) = selection_bounds(&geo, &cfg, &app, &snap, 5, 5, false);
-        assert_eq!(bounds.x, 1);
+        // Flush left edge is borderless (#314/#351):
+        // sidebar interior starts at column 0.
+        assert_eq!(bounds.x, 0);
         assert_eq!(bounds.x + bounds.width - 1, 26, "sidebar interior right edge");
         let sel = Selection { anchor: (5, 5), head: (90, 25), bounds: Some(bounds), terminal: false, cross_pane: false };
         let ((sx, sy), (ex, ey)) = sel.ordered();
         assert_eq!((sx, sy), (5, 5));
-        assert!(ex <= 26 && ey < geo.pane_area.y + geo.pane_area.height - 1, "clamped: {ex},{ey}");
-        assert_eq!(sel.row_range(10, 100), Some((1, 26)), "middle rows = pane interior");
+        assert!(ex <= 26 && ey < geo.pane_area.y + geo.pane_area.height, "clamped: {ex},{ey}");
+        assert_eq!(sel.row_range(10, 100), Some((0, 26)), "middle rows = pane interior");
         let buffer = ratatui::buffer::Buffer::with_lines(
             (0..30).map(|_| "x".repeat(100)).collect::<Vec<_>>(),
         );
         let text = selection_text(&buffer, &sel, None, None);
-        assert!(text.lines().all(|l| l.chars().count() <= 26), "{text}");
+        assert!(text.lines().all(|l| l.chars().count() <= 27), "{text}");
         // Drag starting in output pane clamps to its interior.
         let out = geo.output.unwrap();
         let (bounds, _) = selection_bounds(&geo, &cfg, &app, &snap, 60, out.y + 2, false);
@@ -14373,8 +15284,18 @@ mod tests {
                 ratatui::layout::Rect {
                     x: rect.x + 1,
                     y: rect.y + 1,
-                    width: rect.width - 2,
-                    height: rect.height - 2,
+                    width: rect.width
+                        - 1
+                        - u16::from(
+                            rect.x + rect.width
+                                < geo.pane_area.x + geo.pane_area.width
+                        ),
+                    height: rect.height
+                        - 1
+                        - u16::from(
+                            rect.y + rect.height
+                                < geo.pane_area.y + geo.pane_area.height
+                        ),
                 },
                 "bounds = starting sub-pane interior"
             );
@@ -14879,7 +15800,7 @@ mod tests {
             selection_bounds(&geo, &cfg, &app, &snap, 60, output.y + 2, true);
         assert!(cross, "shift in output = cross-pane");
         assert_eq!(bounds.x, output.x + 1);
-        assert_eq!(bounds.x + bounds.width, output.x + output.width - 1);
+        assert_eq!(bounds.x + bounds.width, output.x + output.width);
         let (_, cross) =
             selection_bounds(&geo, &cfg, &app, &snap, 60, output.y + 2, false);
         assert!(!cross, "plain press stays in starting pane");
@@ -15131,7 +16052,11 @@ mod tests {
         );
         assert!(!lines[0].contains("terminals"), "no label tabs: {}", lines[0]);
         assert!(lines[1].contains('┬'), "sidebar/terminal top junction: {}", lines[1]);
-        assert!(lines[28].contains('┴'), "bottom junction: {}", lines[28]);
+        // Borderless bottom edge (#351): no ┴ junction
+        // row; the sidebar divider continues into the
+        // reclaimed interior row above the status bar.
+        assert!(!lines[28].contains('┴'), "no bottom junction: {}", lines[28]);
+        assert!(lines[28].contains('│'), "divider continues: {}", lines[28]);
         // Docked mod: inner bordered panes share tee junctions.
         let docked = draw_text_layout(
             &cfg,
@@ -15170,7 +16095,7 @@ mod tests {
         assert!(lines[20].contains("not sent anywhere"), "last output: {}", lines[20]);
         assert!(lines[21].contains("demo$ ls"), "labelled demo prompt under output: {}", lines[21]);
         assert!(!lines[27].contains("$ ls"), "not at pane bottom: {}", lines[27]);
-        assert!(lines[28].contains('┴'), "pane bottom border: {}", lines[28]);
+        assert!(!lines[28].contains('┴'), "borderless bottom (#351): {}", lines[28]);
         // Empty input: normal shell PS1 + cursor, no
         // placeholder text (#96).
         let app = App { selected: 0, focus_pane: FocusPane::Pane, input: String::new(), input_cursor: 0, split: None, ..Default::default() };
@@ -16200,17 +17125,33 @@ mod tests {
 
     #[test]
     fn outer_borders_only_internal_dividers() {
-        // #314: far-left/far-right flush panes omit that
-        // vertical side; internal split leaves keep both.
+        // #314/#351: far-left/far-right/bottom flush panes
+        // omit that side (space is expensive; the bottom
+        // row above the status bar is interior); internal
+        // split leaves keep their dividers.
         let area = ratatui::layout::Rect { x: 0, y: 1, width: 100, height: 20 };
         let r = |x, w| ratatui::layout::Rect { x, y: 1, width: w, height: 20 };
-        assert_eq!(outer_borders(r(0, 22), area), Borders::ALL - Borders::LEFT);
-        assert_eq!(outer_borders(r(60, 40), area), Borders::ALL - Borders::RIGHT);
-        assert_eq!(outer_borders(r(22, 38), area), Borders::ALL);
         assert_eq!(
-            outer_borders(r(0, 100), area),
-            Borders::TOP | Borders::BOTTOM
+            outer_borders(r(0, 22), area),
+            Borders::ALL - Borders::LEFT - Borders::BOTTOM
         );
+        assert_eq!(
+            outer_borders(r(60, 40), area),
+            Borders::ALL - Borders::RIGHT - Borders::BOTTOM
+        );
+        // Internal leaf not touching the bottom: all sides.
+        let leaf = ratatui::layout::Rect { x: 22, y: 1, width: 38, height: 10 };
+        assert_eq!(outer_borders(leaf, area), Borders::ALL);
+        // Full-area pane: top title line only.
+        assert_eq!(outer_borders(r(0, 100), area), Borders::TOP);
+        // pane_inner matches the drawn interior: bottom
+        // row reclaimed, flush sides not inset.
+        let inner = pane_inner(r(22, 78), area, true);
+        assert_eq!(
+            inner,
+            ratatui::layout::Rect { x: 23, y: 2, width: 77, height: 19 }
+        );
+        assert_eq!(pane_inner(r(0, 100), area, false), r(0, 100));
     }
 
     #[test]
