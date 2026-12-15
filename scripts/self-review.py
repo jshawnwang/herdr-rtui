@@ -360,6 +360,15 @@ def check_frame_nonsense(snap, label):
         report("FAIL", f"frame/spaces-machines[{label}]",
                "left sidebar order wrong or terminals section back")
 
+    # Sidebar space fold marker (refs #311): expanded
+    # spaces show \u25be before the status symbol.
+    if "\u25be" in snap and "herdr-rtui (2)" in snap:
+        report("PASS", f"frame/space-fold-marker[{label}]",
+               "expanded space shows fold marker + count")
+    else:
+        report("FAIL", f"frame/space-fold-marker[{label}]",
+               "space fold marker missing from sidebar")
+
     interior = [l for l in lines if l.startswith("│")]
     blank = [l for l in interior
              if re.fullmatch(r"[│\s┬┴├┤─╭╮╰╯]*", l)]
@@ -480,7 +489,7 @@ MOD_MARKERS = {
     # before) the current release, so the current button is
     # not necessarily the `>` one. Update markers at each
     # release prep.
-    "changelog": ["[ > Unreleased ]", "[ 0.2.9 (current) ]", "[ 0.2.8 ]", "== Changed =="],  # first Unreleased section in snapshot viewport
+    "changelog": ["[ > Unreleased ]", "[ 0.2.9 (current) ]", "[ 0.2.8 ]", "== Added =="],  # first Unreleased section in snapshot viewport
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
     "example-async": ["clock:", "ticks:", "t3 shell"],
@@ -490,7 +499,7 @@ MOD_MARKERS = {
     "example-canvas": ["canvas scene", "line/circle/rect/points", "ticks"],
     # Killer demo (#292): first frame is the emulated title
     # screen (pre-run at load), attract on, joypad visible.
-    "gameboy": ["gameboy demo", "Tobu", "attract", "[ Start ]", "booting"],
+    "gameboy": ["gameboy demo", "Libbet", "attract", "[ Start ]", "booting"],
     "example-paint": ["paint scene", "PathBuilder + paint_path", "ticks", "[ Close ]"],
     "herdr-cm": ["herdr-cm", "codemode mod", "Run example script"],
     "paint-clock": ["paint clock", "PathBuilder clock", "ticks", "[ Close ]"],
