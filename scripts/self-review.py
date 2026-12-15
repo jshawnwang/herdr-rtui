@@ -206,13 +206,16 @@ def check_demo_labelled(binary, outdir):
         "chmod +x /tmp/bin/herdr-rtui-real /tmp/bin/hc "
         "/work/herdr-rtui /work/hc",
         "cp -r /work/mods/braille-clock /work/mods/paint-clock "
+        "/work/mods/gameboy "
         "/tmp/bin/mods/",
         "[ -x /work/herdr-rtui ]",
         "mods/braille-clock",
         "herdr-rtui --list-mods",
         "./herdr-rtui --version",
-        "two clock examples are included, side by side: "
-        "braille-clock + paint-clock",
+        "two clock examples side by side: "
+        "braille-clock + paint-clock, plus the gameboy "
+        "killer demo",
+        "mods.gameboy=gameboy",
     ) if n not in try_html]
     # Two clock examples sit side by side in gallery + mods
     # README (owner: keep both clocks, put them closer).
