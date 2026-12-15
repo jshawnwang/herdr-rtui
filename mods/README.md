@@ -2,7 +2,7 @@
 
 Small, runnable mods showing one idea each, plus six layout
 presets (`layout-*`, paired with `layouts/<name>.json`).
-34 mods in all (33 runnable + the `example-convert` fixture).
+35 mods in all (34 runnable + the `example-convert` fixture).
 
 The **herdr-app** column says whether the mod, as written,
 also installs in herdr-app (copy the directory to
@@ -49,6 +49,7 @@ Edit a mod file while herdr-rtui runs and it hot-reloads.
 | [example](example/mod.js) | The tour: imports, `terminals()`, clickable buttons, list — type in the host terminal pane below | no (rtui-only) | `--mod mods/example/mod.js` |
 | [braille-clock](braille-clock/mod.js) | Analog clock in a floating window overlay (#192): braille face + digital time, render function, `setInterval`; drag title bar, × closes, kept across restarts; renamed from `example-clock`, old name still works as an alias | no (rtui-only) | `--mod mods/braille-clock/mod.js` |
 | [paint-clock](paint-clock/mod.js) | Analog clock written the herdr-app way (`PathBuilder` + `window.paint_path`, per-hand colors + digital time): installs in both herdr-app (copy to `~/.config/herdr-app/mods/paint-clock/`, rename `mod.js` to `main.js`) and herdr-rtui (braille letterbox approximation) — the second clock version next to `braille-clock`'s text-braille overlay | yes\* | `--mod mods/paint-clock/mod.js` |
+| [gameboy](gameboy/mod.js) | Killer demo, just for fun: a real Game Boy game (Tobu Tobu Girl homebrew, MIT/CC BY, ROM embedded) running in braille `canvas()` cells — vendored JS core (roblouie/gameboy-emulator, ISC, `gameboy/vendor/`), slow-motion attract mode (JS core in QuickJS, header shows ms/frame; not realtime), clickable joypad + prefix hotkeys (tap = short press; no plain-key delivery to mods yet). Not an emulator product: no ROM loading, sound, or saves | no (rtui-only) | `--mod mods/gameboy/mod.js` |
 | [example-canvas](example-canvas/mod.js) | Canvas shapes: `canvas()` line/circle/rect/points in braille, per-shape color (rtui extension, not GPUI API) — the beautiful path: declarative, finer control in cells | no (rtui-only) | `--mod mods/example-canvas/mod.js` |
 | [example-paint](example-paint/mod.js) | GPUI painting: `PathBuilder` fill/stroke + `window.paint_path` auto-routed to braille — the convenient path: upstream-shaped, herdr-app mods port unchanged | yes\* | `--mod mods/example-paint/mod.js` |
 | [herdr-cm](herdr-cm/mod.js) | Codemode-style orchestration mod: job panel, plain live/demo + config status, example script via restricted `tools` object on the vendored pi-codemode runner; same package intended for herdr-app (rename `mod.js` to `main.js`), spawn/wait/inspect via typed `hc` binding and `tools.llm.*` via typed `herdr.llmComplete` when live/configured, see `docs/herdr-cm.md` | partial | `--mod mods/herdr-cm/mod.js` |
