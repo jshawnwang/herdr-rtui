@@ -11,10 +11,14 @@ plus binaries the user drops into `~/bin` themselves.
 
 ## Slice 2: local hc bundled, rtui connects live (#309)
 
-- `hc` (herdr-core) ships in the APK as `libhc.so`: the official
-  linux-aarch64 **statically linked** binary (pinned 0.1.23, tarball
-  + binary sha256 verified in CI by `scripts/fetch-hc.sh`, ELF gate:
-  aarch64, no interpreter, no dynamic deps). No hardcoded app paths —
+- `hc` (herdr-core) ships in the APK as `libhc.so`: our fork-built
+  linux-aarch64 **statically linked** binary (jshawnwang/herdr-core
+  rolling `dev` prerelease, fork commit `15ab0ff`, binary reports
+  upstream base `hc 0.1.23`; tarball + binary sha256 pinned and
+  verified in CI by `scripts/fetch-hc.sh`, ELF gate: aarch64, no
+  interpreter, no dynamic deps). The fork binary is larger than
+  the official 0.1.23 one (20.6 MB vs 7.3 MB; upstream master grew
+  since the release), so the APK grows with it. No hardcoded app paths —
   HOME / `XDG_*` / `HC_SOCKET` env points it at app-private storage,
   so the same file also runs in Termux (below).
 - On launch the app auto-starts the local core with a BusyBox ash
@@ -123,11 +127,14 @@ gradle -p android assembleDebug
   `android/scripts/build-busybox.sh` in this repository — that script
   is the complete build recipe.
 - herdr-core (`hc`): Apache-2.0, shipped unmodified as a separate
-  binary (`libhc.so`), never linked into herdr-rtui. Pinned official
-  0.1.23 linux-aarch64 release tarball (sha256
-  `7ea2d4a3ed1d5b8b93331f72666aabf6e219dc73c1791a84ab4ff4a6ef93483d`,
+  binary (`libhc.so`), never linked into herdr-rtui. Pinned
+  fork-built linux-aarch64 tarball from jshawnwang/herdr-core
+  `dev` prerelease at fork commit
+  `15ab0fffc43eb853ab0876f4ddb69259ba3863cd` (base `hc 0.1.23`,
+  tarball sha256
+  `7f348a32815e9aad9c97b8ec472bb1e7dd7f96937193e1d56af7b551a2b95126`,
   binary sha256
-  `87417ce9148f3d6fe9e9da0db11e8f43281d5b4e7ec499cb23a940b16d203054`)
+  `db26525a4f0d6731972fce4368ebbcf344d7b56a9f454c53cc5a60bd886627de`)
   fetched by `android/scripts/fetch-hc.sh`; its `LICENSE` +
   `THIRD-PARTY-NOTICES` ship in the APK assets under `herdr-core/`
   and in the standalone artifact.

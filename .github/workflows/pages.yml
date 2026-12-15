@@ -67,11 +67,15 @@ jobs:
           ver=$(tar -tzf _site/try/herdr-rtui-aarch64-musl.tar.gz | head -1 | sed -E 's#^herdr-rtui-v([0-9][^/]*)-aarch64-unknown-linux-musl/.*#\1#')
           echo "herdr-rtui ${ver} — ${src}" > _site/try/version.txt
           cat _site/try/version.txt
-          # Real herdr-core (hc) aarch64 static, sha256-verified vs upstream manifest
-          curl -s https://releases.herdr.dev/core/latest.json -o /tmp/hc-manifest.json
-          hc_url=$(python3 -c "import json;print(json.load(open('/tmp/hc-manifest.json'))['targets']['linux-aarch64']['url'])")
-          hc_sha=$(python3 -c "import json;print(json.load(open('/tmp/hc-manifest.json'))['targets']['linux-aarch64']['sha256'])")
-          curl -fsSL "$hc_url" -o _site/try/herdr-core-linux-aarch64.tar.gz
+          # Real herdr-core (hc) aarch64 static from our fork
+          # (jshawnwang/herdr-core rolling dev prerelease), pinned
+          # by fork commit + sha256, fail closed. Keep the pin in
+          # sync with android/scripts/fetch-hc.sh: same binary in
+          # the APK, Termux artifact, and this try page.
+          hc_fork_commit="15ab0fffc43eb853ab0876f4ddb69259ba3863cd"
+          hc_sha="7f348a32815e9aad9c97b8ec472bb1e7dd7f96937193e1d56af7b551a2b95126"
+          echo "fork hc commit $hc_fork_commit"
+          curl -fsSL "https://github.com/jshawnwang/herdr-core/releases/download/dev/herdr-core-linux-aarch64.tar.gz" -o _site/try/herdr-core-linux-aarch64.tar.gz
           echo "$hc_sha  _site/try/herdr-core-linux-aarch64.tar.gz" | sha256sum -c -
           # Alpine/Debian distro images for the try-page picker (#205).
           # Same-origin so the browser can Range-read them lazily
