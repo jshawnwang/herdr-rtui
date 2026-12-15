@@ -1,0 +1,41 @@
+0002 — framebuffer without DOM ImageData (local-only)
+
+Why: upstream EnhancedImageData extends the DOM ImageData
+class, which QuickJS does not provide.
+
+What: same class name and shape the GPU uses (width, height,
+data RGBA bytes, setPixel), backed by a plain
+Uint8ClampedArray. The mod reads the red channel as shade
+(core grays 255/192/96/0). Nothing else changes.
+
+Apply to emulator/src/helpers/enhanced-image-data.ts
+(replaces the file):
+
+--- a/emulator/src/helpers/enhanced-image-data.ts
++++ b/emulator/src/helpers/enhanced-image-data.ts
+@@ -1,4 +1,17 @@
+-export class EnhancedImageData extends ImageData {
++// herdr-rtui patch 0002 (see ../../patches/): upstream
++// extends the DOM ImageData class, which QuickJS does not
++// provide. Same shape the GPU uses: width, height, data
++// (RGBA bytes), setPixel. Nothing else changes.
++export class EnhancedImageData {
++  width: number;
++  height: number;
++  data: Uint8ClampedArray;
++
++  constructor(width: number, height: number) {
++    this.width = width;
++    this.height = height;
++    this.data = new Uint8ClampedArray(width * height * 4);
++  }
+ 
+   setPixel(x: number, y: number, red: number, green: number, blue: number, alpha: number = 255) {
+     const pixelStart = (y * this.width * 4) + (x * 4);
+@@ -7,4 +20,4 @@
+     this.data[pixelStart + 2] = blue;
+     this.data[pixelStart + 3] = alpha;
+   }
+-}
+\ No newline at end of file
++}

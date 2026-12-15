@@ -10,12 +10,19 @@ and the 100x30 text frame is drawn to assets/gallery/<name>.png
 with Pillow (pip install pillow). Re-run after changing a mod so
 the gallery previews stay honest.
 
+Exception: gameboy (#292) boots in slow-motion, so its first
+snapshot frame is a blank boot screen. Its preview is a real
+PTY capture at 100x30 after attract reaches gameplay, parsed
+with pyte (pip install pyte); the gallery card labels it as
+such. Without pyte it falls back to the snapshot frame.
+
 Usage: python3 scripts/gallery-previews.py [path-to-herdr-rtui]
 Default binary: target/debug/herdr-rtui
 """
 import os
 import subprocess
 import sys
+import time
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -60,7 +67,7 @@ def mod_paths():
     return out
 
 
-def colorize(line):
+def colorize(line, name=""):
     segs, i = [], 0
     while i < len(line):
         hit = next(((w, c) for w, c in WORDS
@@ -68,6 +75,15 @@ def colorize(line):
         if hit:
             segs.append(hit)
             i += len(hit[0])
+        elif name == "gameboy" and 0x2800 <= ord(line[i]) <= 0x28FF:
+            # Text capture loses cell colors; draw the game
+            # screen dots in bright DMG green so the title
+            # reads in the preview PNG.
+            j = i
+            while j < len(line) and 0x2800 <= ord(line[j]) <= 0x28FF:
+                j += 1
+            segs.append((line[i:j], (207, 224, 138)))
+            i = j
         elif line[i] in BOX:
             j = i
             while j < len(line) and line[j] in BOX:
@@ -86,6 +102,63 @@ def colorize(line):
             segs.append((line[i:j], FG))
             i = j
     return segs
+
+
+def pty_capture_lines(binary, rel, cols=100, rows=30, wait_s=240.0):
+    """Real PTY run, screen text after wait_s (gameboy preview).
+
+    Returns list of lines, or None when pyte is unavailable.
+    Demo data only, no config, prefix+q to quit.
+    """
+    try:
+        import pyte
+    except ImportError:
+        return None
+    import fcntl
+    import pty
+    import select
+    import struct
+    import termios
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ,
+                struct.pack("HHHH", rows, cols, 0, 0))
+    env = dict(os.environ, TERM="xterm-256color",
+               COLUMNS=str(cols), LINES=str(rows))
+    proc = subprocess.Popen(
+        [binary, "--demo", "--no-config", "--mod", rel],
+        cwd=ROOT, stdin=slave, stdout=slave, stderr=slave,
+        env=env, close_fds=True)
+    os.close(slave)
+    screen = pyte.Screen(cols, rows)
+    stream = pyte.ByteStream(screen)
+    deadline = time.monotonic() + wait_s
+    try:
+        while time.monotonic() < deadline:
+            # Stop once attract is past boot and the screen
+            # has real braille content (slow-motion boot
+            # time varies with host load).
+            lines = screen.display
+            header = next((l for l in lines if "gameboy demo" in l), "")
+            braille = sum(1 for l in lines for c in l
+                          if 0x2800 < ord(c) <= 0x28FF)
+            if "booting" not in header and braille > 300:
+                break
+            r, _, _ = select.select([master], [], [], 0.2)
+            if master in r:
+                try:
+                    data = os.read(master, 65536)
+                except OSError:
+                    break
+                if not data:
+                    break
+                stream.feed(data)
+        os.write(master, b"\x02q")
+        proc.wait(timeout=5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        os.close(master)
+    return [line.rstrip() for line in screen.display]
 
 
 def main():
@@ -110,6 +183,15 @@ def main():
             failed.append(name)
             continue
         lines = run.stdout.rstrip("\n").split("\n")
+        if name == "gameboy":
+            captured = pty_capture_lines(BIN, rel)
+            if captured:
+                lines = captured
+                print("gameboy: PTY attract capture (not first-frame "
+                      "snapshot; slow-motion boot, see gallery card)")
+            else:
+                print("gameboy: pyte missing, snapshot fallback "
+                      "(blank boot screen)")
         cols = max(len(line) for line in lines)
         pad = 6  # tight frame, Zellij-like: minimal outer margin
         img = Image.new("RGB", (int(cols * cw) + pad * 2,
@@ -119,7 +201,7 @@ def main():
                                radius=12, outline=(38, 50, 77), width=2)
         for row, line in enumerate(lines):
             x, y = pad, pad + row * ch
-            for text, color in colorize(line):
+            for text, color in colorize(line, name):
                 for glyph in text:
                     f = (braille_font if braille_font
                          and 0x2800 <= ord(glyph) <= 0x28FF else font)

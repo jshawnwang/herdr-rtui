@@ -73,7 +73,7 @@ changelog 檢視器、每個 space 的識別色（依名稱決定、固定不變
 `○` idle/demo；字型缺字形時可用 `"icons": "ascii"`）、
 分頁列上預設的 **[ Report issue ]** 按鈕（100 欄以下顯示 `[report]`）
 （另有 `Ctrl+B i` 與 `--report-issue` 診斷資訊 + 預填好的
-issue URL，不必載入 mod），以及 34 個內建 mods（33 個可執行 + converter fixture；可從
+issue URL，不必載入 mod），以及 35 個內建 mods（34 個可執行 + converter fixture；可從
 小巧的 `example-button` / `example-toggle` /
 `example-progress` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
