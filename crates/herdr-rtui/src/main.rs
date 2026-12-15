@@ -4615,10 +4615,16 @@ fn pane_at(
 
 /// Interior rect of the pane containing (x, y), for clamping
 /// a mouse selection to its starting pane (#60). Borders are
-/// excluded; tab/status bars clamp to their own row.
+/// excluded; tab/status bars clamp to their own row. Inside
+/// the terminal output area the starting pane is the split
+/// sub-pane under the press (#304), resolved with the same
+/// rects click-to-focus uses — later panes win shared border
+/// lines, so a border press selects the pane a click focuses.
 fn selection_bounds(
     geo: &Geometry,
     cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
     x: u16,
     y: u16,
 ) -> ratatui::layout::Rect {
@@ -4626,7 +4632,17 @@ fn selection_bounds(
         x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
     };
     let pane = if geo.output.is_some_and(inside) {
-        geo.output.unwrap()
+        let output = geo.output.unwrap();
+        let bordered = cfg.border_style.border_type().is_some();
+        visible_panes(app, snap, output, bordered)
+            .and_then(|panes| {
+                panes
+                    .iter()
+                    .rev()
+                    .find(|(_, r)| inside(*r))
+                    .map(|(_, r)| *r)
+            })
+            .unwrap_or(output)
     } else if geo.main.width > 0 && inside(geo.main) {
         geo.main
     } else if cfg.sidebar_visible && inside(geo.sidebar) {
@@ -10251,11 +10267,23 @@ report_issue_effects(&args, &snap),
                                         }
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                     }
+                                    // Bounds from the drawn geometry:
+                                    // zoomed, the visible pane fills
+                                    // the frame, so unzoomed rects
+                                    // would clamp to a pane that is
+                                    // not on screen (#304).
+                                    let sel_geo = match app.zoom {
+                                        Some(z) => zoomed_geometry(
+                                            frame, &args.cfg, &layout, z,
+                                        ),
+                                        None => geo,
+                                    };
                                     selection = Some(Selection {
                                         anchor: (mouse.column, mouse.row),
                                         head: (mouse.column, mouse.row),
                                         bounds: Some(selection_bounds(
-                                            &geo, &args.cfg, mouse.column, mouse.row,
+                                            &sel_geo, &args.cfg, &app, &snap,
+                                            mouse.column, mouse.row,
                                         )),
                                     });
                                 }
@@ -12022,7 +12050,9 @@ mod tests {
         let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
         let layout = LayoutState { sidebar_width: 28, mod_dock: ModDock::Bottom, mod_size: 14, mod_name: Some("example-monitor".into()) };
         let geo = pane_geometry(frame, &cfg, &layout);
-        let bounds = selection_bounds(&geo, &cfg, 5, 5);
+        let app = App::default();
+        let snap = hc::demo_snapshot("test");
+        let bounds = selection_bounds(&geo, &cfg, &app, &snap, 5, 5);
         assert_eq!(bounds.x, 1);
         assert_eq!(bounds.x + bounds.width - 1, 26, "sidebar interior right edge");
         let sel = Selection { anchor: (5, 5), head: (90, 25), bounds: Some(bounds) };
@@ -12037,12 +12067,74 @@ mod tests {
         assert!(text.lines().all(|l| l.chars().count() <= 26), "{text}");
         // Drag starting in output pane clamps to its interior.
         let out = geo.output.unwrap();
-        let bounds = selection_bounds(&geo, &cfg, 60, out.y + 2);
+        let bounds = selection_bounds(&geo, &cfg, &app, &snap, 60, out.y + 2);
         assert_eq!(bounds.x, geo.main.x + 1);
         assert_eq!(bounds.y, out.y + 1);
         let sel = Selection { anchor: (60, out.y + 2), head: (0, 0), bounds: Some(bounds) };
         let ((sx, sy), _) = sel.ordered();
         assert_eq!((sx, sy), (bounds.x, bounds.y), "clamped up-left to interior");
+    }
+
+    #[test]
+    fn selection_clamped_to_starting_split_pane() {
+        // #304: with a split tree, drag from one sub-pane
+        // across the shared border must not highlight or
+        // copy the neighboring pane. Nested tree: t1 beside
+        // (t2 above t3).
+        let cfg = config::Config::default();
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let layout = LayoutState { sidebar_width: 22, mod_dock: ModDock::None, mod_size: 0, mod_name: None };
+        let geo = pane_geometry(frame, &cfg, &layout);
+        let output = geo.output.unwrap();
+        let snap = hc::demo_snapshot("test");
+        let mut tree = PaneTree::pair("t1", SplitDir::Vertical, "t2");
+        assert!(tree.split("t2", SplitDir::Horizontal, "t3"));
+        let app = App {
+            selected: 0,
+            focus_pane: FocusPane::Pane,
+            split: Some(tree),
+            ..Default::default()
+        };
+        let panes = visible_panes(&app, &snap, output, true).unwrap();
+        assert_eq!(panes.len(), 3);
+        let buffer = ratatui::buffer::Buffer::with_lines(
+            (0..30).map(|_| "x".repeat(100)).collect::<Vec<_>>(),
+        );
+        for (_, rect) in &panes {
+            // Press inside this sub-pane, drag to both far
+            // corners: selection stays in its interior.
+            let (px, py) = (rect.x + 2, rect.y + 2);
+            let bounds = selection_bounds(&geo, &cfg, &app, &snap, px, py);
+            assert_eq!(
+                bounds,
+                ratatui::layout::Rect {
+                    x: rect.x + 1,
+                    y: rect.y + 1,
+                    width: rect.width - 2,
+                    height: rect.height - 2,
+                },
+                "bounds = starting sub-pane interior"
+            );
+            for head in [(0, 0), (99, 29)] {
+                let sel = Selection { anchor: (px, py), head, bounds: Some(bounds) };
+                let ((sx, sy), (ex, ey)) = sel.ordered();
+                assert!(sx >= bounds.x && ex < bounds.x + bounds.width, "x clamped {sx}..{ex}");
+                assert!(sy >= bounds.y && ey < bounds.y + bounds.height, "y clamped {sy}..{ey}");
+                let text = selection_text(&buffer, &sel);
+                assert!(
+                    text.lines().all(|l| l.chars().count() <= bounds.width as usize),
+                    "copied text stays in pane: {text}"
+                );
+            }
+        }
+        // Shared border press: later pane wins, matching the
+        // pane a click there focuses.
+        let right = panes[1].1;
+        let (bx, by) = (right.x, right.y + 2);
+        assert_eq!(split_click_index(&geo, &cfg, &app, &snap, bx, by), Some(panes[1].0));
+        let bounds = selection_bounds(&geo, &cfg, &app, &snap, bx, by);
+        assert_eq!(bounds.x, right.x + 1, "border press selects the click pane");
+        assert_eq!(bounds.y, right.y + 1);
     }
 
     #[test]
