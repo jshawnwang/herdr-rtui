@@ -18,6 +18,7 @@
     "braille-clock": 32
   },
   "icons": "unicode",
+  "click_bar": "full",
   "padding": 0,
   "prefix": "ctrl+b",
   "session": "default",
