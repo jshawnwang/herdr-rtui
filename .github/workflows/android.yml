@@ -1,7 +1,9 @@
 name: android
 
-# Android layer debug APK in CI (slice 1 shell + slice 2 local hc).
-# No release publishing, no signing secrets, debug signing only.
+# Android layer release APK in CI (front door + local hc + QuickJS).
+# Release build type (debuggable=false). Signing: owner keystore from
+# CI secrets when configured, else debug-key-signed sideload build,
+# clearly labelled. No store/formal release publishing here.
 on:
   pull_request:
     paths:
@@ -10,11 +12,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   apk:
-    name: debug APK (arm64)
+    name: release APK (arm64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -77,14 +79,31 @@ jobs:
             android/app/src/main/jniLibs/arm64-v8a/libherdr-rtui.so
           ls -l android/app/src/main/jniLibs/arm64-v8a/
 
-      - name: Build debug APK
-        run: gradle -p android assembleDebug --stacktrace
+      - name: Decode release keystore (if configured)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "signing: owner release keystore (secret)"
+          else
+            echo "signing: NO keystore secret; debug-key-signed release build, sideload-only"
+          fi
+
+      - name: Build release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_VERSION_NAME: 0.1.0-${{ github.sha }}
+        run: gradle -p android assembleRelease --stacktrace
 
       - name: Report APK size and contents
         shell: bash
         run: |
           set -euo pipefail
-          apk=$(ls android/app/build/outputs/apk/debug/*.apk | head -1)
+          apk=$(ls android/app/build/outputs/apk/release/*.apk | head -1)
           echo "APK: $apk"
           ls -lh "$apk"
           sha256sum "$apk"
@@ -92,16 +111,29 @@ jobs:
           # The bundled core must actually be in the APK (refs #309).
           unzip -l "$apk" | grep -q "lib/arm64-v8a/libhc.so"
           unzip -l "$apk" | grep -q "assets/herdr-core/LICENSE"
+          # Release proof: signed + not debuggable.
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          bt=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
+          "$bt/apksigner" verify --verbose "$apk" | head -5
+          "$bt/aapt" dump badging "$apk" | grep -E "package:|application-label:" || true
+          if "$bt/aapt" dump xmltree "$apk" AndroidManifest.xml | grep -qi "debuggable.*true"; then
+            echo "FAIL: release APK is debuggable"; exit 1
+          fi
+          echo "debuggable=false verified"
+          mkdir -p android/release-apk
+          cp "$apk" android/release-apk/herdr-rtui-android-release.apk
+          (cd android/release-apk && sha256sum herdr-rtui-android-release.apk > herdr-rtui-android-release.apk.sha256)
           echo "standalone hc (Termux test binary):"
           ls -l android/hc-android-artifact/
           cat android/hc-android-artifact/hc.sha256
           file android/hc-android-artifact/hc || true
 
-      - name: Upload debug APK artifact
+      - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: herdr-rtui-android-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          name: herdr-rtui-android-release-apk
+          path: android/release-apk/*
+
           if-no-files-found: error
 
       - name: Upload standalone hc artifact (Termux test)
@@ -110,3 +142,15 @@ jobs:
           name: herdr-rtui-hc-android
           path: android/hc-android-artifact/*
           if-no-files-found: error
+
+      # Direct phone download: stable .apk URL on the rolling dev
+      # prerelease, no Actions-artifact zip. Main/dispatch only.
+      - name: Publish direct APK to dev prerelease
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/release-apk/herdr-rtui-android-release.apk herdr-rtui-android.apk
+          sha256sum herdr-rtui-android.apk > herdr-rtui-android.apk.sha256
+          gh release upload dev herdr-rtui-android.apk herdr-rtui-android.apk.sha256 --clobber
+          echo "direct: https://github.com/${{ github.repository }}/releases/download/dev/herdr-rtui-android.apk"
