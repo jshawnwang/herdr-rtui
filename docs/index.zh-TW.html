@@ -4,117 +4,185 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>herdr-rtui — herdr-core 的 Ratatui 終端機用戶端</title>
-<meta name="description" content="快速的字元格終端機用戶端，給 herdr-core 使用，支援 JavaScript mods。無 GPU，可透過 SSH 使用。">
+<meta name="description" content="快速的字元格終端機用戶端，給 herdr-core 用，支援 JavaScript mods。無 GPU、可透過 SSH 使用。在瀏覽器即時試用，或下載最新穩定版／滾動 dev 版。">
 <link rel="icon" href="assets/logo-icon.png">
 <link rel="alternate" hreflang="en" href="index.html">
 <link rel="alternate" hreflang="zh-Hant-TW" href="index.zh-TW.html">
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('hr-theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');}catch(e){document.documentElement.dataset.theme='dark';}</script>
 <style>
-  :root { --bg:#0e131f; --fg:#e8ecf4; --muted:#9aa7bd; --green:#39ff14; --cyan:#00d4ff; --card:#161e30; }
-  * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"PingFang TC","Microsoft JhengHei",monospace; line-height:1.6; }
-  main { max-width:860px; margin:0 auto; padding:2.5rem 1.25rem 4rem; }
-  .lang { text-align:center; color:var(--muted); margin:0 0 1rem; }
-  .logo { display:block; width:220px; margin:0 auto; border-radius:24px; }
-  h1 { text-align:center; font-size:2.4rem; margin:.6rem 0 0; }
-  .slogan { text-align:center; font-size:1.35rem; font-weight:700; margin:.5rem 0 0; }
-  .subslogan { text-align:center; font-size:1.1rem; font-weight:600; color:var(--muted); margin:.25rem 0 0; }
-  .tag { text-align:center; color:var(--muted); margin:.4rem 0 1.6rem; }
-  .prompt { color:var(--green); }
-  .buttons { text-align:center; margin:1.4rem 0 2rem; }
-  .buttons a { display:inline-block; margin:.25rem; padding:.55rem 1.1rem; border:1px solid var(--green); border-radius:8px; color:var(--green); text-decoration:none; }
-  .buttons a.alt { border-color:var(--cyan); color:var(--cyan); }
-  .preview { width:100%; border-radius:12px; border:1px solid #26324d; }
-  .steps { color:var(--muted); }
-  .caption { color:var(--muted); font-size:.92rem; }
-  h2 { margin-top:2.4rem; color:var(--cyan); }
-  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:1rem; }
-  .card { background:var(--card); border-radius:12px; padding:1rem 1.1rem; }
-  .card h3 { margin:.2rem 0 .4rem; color:var(--green); font-size:1rem; }
-  .card p { margin:0; color:var(--muted); font-size:.92rem; }
-  pre { background:#0a0f18; border:1px solid #26324d; border-radius:12px; padding:1rem; overflow-x:auto; }
-  code { color:var(--green); }
-  footer { text-align:center; color:var(--muted); margin-top:3rem; font-size:.9rem; }
-  a { color:var(--cyan); }
+:root{--bg:#0e131f;--panel:#111827;--card:#161e30;--fg:#e8ecf4;--muted:#9aa7bd;--border:#26324d;--green:#39ff14;--cyan:#00d4ff;--sel:#1d2a44}
+[data-theme=light]{--bg:#f4f1e8;--panel:#ece7da;--card:#fffdf6;--fg:#22242a;--muted:#5c6270;--border:#c9c2ae;--green:#1a7f1a;--cyan:#0066aa;--sel:#ddd5bd}
+*{box-sizing:border-box}html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--fg);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;line-height:1.55;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+a{color:var(--cyan)}code{color:var(--green)}
+.topbar{display:flex;align-items:center;gap:1rem;padding:.45rem .9rem;border-bottom:1px solid var(--border);background:var(--panel);flex-wrap:wrap}
+.brand{font-weight:700;display:flex;align-items:center;gap:.45rem}.brand img{width:22px;height:22px;border-radius:5px;display:block}
+.topbar .spacer{flex:1}
+.topbar button,.topbar a.lang{font:inherit;background:none;border:1px solid var(--border);border-radius:6px;color:var(--fg);padding:.15rem .6rem;cursor:pointer;text-decoration:none}
+.topbar button:hover,.topbar a.lang:hover{border-color:var(--cyan)}
+.shell{flex:1;display:grid;grid-template-columns:190px 1fr 300px;grid-template-rows:minmax(0,1fr);min-height:0}
+.shell.nodock{grid-template-columns:190px 1fr}
+.sidebar{border-right:1px solid var(--border);background:var(--panel);padding:.7rem .5rem;display:flex;flex-direction:column;gap:.15rem;overflow:auto;min-height:0}
+.sidebar button{font:inherit;text-align:left;background:none;border:0;border-radius:6px;color:var(--fg);padding:.35rem .6rem;cursor:pointer}
+.sidebar button .dot{margin-right:.5rem}
+.sidebar button[aria-current=true]{background:var(--sel);font-weight:700}
+.sidebar .spaces-head{color:var(--muted);padding:.1rem .6rem .35rem}
+body.kbd .sidebar button.cursor{outline:2px solid var(--cyan);outline-offset:-2px}
+.sidebar button:focus-visible,.topbar button:focus-visible{outline:2px solid var(--cyan)}
+main{padding:1.4rem 1.6rem;overflow:auto;min-width:0;min-height:0}
+section[data-pane]{display:none;max-width:820px}section[data-pane].on{display:block}
+h1.slogan{font-size:2.3rem;line-height:1.25;margin:1.2rem 0 0}
+.subslogan{font-size:1.05rem;font-weight:600;color:var(--muted);margin:.2rem 0 0}
+.buttons{margin:1.2rem 0}.buttons a{display:inline-block;margin:.2rem .3rem .2rem 0;padding:.5rem 1rem;border:1px solid var(--green);border-radius:8px;color:var(--green);text-decoration:none}
+.buttons a.alt{border-color:var(--cyan);color:var(--cyan)}
+.preview{width:100%;border-radius:12px;border:1px solid var(--border)}
+.muted{color:var(--muted)}h2{color:var(--cyan);margin-top:.2rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:.9rem}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:.9rem 1rem}
+.card h3{margin:.1rem 0 .35rem;color:var(--green);font-size:1rem}.card p{margin:0;color:var(--muted);font-size:.92rem}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:.9rem;overflow-x:auto;position:relative}
+pre:has(>button.copy){padding-right:4.6rem}
+
+.ho-log{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:.9rem;min-height:9.5rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.ho-state{font-weight:700}.ho-q{border:1px solid #ffd60a;border-radius:12px;padding:.9rem;margin:.8rem 0}
+.ho-answers{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}
+.ho-answers button,.ho-actions button{font:inherit;background:var(--card);color:var(--fg);border:1px solid var(--cyan);border-radius:8px;padding:.45rem .9rem;cursor:pointer}
+.ho-actions{margin:.8rem 0}
+.flow{font-weight:700;color:var(--cyan);overflow-wrap:anywhere;padding:.2rem 0}
+pre button.copy{position:absolute;top:.45rem;right:.45rem;font:inherit;font-size:.8rem;background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:.1rem .5rem;cursor:pointer}
+.chips{display:flex;gap:.5rem;flex-wrap:wrap;margin:.8rem 0}
+.chips a{border:1px solid var(--cyan);border-radius:999px;padding:.35rem .9rem;color:var(--cyan);text-decoration:none}
+.chips a:hover{background:var(--sel)}
+.dock{border-left:1px solid var(--border);background:var(--panel);padding:.8rem;display:flex;flex-direction:column;gap:.6rem;overflow:auto;min-height:0}
+.dock .dockhead{display:flex;align-items:center;gap:.5rem}
+.dock select{font:inherit;background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:.15rem .4rem;flex:1;min-width:0}
+.dock button{font:inherit;background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:.3rem .7rem;cursor:pointer}
+.dock pre.clock{background:#0e131f;color:#e8ecf4;border:1px solid var(--border);border-radius:8px;padding:.45rem .55rem;margin:0;line-height:1.48;font-size:15px;overflow:hidden;width:fit-content;max-width:100%}
+.dock>*{flex:none}.dock .digital{font-weight:700}
+.statusbar{border-top:1px solid var(--border);background:var(--panel);color:var(--muted);padding:.35rem .9rem;font-size:.9rem;display:flex;gap:1rem;flex-wrap:wrap}
+.statusbar .cm{color:var(--fg)}
+dialog{background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:12px;font-family:inherit}
+dialog table{border-collapse:collapse}dialog td{padding:.2rem .8rem .2rem 0}
+footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
+@media(max-width:600px){h1.slogan{font-size:1.85rem}.topbar{gap:.35rem;font-size:.8rem;flex-wrap:nowrap;padding:.4rem .5rem}.topbar button,.topbar a.lang{padding:.12rem .4rem}.brand{white-space:nowrap}}
+@media(max-width:900px){.shell,.shell.nodock{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr) auto}.sidebar .spaces-head{display:none}.sidebar{flex-direction:row;flex-wrap:wrap;overflow:visible;border-right:0;border-bottom:1px solid var(--border);padding:.45rem}.sidebar button{white-space:nowrap;font-size:.88rem;padding:.28rem .5rem}.sidebar button .dot{margin-right:.3rem}.dock{border-left:0;border-top:1px solid var(--border);max-height:42dvh}.dock pre.clock{font-size:12.5px}main{padding:1rem}}
 </style>
+<noscript><style>section[data-pane]{display:block;margin-bottom:2rem}.dock,#dock-reopen{display:none}</style></noscript>
 </head>
 <body>
-<main>
-  <p class="lang"><a href="index.html">English</a> | <strong>繁體中文</strong></p>
-  <img class="logo" src="assets/logo.png" alt="herdr-rtui 標誌">
-  <h1>herdr-rtui</h1>
-  <p class="slogan">GUI 很好，但我們是 CLI 派的。</p>
-  <p class="subslogan">終端機優先，mod 驅動。</p>
-  <p class="tag"><span class="prompt">&gt;_</span> herdr-core 的 Ratatui 終端機用戶端 — 字元格、無 GPU、可透過 SSH 使用</p>
-
-  <div class="buttons">
-    <a href="try.html">▶ 在瀏覽器即時試用（英文）</a>
-    <a class="alt" href="https://github.com/jshawnwang/herdr-rtui">GitHub</a>
-    <a class="alt" href="gallery.html">Mod 畫廊（英文）</a>
-    <a class="alt" href="https://github.com/jshawnwang/herdr-rtui/blob/main/docs/user-guide.md">使用者指南（英文）</a>
-    <a class="alt" href="https://asciinema.org/a/CNOACekh3KRor9i0">看它運行</a>
-    <a class="alt" href="https://github.com/jshawnwang/herdr-rtui/issues">Issues</a>
-  </div>
-
-  <a href="https://asciinema.org/a/CNOACekh3KRor9i0"><img class="preview" src="assets/preview.gif" alt="herdr-rtui 預覽"></a>
-
-  <h2>即時試用 — 在瀏覽器裡跑真的 herdr-rtui</h2>
-  <p><a href="https://github.com/pithings/unkernel">unkernel</a>（編譯成
-  WASM 的真實 Linux kernel）直接在你的瀏覽器裡跑真的 herdr-rtui +
-  真的 herdr-core — 不是 demo、不是假資料，也不用安裝任何東西：</p>
-  <ol class="steps">
-    <li>開啟<a href="try.html">試用頁（英文）</a></li>
-    <li>選一個基礎系統 — <strong>BusyBox</strong>（預設，多 0 MB）、
-    <strong>Alpine</strong>（3.86 MiB）或 <strong>Debian</strong>（74.2 MiB，
-    延遲載入）— 再點 <strong>Launch shell</strong>，等 shell 提示字元出現</li>
-    <li>輸入 <code>herdr-rtui</code> 後按 Enter</li>
-    <li>按 <code>Ctrl+B m</code>，輸入 <code>clock</code> 後按 Enter —
-    mod picker 會把 <code>braille-clock</code> 以浮動視窗開啟在
-    pane 上方（開啟 mod 前不顯示 mod 面板；拖標題列移動、× 關閉）</li>
-  </ol>
-  <a href="try.html"><img class="preview" src="assets/gallery/braille-clock.png" alt="braille-clock mod：braille 類比時鐘面與數位時間"></a>
-  <p class="caption">這個時鐘是 <code>braille-clock</code>，一個 JavaScript
-  mod，浮動 overlay 視窗：braille 類比鐘面、會走的秒針、計時器 — 全部是字元格，
-  不用 GPU。這就是 mods 在這裡能做的事；34 個 mods（每個都標示 herdr-app 支援）見
-  <a href="gallery.html">Mod 畫廊（英文）</a>。</p>
-  <p class="caption">需要 JSPI：Chrome/Edge 137+、Firefox 153+ 或
-  Safari 27+ — 詳見<a href="try.html">試用頁（英文）</a>。</p>
-
-  <h2>為什麼</h2>
-  <p>GPU 終端機 app 在無頭／無 GPU 的機器上會退回軟體渲染，
-  感覺很慢。herdr-rtui 只畫字元格 — 不用 GPUI、不用 wgpu、
-  不用 X11/Wayland。即時狀態留在無頭的 herdr-core；
-  這是一個薄而快的檢視介面，並支援 JavaScript mods。</p>
-
-  <h2>功能</h2>
-  <div class="grid">
+<header class="topbar">
+  <span class="brand"><img src="assets/logo-icon.png" alt="herdr-rtui 標誌" width="22" height="22">herdr-rtui</span>
+  <span class="spacer"></span>
+  <span><a class="lang" href="index.html">EN</a> | <strong>繁體中文</strong></span>
+  <button id="theme-btn" type="button" data-light="☀ 淺色" data-dark="☾ 深色">◐ 主題</button>
+  <button id="help-btn" type="button">? 說明</button>
+</header>
+<div class="shell">
+  <nav class="sidebar" aria-label="spaces">
+    <span class="spaces-head">┌ 空間</span>
+    <button data-space="home" aria-current="false"><span class="dot" style="color:#39ff14">●</span>首頁</button>
+    <button data-space="try" aria-current="false"><span class="dot" style="color:#00d4ff">●</span>試用</button>
+    <button data-space="features" aria-current="false"><span class="dot" style="color:#ffc440">●</span>功能</button>
+    <button data-space="run" aria-current="false"><span class="dot" style="color:#ff8a5c">●</span>執行</button>
+    <button data-space="download" aria-current="false"><span class="dot" style="color:#c792ea">●</span>下載</button>
+    <button data-space="handover" aria-current="false"><span class="dot" style="color:#ffd60a">●</span>交接</button>
+    <button data-space="mods" aria-current="false"><span class="dot" style="color:#ff5555">●</span>mods</button>
+    <button data-space="story" aria-current="false"><span class="dot" style="color:#8fa3bf">●</span>故事</button>
+  </nav>
+  <main>
+  <section id="home" data-pane="home" class="on">
+    <h1 class="slogan">GUI 很好，<br>但我們是 CLI 派的。</h1>
+    <p class="subslogan">終端機優先，mod 驅動。</p>
+    <p>herdr-rtui 是 herdr-core 的 Ratatui 終端機用戶端：字元格、無 GPU、可透過 SSH 使用，並支援 JavaScript mods。</p>
+    <div class="buttons">
+      <a href="try.html">▶ 即時試用</a>
+      <a class="alt" href="#download" data-goto="download">安裝</a>
+      <a class="alt" href="https://github.com/jshawnwang/herdr-rtui">GitHub</a>
+    </div>
+  </section>
+  <section id="try" data-pane="try">
+    <h2>即時試用 — 在瀏覽器裡跑真的 herdr-rtui</h2>
+    <p><a href="https://github.com/pithings/unkernel">unkernel</a>（編譯成 WASM 的真實 Linux kernel）直接在你的瀏覽器裡跑真的 herdr-rtui + 真的 herdr-core — 不是 demo、不是假資料，也不用安裝任何東西。它先開到 shell 提示字元：</p>
+    <p class="flow">browser ─▶ unkernel ─▶ shell ─▶ hc + herdr-rtui</p>
+    <pre><code>~ # herdr-rtui</code></pre>
+    <ol>
+    <li>在下面選一個基礎系統再啟動 — 試用頁會預選它（英文）。</li>
+    <li>等 shell 提示字元出現，輸入 <code>herdr-rtui</code> 後按 Enter。</li>
+    <li>按 <code>Ctrl+B m</code>，輸入 <code>clock</code> 後按 Enter — mod picker 會開啟時鐘 mod。</li>
+    </ol>
+    <div class="chips">
+      <a href="try.html?distro=busybox">啟動 shell · BusyBox · 0 MiB</a>
+      <a href="try.html?distro=alpine">啟動 shell · Alpine · 3.9 MiB</a>
+      <a href="try.html?distro=debian">啟動 shell · Debian · ~74 MiB</a>
+    </div>
+    <p class="muted">BusyBox 內建（多 0 MiB、最快）。Alpine 多 3.86 MiB 映像、Debian 74.2 MiB — 只在啟動時下載、延遲載入。需要 JSPI：Chrome/Edge 137+、Firefox 153+ 或 Safari 27+。</p>
+  </section>
+  <section id="features" data-pane="features">
+    <h2>功能</h2>
+    <a href="https://asciinema.org/a/CNOACekh3KRor9i0"><img class="preview" src="assets/preview.gif" alt="herdr-rtui 預覽"></a>
+    <p>GPU 終端機 app 在無頭／無 GPU 的機器上會退回軟體渲染，感覺很慢。herdr-rtui 只畫字元格 — 不用 GPUI、不用 wgpu、不用 X11/Wayland。即時狀態留在無頭的 herdr-core；這是一個薄而快的檢視介面，並支援 JavaScript mods。</p>
+    <div class="grid">
     <div class="card"><h3>JS mods</h3><p>支援 ES imports 的 QuickJS mods：<code>import { terminals } from "herdr"</code>、<code>"ratatui-shell"</code> 的 builders、熱重載。</p></div>
     <div class="card"><h3>PTY pane</h3><p>選取終端機、聚焦其 pane、讀取即時輸出、送回整行。</p></div>
     <div class="card"><h3>Async mods</h3><p>Render-function mods、計時器、<code>sleep()</code>、top-level await — 有邊界，失控 mod 不能 hang 住 UI。</p></div>
     <div class="card"><h3>即時事件</h3><p>真實的 <code>events.subscribe</code> 訂閱，含 heartbeat 與重連。</p></div>
     <div class="card"><h3>點擊派發</h3><p>按鈕可點擊；鍵盤與滑鼠都能用。</p></div>
     <div class="card"><h3>Snapshot CI</h3><p>GitHub Actions 每次 push 渲染文字 snapshot 並錄製 asciinema cast。</p></div>
-  </div>
-
-  <h2>執行它</h2>
-  <pre><code># Linux/macOS 封存檔與 npm 附帶 herdr-core (hc)，直接執行：
-npm install -g herdr-rtui
-herdr-rtui              # 自動啟動附帶的 hc + shell（不要 --demo！）
-# PATH 上自裝的 hc/herdr-core 仍優先；Windows 需另裝 hc
-npx herdr-rtui --demo   # 僅預覽：假 demo 資料，不需要 hc
-# 或從原始碼：
+    </div>
+  </section>
+  <section id="run" data-pane="run">
+    <h2>執行它</h2>
+    <pre><button class="copy" type="button" data-copied="已複製" data-failed="複製失敗">複製</button><code># install first: see the download space
+herdr-rtui              # auto-launches hc + shell (no --demo!)
+npx herdr-rtui --demo   # preview only: fake demo data, no hc needed
+# or from source:
 git clone https://github.com/jshawnwang/herdr-rtui
 cd herdr-rtui
-cargo run -p herdr-rtui -- --demo   # 不需要 hc
-cargo run -p herdr-rtui             # 對著運行中的 hc
-herdr-rtui --help                   # 分組旗標 + 範例
-herdr-rtui --skill                  # agent 可讀的 skill 文字</code></pre>
-  <p>完整手冊：<a href="https://github.com/jshawnwang/herdr-rtui/blob/main/docs/user-guide.md">使用者指南</a>
-  （安裝、設定、按鍵、mods、疑難排解，目前為英文）。
-  預先編譯下載：<a href="https://github.com/jshawnwang/herdr-rtui/releases">releases</a>；
-  npm 已發布：<code>npm install -g herdr-rtui</code> 後執行 <code>herdr-rtui</code>（Linux/macOS 附帶 hc）。</p>
+cargo run -p herdr-rtui -- --demo   # no hc needed
+cargo run -p herdr-rtui             # against a running hc
+herdr-rtui --help                   # grouped flags + examples
+herdr-rtui --skill                  # agent-readable skill text</code></pre>
+    <p>完整手冊：<a href="https://github.com/jshawnwang/herdr-rtui/blob/main/docs/user-guide.md">使用者指南（英文）</a>（安裝、設定、按鍵、mods、疑難排解）。</p>
+  </section>
+  <section id="download" data-pane="download">
+    <h2>下載</h2>
+    <p><strong>大多數人：最新穩定版。</strong>想要最新修正或測試變更：dev 版。</p>
+    <div class="card">
+      <h3>最新穩定版 · v0.2.9</h3>
+      <p>GitHub Latest + npm <code>latest</code>，全平台（Linux gnu/musl、aarch64 musl、macOS arm64 + Intel、Windows、Android/Termux），release 附 <code>SHA256SUMS.txt</code>。Linux/macOS 封存檔與 npm 附帶 herdr-core (hc)，直接執行；Windows 需另裝 hc（<a href="https://herdr.dev/">herdr.dev</a>）。</p>
+      <pre><button class="copy" type="button" data-copied="已複製" data-failed="複製失敗">複製</button><code>npm install -g herdr-rtui
+herdr-rtui --version</code></pre>
+      <p><a href="https://github.com/jshawnwang/herdr-rtui/releases/latest">Latest release + 校驗碼</a></p>
+    </div>
+    <div class="card" style="margin-top:.9rem">
+      <h3>Dev（滾動 prerelease）</h3>
+      <p>僅 Linux musl（x86_64 + aarch64），每次 merge 到 main 就重建並取代。最新優先、較少測試、無 npm。版本戳記讀法：<code>next-patch-pr&lt;PR&gt;-&lt;MMDDHHMM&gt;</code>（Asia/Taipei）— 例如 <code>0.2.10-pr285-12150651</code> = 下一版 0.2.10、PR #285、12 月 15 日 06:51。下載後檢查 <code>--version</code>；戳記較舊表示下載到舊檔。dev prerelease 也附 <code>SHA256SUMS.txt</code>。</p>
+      <p>目前 dev： <code id="dev-version" data-fallback="見下方 dev prerelease">載入中…</code></p>
+      <p>x86_64：</p>
+      <pre><button class="copy" type="button" data-copied="已複製" data-failed="複製失敗">複製</button><code>wget -O herdr-rtui-dev.tar.gz https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-dev --strip-components=1
+./herdr-rtui-dev/herdr-rtui --version</code></pre>
+      <p>aarch64：</p>
+      <pre><button class="copy" type="button" data-copied="已複製" data-failed="複製失敗">複製</button><code>wget -O herdr-rtui-dev.tar.gz https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-aarch64-unknown-linux-musl.tar.gz
+mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-dev --strip-components=1
+./herdr-rtui-dev/herdr-rtui --version</code></pre>
+      <p><a href="https://github.com/jshawnwang/herdr-rtui/releases/tag/dev">Dev prerelease</a> · <a href="https://github.com/jshawnwang/herdr-rtui/releases">所有 releases</a></p>
+    </div>
+  </section>
 
-  <h2>寫一個 mod</h2>
-  <pre><code>import { terminals, source } from "herdr";
+  <section id="handover" data-pane="handover" data-idle="CM○ idle" data-running="CM● running" data-waiting="CM⇅ waiting" data-task="你：修好失敗的測試，不確定就問我" data-handlog="已交接 → subagent（純設定，無使用者 JS）" data-run1="subagent：正在讀失敗訊息…" data-question="subagent 問：測試預期舊標籤 — 更新測試，還是保留標籤？" data-a1="更新測試" data-a2="保留標籤" data-you="你：" data-run2="subagent：套用你的回答…" data-done="subagent：完成 — 測試通過，改了一個檔案" data-ackq="subagent：交回？摘要如上。" data-ack="確認 — 交回" data-acklog="你：已確認 → CM○ idle">
+    <h2>試試 handover — 人 → subagent → 人</h2>
+    <p>herdr-cm 交接是純設定：宣告 <code>[agents.*]</code> + <code>[handover]</code>，不用寫使用者 JavaScript。你把任務交給 subagent，它執行、不確定時提問，最後交回給你確認。<span class="cm-note">CM○ idle · CM● running · CM⇅ waiting</span></p>
+    <p class="muted">這個 pane 裡是互動 demo 模擬 — 沒有 LLM，不是 hc live。真正的交接在 herdr-rtui / herdr-app 裡跑。</p>
+    <div class="ho-actions"><button id="ho-hand" type="button">▶ 試試 handover</button> <span class="ho-state" id="ho-state">CM○ idle</span></div>
+    <div class="ho-log" id="ho-log" aria-live="polite"></div>
+    <div class="ho-q" id="ho-question" style="display:none"><div id="ho-qtext"></div><div class="ho-answers" id="ho-answers"></div></div>
+  </section>
+  <section id="mods" data-pane="mods">
+    <h2>Mods</h2>
+    <p>Mods 是 JavaScript：從 <code>"herdr"</code> import 即時終端機、用 <code>"ratatui-shell"</code> builders 建 UI、編輯時熱重載。這頁右邊 dock 的時鐘對應兩個內建 mods — <code>paint-clock</code>（PathBuilder、每支針不同顏色）與 <code>braille-clock</code>（braille 文字列）。</p>
+    <img class="preview" src="assets/gallery/braille-clock.png" alt="braille-clock mod">
+    <pre><button class="copy" type="button" data-copied="已複製" data-failed="複製失敗">複製</button><code>import { terminals, source } from "herdr";
 import { v_flex, paragraph, table, button } from "ratatui-shell";
 
 export default v_flex(
@@ -123,20 +191,201 @@ export default v_flex(
         terminals().map(t =&gt; [t.label, t.detail])),
   button("Refresh (r)", "refresh"),
 );</code></pre>
+    <div class="buttons">
+      <a class="alt" href="gallery.html">Mod 畫廊（英文）</a>
+      <a class="alt" href="https://github.com/jshawnwang/herdr-rtui/blob/main/docs/user-guide.md">使用者指南（英文）</a>
+    </div>
+  </section>
+  <section id="story" data-pane="story">
+    <h2>這是怎麼做出來的</h2>
+    <p>真正的 vibe coding：一個晚上，人透過手機語音掌舵、AIs 建置、測試與 CI 證明它能跑。想法先在與 <a href="https://gemini.google.com/">Gemini</a>（Google AI Mode）的對話中成形，Muse 把它做出來，之後 Gemini 又建議了 Critic → Evidence → Fix 的 self-review 關卡。後來麻糬——我太太手機上的另一個 Muse——開始開「麻糬檢查」的 review issues（全是真的 P1！），我太太於是問：<em>「你到底在跟誰聊天？」</em>答案是大家：Gemini 出想法、Muse 建置、麻糬檢查、好友的 pairmux 給靈感——而什麼算準備好，仍由人決定。完整故事在 <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/README.zh-TW.md#這是怎麼做出來的真正的-vibe-coding">README（繁體中文）</a>。</p>
+    <footer>herdr-rtui · Apache-2.0 · <a href="https://herdr.dev/">herdr-core</a> 的前端（Apache-2.0）· 以 Ratatui + QuickJS 建置 · 邊框靈感來自 <a href="https://zellij.dev/">Zellij</a> · 靈感亦來自同事兼好友的 <a href="https://github.com/treeleaves30760/pairmux">pairmux</a> · 麻糬（太太的 Muse）檢查 · 想法與 self-review 迴圈，謝謝 <a href="https://gemini.google.com/">Gemini</a> · <a href="https://github.com/jshawnwang/herdr-rtui/issues">回報問題</a></footer>
+  </section>
+  </main>
+  <aside class="dock" id="dock">
+    <div class="dockhead">
+      <select id="mod-picker" aria-label="mod picker">
+        <option value="paint">paint-clock</option>
+        <option value="braille">braille-clock</option>
+      </select>
+    </div>
+    <strong id="clock-title" data-paint="paint clock" data-braille=" local time ">paint clock</strong>
+    <pre class="clock" id="clock-face" aria-hidden="true"></pre>
+    <div class="digital" id="clock-digital"></div>
+    <div class="muted" id="clock-meta" data-ticks="PathBuilder clock · ticks " data-local=""></div>
+    <button id="clock-refresh" type="button">重新整理</button>
+    <button id="clock-close" type="button">關閉</button>
+  </aside>
+</div>
+<button id="dock-reopen" type="button" style="display:none;align-self:flex-end;margin:.4rem .9rem;font:inherit;background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:.3rem .7rem;cursor:pointer">🕐 時鐘 mod — 點按顯示</button>
+<footer class="statusbar"><span class="cm">CM○ idle · web chrome · not hc live</span><span>j/k · Enter · Ctrl+B ? · Ctrl+B t</span></footer>
+<dialog id="help">
+  <h3>這頁的按鍵</h3>
+  <table>
+    <tr><td><code>j / k</code></td><td>在 spaces 移動</td></tr>
+    <tr><td><code>Enter</code></td><td>開啟 space</td></tr>
+    <tr><td><code>Ctrl+B ?</code></td><td>這份說明</td></tr>
+    <tr><td><code>Ctrl+B t</code></td><td>深／淺主題</td></tr>
+    <tr><td><code>1 / 2</code></td><td>回答交接問題</td></tr>
+    <tr><td><code>click</code></td><td>全部可點</td></tr>
+  </table>
+  <button id="help-close" type="button">關閉</button>
+</dialog>
+<script>
+(function(){
+var root=document.documentElement;
+try{var saved=localStorage.getItem('hr-theme');
+root.dataset.theme=saved||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');}
+catch(e){root.dataset.theme='dark';}
+var themeBtn=document.getElementById('theme-btn');
+function themeLabel(){themeBtn.textContent=root.dataset.theme==='light'?themeBtn.dataset.dark:themeBtn.dataset.light;}
+function setTheme(t){root.dataset.theme=t;themeLabel();try{localStorage.setItem('hr-theme',t);}catch(e){}}
+themeLabel();
+document.getElementById('theme-btn').addEventListener('click',function(){
+setTheme(root.dataset.theme==='light'?'dark':'light');});
+var nav=[].slice.call(document.querySelectorAll('.sidebar button'));
+var panes={};document.querySelectorAll('section[data-pane]').forEach(function(s){panes[s.dataset.pane]=s;});
+var cur=0,cursor=0;
+function open(i){cur=(i+nav.length)%nav.length;cursor=cur;
+nav.forEach(function(b,j){b.classList.toggle('cursor',j===cursor);});
+nav.forEach(function(b,j){b.setAttribute('aria-current',j===cur?'true':'false');});
+Object.keys(panes).forEach(function(k){panes[k].classList.toggle('on',k===nav[cur].dataset.space);});
+try{history.replaceState(null,'','#'+nav[cur].dataset.space);}catch(e){}}
+nav.forEach(function(b,i){b.addEventListener('click',function(){open(i);});});
+document.querySelectorAll('[data-goto]').forEach(function(a){a.addEventListener('click',function(e){e.preventDefault();var i=nav.findIndex(function(b){return b.dataset.space===a.dataset.goto;});if(i>=0)open(i);});});
+var start=nav.findIndex(function(b){return '#'+b.dataset.space===location.hash;});
+open(start>=0?start:0);
+window.addEventListener('hashchange',function(){
+var i=nav.findIndex(function(b){return '#'+b.dataset.space===location.hash;});
+if(i>=0&&i!==cur)open(i);});
+var help=document.getElementById('help');
+document.getElementById('help-btn').addEventListener('click',function(){help.showModal();});
+document.getElementById('help-close').addEventListener('click',function(){help.close();});
+var prefix=false,prefixTimer=null;
+document.addEventListener('keydown',function(e){
+var tag=(e.target&&e.target.tagName)||'';
+if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;
+if(prefix){if(e.key==='Shift'||e.key==='Control'||e.key==='Alt'||e.key==='Meta')return;
+prefix=false;clearTimeout(prefixTimer);
+if(e.key==='?'||(e.key==='/'&&e.shiftKey)){e.preventDefault();help.showModal();}
+else if(e.key==='t'){e.preventDefault();setTheme(root.dataset.theme==='light'?'dark':'light');}
+return;}
+if(e.ctrlKey&&(e.key==='b'||e.key==='B')){prefix=true;clearTimeout(prefixTimer);prefixTimer=setTimeout(function(){prefix=false;},1500);e.preventDefault();return;}
+if(e.metaKey||e.altKey||e.ctrlKey||help.open)return;
+if(e.key==='j'||e.key==='k'){e.preventDefault();document.body.classList.add('kbd');
+cursor=(cursor+(e.key==='j'?1:-1)+nav.length)%nav.length;
+nav.forEach(function(b,j){b.classList.toggle('cursor',j===cursor);});nav[cursor].focus();}
+else if(e.key==='Enter'){var ae=document.activeElement;
+if(!ae||ae===document.body||(ae.dataset&&ae.dataset.space)){e.preventDefault();open(cursor);}}
+});
+document.querySelectorAll('button.copy').forEach(function(b){
+b.addEventListener('click',function(){
+var text=b.parentElement.querySelector('code').innerText;
+var old=b.textContent;
+function done(ok){b.textContent=ok?b.dataset.copied:b.dataset.failed;
+setTimeout(function(){b.textContent=old;},1500);}
+if(navigator.clipboard&&navigator.clipboard.writeText)
+navigator.clipboard.writeText(text).then(function(){done(true);},function(){done(false);});
+else done(false);});});
+fetch('try/version.txt').then(function(r){return r.ok?r.text():'';}).then(function(t){
+var el=document.getElementById('dev-version');if(!el)return;
+el.textContent=t.trim()?t.trim():el.dataset.fallback;}).catch(function(){
+var el=document.getElementById('dev-version');if(el)el.textContent=el.dataset.fallback;});
+// Braille-cell clocks: paint-clock geometry/colors + braille-clock algorithm.
+var COLS=20,ROWS=10,BITS=[[0,0,1],[0,1,2],[0,2,4],[1,0,8],[1,1,16],[1,2,32],[0,3,64],[1,3,128]];
+function grid(){var g=[];for(var y=0;y<ROWS*4;y++){var r=[];for(var x=0;x<COLS*2;x++)r.push(null);g.push(r);}return g;}
+function plot(g,x,y,c){x=Math.round(x);y=Math.round(y);if(x>=0&&x<COLS*2&&y>=0&&y<ROWS*4)g[y][x]=c;}
+function line(g,x0,y0,x1,y1,c){var n=Math.ceil(Math.max(Math.abs(x1-x0),Math.abs(y1-y0))*2);
+for(var i=0;i<=n;i++)plot(g,x0+(x1-x0)*i/n,y0+(y1-y0)*i/n,c);}
+function circle(g,cx,cy,r,c){for(var a=0;a<360;a++){var t=a*Math.PI/180;plot(g,cx+r*Math.sin(t),cy-r*Math.cos(t),c);}}
+function hand(g,deg,r,c){var t=deg*Math.PI/180;line(g,19.5,19.5,19.5+r*Math.sin(t),19.5-r*Math.cos(t),c);}
+function render(g){var out='';
+for(var y=0;y<ROWS;y++){for(var x=0;x<COLS;x++){var v=0,c=null;
+BITS.forEach(function(b){var col=g[y*4+b[1]][x*2+b[0]];if(col){v|=b[2];c=col;}});
+out+=c?'<span style="color:'+c+'">'+String.fromCodePoint(0x2800+v)+'</span>':'\u2800';}
+out+='\n';}return out;}
+var ticks=0,mode='paint';
+var clockEl=document.getElementById('clock-face'),digEl=document.getElementById('clock-digital'),
+metaEl=document.getElementById('clock-meta'),titleEl=document.getElementById('clock-title');
+function pad(n){return String(n).padStart(2,'0');}
+function draw(){var now=new Date(),g=grid();
+var s=now.getSeconds()+now.getMilliseconds()/1000,m=now.getMinutes()+s/60,h=(now.getHours()%12)+m/60;
+if(mode==='paint'){
+circle(g,19.5,19.5,18.4,'#8fa3bf');
+for(var i=0;i<12;i++){var t=i*30*Math.PI/180;
+line(g,19.5+16*Math.sin(t),19.5-16*Math.cos(t),19.5+18.4*Math.sin(t),19.5-18.4*Math.cos(t),'#e8ecf4');}
+hand(g,h*30,10.4,'#ffc440');hand(g,m*6,14.4,'#00d4ff');hand(g,s*6,16.8,'#ff5555');
+plot(g,19.5,19.5,'#e8ecf4');
+titleEl.textContent=titleEl.dataset.paint;metaEl.textContent=metaEl.dataset.ticks+ticks;
+}else{
+circle(g,19.5,19.5,19,'#00d4ff');
+for(var j=0;j<12;j++){var u=j*30*Math.PI/180;
+line(g,19.5+16*Math.sin(u),19.5-16*Math.cos(u),19.5+19*Math.sin(u),19.5-19*Math.cos(u),'#00d4ff');}
+hand(g,h*30,10,'#00d4ff');hand(g,m*6,15,'#00d4ff');hand(g,s*6,17,'#00d4ff');
+plot(g,19.5,19.5,'#00d4ff');
+titleEl.textContent=titleEl.dataset.braille;metaEl.textContent=metaEl.dataset.local;
+}
+clockEl.innerHTML=render(g);
+digEl.textContent=pad(now.getHours())+':'+pad(now.getMinutes())+':'+pad(now.getSeconds());
+digEl.style.color=mode==='paint'?'inherit':'#39ff14';
+digEl.style.paddingLeft=mode==='paint'?'0':'6ch';}
+setInterval(function(){ticks++;draw();},1000);draw();
+document.getElementById('mod-picker').addEventListener('change',function(e){mode=e.target.value;draw();});
+document.getElementById('clock-refresh').addEventListener('click',draw);
+var dock=document.getElementById('dock'),reopen=document.getElementById('dock-reopen');
+var shellEl=document.querySelector('.shell');
+document.getElementById('clock-close').addEventListener('click',function(){
+dock.style.display='none';shellEl.classList.add('nodock');reopen.style.display='';});
+reopen.addEventListener('click',function(){dock.style.display='';shellEl.classList.remove('nodock');reopen.style.display='none';draw();});
+if(matchMedia('(max-width:600px)').matches){dock.style.display='none';shellEl.classList.add('nodock');reopen.style.display='';}
 
-  <h2>這是怎麼做出來的</h2>
-  <p>真正的 vibe coding：一個晚上，人透過手機語音掌舵、
-  AIs 建置、測試與 CI 證明它能跑。想法先在與
-  <a href="https://gemini.google.com/">Gemini</a>（Google AI Mode）
-  的對話中成形，Muse 把它做出來，之後 Gemini 又建議了
-  Critic → Evidence → Fix 的 self-review 關卡。後來麻糬——我太太
-  手機上的另一個 Muse——開始開「麻糬檢查」的 review issues
-  （全是真的 P1！），我太太於是問：<em>「你到底在跟誰聊天？」</em>
-  答案是大家：Gemini 出想法、Muse 建置、麻糬檢查、好友的
-  pairmux 給靈感——而什麼算準備好，仍由人決定。完整故事在
-  <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/README.zh-TW.md#這是怎麼做出來的真正的-vibe-coding">README（繁體中文）</a>。</p>
-
-  <footer>herdr-rtui · Apache-2.0 · <a href="https://herdr.dev/">herdr-core</a> 的前端（Apache-2.0；Linux/macOS 附帶）· 以 Ratatui + QuickJS 建置 · 邊框靈感來自 <a href="https://zellij.dev/">Zellij</a> · 靈感亦來自同事兼好友的 <a href="https://github.com/treeleaves30760/pairmux">pairmux</a> · 麻糬（太太的 Muse）檢查 · 想法與 self-review 迴圈，謝謝 <a href="https://gemini.google.com/">Gemini</a></footer>
-</main>
+// Handover demo simulation: honest demo, no LLM, not hc live.
+var ho=document.querySelector('section[data-pane="handover"]');
+if(ho){
+var hoLog=document.getElementById('ho-log'),hoState=document.getElementById('ho-state'),
+hoQ=document.getElementById('ho-question'),hoQText=document.getElementById('ho-qtext'),
+hoAnswers=document.getElementById('ho-answers'),hoBtn=document.getElementById('ho-hand'),
+cmEl=document.querySelector('.statusbar .cm'),hoTimers=[];
+function hoSet(state,color){hoState.textContent=state;hoState.style.color=color;
+cmEl.textContent=state+' \u00b7 web chrome \u00b7 not hc live';cmEl.style.color=color;}
+function hoSay(line){hoLog.textContent+=(hoLog.textContent?'\n':'')+line;}
+function hoLater(ms,fn){hoTimers.push(setTimeout(fn,ms));}
+function hoClear(){hoTimers.forEach(clearTimeout);hoTimers=[];}
+function hoIdle(){hoClear();hoQ.style.display='none';hoBtn.disabled=false;
+hoSet(ho.dataset.idle,'inherit');}
+function hoAck(){hoSet(ho.dataset.waiting,'#ffd60a');hoQ.style.display='';
+hoQText.textContent=ho.dataset.ackq;hoAnswers.innerHTML='';
+var b=document.createElement('button');b.type='button';b.textContent=ho.dataset.ack;
+b.addEventListener('click',function(){hoSay(ho.dataset.acklog);hoIdle();});
+hoAnswers.appendChild(b);b.focus();}
+function hoRun2(){hoQ.style.display='none';hoSet(ho.dataset.running,'#39ff14');
+hoSay(ho.dataset.run2);
+hoLater(1400,function(){hoSay(ho.dataset.done);hoAck();});}
+function hoAsk(){hoSet(ho.dataset.waiting,'#ffd60a');hoQ.style.display='';
+hoQText.textContent=ho.dataset.question;hoAnswers.innerHTML='';
+[ho.dataset.a1,ho.dataset.a2].forEach(function(label,i){
+var b=document.createElement('button');b.type='button';
+b.textContent=(i+1)+'. '+label;
+b.addEventListener('click',function(){hoSay(ho.dataset.you+label);hoRun2();});
+hoAnswers.appendChild(b);});
+var first=hoAnswers.querySelector('button');if(first)first.focus();}
+hoBtn.addEventListener('click',function(){hoClear();hoBtn.disabled=true;
+hoLog.textContent='';hoSay(ho.dataset.task);hoSay(ho.dataset.handlog);
+hoSet(ho.dataset.running,'#39ff14');
+hoLater(900,function(){hoSay(ho.dataset.run1);});
+hoLater(2000,hoAsk);});
+document.addEventListener('keydown',function(e){
+if(!ho.classList.contains('on')||hoQ.style.display==='none')return;
+var tag=(e.target&&e.target.tagName)||'';
+if(tag==='INPUT'||tag==='TEXTAREA')return;
+var idx=parseInt(e.key,10)-1;
+var btns=hoAnswers.querySelectorAll('button');
+if(idx>=0&&idx<btns.length){e.preventDefault();btns[idx].click();}});
+hoIdle();
+}
+var langLink=document.querySelector('.topbar a.lang');
+if(langLink)langLink.addEventListener('click',function(){langLink.href=langLink.getAttribute('href').split('#')[0]+location.hash;});
+})();
+</script>
 </body>
 </html>
