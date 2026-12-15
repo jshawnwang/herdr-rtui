@@ -6,7 +6,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
+import android.text.InputType
+import android.view.WindowInsets
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
@@ -162,24 +165,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             PS1='~ ${'$'} '
             export TERM=xterm-256color
             alias ll='ls -la'
-            if [ -x "${'$'}HERDR_NATIVE_DIR/libherdr-rtui.so" ]; then
-              :
-            else
-              # No herdr-rtui() function here: ash rejects hyphenated
-              # function names, and parses the whole if-compound first,
-              # so it errored even when the binary was bundled (#322).
-              echo "herdr-rtui binary is not bundled in this build yet."
-              echo "Drop an aarch64 Android build in ~/bin, or wait for the"
-              echo "slice that bundles it. Shell + BusyBox are real; see About."
-            fi
             [ -f ~/.profile ] && . ~/.profile
-            if [ -x "${'$'}HERDR_NATIVE_DIR/libhc.so" ]; then
-              echo "hc bundled: 'hc ls' lists terminals, 'herdr-rtui' connects live."
-            else
-              echo "hc is not bundled in this build; herdr-rtui has no local core."
-            fi
-            [ -f ~/hc-status.txt ] && cat ~/hc-status.txt
-            echo "Shell ready. Type herdr-rtui to enter."
             """.trimIndent() + "\n"
         )
     }
@@ -406,9 +392,9 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
     }
 
     private fun updateStatus() {
-        val shell = if (busybox != null) "BusyBox ash" else "/system/bin/sh (no BusyBox in this build)"
-        val rtui = if (herdrRtui != null) "rtui bundled" else "rtui not bundled yet"
-        statusChip.text = "$shell · $rtui · $hcStatus"
+        // One line only (space expensive): full socket/status detail
+        // stays in ~/hc-status.txt, not on screen.
+        statusChip.text = hcStatus.substringBefore(" · socket")
     }
 
     // ---- layout ---------------------------------------------------------
@@ -424,7 +410,9 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             typeface = Typeface.MONOSPACE
             minWidth = 0
             minimumWidth = 0
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            minHeight = 0
+            minimumHeight = 0
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -445,25 +433,31 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bg)
+            // Keyboard shrinks the terminal (rows recalc + SIGWINCH),
+            // never overlays it.
+            setOnApplyWindowInsetsListener { v, insets ->
+                val ime = if (Build.VERSION.SDK_INT >= 30) {
+                    insets.getInsets(WindowInsets.Type.ime()).bottom
+                } else {
+                    @Suppress("DEPRECATION") insets.systemWindowInsetBottom
+                }
+                v.setPadding(0, 0, 0, ime)
+                insets
+            }
         }
 
         // Header: name + honest status chip.
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(6))
+            setPadding(dp(8), dp(2), dp(8), dp(2))
         }
-        header.addView(TextView(this).apply {
-            text = "herdr-rtui"
-            setTextColor(fg)
-            textSize = 18f
-            typeface = Typeface.MONOSPACE
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
         statusChip = TextView(this).apply {
             setTextColor(muted)
             textSize = 11f
             typeface = Typeface.MONOSPACE
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         header.addView(statusChip)
         root.addView(header)
@@ -540,20 +534,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
     private fun buildShellView(): View {
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        // Session chips + new session (Termux-like shell feel).
-        val sessionBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(2), dp(8), dp(2))
-        }
-        sessionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        sessionBar.addView(HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            addView(sessionRow)
-        })
-        sessionBar.addView(button("+ New") { newSession() })
-        column.addView(sessionBar)
+        // No session tab layer: rtui owns tabs/panes, Shell is bottom nav.
 
         terminalView = TerminalView(this, null).apply {
             setTerminalViewClient(this@MainActivity)
@@ -579,18 +560,14 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         panelRow.visibility = View.GONE
         column.addView(panelRow)
 
-        // Extra-keys rows.
-        column.addView(
-            keyRow(
-                listOf(
-                    "Esc" to "\u001B", "/" to "/", "-" to "-", "Home" to "\u001B[H",
-                    "↑" to "\u001B[A", "End" to "\u001B[F", "PgUp" to "\u001B[5~"
-                )
+        // Extra keys: one scrollable row.
             )
         )
 
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row2.addView(button("Esc") { sendModified("\u001B") })
         row2.addView(button("Tab") { sendModified("\t") })
+        row2.addView(button("↑") { sendModified("\u001B[A") })
         ctrlButton = button("Ctrl") { tapModifier(ctrl = true) }
         altButton = button("Alt") { tapModifier(ctrl = false) }
         row2.addView(ctrlButton)
@@ -604,6 +581,11 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
                 if (panelRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         })
         row2.addView(button("Paste") { pasteFromClipboard() })
+        row2.addView(button("Compose") {
+            composerRow.visibility =
+                if (composerRow.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            if (composerRow.visibility == View.VISIBLE) composerInput.requestFocus()
+        })
         column.addView(HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             addView(row2)
@@ -614,7 +596,8 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         composerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(8), dp(4), dp(8), dp(8))
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            visibility = View.GONE
         }
         composerInput = EditText(this).apply {
             hint = "Compose message…"
@@ -623,6 +606,8 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             setBackgroundColor(surface)
             typeface = Typeface.MONOSPACE
             imeOptions = EditorInfo.IME_ACTION_SEND
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_SEND) {
@@ -643,6 +628,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
     }
 
     private fun rebuildSessionChips() {
+        if (!::sessionRow.isInitialized) return
         sessionRow.removeAllViews()
         sessionNames.forEachIndexed { index, name ->
             val chip = button(name) { attachSession(index) }
@@ -806,7 +792,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             val index = sessions.indexOf(finishedSession)
             if (index >= 0) sessionNames[index] = sessionNames[index] + " (exited)"
             rebuildSessionChips()
-            statusChip.text = "session exited · + New for another shell"
+            statusChip.text = "session exited"
         }
     }
 
