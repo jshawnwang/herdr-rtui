@@ -10,6 +10,8 @@ on:
       - "android/**"
       - ".github/workflows/android.yml"
   workflow_dispatch:
+  push:
+    branches: [main]
 
 permissions:
   contents: write
