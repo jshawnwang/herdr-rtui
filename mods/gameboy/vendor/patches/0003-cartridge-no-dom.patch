@@ -1,0 +1,44 @@
+0003 — no DOM in cartridge loading (local-only)
+
+Why: cartridge-loader.ts calls alert() on an unknown
+cartridge type and cartridge.ts decodes the title with
+TextDecoder; neither is guaranteed in the mod realm.
+
+What: unknown type throws an Error naming the type code
+(the demo ROM is MBC1+RAM+BATTERY and never hits it);
+title decodes as ASCII up to the first NUL.
+
+Apply to emulator/src/cartridge/cartridge-loader.ts and
+emulator/src/cartridge/cartridge.ts:
+
+--- a/emulator/src/cartridge/cartridge-loader.ts
++++ b/emulator/src/cartridge/cartridge-loader.ts
+@@ -24,8 +24,7 @@
+       case CartridgeType.MBC3_TIMER_RAM_BATTERY:
+         return new Mbc3Cartridge(gameDataView);
+       default:
+-        alert('oops not ready')
+-        return new Cartridge(gameDataView);
++        throw new Error('unsupported cartridge type 0x' + type.toString(16));
+     }
+   }
+ }
+\ No newline at end of file
+--- a/emulator/src/cartridge/cartridge.ts
++++ b/emulator/src/cartridge/cartridge.ts
+@@ -40,9 +40,13 @@
+   get title(): string {
+     const titleAreaStartOffset = 0x134;
+     const titleAreaEndOffset = 0x143;
+-    const textDecoder = new TextDecoder();
+     const titleBytes = this.gameBytes.subarray(titleAreaStartOffset, titleAreaEndOffset);
+-    return textDecoder.decode(titleBytes);
++    let title = "";
++    for (const byte of titleBytes) {
++      if (byte === 0) break;
++      title += String.fromCharCode(byte);
++    }
++    return title;
+   }
+ 
+   get typeName(): string {

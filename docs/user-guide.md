@@ -55,8 +55,8 @@ archive) or a repo checkout (`cargo run -p herdr-rtui -- ...`).
 | #18 | Zellij-style borders + tight padding | [Configuration](#configuration) | `herdr-rtui --demo --border-style rounded --padding 0` |
 | #19 | Termux (Android arm64) | [Termux](#termux-android) | in Termux: `sh scripts/install-termux.sh` |
 
-Current release: **v0.2.9** (`herdr-rtui --version`). 34 mods ship in
-`mods/` (33 runnable + the converter fixture); each is
+Current release: **v0.2.9** (`herdr-rtui --version`). 35 mods ship in
+`mods/` (34 runnable + the converter fixture); each is
 snapshotted in CI, previewed in the gallery, and labelled
 for herdr-app support there and in `mods/README.md`.
 
@@ -362,8 +362,11 @@ before the name truncates, hash-like names shorten) and the terminal pane (full 
 pane by default**, #195 — enabling a mod docks it in a new
 right split by manifest `place`/`size`, or bottom/main/none)
 sharing a border line, bordered mod panes sharing lines with each other and with
-the frame (`├┤┬┴┼` junctions, rounded outer corners, title in the
-top border, focused pane accent+bold, unfocused dim) — and a
+the frame (`├┤┬┴┼` junctions, title in the top border,
+focused pane accent+bold, unfocused dim; the far-left and
+far-right screen edges have no vertical border line — content
+sits flush to the edge and borders belong to internal
+dividers, which stay the resize handle) — and a
 status/help bar (bottom). The tab bar shows real switchable
 tabs (`╭ 1 main ╮` active, dim inactive; a tab showing a
 split reads `main·Np` — e.g. `main·4p` for four panes;
@@ -410,7 +413,8 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `prefix+z` | Zoom focused surface full-screen (toggle; terminal zoom shows only the focused terminal, not both split panes); tab/space switch exits; `prefix+Tab`/plain Tab (Sidebar/Mod) and `prefix+Esc`/Esc (from Mod) exit zoom instead of focusing an invisible pane, while `prefix+hjkl` switches the zoomed split pane in place (stays zoomed) |
 | `Ctrl+g` | Locked toggle both ways (single chord, no prefix layer): only Ctrl+g is intercepted while locked; every other key incl. the prefix is delivered to the program via `terminal.keys`. Essential: cannot be remapped/disabled away; `prefix: "ctrl+g"` is refused as a conflict |
 | `j` / `Down`, `k` / `Up` | Select terminal in the sidebar |
-| `s` / click a space | Switch space (#110): its first terminal is selected; terminals stay nested under their space. Spaces group terminals by record space, else cwd folder, else `main` (hc has no spaces RPC); `space.next`/`space.prev`/`space.select:<n>` in keys.json do the same |
+| `s` / click a space | Switch space (#110): its first terminal is selected; terminals stay nested under their space. Spaces group terminals by record space, else cwd folder, else `main` (hc has no spaces RPC); `space.next`/`space.prev`/`space.select:<n>` in keys.json do the same. Clicking the current space's name again folds it; clicking a folded space switches to it and unfolds it (refs #311) |
+| `h` / `l` (Sidebar), click `▾`/`▸` | Fold / unfold a space (refs #311): folded terminal rows hide, the space row keeps its count and aggregate status (`▸ ! scratch (1)`; `icons: "ascii"` uses `v`/`>`). `h`/`l` act on the selected terminal's space in Sidebar focus only (`prefix+h`/`l` stays spatial focus); the marker click toggles fold without switching. `j`/`k` skips folded terminals; switching to a folded space unfolds it, so selection is never hidden after a switch. Fold state is session-only, never saved. `"space_fold": "accordion"` (below) keeps only the active space expanded |
 | `m` / click a machine | Select a machine below the terminals; `f` filters terminals to it, `Enter` new terminal on it, `y` copy address. `(none reported by hc)` when hc lists none |
 | `Enter` | Focus the selected terminal's PTY pane |
 | typing (Pane, live) | Raw keystrokes to the attached terminal, like a normal shell — shell history/completion, `vim`/`less` at their own cursor, Esc/`:q!` visible and working. Demo/fallback (attach unavailable, status bar says why): draft input row, `Enter` submits a line (`terminal.send`; demo echoes, labelled not sent) |
@@ -424,8 +428,8 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `r` | Refresh snapshot + mod data |
 | `Esc` (sidebar) | Clear the machine/space filter; never quits (#151) |
 | `Ctrl+B` then `q` (`prefix+q`) | Quit (built-in essential, any focus; configured prefix honored, cannot be remapped/disabled/overridden away). Plain `q`, `Esc`, and `Ctrl+C` without a selection do not quit (#151) |
-| Mouse click | Focus the clicked pane; sidebar click also selects that terminal; sidebar title click focuses Sidebar; **status-bar click cycles focus** (route out of full-screen programs when an outer multiplexer eats the prefix); mod buttons (`refresh`, `close`, `quit`, `.on_click`) still click. In an attached pane, program mouse reporting is forwarded and wheel scrolls scrollback when the program did not claim the mouse; Shift+drag is local selection |
-| Mouse left-drag | Select text over the frame; copies on release (OSC 52) |
+| Mouse click | Coloured chrome symbols are clickable (no brackets, refs #301): tab `+` new tab and `×` close tab, pane-header top-right `\|` split beside, `-` split below, `↗` maximize, `×` close pane (splits/zoom/close act on the clicked pane; split is never dimmed just because panes already exist — only an honest size/tree refusal dims it, with the reason on hover), mod-header `◆` picker / `×` close mod, status-bar `≡` menu (`prefix+=`; quit lives only there), `?` help, `r` refresh, `◆` mod picker, `◀`/`▶` sidebar toggle, and the CM slot opens the menu. Hover highlights and names the action + shortcut in the status bar; press is brighter; `×` is red on hover only; disabled symbols are dim and clicking one says why. `"click_bar": "compact"` (automatic under 80 columns, so at 60 refresh/zoom live in the `≡` menu) or `"off"` (keyboard only; legacy tab/sidebar/pane focus clicks stay), or `--click-bar full\|compact\|off`; `"icons": "ascii"` swaps every glyph (`x ^ < > M =`). Every mouse action has a keyboard route. Otherwise: focus the clicked pane; sidebar click also selects that terminal; sidebar title click focuses Sidebar; **status-bar click cycles focus** (route out of full-screen programs when an outer multiplexer eats the prefix); mod buttons (`refresh`, `close`, `quit`, `.on_click`) still click. In an attached pane, program mouse reporting is forwarded and wheel scrolls scrollback when the program did not claim the mouse; Shift+drag is local selection. Wheel over the sidebar scrolls the spaces/machines rows (3 lines per notch, selection/focus unchanged; the sidebar title shows `↑`/`↓` for the directions still available, ascii `^`/`v`; any selection change — `j`/`k`, click, `s` — returns the window to the selected row) (refs #311, wheel part of #104) |
+| Mouse left-drag | Select text clamped to the pane the drag started in — highlight and copied text never cross into a neighboring split pane, sidebar, or mod dock; copies on release (OSC 52) |
 | Mouse drag separator | Drag the sidebar/main border to resize the sidebar (16 cells minimum, at most half the frame width, leaving the main pane at least 20 cells when the frame allows); drag the mod dock separator to resize the dock. One cell of grab tolerance; release saves to settings.json (`sidebar_width` / per-mod `mod_sizes`) |
 | `[` / `]` | Narrow / widen the sidebar by 2 cells (saved) |
 | `{` / `}` | Shrink / grow the mod dock by 2 columns (right/left dock, clamped 16–80) or 1 row (bottom/top, 5–30); saved per mod in `mod_sizes` (dragging the separator works too). With no mod docked they hint how to open one. Narrow handling: a side dock shrinks so the terminal keeps 40 columns; only when even a 24-column dock would squeeze it does the dock fall back to the bottom (12 rows) until the frame widens; resizing that fallback saves the height, and widening re-clamps it into the side range |
@@ -518,9 +522,11 @@ for both, and herdr-app ignores keys it does not know.
 | `mod_sizes` (rtui extension) | Per-mod dock size in cells, e.g. `{"braille-clock": 36}`: written by `{`/`}`/drag resize, wins over that mod's manifest `size` only. Manifest `size` over 100 is read as upstream pixels (~10px per cell) |
 | `main_split` (legacy, ignored) | Pre-#195 top-strip percent. `0` matches the new no-mod default; any saved value is reported ignored in `--check` and never reinterpreted as a dock size — remove it; dock sizes live in `mod_sizes` |
 | `border_style` (rtui extension) | Pane border lines, Zellij-style: `rounded` (default, `╭─╮│╰─╯`), `plain`, `heavy`, `double`, or `none`; CLI `--border-style` wins; invalid values are reported in `--check` and fall back to `rounded`. Title sits in the top border; focused pane is accent+bold, unfocused dim. Colors: `colors.border` / `colors.border_focus` (rtui extension token; focus defaults to `accent`) |
-| `icons` (rtui extension) | Chrome status symbols: `unicode` (default, `● ○ ! × ?`) or `ascii` (`* o ! x ?`) for fonts without the shapes; CLI `--icons` wins; invalid values are reported in `--check` and fall back to `unicode`. Colors are semantic (green live/working, amber blocked, red error, dim idle/demo) and shape always differs, never color alone |
+| `icons` (rtui extension) | Chrome status symbols: `unicode` (default, `● ○ ! ✓ × ?`) or `ascii` (`* o ! + x ?`) for fonts without the shapes; CLI `--icons` wins; invalid values are reported in `--check` and fall back to `unicode`. Colors are semantic (green live/working/done, amber blocked, red error, dim idle/demo/unknown), shape always differs, never color alone, and the status word joins icon+color where there is room (sidebar rows, pane title, wide status bar) |
 | `which_key` / `which_key_delay_ms` (rtui extension) | After pressing the prefix and pausing (default 300 ms), a which-key menu lists the next keys from your effective bindings (remaps/disables honored); press a key to run it, Esc cancels. Fast typists never see it. `which_key: false` disables |
 | `space_color` / `space_colors` (rtui extension) | Per-space identity color: `space_color: "auto"` (default) gives each space a deterministic hue from a curated palette (same name, same color, every session); `"off"` disables. `space_colors: {"api": "#rrggbb"}` overrides per name. Applied to space name, active tab fill, focused border, mode pill, brand — hue only, geometry never moves; state symbols keep their state colors. CLI `--space-color auto\|off` wins; invalid values fall back to `auto` with a `--check` error |
+| `space_fold` (rtui extension) | Sidebar space folding: `"manual"` (default) folds only on marker/name click or `h`/`l`; `"accordion"` keeps only the active space expanded — switching space (`s`, click, `space.next`/`prev`/`select`) or moving selection into another space folds the rest. Fold state is session-only, never persisted; invalid values are reported in `--check` and fall back to `"manual"` (refs #311) |
+| `click_bar` (rtui extension) | Mouse-clickable chrome symbols (refs #301): `"full"` (default) shows tab `+`/`×`, pane-header `\|`/`-`/`↗`/`×`, mod `◆`/`×`, status `≡ ? r ◆ ◀` + CM menu; `"compact"` drops refresh/maximize into the `≡` menu (also automatic under 80 columns); `"off"` removes the symbols (keyboard only, `prefix+=` menu still works). `--click-bar full\|compact\|off` mirrors it; invalid values are reported in `--check` and fall back to `"full"` |
 | `padding` (rtui extension) | Horizontal cells inside pane borders, `0` (default, tight Zellij-style: 0 outer margin, connected shared borders) / `1` / `2`; 0 vertical padding always; CLI `--padding` wins; invalid values reported in `--check`, fall back to `0`. `padding > 0` is deliberate air: mod panes no longer share the frame's side borders |
 | `show_tab_bar` (rtui extension) | Zellij-style top tab bar, `true` (default) / `false`; CLI `--no-tab-bar` wins; non-boolean values reported in `--check`, fall back to `true` |
 | `show_status_bar` (rtui extension) | Bottom mode/help status bar, `true` (default) / `false`; CLI `--no-status-bar` wins; non-boolean values reported in `--check`, fall back to `true` |
@@ -755,10 +761,14 @@ filters terminals to that machine, `y` copies its address, Enter
 starts a new terminal on it (`hc run --on <machine>`), `i` reports
 that herd invite RPC params are unverified (not sent). Terminal
 rows show a colored status symbol when hc reports one — green
-`●` working, amber `!` blocked, dim `○` idle, red `×` error,
+`●` working, amber `!` blocked (needs you, distinct from
+error), dim `○` idle, green `✓` done, red `×` error,
 `?` unknown (shape differs too, never color alone; settings
-`"icons": "ascii"` / `--icons ascii` switches to `* o ! x ?` for
-fonts without the shapes). Machines read `@ name (count)`: the
+`"icons": "ascii"` / `--icons ascii` switches to `* o ! + x ?`
+for fonts without the shapes). The status word follows the
+symbol where it fits whole (sidebar row, pane title, and the
+status bar on wide terminals, where demo/stale is labelled
+instead of the terminal state); tight slots keep icon+color. Machines read `@ name (count)`: the
 `@` is green when connected/local, amber when unreachable, dim
 when unknown, with a dim `(local)` suffix for the local machine;
 selecting one shows `state · N terminals` under it, and the
@@ -887,7 +897,7 @@ submitted lines echo into it.
 
 A mod is a real ES module default-exporting a tree — or a render
 function for async/stateful mods. Start from the examples:
-[`mods/README.md`](../mods/README.md) indexes 34 mods (33 runnable
+[`mods/README.md`](../mods/README.md) indexes 35 mods (34 runnable
 plus the converter fixture)
 (button, toggle, progress, counter, clock, paint clock, canvas, agents dashboard, monitor, help, theme, layout, flowchart,
 imports, async, compat, legacy hotkeys, …). Each row is
@@ -1222,7 +1232,7 @@ The report contains no terminal contents, no environment
 variables, and no secrets (home paths are shortened to `~`), and
 nothing is sent automatically — you review and paste it yourself.
 In-app, by default — no mod to load: the tab bar always shows
-a **[ Report issue ]** button (`[report]` below 100 columns;
+a **Report issue** button (`report` below 100 columns;
 whatever mod is open, or none),
 the `herdr` dashboard mod has the same button, and `prefix+i` (`ctrl+b`, then `i`) is a
 built-in binding. All three copy the prefilled issue URL
@@ -1231,7 +1241,7 @@ add what happened, and submit it yourself. For the fuller
 guide page, `herdr-rtui --mod mods/report-issue/mod.js` (or
 the `layouts/report-issue.json` preset /
 `mods/layout-report-issue`) shows this session's
-version/status with **[ Report issue ]**, **[ Copy
+version/status with **Report issue**, **[ Copy
 diagnostics ]** (markdown only), and a privacy note. Host bindings for mod
 authors: `herdr.reportIssue()` → `{markdown, url}`,
 `herdr.copyText(text)` (OSC 52), `herdr.openUrl(url)`

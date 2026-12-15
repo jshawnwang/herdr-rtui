@@ -206,13 +206,18 @@ def check_demo_labelled(binary, outdir):
         "chmod +x /tmp/bin/herdr-rtui-real /tmp/bin/hc "
         "/work/herdr-rtui /work/hc",
         "cp -r /work/mods/braille-clock /work/mods/paint-clock "
+        "/work/mods/gameboy "
         "/tmp/bin/mods/",
         "[ -x /work/herdr-rtui ]",
         "mods/braille-clock",
         "herdr-rtui --list-mods",
         "./herdr-rtui --version",
-        "two clock examples are included, side by side: "
-        "braille-clock + paint-clock",
+        "two clock examples side by side: "
+        "braille-clock + paint-clock, plus the gameboy "
+        "killer demo",
+        "mods.gameboy=gameboy",
+        "o+345",
+        "LongLink",
     ) if n not in try_html]
     # Two clock examples sit side by side in gallery + mods
     # README (owner: keep both clocks, put them closer).
@@ -312,7 +317,7 @@ def check_frame_nonsense(snap, label):
     if "type command" in snap or "type command" in read("docs/try.html"):
         report("FAIL", f"frame/ps1-prompt[{label}]",
                "'type command, Enter send' placeholder instead of PS1")
-    elif any(re.search(r"[#$%]\s*│\s*$", l) for l in lines):
+    elif any(re.search(r"[#$%]\s*(│\s*)?$", l) for l in lines):
         report("PASS", f"frame/ps1-prompt[{label}]",
                "shell PS1 prompt, no placeholder")
     else:
@@ -323,7 +328,7 @@ def check_frame_nonsense(snap, label):
     # the bar, and the old fake terminals/mods/layouts
     # labels must be gone. (herdr-app has tabs; we must too.)
     bar = lines[0] if lines else ""
-    if re.search(r"╭ 1 \S+ ╮", bar) and "layouts" not in bar:
+    if re.search(r"╭ 1 \S+×╮ \+", bar) and "layouts" not in bar:
         report("PASS", f"frame/real-tabs[{label}]",
                "numbered switchable tab in bar, no label tabs")
     else:
@@ -334,8 +339,8 @@ def check_frame_nonsense(snap, label):
     # working/blocked/idle symbols visible in the sidebar
     # (names not ellipsized away by [status] text), machine
     # row is "@ name (count)".
-    if "● claude" in snap and "! codex" in snap and "@ this machine" in snap \
-            and "[working]" not in snap:
+    if "● claude working" in snap and "! codex blocked" in snap \
+            and "@ this machine" in snap and "[working]" not in snap:
         report("PASS", f"frame/status-machines[{label}]",
                "status symbols + @ machine row visible, names fit")
     else:
@@ -355,7 +360,48 @@ def check_frame_nonsense(snap, label):
         report("FAIL", f"frame/spaces-machines[{label}]",
                "left sidebar order wrong or terminals section back")
 
-    interior = [l for l in lines if l.startswith("│")]
+    # Sidebar space fold marker (refs #311): expanded
+    # spaces show \u25be before the status symbol.
+    if "\u25be" in snap and "herdr-rtui (2)" in snap:
+        report("PASS", f"frame/space-fold-marker[{label}]",
+               "expanded space shows fold marker + count")
+    else:
+        report("FAIL", f"frame/space-fold-marker[{label}]",
+               "space fold marker missing from sidebar")
+
+    # #314: far-left/far-right outer edges borderless in the
+    # pane frame (rows between tab bar and status bar),
+    # internal divider still present.
+    frame = lines[1:-1]
+    width = max((len(l) for l in lines), default=0)
+    edge_bad = [l for l in frame
+                if l[:1] in "│╭╰├"
+                or l.ljust(width)[-1:] in "│╮╯┤"]
+    if frame and not edge_bad and any("│" in l for l in frame):
+        report("PASS", f"frame/outer-edges[{label}]",
+               "outer edges borderless, internal divider intact")
+    else:
+        report("FAIL", f"frame/outer-edges[{label}]",
+               f"border glyph on outer edge: {edge_bad[:2]}")
+    # M1 clickable chrome (refs #301): pane-header split
+    # beside/below + maximize + close flush right, tab +,
+    # status menu/help/refresh/mod/sidebar before CM, no
+    # bracket buttons in host chrome.
+    title_row = lines[1] if len(lines) > 1 else ""
+    status_row = lines[-1] if lines else ""
+    chrome_ok = (
+        title_row.rstrip().endswith("|\u2500-\u2500\u2197\u2500\u00d7")
+        and "\u00d7\u256e +" in (lines[0] if lines else "")
+        and "\u2261 ? r \u25c6 \u25c0 CM" in status_row
+        and "[ Report" not in snap and "[report]" not in snap
+    )
+    if chrome_ok:
+        report("PASS", f"frame/click-bar[{label}]",
+               "pane | - maximize x, tab +/x, status icons, no brackets")
+    else:
+        report("FAIL", f"frame/click-bar[{label}]",
+               f"chrome symbols missing: title={title_row[-16:]!r} status={status_row[-24:]!r}")
+    interior = frame
     blank = [l for l in interior
              if re.fullmatch(r"[│\s┬┴├┤─╭╮╰╯]*", l)]
     if interior and len(blank) / len(interior) > 0.5:
@@ -475,7 +521,10 @@ MOD_MARKERS = {
     # before) the current release, so the current button is
     # not necessarily the `>` one. Update markers at each
     # release prep.
-    "changelog": ["[ > Unreleased ]", "[ 0.2.9 (current) ]", "[ 0.2.8 ]", "== Fixed =="],
+    # == Fixed == sits below the long Added entry, off the
+    # first frame on current main too; Added is the visible
+    # section marker (stale-marker fix, refs #314 gate run).
+    "changelog": ["[ > Unreleased ]", "[ 0.2.9 (current) ]", "[ 0.2.8 ]", "== Added =="],  # first Unreleased section in snapshot viewport
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
     "example-async": ["clock:", "ticks:", "t3 shell"],
@@ -483,6 +532,9 @@ MOD_MARKERS = {
     # pane, face + digital inside; no strip expansion.
     "braille-clock": ["Clock", "×", "local time"],
     "example-canvas": ["canvas scene", "line/circle/rect/points", "ticks"],
+    # Killer demo (#292): first frame is the emulated title
+    # screen (pre-run at load), attract on, joypad visible.
+    "gameboy": ["gameboy demo", "Libbet", "attract", "[ Start ]", "booting"],
     "example-paint": ["paint scene", "PathBuilder + paint_path", "ticks", "[ Close ]"],
     "herdr-cm": ["herdr-cm", "codemode mod", "Run example script"],
     "paint-clock": ["paint clock", "PathBuilder clock", "ticks", "[ Close ]"],

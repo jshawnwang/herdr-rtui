@@ -70,10 +70,19 @@ approximated / not supported
 滑鼠選取複製、六種版面預設、檔案 + git diff 檢視器、應用內
 changelog 檢視器、每個 space 的識別色（依名稱決定、固定不變，
 `"space_color": "off"` 可關閉）、精簡的彩色狀態符號（`●` live/working、`!` blocked、
-`○` idle/demo；字型缺字形時可用 `"icons": "ascii"`）、
-分頁列上預設的 **[ Report issue ]** 按鈕（100 欄以下顯示 `[report]`）
+`○` idle/demo、`✓` done、`×` error、`?` unknown——到處都是
+icon + color，有空間時再加上狀態文字；字型缺字形時可用
+`"icons": "ascii"`）、
+accent 顏色的滑鼠可點 chrome 符號、無括號（分頁 `+`/`×`、
+pane 標題右上 `|` 向右分割、`-` 向下分割、`↗` 最大化、`×` 關閉
+——分割作用在被點的 pane——狀態列 `≡` 選單 / `?` 說明 /
+`r` 重新整理 / `◆` mod 選擇器 / `◀` 側邊欄，CM 開啟選單；
+hover 顯示動作 + 快捷鍵，quit 只在選單裡，
+`"click_bar": "compact"|"off"` 或 `--click-bar` 可精簡／移除，
+80 欄以下自動 compact）、分頁列上預設的 **Report issue** 按鈕
+（100 欄以下顯示 `report`）
 （另有 `Ctrl+B i` 與 `--report-issue` 診斷資訊 + 預填好的
-issue URL，不必載入 mod），以及 34 個內建 mods（33 個可執行 + converter fixture；可從
+issue URL，不必載入 mod），以及 35 個內建 mods（34 個可執行 + converter fixture；可從
 小巧的 `example-button` / `example-toggle` /
 `example-progress` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
@@ -539,8 +548,15 @@ Ctrl+L 仍屬於程式），打字編輯行緩衝、Enter 送出行
 paste 防護吞掉送出 Enter、文字堆在同一行時的救援；
 Ctrl+C 中斷程式，有選取時複製優先）、
 Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。滑鼠點擊聚焦 pane；
-點擊側邊欄選取。滑鼠：點擊 mod 按鈕；左拖在畫面上選取
-文字、放開時透過 OSC 52 複製（狀態列顯示
+點擊側邊欄選取。側邊欄 space 可摺疊：點擊 `▾`/`▸` 標記（或在
+Sidebar focus 按 `h`/`l`）摺疊／展開 space——終端機列隱藏，
+數量與狀態仍顯示——點擊 space 名稱切換到它，再點目前的
+space 則摺疊它。滑鼠滾輪在側邊欄上可捲動過長的
+spaces/machines 清單（標題顯示 `↑`/`↓`）；settings.json 的
+`"space_fold": "accordion"` 只保持目前 space 展開（預設
+`"manual"`；摺疊狀態只限本次 session，不保存）。
+滑鼠：點擊彩色 chrome 符號（見上）或 mod 按鈕；左拖選取文字時
+限制在起始 pane 內（不會越過相鄰的分割 pane）、放開時透過 OSC 52 複製（狀態列顯示
 `copied N chars`；Ctrl+C/y 重新複製選取、Esc 清除；
 Shift+拖曳是 OSC 52 關閉時你終端機自己的選取 fallback）。
 
@@ -630,7 +646,9 @@ herdrdev/herdr-app master 驗證：`src/settings.rs`、
 rtui home 的 `layouts/<name>.json`，rtui home 覆蓋 preset）、預設 `mod`（名稱或
 路徑；啟動時 dock——沒有它就不顯示 mod 面板，僅被發現的 installed mod 不會自動開啟；herdr-app home 的 mods 僅供 import，永不自動執行 — #132）、`mod_sizes`（resize 保存的 per-mod dock 尺寸）、
 `session`/`socket` 給 hc、`sidebar_width`、`prefix`、
-`border_style`/`padding`（下方）、以及 `hotkeys`
+`border_style`/`padding`（下方）、`space_fold`
+（`"manual"` 預設 / `"accordion"`，見上方）、`click_bar`
+（`"full"` 預設 / `"compact"` / `"off"`，見上方）、以及 `hotkeys`
 啟用／停用／remap（下方）。`keys.json` 中 command 有
 rtui 等價物的綁定即時派發（`agent.next/prev/select`、
 `tab.next/prev/select`、`pane.go:down/up/left/right`、
@@ -645,6 +663,8 @@ rtui 等價物的綁定即時派發（`agent.next/prev/select`、
 pill、按鍵提示、終端機數），以及一個連通的 pane frame
 ——相鄰 panes 共用單一邊框線與 tee junctions
 （`├┤┬┴┼`）、圓角（`╭─╮│╰─╯`）、pane 標題嵌入上邊框、
+最左／最右螢幕邊無邊線（內容貼齊邊緣、省下那一欄；邊框只屬於
+內部 divider，divider 仍是 resize handle）、
 聚焦 pane 的邊框 accent 色加粗、未聚焦 panes dim。
 用 `settings.json` 的 `"show_tab_bar": false` /
 `"show_status_bar": false`（或 `--no-tab-bar` /
@@ -662,7 +682,7 @@ mod 的 `gap > 0` 保留其作者間距）、0 垂直 padding。
 遵循 herdr 設定模式（`settings.json` 中 snake_case key、
 顏色作為 tokens）；它與其他 rtui-only keys（`layout`、
 `mod`、`session`、`socket`、`sidebar_width`、`prefix`、
-`hotkeys`、`padding`、`show_tab_bar`、`show_status_bar`）
+`hotkeys`、`padding`、`show_tab_bar`、`show_status_bar`、`space_fold`、`click_bar`）
 是同一檔案／格式中的 extensions——見使用者指南的
 稽核表。
 

@@ -6,16 +6,28 @@
 <title>herdr-rtui gallery — mods, themes, layouts</title>
 <meta name="description" content="Every herdr-rtui example mod with a real snapshot preview, plus themes, layouts, and herdr-app compat results.">
 <link rel="icon" href="assets/logo-icon.png">
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('hr-theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');}catch(e){document.documentElement.dataset.theme='dark';}</script>
 <style>
-  :root { --bg:#0e131f; --fg:#e8ecf4; --muted:#9aa7bd; --green:#39ff14; --cyan:#00d4ff; --card:#161e30; --border:#26324d; }
+:root{--bg:#0e131f;--panel:#111827;--card:#161e30;--fg:#e8ecf4;--muted:#9aa7bd;--border:#26324d;--green:#39ff14;--cyan:#00d4ff;--sel:#1d2a44;--term:#0a0f18}
+[data-theme=light]{--bg:#f4f1e8;--panel:#ece7da;--card:#fffdf6;--fg:#22242a;--muted:#5c6270;--border:#c9c2ae;--green:#1a7f1a;--cyan:#0066aa;--sel:#ddd5bd;--term:#101623}
+*{box-sizing:border-box}html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--fg);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;line-height:1.55;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+a{color:var(--cyan)}code{color:var(--green)}
+.topbar{display:flex;align-items:center;gap:1rem;padding:.45rem .9rem;border-bottom:1px solid var(--border);background:var(--panel);flex-wrap:wrap}
+.brand{font-weight:700;display:flex;align-items:center;gap:.45rem;color:var(--fg);text-decoration:none}.brand img{width:22px;height:22px;border-radius:5px;display:block}
+.topbar .spacer{flex:1}
+.topbar button,.topbar a.nav{font:inherit;background:none;border:1px solid var(--border);border-radius:6px;color:var(--fg);padding:.15rem .6rem;cursor:pointer;text-decoration:none}
+.topbar button:hover,.topbar a.nav:hover{border-color:var(--cyan)}
+.statusbar{padding:.3rem .9rem;border-top:1px solid var(--border);background:var(--panel);color:var(--muted);font-size:.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+main{flex:1;overflow:auto;min-height:0}
+@media (max-width:600px){.topbar{gap:.5rem;padding:.45rem .6rem}}
   * { box-sizing:border-box; }
-  body { margin:0; background:var(--bg); color:var(--fg); font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; line-height:1.6; }
-  main { max-width:1180px; margin:0 auto; padding:2.5rem 1.25rem 4rem; }
-  .logo { display:block; width:120px; margin:0 auto; border-radius:18px; }
-  h1 { text-align:center; font-size:2.2rem; margin:.6rem 0 0; }
-  .tag { text-align:center; color:var(--muted); margin:.4rem 0 1rem; }
+
+  main { max-width:1180px; width:100%; margin:0 auto; padding:1.2rem 1.25rem 4rem; }
+  h1 { font-size:1.6rem; margin:.2rem 0 0; color:var(--cyan); }
+  .tag { color:var(--muted); margin:.4rem 0 1rem; }
   .prompt { color:var(--green); }
-  .buttons { text-align:center; margin:1rem 0 2rem; }
+  .buttons { margin:1rem 0 2rem; }
   .buttons a { display:inline-block; margin:.25rem; padding:.55rem 1.1rem; border:1px solid var(--green); border-radius:8px; color:var(--green); text-decoration:none; }
   .buttons a.alt { border-color:var(--cyan); color:var(--cyan); }
   h2 { margin-top:2.6rem; color:var(--cyan); }
@@ -29,10 +41,10 @@
   .badge.no { color:var(--muted); }
   .badge.partial { color:#ffb454; border-color:#ffb454; }
   .run { display:flex; gap:.5rem; align-items:stretch; }
-  .run code { flex:1; background:#0a0f18; border:1px solid var(--border); border-radius:8px; padding:.45rem .6rem; font-size:.8rem; color:var(--green); overflow-x:auto; white-space:nowrap; }
+  .run code { flex:1; background:var(--term); border:1px solid var(--border); border-radius:8px; padding:.45rem .6rem; font-size:.8rem; color:var(--green); overflow-x:auto; white-space:nowrap; }
   .run button { background:transparent; border:1px solid var(--cyan); color:var(--cyan); border-radius:8px; padding:.45rem .8rem; font:inherit; font-size:.8rem; cursor:pointer; }
   .src { margin-top:.6rem; font-size:.85rem; }
-  pre { background:#0a0f18; border:1px solid var(--border); border-radius:12px; padding:1rem; overflow-x:auto; }
+  pre { background:var(--term); border:1px solid var(--border); border-radius:12px; padding:1rem; overflow-x:auto; }
   code { color:var(--green); }
   a { color:var(--cyan); }
   .swatches { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:1rem; }
@@ -49,8 +61,8 @@
 </style>
 </head>
 <body>
+<header class="topbar"><a class="brand" href="index.html"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</a><span class="spacer"></span><a class="nav" href="index.html#mods">← spaces</a><button id="theme-btn" type="button" aria-label="toggle dark/light theme">☀ light</button></header>
 <main>
-  <img class="logo" src="assets/logo.png" alt="herdr-rtui logo">
   <h1>gallery</h1>
   <p class="tag"><span class="prompt">&gt;_</span> every mod in the repo, previewed from a real
   <code>--snapshot --demo</code> frame — no mockups</p>
@@ -62,7 +74,7 @@
     <a class="alt" href="https://github.com/jshawnwang/herdr-rtui">GitHub</a>
   </div>
 
-  <h2>Mods (34)</h2>
+  <h2>Mods (35)</h2>
   <p>Each preview is the mod's actual 100×30 snapshot frame in demo mode,
   regenerated by <code>scripts/gallery-previews.py</code>; CI snapshots every
   mod on each push so a broken mod fails the build. Run any of them with
@@ -141,7 +153,7 @@
     <div class="stat"><div class="n">39/39</div>
       <p>gallery/alternate mods tested from source repos load, snapshot,
       and converted outputs load (was 14/39).</p></div>
-    <div class="stat"><div class="n">34/34</div>
+    <div class="stat"><div class="n">35/35</div>
       <p>mods in this repo snapshot in CI on every push — the previews
       above are those frames.</p></div>
   </div>
@@ -153,12 +165,14 @@
 
   <footer>herdr-rtui · Apache-2.0 · previews are real <code>--snapshot --demo</code> frames</footer>
 </main>
+<footer class="statusbar">CM○ idle · web chrome · demo snapshots, not hc live</footer>
 <script>
 const MODS = [
   ["herdr", "Dashboard mod: live hc status, agent counts/table, key hints. Not shown by default; open from the picker (prefix+m), docks right at 52 cols.", "no"],
   ["example", "The tour: imports, terminals(), clickable buttons, list; type in the host terminal pane below.", "no"],
   ["braille-clock", "Analog clock in a floating window overlay: braille face with hour/minute/second hands + digital time, render function, setInterval. Renamed from example-clock; old name still works as an alias.", "no"],
   ["paint-clock", "Analog clock the herdr-app way: PathBuilder + window.paint_path, per-hand colors + digital time. Installs in herdr-app (rename mod.js to main.js) and herdr-rtui (braille letterbox).", "yes"],
+  ["gameboy", "Killer demo, just for fun: real Game Boy games (Libbet zlib by default + Tobu Tobu Girl MIT/CC BY, official ROMs embedded, Game button switches) in both herdr-app (herdr-app check 0.1.21 passed, GUI unverified; copy to ~/.config/herdr-app/mods/gameboy/, rename mod.js to main.js) and herdr-rtui braille letterbox. Vendored JS core (roblouie, ISC), slow-motion attract (not realtime; header ms/frame; preview is a PTY capture after boot), clickable joypad (tap = short press). Not an emulator product: no ROM loading, sound, or saves.", "yes"],
   ["example-canvas", "Canvas shapes: canvas() line/circle/rect/points drawn in braille with per-shape color (rtui extension) — the beautiful path, finer control in cells.", "no"],
   ["example-paint", "GPUI painting: PathBuilder fill/stroke + window.paint_path auto-routed to braille — the convenient path, upstream mods port unchanged.", "yes"],
   ["herdr-cm", "Codemode-style orchestration mod: job panel, plain live/demo + config status, example script via restricted tools object on the vendored pi-codemode runner, spawn/wait/inspect via typed hc binding when live. Same package intended for herdr-app (rename mod.js to main.js); labelled partial — live()/source() imports are rtui bindings, relative ./lib/ imports unverified there, typed hc/worktree/llmComplete host bindings not in herdr-app yet.", "partial"],
@@ -216,5 +230,11 @@ for (const [name, desc, app] of MODS) {
   grid.appendChild(card);
 }
 </script>
-</body>
+<script>
+(function(){var b=document.getElementById('theme-btn');
+function label(){b.textContent=document.documentElement.dataset.theme==='light'?'\u263e dark':'\u2600 light';}
+b.addEventListener('click',function(){var t=document.documentElement.dataset.theme==='light'?'dark':'light';
+document.documentElement.dataset.theme=t;try{localStorage.setItem('hr-theme',t);}catch(e){}label();});
+label();var m=document.querySelector('main');if(m&&!location.hash)m.scrollTop=0;})();
+</script></body>
 </html>
