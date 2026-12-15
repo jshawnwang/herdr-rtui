@@ -53,6 +53,11 @@ pre button.copy{position:absolute;top:.45rem;right:.45rem;font:inherit;font-size
 .chips{display:flex;gap:.5rem;flex-wrap:wrap;margin:.8rem 0}
 .chips a{border:1px solid var(--cyan);border-radius:999px;padding:.35rem .9rem;color:var(--cyan);text-decoration:none}
 .chips a:hover{background:var(--sel)}
+.shiny{display:flex;gap:.45rem;flex-wrap:wrap;margin:.9rem 0}
+.shiny a{border:1.5px solid var(--c);border-radius:999px;padding:.3rem .8rem;color:var(--c);text-decoration:none;font-size:.92em}
+.shiny a:hover,.shiny a:focus-visible{background:var(--sel)}
+.shiny .c1{--c:#00a8cc}.shiny .c2{--c:#b58900}.shiny .c3{--c:#2e9e4f}.shiny .c4{--c:#7c5cd6}.shiny .c5{--c:#d64570}.shiny .c6{--c:#e07b24}.shiny .c7{--c:#0f9b8e}.shiny .c8{--c:#c94f4f}
+
 .dock{border-left:1px solid var(--border);background:var(--panel);padding:.8rem;display:flex;flex-direction:column;gap:.6rem;overflow:auto;min-height:0}
 .dock .dockhead{display:flex;align-items:center;gap:.5rem}
 .dock select{font:inherit;background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:.15rem .4rem;flex:1;min-width:0}
@@ -93,6 +98,16 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   <section id="home" data-pane="home" class="on">
     <h1 class="slogan">GUI is nice.<br>But we're CLI people.</h1>
     <p class="subslogan">Terminal-first, mod-powered.</p>
+    <div class="shiny">
+      <a class="c1" href="#try" data-goto="try">✦ Real Linux in your browser</a>
+      <a class="c2" href="#handover" data-goto="handover">⇅ Try handover</a>
+      <a class="c3" href="#story" data-goto="story">📱 Android app · dev</a>
+      <a class="c4" href="#mods" data-goto="mods">🎮 Game Boy mod</a>
+      <a class="c5" href="#story" data-goto="story">🤝 Share one pane · scoped·expiring·revocable · looking forward</a>
+      <a class="c6" href="#features" data-goto="features">⌨+🖱 keyboard first, mouse friendly</a>
+      <a class="c7" href="#mods" data-goto="mods">🧩 JS mods, hot reload</a>
+      <a class="c8" href="#story" data-goto="story">🐶 Dogfood: same agent, same pane</a>
+    </div>
     <p>herdr-rtui is a Ratatui terminal client for herdr-core: character cells, no GPU, works over SSH, with JavaScript mods.</p>
     <div class="buttons">
       <a href="try.html">▶ Try live</a>
@@ -202,8 +217,12 @@ export default v_flex(
 
     <h2>Looking forward: Android + your machines</h2>
     <p><strong>Android app — merged, sideload/dev for now.</strong> A Kotlin app (Termux terminal libraries, BusyBox <code>ash</code> shell, extra-keys row, sticky modifiers, Ctrl+B panel, composer) with a bundled local herdr-core that auto-starts, so herdr-rtui connects live on the phone — and if that fails, it says so, never a silent demo. The BusyBox shell is device-tested and feels right; hc-live on a real device is still <strong>UNVERIFIED</strong> (sideload gate), and there is no Play Store or formal release yet. Curious? Build from source or watch the repo — feedback welcome.</p>
-    <p><strong>Our hc fork.</strong> The bundled core now comes from <a href="https://github.com/jshawnwang/herdr-core">jshawnwang/herdr-core</a>, our fork of herdr-core, with rolling dev builds (musl aarch64 + x86_64) so Android and headless machines get fixes fast, upstream-first where it fits.</p>
+    <p><strong>Our hc fork.</strong> The bundled core is switching to <a href="https://github.com/jshawnwang/herdr-core">jshawnwang/herdr-core</a>, our fork of herdr-core, with rolling dev builds (musl aarch64 + x86_64) so Android and headless machines get fixes fast, upstream-first where it fits.</p>
     <p><strong>Next: your machines, over Tailscale.</strong> The plan: local hc adds a Tailscale machine — a peer exports its hc, identity is checked with a WhoIs allowlist, pairing is a one-time passcode — so the phone (or any client) reaches your real terminals, not a copy. Design is open upstream (<a href="https://github.com/herdrdev/herdr-core/issues/644">herdr-core#644</a>), a prototype bridge exists (<a href="https://github.com/jshawnwang/herdr-rtui/pull/317">PR #317</a>, unmerged), real-tailnet verification pending. Further out: the web try page's unkernel guest could join as an ephemeral Tailscale node and dial your peer — the browser becoming a real remote client. Looking forward to it; try things, tell us what breaks.</p>
+
+    <p><strong>The dogfood dream: same agent, same pane.</strong> Long term, this is for working together — a human and Muse in the same agent, the same pane, as daily dogfood. Muse works in an hc terminal you watch live, from desktop rtui, the Android app, or the web unkernel page — one session, reached through that Tailscale machine route. You jump in anytime and type in the same pane; when the agent is blocked, you approve from your phone (herdr-cm's CM⇅ needs-you inbox, Android notifications). Working / waiting / done comes from hc events, honest status, never screen-guessed. And every friction we hit becomes a herdr bug, filed and fixed — building herdr-rtui inside herdr-rtui. Pieces today: Android app merged, rtui front door/layout in PR, hc fork dev releases live, hc-tailscale in-core on the fork in progress (upstream discussion, no upstream PR yet), unkernel built-in Tailscale client spike started, mod JS/Android bindings design filed. Not shipped end-to-end — that's the looking-forward part. Come watch it happen.</p>
+
+    <p><strong>Sharing one pane (design, in progress — not shipped).</strong> Like sharing a screen, but scoped, expiring, revocable. Today upstream hc can <code>attach --observe</code> one terminal read-only, yet connecting to the core API means full control — there is no scoped guest sharing. Our fork plan: share ONE pane as its own endpoint, the guest adds it like a machine, and their world is that pane — enforced server-side in hc, never by hiding UI. Modes are read-only and pointer (a colored cursor, ping, highlight — presence only, never typing); control is deferred. Every guest gets a mandatory token (long random, shown once, stored hash-only) with expiry — 15m / 1h / 8h, default 1h; expired is dead forever, a live guest is cut with an honest reason, revoke anytime, audit without secrets. Routes: local first, then LAN with per-share TLS and a fingerprint-pinned invite/QR (intranet/offline friendly), Tailscale scoped grant later; plain LAN token-only and tailscale-only were both rejected. Multiple shares stay isolated — separate endpoints, tokens, expiries — sharing access primitives with hc-tailscale, though a pairing code is not a share token. Implementation is starting; we'll update this when slices merge.</p>
     <footer>herdr-rtui · Apache-2.0 · frontend of <a href="https://herdr.dev/">herdr-core</a> (Apache-2.0) · built with Ratatui + QuickJS · border inspiration from <a href="https://zellij.dev/">Zellij</a> · also inspired by <a href="https://github.com/treeleaves30760/pairmux">pairmux</a>, by a colleague and good friend · reviews by 麻糬 (my wife's Muse) · idea &amp; self-review loop with thanks to <a href="https://gemini.google.com/">Gemini</a> · <a href="https://github.com/jshawnwang/herdr-rtui/issues">report an issue</a></footer>
   </section>
   </main>
