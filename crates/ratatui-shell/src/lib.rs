@@ -794,6 +794,15 @@ pub enum HostEffect {
     /// knows which session queued it, so a mod can never
     /// close another mod.
     CloseSelf,
+    /// `herdr.setBadge(text)` (upstream: badge on the app
+    /// icon; here the status bar is the app-icon equivalent,
+    /// refs #355). `None` clears. NOT gesture-bound — a mod
+    /// sets it at load and when its state changes, like
+    /// `notify`. Last call wins across mods; the host tracks
+    /// the owning session so closing/erroring the owner
+    /// clears it. The host sanitizes + caps the text
+    /// (control chars stripped, <= 4 cells) before display.
+    SetBadge(Option<String>),
 }
 
 /// An async host request a mod queued (`herdr.hc(...)` /
