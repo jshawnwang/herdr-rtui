@@ -1,6 +1,10 @@
 #!/bin/sh
-# Fetch the pinned official herdr-core (hc) linux-aarch64 static
-# binary for Android (issue #309, refs #296).
+# Fetch the pinned fork-built herdr-core (hc) linux-aarch64 static
+# binary for Android (refs #309). Source is our maintained fork
+# jshawnwang/herdr-core (rolling `dev` prerelease), not an official
+# upstream release, so fork patches are what ships. The dev tag
+# moves: the pinned fork commit + sha256 below are the identity,
+# and bumping them is a deliberate change.
 #
 # One binary, two homes: in the APK it ships as jniLibs libhc.so
 # (extracted to nativeLibraryDir, exec-allowed under W^X); the same
@@ -18,10 +22,11 @@
 set -eu
 
 HC_VERSION="0.1.23"
+HC_FORK_COMMIT="15ab0fffc43eb853ab0876f4ddb69259ba3863cd"
 HC_TARGET="linux-aarch64"
-HC_TARBALL_SHA256="7ea2d4a3ed1d5b8b93331f72666aabf6e219dc73c1791a84ab4ff4a6ef93483d"
-HC_BINARY_SHA256="87417ce9148f3d6fe9e9da0db11e8f43281d5b4e7ec499cb23a940b16d203054"
-HC_URL="https://releases.herdr.dev/core/${HC_VERSION}/herdr-core-${HC_TARGET}.tar.gz"
+HC_TARBALL_SHA256="7f348a32815e9aad9c97b8ec472bb1e7dd7f96937193e1d56af7b551a2b95126"
+HC_BINARY_SHA256="db26525a4f0d6731972fce4368ebbcf344d7b56a9f454c53cc5a60bd886627de"
+HC_URL="https://github.com/jshawnwang/herdr-core/releases/download/dev/herdr-core-${HC_TARGET}.tar.gz"
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 jni_dir=${1:-"$repo_root/android/app/src/main/jniLibs/arm64-v8a"}
@@ -44,7 +49,7 @@ check_sha256() {
     fi
 }
 
-echo "downloading herdr-core $HC_VERSION ($HC_TARGET)"
+echo "downloading fork herdr-core $HC_VERSION ($HC_TARGET, fork commit $HC_FORK_COMMIT)"
 curl -fsSL --connect-timeout 20 --max-time 180 \
     --retry 3 --retry-delay 5 -o "$work_dir/hc.tar.gz" "$HC_URL"
 check_sha256 "$HC_TARBALL_SHA256" "$work_dir/hc.tar.gz"
@@ -54,6 +59,13 @@ tar --no-same-owner -xzf "$work_dir/hc.tar.gz" -C "$work_dir/unpacked"
 binary="$work_dir/unpacked/herdr-core"
 [ -f "$binary" ] || { echo "error: herdr-core missing in tarball" >&2; exit 1; }
 check_sha256 "$HC_BINARY_SHA256" "$binary"
+# The tarball's own VERSION.txt must name the pinned fork commit,
+# so a moved dev tag can never silently swap the build.
+grep -q "^fork commit $HC_FORK_COMMIT$" "$work_dir/unpacked/VERSION.txt" || {
+    echo "error: tarball VERSION.txt does not name fork commit $HC_FORK_COMMIT" >&2
+    cat "$work_dir/unpacked/VERSION.txt" >&2
+    exit 1
+}
 
 # ELF report + gate: must be aarch64, statically linked, with no
 # PT_INTERP (interpreter) and no PT_DYNAMIC (dynamic deps), or it
@@ -99,9 +111,9 @@ for notice in LICENSE THIRD-PARTY-NOTICES; do
     cp "$work_dir/unpacked/$notice" "$assets_dir/$notice"
     cp "$work_dir/unpacked/$notice" "$artifact_dir/$notice"
 done
-printf 'herdr-core %s (%s, statically linked aarch64)\ntarball sha256 %s\nbinary sha256 %s\nsource %s\nlicense Apache-2.0 (see LICENSE + THIRD-PARTY-NOTICES)\n' \
-    "$HC_VERSION" "$HC_TARGET" "$HC_TARBALL_SHA256" \
-    "$HC_BINARY_SHA256" "$HC_URL" >"$assets_dir/VERSION.txt"
+printf 'herdr-core %s (fork dev build, %s, statically linked aarch64)\nfork commit %s\ntarball sha256 %s\nbinary sha256 %s\nsource %s\nbinary reports upstream base version: hc %s\nlicense Apache-2.0 (see LICENSE + THIRD-PARTY-NOTICES)\n' \
+    "$HC_VERSION" "$HC_TARGET" "$HC_FORK_COMMIT" "$HC_TARBALL_SHA256" \
+    "$HC_BINARY_SHA256" "$HC_URL" "$HC_VERSION" >"$assets_dir/VERSION.txt"
 cp "$assets_dir/VERSION.txt" "$artifact_dir/VERSION.txt"
 (cd "$artifact_dir" && sha256sum hc >hc.sha256 2>/dev/null \
     || shasum -a 256 hc >hc.sha256)
