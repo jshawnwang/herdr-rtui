@@ -490,7 +490,7 @@ MOD_MARKERS = {
     "example-canvas": ["canvas scene", "line/circle/rect/points", "ticks"],
     # Killer demo (#292): first frame is the emulated title
     # screen (pre-run at load), attract on, joypad visible.
-    "gameboy": ["gameboy demo", "Tobu", "attract", "[ Start ]", "booting"],
+    "gameboy": ["gameboy demo", "Libbet", "attract", "[ Start ]", "booting"],
     "example-paint": ["paint scene", "PathBuilder + paint_path", "ticks", "[ Close ]"],
     "herdr-cm": ["herdr-cm", "codemode mod", "Run example script"],
     "paint-clock": ["paint clock", "PathBuilder clock", "ticks", "[ Close ]"],
