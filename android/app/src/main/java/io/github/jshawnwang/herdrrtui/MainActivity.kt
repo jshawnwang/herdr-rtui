@@ -160,6 +160,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             """
             # Managed by herdr-rtui Android layer. Edit ~/.profile instead.
             PS1='~ ${'$'} '
+            export TERM=xterm-256color
             alias ll='ls -la'
             if [ -x "${'$'}HERDR_NATIVE_DIR/libherdr-rtui.so" ]; then
               :
