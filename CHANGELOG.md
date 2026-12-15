@@ -57,6 +57,10 @@
 - Try-page Debian first-boot flakiness + status honesty (#229): boot setup copying `herdr-rtui`/`hc` into `/tmp/bin` now retries up to 5 times with each attempt visible in the terminal (first Debian launch could hit transient `cp`/`chmod` Input/output errors, leaving `hc: Permission denied`; a fresh retry passed — root cause not established, persistent failure still ends in `HC FAILED`). The page status no longer claims `REAL hc` immediately after spawn: it shows a neutral "waiting for boot check" until the shell reports `Shell ready` (hc live), and an explicit failure status if it reports `HC FAILED`. (Pages/dev only.)
 
 ### Changed
+- Borderless outer edges + icon/color status (refs #314):
+  far-left/right edges flush, dividers stay handles; status
+  word where it fits, `✓` done, blocked ≠ error, demo labelled.
+
 - Try + gallery pages follow mainpage chrome (shared top bar with logo/back-to-spaces/theme toggle, pinned honest status bar, light theme; try boot/distro/report unchanged, gallery cards unchanged) and stale preview/gallery/demo images refreshed from the current UI (`--snapshot --demo`, labelled demo).
 
 - Agent workflow docs: topic flow R → I → R (request/review in R,

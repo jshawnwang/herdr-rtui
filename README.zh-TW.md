@@ -70,7 +70,9 @@ approximated / not supported
 滑鼠選取複製、六種版面預設、檔案 + git diff 檢視器、應用內
 changelog 檢視器、每個 space 的識別色（依名稱決定、固定不變，
 `"space_color": "off"` 可關閉）、精簡的彩色狀態符號（`●` live/working、`!` blocked、
-`○` idle/demo；字型缺字形時可用 `"icons": "ascii"`）、
+`○` idle/demo、`✓` done、`×` error、`?` unknown——到處都是
+icon + color，有空間時再加上狀態文字；字型缺字形時可用
+`"icons": "ascii"`）、
 分頁列上預設的 **[ Report issue ]** 按鈕（100 欄以下顯示 `[report]`）
 （另有 `Ctrl+B i` 與 `--report-issue` 診斷資訊 + 預填好的
 issue URL，不必載入 mod），以及 35 個內建 mods（34 個可執行 + converter fixture；可從
@@ -653,6 +655,8 @@ rtui 等價物的綁定即時派發（`agent.next/prev/select`、
 pill、按鍵提示、終端機數），以及一個連通的 pane frame
 ——相鄰 panes 共用單一邊框線與 tee junctions
 （`├┤┬┴┼`）、圓角（`╭─╮│╰─╯`）、pane 標題嵌入上邊框、
+最左／最右螢幕邊無邊線（內容貼齊邊緣、省下那一欄；邊框只屬於
+內部 divider，divider 仍是 resize handle）、
 聚焦 pane 的邊框 accent 色加粗、未聚焦 panes dim。
 用 `settings.json` 的 `"show_tab_bar": false` /
 `"show_status_bar": false`（或 `--no-tab-bar` /

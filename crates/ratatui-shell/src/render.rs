@@ -109,11 +109,19 @@ impl PaneStyle {
     /// the title as a heading row (Block renders it, inner
     /// starts below it).
     pub fn block(&self, title: &str, focused: bool) -> Block<'_> {
+        self.block_edges(title, focused, Borders::ALL)
+    }
+    /// Like [`Self::block`], drawing only `borders` sides
+    /// (#314: panes flush to the far-left/far-right screen
+    /// edge omit that vertical side — space is expensive,
+    /// borders belong to internal dividers; the top/bottom
+    /// lines and title stay).
+    pub fn block_edges(&self, title: &str, focused: bool, borders: Borders) -> Block<'_> {
         let title = title.trim();
         if title.is_empty() {
-            self.block_line(TextLine::default(), focused)
+            self.block_line_edges(TextLine::default(), focused, borders)
         } else {
-            self.block_line(TextLine::from(title.to_string()), focused)
+            self.block_line_edges(TextLine::from(title.to_string()), focused, borders)
         }
     }
     /// Like [`Self::block`], with a styled title line (e.g. a
@@ -121,11 +129,21 @@ impl PaneStyle {
     /// ellipsizing to the pane width; one space of padding is
     /// added on each side, same as the plain title.
     pub fn block_line<'a>(&self, title: TextLine<'a>, focused: bool) -> Block<'a> {
+        self.block_line_edges(title, focused, Borders::ALL)
+    }
+    /// [`Self::block_line`] with explicit sides; see
+    /// [`Self::block_edges`].
+    pub fn block_line_edges<'a>(
+        &self,
+        title: TextLine<'a>,
+        focused: bool,
+        borders: Borders,
+    ) -> Block<'a> {
         let block = Block::default()
             .border_style(self.border_style(focused))
             .title_style(self.border_style(focused));
         let block = match self.border.border_type() {
-            Some(t) => block.borders(Borders::ALL).border_type(t),
+            Some(t) => block.borders(borders).border_type(t),
             None => block.borders(Borders::NONE),
         };
         if title.spans.is_empty() {
@@ -149,10 +167,6 @@ struct Flush {
     bottom: bool,
     left: bool,
     right: bool,
-}
-
-impl Flush {
-    const ALL: Flush = Flush { top: true, bottom: true, left: true, right: true };
 }
 
 /// Grow `area` one cell into each flush side, clamped to `limit`
@@ -681,7 +695,7 @@ pub fn render_styled(
     hitboxes: &mut Vec<Hitbox>,
     pane: &PaneStyle,
 ) {
-    render_node(frame, area, node, hitboxes, pane, Flush::default(), area, 0);
+    render_node(frame, area, node, hitboxes, pane, Flush::default(), area, Borders::NONE, 0);
     merge_border_junctions(frame.buffer_mut(), area);
 }
 
@@ -701,10 +715,53 @@ pub fn render_styled_in_frame(
     hitboxes: &mut Vec<Hitbox>,
     pane: &PaneStyle,
 ) {
-    render_node(frame, inner, node, hitboxes, pane, Flush::ALL, frame_area, 0);
+    render_styled_in_frame_edges(frame, inner, frame_area, node, hitboxes, pane, Borders::ALL);
+}
+
+/// [`render_styled_in_frame`] for a frame that omits some
+/// sides (#314 borderless outer edges): bordered mod panes
+/// share only the frame sides that exist, and a mod pane
+/// flush to a missing far-left/far-right frame side omits
+/// that side too instead of redrawing the outer line.
+#[allow(clippy::too_many_arguments)]
+pub fn render_styled_in_frame_edges(
+    frame: &mut Frame,
+    inner: Rect,
+    frame_area: Rect,
+    node: &UiNode,
+    hitboxes: &mut Vec<Hitbox>,
+    pane: &PaneStyle,
+    frame_borders: Borders,
+) {
+    let flush = Flush {
+        top: frame_borders.contains(Borders::TOP),
+        bottom: frame_borders.contains(Borders::BOTTOM),
+        left: frame_borders.contains(Borders::LEFT),
+        right: frame_borders.contains(Borders::RIGHT),
+    };
+    let outer_missing = (Borders::LEFT | Borders::RIGHT) - frame_borders;
+    render_node(frame, inner, node, hitboxes, pane, flush, frame_area, outer_missing, 0);
     merge_border_junctions(frame.buffer_mut(), frame_area);
 }
 
+/// Border sides for a bordered node at `rect`: all sides,
+/// except a far-left/far-right side that is both missing
+/// from the enclosing frame (`outer_missing`, #314) and
+/// flush with the frame edge (`limit`).
+fn node_borders(rect: Rect, limit: Rect, outer_missing: Borders) -> Borders {
+    let mut borders = Borders::ALL;
+    if outer_missing.contains(Borders::LEFT) && rect.x <= limit.x {
+        borders -= Borders::LEFT;
+    }
+    if outer_missing.contains(Borders::RIGHT)
+        && rect.x + rect.width >= limit.x + limit.width
+    {
+        borders -= Borders::RIGHT;
+    }
+    borders
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_node(
     frame: &mut Frame,
     area: Rect,
@@ -713,6 +770,7 @@ fn render_node(
     pane: &PaneStyle,
     flush: Flush,
     limit: Rect,
+    outer_missing: Borders,
     depth: usize,
 ) {
     // Defence in depth (#82): trees are validated at entry,
@@ -729,14 +787,14 @@ fn render_node(
         return;
     }
     match node.kind.as_str() {
-        "v_flex" => flex(frame, area, node, Direction::Vertical, hitboxes, pane, flush, limit, depth),
-        "h_flex" => flex(frame, area, node, Direction::Horizontal, hitboxes, pane, flush, limit, depth),
+        "v_flex" => flex(frame, area, node, Direction::Vertical, hitboxes, pane, flush, limit, outer_missing, depth),
+        "h_flex" => flex(frame, area, node, Direction::Horizontal, hitboxes, pane, flush, limit, outer_missing, depth),
         "div" => {
             let (inner, child_flush) = if node.title.is_some() || node.padding > 0 {
                 let bordered = is_bordered(node, pane);
                 let rect = if bordered { expand_flush(area, flush, limit) } else { area };
                 let block = pane
-                    .block(node.title.as_deref().unwrap_or_default(), node.focused)
+                    .block_edges(node.title.as_deref().unwrap_or_default(), node.focused, node_borders(rect, limit, outer_missing))
                     .style(node_style(node));
                 let inner = block.inner(rect);
                 frame.render_widget(block, rect);
@@ -770,7 +828,7 @@ fn render_node(
                 }
                 (area, flush)
             };
-            flex(frame, inner, node, Direction::Vertical, hitboxes, pane, child_flush, limit, depth);
+            flex(frame, inner, node, Direction::Vertical, hitboxes, pane, child_flush, limit, outer_missing, depth);
         }
         "text" | "paragraph" => {
             frame.render_widget(
@@ -810,7 +868,7 @@ fn render_node(
             match &node.title {
                 Some(t) => {
                     let rect = if is_bordered(node, pane) { expand_flush(area, flush, limit) } else { area };
-                    let block = pane.block(t, node.focused);
+                    let block = pane.block_edges(t, node.focused, node_borders(rect, limit, outer_missing));
                     let inner = pane.inner_area(&block, rect);
                     frame.render_widget(block, rect);
                     frame.render_widget(list, inner);
@@ -832,7 +890,7 @@ fn render_node(
             match &node.title {
                 Some(t) => {
                     let rect = if is_bordered(node, pane) { expand_flush(area, flush, limit) } else { area };
-                    let block = pane.block(t, node.focused);
+                    let block = pane.block_edges(t, node.focused, node_borders(rect, limit, outer_missing));
                     let inner = pane.inner_area(&block, rect);
                     frame.render_widget(block, rect);
                     frame.render_widget(table, inner);
@@ -850,7 +908,7 @@ fn render_node(
             } else {
                 area
             };
-            let block = pane.block(&title, node.focused);
+            let block = pane.block_edges(&title, node.focused, node_borders(rect, limit, outer_missing));
             let inner = pane.inner_area(&block, rect);
             frame.render_widget(block, rect);
             // Click target (#68): host focuses its terminal
@@ -891,7 +949,7 @@ fn render_node(
             match &node.title {
                 Some(t) => {
                     let rect = if is_bordered(node, pane) { expand_flush(area, flush, limit) } else { area };
-                    let block = pane.block(t, node.focused);
+                    let block = pane.block_edges(t, node.focused, node_borders(rect, limit, outer_missing));
                     let inner = pane.inner_area(&block, rect);
                     frame.render_widget(block, rect);
                     render_canvas(frame, inner, node);
@@ -1046,6 +1104,7 @@ fn vertical_sizes(node: &UiNode, area: Rect, gap: u16) -> Vec<u16> {
     sizes
 }
 
+#[allow(clippy::too_many_arguments)]
 fn flex(
     frame: &mut Frame,
     area: Rect,
@@ -1055,6 +1114,7 @@ fn flex(
     pane: &PaneStyle,
     flush: Flush,
     limit: Rect,
+    outer_missing: Borders,
     depth: usize,
 ) {
     if node.children.is_empty() {
@@ -1165,7 +1225,7 @@ fn flex(
         }
         chunk.width = chunk.width.min(area.x + area.width - chunk.x);
         chunk.height = chunk.height.min(area.y + area.height - chunk.y);
-        render_node(frame, chunk, child, hitboxes, pane, child_flush, limit, depth + 1);
+        render_node(frame, chunk, child, hitboxes, pane, child_flush, limit, outer_missing, depth + 1);
     }
 }
 
@@ -1489,6 +1549,37 @@ mod tests {
         assert!(lines[7].starts_with('╰') && lines[7].ends_with('╯'), "{buf}");
         assert!(!buf.contains("││"), "no double verticals: {buf}");
         assert!(buf.contains("header") && buf.contains("body"), "{buf}");
+    }
+
+    #[test]
+    fn borderless_outer_frame_edges_not_redrawn_by_inner_panes() {
+        // #314: frame omits far-left/far-right sides; inner
+        // bordered panes flush to those edges omit them too,
+        // while top/bottom lines and titles stay.
+        let pane = PaneStyle::default();
+        let borders = Borders::ALL - Borders::LEFT - Borders::RIGHT;
+        let tree = v_flex(vec![text("header"), titled("inner", "body")]);
+        let mut term = Terminal::new(TestBackend::new(24, 8)).unwrap();
+        term.draw(|f| {
+            let area = f.area();
+            let block = pane.block_edges("frame", true, borders);
+            let inner = block.inner(area);
+            f.render_widget(block, area);
+            render_styled_in_frame_edges(
+                f, inner, area, &tree, &mut Vec::new(), &pane, borders,
+            );
+        })
+        .unwrap();
+        let buf = buffer_text(&term);
+        for line in buf.lines() {
+            let first = line.chars().next().unwrap();
+            let last = line.chars().last().unwrap();
+            assert!(!"│╭╰├".contains(first), "left edge: {line}\n{buf}");
+            assert!(!"│╮╯┤".contains(last), "right edge: {line}\n{buf}");
+        }
+        assert!(buf.contains("frame") && buf.contains("inner"), "{buf}");
+        assert!(buf.contains("header") && buf.contains("body"), "{buf}");
+        assert!(buf.lines().next().unwrap().contains('─'), "{buf}");
     }
 
     #[test]

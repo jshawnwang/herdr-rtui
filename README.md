@@ -73,7 +73,9 @@ config, legacy prefix hotkeys, mouse select-and-copy, six layout
 presets, a files + git-diff viewer, an in-app changelog viewer, a
 per-space identity colors (deterministic hue per space,
 `"space_color": "off"` to disable), compact colored status symbols (`●` live/working, `!` blocked,
-`○` idle/demo; `"icons": "ascii"` for fonts without the shapes),
+`○` idle/demo, `✓` done, `×` error, `?` unknown — icon + color
+everywhere, plus the status word where there is room;
+`"icons": "ascii"` for fonts without the shapes),
 a default **[ Report issue ]** button in the tab bar (`[report]`
 below 100 columns; plus
 `Ctrl+B i` and `--report-issue` diagnostics + prefilled issue
@@ -689,6 +691,9 @@ active tab `╭ main ╮`), a bottom mode/help status bar
 connected pane frame — adjacent panes share a single border
 line with tee junctions (`├┤┬┴┼`), rounded corners
 (`╭─╮│╰─╯`), the pane title embedded in the top border, the
+far-left/far-right screen edges borderless (content flush to
+the edge, saving the column; borders belong to internal
+dividers, which stay the resize handle), the
 focused pane's border accent-colored and bold, unfocused panes
 dim. Hide the bars with `"show_tab_bar": false` /
 `"show_status_bar": false` in `settings.json` (or
