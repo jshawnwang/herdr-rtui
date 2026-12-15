@@ -360,6 +360,15 @@ def check_frame_nonsense(snap, label):
         report("FAIL", f"frame/spaces-machines[{label}]",
                "left sidebar order wrong or terminals section back")
 
+    # Sidebar space fold marker (refs #311): expanded
+    # spaces show \u25be before the status symbol.
+    if "\u25be" in snap and "herdr-rtui (2)" in snap:
+        report("PASS", f"frame/space-fold-marker[{label}]",
+               "expanded space shows fold marker + count")
+    else:
+        report("FAIL", f"frame/space-fold-marker[{label}]",
+               "space fold marker missing from sidebar")
+
     interior = [l for l in lines if l.startswith("│")]
     blank = [l for l in interior
              if re.fullmatch(r"[│\s┬┴├┤─╭╮╰╯]*", l)]

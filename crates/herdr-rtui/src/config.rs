@@ -46,7 +46,7 @@
 //! settings keys (`mod`, `layout`, `session`, `socket`,
 //! `sidebar_width`, `border_style`, `padding`, `show_tab_bar`,
 //! `show_status_bar`, `show_sidebar`, `auto_launch_hc`,
-//! `hc_path`, `icons`, `space_color`,
+//! `hc_path`, `icons`, `space_color`, `space_fold`,
 //! `space_colors`, `hotkeys`
 //! enable/disable/remap). Unknown keys
 //! are ignored and reported, never fatal; malformed files are
@@ -1359,6 +1359,34 @@ impl IconSet {
     }
 }
 
+/// Sidebar space folding (settings `space_fold`, rtui
+/// extension): `manual` (default) folds only on click/`h`;
+/// `accordion` keeps only the active space expanded —
+/// switching space or moving selection into another space
+/// folds the rest. Fold state itself is session-only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SpaceFold {
+    #[default]
+    Manual,
+    Accordion,
+}
+
+impl SpaceFold {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "manual" => Some(Self::Manual),
+            "accordion" => Some(Self::Accordion),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Accordion => "accordion",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub app_home: PathBuf,
@@ -1404,6 +1432,9 @@ pub struct Config {
     pub space_color: bool,
     /// Per-space color overrides: name -> #rrggbb.
     pub space_colors: BTreeMap<String, String>,
+    /// Sidebar space folding mode (rtui extension).
+    /// Default manual; see `SpaceFold`.
+    pub space_fold: SpaceFold,
     /// Which-key menu after prefix pause (rtui extension).
     pub which_key: bool,
     /// Delay before which-key shows, ms (rtui extension).
@@ -1492,6 +1523,7 @@ impl Default for Config {
             show_tab_bar: true,
             show_status_bar: true,
             icons: IconSet::Unicode,
+            space_fold: SpaceFold::Manual,
             space_color: true,
             space_colors: BTreeMap::new(),
             which_key: true,
@@ -1627,7 +1659,7 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
 const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
-    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "space_color", "space_colors", "which_key", "which_key_delay_ms", "main_split", "mod_sizes",
+    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "space_color", "space_colors", "space_fold", "which_key", "which_key_delay_ms", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "overlay_windows",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
@@ -2649,6 +2681,26 @@ impl Config {
         }
     }
 
+    /// `space_fold`: manual|accordion sidebar space
+    /// folding. Invalid values are reported and fall back
+    /// to manual, never fatal.
+    fn set_space_fold(&mut self, value: &str, source: &str) {
+        match SpaceFold::parse(value) {
+            Some(m) => {
+                self.space_fold = m;
+                self.report
+                    .applied
+                    .push(format!("space_fold={} ({source})", m.name()));
+            }
+            None => {
+                self.space_fold = SpaceFold::Manual;
+                self.report.errors.push(format!(
+                    "invalid space_fold {value:?} (manual|accordion); falling back to manual"
+                ));
+            }
+        }
+    }
+
     /// `space_color`: auto|off identity hue per space.
     fn set_space_color(&mut self, value: &str, source: &str) {
         match value.trim() {
@@ -2998,6 +3050,18 @@ impl Config {
                     self.icons = IconSet::Unicode;
                     self.report.errors.push(
                         "icons must be a string (unicode|ascii); falling back to unicode"
+                            .into(),
+                    );
+                }
+            }
+        }
+        if let Some(v) = settings.get("space_fold") {
+            match v.as_str() {
+                Some(m) => self.set_space_fold(m, "settings"),
+                None => {
+                    self.space_fold = SpaceFold::Manual;
+                    self.report.errors.push(
+                        "space_fold must be a string (manual|accordion); falling back to manual"
                             .into(),
                     );
                 }
@@ -3802,13 +3866,14 @@ impl Config {
             self.layout_name.as_deref().unwrap_or("-")
         );
         let _ = writeln!(out, 
-            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
+            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} space_fold {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
             self.border_style.name(),
             self.padding,
             self.show_tab_bar,
             self.show_status_bar,
             self.sidebar_visible,
             self.icons.name(),
+            self.space_fold.name(),
             if self.space_color { "auto" } else { "off" },
             self.sidebar_width,
             self.main_split,
@@ -4189,6 +4254,38 @@ mod tests {
         let cfg = Config::load(&over);
         assert_eq!(cfg.icons, IconSet::Unicode);
         assert!(cfg.report.errors.iter().any(|e| e.contains("icons")));
+    }
+
+    #[test]
+    fn space_fold_config_settings_and_fallback() {
+        assert_eq!(Config::default().space_fold, SpaceFold::Manual);
+        let app = tmp("spacefold-app");
+        let rtui = tmp("spacefold-rtui");
+        write(&rtui.join("settings.json"), r#"{"space_fold":"accordion"}"#);
+        let over = Overrides {
+            app_home: Some(app.clone()),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        };
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.space_fold, SpaceFold::Accordion);
+        assert!(cfg.report.applied.iter().any(|a| a.contains("space_fold=accordion")));
+        assert!(!cfg.report.unknown.contains(&"space_fold".to_string()));
+        assert!(cfg.report_text().contains("space_fold accordion"));
+        // Invalid: reported, falls back to manual.
+        write(&rtui.join("settings.json"), r#"{"space_fold":"auto"}"#);
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.space_fold, SpaceFold::Manual);
+        assert!(
+            cfg.report.errors.iter().any(|e| e.contains("space_fold")),
+            "{:?}",
+            cfg.report.errors
+        );
+        // Non-string: same fallback.
+        write(&rtui.join("settings.json"), r#"{"space_fold":true}"#);
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.space_fold, SpaceFold::Manual);
+        assert!(cfg.report.errors.iter().any(|e| e.contains("space_fold")));
     }
 
     #[test]
