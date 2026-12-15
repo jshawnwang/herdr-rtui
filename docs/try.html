@@ -1,19 +1,35 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Try herdr-rtui in your browser (real hc + shell)</title>
+<link rel="icon" href="assets/logo-icon.png">
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('hr-theme')||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');}catch(e){document.documentElement.dataset.theme='dark';}</script>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
 <style>
-body{margin:0;background:#0e131f;color:#e8ecf4;font-family:ui-monospace,Menlo,Consolas,monospace}
-main{max-width:980px;margin:auto;padding:1.5rem 1rem}h1{font-size:1.6rem}.muted{color:#9aa7bd}
-#term{background:#0a0f18;border:1px solid #26324d;border-radius:12px;padding:12px;overflow:auto;outline:none;cursor:text}
-#term:focus{border-color:#39ff14}pre{margin:0;font:13px/1.35 ui-monospace,Menlo,Consolas,monospace;white-space:pre}
-button{background:#161e30;color:#39ff14;border:1px solid #39ff14;border-radius:8px;padding:.5rem 1rem;cursor:pointer}
-fieldset{border:1px solid #26324d;border-radius:12px;margin:1rem 0;padding:.75rem 1rem}legend{color:#9aa7bd;padding:0 .4rem}
-fieldset label{display:block;margin:.35rem 0;cursor:pointer}fieldset input{accent-color:#39ff14}
-.accent{color:#39ff14}.cyan{color:#00d4ff}code{color:#39ff14}
-</style></head><body><main>
+:root{--bg:#0e131f;--panel:#111827;--card:#161e30;--fg:#e8ecf4;--muted:#9aa7bd;--border:#26324d;--green:#39ff14;--cyan:#00d4ff;--sel:#1d2a44;--term:#0a0f18}
+[data-theme=light]{--bg:#f4f1e8;--panel:#ece7da;--card:#fffdf6;--fg:#22242a;--muted:#5c6270;--border:#c9c2ae;--green:#1a7f1a;--cyan:#0066aa;--sel:#ddd5bd;--term:#101623}
+*{box-sizing:border-box}html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--fg);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;line-height:1.55;height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+a{color:var(--cyan)}code{color:var(--green)}
+.topbar{display:flex;align-items:center;gap:1rem;padding:.45rem .9rem;border-bottom:1px solid var(--border);background:var(--panel);flex-wrap:wrap}
+.brand{font-weight:700;display:flex;align-items:center;gap:.45rem;color:var(--fg);text-decoration:none}.brand img{width:22px;height:22px;border-radius:5px;display:block}
+.topbar .spacer{flex:1}
+.topbar button,.topbar a.nav{font:inherit;background:none;border:1px solid var(--border);border-radius:6px;color:var(--fg);padding:.15rem .6rem;cursor:pointer;text-decoration:none}
+.topbar button:hover,.topbar a.nav:hover{border-color:var(--cyan)}
+.statusbar{padding:.3rem .9rem;border-top:1px solid var(--border);background:var(--panel);color:var(--muted);font-size:.85rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+main{flex:1;overflow:auto;min-height:0}
+@media (max-width:600px){.topbar{gap:.5rem;padding:.45rem .6rem}}
+
+main{max-width:980px;width:100%;margin:auto;padding:1.2rem 1rem}h1{font-size:1.6rem}.muted{color:var(--muted)}
+#term{background:var(--term);color:#e8ecf4;border:1px solid var(--border);border-radius:12px;padding:12px;overflow:auto;outline:none;cursor:text}
+#term:focus{border-color:var(--green)}pre{margin:0;font:13px/1.35 ui-monospace,Menlo,Consolas,monospace;white-space:pre}
+button{background:var(--card);color:var(--green);border:1px solid var(--green);border-radius:8px;padding:.5rem 1rem;cursor:pointer;font:inherit}
+fieldset{border:1px solid var(--border);border-radius:12px;margin:1rem 0;padding:.75rem 1rem}legend{color:var(--muted);padding:0 .4rem}
+fieldset label{display:block;margin:.35rem 0;cursor:pointer}fieldset input{accent-color:var(--green)}
+.accent{color:var(--green)}.cyan{color:var(--cyan)}
+#real-term{background:var(--term)!important}
+</style></head><body><header class="topbar"><a class="brand" href="index.html"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</a><span class="spacer"></span><a class="nav" href="index.html#try">← spaces</a><button id="theme-btn" type="button" aria-label="toggle dark/light theme">☀ light</button></header><main>
 <h1>Try herdr-rtui <span class="accent">(real hc + real shell)</span></h1>
-<p class="muted">Launch below runs <b>real herdr-core (hc) + a real shell + real herdr-rtui</b> in unkernel Linux, in the base system you pick: <b>BusyBox, Alpine, or Debian</b>. It launches into a <b>shell prompt</b> (does not auto-enter the TUI): click terminal, try <code>echo hello; ls; cat /etc/os-release</code>, then type <code>herdr-rtui</code> to enter, <b>Ctrl+B c</b> new pane, <b>Ctrl+B v</b> split, <b>Ctrl+B m</b> mod picker (two clock examples side by side: braille-clock + paint-clock, plus the gameboy killer demo — Libbet + Tobu homebrew, slow-motion), <b>{</b>/<b>}</b> resize the docked mod, mouse click/type. The instant demo above is fallback only.</p>
+<p class="muted">Launch below runs <b>real herdr-core (hc) + a real shell + real herdr-rtui</b> in unkernel Linux, in the base system you pick: <b>BusyBox, Alpine, or Debian</b>. It launches into a <b>shell prompt</b> (does not auto-enter the TUI): click terminal, try <code>echo hello; ls; cat /etc/os-release</code>, then type <code>herdr-rtui</code> to enter, <b>Ctrl+B c</b> new pane, <b>Ctrl+B v</b> split, <b>Ctrl+B m</b> mod picker (two clock examples side by side: braille-clock + paint-clock, plus the gameboy killer demo — Tobu + Libbet homebrew, slow-motion), <b>{</b>/<b>}</b> resize the docked mod, mouse click/type. The instant demo above is fallback only.</p>
 <div id="term" tabindex="0" aria-label="herdr-rtui demo terminal"><pre id="frame"></pre></div>
 <p><button id="restart">Restart demo</button> <span id="status" class="muted"></span></p>
 <h2>Real binary in browser (unkernel)</h2>
@@ -39,31 +55,36 @@ here); BusyBox/Alpine/Debian images under their own licenses.</p>
 </fieldset>
 <p><button id="launch">Launch shell (unkernel) — then type herdr-rtui</button> <button id="report-issue" type="button">Report issue</button> <span id="real-status" class="muted"></span></p>
 <div id="real-term" style="display:none;background:#0a0f18;border:1px solid #26324d;border-radius:12px;padding:8px"></div>
-</main><script>
+</main><footer class="statusbar"><span id="chrome-status">CM○ idle · web chrome · not hc live</span></footer><script>
 const W=100,H=28;let focus='pane',sel=0,input='',out=['(demo output — no live hc)','$ echo hello from t1','hello from t1','working… (simulated)'],quit=false,prefix=false;
 const terms=[['t1','claude','working'],['t2','codex','blocked'],['t3','shell','idle']];
 function pad(s,n){s=String(s);return s.length>=n?s.slice(0,n):s+' '.repeat(n-s.length)}
 function frame(){
  if(quit)return 'herdr-rtui demo exited.\n\nPress Restart demo to run again.';
- const L=[];L.push(pad(' herdr-rtui  ╭ main ╮  terminals   mods   layouts',W-12)+'○ demo');
- const sw=28,mw=W-sw-1;
- const side=['╭ terminals (DEMO) '+'─'.repeat(sw-19)+'┬'];
- terms.forEach((t,i)=>side.push('│'+pad((i===sel?'>':' ')+t[0]+' '+t[1]+' '+t[2]+' (demo)',sw-2)+'│'));
- side.push('│'+pad('— machines —',sw-2)+'│','│'+pad(' this machine demo',sw-2)+'│');
- while(side.length<26)side.push('│'+' '.repeat(sw-2)+'│');
- side.push('╰'+'─'.repeat(sw-2)+'┴');
- const mod=[' mod: mods/example/mod.js '+'─'.repeat(mw-27)+'╮',
- 'herdr-rtui — character cells, no GPU','prefix+Tab focus, Pane Tab/Esc program, prefix+Esc back. Source: demo',
- '├ terminals (terminals()) '+'─'.repeat(mw-27)+'┤'];
- terms.forEach(t=>mod.push(pad(t[0]+' '+t[1],30)+t[2]+' (demo)'));
- mod.push('├ output: '+terms[sel][0]+' '+terms[sel][1]+' '+'─'.repeat(Math.max(0,mw-18-terms[sel][1].length))+'┤');
- out.slice(-8).forEach(x=>mod.push(x));
- mod.push('$ '+input);
+ const L=[];L.push(pad(' herdr-rtui  \u256d 1 main \u256e',W-24)+'[ Report issue ] \u25cb demo');
+ const sw=22,mw=W-sw-1;
+ const side=['\u256d spaces \u00b7 demo '+'\u2500'.repeat(sw-16)+'\u252c',
+ '\u2502! herdr-rtui (2)'+' '.repeat(sw-18)+'\u2502'];
+ terms.forEach((t,i)=>{if(i<2)side.push('\u2502'+pad((i===sel?'>':' ')+(t[2]==='working'?'\u25cf':t[2]==='blocked'?'!':'\u25cb')+' '+t[1],sw-2)+'\u2502')});
+ side.push('\u2502\u25cb scratch (1)'+' '.repeat(sw-15)+'\u2502',
+ '\u2502'+pad((sel===2?'>':' ')+'\u25cb shell',sw-2)+'\u2502',
+ '\u2502machines'+' '.repeat(sw-10)+'\u2502',
+ '\u2502@ this machine (3)'+' '.repeat(sw-20)+'\u2502');
+ while(side.length<26)side.push('\u2502'+' '.repeat(sw-2)+'\u2502');
+ side.push('\u2570'+'\u2500'.repeat(sw-2)+'\u2534');
+ const mod=[' '+terms[sel][0]+' '+terms[sel][1]+' \u25cf \u00b7 demo '+'\u2500'.repeat(Math.max(0,mw-24))+'\u256e',
+ '(demo output \u2014 no live hc; simulated session)'];
+ out.slice(-6).forEach(x=>mod.push(x));
+ mod.push('Try the real thing: launch below, then type herdr-rtui',
+ '  prefix c / v / -   new terminal / split beside/below',
+ '  prefix m           open a mod (docked right)',
+ '  prefix ?           keyboard shortcuts',
+ 'demo$ '+input);
  while(mod.length<26)mod.push('');
- mod.push('─'.repeat(mw-1)+'╯');
+ mod.push('\u2500'.repeat(mw-1)+'\u256f');
  for(let i=0;i<27;i++)L.push(pad(side[i]||'',sw)+pad(mod[i]||'',mw));
- const mode=prefix?'Prefix…':focus==='sidebar'?'Sidebar':focus==='mod'?'Mod':'Pane';
- L.push(pad(mode+'  prefix+Tab focus · j/k select · Enter terminal · Ctrl+B q quit',62)+'│ 3 terminals │ events: demo');
+ const mode=prefix?'Prefix\u2026':focus==='sidebar'?'Sidebar':focus==='mod'?'Mod':'Pane';
+ L.push(pad(mode+' '+terms[sel][0]+'  Enter echo (demo only) \u00b7 Ctrl+B Tab focus \u00b7 Ctrl+B ? help',76)+'\u2502 3 terminals CM\u25cb');
  return L.join('\n');
 }
 function draw(){document.getElementById('frame').textContent=frame();
@@ -221,4 +242,13 @@ btn.onclick=async()=>{
     status.textContent='booting '+distro.label+' shell ('+(tryVersion||'dev build')+') — waiting for boot check (Shell ready = hc live)…';
   }catch(e){status.textContent='⚠ '+e.message;btn.disabled=false;distroRadios.forEach(r=>r.disabled=false);}
 };
+</script><script>
+(function(){var b=document.getElementById('theme-btn');
+function label(){b.textContent=document.documentElement.dataset.theme==='light'?'\u263e dark':'\u2600 light';}
+b.addEventListener('click',function(){var t=document.documentElement.dataset.theme==='light'?'dark':'light';
+document.documentElement.dataset.theme=t;try{localStorage.setItem('hr-theme',t);}catch(e){}label();});
+label();var m=document.querySelector('main');if(m&&!location.hash)m.scrollTop=0;})();
+</script><script>
+document.getElementById('launch').addEventListener('click',function(){
+document.getElementById('chrome-status').textContent='CM\u25cf launching \u00b7 unkernel \u00b7 not hc live yet';});
 </script></body></html>
