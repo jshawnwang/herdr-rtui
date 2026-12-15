@@ -92,7 +92,7 @@ while IFS= read -r line; do
 done <"$repo_root/android/busybox/config-fragment"
 
 cat >>.config <<EOF
-CONFIG_EXTRA_CFLAGS="-DANDROID -D__ANDROID__ -D__ANDROID_API__=$API_LEVEL -D_GNU_SOURCE -Os"
+CONFIG_EXTRA_CFLAGS="-DANDROID -D__ANDROID__ -D__ANDROID_API__=$API_LEVEL -D_GNU_SOURCE -Wno-implicit-function-declaration -Os"
 CONFIG_CROSS_COMPILER_PREFIX="$shim_dir/aarch64-linux-android-"
 CONFIG_SYSROOT="$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
 EOF
@@ -106,7 +106,7 @@ yes "" | make HOSTCC="${HOSTCC:-cc}" oldconfig >/dev/null
 # not build on bionic (crypt.h, getpass) and are not basic utilities
 # for an app shell anyway. Force them off after oldconfig.
 for symbol in CONFIG_PASSWD CONFIG_LOGIN CONFIG_SU CONFIG_GETTY \
-    CONFIG_CRYPTPW CONFIG_MKPASSWD CONFIG_FEATURE_VI_CRYPT \
+    CONFIG_CRYPTPW CONFIG_MKPASSWD CONFIG_FEATURE_VI_REGEX_SEARCH \
     CONFIG_FEATURE_SHADOWPASSWDS CONFIG_ADDUSER CONFIG_DELUSER \
     CONFIG_ADDGROUP CONFIG_DELGROUP; do
     sed -i "s|^$symbol=.*|# $symbol is not set|" .config
