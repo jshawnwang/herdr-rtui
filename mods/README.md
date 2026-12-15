@@ -15,7 +15,8 @@ also installs in herdr-app (copy the directory to
   herdr-app GUI by us; treat the GUI side as unverified
   until you run it there. In rtui these render in cells
   with honest approximations (hover/rounded no-op,
-  `paint_path` braille letterbox, `exec`/`notify` throw).
+  `paint_path` braille letterbox; `exec()` runs in the live
+  TUI and rejects in demo, `notify()` is status + bell).
 - **partial** — gpui UI + herdr-app APIs, but something in
   the package is unverified or rtui-side, so herdr-app
   install is not claimed as-is. Today only `herdr-cm`:

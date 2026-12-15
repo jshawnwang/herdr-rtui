@@ -1,6 +1,7 @@
 //! Typed worktree host op (`herdr.worktree(action, params,
 //! opts?)`): create/list/remove/collect for herdr-cm worker
-//! fan-out. No generic exec/shell: the host derives the repo
+//! fan-out. This op itself is typed-only (no shell string):
+//! the host derives the repo
 //! from the workdir captured at submit (selected terminal cwd,
 //! else process cwd — a mod-supplied `repo` param is rejected),
 //! derives the path/branch from validated job/worker slugs,

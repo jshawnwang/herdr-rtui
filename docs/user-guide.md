@@ -941,6 +941,7 @@ Host modules:
   `gitDiff(path?)`, `hc(method, params, {timeoutMs})`,
   `worktree(action, params, {timeoutMs})`,
   `llmComplete(params, {timeoutMs})`,
+  `exec(command, args?, {cwd?, on?, timeout?})`,
   `notify({title, body})`,
   plus compat `agents()`, `spaces()`,
   `panes()`, `props()`, `theme()`, `platform()` (`"rtui"`),
@@ -959,8 +960,10 @@ Host modules:
   `gitDiff()` `{lines:[{kind, text}], truncated}` with kind
   add/del/hunk/meta/context. All read-only: paths must stay
   under the workdir or config homes (`../`/symlink escapes are
-  rejected), git runs only fixed `status`/`diff` commands with
-  a timeout, and mods still cannot exec or write. Compat
+  rejected), and git runs only fixed `status`/`diff` commands
+  with a timeout. Those bindings are read-only; running
+  programs is the separate `exec()` binding below, and there
+  is still no write binding. Compat
   `readTextFile(path)` resolves through the same guard;
   `watchFolder` remains unsupported. `hc()` is a typed,
   allowlisted async binding: only `terminal.run`
@@ -980,7 +983,30 @@ Host modules:
   there is no dispatcher, so `hc()` rejects with that reason
   instead of hanging — render an idle state synchronously.
   Deliveries for a hot-reloaded/switched/closed session are
-  dropped. Generic `exec`/`run` stay denied.
+  dropped. Generic `run` stays denied.
+  `exec(command, args?, {cwd?, on?, timeout?})` is the
+  upstream-shaped program runner (#353): argv only (the host
+  never shell-interpolates; metacharacters are literal args),
+  real user environment inherited, resolves
+  `{code, stdout, stderr, truncated}` including non-zero
+  exits, rejects only when it cannot start (not installed,
+  no such folder) plus timeout/validation/demo rejections.
+  Default cwd is the selected terminal's working directory
+  (labelled process-cwd fallback); `options.cwd` is honoured
+  as given, relative resolving against that default.
+  `timeout` is milliseconds, default 30 s, clamped at
+  600 s, and kills the whole process group on Unix. Output
+  caps at 8 MiB per stream (excess drained/discarded,
+  `truncated: true` says so — the extra field is an rtui
+  addition upstream mods ignore); stdin is closed; at most
+  4 exec calls run at once. `options.on` (another machine
+  via herdr-core) rejects as unverified (#71), and
+  demo/`--check`/`--snapshot` reject clearly and never spawn
+  (upstream `herdr-app check` runs `init()` for real; rtui
+  check stays side-effect free). Trust model, plainly: an
+  installed mod is trusted code — `exec` runs with your
+  environment and permissions, like upstream; only install
+  mods you trust. `child_process` stays unsupported.
   `worktree(action, params, {timeoutMs})` is the typed
   worker-worktree binding: `create` (`{job, worker, base?}`),
   `list` (`{}`), `remove` (`{job, worker, cleanup?,
@@ -1143,9 +1169,9 @@ mouse-move/key/scroll handlers) are no-ops — degrade, never crash.
 snapshot; `props()` is `{}` for the dock mod and the spec props
 plus `overlay` id for an overlay mod; `theme()` is a fixed rtui
 palette with herdr-app token names; `platform()` returns `"rtui"`
-so mods can branch. `hc()`/`worktree()`/`notify()` work within the typed
+so mods can branch. `hc()`/`worktree()`/`exec()`/`notify()` work within the
 limits above (convert-mod reports them Approximated). Host
-APIs with no equivalent (`exec`, `run`, file pickers/IO,
+APIs with no equivalent (`run`, file pickers/IO,
 `nextCommand`, `watchFolder`, `terminalRows`) throw a clear
 "not supported in herdr-rtui" error.
 
@@ -1195,7 +1221,7 @@ suggested replacement where one exists:
 - **Converted** — rewritten (gpui imports → `"ratatui-shell"`)
 - **Approximated** — pixel→cell styles, synthesized agents/spaces, …
 - **Not supported** — no rtui equivalent (`.rounded()`, `.hover()`,
-  `exec()`, …)
+  `run()`, …)
 
 Nothing is silently dropped: unsupported chain links are removed and
 unsupported statements commented out, both marked `TODO(convert-mod)`,
@@ -1422,14 +1448,16 @@ Numbered walkthroughs for each feature above. Demo mode needs no
 2. In your own mod: `export default function render() { ... }` plus
    `setTimeout`/`setInterval`/`sleep(ms)`; top-level `await` works.
 3. Limits: ≤64 timers, intervals ≥50 ms, no fetch; async host
-   calls via typed `hc()`/`worktree()` (allowlist + caps, live TUI only).
+   calls via typed `hc()`/`worktree()` and upstream-shaped
+   `exec()` (caps, live TUI only; demo/check/snapshot reject).
 
 ### #5 Compat
 1. Run `herdr-rtui --demo --mod mods/example-compat/mod.js` — a
    herdr-app-style `View` + fluent chains mod, in cells.
 2. Point `--mod` at a herdr-app mod; GPU-only calls (hover, rounded)
-   degrade as no-ops, unsupported host APIs (`exec`, `run`)
-   throw a clear error instead of crashing.
+   degrade as no-ops, unsupported host APIs (`run`,
+   `child_process`) throw a clear error instead of crashing;
+   `exec()` runs in the live TUI and rejects in demo.
 
 ### #6 Live events
 1. With hc running, run `herdr-rtui`; status bar shows `events: live`.
