@@ -36,6 +36,17 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      - name: Layout/config gates (our-side tests)
+        run: |
+          grep -q '^CONFIG_ASH_MATH_SUPPORT=y' android/busybox/config-fragment
+          grep -q '^CONFIG_VI=y' android/busybox/config-fragment
+          ! grep -q '^CONFIG_FEATURE_VI_ASK_TERMINAL=y' android/busybox/config-fragment
+          ! grep -rn '\$(( ' android/app/src/main/ || true
+          ! grep -q '+ New' android/app/src/main/java/io/github/jshawnwang/herdrrtui/MainActivity.kt
+          grep -q 'isSingleLine = true' android/app/src/main/java/io/github/jshawnwang/herdrrtui/MainActivity.kt
+          grep -q 'WindowInsets.Type.ime' android/app/src/main/java/io/github/jshawnwang/herdrrtui/MainActivity.kt
+          echo "layout/config gates ok (device rows/vi/Enter still human gate)"
+
       - name: Build BusyBox (basic utilities, GPL-2.0)
         run: sh android/scripts/build-busybox.sh
 
