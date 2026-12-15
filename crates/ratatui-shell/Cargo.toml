@@ -51,3 +51,7 @@ optional = true
 [dependencies.herdr-shell]
 path = "../../vendor/herdr-shell"
 default-features = false
+
+# Process-group kill on exec timeout (refs #353).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
