@@ -80,13 +80,15 @@ mouse-clickable chrome symbols in accent colour, no brackets
 (tab `+`/`×`, pane-header top-right `▤` stack view, `|` split beside,
 `-` split below, `↗` maximize, `×` close — splits act on the clicked pane —
 status-bar `≡` menu / `?` help / `r` refresh / `◆` mod picker /
-`◀` sidebar, CM opens the menu; hover names the action +
+`◀` sidebar, CM opens the menu; a mod can set its own status-bar
+badge icon with `setBadge(text)` (semantic colour, click focuses
+the mod, hover names mod + hotkey); hover names the action +
 shortcut, quit is menu-only, `"click_bar": "compact"|"off"` or
 `--click-bar` trims/removes them, compact is automatic under
 80 columns), a default **Report issue** button in the tab bar
 (`report` below 100 columns; plus
 `Ctrl+B i` and `--report-issue` diagnostics + prefilled issue
-URL, no mod to load), and 35 bundled mods (34 runnable + the converter fixture; start
+URL, no mod to load), and 36 bundled mods (35 runnable + the converter fixture; start
 from the tiny `example-button` / `example-toggle` /
 `example-progress`), each snapshotted in CI, previewed in the
 gallery, and labelled there and in `mods/README.md` for
@@ -444,9 +446,22 @@ OpenAI-compatible / Anthropic / explicit `mock`, keys
 host-side via `api_key_env` (never in mod JS), host budgets
 (calls/tokens/cost/concurrency), structured `value` +
 usage/cost, demo/no-key clear reject, non-streaming (#222).
-No generic fetch. `herdr.notify({title, body})` queues without a gesture and
+No generic fetch. `herdr.exec(command, args?, {cwd?, on?,
+timeout?})` is the upstream-shaped program runner (#353):
+argv only (no host shell interpolation), real user
+environment, resolves `{code, stdout, stderr, truncated}`
+including non-zero exits, rejects when it cannot start;
+default cwd is the selected terminal's working directory,
+`timeout` ms defaults to 30 s and clamps at 600 s (process
+group killed on Unix), output caps at 8 MiB per stream with
+`truncated` flagging excess, stdin closed, max 4 concurrent.
+`options.on` rejects as unverified (#71); demo/`--check`/
+`--snapshot` reject and never spawn. An installed mod is
+trusted code: `exec` runs with your environment and
+permissions, like upstream — only install mods you trust.
+`child_process` stays unsupported. `herdr.notify({title, body})` queues without a gesture and
 shows in the status bar with bell/OSC 9, rate-limited and
-coalesced (1 per 2 s). Generic `exec`/`run` stay denied.
+coalesced (1 per 2 s). Generic `run` stays denied.
 Other host APIs with no rtui equivalent — file pickers,
 `writeTextFile`, `nextCommand`, `watchFolder`,
 `terminalRows` — throw a clear "not supported in
@@ -575,21 +590,32 @@ the recovery when a paste-guarding agent TUI swallowed the
 submit Enter and lines piled onto one input line; Ctrl+C
 interrupts the program, copy wins with a selection),
 Ctrl+B q (`prefix+q`) quits; plain q does not. Mouse click focuses a pane; sidebar click selects.
-Sidebar spaces fold: click the `▾`/`▸` marker (or `h`/`l` in
-Sidebar focus) to fold/unfold a space — its terminal rows hide,
-count and status stay — click a space name to switch to it, and
-click the current space again to fold it. The mouse wheel over
-the sidebar scrolls the spaces/machines list when it is too
-long (title shows `↑`/`↓`); `"space_fold": "accordion"` in
-settings.json keeps only the active space expanded (default
-`"manual"`; fold state is session-only, never saved).
+The sidebar is a hierarchy — machine -> spaces -> all panes
+(`▾ local (5)` / `  ▾ herdr-rtui (2)` / `    ● claude`),
+one icon per line with color carrying machine/space identity
+and aggregate status; the local machine is synthesized when
+hc lists none, and the same space name on two machines is two
+spaces. Click the `▾`/`▸` marker (or `h`/`l` in Sidebar
+focus) to fold/unfold a machine or space — its rows hide,
+count stays, the marker turns amber when something inside
+needs you — click a name to select/switch, and click the
+current one again to fold it. `m` selects a machine, `f`
+focuses it by folding the others. The mouse wheel over the
+sidebar scrolls the list when it is too long (title shows
+`↑`/`↓`); `"space_fold": "accordion"` in settings.json keeps
+only the active space expanded (default `"manual"`; fold
+state is session-only, never saved).
 Mouse: click the coloured chrome symbols (above) or mod
 buttons; left-drag selects text clamped to
 the pane it started in (never over a neighboring split pane)
 and copies on release via OSC 52 — a soft-wrapped line copies
 as the original single line, hard line breaks stay (`copied N chars` in the status
-bar; Ctrl+C/y re-copy a selection, Esc clears it; Shift+drag is
-your terminal's own selection fallback where OSC 52 is off).
+bar; Ctrl+C/y re-copy a selection, Esc clears it). Plain drag
+stays in the starting pane; **Shift+drag** (Shift held at press)
+selects across split panes on purpose — copy takes pane-interior
+text only, no border/title noise. Where your terminal intercepts
+Shift+drag itself, its own native selection happens instead
+(borders included); rtui never sees those events.
 
 How it talks to hc, honestly: the selected live terminal is
 **attached** — framed `terminal.attach` at the pane-interior

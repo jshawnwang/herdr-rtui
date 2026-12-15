@@ -80,13 +80,12 @@ function frame(){
  if(quit)return 'herdr-rtui demo exited.\n\nPress Restart demo to run again.';
  const L=[];L.push(pad(' herdr-rtui  \u256d 1 main \u256e',W-24)+'[ Report issue ] \u25cb demo');
  const sw=22,mw=W-sw-1;
- const side=['\u256d spaces \u00b7 demo '+'\u2500'.repeat(sw-16)+'\u252c',
- '\u2502! herdr-rtui (2)'+' '.repeat(sw-18)+'\u2502'];
- terms.forEach((t,i)=>{if(i<2)side.push('\u2502'+pad((i===sel?'>':' ')+(t[2]==='working'?'\u25cf':t[2]==='blocked'?'!':'\u25cb')+' '+t[1],sw-2)+'\u2502')});
- side.push('\u2502\u25cb scratch (1)'+' '.repeat(sw-15)+'\u2502',
- '\u2502'+pad((sel===2?'>':' ')+'\u25cb shell',sw-2)+'\u2502',
- '\u2502machines'+' '.repeat(sw-10)+'\u2502',
- '\u2502@ this machine (3)'+' '.repeat(sw-20)+'\u2502');
+ const side=['\u256d machines \u00b7 demo '+'\u2500'.repeat(sw-18)+'\u252c',
+ '\u2502'+pad('\u25be local (3)',sw-2)+'\u2502',
+ '\u2502'+pad('  \u25be herdr-rtui (2)',sw-2)+'\u2502'];
+ terms.forEach((t,i)=>{if(i<2)side.push('\u2502'+pad('    '+(t[2]==='working'?'\u25cf':t[2]==='blocked'?'!':'\u25cb')+' '+t[1],sw-2)+'\u2502')});
+ side.push('\u2502'+pad('  \u25be scratch (1)',sw-2)+'\u2502',
+ '\u2502'+pad('    \u25cb shell',sw-2)+'\u2502');
  while(side.length<26)side.push('\u2502'+' '.repeat(sw-2)+'\u2502');
  side.push('\u2570'+'\u2500'.repeat(sw-2)+'\u2534');
  const mod=[' '+terms[sel][0]+' '+terms[sel][1]+' \u25cf \u00b7 demo '+'\u2500'.repeat(Math.max(0,mw-24))+'\u256e',

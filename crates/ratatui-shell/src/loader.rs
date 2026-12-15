@@ -729,7 +729,7 @@ if (typeof globalThis.localStorage === "undefined") {
     quit: () => {
       if (globalThis.__rtui_gesture
           && globalThis.__rtui_effects
-            .filter((e) => e[0] !== "notify").length < 4)
+            .filter((e) => e[0] !== "notify" && e[0] !== "setBadge").length < 4)
         globalThis.__rtui_effects.push(["quit"]);
       return null;
     },
@@ -741,7 +741,7 @@ if (typeof globalThis.localStorage === "undefined") {
     close: () => {
       if (globalThis.__rtui_gesture
           && globalThis.__rtui_effects
-            .filter((e) => e[0] !== "notify").length < 4)
+            .filter((e) => e[0] !== "notify" && e[0] !== "setBadge").length < 4)
         globalThis.__rtui_effects.push(["close"]);
       return null;
     },
@@ -1252,7 +1252,9 @@ globalThis.herdr = (() => {
     name: String(r.label ?? ""),
     status: r.status ? String(r.status) : String(r.detail ?? ""),
     selected: !!d.selected_machine
-      && (r.address || r.label) === d.selected_machine,
+      && ((r.address || r.label) === d.selected_machine
+        || r.label === d.selected_machine
+        || r.machine === d.selected_machine),
     layout: d.live ? "ready" : "unavailable",
   }));
   // #71: machine.exec / network.invite.* exist in the hc
@@ -1275,7 +1277,7 @@ globalThis.herdr = (() => {
   // selected terminal's working directory). The native side
   // enforces the path guard + caps and returns a JSON envelope.
   const gestureEffects = () => globalThis.__rtui_effects
-    .filter((e) => e[0] !== "notify").length;
+    .filter((e) => e[0] !== "notify" && e[0] !== "setBadge").length;
   const hostCall = (op, arg) => {
     if (typeof globalThis.__rtui_host_call !== "function")
       throw new Error("herdr." + op + " is not available in this build");
@@ -1368,19 +1370,28 @@ globalThis.herdr = (() => {
       focused: !!d.selected && (t.address || t.label) === d.selected,
     })),
     spaces: () => {
-      // #110: real grouping — terminals carry their space
-      // (record space / cwd folder / main, host-filled).
+      // #110/#349: real grouping — terminals carry their
+      // resolved machine id (`local` included) + space
+      // (record space / cwd folder / main, host-filled),
+      // so the same space name on two machines is two
+      // spaces, exactly like the sidebar hierarchy.
       const groups = new Map();
       terminals().forEach((t, i) => {
+        const machine = t.machine || "local";
         const name = t.space || "main";
-        if (!groups.has(name)) groups.set(name, []);
-        groups.get(name).push([t, i]);
+        const id = machine + "/" + name;
+        if (!groups.has(id)) groups.set(id, { machine, name, rows: [] });
+        groups.get(id).rows.push([t, i]);
       });
-      if (!groups.size) groups.set("main", []);
-      return [...groups.entries()].map(([name, rows], gi) => ({
-        id: name, index: gi + 1, name, named: name !== "main",
-        folder: "", machine: null, branch: null,
-        active: d.active_space ? name === d.active_space
+      if (!groups.size)
+        groups.set("local/main", { machine: "local", name: "main", rows: [] });
+      return [...groups.entries()].map(([id, g], gi) => {
+        const { machine, name, rows } = g;
+        return {
+        id, index: gi + 1, name, named: name !== "main",
+        folder: "", machine, branch: null,
+        active: d.active_space
+          ? id === d.active_space || name === d.active_space
           : rows.some(([t]) => !!d.selected
               && (t.address || t.label) === d.selected),
         status: rows.some(([t]) => t.status === "blocked") ? "blocked"
@@ -1392,7 +1403,8 @@ globalThis.herdr = (() => {
           status: t.status, panes: 1, zoomed: false, settled: false,
           settled_at: null, changed_at: null, working_since: null,
         })),
-      }));
+        };
+      });
     },
     panes: () => terminals().map((t, i) => ({
       pane: String(i + 1), terminal: t.address || t.label,
@@ -1433,7 +1445,26 @@ globalThis.herdr = (() => {
     window: () => null,
     placement: () => null,
     setWindowTitle: () => null,
-    setBadge: () => null,
+    // Status-bar badge (refs #355): upstream setBadge puts
+    // text on the app icon; in cells it is a slot in the
+    // status bar. Not gesture-bound (set at load / on state
+    // change, like notify). null/undefined/"" clears; a
+    // number stringifies (setBadge(3)); anything else is a
+    // TypeError, never a crash. Queued calls coalesce to
+    // the last one — last call wins, even before the host
+    // drains. The host sanitizes + caps (<= 4 cells).
+    setBadge: (text) => {
+      let s;
+      if (text === null || text === undefined || text === "") s = "";
+      else if (typeof text === "string") s = text.slice(0, 64);
+      else if (typeof text === "number") s = String(text).slice(0, 64);
+      else throw new TypeError(
+        "herdr.setBadge(text): text must be a string or null");
+      globalThis.__rtui_effects = globalThis.__rtui_effects
+        .filter((e) => e[0] !== "setBadge");
+      globalThis.__rtui_effects.push(["setBadge", s]);
+      return null;
+    },
     playSound: () => null,
     setAgentOrder: () => null,
     // Overlay host effects (#192, upstream OverlaySpec):
@@ -1471,11 +1502,76 @@ globalThis.herdr = (() => {
     readFile: (path) => hostCall("readFile", path),
     gitStatus: () => hostCall("gitStatus"),
     gitDiff: (path) => hostCall("gitDiff", path),
-    exec: unsupportedAsync("exec"),
+    // Upstream exec binding (#353, herdr.d.ts shape):
+    // exec(command, args?, {cwd?, on?, timeout?}) resolves
+    // {code, stdout, stderr, truncated} incl. non-zero
+    // exits, rejects when it cannot start. Argv only — the
+    // host never shell-interpolates. Real user environment,
+    // 8 MiB/stream output cap, timeout ms default 30000
+    // capped at 600000 (host clamps), stdin closed, max 4
+    // concurrent. Not gesture-bound: gallery mods call it
+    // in init with .catch. options.on (another machine via
+    // herdr-core) rejects: unverified (#71). Demo/snapshot/
+    // check reject clearly and never spawn (upstream check
+    // runs init for real; rtui check stays side-effect
+    // free). Validated again host-side; child_process
+    // stays unsupported.
+    exec: (command, args, options) => {
+      const bad = (msg) => Promise.reject(new TypeError(msg));
+      if (typeof command !== "string" || command.length === 0
+          || command.length > 4096 || command.includes("\0"))
+        return bad("herdr.exec(command, args?, options?): "
+          + "command must be a non-empty string up to 4096 chars");
+      const argv = (args === undefined || args === null) ? [] : args;
+      if (!Array.isArray(argv) || argv.length > 256
+          || argv.some((a) => typeof a !== "string"
+              || a.length > 16384 || a.includes("\0")))
+        return bad("herdr.exec: args must be an array of up to "
+          + "256 strings, each up to 16384 chars");
+      const opts = (options === undefined || options === null)
+        ? {} : options;
+      if (typeof opts !== "object" || Array.isArray(opts))
+        return bad("herdr.exec: options must be an object");
+      for (const k of Object.keys(opts))
+        if (!["cwd", "on", "timeout"].includes(k))
+          return bad("herdr.exec: unknown option " + JSON.stringify(k)
+            + " rejected (allowed: cwd, on, timeout)");
+      if (opts.on !== undefined && opts.on !== null)
+        return Promise.reject(new Error(
+          "herdr.exec: options.on (run on another machine) "
+          + "is not supported in herdr-rtui yet — its "
+          + "herdr-core params are unverified (#71)"));
+      if (opts.cwd !== undefined && opts.cwd !== null
+          && (typeof opts.cwd !== "string" || opts.cwd.length === 0
+              || opts.cwd.length > 4096 || opts.cwd.includes("\0")))
+        return bad("herdr.exec: options.cwd must be a non-empty "
+          + "string up to 4096 chars");
+      if (opts.timeout !== undefined && opts.timeout !== null
+          && (typeof opts.timeout !== "number"
+              || !Number.isFinite(opts.timeout) || opts.timeout <= 0))
+        return bad("herdr.exec: options.timeout must be a "
+          + "positive number of milliseconds");
+      if (!globalThis.__rtui_host_requests)
+        return Promise.reject(new Error(
+          "herdr.exec is not available in demo/snapshot/check "
+          + "(no host request dispatcher); run the TUI with live hc"));
+      if (!d.live)
+        return Promise.reject(new Error(
+          "herdr.exec is not available in demo (no live hc)"));
+      return globalThis.__rtui_host_request("exec", JSON.stringify({
+        command, args: argv,
+        options: {
+          cwd: opts.cwd ?? null,
+          on: null,
+          timeout: opts.timeout ?? null,
+        },
+      }));
+    },
     // Typed hc binding: allowlisted methods only
     // (terminal.run/wait/read/list), validated again
     // host-side with per-method timeout + result caps.
-    // Generic exec/run stay denied (#119); unverified
+    // Generic run stays denied (#119); exec is its own
+    // upstream-shaped binding above (#353). Unverified
     // methods (#71: machine.exec, network.invite.*,
     // terminal.run --on) stay rejected, never invented.
     // opts.timeoutMs is a host-side cap request, not sent
@@ -1515,7 +1611,7 @@ globalThis.herdr = (() => {
     // only, repo host-derived from the selected terminal's
     // cwd (params.repo rejected host-side), validated again
     // host-side with per-action timeout + result caps.
-    // Generic exec/run stay denied (#119). Demo/check/
+    // Generic run stays denied (#119). Demo/check/
     // snapshot reject clearly, like hc.
     worktree: (action, params, opts) => {
       const a = String(action ?? "");
@@ -1548,7 +1644,7 @@ globalThis.herdr = (() => {
     },
     // Typed llmComplete binding: configured provider/model
     // only, keys host-side (api_key_env in herdr-cm config),
-    // budgets host-enforced. No generic fetch/exec, no key
+    // budgets host-enforced. No generic fetch, no key
     // ever in mod JS (unknown params incl. apiKey reject
     // host-side). Demo/check/snapshot reject clearly.
     llmComplete: (params, opts) => {
@@ -1798,10 +1894,11 @@ globalThis.__rtui_hotkeys_json = () => {
   globalThis.__rtui_click = (action) => {
     const fn = globalThis.__rtui_click_handlers.get(action);
     if (!fn) return JSON.stringify({ handled: false });
-  // Preserve queued notify effects (not gesture-bound);
-  // stale gesture effects from an undrained entry drop.
+  // Preserve queued notify/setBadge effects (not
+  // gesture-bound); stale gesture effects from an
+  // undrained entry drop.
   globalThis.__rtui_effects = globalThis.__rtui_effects
-    .filter((e) => e[0] === "notify");
+    .filter((e) => e[0] === "notify" || e[0] === "setBadge");
   globalThis.__rtui_gesture = true;
     try {
       const r = fn({ click_count: 1,
@@ -2967,6 +3064,13 @@ impl ModSession {
                     Some(crate::HostEffect::HandoverState(value)),
                 "quit" => Some(crate::HostEffect::Quit),
                 "close" => Some(crate::HostEffect::CloseSelf),
+                // Badge text is capped again host-side
+                // (sanitize + <= 4 cells); "" clears.
+                "setBadge" if value.len() <= 256 => Some(
+                    crate::HostEffect::SetBadge(
+                        (!value.is_empty()).then_some(value),
+                    ),
+                ),
                 "notify" if value.len() <= 200 => row.get(2).cloned()
                     .filter(|body| body.len() <= 1000)
                     .map(|body| crate::HostEffect::Notify {
@@ -2997,12 +3101,15 @@ impl ModSession {
             serde_json::from_str(&json).unwrap_or_default();
         let mut out = Vec::new();
         for (id, op, params) in rows.into_iter().take(64) {
-            if op != "hc" && op != "worktree" && op != "llmComplete" {
+            if op != "hc" && op != "worktree" && op != "llmComplete"
+                && op != "exec"
+            {
                 let _ = self.deliver(
                     id,
                     Err(format!("herdr.{op}: unknown host request op")),
                 );
-            } else if params.len() > if op == "llmComplete" {
+            } else if params.len() > if op == "llmComplete" || op == "exec" {
+                // exec argv alone may reach 128 KiB (host cap).
                 256 * 1024
             } else {
                 64 * 1024
@@ -3841,6 +3948,63 @@ mod tests {
 
     #[cfg(feature = "quickjs")]
     #[test]
+    fn set_badge_effects_queue_coalesce_clear() {
+        // #355: setBadge is not gesture-bound (load/timer
+        // queue like notify), queued calls coalesce to the
+        // last one, null/"" clears, numbers stringify, bad
+        // types throw TypeError, and a click does not drop
+        // a queued badge.
+        let dir = temp_dir("badge");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, concat!(
+            "import { action, setBadge } from \"herdr\";\n",
+            "import { text, button } from \"ratatui-shell\";\n",
+            "let log = 'load';\n",
+            "setBadge('○'); setBadge('●');\n",
+            "setTimeout(() => setBadge('!'), 0);\n",
+            "action(\"count\", () => setBadge(3));\n",
+            "action(\"clear\", () => setBadge(null));\n",
+            "action(\"empty\", () => setBadge(''));\n",
+            "action(\"bad\", () => {\n",
+            "  try { setBadge({}); log = 'bad-allowed'; }\n",
+            "  catch (e) { log = 'bad=' + e.constructor.name; }\n",
+            "});\n",
+            "export default () => text(log);\n",
+        )).unwrap();
+        let mut w = ModWatcher::new_with(p, HerdrData::default()).unwrap();
+        // Load calls coalesced: only the last survives.
+        assert_eq!(w.take_effects(), vec![
+            crate::HostEffect::SetBadge(Some("●".into())),
+        ]);
+        // Timer call queues without a gesture.
+        w.tick_after(Duration::from_millis(10));
+        assert_eq!(w.take_effects(), vec![
+            crate::HostEffect::SetBadge(Some("!".into())),
+        ]);
+        // Click handler: number stringifies.
+        assert!(w.click("count"));
+        assert_eq!(w.take_effects(), vec![
+            crate::HostEffect::SetBadge(Some("3".into())),
+        ]);
+        // null and "" both clear.
+        assert!(w.click("clear"));
+        assert_eq!(w.take_effects(), vec![
+            crate::HostEffect::SetBadge(None),
+        ]);
+        assert!(w.click("empty"));
+        assert_eq!(w.take_effects(), vec![
+            crate::HostEffect::SetBadge(None),
+        ]);
+        // Bad type throws, queues nothing.
+        assert!(w.click("bad"));
+        assert!(w.take_effects().is_empty());
+        assert!(w.node.text.as_deref().unwrap().contains("bad=TypeError"),
+                "{:?}", w.node.text);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
     fn overlay_effects_gesture_bound_and_props_192() {
         // #192: openOverlay queues only inside a gesture and
         // returns its id; timer/load calls throw; layout
@@ -4102,6 +4266,126 @@ mod tests {
         assert!(
             w.node.text.as_deref().unwrap()
                 .contains("herdr.llmComplete is not available in demo"),
+            "{:?}", w.node.text
+        );
+        assert!(w.take_requests().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn exec_binding_queues_op_and_rejects_clearly() {
+        // herdr.exec (#353) queues op "exec" for the host
+        // dispatcher and resolves {code, stdout, stderr};
+        // bad types and options.on reject in JS and queue
+        // nothing; demo and no-dispatcher (check/snapshot
+        // shape) reject clearly and never spawn. Init-time
+        // call (gallery shape) queues without a gesture.
+        let dir = temp_dir("exec-binding");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, concat!(
+            "import { action, exec } from \"herdr\";\n",
+            "import { text } from \"ratatui-shell\";\n",
+            "let log = 'idle';\n",
+            "exec(\"ls\", []).then((r) => { log = 'init=' + r.code; })\n",
+            "  .catch((e) => { log = 'init-err=' + e.message; });\n",
+            "action(\"go\", async () => {\n",
+            "  try {\n",
+            "    const r = await exec(\"echo\", [\"hi;there\"],\n",
+            "      {timeout: 5000});\n",
+            "    log = 'code=' + r.code + ' out=' + r.stdout.trim();\n",
+            "  } catch (e) { log = 'err=' + e.message; }\n",
+            "});\n",
+            "action(\"bad\", async () => {\n",
+            "  const cases = [\n",
+            "    () => exec(3), () => exec(\"echo\", \"x\"),\n",
+            "    () => exec(\"echo\", [1]),\n",
+            "    () => exec(\"echo\", [], {on: \"box\"}),\n",
+            "    () => exec(\"echo\", [], {timeout: 0}),\n",
+            "    () => exec(\"echo\", [], {shell: true}),\n",
+            "  ];\n",
+            "  let msgs = [];\n",
+            "  for (const c of cases) {\n",
+            "    try { await c(); msgs.push(\'ALLOWED\'); }\n",
+            "    catch (e) { msgs.push(e.message); }\n",
+            "  }\n",
+            "  log = msgs.join(\" | \");\n",
+            "});\n",
+            "export default () => text(log);\n",
+        )).unwrap();
+        let live = HerdrData {
+            live: true,
+            source: "hc connected (test)".into(),
+            ..Default::default()
+        };
+        // No dispatcher (check/snapshot shape): the init
+        // call rejects clearly instead of spawning/hanging.
+        let mut w = ModWatcher::new_with(p.clone(), live.clone()).unwrap();
+        w.tick_after(Duration::from_millis(10));
+        assert!(
+            w.node.text.as_deref().unwrap()
+                .contains("not available in demo/snapshot/check"),
+            "{:?}", w.node.text
+        );
+        assert!(w.take_requests().is_empty());
+        // With dispatcher + live: init call queues op exec.
+        let mut w =
+            ModWatcher::new_with_host_requests(p.clone(), live).unwrap();
+        let reqs = w.take_requests();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert_eq!(reqs[0].op, "exec");
+        assert!(reqs[0].params.contains("\"ls\""), "{}", reqs[0].params);
+        assert!(w.deliver(
+            reqs[0].id,
+            Ok("{\"code\":0,\"stdout\":\"\",\"stderr\":\"\",\"truncated\":false}".into()),
+        ));
+        assert_eq!(w.node.text.as_deref(), Some("init=0"));
+        // Action call resolves the delivered result.
+        assert!(w.click("go"));
+        let reqs = w.take_requests();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert!(reqs[0].params.contains("hi;there"), "{}", reqs[0].params);
+        assert!(reqs[0].params.contains("5000"), "{}", reqs[0].params);
+        assert!(w.deliver(
+            reqs[0].id,
+            Ok("{\"code\":0,\"stdout\":\"hi;there\\n\",\"stderr\":\"\",\"truncated\":false}".into()),
+        ));
+        assert_eq!(
+            w.node.text.as_deref(),
+            Some("code=0 out=hi;there")
+        );
+        // Host rejection (cannot start) settles as a reject.
+        assert!(w.click("go"));
+        let reqs = w.take_requests();
+        assert!(w.deliver(
+            reqs[0].id,
+            Err("herdr.exec: cannot start \"echo\": No such file".into()),
+        ));
+        assert!(
+            w.node.text.as_deref().unwrap().contains("cannot start"),
+            "{:?}", w.node.text
+        );
+        // Bad types / on / timeout / unknown option reject
+        // in JS, queue nothing.
+        assert!(w.click("bad"));
+        w.tick_after(Duration::from_millis(10));
+        let log = w.node.text.clone().unwrap();
+        assert!(!log.contains("ALLOWED"), "{log}");
+        assert!(log.contains("command must be"), "{log}");
+        assert!(log.contains("options.on"), "{log}");
+        assert!(log.contains("unknown option"), "{log}");
+        assert!(w.take_requests().is_empty());
+        // Demo data with dispatcher: clear reject, no spawn.
+        let demo = HerdrData {
+            live: false,
+            source: "demo data (test)".into(),
+            ..Default::default()
+        };
+        let mut w = ModWatcher::new_with_host_requests(p, demo).unwrap();
+        w.tick_after(Duration::from_millis(10));
+        assert!(
+            w.node.text.as_deref().unwrap()
+                .contains("herdr.exec is not available in demo"),
             "{:?}", w.node.text
         );
         assert!(w.take_requests().is_empty());
@@ -5565,8 +5849,9 @@ mod tests {
             n.text.as_deref(),
             Some("rtui 2 blocked blocked 2 2 #39ff14 {}")
         );
-        // Unsupported async host APIs reject clearly (mods'
-        // .catch degradation works); sync ones throw.
+        // exec in demo/no-dispatcher rejects clearly (mods'
+        // .catch degradation works, #353); sync unsupported
+        // APIs throw.
         let n = parse_mod_source(
             "import { exec } from \"herdr\";\n\
              let msg = 'pending';\n\
@@ -5575,7 +5860,7 @@ mod tests {
         )
         .unwrap();
         assert!(format!("{n:?}").contains("pending")
-            || format!("{n:?}").contains("not supported"), "{n:?}");
+            || format!("{n:?}").contains("not available"), "{n:?}");
         // notify queues without a gesture now (returns true);
         // genuinely unsupported sync APIs still throw.
         let n = parse_mod_source(

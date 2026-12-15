@@ -77,12 +77,14 @@ accent 顏色的滑鼠可點 chrome 符號、無括號（分頁 `+`/`×`、
 pane 標題右上 `▤` stack view、`|` 向右分割、`-` 向下分割、`↗` 最大化、`×` 關閉
 ——分割作用在被點的 pane——狀態列 `≡` 選單 / `?` 說明 /
 `r` 重新整理 / `◆` mod 選擇器 / `◀` 側邊欄，CM 開啟選單；
+mod 可用 `setBadge(text)` 設定自己的狀態列 badge 圖示
+（語意顏色、點擊聚焦該 mod、hover 顯示 mod 名稱 + 快捷鍵）；
 hover 顯示動作 + 快捷鍵，quit 只在選單裡，
 `"click_bar": "compact"|"off"` 或 `--click-bar` 可精簡／移除，
 80 欄以下自動 compact）、分頁列上預設的 **Report issue** 按鈕
 （100 欄以下顯示 `report`）
 （另有 `Ctrl+B i` 與 `--report-issue` 診斷資訊 + 預填好的
-issue URL，不必載入 mod），以及 35 個內建 mods（34 個可執行 + converter fixture；可從
+issue URL，不必載入 mod），以及 36 個內建 mods（35 個可執行 + converter fixture；可從
 小巧的 `example-button` / `example-toggle` /
 `example-progress` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
@@ -429,9 +431,21 @@ OpenAI-compatible / Anthropic / 明確設定的 `mock`，金鑰
 經 `api_key_env` 留在 host 端（永不進 mod JS），host
 budgets（calls/tokens/cost/concurrency），structured
 `value` + usage/cost，demo/無金鑰清楚拒絕，非串流
-（#222）。沒有通用 fetch。`herdr.notify({title, body})` 不需手勢即可排隊，以狀態列
+（#222）。沒有通用 fetch。`herdr.exec(command, args?, {cwd?,
+on?, timeout?})` 是上游形狀的程式執行 binding（#353）：
+只用 argv（host 不做 shell interpolation）、繼承真實使用者
+環境、resolve `{code, stdout, stderr, truncated}`（包含
+非零 exit code），無法啟動時才 reject；預設 cwd 是選取
+終端機的工作目錄，`timeout` 毫秒預設 30 秒、上限 clamp
+600 秒（Unix 上殺整個 process group），輸出每 stream
+上限 8 MiB、超過以 `truncated` 標示，stdin 關閉，最多
+4 個同時執行。`options.on` 因未驗證而拒絕（#71）；
+demo/`--check`/`--snapshot` 清楚拒絕且永不 spawn。
+已安裝的 mod 是受信任的程式碼：`exec` 以你的環境與權限
+執行，如同上游——只安裝你信任的 mod。`child_process`
+仍不支援。`herdr.notify({title, body})` 不需手勢即可排隊，以狀態列
 加 bell/OSC 9 顯示，並有 rate limit 與合併（每 2 秒 1 則）。
-通用 `exec`/`run` 仍被拒絕。其他沒有 rtui 等價物的 host
+通用 `run` 仍被拒絕。其他沒有 rtui 等價物的 host
 APIs——檔案選擇器、`writeTextFile`、`nextCommand`、
 `watchFolder`、`terminalRows`——被呼叫時拋出清楚的
 "not supported in herdr-rtui" 錯誤，永遠不默默假裝。
@@ -548,18 +562,26 @@ Ctrl+L 仍屬於程式），打字編輯行緩衝、Enter 送出行
 paste 防護吞掉送出 Enter、文字堆在同一行時的救援；
 Ctrl+C 中斷程式，有選取時複製優先）、
 Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。滑鼠點擊聚焦 pane；
-點擊側邊欄選取。側邊欄 space 可摺疊：點擊 `▾`/`▸` 標記（或在
-Sidebar focus 按 `h`/`l`）摺疊／展開 space——終端機列隱藏，
-數量與狀態仍顯示——點擊 space 名稱切換到它，再點目前的
-space 則摺疊它。滑鼠滾輪在側邊欄上可捲動過長的
-spaces/machines 清單（標題顯示 `↑`/`↓`）；settings.json 的
+點擊側邊欄選取。側邊欄是階層結構——machine -> spaces -> 所有
+pane（`▾ local (5)` / `  ▾ herdr-rtui (2)` /
+`    ● claude`），每行一個圖示，顏色負責 machine/space
+身分與彙總狀態；hc 沒有列出 machine 時會合成 local machine，
+同名 space 在兩台 machine 上是兩個 space。點擊 `▾`/`▸` 標記
+（或在 Sidebar focus 按 `h`/`l`）摺疊／展開 machine 或
+space——其列隱藏、數量仍顯示、裡面有 pane 需要你時標記變
+琥珀色——點擊名稱選取／切換，再點目前的則摺疊它。`m` 選取
+machine，`f` 把其他 machine 摺疊來聚焦它。滑鼠滾輪在側邊欄
+上可捲動過長的清單（標題顯示 `↑`/`↓`）；settings.json 的
 `"space_fold": "accordion"` 只保持目前 space 展開（預設
 `"manual"`；摺疊狀態只限本次 session，不保存）。
 滑鼠：點擊彩色 chrome 符號（見上）或 mod 按鈕；左拖選取文字時
 限制在起始 pane 內（不會越過相鄰的分割 pane）、放開時透過 OSC 52 複製
 （自動折行的長行複製回原本的單行，真正的換行保留）（狀態列顯示
-`copied N chars`；Ctrl+C/y 重新複製選取、Esc 清除；
-Shift+拖曳是 OSC 52 關閉時你終端機自己的選取 fallback）。
+`copied N chars`；Ctrl+C/y 重新複製選取、Esc 清除）。
+一般拖曳限制在起始 pane；**Shift+拖曳**（按下時按住 Shift）
+可刻意跨分割 pane 選取——複製只取 pane 內部文字，不含邊框／標題。
+若你的終端機自行攔截 Shift+拖曳，則是終端機自己的原生選取
+（含邊框），rtui 收不到那些事件。
 
 它如何跟 hc 說話，誠實版：選取的即時終端機是
 **attach** 的——framed `terminal.attach` 以 pane 內部

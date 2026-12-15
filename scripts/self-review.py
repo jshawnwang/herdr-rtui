@@ -355,39 +355,45 @@ def check_frame_nonsense(snap, label):
         report("FAIL", f"frame/real-tabs[{label}]",
                f"tab bar is labels, not real tabs: {bar.strip()[:70]}")
 
-    # Agent status symbols + selectable machines (#74/#71):
-    # working/blocked/idle symbols visible in the sidebar
-    # (names not ellipsized away by [status] text), machine
-    # row is "@ name (count)".
+    # Agent status symbols + hierarchy (refs #349):
+    # working/blocked symbols visible in the sidebar
+    # (names not ellipsized away by [status] text), one
+    # icon per line: machine/space lines carry only the
+    # fold marker (no @, no aggregate status symbol),
+    # pane lines only their status icon.
     if "● claude working" in snap and "! codex blocked" in snap \
-            and "@ this machine" in snap and "[working]" not in snap:
+            and "\u25be local (3)" in snap and "@ local" not in snap and "@ this machine" not in snap \
+            and "[working]" not in snap:
         report("PASS", f"frame/status-machines[{label}]",
-               "status symbols + @ machine row visible, names fit")
+               "status symbols + machine hierarchy row visible, names fit")
     else:
         report("FAIL", f"frame/status-machines[{label}]",
-               "status badge or machines header missing from frame")
+               "status badge or machine hierarchy row missing from frame")
 
-    # herdr-app left sidebar (#110): spaces with terminals
-    # nested under each (no separate terminals section),
-    # machines below.
+    # Sidebar hierarchy machine -> spaces -> panes
+    # (refs #349): machine row before its spaces, spaces
+    # before their panes, no separate machines section
+    # below and no terminals section.
     order = [snap.find(x) for x in
-             ("herdr-rtui (2)", "machines")]
+             ("\u25be local (3)", "\u25be herdr-rtui (2)",
+              "● claude", "! codex", "\u25be scratch (1)", "○ shell")]
     if (all(i >= 0 for i in order) and order == sorted(order)
+            and "machines —" not in snap
             and "— terminals" not in snap):
         report("PASS", f"frame/spaces-machines[{label}]",
-               "spaces (terminals nested) > machines, no terminals section")
+               "machine > spaces > panes hierarchy, no flat sections")
     else:
         report("FAIL", f"frame/spaces-machines[{label}]",
-               "left sidebar order wrong or terminals section back")
+               "sidebar hierarchy order wrong or flat section back")
 
-    # Sidebar space fold marker (refs #311): expanded
-    # spaces show \u25be before the status symbol.
-    if "\u25be" in snap and "herdr-rtui (2)" in snap:
+    # Sidebar fold markers (refs #311/#349): expanded
+    # machine and space rows show \u25be as their one icon.
+    if "\u25be local" in snap and "  \u25be herdr-rtui (2)" in snap:
         report("PASS", f"frame/space-fold-marker[{label}]",
-               "expanded space shows fold marker + count")
+               "expanded machine/space show fold marker + count")
     else:
         report("FAIL", f"frame/space-fold-marker[{label}]",
-               "space fold marker missing from sidebar")
+               "machine/space fold marker missing from sidebar")
 
     # #314/#351: far-left/far-right/bottom outer edges
     # borderless in the pane frame (rows between tab bar
@@ -566,6 +572,9 @@ MOD_MARKERS = {
     "example-counter": ["counter", "0 click(s)", "[ reset ]"],
     "example-button": ["button", "clicked 0 time(s)", "[ Click me ]"],
     "example-toggle": ["toggle", "state: OFF", "[ ] notifications"],
+    # Badge slot in the status bar, left of the ≡ cluster
+    # (refs #355): "○ ≡" proves icon + position.
+    "example-badge": ["badge — status-bar icon", "badge: ○", "[ Cycle badge ]", "○ ≡"],
     "example-progress": ["progress", "0%", "[ Pause ]", "[ Reset ]"],
     "example-flowchart": ["[ Prompt", "Blocked?", "release pipeline"],
     "example-help": ["Move / focus", "Prefix: Ctrl+B, then", "this help (toggle)"],
