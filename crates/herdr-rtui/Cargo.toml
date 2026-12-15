@@ -18,6 +18,13 @@ ratatui.workspace = true
 crossterm.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# VT grid for raw terminal.attach (#287): vt100 (MIT), pure
+# Rust, no GUI/GPU deps — musl-static friendly. Pinned to
+# 0.15: vt100 >= 0.16 needs unicode-width >= 0.2.1, which
+# conflicts with ratatui 0.29's exact unicode-width =0.2.0.
+# Revisit when ratatui bumps. Spike verified 0.18.1 grid/
+# cursor semantics; 0.15.2 exposes the same surface used here.
+vt100 = "0.15"
 
 # SO_PEERCRED / getpeereid peer-uid check for the hc socket (#81).
 [target.'cfg(unix)'.dependencies]

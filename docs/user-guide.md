@@ -350,8 +350,9 @@ the frame (`├┤┬┴┼` junctions, rounded outer corners, title in the
 top border, focused pane accent+bold, unfocused dim) — and a
 status/help bar (bottom). The tab bar shows real switchable
 tabs (`╭ 1 main ╮` active, dim inactive; a tab showing a
-split reads `main·2p` — two panes max, and splitting again
-is refused with feedback instead of silently hiding a pane):
+split reads `main·Np` — e.g. `main·4p` for four panes;
+there is no pane-count limit, and nothing is silently
+hidden):
 click a tab, or
 `prefix+c` new tab (spawns a shell terminal), `prefix+n`/`p`
 cycle, `prefix+1`..`9` select, `prefix+x` closes the split
@@ -396,9 +397,9 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `s` / click a space | Switch space (#110): its first terminal is selected; terminals stay nested under their space. Spaces group terminals by record space, else cwd folder, else `main` (hc has no spaces RPC); `space.next`/`space.prev`/`space.select:<n>` in keys.json do the same |
 | `m` / click a machine | Select a machine below the terminals; `f` filters terminals to it, `Enter` new terminal on it, `y` copy address. `(none reported by hc)` when hc lists none |
 | `Enter` | Focus the selected terminal's PTY pane |
-| typing + `Enter` (Pane) | Submit a line to the terminal (demo: echoes, labelled not sent). Bare `Enter` with an empty draft sends a real Enter key instead of an empty paste: if a paste-guarding agent TUI swallowed the submit Enter and lines piled onto one input line, press Enter again to submit the accumulated line |
-| `Ctrl+C` (Pane, no selection) | Interrupt the program (`terminal.keys` ctrl+c); with a selection, Ctrl+C copies instead |
-| `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (Pane) | Edit the input line inside the pane |
+| typing (Pane, live) | Raw keystrokes to the attached terminal, like a normal shell — shell history/completion, `vim`/`less` at their own cursor, Esc/`:q!` visible and working. Demo/fallback (attach unavailable, status bar says why): draft input row, `Enter` submits a line (`terminal.send`; demo echoes, labelled not sent) |
+| `Ctrl+C` (Pane, no selection) | Interrupt the program (raw ETX attached; `terminal.keys` ctrl+c fallback); with a selection, Ctrl+C copies instead |
+| `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (Pane) | The program's own editing keys when attached; draft-line editing in demo/fallback |
 | `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix; rows are dynamic — binding overrides, settings remap/disable, and `hotkeys: false` replace the default claim instead of contradicting it. Built in, works with no mod open; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
 | `Ctrl+B m` (`prefix+m`) / click docked mod title | Mod picker (#175/#195): modal overlay listing a `(none — close mod)` row first, then bundled (mods next to the binary) + installed (rtui home) mods grouped, current marked `●`; type to filter, `j`/`k` (filter empty) or arrows move, `Enter`/click opens the mod without restart: overlay-declaring mods (`overlay:{...}`, e.g. braille-clock — renamed from example-clock, old name still works as an alias in picker search, `--mod`, and settings) float as overlays (#192), other mods dock by manifest `place`/`size` (right split at `size` columns by default; `bottom`/`left`/`top` dock on that side, `main` replaces the main area for layout presets, `none` shows no pane). Choosing None or re-selecting the current dock mod closes the dock and restores the full-width terminal; open overlay windows stay. Opening a non-focusable mod does not steal typing; a focusable mod takes Focus=Mod. `prefix+h`/`l` moves terminal ↔ right dock. `Esc` cancels, `Shift+S` saves highlighted mod as settings default (on None: clears the saved default). Opening is session-only otherwise; load failure keeps the old mod and shows the error. Never lists cwd mods (#120) or herdr-app home mods (#132 import-only); installed shadows bundled by name |
 | `Ctrl+B L` (`prefix+shift+l`) | Switch layout (#194/#195): cycles the six bundled presets + rtui-home `layouts/*.json` (`main` first, then alphabetical, wrapping; rtui-home shadows a preset of the same name), applying the root theme/colors and switching to the referenced mod docked by its manifest `place`/`size` without restart — layout presets are `place: main` and fill the main area, a layout referencing a `place: right` mod opens its right dock, and a layout with no referenced mod is look-only (the current dock is left as-is). Session-only — settings.json is never rewritten, restart/reload returns to the settings layout/mod. Load failure (broken layout JSON, missing/broken mod) keeps the old layout/mod/dock/palette and reports in the status bar. `prefix+l` stays spatial focus-right (#163); plain Ctrl+L stays with the program. Upstream parity: `layout.switch` in your keys.json (e.g. upstream's `ctrl-shift-l`) does the same, `layout.switch:<name>` / `{command:"layout.switch",args:{name:"board"}}` switches to a named layout; hr ships no chord defaults. Never reads cwd layouts or the herdr-app home (#120/#132) |
@@ -407,13 +408,13 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `r` | Refresh snapshot + mod data |
 | `Esc` (sidebar) | Clear the machine/space filter; never quits (#151) |
 | `Ctrl+B` then `q` (`prefix+q`) | Quit (built-in essential, any focus; configured prefix honored, cannot be remapped/disabled/overridden away). Plain `q`, `Esc`, and `Ctrl+C` without a selection do not quit (#151) |
-| Mouse click | Focus the clicked pane; sidebar click also selects that terminal; mod buttons (`refresh`, `close`, `quit`, `.on_click`) still click |
+| Mouse click | Focus the clicked pane; sidebar click also selects that terminal; sidebar title click focuses Sidebar; **status-bar click cycles focus** (route out of full-screen programs when an outer multiplexer eats the prefix); mod buttons (`refresh`, `close`, `quit`, `.on_click`) still click. In an attached pane, program mouse reporting is forwarded and wheel scrolls scrollback when the program did not claim the mouse; Shift+drag is local selection |
 | Mouse left-drag | Select text over the frame; copies on release (OSC 52) |
 | Mouse drag separator | Drag the sidebar/main border to resize the sidebar (16 cells minimum, at most half the frame width, leaving the main pane at least 20 cells when the frame allows); drag the mod dock separator to resize the dock. One cell of grab tolerance; release saves to settings.json (`sidebar_width` / per-mod `mod_sizes`) |
 | `[` / `]` | Narrow / widen the sidebar by 2 cells (saved) |
 | `{` / `}` | Shrink / grow the mod dock by 2 columns (right/left dock, clamped 16–80) or 1 row (bottom/top, 5–30); saved per mod in `mod_sizes` (dragging the separator works too). With no mod docked they hint how to open one. Narrow handling: a side dock shrinks so the terminal keeps 40 columns; only when even a 24-column dock would squeeze it does the dock fall back to the bottom (12 rows) until the frame widens; resizing that fallback saves the height, and widening re-clamps it into the side range |
 | `Ctrl+B` then `c` | New tab (#97): live spawns a shell terminal (`hc run --bg`), selects + focuses it in the new tab; demo adds a labelled demo pane |
-| `Ctrl+B` then `v` / `-` | Split vertical (beside) / horizontal (below): new terminal focused, previous stays visible; click either pane to select. Two panes max (tab label `·2p` while split): splitting again is refused before anything spawns, feedback naming terminal that would have been hidden — `Ctrl+B x` closes split first, or select it in sidebar. Selecting a terminal outside split shows it alone — typing target always visible, status pill names it in every state (`Pane t3`, `Sidebar t1`, `Locked t2`, `Overlay t3`, `Prefix… t3`, `Zoom t3`) |
+| `Ctrl+B` then `v` / `-` | Split vertical (beside) / horizontal (below) into the tab's split tree (no pane limit; same-axis splits reuse the parent, other-axis splits nest): new terminal focused, every pane stays visible; click any pane or `prefix+hjkl` to focus it. Tab label `·Np` while split (e.g. `main·4p`); a split that would leave a pane under 8x4 cells is refused before anything spawns. `Ctrl+B x` closes the focused pane and collapses its parent. Selecting a terminal outside the tree shows it alone — typing target always visible, status pill names it in every state (`Pane t3`, `Sidebar t1`, `Locked t2`, `Overlay t3`, `Prefix… t3`, `Zoom t3`) |
 | `Ctrl+C` / `y` (selection) | Copy the current selection again |
 | `Esc` (selection) | Clear the selection |
 
@@ -602,8 +603,8 @@ terminal selection): `tab.next`, `tab.prev`, `tab.select:<n>`,
 `pane.split_vertical`, `pane.split_horizontal`, `pane.new` /
 `terminal.new`. App: `layout.toggle`, `layout.switch` (next layout, or
 `layout.switch:<name>`; see Layouts), `app.help`, `window.close` /
-`app.quit`, `report.issue`. Terminal-scope `send:` bindings map to draft editing
-until raw attach: `send:ctrl-w` word-delete-before,
+`app.quit`, `report.issue`. Terminal-scope `send:` bindings deliver the original key raw
+in an attached Pane, and map to draft editing in fallback: `send:ctrl-w` word-delete-before,
 `send:alt-b`/`alt-f` word left/right, `send:alt-d`
 word-delete-after, `send:ctrl-a`/`e`/`u`/`k` line
 editing, `send:enter` submit, `send:backspace`/`delete`/
@@ -831,11 +832,16 @@ built in, so they work with no mod open, without loading
 legacy-hotkeys (#152).
 Live new tabs/panes spawn a shell
 via `hc run --bg` and are selected + focused; splits show the
-previous terminal beside/below (click to select, two panes
-max — tab label `·2p` while split, splitting again refused
-with feedback naming the terminal that would have been
-hidden; `prefix+x` closes the split first, or select it in
-the sidebar);
+previous terminal beside/below, as a split tree with no
+pane limit (herdr-app layout model: splitting along the
+same axis reuses the parent row/column, splitting along
+the other axis nests; tab label `·Np` while split;
+`prefix+hjkl`/arrows and click focus any pane;
+`prefix+x` closes the focused pane, its share returns
+to the neighbor it was split from, and a single-child
+parent collapses; a split that would leave a pane
+smaller than 8x4 cells is refused before spawning with
+feedback, never silently hiding a pane);
 demo mode adds a labelled demo pane instead. Legacy bindings
 with no rtui equivalent yet (zoom, pickers, resize,
 settings) are listed in the mod's panel, not registered. Legacy `~/.config/herdr/config.toml` is not parsed;
@@ -847,16 +853,14 @@ remap via `prefix` / `hotkeys` in settings.json instead.
 `pty_pane("t1")` pins a terminal, `pty_pane({terminal: "t1", scroll: 5})`
 scrolls up from the tail.
 
-Honest mechanics: this is **read polling, not attach streaming**. The
-host polls `terminal.read {terminal, lines: 0}` (screen only —
-history lines make hc stitch alt-screen scrollback, ~25 s while
-an agent works, #74) about once a second for the selected
-terminal and submits whole lines with `terminal.send` (paste + Enter,
-off the UI thread — hc may wait for a draft or ~3 s of quiet, and
-refuses a blocked program; the status bar shows `sending…` / `sent` /
-`send failed: …`). There are no raw keystrokes in plain-mode RPC.
-Raw `terminal.attach` streaming needs a VT emulator, which is future
-work. A screen larger than the pane (hc bg terminals default to
+Honest mechanics: a mod `pty_pane()` is **read polling** — the
+host polls `terminal.read {terminal, lines: 0}` about once a
+second and the mod pane shows that text. The host's own
+selected-terminal pane is different: it is **attached**
+(framed `terminal.attach` + VT grid, raw keys, real cursor;
+see README). The polling/draft path remains the fallback for
+demo, attach unavailable, non-selected split panes, and
+main-place mod layouts. A screen larger than the pane (hc bg terminals default to
 200x120, agent TUIs center their UI) is cropped to its content:
 tail-following for shells/streaming, densest window dedented for
 centered agent UIs (#74); an explicit `scroll` pins the window.
@@ -1316,10 +1320,11 @@ subset applied, rest reported). Mods mostly: compat layer runs
 herdr-app-style mods with degradation, and `convert-mod` audits what
 will not carry over. All 24 shipped herdr-app mods load.
 
-**Why is typing line-based, not raw keystrokes?** Plain-mode hc RPC
-has no raw-keystroke send; `terminal.send` is paste + Enter and
-`terminal.keys` is named keys after a quiet wait. Raw attach streaming
-needs a VT emulator — future work.
+**Is typing raw keystrokes?** Yes for the selected live
+terminal: framed `terminal.attach` + VT grid, like a normal
+shell (vim/less included). Line-based draft + `terminal.send`
+remains only as the labelled fallback (demo, attach
+unavailable, main-place mod layouts).
 
 **Where do agents learn this?** `herdr-rtui --skill` prints the agent
 skill; the same text lives in `skills/herdr-rtui/SKILL.md`.
@@ -1365,8 +1370,8 @@ Numbered walkthroughs for each feature above. Demo mode needs no
    and tabs become spaces, nothing is submitted or refocused until
    you press `Enter`; paste outside the pane is ignored with a
    status note.
-4. Honest limit: output is `terminal.read` polling, not raw attach
-   streaming; there are no raw keystrokes.
+4. Live pane is raw attach (real cursor/keys); demo/fallback
+   is labelled draft + polling.
 
 ### #3 Real hc
 1. Run `herdr-rtui` — it auto-launches hc if no socket answers
