@@ -389,35 +389,39 @@ def check_frame_nonsense(snap, label):
         report("FAIL", f"frame/space-fold-marker[{label}]",
                "space fold marker missing from sidebar")
 
-    # #314: far-left/far-right outer edges borderless in the
-    # pane frame (rows between tab bar and status bar),
+    # #314/#351: far-left/far-right/bottom outer edges
+    # borderless in the pane frame (rows between tab bar
+    # and status bar) — the bottom row is reclaimed
+    # interior, not a border line above the status bar;
     # internal divider still present.
     frame = lines[1:-1]
     width = max((len(l) for l in lines), default=0)
     edge_bad = [l for l in frame
                 if l[:1] in "│╭╰├"
                 or l.ljust(width)[-1:] in "│╮╯┤"]
-    if frame and not edge_bad and any("│" in l for l in frame):
+    bottom = frame[-1] if frame else ""
+    bottom_bad = "───" in bottom or "╰" in bottom or "╯" in bottom
+    if frame and not edge_bad and not bottom_bad and any("│" in l for l in frame):
         report("PASS", f"frame/outer-edges[{label}]",
-               "outer edges borderless, internal divider intact")
+               "outer edges borderless incl. bottom row reclaimed, internal divider intact")
     else:
         report("FAIL", f"frame/outer-edges[{label}]",
                f"border glyph on outer edge: {edge_bad[:2]}")
-    # M1 clickable chrome (refs #301): pane-header split
-    # beside/below + maximize + close flush right, tab +,
-    # status menu/help/refresh/mod/sidebar before CM, no
-    # bracket buttons in host chrome.
+    # M1 clickable chrome (refs #301/#351): pane-header
+    # stack + split beside/below + maximize + close flush
+    # right, tab +, status menu/help/refresh/mod/sidebar
+    # before CM, no bracket buttons in host chrome.
     title_row = lines[1] if len(lines) > 1 else ""
     status_row = lines[-1] if lines else ""
     chrome_ok = (
-        title_row.rstrip().endswith("|\u2500-\u2500\u2197\u2500\u00d7")
+        title_row.rstrip().endswith("\u25a4\u2500|\u2500-\u2500\u2197\u2500\u00d7")
         and "\u00d7\u256e +" in (lines[0] if lines else "")
         and "\u2261 ? r \u25c6 \u25c0 CM" in status_row
         and "[ Report" not in snap and "[report]" not in snap
     )
     if chrome_ok:
         report("PASS", f"frame/click-bar[{label}]",
-               "pane | - maximize x, tab +/x, status icons, no brackets")
+               "pane stack | - maximize x, tab +/x, status icons, no brackets")
     else:
         report("FAIL", f"frame/click-bar[{label}]",
                f"chrome symbols missing: title={title_row[-16:]!r} status={status_row[-24:]!r}")
