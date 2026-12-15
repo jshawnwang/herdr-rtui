@@ -539,8 +539,8 @@ Ctrl+L 仍屬於程式），打字編輯行緩衝、Enter 送出行
 paste 防護吞掉送出 Enter、文字堆在同一行時的救援；
 Ctrl+C 中斷程式，有選取時複製優先）、
 Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。滑鼠點擊聚焦 pane；
-點擊側邊欄選取。滑鼠：點擊 mod 按鈕；左拖在畫面上選取
-文字、放開時透過 OSC 52 複製（狀態列顯示
+點擊側邊欄選取。滑鼠：點擊 mod 按鈕；左拖選取文字時
+限制在起始 pane 內（不會越過相鄰的分割 pane）、放開時透過 OSC 52 複製（狀態列顯示
 `copied N chars`；Ctrl+C/y 重新複製選取、Esc 清除；
 Shift+拖曳是 OSC 52 關閉時你終端機自己的選取 fallback）。
 

@@ -565,7 +565,8 @@ the recovery when a paste-guarding agent TUI swallowed the
 submit Enter and lines piled onto one input line; Ctrl+C
 interrupts the program, copy wins with a selection),
 Ctrl+B q (`prefix+q`) quits; plain q does not. Mouse click focuses a pane; sidebar click selects.
-Mouse: click mod buttons; left-drag selects text over the frame
+Mouse: click mod buttons; left-drag selects text clamped to
+the pane it started in (never over a neighboring split pane)
 and copies on release via OSC 52 (`copied N chars` in the status
 bar; Ctrl+C/y re-copy a selection, Esc clears it; Shift+drag is
 your terminal's own selection fallback where OSC 52 is off).
