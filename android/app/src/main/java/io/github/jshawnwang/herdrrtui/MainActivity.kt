@@ -365,11 +365,11 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         val shellPath = busybox?.absolutePath ?: "/system/bin/sh"
         val script = if (herdrRtui != null) {
             "echo 'herdr-rtui: starting local hc…';" +
-            " i=0; while [ ! -S "\$HC_SOCKET" ] && [ \$i -lt 10 ]; do" +
+            " i=0; while [ ! -S \$HC_SOCKET ] && [ \$i -lt 10 ]; do" +
             " sleep 1; i=\$((i+1)); done;" +
-            " [ -S "\$HC_SOCKET" ] || echo 'herdr-rtui: hc socket not up yet, rtui will retry/auto-launch';" +
+            " [ -S \$HC_SOCKET ] || echo 'herdr-rtui: hc socket not up yet, rtui will retry/auto-launch';" +
             " herdr-rtui; rc=\$?;" +
-            " echo "herdr-rtui exited (rc=\$rc). Shell fallback — type herdr-rtui to retry.";" +
+            " echo 'herdr-rtui exited. Shell fallback - type herdr-rtui to retry.';" +
             " [ -f ~/hc-status.txt ] && cat ~/hc-status.txt; exec sh -i"
         } else {
             "echo 'herdr-rtui binary is not bundled in this build.';" +
