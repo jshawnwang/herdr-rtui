@@ -57,8 +57,13 @@ untrusted code from running or acting unprompted: cwd mods never auto-run
 (#120), `openUrl`/`copyText` effects are gesture-bound (#121), and install
 review precedes execution (#122). Honestly, this is not a sandbox: an
 installed mod runs with the user's trust, so only install mods you trust.
-`run`/`exec` stay denied (`PermissionDenied`) — hr does not offer mods
-arbitrary command execution, and no grant can turn it on.
+`run` stays denied (`PermissionDenied`). `exec` is the
+upstream-shaped binding (#353, superseding the #119 denial
+for exec only): argv-only, real environment, bounded by
+timeout/output/concurrency caps, rejected in
+demo/check/snapshot — consistent with the trusted-mod model
+above, since env-scrubbing would be theatre once a mod can
+run a shell itself.
 
 ## Success criteria
 
