@@ -42,6 +42,12 @@ h1.slogan{font-size:2.3rem;line-height:1.25;margin:1.2rem 0 0}
 .card h3{margin:.1rem 0 .35rem;color:var(--green);font-size:1rem}.card p{margin:0;color:var(--muted);font-size:.92rem}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:.9rem;overflow-x:auto;position:relative}
 pre:has(>button.copy){padding-right:4.6rem}
+
+.ho-log{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:.9rem;min-height:9.5rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.ho-state{font-weight:700}.ho-q{border:1px solid #ffd60a;border-radius:12px;padding:.9rem;margin:.8rem 0}
+.ho-answers{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.6rem}
+.ho-answers button,.ho-actions button{font:inherit;background:var(--card);color:var(--fg);border:1px solid var(--cyan);border-radius:8px;padding:.45rem .9rem;cursor:pointer}
+.ho-actions{margin:.8rem 0}
 .flow{font-weight:700;color:var(--cyan);overflow-wrap:anywhere;padding:.2rem 0}
 pre button.copy{position:absolute;top:.45rem;right:.45rem;font:inherit;font-size:.8rem;background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:.1rem .5rem;cursor:pointer}
 .chips{display:flex;gap:.5rem;flex-wrap:wrap;margin:.8rem 0}
@@ -79,6 +85,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <button data-space="features" aria-current="false"><span class="dot" style="color:#ffc440">●</span>功能</button>
     <button data-space="run" aria-current="false"><span class="dot" style="color:#ff8a5c">●</span>執行</button>
     <button data-space="download" aria-current="false"><span class="dot" style="color:#c792ea">●</span>下載</button>
+    <button data-space="handover" aria-current="false"><span class="dot" style="color:#ffd60a">●</span>交接</button>
     <button data-space="mods" aria-current="false"><span class="dot" style="color:#ff5555">●</span>mods</button>
     <button data-space="story" aria-current="false"><span class="dot" style="color:#8fa3bf">●</span>故事</button>
   </nav>
@@ -162,6 +169,15 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <p><a href="https://github.com/jshawnwang/herdr-rtui/releases/tag/dev">Dev prerelease</a> · <a href="https://github.com/jshawnwang/herdr-rtui/releases">所有 releases</a></p>
     </div>
   </section>
+
+  <section id="handover" data-pane="handover" data-idle="CM○ idle" data-running="CM● running" data-waiting="CM⇅ waiting" data-task="你：修好失敗的測試，不確定就問我" data-handlog="已交接 → subagent（純設定，無使用者 JS）" data-run1="subagent：正在讀失敗訊息…" data-question="subagent 問：測試預期舊標籤 — 更新測試，還是保留標籤？" data-a1="更新測試" data-a2="保留標籤" data-you="你：" data-run2="subagent：套用你的回答…" data-done="subagent：完成 — 測試通過，改了一個檔案" data-ackq="subagent：交回？摘要如上。" data-ack="確認 — 交回" data-acklog="你：已確認 → CM○ idle">
+    <h2>試試 handover — 人 → subagent → 人</h2>
+    <p>herdr-cm 交接是純設定：宣告 <code>[agents.*]</code> + <code>[handover]</code>，不用寫使用者 JavaScript。你把任務交給 subagent，它執行、不確定時提問，最後交回給你確認。<span class="cm-note">CM○ idle · CM● running · CM⇅ waiting</span></p>
+    <p class="muted">這個 pane 裡是互動 demo 模擬 — 沒有 LLM，不是 hc live。真正的交接在 herdr-rtui / herdr-app 裡跑。</p>
+    <div class="ho-actions"><button id="ho-hand" type="button">▶ 試試 handover</button> <span class="ho-state" id="ho-state">CM○ idle</span></div>
+    <div class="ho-log" id="ho-log" aria-live="polite"></div>
+    <div class="ho-q" id="ho-question" style="display:none"><div id="ho-qtext"></div><div class="ho-answers" id="ho-answers"></div></div>
+  </section>
   <section id="mods" data-pane="mods">
     <h2>Mods</h2>
     <p>Mods 是 JavaScript：從 <code>"herdr"</code> import 即時終端機、用 <code>"ratatui-shell"</code> builders 建 UI、編輯時熱重載。這頁右邊 dock 的時鐘對應兩個內建 mods — <code>paint-clock</code>（PathBuilder、每支針不同顏色）與 <code>braille-clock</code>（braille 文字列）。</p>
@@ -210,6 +226,7 @@ export default v_flex(
     <tr><td><code>Enter</code></td><td>開啟 space</td></tr>
     <tr><td><code>Ctrl+B ?</code></td><td>這份說明</td></tr>
     <tr><td><code>Ctrl+B t</code></td><td>深／淺主題</td></tr>
+    <tr><td><code>1 / 2</code></td><td>回答交接問題</td></tr>
     <tr><td><code>click</code></td><td>全部可點</td></tr>
   </table>
   <button id="help-close" type="button">關閉</button>
@@ -321,6 +338,51 @@ document.getElementById('clock-close').addEventListener('click',function(){
 dock.style.display='none';shellEl.classList.add('nodock');reopen.style.display='';});
 reopen.addEventListener('click',function(){dock.style.display='';shellEl.classList.remove('nodock');reopen.style.display='none';draw();});
 if(matchMedia('(max-width:600px)').matches){dock.style.display='none';shellEl.classList.add('nodock');reopen.style.display='';}
+
+// Handover demo simulation: honest demo, no LLM, not hc live.
+var ho=document.querySelector('section[data-pane="handover"]');
+if(ho){
+var hoLog=document.getElementById('ho-log'),hoState=document.getElementById('ho-state'),
+hoQ=document.getElementById('ho-question'),hoQText=document.getElementById('ho-qtext'),
+hoAnswers=document.getElementById('ho-answers'),hoBtn=document.getElementById('ho-hand'),
+cmEl=document.querySelector('.statusbar .cm'),hoTimers=[];
+function hoSet(state,color){hoState.textContent=state;hoState.style.color=color;
+cmEl.textContent=state+' \u00b7 web chrome \u00b7 not hc live';cmEl.style.color=color;}
+function hoSay(line){hoLog.textContent+=(hoLog.textContent?'\n':'')+line;}
+function hoLater(ms,fn){hoTimers.push(setTimeout(fn,ms));}
+function hoClear(){hoTimers.forEach(clearTimeout);hoTimers=[];}
+function hoIdle(){hoClear();hoQ.style.display='none';hoBtn.disabled=false;
+hoSet(ho.dataset.idle,'inherit');}
+function hoAck(){hoSet(ho.dataset.waiting,'#ffd60a');hoQ.style.display='';
+hoQText.textContent=ho.dataset.ackq;hoAnswers.innerHTML='';
+var b=document.createElement('button');b.type='button';b.textContent=ho.dataset.ack;
+b.addEventListener('click',function(){hoSay(ho.dataset.acklog);hoIdle();});
+hoAnswers.appendChild(b);b.focus();}
+function hoRun2(){hoQ.style.display='none';hoSet(ho.dataset.running,'#39ff14');
+hoSay(ho.dataset.run2);
+hoLater(1400,function(){hoSay(ho.dataset.done);hoAck();});}
+function hoAsk(){hoSet(ho.dataset.waiting,'#ffd60a');hoQ.style.display='';
+hoQText.textContent=ho.dataset.question;hoAnswers.innerHTML='';
+[ho.dataset.a1,ho.dataset.a2].forEach(function(label,i){
+var b=document.createElement('button');b.type='button';
+b.textContent=(i+1)+'. '+label;
+b.addEventListener('click',function(){hoSay(ho.dataset.you+label);hoRun2();});
+hoAnswers.appendChild(b);});
+var first=hoAnswers.querySelector('button');if(first)first.focus();}
+hoBtn.addEventListener('click',function(){hoClear();hoBtn.disabled=true;
+hoLog.textContent='';hoSay(ho.dataset.task);hoSay(ho.dataset.handlog);
+hoSet(ho.dataset.running,'#39ff14');
+hoLater(900,function(){hoSay(ho.dataset.run1);});
+hoLater(2000,hoAsk);});
+document.addEventListener('keydown',function(e){
+if(!ho.classList.contains('on')||hoQ.style.display==='none')return;
+var tag=(e.target&&e.target.tagName)||'';
+if(tag==='INPUT'||tag==='TEXTAREA')return;
+var idx=parseInt(e.key,10)-1;
+var btns=hoAnswers.querySelectorAll('button');
+if(idx>=0&&idx<btns.length){e.preventDefault();btns[idx].click();}});
+hoIdle();
+}
 var langLink=document.querySelector('.topbar a.lang');
 if(langLink)langLink.addEventListener('click',function(){langLink.href=langLink.getAttribute('href').split('#')[0]+location.hash;});
 })();
