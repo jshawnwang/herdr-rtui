@@ -366,7 +366,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         val script = if (herdrRtui != null) {
             "echo 'herdr-rtui: starting local hc…';" +
             " i=0; while [ ! -S \$HC_SOCKET ] && [ \$i -lt 10 ]; do" +
-            " sleep 1; i=\$((i+1)); done;" +
+            " sleep 1; i=$(expr \$i + 1); done;" +
             " [ -S \$HC_SOCKET ] || echo 'herdr-rtui: hc socket not up yet, rtui will retry/auto-launch';" +
             " herdr-rtui; rc=\$?;" +
             " echo 'herdr-rtui exited. Shell fallback - type herdr-rtui to retry.';" +

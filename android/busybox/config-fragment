@@ -18,6 +18,7 @@ CONFIG_FEATURE_COMPRESS_USAGE=y
 
 # Shell: ash as sh, with the interactive feel people expect.
 CONFIG_ASH=y
+CONFIG_ASH_MATH_SUPPORT=y
 CONFIG_SH_IS_ASH=y
 CONFIG_ASH_BASH_COMPAT=y
 CONFIG_ASH_JOB_CONTROL=y
