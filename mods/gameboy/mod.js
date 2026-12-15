@@ -216,7 +216,7 @@ function tick() {
 // runs merged, cached per frame. 4x4 aggregate: dock
 // is ~32 cells wide, finer rects only cost host raster.
 let pathCache = null, pathFrame = -1, timerOn = false;
-function screenPaths() {
+function screenPaths(upstream) {
   if (pathCache && pathFrame === frame) return pathCache;
   const data = gpu.displayImageData.data;
   const builders = [null, PathBuilder.fill(), PathBuilder.fill(), PathBuilder.fill()];
@@ -233,8 +233,12 @@ function screenPaths() {
       }
       if (shade !== runShade) {
         if (runShade > 0) {
-          const x0 = `${runX * 100 / W}%`, x1 = `${x * 100 / W}%`;
-          const y0 = `${y * 100 / H}%`, y1 = `${(y + 4) * 100 / H}%`;
+          // Upstream paints pixel coords; rtui braille
+          // viewport is percent. Same rects, two units.
+          const x0 = upstream ? runX * 2 : `${runX * 100 / W}%`;
+          const x1 = upstream ? x * 2 : `${x * 100 / W}%`;
+          const y0 = upstream ? y * 2 : `${y * 100 / H}%`;
+          const y1 = upstream ? (y + 4) * 2 : `${(y + 4) * 100 / H}%`;
           builders[runShade].move_to(x0, y0).line_to(x1, y0)
             .line_to(x1, y1).line_to(x0, y1).close();
           rects++;
@@ -277,7 +281,9 @@ export default class Gameboy extends View {
       .child(label);
     const pressChip = (id, label, flag) =>
       chip(id, label, () => press(flag));
-    const { paths } = screenPaths();
+    // rtui compat marks itself; upstream has no marker.
+    const upstream = typeof globalThis.__rtui_paint_path !== "function";
+    const { paths } = screenPaths(upstream);
     const paint = cx.paint_path ? cx.paint_path.bind(cx) : window.paint_path;
     let el = v_flex().size_full().min_h(0).overflow_hidden()
       .bg(t.background).text_color(t.foreground).text_size(13)
@@ -289,17 +295,25 @@ export default class Gameboy extends View {
           .child(GAMES[gameIndex].label))
         .child(div().text_size(11).text_color(t.dim)
           .child(`${mode} · ${speed}`)));
-    // Bg rect only upstream: rtui braille route would fill
-    // every dot with it (solid block, game unreadable).
-    if (cx.paint_path) {
-      el = el.child(paint(
-        PathBuilder.fill().move_to("0%","0%").line_to("100%","0%").line_to("100%","100%").line_to("0%","100%").close().build(),
-        Background.solid(SCREEN_BG)));
+    // Sized screen container: paint_path children collapse
+    // to height 0 in upstream v_flex (GUI shot #326);
+    // absolute+size_full inside relative h(288) (sheet-tabs
+    // pattern). Bg rect upstream-only: rtui braille route
+    // would fill every dot (solid block).
+    let screen = div().relative().h(288).flex_none().bg(SCREEN_BG)
+      .mx(14).mt(8).rounded(8);
+    const layer = (path, color) => upstream
+      ? paint(path, Background.solid(color)).absolute().top(0).left(0).size_full()
+      : paint(path, Background.solid(color));
+    if (upstream) {
+      screen = screen.child(layer(
+        PathBuilder.fill().move_to(0,0).line_to(320,0).line_to(320,288).line_to(0,288).close().build(),
+        SCREEN_BG));
     }
     for (let shade = 1; shade <= 3; shade++) {
-      el = el.child(paint(paths[shade],
-        Background.solid(SHADE_FG[shade])));
+      screen = screen.child(layer(paths[shade], SHADE_FG[shade]));
     }
+    el = el.child(screen);
     return el
       .child(v_flex().px(14).py(8).gap(6)
         .child(h_flex().gap(6)

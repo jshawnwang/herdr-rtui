@@ -58,10 +58,13 @@ running herdr-app screenshot (`herdr-app shot`) earns
 
 ## GUI shot (headless)
 
-Needs X + GPU libs (e.g. Xvfb, libxkbcommon-x11, Vulkan
-loader) or a real desktop. Recipe once verified; until
-then say GUI unverified. Exact steps + version belong in
-the PR evidence, not guessed here.
+Verified 2026-12-15 herdr-app 0.1.21: Xvfb + lavapipe
+(`VK_ICD_FILENAMES=.../lvp_icd.json`), isolated HOME,
+hc on PATH, `pane.split --direction right --mod <name>`,
+wait, `herdr-app shot out.png`. Percent path coords did
+not paint upstream; pixel coords in a sized relative
+container (`div().relative().h(288)`, layers
+`.absolute().top(0).left(0).size_full()`) did.
 
 ## Common fails
 
@@ -69,6 +72,8 @@ the PR evidence, not guessed here.
 - `cannot resolve module ratatui-shell` → upstream builtins
   are `gpui-kit/gpui/gpui-base/gpui-shell/gpui-fps/
   gpui-component/herdr` + own files.
+- Check passed but no screen in GUI → paint_path height 0 /
+  percent coords; sized container + pixel coords.
 - Solid braille block → bg rect painted in rtui route.
 - Game/state resets forever → unguarded `init` reset.
 - `reload stranded cx.timer.every` WARN: known rtui reload
