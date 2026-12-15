@@ -74,7 +74,7 @@ changelog 檢視器、每個 space 的識別色（依名稱決定、固定不變
 icon + color，有空間時再加上狀態文字；字型缺字形時可用
 `"icons": "ascii"`）、
 accent 顏色的滑鼠可點 chrome 符號、無括號（分頁 `+`/`×`、
-pane 標題右上 `|` 向右分割、`-` 向下分割、`↗` 最大化、`×` 關閉
+pane 標題右上 `▤` stack view、`|` 向右分割、`-` 向下分割、`↗` 最大化、`×` 關閉
 ——分割作用在被點的 pane——狀態列 `≡` 選單 / `?` 說明 /
 `r` 重新整理 / `◆` mod 選擇器 / `◀` 側邊欄，CM 開啟選單；
 hover 顯示動作 + 快捷鍵，quit 只在選單裡，
@@ -537,7 +537,7 @@ offset。在 TUI 中（#163）：Focus（Pane/Sidebar/Mod/Overlay）
 Tab/Shift-Tab/Esc/Up/Down 透過 hc `terminal.keys` 遞送給程式；
 plain Tab 只在 Sidebar/Mod 循環 focus；`prefix+Tab`/
 `prefix+h/j/k/l`/`prefix+Esc`/`prefix+Enter` 移動 focus，
-`Ctrl+g` 切換 locked、prefix 停頓顯示 which-key、`prefix+z` zoom，`prefix+m` 開啟 mod picker
+`Ctrl+g` 切換 locked、prefix 停頓顯示 which-key、`prefix+z` zoom、`prefix+Shift+s` stack view（見下），`prefix+m` 開啟 mod picker
 （bundled + installed mods，打字篩選，Enter 依 manifest `place`/`size` 開啟 mod 並 dock——預設右側分割；None 列或重選目前 mod 則關閉），
 `prefix+L`（`prefix+shift+l`）循環切換 layout（六個 bundled
 preset + rtui home 的 `layouts/*.json`，root look + 引用的
@@ -664,8 +664,9 @@ rtui 等價物的綁定即時派發（`agent.next/prev/select`、
 pill、按鍵提示、終端機數），以及一個連通的 pane frame
 ——相鄰 panes 共用單一邊框線與 tee junctions
 （`├┤┬┴┼`）、圓角（`╭─╮│╰─╯`）、pane 標題嵌入上邊框、
-最左／最右螢幕邊無邊線（內容貼齊邊緣、省下那一欄；邊框只屬於
-內部 divider，divider 仍是 resize handle）、
+最左／最右／底部螢幕邊無邊線（內容貼齊邊緣、省下那一欄／列
+——space is expensive；view 與狀態列之間沒有邊線，那一列是可用
+interior；邊框只屬於內部 divider，divider 仍是 resize handle）、
 聚焦 pane 的邊框 accent 色加粗、未聚焦 panes dim。
 用 `settings.json` 的 `"show_tab_bar": false` /
 `"show_status_bar": false`（或 `--no-tab-bar` /
@@ -750,7 +751,7 @@ Settings 也接受 `"start_focus": "pane"|"sidebar"` 與
 關閉分割 pane，否則關閉分頁——不會關閉 mod dock
 （`prefix+m` → None 才關閉 mod；終端機繼續運行）——即時模式透過 `hc run --bg`
 啟動 shell、選取並聚焦它，分割保留前一個終端機可見（點擊任一
-pane 選取；分割樹、沒有 pane 數量上限（herdr-app layout 模型：同軸分割重用父層、異軸分割巢狀）——分頁標籤顯示 `·Np`（如 `main·4p`），`prefix+hjkl`／點擊聚焦任一 pane，`Ctrl+B x` 關閉聚焦 pane 並收合父層，絕不默默取代任何 pane（每個 pane 不足 8x4 cells 的分割會在啟動前被拒絕）；選取 split tree 外的 terminal 會單獨顯示它，typing target 永遠可見，status pill 在每個狀態都會標明（`Sidebar t1`、`Locked t2`）；`prefix+Tab`／plain Tab 與 `prefix+Esc`／Esc 會退出 zoom；`prefix+hjkl` 在 zoom 內切換 split pane）；demo 模式
+pane 選取；分割樹、沒有 pane 數量上限（herdr-app layout 模型：同軸分割重用父層、異軸分割巢狀）——分頁標籤顯示 `·Np`（如 `main·4p`），`prefix+hjkl`／點擊聚焦任一 pane，`Ctrl+B x` 關閉聚焦 pane 並收合父層，絕不默默取代任何 pane（每個 pane 不足 8x4 cells 的分割會在啟動前被拒絕）；選取 split tree 外的 terminal 會單獨顯示它，typing target 永遠可見，status pill 在每個狀態都會標明（`Sidebar t1`、`Locked t2`）；`prefix+Tab`／plain Tab 與 `prefix+Esc`／Esc 會退出 zoom；`prefix+hjkl` 在 zoom 內切換 split pane；`prefix+Shift+s` 在同一棵樹上切換 stack view——collapsed 標題列（`▸` + 狀態 icon/color/文字 + 名稱）依樹順序在上方，選取的 pane 在下方全寬展開，其上邊框就是它的標題列（`▾`，只命名一次），點擊標題或 `prefix+j/k` 循環（wrap），`prefix+h/l` 仍是 region focus，pill 顯示 `Stack <target>`，標題列上限為半高並有誠實的 `+N more` 列，stacked 時 split/close 就地加入/展開，剩一個 pane 自動退出，切換回來還原 exact split 與 weights，只限本次 session 且跟隨分頁，keys.json 的 `stack_toggle` 可 remap/disable，`prefix+s` 仍是 legacy settings；`≡` 選單與 pane 標題 `▤` 圖示也能切換）；demo 模式
 加上標示 demo 的 pane。新 pane 按鍵與 `prefix+?` 也是內建的，
 所以預設 mod 下就能用（優先序：使用者 keys.json > core
 prefix table > mod hotkeys；mod 綁定 core chord 會被 shadow
@@ -870,7 +871,8 @@ Socket adapter 本身只連到既有 socket，讀取 timeout 800 ms。
 
 - [Zellij](https://zellij.dev/) —— 一個很棒的終端機
   工作區專案；它的 pane 邊框風格（圓角、標題在上邊框、
-  聚焦 pane 高亮）是 herdr-rtui 上述預設邊框的靈感。
+  聚焦 pane 高亮）是 herdr-rtui 上述預設邊框的靈感，
+  stack mode 則啟發了 view-only stack 切換（`prefix+Shift+s`）。
 - [herdr-app / herdr-core](https://herdr.dev/) —— 這個
   用戶端在無頭機器上互補的 app，也是 rtui 讀取的
   設定/mod 格式來源。herdr-core 是 herdr 團隊獨立的

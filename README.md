@@ -77,8 +77,8 @@ per-space identity colors (deterministic hue per space,
 everywhere, plus the status word where there is room;
 `"icons": "ascii"` for fonts without the shapes),
 mouse-clickable chrome symbols in accent colour, no brackets
-(tab `+`/`×`, pane-header top-right `|` split beside, `-` split
-below, `↗` maximize, `×` close — splits act on the clicked pane —
+(tab `+`/`×`, pane-header top-right `▤` stack view, `|` split beside,
+`-` split below, `↗` maximize, `×` close — splits act on the clicked pane —
 status-bar `≡` menu / `?` help / `r` refresh / `◆` mod picker /
 `◀` sidebar, CM opens the menu; hover names the action +
 shortcut, quit is menu-only, `"click_bar": "compact"|"off"` or
@@ -559,6 +559,7 @@ Tab/Shift-Tab/Esc/Up/Down are delivered to the program
 via hc `terminal.keys`; plain Tab cycles focus in
 Sidebar/Mod only; `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc`/
 `prefix+Enter` move focus, `Ctrl+g` toggles locked, prefix pause shows which-key, `prefix+z` zoom,
+`prefix+Shift+s` stack view (below),
 `prefix+m` opens the mod picker (bundled + installed mods,
 type to filter, Enter opens the mod docked by its manifest
 `place`/`size` — right split by default; the None row or
@@ -701,9 +702,11 @@ active tab `╭ main ╮`), a bottom mode/help status bar
 connected pane frame — adjacent panes share a single border
 line with tee junctions (`├┤┬┴┼`), rounded corners
 (`╭─╮│╰─╯`), the pane title embedded in the top border, the
-far-left/far-right screen edges borderless (content flush to
-the edge, saving the column; borders belong to internal
-dividers, which stay the resize handle), the
+far-left/far-right/bottom screen edges borderless (content
+flush to the edge, saving the column/row — space is
+expensive; no border line between the view and the status
+bar, that row is usable interior; borders belong to
+internal dividers, which stay the resize handle), the
 focused pane's border accent-colored and bold, unfocused panes
 dim. Hide the bars with `"show_tab_bar": false` /
 `"show_status_bar": false` in `settings.json` (or
@@ -792,7 +795,7 @@ close the split pane, else the tab — never the mod dock
 (`prefix+m` → None closes that; the terminal keeps running) — live mode spawns a
 shell via `hc run --bg`, selects and focuses it, splits keep
 the previous terminal visible (click either pane to select;
-split tree with no pane limit (herdr-app layout model: same-axis splits reuse the parent, other-axis splits nest) — tab label shows `·Np` (e.g. `main·4p`), `prefix+hjkl`/click focus any pane, `Ctrl+B x` closes the focused pane and collapses its parent, nothing is ever silently evicted (a split that cannot render at 8x4 cells per pane is refused before spawning); selecting a terminal outside the tree shows it alone so typing target is always visible, status pill names it in every state (`Sidebar t1` / `Locked t2`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place); demo
+split tree with no pane limit (herdr-app layout model: same-axis splits reuse the parent, other-axis splits nest) — tab label shows `·Np` (e.g. `main·4p`), `prefix+hjkl`/click focus any pane, `Ctrl+B x` closes the focused pane and collapses its parent, nothing is ever silently evicted (a split that cannot render at 8x4 cells per pane is refused before spawning); selecting a terminal outside the tree shows it alone so typing target is always visible, status pill names it in every state (`Sidebar t1` / `Locked t2`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place; `prefix+Shift+s` toggles stack view over the same tree — collapsed title rows (`▸` + status icon/color/word + name) on top in tree order, selected pane expanded full-width below, its top border its title row (`▾`, named once), click a title or `prefix+j/k` to cycle (wrap), `prefix+h/l` stays region focus, pill reads `Stack <target>`, title list caps at half height with an honest `+N more` row, split/close while stacked join/expand in place, down to one pane auto-exits, toggle off restores the exact split and weights, session-only per tab, `stack_toggle` in keys.json remaps/disables it, `prefix+s` stays legacy settings; also in the `≡` menu and as the pane-header `▤` icon); demo
 mode adds a labelled demo pane. The new-pane keys and
 `prefix+?` are also built in, so they work with the default
 mod — precedence is user keys.json > core prefix table >
@@ -914,7 +917,8 @@ never launch) — see the install section above.
 - [Zellij](https://zellij.dev/) — a great terminal workspace
   project; its pane border style (rounded corners, title in the
   top border, focused pane highlighted) is the inspiration for
-  herdr-rtui's default borders above.
+  herdr-rtui's default borders above, and its stack mode inspired
+  the view-only stack toggle (`prefix+Shift+s`).
 - [herdr-app / herdr-core](https://herdr.dev/) — the app this
   client complements on headless machines, and the source of the
   config/mod formats rtui reads. herdr-core is a separate

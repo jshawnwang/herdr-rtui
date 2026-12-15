@@ -215,6 +215,10 @@ pub enum Action {
     Menu,
     /// Full-screen zoom toggle (prefix+z): view state only.
     ZoomToggle,
+    /// Stack view toggle (prefix+shift+s, refs #351):
+    /// view-only stack over the tab's existing split tree.
+    /// `prefix+s` stays legacy settings, never claimed here.
+    StackToggle,
     /// Force full redraw/repaint (prefix+ctrl+r).
     Redraw,
     /// Switch layout (#194, core `prefix+shift+l`, upstream
@@ -399,6 +403,7 @@ impl Action {
             Action::ModPicker => "mod_picker".into(),
             Action::Menu => "menu".into(),
             Action::ZoomToggle => "zoom_toggle".into(),
+            Action::StackToggle => "stack_toggle".into(),
             Action::Redraw => "redraw".into(),
             Action::LayoutSwitch(None) => "layout_switch".into(),
             Action::LayoutSwitch(Some(n)) => format!("layout_switch:{n}"),
@@ -459,6 +464,7 @@ pub fn action_for_command(cmd: &str) -> Action {
         "mod_picker" | "mod.picker" | "mods.picker" => Action::ModPicker,
         "menu" | "app.menu" => Action::Menu,
         "zoom_toggle" | "zoom.toggle" => Action::ZoomToggle,
+        "stack_toggle" | "stack.toggle" => Action::StackToggle,
         "redraw" => Action::Redraw,
         // Upstream `layout.switch` (#194): no arg cycles,
         // `:name` / `{args:{name}}` switches to that layout.
@@ -611,7 +617,8 @@ pub const CORE_PREFIX_SPECS: &[&str] = &[
     "prefix+5", "prefix+6", "prefix+7", "prefix+8",
     "prefix+9", "prefix+x", "prefix+shift+x", "prefix+v",
     "prefix+-", "prefix+i", "prefix+shift+r", "prefix+m",
-    "prefix+shift+l", "prefix+z", "prefix+r", "prefix+ctrl+r",
+    "prefix+shift+l", "prefix+z", "prefix+shift+s",
+    "prefix+r", "prefix+ctrl+r",
     "prefix+=",
 ];
 
@@ -705,6 +712,10 @@ pub fn builtin_prefix_action(
         // the clickable bar (shift+= is `+`, not claimed).
         "=" if !chord.shift => Some(Action::Menu),
         "z" if !chord.shift => Some(Action::ZoomToggle),
+        // #351: prefix+shift+s toggles stack view over the
+        // existing split tree; prefix+s (unshifted) stays
+        // legacy settings and is never claimed here.
+        "s" if chord.shift => Some(Action::StackToggle),
         // #194: prefix+L switches layout (upstream
         // ctrl-shift-l -> layout.switch; plain Ctrl+L stays
         // with the program). Shift is the marker in both;
