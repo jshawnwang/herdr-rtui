@@ -164,6 +164,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             homeDir.absolutePath,
             arrayOf("sh", "-i"),
             shellEnv(),
+            2000,
             this
         )
         sessions.add(session)
