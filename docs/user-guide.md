@@ -429,7 +429,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `Esc` (sidebar) | Clear the machine/space filter; never quits (#151) |
 | `Ctrl+B` then `q` (`prefix+q`) | Quit (built-in essential, any focus; configured prefix honored, cannot be remapped/disabled/overridden away). Plain `q`, `Esc`, and `Ctrl+C` without a selection do not quit (#151) |
 | Mouse click | Coloured chrome symbols are clickable (no brackets, refs #301): tab `+` new tab and `×` close tab, pane-header top-right `\|` split beside, `-` split below, `↗` maximize, `×` close pane (splits/zoom/close act on the clicked pane; split is never dimmed just because panes already exist — only an honest size/tree refusal dims it, with the reason on hover), mod-header `◆` picker / `×` close mod, status-bar `≡` menu (`prefix+=`; quit lives only there), `?` help, `r` refresh, `◆` mod picker, `◀`/`▶` sidebar toggle, and the CM slot opens the menu. Hover highlights and names the action + shortcut in the status bar; press is brighter; `×` is red on hover only; disabled symbols are dim and clicking one says why. `"click_bar": "compact"` (automatic under 80 columns, so at 60 refresh/zoom live in the `≡` menu) or `"off"` (keyboard only; legacy tab/sidebar/pane focus clicks stay), or `--click-bar full\|compact\|off`; `"icons": "ascii"` swaps every glyph (`x ^ < > M =`). Every mouse action has a keyboard route. Otherwise: focus the clicked pane; sidebar click also selects that terminal; sidebar title click focuses Sidebar; **status-bar click cycles focus** (route out of full-screen programs when an outer multiplexer eats the prefix); mod buttons (`refresh`, `close`, `quit`, `.on_click`) still click. In an attached pane, program mouse reporting is forwarded and wheel scrolls scrollback when the program did not claim the mouse; Shift+drag is local selection. Wheel over the sidebar scrolls the spaces/machines rows (3 lines per notch, selection/focus unchanged; the sidebar title shows `↑`/`↓` for the directions still available, ascii `^`/`v`; any selection change — `j`/`k`, click, `s` — returns the window to the selected row) (refs #311, wheel part of #104) |
-| Mouse left-drag | Select text clamped to the pane the drag started in — highlight and copied text never cross into a neighboring split pane, sidebar, or mod dock; copies on release (OSC 52) |
+| Mouse left-drag | Select text clamped to the pane the drag started in — highlight and copied text never cross into a neighboring split pane, sidebar, or mod dock; copies on release (OSC 52), soft-wrapped lines as the original single line |
 | Mouse drag separator | Drag the sidebar/main border to resize the sidebar (16 cells minimum, at most half the frame width, leaving the main pane at least 20 cells when the frame allows); drag the mod dock separator to resize the dock. One cell of grab tolerance; release saves to settings.json (`sidebar_width` / per-mod `mod_sizes`) |
 | `[` / `]` | Narrow / widen the sidebar by 2 cells (saved) |
 | `{` / `}` | Shrink / grow the mod dock by 2 columns (right/left dock, clamped 16–80) or 1 row (bottom/top, 5–30); saved per mod in `mod_sizes` (dragging the separator works too). With no mod docked they hint how to open one. Narrow handling: a side dock shrinks so the terminal keeps 40 columns; only when even a 24-column dock would squeeze it does the dock fall back to the bottom (12 rows) until the frame widens; resizing that fallback saves the height, and widening re-clamps it into the side range |
@@ -793,7 +793,15 @@ Mouse select + copy: left-drag highlights text **inside the pane
 where the drag started** (highlight/copy clamp at its border, even
 if you drag across into another pane); releasing copies it to the
 clipboard via **OSC 52** and the status bar shows
-`copied N chars (OSC 52)`. A drag starting on a button selects
+`copied N chars (OSC 52)`. Copy preserves the original line
+breaks: a long line that soft-wraps across rows in a terminal
+pane copies as the original single line (no inserted newline at
+the wrap seam), while genuine hard line breaks keep exactly one
+newline. Where wrap metadata is lost (attach repaint, split
+resize), a row filled to the pane edge joins to the next as a
+wrap — so a hard line exactly filling the pane width joins too.
+Sidebar/mod dock copy one newline per visual row.
+A drag starting on a button selects
 instead of triggering it.
 `Ctrl+C` or `y` (unfocused) re-copies the selection, `Esc`
 clears it, and any other keypress or a terminal resize clears
