@@ -539,7 +539,14 @@ Ctrl+L 仍屬於程式），打字編輯行緩衝、Enter 送出行
 paste 防護吞掉送出 Enter、文字堆在同一行時的救援；
 Ctrl+C 中斷程式，有選取時複製優先）、
 Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。滑鼠點擊聚焦 pane；
-點擊側邊欄選取。滑鼠：點擊 mod 按鈕；左拖選取文字時
+點擊側邊欄選取。側邊欄 space 可摺疊：點擊 `▾`/`▸` 標記（或在
+Sidebar focus 按 `h`/`l`）摺疊／展開 space——終端機列隱藏，
+數量與狀態仍顯示——點擊 space 名稱切換到它，再點目前的
+space 則摺疊它。滑鼠滾輪在側邊欄上可捲動過長的
+spaces/machines 清單（標題顯示 `↑`/`↓`）；settings.json 的
+`"space_fold": "accordion"` 只保持目前 space 展開（預設
+`"manual"`；摺疊狀態只限本次 session，不保存）。
+滑鼠：點擊 mod 按鈕；左拖選取文字時
 限制在起始 pane 內（不會越過相鄰的分割 pane）、放開時透過 OSC 52 複製（狀態列顯示
 `copied N chars`；Ctrl+C/y 重新複製選取、Esc 清除；
 Shift+拖曳是 OSC 52 關閉時你終端機自己的選取 fallback）。
@@ -630,7 +637,8 @@ herdrdev/herdr-app master 驗證：`src/settings.rs`、
 rtui home 的 `layouts/<name>.json`，rtui home 覆蓋 preset）、預設 `mod`（名稱或
 路徑；啟動時 dock——沒有它就不顯示 mod 面板，僅被發現的 installed mod 不會自動開啟；herdr-app home 的 mods 僅供 import，永不自動執行 — #132）、`mod_sizes`（resize 保存的 per-mod dock 尺寸）、
 `session`/`socket` 給 hc、`sidebar_width`、`prefix`、
-`border_style`/`padding`（下方）、以及 `hotkeys`
+`border_style`/`padding`（下方）、`space_fold`
+（`"manual"` 預設 / `"accordion"`，見上方）、以及 `hotkeys`
 啟用／停用／remap（下方）。`keys.json` 中 command 有
 rtui 等價物的綁定即時派發（`agent.next/prev/select`、
 `tab.next/prev/select`、`pane.go:down/up/left/right`、
@@ -662,7 +670,7 @@ mod 的 `gap > 0` 保留其作者間距）、0 垂直 padding。
 遵循 herdr 設定模式（`settings.json` 中 snake_case key、
 顏色作為 tokens）；它與其他 rtui-only keys（`layout`、
 `mod`、`session`、`socket`、`sidebar_width`、`prefix`、
-`hotkeys`、`padding`、`show_tab_bar`、`show_status_bar`）
+`hotkeys`、`padding`、`show_tab_bar`、`show_status_bar`、`space_fold`）
 是同一檔案／格式中的 extensions——見使用者指南的
 稽核表。
 

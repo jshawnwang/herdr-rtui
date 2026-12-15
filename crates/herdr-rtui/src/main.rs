@@ -1439,6 +1439,22 @@ struct App {
     /// all spaces shown (default frame); clicking a space
     /// row or `s` / `space.next` switches space.
     active_space: Option<String>,
+    /// Folded sidebar spaces by name (refs #311): terminal
+    /// rows hidden, count + aggregate status stay on the
+    /// space row. Session-only, never persisted — spaces
+    /// are a derived grouping, so a saved fold could hide
+    /// terminals under a name that later means another cwd.
+    folded_spaces: std::collections::BTreeSet<String>,
+    /// Sidebar fold mode from settings `space_fold`
+    /// (manual default, or accordion). Set from cfg where
+    /// the live/snapshot App is created and on config
+    /// reload.
+    space_fold: config::SpaceFold,
+    /// Manual sidebar scroll offset from the mouse wheel
+    /// (refs #311/#104): Some(start row) overrides the
+    /// auto-window around the selection; any selection
+    /// change clears it so the selected row shows again.
+    sidebar_scroll: Option<usize>,
     /// Per-terminal input drafts for the current tab (#104): terminal
     /// address -> (draft, cursor); see `sync_input_draft`.
     input_drafts: std::collections::BTreeMap<String, (String, usize)>,
@@ -1481,6 +1497,9 @@ impl Default for App {
             selected_machine: None,
             machine_filter: false,
             active_space: None,
+            folded_spaces: Default::default(),
+            space_fold: config::SpaceFold::Manual,
+            sidebar_scroll: None,
             focus_pane: FocusPane::Sidebar,
             split: None,
             input: String::new(),
@@ -1542,6 +1561,7 @@ impl App {
     }
     /// `m`: cycle machine selection None -> 0 -> 1 -> … -> None.
     fn cycle_machine(&mut self, count: usize) {
+        self.sidebar_scroll = None;
         self.selected_machine = match self.selected_machine {
             None if count > 0 => Some(0),
             Some(i) if i + 1 < count => Some(i + 1),
@@ -1552,6 +1572,7 @@ impl App {
         }
     }
     fn move_machine(&mut self, count: usize, forward: bool) {
+        self.sidebar_scroll = None;
         if let Some(i) = self.selected_machine {
             self.selected_machine = Some(if forward {
                 (i + 1).min(count.saturating_sub(1))
@@ -1572,14 +1593,124 @@ impl App {
             snap.terminals.get(self.selected).map(terminal_space)
         })
     }
-    /// Switch to a space: select its first terminal (the
-    /// nested list keeps every space visible). Returns
-    /// the space name.
+    /// Is this sidebar space folded (terminal rows hidden)?
+    fn is_folded(&self, name: &str) -> bool {
+        self.folded_spaces.contains(name)
+    }
+    /// Accordion mode: fold every space except `keep`.
+    /// No-op in manual mode.
+    fn accordion_apply(&mut self, snap: &hc::Snapshot, keep: &str) {
+        if self.space_fold != config::SpaceFold::Accordion {
+            return;
+        }
+        self.folded_spaces = self
+            .spaces(snap)
+            .into_iter()
+            .map(|sp| sp.name)
+            .filter(|n| n != keep)
+            .collect();
+    }
+    /// Take the fold mode from cfg (startup, snapshot,
+    /// config reload). Accordion folds every space except
+    /// the shown one right away; manual keeps whatever
+    /// folds the session already has.
+    fn apply_space_fold_cfg(
+        &mut self,
+        cfg: &config::Config,
+        snap: &hc::Snapshot,
+    ) {
+        self.space_fold = cfg.space_fold;
+        if let Some(keep) = self.shown_space(snap) {
+            self.folded_spaces.remove(&keep);
+            self.accordion_apply(snap, &keep);
+        }
+    }
+    /// After folding the space that holds the selected
+    /// terminal, pin the manual scroll offset to that
+    /// space's row so the window does not jump to the top
+    /// (the selected terminal row no longer exists).
+    fn pin_scroll_to_space(&mut self, snap: &hc::Snapshot, name: &str) {
+        let selected_space = snap
+            .terminals
+            .get(self.selected)
+            .map(terminal_space);
+        if selected_space.as_deref() != Some(name) {
+            return;
+        }
+        let spaces = self.spaces(snap);
+        if let Some(idx) = spaces.iter().position(|sp| sp.name == name) {
+            let rows = sidebar_rows(snap, self);
+            if let Some(pos) = rows
+                .iter()
+                .position(|r| *r == SidebarRow::Space(idx))
+            {
+                self.sidebar_scroll = Some(pos);
+            }
+        }
+    }
+    /// Toggle one space's fold (marker click, refs #311
+    /// A): no space switch, no selection change. Returns
+    /// (terminal count, folded now).
+    fn toggle_space_fold(
+        &mut self,
+        snap: &hc::Snapshot,
+        name: &str,
+    ) -> Option<(usize, bool)> {
+        let count = self
+            .spaces(snap)
+            .iter()
+            .find(|sp| sp.name == name)
+            .map(|sp| sp.terminals)?;
+        let folded = if self.folded_spaces.remove(name) {
+            false
+        } else {
+            self.folded_spaces.insert(name.to_string());
+            true
+        };
+        if folded {
+            self.pin_scroll_to_space(snap, name);
+        }
+        Some((count, folded))
+    }
+    /// `h`/`l` in Sidebar focus: fold/unfold the selected
+    /// terminal's space. Returns (name, count, folded,
+    /// changed).
+    fn set_selected_space_fold(
+        &mut self,
+        snap: &hc::Snapshot,
+        fold: bool,
+    ) -> Option<(String, usize, bool, bool)> {
+        let name = snap
+            .terminals
+            .get(self.selected)
+            .map(terminal_space)?;
+        let count = self
+            .spaces(snap)
+            .iter()
+            .find(|sp| sp.name == name)
+            .map(|sp| sp.terminals)?;
+        let changed = if fold {
+            self.folded_spaces.insert(name.clone())
+        } else {
+            self.folded_spaces.remove(&name)
+        };
+        if fold && changed {
+            self.pin_scroll_to_space(snap, &name);
+        }
+        Some((name, count, fold, changed))
+    }
+    /// Switch to a space: select its first terminal and
+    /// unfold it (selection is never hidden after a
+    /// switch); accordion mode folds the other spaces.
+    /// Returns the space name.
     fn select_space(&mut self, snap: &hc::Snapshot, name: &str) -> Option<String> {
         if !self.spaces(snap).iter().any(|sp| sp.name == name) {
             return None;
         }
         self.active_space = Some(name.to_string());
+        self.folded_spaces.remove(name);
+        self.accordion_apply(snap, name);
+        self.sidebar_scroll = None;
         if let Some(i) = snap
             .terminals
             .iter()
@@ -1588,6 +1719,32 @@ impl App {
             self.selected = i;
         }
         Some(name.to_string())
+    }
+    /// Space-row name click (refs #311 B): clicking the
+    /// shown/active space while expanded folds it;
+    /// clicking a folded or inactive space switches to it
+    /// and unfolds it. Returns (count, folded now) —
+    /// folded now means this click folded, not switched.
+    fn click_space_name(
+        &mut self,
+        snap: &hc::Snapshot,
+        name: &str,
+    ) -> Option<(usize, bool)> {
+        let count = self
+            .spaces(snap)
+            .iter()
+            .find(|sp| sp.name == name)
+            .map(|sp| sp.terminals)?;
+        if self.shown_space(snap).as_deref() == Some(name)
+            && !self.is_folded(name)
+        {
+            self.folded_spaces.insert(name.to_string());
+            self.sidebar_scroll = None;
+            self.pin_scroll_to_space(snap, name);
+            return Some((count, true));
+        }
+        self.select_space(snap, name)?;
+        Some((count, false))
     }
     /// `s` / space.next|prev: cycle spaces (wraps).
     fn cycle_space(&mut self, snap: &hc::Snapshot, forward: bool) -> Option<String> {
@@ -1615,13 +1772,24 @@ impl App {
         had_filter
     }
     /// Terminal indices shown in the sidebar, in nested
-    /// order (each space's terminals under it, #110): all,
+    /// order (each space's terminals under it, #110;
+    /// folded spaces contribute none, refs #311): all,
     /// or only the selected machine's when the filter is on
     /// (#71). The active space no longer hides the others —
     /// spaces nest their terminals, so there is no separate
     /// terminals section to filter. A terminal belongs to a
     /// machine by its `machine` field or `machine/` prefix.
     fn visible_terminals(&self, snap: &hc::Snapshot) -> Vec<usize> {
+        self.visible_terminals_fold(snap, true)
+    }
+    /// As `visible_terminals`; `respect_fold` false lists
+    /// folded spaces' terminals too (accordion j/k crosses
+    /// into a folded space and unfolds it, refs #311 C).
+    fn visible_terminals_fold(
+        &self,
+        snap: &hc::Snapshot,
+        respect_fold: bool,
+    ) -> Vec<usize> {
         let key = if self.machine_filter {
             self.selected_machine_key(snap)
         } else {
@@ -1636,6 +1804,9 @@ impl App {
         };
         let mut out = Vec::new();
         for sp in self.spaces(snap) {
+            if respect_fold && self.is_folded(&sp.name) {
+                continue;
+            }
             out.extend(
                 snap.terminals
                     .iter()
@@ -1646,9 +1817,17 @@ impl App {
         }
         out
     }
-    /// j/k over the visible (filtered) terminal list.
+    /// j/k over the visible (filtered) terminal list:
+    /// folded spaces are skipped in manual mode; in
+    /// accordion mode selection may cross into a folded
+    /// space, which then unfolds while the others fold
+    /// (refs #311). A selection inside a folded space
+    /// (folded under it) moves to the nearest visible
+    /// neighbour in nested order, never jumps to the top.
     fn select_visible(&mut self, snap: &hc::Snapshot, forward: bool) {
-        let visible = self.visible_terminals(snap);
+        self.sidebar_scroll = None;
+        let accordion = self.space_fold == config::SpaceFold::Accordion;
+        let visible = self.visible_terminals_fold(snap, !accordion);
         if visible.is_empty() {
             return;
         }
@@ -1656,8 +1835,44 @@ impl App {
         self.selected = match (pos, forward) {
             (Some(p), true) => visible[(p + 1).min(visible.len() - 1)],
             (Some(p), false) => visible[p.saturating_sub(1)],
-            (None, _) => visible[0],
+            (None, _) => {
+                // Selected terminal is hidden (folded space
+                // or machine filter): step from its place
+                // in the full nested order.
+                let full = self.visible_terminals_fold(snap, false);
+                match full.iter().position(|&i| i == self.selected) {
+                    // In the full order but folded away:
+                    // nearest visible neighbour in the step
+                    // direction, else clamp (stay put).
+                    Some(here) => {
+                        let pick = if forward {
+                            full[here..]
+                                .iter()
+                                .find(|i| visible.contains(i))
+                        } else {
+                            full[..=here]
+                                .iter()
+                                .rev()
+                                .find(|i| visible.contains(i))
+                        };
+                        pick.copied().unwrap_or(self.selected)
+                    }
+                    // Filtered out entirely (machine
+                    // filter): first visible, as before.
+                    None => visible[0],
+                }
+            }
         };
+        if accordion {
+            if let Some(name) = snap
+                .terminals
+                .get(self.selected)
+                .map(terminal_space)
+            {
+                self.folded_spaces.remove(&name);
+                self.accordion_apply(snap, &name);
+            }
+        }
     }
     /// One-line machine detail for the sidebar/status (#71):
     /// key, status/detail, how many terminals it owns.
@@ -1749,6 +1964,7 @@ impl App {
         self.save_tab(snap);
         self.active_tab = idx;
         self.load_tab(snap);
+        self.sidebar_scroll = None;
         true
     }
     fn cycle_tab(&mut self, forward: bool, snap: &hc::Snapshot) -> bool {
@@ -3599,7 +3815,8 @@ fn debug_cmd(args: &Args) -> Result<(), String> {
 
 fn check(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
-    let app = App::default();
+    let mut app = App::default();
+    app.apply_space_fold_cfg(&args.cfg, &snap);
     refresh_output(&mut snap, app.selected);
     let mod_path = args.mod_path();
     let watcher = args.watcher(herdr_data(&snap, &app, &args), false)?;
@@ -4481,6 +4698,12 @@ fn sidebar_rows(snap: &hc::Snapshot, app: &App) -> Vec<SidebarRow> {
     let visible = app.visible_terminals(snap);
     for (i, sp) in app.spaces(snap).iter().enumerate() {
         rows.push(SidebarRow::Space(i));
+        if app.is_folded(&sp.name) {
+            // Folded (refs #311): count + aggregate status
+            // stay on the space row; terminal rows hidden
+            // (no "(no terminals)" — they exist, folded).
+            continue;
+        }
         let nested: Vec<usize> = visible
             .iter()
             .copied()
@@ -4506,14 +4729,16 @@ fn sidebar_rows(snap: &hc::Snapshot, app: &App) -> Vec<SidebarRow> {
     rows
 }
 
-/// Rows that fit `height`, windowed so the selected row stays
-/// visible when there are more rows than the sidebar is tall (#108).
-fn sidebar_window<'a>(rows: &'a [SidebarRow], app: &App, height: usize) -> &'a [SidebarRow] {
-    if height == 0 {
-        return &[];
+/// First row of the sidebar window: the manual wheel
+/// offset when set (clamped), else windowed so the
+/// selected row stays visible when there are more rows
+/// than the sidebar is tall (#108, refs #311).
+fn sidebar_window_start(rows: &[SidebarRow], app: &App, height: usize) -> usize {
+    if height == 0 || rows.len() <= height {
+        return 0;
     }
-    if rows.len() <= height {
-        return rows;
+    if let Some(offset) = app.sidebar_scroll {
+        return offset.min(rows.len() - height);
     }
     let selected = app
         .selected_machine
@@ -4526,10 +4751,64 @@ fn sidebar_window<'a>(rows: &'a [SidebarRow], app: &App, height: usize) -> &'a [
                 .position(|r| matches!(r, SidebarRow::Terminal(i) if *i == app.selected))
         })
         .unwrap_or(0);
-    let start = selected
+    selected
         .saturating_sub(height / 2)
-        .min(rows.len() - height);
-    &rows[start..start + height]
+        .min(rows.len() - height)
+}
+
+fn sidebar_window<'a>(rows: &'a [SidebarRow], app: &App, height: usize) -> &'a [SidebarRow] {
+    if height == 0 {
+        return &[];
+    }
+    let start = sidebar_window_start(rows, app, height);
+    &rows[start..(start + height).min(rows.len())]
+}
+
+/// Mouse wheel over the sidebar (refs #311/#104): scroll
+/// the row window by `delta` rows (3 per notch at the
+/// call site), clamped, without touching selection or
+/// focus. Starts from the current window (auto or
+/// manual) so the first notch never jumps. Returns true
+/// when the offset actually changed.
+fn sidebar_scroll_by(
+    app: &mut App,
+    snap: &hc::Snapshot,
+    height: usize,
+    delta: i32,
+) -> bool {
+    let rows = sidebar_rows(snap, app);
+    if height == 0 || rows.len() <= height {
+        return false;
+    }
+    let max_start = rows.len() - height;
+    let start = sidebar_window_start(&rows, app, height);
+    let next = (start as i64 + delta as i64).clamp(0, max_start as i64) as usize;
+    app.sidebar_scroll = Some(next);
+    next != start
+}
+
+/// Wheel event at (x, y): true when it landed on the
+/// visible sidebar and scrolled it. Pane wheel
+/// (scrollback / program forwarding) is handled earlier
+/// and never reaches here for pane coordinates.
+fn sidebar_wheel(
+    app: &mut App,
+    snap: &hc::Snapshot,
+    geo: &Geometry,
+    cfg: &config::Config,
+    x: u16,
+    y: u16,
+    delta: i32,
+) -> bool {
+    if !cfg.sidebar_visible || geo.sidebar.width == 0 {
+        return false;
+    }
+    let inside = x >= geo.sidebar.x
+        && x < geo.sidebar.x + geo.sidebar.width
+        && y >= geo.sidebar.y
+        && y < geo.sidebar.y + geo.sidebar.height;
+    inside
+        && sidebar_scroll_by(app, snap, sidebar_inner_height(geo, cfg), delta)
 }
 
 fn windowed_sidebar_rows(snap: &hc::Snapshot, app: &App, height: usize) -> Vec<SidebarRow> {
@@ -4551,7 +4830,12 @@ fn sidebar_inner_height(geo: &Geometry, cfg: &config::Config) -> usize {
 /// What a sidebar click selected (#71).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidebarHit {
+    /// Space-row name: switch, or fold when already the
+    /// shown space (refs #311 B).
     Space(usize),
+    /// Space-row fold marker (`▾`/`▸` zone): toggle fold
+    /// only, no switch (refs #311 A).
+    SpaceMarker(usize),
     Terminal(usize),
     Machine(usize),
 }
@@ -4597,7 +4881,23 @@ fn pane_at(
         // terminal pane, so typing works immediately (#68).
         // Clicking a machine row selects the machine (#71).
         // Clicking elsewhere keeps sidebar focus.
+        // Fold-marker zone (refs #311 A): the first two
+        // inner cells of a space row, where draw puts
+        // `▾ `/`▸ ` — inner offset is border + horizontal
+        // padding, exactly as `inner_area` in draw.
+        let inner_x = geo.sidebar.x
+            + if cfg.border_style.border_type().is_some() {
+                1
+            } else {
+                0
+            }
+            + cfg.padding.min(2);
         return Some(match rows.get(row) {
+            Some(SidebarRow::Space(i))
+                if x >= inner_x && x < inner_x + 2 =>
+            {
+                (FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(*i)))
+            }
             Some(SidebarRow::Space(i)) => {
                 (FocusPane::Sidebar, Some(SidebarHit::Space(*i)))
             }
@@ -4611,6 +4911,88 @@ fn pane_at(
         });
     }
     None
+}
+
+
+/// Apply one sidebar click hit (refs #311): marker
+/// toggles fold only, name switches or folds the shown
+/// space, terminal/machine select. Returns (status
+/// message, refresh selected output). Space hits are
+/// applied on mouse Down only — the same-cell Up repeat
+/// must not toggle a fold back or re-hit-test shifted
+/// rows, so the Up site skips sidebar anchors entirely
+/// (press already handled that cell, #59).
+fn sidebar_click(
+    app: &mut App,
+    snap: &hc::Snapshot,
+    cfg: &config::Config,
+    hit: SidebarHit,
+) -> (Option<String>, bool) {
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let unfold_marker = match cfg.icons {
+        config::IconSet::Unicode => "\u{25b8}",
+        config::IconSet::Ascii => ">",
+    };
+    match hit {
+        SidebarHit::SpaceMarker(i) => {
+            let Some(sp) = app.spaces(snap).get(i).cloned() else {
+                return (None, false);
+            };
+            match app.toggle_space_fold(snap, &sp.name) {
+                Some((count, true)) => (
+                    Some(format!(
+                        "space {} folded ({count} terminal{} hidden \u{2014} click {unfold_marker} or l to unfold)",
+                        sp.name,
+                        plural(count)
+                    )),
+                    false,
+                ),
+                Some((count, false)) => (
+                    Some(format!(
+                        "space {} unfolded ({count} terminal{})",
+                        sp.name,
+                        plural(count)
+                    )),
+                    false,
+                ),
+                None => (None, false),
+            }
+        }
+        SidebarHit::Space(i) => {
+            let Some(sp) = app.spaces(snap).get(i).cloned() else {
+                return (None, false);
+            };
+            match app.click_space_name(snap, &sp.name) {
+                Some((count, true)) => (
+                    Some(format!(
+                        "space {} folded ({count} terminal{} hidden \u{2014} click {unfold_marker} or l to unfold)",
+                        sp.name,
+                        plural(count)
+                    )),
+                    false,
+                ),
+                Some((count, false)) => (
+                    Some(format!(
+                        "space {} ({count} terminal{})",
+                        sp.name,
+                        plural(count)
+                    )),
+                    true,
+                ),
+                None => (None, false),
+            }
+        }
+        SidebarHit::Terminal(i) => {
+            app.selected = i;
+            app.sidebar_scroll = None;
+            (None, true)
+        }
+        SidebarHit::Machine(i) => {
+            app.selected_machine = Some(i);
+            app.sidebar_scroll = None;
+            (app.machine_detail(snap), false)
+        }
+    }
 }
 
 /// Interior rect of the pane containing (x, y), for clamping
@@ -6090,6 +6472,14 @@ fn help_sections(
                     ],
                 ),
                 g(
+                    "h / l",
+                    "fold / unfold space (sidebar; click \u{25be}/\u{25b8} too)",
+                    &[
+                        e("h", "h", "fold space (sidebar)", ""),
+                        e("l", "l", "unfold space (sidebar)", ""),
+                    ],
+                ),
+                g(
                     "s / m",
                     "switch space / select machine",
                     &[
@@ -6212,6 +6602,8 @@ fn help_sections(
                 g("drag text", "select + copy (OSC 52); Shift+drag in attached pane; Esc clears", &[]),
                 g("click status bar", "cycle focus (route out of full-screen programs)", &[]),
                 g("wheel in pane", "program mouse, else scrollback (attached)", &[]),
+                g("wheel in sidebar", "scroll spaces/machines list", &[]),
+                g("click space", "switch space; click again folds it", &[]),
             ],
         ),
         HelpSection {
@@ -6449,12 +6841,18 @@ fn draw(
         .bg(color(&cfg.palette.selection))
         .add_modifier(Modifier::BOLD);
     let dim_style = Style::default().fg(color(&cfg.palette.dim));
-    let items: Vec<Line> = windowed_sidebar_rows(
-        snap,
-        app,
-        cols[0].height.saturating_sub(if bordered { 2 } else { 1 }) as usize,
-    )
-        .into_iter()
+    // Rows + window computed once: draw, the title scroll
+    // indicator, and (via windowed_sidebar_rows, same
+    // start logic) click hit-testing all agree.
+    let sidebar_height =
+        cols[0].height.saturating_sub(if bordered { 2 } else { 1 }) as usize;
+    let all_sidebar_rows = sidebar_rows(snap, app);
+    let sidebar_start =
+        sidebar_window_start(&all_sidebar_rows, app, sidebar_height);
+    let items: Vec<Line> = all_sidebar_rows
+        [sidebar_start..(sidebar_start + sidebar_height).min(all_sidebar_rows.len())]
+        .iter()
+        .copied()
         .map(|row| match row {
             SidebarRow::Space(i) => {
                 let spaces = app.spaces(snap);
@@ -6473,8 +6871,17 @@ fn draw(
                 } else {
                     Style::default().fg(color(&cfg.palette.foreground))
                 };
+                // Fold marker before the status symbol
+                // (refs #311): `▾ ● name (n)` expanded,
+                // `▸ ! name (n)` folded; ascii `v`/`>`.
+                let marker = match (cfg.icons, app.is_folded(&sp.name)) {
+                    (config::IconSet::Unicode, false) => "\u{25be} ",
+                    (config::IconSet::Unicode, true) => "\u{25b8} ",
+                    (config::IconSet::Ascii, false) => "v ",
+                    (config::IconSet::Ascii, true) => "> ",
+                };
                 sidebar_status_line(
-                    "",
+                    marker,
                     status_kind(sp.status.as_deref()),
                     &format!("{} ({})", sp.name, sp.terminals),
                     sidebar_text_width,
@@ -6562,15 +6969,36 @@ fn draw(
         unfocused: color(&cfg.palette.border),
         padding: cfg.padding,
     };
+    // Scroll indicator (refs #311): only the direction(s)
+    // the wheel can still move, e.g. `spaces \u{2193}` at
+    // the top of an overflowing list, `spaces \u{2191}\u{2193}`
+    // mid-list; ascii `^`/`v`. Short enough for the
+    // 22-cell sidebar title.
+    let scroll_hint = if all_sidebar_rows.len() > sidebar_height && sidebar_height > 0 {
+        let up = sidebar_start > 0;
+        let down = sidebar_start + sidebar_height < all_sidebar_rows.len();
+        match (cfg.icons, up, down) {
+            (config::IconSet::Unicode, true, true) => " \u{2191}\u{2193}",
+            (config::IconSet::Unicode, true, false) => " \u{2191}",
+            (config::IconSet::Unicode, false, true) => " \u{2193}",
+            (config::IconSet::Ascii, true, true) => " ^v",
+            (config::IconSet::Ascii, true, false) => " ^",
+            (config::IconSet::Ascii, false, true) => " v",
+            _ => "",
+        }
+    } else {
+        ""
+    };
+    let sidebar_title = if snap.live {
+        format!("spaces{scroll_hint}")
+    } else {
+        format!("spaces \u{00b7} demo{scroll_hint}")
+    };
     let sidebar_block = pane
         .block(
             // Focus is the status pill + border accent; the
             // title stays short enough for the 22-cell sidebar.
-            if snap.live {
-                "spaces"
-            } else {
-                "spaces \u{00b7} demo"
-            },
+            &sidebar_title,
             app.focus_pane == FocusPane::Sidebar,
         )
         .style(Style::default().fg(color(&cfg.palette.foreground)).bg(color(&cfg.palette.chrome)));
@@ -7075,6 +7503,7 @@ fn draw(
 fn snapshot(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
+    app.apply_space_fold_cfg(&args.cfg, &snap);
     let layout = args.initial_layout();
     app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown());
     refresh_output(&mut snap, app.selected);
@@ -7386,6 +7815,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     }
     let mut app = App::default();
     app.clamp(snap.terminals.len());
+    app.apply_space_fold_cfg(&args.cfg, &snap);
     let mut layout = args.initial_layout();
     app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown());
     refresh_output(&mut snap, app.selected);
@@ -8866,6 +9296,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 config::Action::SelectIndex(i) => {
                                     if i < snap.terminals.len() {
                                         app.selected = i;
+                                        app.sidebar_scroll = None;
                                         refresh_output(&mut snap, app.selected);
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                     }
@@ -9252,6 +9683,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 config::Action::ReloadConfig => {
                                     args.cfg =
                                         config::Config::load(&args.overrides);
+                                    app.apply_space_fold_cfg(&args.cfg, &snap);
                                     last_action = Some(format!(
                                         "config reloaded (theme {})",
                                         args.cfg.palette.name
@@ -9892,6 +10324,46 @@ report_issue_effects(&args, &snap),
                                         "invite: network.invite.create unverified — not sent (#71)".into(),
                                     );
                                 }
+                                // refs #311: plain h/l fold /
+                                // unfold the selected terminal's
+                                // space in Sidebar focus (free
+                                // keys there; prefix+h/l stays
+                                // spatial focus, Pane typing is
+                                // untouched).
+                                KeyCode::Char('h')
+                                    if app.focus_pane == FocusPane::Sidebar =>
+                                {
+                                    if let Some((name, count, _, changed)) =
+                                        app.set_selected_space_fold(&snap, true)
+                                    {
+                                        last_action = Some(if changed {
+                                            format!(
+                                                "space {name} folded ({count} terminal{} hidden \u{2014} l or click \u{25b8} unfolds)",
+                                                if count == 1 { "" } else { "s" }
+                                            )
+                                        } else {
+                                            format!("space {name} already folded (l unfolds)")
+                                        });
+                                    }
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                KeyCode::Char('l')
+                                    if app.focus_pane == FocusPane::Sidebar =>
+                                {
+                                    if let Some((name, count, _, changed)) =
+                                        app.set_selected_space_fold(&snap, false)
+                                    {
+                                        last_action = Some(if changed {
+                                            format!(
+                                                "space {name} unfolded ({count} terminal{})",
+                                                if count == 1 { "" } else { "s" }
+                                            )
+                                        } else {
+                                            format!("space {name} already unfolded (h folds)")
+                                        });
+                                    }
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
                                 KeyCode::Down | KeyCode::Char('j') => {
                                     if app.selected_machine.is_some()
                                         && app.focus_pane == FocusPane::Sidebar
@@ -10229,6 +10701,7 @@ report_issue_effects(&args, &snap),
                                         // Click a split sub-pane:
                                         // select + focus that terminal.
                                         app.selected = i;
+                                        app.sidebar_scroll = None;
                                         app.focus_pane = FocusPane::Pane;
                                         refresh_output(&mut snap, app.selected);
                                         watcher.set_data(herdr_data(&snap, &app, &args));
@@ -10240,30 +10713,16 @@ report_issue_effects(&args, &snap),
                                         &windowed_sidebar_rows(&snap, &app, sidebar_inner_height(&geo, &args.cfg)),
                                     ) {
                                         app.focus_pane = pane;
-                                        match hit {
-                                            Some(SidebarHit::Space(i)) => {
-                                                if let Some(sp) =
-                                                    app.spaces(&snap).get(i).cloned()
-                                                {
-                                                    app.select_space(&snap, &sp.name);
-                                                    refresh_output(&mut snap, app.selected);
-                                                    last_action = Some(format!(
-                                                        "space {} ({} terminal{})",
-                                                        sp.name,
-                                                        sp.terminals,
-                                                        if sp.terminals == 1 { "" } else { "s" }
-                                                    ));
-                                                }
-                                            }
-                                            Some(SidebarHit::Terminal(i)) => {
-                                                app.selected = i;
+                                        if let Some(hit) = hit {
+                                            let (msg, refresh) = sidebar_click(
+                                                &mut app, &snap, &args.cfg, hit,
+                                            );
+                                            if refresh {
                                                 refresh_output(&mut snap, app.selected);
                                             }
-                                            Some(SidebarHit::Machine(i)) => {
-                                                app.selected_machine = Some(i);
-                                                last_action = app.machine_detail(&snap);
+                                            if msg.is_some() {
+                                                last_action = msg;
                                             }
-                                            None => {}
                                         }
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                     }
@@ -10463,42 +10922,35 @@ report_issue_effects(&args, &snap),
                                         sel.anchor.0, sel.anchor.1,
                                     ) {
                                         app.selected = i;
+                                        app.sidebar_scroll = None;
                                         app.focus_pane = FocusPane::Pane;
                                         refresh_output(&mut snap, app.selected);
                                         watcher.set_data(herdr_data(&snap, &app, &args));
-                                    } else if let Some((pane, hit)) = pane_at(
+                                    } else if let Some((pane, _hit)) = pane_at(
                                         &geo,
                                         &args.cfg,
                                         sel.anchor.0,
                                         sel.anchor.1,
                                         &windowed_sidebar_rows(&snap, &app, sidebar_inner_height(&geo, &args.cfg)),
-                                    ) {
+                                    )
+                                    .filter(|_| {
+                                        // Sidebar hits already ran
+                                        // on Down at this cell
+                                        // (#59); re-hit-testing on
+                                        // Up would toggle a fold
+                                        // back (refs #311) or, after
+                                        // the window shifted, select
+                                        // whatever row moved under
+                                        // the cursor.
+                                        !(args.cfg.sidebar_visible
+                                            && sel.anchor.0 >= geo.sidebar.x
+                                            && sel.anchor.0
+                                                < geo.sidebar.x + geo.sidebar.width
+                                            && sel.anchor.1 >= geo.sidebar.y
+                                            && sel.anchor.1
+                                                < geo.sidebar.y + geo.sidebar.height)
+                                    }) {
                                         app.focus_pane = pane;
-                                        match hit {
-                                            Some(SidebarHit::Space(i)) => {
-                                                if let Some(sp) =
-                                                    app.spaces(&snap).get(i).cloned()
-                                                {
-                                                    app.select_space(&snap, &sp.name);
-                                                    refresh_output(&mut snap, app.selected);
-                                                    last_action = Some(format!(
-                                                        "space {} ({} terminal{})",
-                                                        sp.name,
-                                                        sp.terminals,
-                                                        if sp.terminals == 1 { "" } else { "s" }
-                                                    ));
-                                                }
-                                            }
-                                            Some(SidebarHit::Terminal(i)) => {
-                                                app.selected = i;
-                                                refresh_output(&mut snap, app.selected);
-                                            }
-                                            Some(SidebarHit::Machine(i)) => {
-                                                app.selected_machine = Some(i);
-                                                last_action = app.machine_detail(&snap);
-                                            }
-                                            None => {}
-                                        }
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                     }
                                     if let Some(action) =
@@ -10559,6 +11011,62 @@ report_issue_effects(&args, &snap),
                                         }
                                     }
                                 }
+                            }
+                        }
+                        // Wheel over the sidebar scrolls its
+                        // rows (refs #311/#104): 3 lines per
+                        // notch, selection/focus untouched.
+                        // Pane wheel never reaches here
+                        // (attach forwarding/scrollback guard
+                        // above); picker/help wheel have
+                        // their own guards; a modal overlay
+                        // blocks it like paste.
+                        MouseEventKind::ScrollDown
+                        | MouseEventKind::ScrollUp
+                            if overlays.top_modal().is_none() =>
+                        {
+                            let frame = last_frame
+                                .as_ref()
+                                .map(|b| b.area)
+                                .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                            // Zoomed Sidebar fills the frame;
+                            // zoomed Pane/Mod hides the
+                            // sidebar, so no scroll there.
+                            let geo = match app.zoom {
+                                Some(FocusPane::Sidebar) => zoomed_geometry(
+                                    frame,
+                                    &args.cfg,
+                                    &layout,
+                                    FocusPane::Sidebar,
+                                ),
+                                // Zoomed Pane/Mod: sidebar not
+                                // on screen, wheel is the
+                                // pane's (handled above).
+                                Some(_) => {
+                                    let mut geo =
+                                        pane_geometry(frame, &args.cfg, &layout);
+                                    geo.sidebar.width = 0;
+                                    geo
+                                }
+                                None => pane_geometry(frame, &args.cfg, &layout),
+                            };
+                            let delta = if mouse.kind
+                                == MouseEventKind::ScrollDown
+                            {
+                                3
+                            } else {
+                                -3
+                            };
+                            if sidebar_wheel(
+                                &mut app,
+                                &snap,
+                                &geo,
+                                &args.cfg,
+                                mouse.column,
+                                mouse.row,
+                                delta,
+                            ) {
+                                selection = None;
                             }
                         }
                         _ => {}
@@ -11835,6 +12343,207 @@ mod tests {
         let window = sidebar_window(&rows, &app, 10);
         assert!(window.contains(&SidebarRow::Machine(0)), "{window:?}");
         app.selected_machine = None;
+    }
+
+    #[test]
+    fn sidebar_space_fold_rows_visible_and_hl_311() {
+        // refs #311 A/B + h/l: folded space keeps its row
+        // (count/status in draw), terminal rows hidden,
+        // j/k skips them, selection inside a folded space
+        // steps to the nearest visible neighbour.
+        let snap = hc::demo_snapshot("demo");
+        let mut app = App::default();
+        assert_eq!(app.toggle_space_fold(&snap, "scratch"), Some((1, true)));
+        assert!(app.is_folded("scratch"));
+        let rows = sidebar_rows(&snap, &app);
+        assert!(rows.contains(&SidebarRow::Space(1)));
+        assert!(!rows.contains(&SidebarRow::Terminal(2)), "{rows:?}");
+        assert_eq!(app.visible_terminals(&snap), vec![0, 1]);
+        // j from t2 (index 1) cannot enter folded scratch.
+        app.selected = 1;
+        app.select_visible(&snap, true);
+        assert_eq!(app.selected, 1);
+        // Marker toggle back: no switch, selection kept.
+        assert_eq!(app.toggle_space_fold(&snap, "scratch"), Some((1, false)));
+        assert_eq!(app.selected, 1);
+        assert_eq!(app.visible_terminals(&snap), vec![0, 1, 2]);
+        // h folds the selected terminal's space; the pane
+        // selection stays, j steps out to the next visible.
+        app.selected = 2;
+        let (name, count, folded, changed) =
+            app.set_selected_space_fold(&snap, true).unwrap();
+        assert_eq!((name.as_str(), count, folded, changed), ("scratch", 1, true, true));
+        assert_eq!(app.selected, 2, "folding keeps selection/pane");
+        app.select_visible(&snap, false);
+        assert_eq!(app.selected, 1, "k from folded space -> nearest visible");
+        // Folded first space: k clamps, j skips to scratch
+        // (unfold scratch first — with every space folded
+        // j/k correctly does nothing).
+        app.toggle_space_fold(&snap, "scratch");
+        app.selected = 0;
+        app.toggle_space_fold(&snap, "herdr-rtui");
+        app.select_visible(&snap, false);
+        assert_eq!(app.selected, 0, "k at folded top clamps");
+        app.select_visible(&snap, true);
+        assert_eq!(app.selected, 2, "j skips both folded terminals");
+        app.toggle_space_fold(&snap, "herdr-rtui");
+        app.selected = 1;
+        // l unfolds (selected now in herdr-rtui: fold+unfold it).
+        app.set_selected_space_fold(&snap, true);
+        let (_, _, folded, changed) =
+            app.set_selected_space_fold(&snap, false).unwrap();
+        assert!(!folded && changed);
+        assert!(!app.is_folded("herdr-rtui"));
+        // Switching to a folded space unfolds it.
+        app.toggle_space_fold(&snap, "scratch");
+        assert!(app.is_folded("scratch"));
+        assert_eq!(app.select_space(&snap, "scratch").as_deref(), Some("scratch"));
+        assert!(!app.is_folded("scratch"));
+        assert_eq!(app.selected, 2);
+    }
+
+    #[test]
+    fn sidebar_space_click_marker_vs_name_311() {
+        // refs #311 A: marker zone = first two inner cells;
+        // B: name click folds the shown space, switches to
+        // (and unfolds) any other.
+        let cfg = config::Config::default();
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let layout = LayoutState { sidebar_width: 28, mod_dock: ModDock::Hidden, mod_size: 0, mod_name: None };
+        let geo = pane_geometry(frame, &cfg, &layout);
+        let rows = [SidebarRow::Space(0), SidebarRow::Terminal(0), SidebarRow::Space(1)];
+        let y = geo.sidebar.y + 1;
+        // Bordered, padding 0: inner x = sidebar.x + 1.
+        let ix = geo.sidebar.x + 1;
+        assert_eq!(pane_at(&geo, &cfg, ix, y, &rows),
+                   Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0)))));
+        assert_eq!(pane_at(&geo, &cfg, ix + 1, y, &rows),
+                   Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0)))));
+        assert_eq!(pane_at(&geo, &cfg, ix + 2, y, &rows),
+                   Some((FocusPane::Sidebar, Some(SidebarHit::Space(0)))));
+        // Padding shifts the marker zone with draw.
+        let mut cfg2 = cfg.clone();
+        cfg2.padding = 2;
+        assert_eq!(pane_at(&geo, &cfg2, ix + 2, y, &rows),
+                   Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0)))));
+        assert_eq!(pane_at(&geo, &cfg2, ix + 4, y, &rows),
+                   Some((FocusPane::Sidebar, Some(SidebarHit::Space(0)))));
+        // Borderless: inner x = sidebar.x (+ padding).
+        let mut cfg3 = cfg.clone();
+        cfg3.border_style = ratatui_shell::BorderStyle::None;
+        assert_eq!(pane_at(&geo, &cfg3, geo.sidebar.x, y, &rows),
+                   Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0)))));
+        assert_eq!(pane_at(&geo, &cfg3, geo.sidebar.x + 2, y, &rows),
+                   Some((FocusPane::Sidebar, Some(SidebarHit::Space(0)))));
+
+        let snap = hc::demo_snapshot("demo");
+        let mut app = App::default();
+        // Shown space is herdr-rtui (selected t1): name
+        // click folds it, selection/pane kept.
+        let (msg, refresh) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(0));
+        assert!(app.is_folded("herdr-rtui"));
+        assert_eq!(app.selected, 0);
+        assert!(!refresh);
+        assert!(msg.unwrap().contains("folded (2 terminals hidden"), "honest fold message");
+        // Name click again: folded -> unfold + switch.
+        let (msg, refresh) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(0));
+        assert!(!app.is_folded("herdr-rtui"));
+        assert!(refresh);
+        assert!(msg.unwrap().contains("space herdr-rtui (2 terminals)"));
+        // Inactive space name click switches + selects.
+        sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(1));
+        assert_eq!(app.selected, 2);
+        assert_eq!(app.shown_space(&snap).as_deref(), Some("scratch"));
+        // Marker click on the other space folds only it.
+        sidebar_click(&mut app, &snap, &cfg, SidebarHit::SpaceMarker(0));
+        assert!(app.is_folded("herdr-rtui"));
+        assert_eq!(app.selected, 2, "marker never switches");
+        assert_eq!(app.shown_space(&snap).as_deref(), Some("scratch"));
+    }
+
+    #[test]
+    fn sidebar_space_fold_accordion_311() {
+        // refs #311 C: accordion keeps only the active
+        // space expanded on switch, cycle, and j/k cross.
+        let snap = hc::demo_snapshot("demo");
+        let mut cfg = config::Config::default();
+        cfg.space_fold = config::SpaceFold::Accordion;
+        let mut app = App::default();
+        app.apply_space_fold_cfg(&cfg, &snap);
+        assert!(!app.is_folded("herdr-rtui"));
+        assert!(app.is_folded("scratch"), "accordion at startup");
+        // j/k crosses into the folded space and flips folds.
+        app.selected = 1;
+        app.select_visible(&snap, true);
+        assert_eq!(app.selected, 2);
+        assert!(!app.is_folded("scratch"));
+        assert!(app.is_folded("herdr-rtui"));
+        app.select_visible(&snap, false);
+        assert_eq!(app.selected, 1);
+        assert!(!app.is_folded("herdr-rtui"));
+        assert!(app.is_folded("scratch"));
+        // s cycle + select_space fold the others too.
+        assert_eq!(app.cycle_space(&snap, true).as_deref(), Some("scratch"));
+        assert!(app.is_folded("herdr-rtui") && !app.is_folded("scratch"));
+        assert_eq!(app.select_space(&snap, "herdr-rtui").as_deref(), Some("herdr-rtui"));
+        assert!(!app.is_folded("herdr-rtui") && app.is_folded("scratch"));
+        // Manual mode: switching folds nothing.
+        let mut app = App::default();
+        app.toggle_space_fold(&snap, "scratch");
+        app.select_space(&snap, "herdr-rtui");
+        assert!(app.is_folded("scratch"), "manual keeps other folds");
+    }
+
+    #[test]
+    fn sidebar_wheel_scroll_window_and_clamp_311() {
+        // refs #311/#104: wheel scrolls sidebar rows 3 per
+        // notch, clamped, selection/focus untouched; the
+        // manual offset overrides auto-window until a
+        // selection change clears it.
+        let mut snap = hc::demo_snapshot("demo");
+        snap.terminals = (0..20)
+            .map(|i| {
+                let mut t = entry(&format!("t{i} shell"), &format!("t{i}"));
+                t.space = Some(format!("sp{i}"));
+                t
+            })
+            .collect();
+        snap.machines.clear();
+        let cfg = config::Config::default();
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 14);
+        let layout = LayoutState { sidebar_width: 22, mod_dock: ModDock::Hidden, mod_size: 0, mod_name: None };
+        let geo = pane_geometry(frame, &cfg, &layout);
+        let height = sidebar_inner_height(&geo, &cfg);
+        let rows = sidebar_rows(&snap, &App::default());
+        assert_eq!(rows.len(), 41, "20 spaces + 20 terminals + machines line");
+        let mut app = App::default();
+        app.selected = 0;
+        // Wheel over sidebar: +3 rows, selection kept.
+        assert!(sidebar_wheel(&mut app, &snap, &geo, &cfg,
+                              geo.sidebar.x + 3, geo.sidebar.y + 2, 3));
+        assert_eq!(app.sidebar_scroll, Some(3));
+        assert_eq!(app.selected, 0);
+        assert_eq!(windowed_sidebar_rows(&snap, &app, height)[0], rows[3]);
+        // Clamp at the bottom, then back to the top.
+        assert!(sidebar_scroll_by(&mut app, &snap, height, 300));
+        assert_eq!(app.sidebar_scroll, Some(rows.len() - height));
+        assert!(!sidebar_scroll_by(&mut app, &snap, height, 3), "already at bottom");
+        assert!(sidebar_scroll_by(&mut app, &snap, height, -300));
+        assert_eq!(app.sidebar_scroll, Some(0));
+        // Wheel outside the sidebar (pane) does not scroll it.
+        app.sidebar_scroll = Some(6);
+        assert!(!sidebar_wheel(&mut app, &snap, &geo, &cfg, 60, 5, 3));
+        assert_eq!(app.sidebar_scroll, Some(6));
+        // Manual offset wins over auto-window; j clears it.
+        assert_eq!(sidebar_window_start(&rows, &app, height), 6);
+        app.select_visible(&snap, true);
+        assert_eq!(app.sidebar_scroll, None);
+        assert_eq!(app.selected, 1);
+        // No overflow: wheel is a no-op.
+        let small = hc::demo_snapshot("demo");
+        let mut app = App::default();
+        assert!(!sidebar_scroll_by(&mut app, &small, 30, 3));
+        assert_eq!(app.sidebar_scroll, None);
     }
 
     #[test]
@@ -13990,8 +14699,10 @@ mod tests {
         let c2 = fg_at(&buf, 5, "scratch");
         assert_ne!(c1, c2, "different spaces, different base colors");
         assert_eq!(c1, color(&space_color_hex("herdr-rtui", &cfg).unwrap()));
-        // State symbol color is NOT the identity color.
-        assert_eq!(Some(buf[(1, 2)].fg), status_style(StatusKind::Blocked, &cfg).fg);
+        // Fold marker first (refs #311), then the state
+        // symbol, whose color is NOT the identity color.
+        assert_eq!(buf[(1, 2)].symbol(), "\u{25be}");
+        assert_eq!(Some(buf[(3, 2)].fg), status_style(StatusKind::Blocked, &cfg).fg);
         let off = config::Config { space_color: false, ..cfg.clone() };
         let buf_off = frame(&off);
         for y in 0..24 {
