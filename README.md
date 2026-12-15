@@ -767,7 +767,7 @@ close the split pane, else the tab — never the mod dock
 (`prefix+m` → None closes that; the terminal keeps running) — live mode spawns a
 shell via `hc run --bg`, selects and focuses it, splits keep
 the previous terminal visible (click either pane to select;
-two panes max — tab label shows `·2p` while split, splitting again is refused naming the terminal that would have been hidden, never silently evicted (`Ctrl+B x` closes split first, or select it in sidebar); selecting a terminal outside the split shows it alone so typing target is always visible, status pill names it in every state (`Sidebar t1` / `Locked t2`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place); demo
+split tree with no pane limit (herdr-app layout model: same-axis splits reuse the parent, other-axis splits nest) — tab label shows `·Np` (e.g. `main·4p`), `prefix+hjkl`/click focus any pane, `Ctrl+B x` closes the focused pane and collapses its parent, nothing is ever silently evicted (a split that cannot render at 8x4 cells per pane is refused before spawning); selecting a terminal outside the tree shows it alone so typing target is always visible, status pill names it in every state (`Sidebar t1` / `Locked t2`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place); demo
 mode adds a labelled demo pane. The new-pane keys and
 `prefix+?` are also built in, so they work with the default
 mod — precedence is user keys.json > core prefix table >
