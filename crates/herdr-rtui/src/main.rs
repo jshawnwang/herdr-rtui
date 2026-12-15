@@ -241,10 +241,11 @@ buttons; coloured chrome symbols are clickable (tab + / ×,
 pane-header | split beside, - split below, maximize, × close,
 status ≡ menu / ? help / r refresh / mod / sidebar, CM menu;
 hover names the action + shortcut, --click-bar compact|off);
-left-drag selects text
+left-drag selects text in the starting pane
 and copies on release (OSC 52), Ctrl+C/y re-copy a selection,
-Esc clears it. Shift+drag uses your terminal's own selection
-where supported. Drag a pane separator to resize (sidebar /
+Esc clears it. Shift+drag selects across split panes (where
+the terminal delivers Shift mouse events; otherwise its own
+native selection happens). Drag a pane separator to resize (sidebar /
 mod dock, saved to settings.json); [ ] and { } resize from
 the keyboard. No mod pane by default: prefix+m opens a mod
 docked by its manifest place/size (right split by default),
@@ -2446,6 +2447,10 @@ struct Selection {
     /// use the full-width-row wrap heuristic there (never
     /// in sidebar/mod/chrome, where a full row is a label).
     terminal: bool,
+    /// Shift held at press inside the output area: bounds
+    /// span all split panes (#350). Plain press stays in
+    /// the starting pane (#304); mode latches at press.
+    cross_pane: bool,
 }
 
 impl Selection {
@@ -2560,6 +2565,7 @@ fn selection_text(
     buffer: &ratatui::buffer::Buffer,
     sel: &Selection,
     wrap: Option<&SelectionWrap>,
+    interiors: Option<&[ratatui::layout::Rect]>,
 ) -> String {
     let area = buffer.area;
     let ((_, sy), (_, ey)) = sel.ordered();
@@ -2570,10 +2576,57 @@ fn selection_text(
             continue;
         };
         let mut line = String::new();
-        for x in x0..=x1 {
-            let cell = &buffer[(area.x + x, area.y + y)];
-            if !cell.skip {
-                line.push_str(cell.symbol());
+        if sel.cross_pane {
+            // Cross-pane (#350): only pane-interior cells
+            // copy — internal border columns and pane title
+            // rows are not clipboard noise. Segments on one
+            // visual row join with a single space; a row
+            // with no selected interior cells adds nothing.
+            let Some(interiors) = interiors else {
+                continue;
+            };
+            let mut segment = String::new();
+            let mut prev_x: Option<u16> = None;
+            for x in x0..=x1 {
+                let inside = interiors.iter().any(|r| {
+                    x >= r.x && x < r.x + r.width
+                        && y >= r.y && y < r.y + r.height
+                });
+                if !inside {
+                    continue;
+                }
+                if prev_x.is_some_and(|px| x > px + 1) {
+                    let seg = segment.trim_end();
+                    if !seg.is_empty() {
+                        if !line.is_empty() {
+                            line.push(' ');
+                        }
+                        line.push_str(seg);
+                    }
+                    segment.clear();
+                }
+                let cell = &buffer[(area.x + x, area.y + y)];
+                if !cell.skip {
+                    segment.push_str(cell.symbol());
+                }
+                prev_x = Some(x);
+            }
+            if prev_x.is_none() {
+                continue;
+            }
+            let seg = segment.trim_end();
+            if !seg.is_empty() {
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(seg);
+            }
+        } else {
+            for x in x0..=x1 {
+                let cell = &buffer[(area.x + x, area.y + y)];
+                if !cell.skip {
+                    line.push_str(cell.symbol());
+                }
             }
         }
         rows.push((y, x0, x1, line));
@@ -2587,12 +2640,20 @@ fn selection_text(
         rows.pop();
     }
     let mut text = String::new();
-    for (i, (y, _, x1, line)) in rows.iter().enumerate() {
+    for (i, (y, x0, x1, line)) in rows.iter().enumerate() {
         let next = rows.get(i + 1);
-        let continues = next.is_some_and(|(ny, nx0, _, nline)| {
+        let continues = next.is_some_and(|(ny, nx0, nx1, nline)| {
             *ny == y + 1
-                && (wrap.is_some_and(|w| w.continues(*y, *x1, *nx0))
-                    || (sel.terminal
+                && ((wrap.is_some_and(|w| w.continues(*y, *x1, *nx0))
+                        && (!sel.cross_pane
+                            || wrap.is_some_and(|w| {
+                                *x0 >= w.area.x
+                                    && *x1 < w.area.x + w.area.width
+                                    && *nx0 >= w.area.x
+                                    && *nx1 < w.area.x + w.area.width
+                            })))
+                    || (!sel.cross_pane
+                        && sel.terminal
                         && sel.bounds.is_some_and(|b| {
                             b.width > 0
                                 && *x1 == b.x + b.width - 1
@@ -2665,10 +2726,11 @@ fn copy_selection(
     terminal: &mut Terminal<ratatui::backend::CrosstermBackend<Stdout>>,
     frame: Option<&ratatui::buffer::Buffer>,
     wrap: Option<&SelectionWrap>,
+    interiors: Option<&[ratatui::layout::Rect]>,
     sel: &Selection,
 ) -> String {
     let text = frame
-        .map(|b| selection_text(b, sel, wrap))
+        .map(|b| selection_text(b, sel, wrap, interiors))
         .unwrap_or_default();
     let chars = text.chars().count();
     let backend = terminal.backend_mut();
@@ -5153,6 +5215,10 @@ fn sidebar_click(
 /// sub-pane under the press (#304), resolved with the same
 /// rects click-to-focus uses — later panes win shared border
 /// lines, so a border press selects the pane a click focuses.
+/// (bounds, cross_pane). Plain press clamps to the starting
+/// split pane (#304); Shift at press inside the output area
+/// spans all split panes (#350) — sidebar/mod/tab/status
+/// stay excluded either way.
 fn selection_bounds(
     geo: &Geometry,
     cfg: &config::Config,
@@ -5160,11 +5226,15 @@ fn selection_bounds(
     snap: &hc::Snapshot,
     x: u16,
     y: u16,
-) -> ratatui::layout::Rect {
+    shift: bool,
+) -> (ratatui::layout::Rect, bool) {
     let inside = |r: ratatui::layout::Rect| {
         x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
     };
-    let pane = if geo.output.is_some_and(inside) {
+    let cross_pane = shift && geo.output.is_some_and(inside);
+    let pane = if cross_pane {
+        geo.output.unwrap()
+    } else if geo.output.is_some_and(inside) {
         let output = geo.output.unwrap();
         let bordered = cfg.border_style.border_type().is_some();
         visible_panes(app, snap, output, bordered)
@@ -5181,21 +5251,54 @@ fn selection_bounds(
     } else if cfg.sidebar_visible && inside(geo.sidebar) {
         geo.sidebar
     } else if inside(geo.tab_bar) {
-        return geo.tab_bar;
+        return (geo.tab_bar, false);
     } else if inside(geo.status_bar) {
-        return geo.status_bar;
+        return (geo.status_bar, false);
     } else {
-        return geo.pane_area;
+        return (geo.pane_area, false);
     };
-    if cfg.border_style.border_type().is_some() && pane.width > 2 && pane.height > 2 {
-        ratatui::layout::Rect {
-            x: pane.x + 1,
-            y: pane.y + 1,
-            width: pane.width - 2,
-            height: pane.height - 2,
+    let bounds =
+        if cfg.border_style.border_type().is_some() && pane.width > 2 && pane.height > 2 {
+            ratatui::layout::Rect {
+                x: pane.x + 1,
+                y: pane.y + 1,
+                width: pane.width - 2,
+                height: pane.height - 2,
+            }
+        } else {
+            pane
+        };
+    (bounds, cross_pane)
+}
+
+/// Pane interiors for cross-pane copy extraction (#350):
+/// visible split panes inset by their borders, or the
+/// whole output interior when there is no split tree.
+fn cross_pane_interiors(
+    geo: &Geometry,
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+) -> Vec<ratatui::layout::Rect> {
+    let Some(output) = geo.output else {
+        return Vec::new();
+    };
+    let bordered = cfg.border_style.border_type().is_some();
+    let inset = |r: ratatui::layout::Rect| {
+        if bordered && r.width > 2 && r.height > 2 {
+            ratatui::layout::Rect {
+                x: r.x + 1,
+                y: r.y + 1,
+                width: r.width - 2,
+                height: r.height - 2,
+            }
+        } else {
+            r
         }
-    } else {
-        pane
+    };
+    match visible_panes(app, snap, output, bordered) {
+        Some(panes) => panes.iter().map(|(_, r)| inset(*r)).collect(),
+        None => vec![inset(output)],
     }
 }
 
@@ -7334,7 +7437,7 @@ fn help_sections(
             vec![
                 g("[ ] / { }", "sidebar width / mod dock size", &[]),
                 g("drag separator", "resize pane (saved)", &[]),
-                g("drag text", "select + copy (OSC 52); Shift+drag in attached pane; Esc clears", &[]),
+                g("drag text", "select + copy (OSC 52), this pane; Shift+drag cross-pane; Esc clears", &[]),
                 g("click status bar", "cycle focus (route out of full-screen programs)", &[]),
                 g("wheel in pane", "program mouse, else scrollback (attached)", &[]),
                 g("wheel in sidebar", "scroll spaces/machines list", &[]),
@@ -8880,6 +8983,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     // in the draw closure, for selection text extraction
     // (see copy_selection).
     let mut last_wrap: Option<SelectionWrap> = None;
+    // Pane interiors captured at a Shift press (#350), for
+    // cross-pane copy extraction.
+    let mut selection_interiors: Option<Vec<ratatui::layout::Rect>> = None;
     let mut last_frame: Option<ratatui::buffer::Buffer> = None;
 
     // Terminal setup (#84): guard armed before the first
@@ -10295,6 +10401,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             &mut terminal,
                                             last_frame.as_ref(),
                                             last_wrap.as_ref(),
+                                            selection_interiors.as_deref(),
                                             &sel,
                                         ));
                                         continue;
@@ -10348,6 +10455,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         &mut terminal,
                                         last_frame.as_ref(),
                                         last_wrap.as_ref(),
+                                        selection_interiors.as_deref(),
                                         &sel,
                                     ));
                                     continue;
@@ -11927,7 +12035,16 @@ report_issue_effects(&args, &snap),
                                 .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
                             let geo = pane_geometry(frame, &args.cfg, &layout);
                             layout.normalize(frame.width);
-                            match resize_hit(&geo, &args.cfg, mouse.column, mouse.row) {
+                            // Shift at press means cross-pane
+                            // select (#350), never resize grab.
+                            let shift_press = mouse
+                                .modifiers
+                                .contains(KeyModifiers::SHIFT);
+                            match if shift_press {
+                                None
+                            } else {
+                                resize_hit(&geo, &args.cfg, mouse.column, mouse.row)
+                            } {
                                 Some(kind) => {
                                     resize_drag = Some(start_resize_drag(&geo, kind, mouse.column, mouse.row));
                                     selection = None;
@@ -12030,19 +12147,28 @@ report_issue_effects(&args, &snap),
                                         ),
                                         None => geo,
                                     };
+                                    let (bounds, cross_pane) =
+                                        selection_bounds(
+                                            &sel_geo, &args.cfg, &app, &snap,
+                                            mouse.column, mouse.row,
+                                            shift_press,
+                                        );
+                                    selection_interiors = cross_pane.then(|| {
+                                        cross_pane_interiors(
+                                            &sel_geo, &args.cfg, &app, &snap,
+                                        )
+                                    });
                                     selection = Some(Selection {
                                         anchor: (mouse.column, mouse.row),
                                         head: (mouse.column, mouse.row),
-                                        bounds: Some(selection_bounds(
-                                            &sel_geo, &args.cfg, &app, &snap,
-                                            mouse.column, mouse.row,
-                                        )),
+                                        bounds: Some(bounds),
                                         terminal: sel_geo.output.is_some_and(|o| {
                                             mouse.column >= o.x
                                                 && mouse.column < o.x + o.width
                                                 && mouse.row >= o.y
                                                 && mouse.row < o.y + o.height
                                         }),
+                                        cross_pane,
                                     });
                                 }
                             }
@@ -12169,6 +12295,7 @@ report_issue_effects(&args, &snap),
                                         &mut terminal,
                                         last_frame.as_ref(),
                                         last_wrap.as_ref(),
+                                        selection_interiors.as_deref(),
                                         &sel,
                                     ));
                                 } else {
@@ -14188,10 +14315,10 @@ mod tests {
         let geo = pane_geometry(frame, &cfg, &layout);
         let app = App::default();
         let snap = hc::demo_snapshot("test");
-        let bounds = selection_bounds(&geo, &cfg, &app, &snap, 5, 5);
+        let (bounds, _) = selection_bounds(&geo, &cfg, &app, &snap, 5, 5, false);
         assert_eq!(bounds.x, 1);
         assert_eq!(bounds.x + bounds.width - 1, 26, "sidebar interior right edge");
-        let sel = Selection { anchor: (5, 5), head: (90, 25), bounds: Some(bounds), terminal: false };
+        let sel = Selection { anchor: (5, 5), head: (90, 25), bounds: Some(bounds), terminal: false, cross_pane: false };
         let ((sx, sy), (ex, ey)) = sel.ordered();
         assert_eq!((sx, sy), (5, 5));
         assert!(ex <= 26 && ey < geo.pane_area.y + geo.pane_area.height - 1, "clamped: {ex},{ey}");
@@ -14199,14 +14326,14 @@ mod tests {
         let buffer = ratatui::buffer::Buffer::with_lines(
             (0..30).map(|_| "x".repeat(100)).collect::<Vec<_>>(),
         );
-        let text = selection_text(&buffer, &sel, None);
+        let text = selection_text(&buffer, &sel, None, None);
         assert!(text.lines().all(|l| l.chars().count() <= 26), "{text}");
         // Drag starting in output pane clamps to its interior.
         let out = geo.output.unwrap();
-        let bounds = selection_bounds(&geo, &cfg, &app, &snap, 60, out.y + 2);
+        let (bounds, _) = selection_bounds(&geo, &cfg, &app, &snap, 60, out.y + 2, false);
         assert_eq!(bounds.x, geo.main.x + 1);
         assert_eq!(bounds.y, out.y + 1);
-        let sel = Selection { anchor: (60, out.y + 2), head: (0, 0), bounds: Some(bounds), terminal: false };
+        let sel = Selection { anchor: (60, out.y + 2), head: (0, 0), bounds: Some(bounds), terminal: false, cross_pane: false };
         let ((sx, sy), _) = sel.ordered();
         assert_eq!((sx, sy), (bounds.x, bounds.y), "clamped up-left to interior");
     }
@@ -14240,7 +14367,7 @@ mod tests {
             // Press inside this sub-pane, drag to both far
             // corners: selection stays in its interior.
             let (px, py) = (rect.x + 2, rect.y + 2);
-            let bounds = selection_bounds(&geo, &cfg, &app, &snap, px, py);
+            let (bounds, _) = selection_bounds(&geo, &cfg, &app, &snap, px, py, false);
             assert_eq!(
                 bounds,
                 ratatui::layout::Rect {
@@ -14252,11 +14379,11 @@ mod tests {
                 "bounds = starting sub-pane interior"
             );
             for head in [(0, 0), (99, 29)] {
-                let sel = Selection { anchor: (px, py), head, bounds: Some(bounds), terminal: false };
+                let sel = Selection { anchor: (px, py), head, bounds: Some(bounds), terminal: false, cross_pane: false };
                 let ((sx, sy), (ex, ey)) = sel.ordered();
                 assert!(sx >= bounds.x && ex < bounds.x + bounds.width, "x clamped {sx}..{ex}");
                 assert!(sy >= bounds.y && ey < bounds.y + bounds.height, "y clamped {sy}..{ey}");
-                let text = selection_text(&buffer, &sel, None);
+                let text = selection_text(&buffer, &sel, None, None);
                 assert!(
                     text.lines().all(|l| l.chars().count() <= bounds.width as usize),
                     "copied text stays in pane: {text}"
@@ -14268,7 +14395,7 @@ mod tests {
         let right = panes[1].1;
         let (bx, by) = (right.x, right.y + 2);
         assert_eq!(split_click_index(&geo, &cfg, &app, &snap, bx, by), Some(panes[1].0));
-        let bounds = selection_bounds(&geo, &cfg, &app, &snap, bx, by);
+        let (bounds, _) = selection_bounds(&geo, &cfg, &app, &snap, bx, by, false);
         assert_eq!(bounds.x, right.x + 1, "border press selects the click pane");
         assert_eq!(bounds.y, right.y + 1);
     }
@@ -14595,24 +14722,24 @@ mod tests {
             "third         ",
         ]);
         // Single row, partial.
-        let sel = Selection { anchor: (6, 0), head: (10, 0), bounds: None, terminal: false };
-        assert_eq!(selection_text(&buffer, &sel, None), "world");
+        let sel = Selection { anchor: (6, 0), head: (10, 0), bounds: None, terminal: false, cross_pane: false };
+        assert_eq!(selection_text(&buffer, &sel, None, None), "world");
         // Multi-row: partial first/last, full middle, trailing
         // spaces trimmed per line.
-        let sel = Selection { anchor: (6, 0), head: (4, 2), bounds: None, terminal: false };
+        let sel = Selection { anchor: (6, 0), head: (4, 2), bounds: None, terminal: false, cross_pane: false };
         assert_eq!(
-            selection_text(&buffer, &sel, None),
+            selection_text(&buffer, &sel, None, None),
             "world\nsecond line\nthird"
         );
         // Dragging up/left selects the same text.
-        let sel = Selection { anchor: (4, 2), head: (6, 0), bounds: None, terminal: false };
+        let sel = Selection { anchor: (4, 2), head: (6, 0), bounds: None, terminal: false, cross_pane: false };
         assert_eq!(
-            selection_text(&buffer, &sel, None),
+            selection_text(&buffer, &sel, None, None),
             "world\nsecond line\nthird"
         );
         // Head past the frame edge clamps instead of panicking.
-        let sel = Selection { anchor: (0, 2), head: (99, 99), bounds: None, terminal: false };
-        assert_eq!(selection_text(&buffer, &sel, None), "third");
+        let sel = Selection { anchor: (0, 2), head: (99, 99), bounds: None, terminal: false, cross_pane: false };
+        assert_eq!(selection_text(&buffer, &sel, None, None), "third");
     }
 
     #[test]
@@ -14636,23 +14763,24 @@ mod tests {
             head: (13, 3),
             bounds: Some(ratatui::layout::Rect::new(0, 0, 14, 4)),
             terminal: true,
+            cross_pane: false,
         };
         assert_eq!(
-            selection_text(&buffer, &sel, Some(&wrap)),
+            selection_text(&buffer, &sel, Some(&wrap), None),
             "WRAPSTART-AAAAAAAA-WRAPEND\nHARDONE\nHARDTWO"
         );
         // Without wrap metadata (attach repaint / split
         // reflow lost the flags) the full-width-row heuristic
         // still joins in a terminal pane.
         assert_eq!(
-            selection_text(&buffer, &sel, None),
+            selection_text(&buffer, &sel, None, None),
             "WRAPSTART-AAAAAAAA-WRAPEND\nHARDONE\nHARDTWO"
         );
         // Non-terminal surfaces keep one newline per visual
         // row: a full sidebar/mod row is a label, not a wrap.
         let sel_chrome = Selection { terminal: false, ..sel };
         assert_eq!(
-            selection_text(&buffer, &sel_chrome, None),
+            selection_text(&buffer, &sel_chrome, None, None),
             "WRAPSTART-AAAA\nAAAA-WRAPEND\nHARDONE\nHARDTWO"
         );
         // Partial first/last rows across the seam still join:
@@ -14662,8 +14790,9 @@ mod tests {
             head: (3, 1),
             bounds: Some(ratatui::layout::Rect::new(0, 0, 14, 4)),
             terminal: true,
+            cross_pane: false,
         };
-        assert_eq!(selection_text(&buffer, &sel, Some(&wrap)), "AAAAAAAA");
+        assert_eq!(selection_text(&buffer, &sel, Some(&wrap), None), "AAAAAAAA");
         // Borderless screen edge: bounds inset one column
         // more than the grid area still joins (no grid cell
         // unselected at the seam).
@@ -14672,9 +14801,10 @@ mod tests {
             head: (12, 1),
             bounds: Some(ratatui::layout::Rect::new(0, 0, 13, 4)),
             terminal: true,
+            cross_pane: false,
         };
         assert_eq!(
-            selection_text(&buffer, &sel, Some(&wrap)),
+            selection_text(&buffer, &sel, Some(&wrap), None),
             "WRAPSTART-AAAAAAA-WRAPEND"
         );
         // Seam not covered (selection bounds narrower than the
@@ -14685,9 +14815,10 @@ mod tests {
             head: (9, 1),
             bounds: Some(ratatui::layout::Rect::new(0, 0, 10, 4)),
             terminal: false,
+            cross_pane: false,
         };
         assert_eq!(
-            selection_text(&buffer, &sel, Some(&wrap)),
+            selection_text(&buffer, &sel, Some(&wrap), None),
             "WRAPSTART-\nAAAA-WRAPE"
         );
         // Heuristic needs a filled edge: a row ending in
@@ -14702,9 +14833,10 @@ mod tests {
             head: (13, 1),
             bounds: Some(ratatui::layout::Rect::new(0, 0, 14, 2)),
             terminal: true,
+            cross_pane: false,
         };
         assert_eq!(
-            selection_text(&buffer, &sel, None),
+            selection_text(&buffer, &sel, None, None),
             "short line\nnext line"
         );
     }
@@ -14724,25 +14856,92 @@ mod tests {
         buffer[(1, 0)].set_skip(true);
         buffer[(3, 0)].set_symbol(" ");
         buffer[(3, 0)].set_skip(true);
-        let sel = Selection { anchor: (0, 0), head: (5, 0), bounds: None, terminal: false };
+        let sel = Selection { anchor: (0, 0), head: (5, 0), bounds: None, terminal: false, cross_pane: false };
         assert_eq!(
-            selection_text(&buffer, &sel, None),
+            selection_text(&buffer, &sel, None, None),
             "\u{4e2d}\u{6587}ab"
+        );
+    }
+
+    #[test]
+    fn shift_drag_cross_pane_selection() {
+        // #350: Shift at press in the output area spans all
+        // split panes; plain press and Shift in the sidebar
+        // do not.
+        let cfg = config::Config::default();
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let layout = LayoutState { sidebar_width: 22, mod_dock: ModDock::None, mod_size: 0, mod_name: None };
+        let geo = pane_geometry(frame, &cfg, &layout);
+        let output = geo.output.unwrap();
+        let app = App::default();
+        let snap = hc::demo_snapshot("test");
+        let (bounds, cross) =
+            selection_bounds(&geo, &cfg, &app, &snap, 60, output.y + 2, true);
+        assert!(cross, "shift in output = cross-pane");
+        assert_eq!(bounds.x, output.x + 1);
+        assert_eq!(bounds.x + bounds.width, output.x + output.width - 1);
+        let (_, cross) =
+            selection_bounds(&geo, &cfg, &app, &snap, 60, output.y + 2, false);
+        assert!(!cross, "plain press stays in starting pane");
+        let (_, cross) = selection_bounds(&geo, &cfg, &app, &snap, 5, 5, true);
+        assert!(!cross, "shift in sidebar is not cross-pane");
+
+        // Beside split: border column dropped, segments join
+        // with one space, trailing padding trimmed.
+        let buffer = ratatui::buffer::Buffer::with_lines([
+            "LLLL\u{2502}RRRR",
+            "LL  \u{2502}RR  ",
+        ]);
+        let interiors = [
+            ratatui::layout::Rect::new(0, 0, 4, 2),
+            ratatui::layout::Rect::new(5, 0, 4, 2),
+        ];
+        let sel = Selection {
+            anchor: (0, 0),
+            head: (8, 1),
+            bounds: Some(ratatui::layout::Rect::new(0, 0, 9, 2)),
+            terminal: true,
+            cross_pane: true,
+        };
+        assert_eq!(
+            selection_text(&buffer, &sel, None, Some(&interiors)),
+            "LLLL RRRR\nLL RR"
+        );
+        // Below split: pane title/border row adds no line.
+        let buffer = ratatui::buffer::Buffer::with_lines([
+            "AAAA",
+            "\u{2500}t2\u{2500}",
+            "BBBB",
+        ]);
+        let interiors = [
+            ratatui::layout::Rect::new(0, 0, 4, 1),
+            ratatui::layout::Rect::new(0, 2, 4, 1),
+        ];
+        let sel = Selection {
+            anchor: (0, 0),
+            head: (3, 2),
+            bounds: Some(ratatui::layout::Rect::new(0, 0, 4, 3)),
+            terminal: true,
+            cross_pane: true,
+        };
+        assert_eq!(
+            selection_text(&buffer, &sel, None, Some(&interiors)),
+            "AAAA\nBBBB"
         );
     }
 
     #[test]
     fn mouse_drag_vs_click_threshold() {
         // Same cell down/up is a click (button dispatch).
-        let click = Selection { anchor: (5, 5), head: (5, 5), bounds: None, terminal: false };
+        let click = Selection { anchor: (5, 5), head: (5, 5), bounds: None, terminal: false, cross_pane: false };
         assert!(!click.is_drag());
         // One-cell drift is still a click (#59: real mice
         // move between press and release; that must focus).
-        assert!(!Selection { anchor: (5, 5), head: (6, 5), bounds: None, terminal: false }.is_drag());
-        assert!(!Selection { anchor: (5, 5), head: (5, 6), bounds: None, terminal: false }.is_drag());
+        assert!(!Selection { anchor: (5, 5), head: (6, 5), bounds: None, terminal: false, cross_pane: false }.is_drag());
+        assert!(!Selection { anchor: (5, 5), head: (5, 6), bounds: None, terminal: false, cross_pane: false }.is_drag());
         // Beyond one cell is a drag-select.
-        assert!(Selection { anchor: (5, 5), head: (7, 5), bounds: None, terminal: false }.is_drag());
-        assert!(Selection { anchor: (5, 5), head: (5, 7), bounds: None, terminal: false }.is_drag());
+        assert!(Selection { anchor: (5, 5), head: (7, 5), bounds: None, terminal: false, cross_pane: false }.is_drag());
+        assert!(Selection { anchor: (5, 5), head: (5, 7), bounds: None, terminal: false, cross_pane: false }.is_drag());
     }
 
     #[test]
@@ -14862,7 +15061,7 @@ mod tests {
     #[test]
     fn selection_highlight_reverses_cells_only() {
         let mut buffer = ratatui::buffer::Buffer::with_lines(["abc", "def"]);
-        let sel = Selection { anchor: (1, 0), head: (1, 1), bounds: None, terminal: false };
+        let sel = Selection { anchor: (1, 0), head: (1, 1), bounds: None, terminal: false, cross_pane: false };
         highlight_selection(&mut buffer, &sel);
         assert!(!buffer[(0, 0)].modifier.contains(Modifier::REVERSED));
         assert!(buffer[(1, 0)].modifier.contains(Modifier::REVERSED));
@@ -14871,7 +15070,7 @@ mod tests {
         assert!(buffer[(1, 1)].modifier.contains(Modifier::REVERSED));
         assert!(!buffer[(2, 1)].modifier.contains(Modifier::REVERSED));
         // Symbols untouched: extraction still plain text.
-        assert_eq!(selection_text(&buffer, &sel, None), "bc\nde");
+        assert_eq!(selection_text(&buffer, &sel, None, None), "bc\nde");
     }
 
     #[test]
