@@ -22,11 +22,11 @@
 set -eu
 
 HC_VERSION="0.1.23"
-HC_FORK_COMMIT="e724820bbff025546164ca8255852ce40a1e6607"
+HC_FORK_COMMIT="c4b9202c88680ed788b0cb050a1e7e5cea9c2813"
 HC_TARGET="linux-aarch64"
-HC_TARBALL_SHA256="05cc2bd1711b6fe842aa809ff3bc3e2ac04fc692b19a8bfca5455423cbdef0e1"
+HC_TARBALL_SHA256="1a7466a8272b6ddbbeb0b4ff699f5ec268f25c6b011d0c8dc648e9c0841430b2"
 HC_BINARY_SHA256="179cb6d9dce8d16b524409ccb8a2e6a934e70f449334fdfeaa6738cd2249bca9"
-HC_URL="https://github.com/jshawnwang/herdr-core/releases/download/dev/herdr-core-${HC_TARGET}.tar.gz"
+HC_URL="https://github.com/jshawnwang/herdr-core/releases/download/dev-c4b9202c8868/herdr-core-${HC_TARGET}.tar.gz"
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 jni_dir=${1:-"$repo_root/android/app/src/main/jniLibs/arm64-v8a"}

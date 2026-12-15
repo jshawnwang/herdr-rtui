@@ -158,9 +158,9 @@ gradle -p android assembleDebug
   binary (`libhc.so`), never linked into herdr-rtui. Pinned
   fork-built linux-aarch64 tarball from jshawnwang/herdr-core
   `dev` prerelease at fork commit
-  `e724820bbff025546164ca8255852ce40a1e6607` (base `hc 0.1.23`,
+  `c4b9202c88680ed788b0cb050a1e7e5cea9c2813` (base `hc 0.1.23`,
   tarball sha256
-  `05cc2bd1711b6fe842aa809ff3bc3e2ac04fc692b19a8bfca5455423cbdef0e1`,
+  `1a7466a8272b6ddbbeb0b4ff699f5ec268f25c6b011d0c8dc648e9c0841430b2`,
   binary sha256
   `179cb6d9dce8d16b524409ccb8a2e6a934e70f449334fdfeaa6738cd2249bca9`)
   fetched by `android/scripts/fetch-hc.sh`; its `LICENSE` +
