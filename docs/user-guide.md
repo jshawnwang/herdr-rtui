@@ -346,8 +346,11 @@ before the name truncates, hash-like names shorten) and the terminal pane (full 
 pane by default**, #195 — enabling a mod docks it in a new
 right split by manifest `place`/`size`, or bottom/main/none)
 sharing a border line, bordered mod panes sharing lines with each other and with
-the frame (`├┤┬┴┼` junctions, rounded outer corners, title in the
-top border, focused pane accent+bold, unfocused dim) — and a
+the frame (`├┤┬┴┼` junctions, title in the top border,
+focused pane accent+bold, unfocused dim; the far-left and
+far-right screen edges have no vertical border line — content
+sits flush to the edge and borders belong to internal
+dividers, which stay the resize handle) — and a
 status/help bar (bottom). The tab bar shows real switchable
 tabs (`╭ 1 main ╮` active, dim inactive; a tab showing a
 split reads `main·Np` — e.g. `main·4p` for four panes;
@@ -503,7 +506,7 @@ for both, and herdr-app ignores keys it does not know.
 | `mod_sizes` (rtui extension) | Per-mod dock size in cells, e.g. `{"braille-clock": 36}`: written by `{`/`}`/drag resize, wins over that mod's manifest `size` only. Manifest `size` over 100 is read as upstream pixels (~10px per cell) |
 | `main_split` (legacy, ignored) | Pre-#195 top-strip percent. `0` matches the new no-mod default; any saved value is reported ignored in `--check` and never reinterpreted as a dock size — remove it; dock sizes live in `mod_sizes` |
 | `border_style` (rtui extension) | Pane border lines, Zellij-style: `rounded` (default, `╭─╮│╰─╯`), `plain`, `heavy`, `double`, or `none`; CLI `--border-style` wins; invalid values are reported in `--check` and fall back to `rounded`. Title sits in the top border; focused pane is accent+bold, unfocused dim. Colors: `colors.border` / `colors.border_focus` (rtui extension token; focus defaults to `accent`) |
-| `icons` (rtui extension) | Chrome status symbols: `unicode` (default, `● ○ ! × ?`) or `ascii` (`* o ! x ?`) for fonts without the shapes; CLI `--icons` wins; invalid values are reported in `--check` and fall back to `unicode`. Colors are semantic (green live/working, amber blocked, red error, dim idle/demo) and shape always differs, never color alone |
+| `icons` (rtui extension) | Chrome status symbols: `unicode` (default, `● ○ ! ✓ × ?`) or `ascii` (`* o ! + x ?`) for fonts without the shapes; CLI `--icons` wins; invalid values are reported in `--check` and fall back to `unicode`. Colors are semantic (green live/working/done, amber blocked, red error, dim idle/demo/unknown), shape always differs, never color alone, and the status word joins icon+color where there is room (sidebar rows, pane title, wide status bar) |
 | `which_key` / `which_key_delay_ms` (rtui extension) | After pressing the prefix and pausing (default 300 ms), a which-key menu lists the next keys from your effective bindings (remaps/disables honored); press a key to run it, Esc cancels. Fast typists never see it. `which_key: false` disables |
 | `space_color` / `space_colors` (rtui extension) | Per-space identity color: `space_color: "auto"` (default) gives each space a deterministic hue from a curated palette (same name, same color, every session); `"off"` disables. `space_colors: {"api": "#rrggbb"}` overrides per name. Applied to space name, active tab fill, focused border, mode pill, brand — hue only, geometry never moves; state symbols keep their state colors. CLI `--space-color auto\|off` wins; invalid values fall back to `auto` with a `--check` error |
 | `space_fold` (rtui extension) | Sidebar space folding: `"manual"` (default) folds only on marker/name click or `h`/`l`; `"accordion"` keeps only the active space expanded — switching space (`s`, click, `space.next`/`prev`/`select`) or moving selection into another space folds the rest. Fold state is session-only, never persisted; invalid values are reported in `--check` and fall back to `"manual"` (refs #311) |
@@ -741,10 +744,14 @@ filters terminals to that machine, `y` copies its address, Enter
 starts a new terminal on it (`hc run --on <machine>`), `i` reports
 that herd invite RPC params are unverified (not sent). Terminal
 rows show a colored status symbol when hc reports one — green
-`●` working, amber `!` blocked, dim `○` idle, red `×` error,
+`●` working, amber `!` blocked (needs you, distinct from
+error), dim `○` idle, green `✓` done, red `×` error,
 `?` unknown (shape differs too, never color alone; settings
-`"icons": "ascii"` / `--icons ascii` switches to `* o ! x ?` for
-fonts without the shapes). Machines read `@ name (count)`: the
+`"icons": "ascii"` / `--icons ascii` switches to `* o ! + x ?`
+for fonts without the shapes). The status word follows the
+symbol where it fits whole (sidebar row, pane title, and the
+status bar on wide terminals, where demo/stale is labelled
+instead of the terminal state); tight slots keep icon+color. Machines read `@ name (count)`: the
 `@` is green when connected/local, amber when unreachable, dim
 when unknown, with a dim `(local)` suffix for the local machine;
 selecting one shows `state · N terminals` under it, and the
