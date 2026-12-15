@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Changed
+
+- Agent workflow docs: topic flow R → I → R (request/review in R,
+  dedicated implementation chat per topic, human review in R as the
+  close gate) replaces the job-specific Reviewer chat as the default
+  in `docs/Agents/MUSE.md` and `AGENTS.md` STOP rule 8; canonical
+  test-environment list 1–8 documented (local real hc, downloaded
+  dev, Google Cloud Shell, unkernel try, CI, demo partial,
+  herdr-app check-passed/GUI, agent's own herdr-rtui), with the
+  rule that reports name environment + version and `UNVERIFIED:`
+  names environments not run.
+
 ### Added
 - Mainpage v4 + download space (Pages only): project page EN/繁中 now looks like herdr-rtui — top bar with language + dark/light switch (prefers-color-scheme start, persisted), sidebar spaces with per-space colors as the only navigation (home/try/features/run it/download/handover/mods/story, one pane at a time, j/k + Enter, Ctrl+B ? help, Ctrl+B t theme), docked braille-cell clock mod (paint-clock geometry/colors, picker switches to braille-clock, Refresh/Close/Reopen), status `CM○ idle · web chrome · not hc live`. New download space: latest stable v0.2.9 vs rolling dev prerelease, copyable commands, dev stamp fetched at runtime from try/version.txt (never hardcoded). Try pane keeps the full unkernel hero with distro launch chips. Handover space: honest in-pane demo simulation of the herdr-cm human→subagent→human loop (CM○/CM●/CM⇅, click or 1/2 keys, labelled demo, no LLM). No hc-live claim before launch; unkernel not embedded in-pane. Self-review local-links check now resolves query-string links (`try.html?distro=…`) and validates the distro value.
 

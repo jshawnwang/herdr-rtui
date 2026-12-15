@@ -23,13 +23,13 @@ Do not start editing until 1–3 are true. Do not claim done until 4–8 are.
 7. **Human closes.** Issue gets how/why + `ready-to-review`; a human
    verifies and closes. Never self-close, never close by commit message
    alone.
-8. **Reviewer pass (UI-visible changes).** Before push, a job-specific
-   Reviewer runs the exact pre-merge binary (path + SHA-256 handoff)
-   real hc-live and gives a pass/block verdict; blockers mean no push
-   unless the human overrides. After merge, the Reviewer re-checks the
-   downloaded dev build pinned to its version stamp. The owning chat
-   never passes its own work. Protocol: `docs/Agents/MUSE.md`,
-   "Reviewer: binary handoff + dev re-check".
+8. **Review pass in R (UI-visible changes).** Topic flow R → I → R:
+   before push, the request chat R runs the exact pre-merge artifact
+   (path + SHA-256 handoff) real hc-live and gives a pass/block
+   verdict; blockers mean no push unless the human overrides. After
+   merge, the downloaded dev build is re-checked pinned to its
+   version stamp. I never passes its own work. Protocol:
+   `docs/Agents/MUSE.md`, "Review in R: handoff + dev re-check".
 
 Merge rule: **squash merge, CI green, PR references the issue**
 (`refs #N` in title or body). One PR = one commit on `main`.
@@ -39,13 +39,13 @@ Merge rule: **squash merge, CI green, PR references the issue**
 The owner (jshawnwang) works with agents in the browser, logged in.
 For hr repo work, just run it — do not ask for approval first:
 
-- **Muse details:** side-chat use (separate topics, no forced
-  per-PR chat; one job-specific Reviewer chat per UI job, STOP
-  rule 8) and Muse evidence / handoff conventions live in
+- **Muse details:** side-chat use (topic flow R → I → R,
+  `Title -R` / `Title -I`, STOP rule 8), test environments, and
+  Muse evidence / handoff conventions live in
   `docs/Agents/MUSE.md`.
 - **Browser mode, auto-run.** Apply changes, open PRs, watch CI,
-  and squash-merge when green — UI-visible changes only after a
-  Reviewer pass or human override (STOP rule 8) — without waiting
+  and squash-merge when green — UI-visible changes only after
+  review passes in R or human override (STOP rule 8) — without waiting
   for a yes. Ask only when a product decision is genuinely the
   owner's (scope, UX choice, release), not for routine repo
   mechanics.
