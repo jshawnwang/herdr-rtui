@@ -5136,12 +5136,13 @@ fn draw_input_row(
     let focused = app.focused();
     let accent = color(&cfg.palette.accent);
     let fg = color(&cfg.palette.foreground);
-    // Focused: accent-tinted row so the input is unmissable.
-    let bg = if focused {
-        color(&cfg.palette.selection)
-    } else {
-        color(&cfg.palette.background)
-    };
+    // Shell-like (#287): no whole-line highlight — a plain
+    // shell paints prompt + typed text + cursor on the normal
+    // background, and a full-width selection fill reads as
+    // selected text (worst at wide browser-terminal sizes).
+    // Focus shows as the accent prompt + reversed cursor cell
+    // only; the fallback/demo row matches the live row.
+    let bg = color(&cfg.palette.background);
     let prompt_style = if focused {
         Style::default().fg(accent).bg(bg).add_modifier(Modifier::BOLD)
     } else {
@@ -10899,6 +10900,50 @@ mod tests {
         app.input = "a".into();
         app.input_cursor = 1;
         assert_eq!(cursor_at(&app, "你好> "), Some((7, 0)), "wide prompt");
+    }
+
+    #[test]
+    fn input_row_no_whole_line_highlight_287() {
+        // #287 shell-like row: focused or not, live prompt or
+        // demo fallback, no cell of the input row carries the
+        // selection background — prompt + text + cursor only,
+        // like a plain shell. Wide row (242) is the field case.
+        let cfg = config::Config::default();
+        let selection_bg = color(&cfg.palette.selection);
+        let plain_bg = color(&cfg.palette.background);
+        assert_ne!(selection_bg, plain_bg, "test needs distinct palette colors");
+        for focused in [true, false] {
+            for prompt in ["user@host:~/work$ ", "demo$ "] {
+                let mut app = App::default();
+                app.focus_pane = if focused {
+                    FocusPane::Pane
+                } else {
+                    FocusPane::Sidebar
+                };
+                app.input = "echo hi".into();
+                app.input_cursor = app.input.chars().count();
+                let mut term =
+                    Terminal::new(ratatui::backend::TestBackend::new(242, 1)).unwrap();
+                term.draw(|f| {
+                    draw_input_row(
+                        f,
+                        ratatui::layout::Rect::new(0, 0, 242, 1),
+                        &app,
+                        &cfg,
+                        prompt,
+                    );
+                })
+                .unwrap();
+                let buf = term.backend().buffer();
+                for x in 0..242 {
+                    assert_ne!(
+                        buf[(x, 0)].bg, selection_bg,
+                        "selection bg at x={x} focused={focused} prompt={prompt:?}"
+                    );
+                    assert_eq!(buf[(x, 0)].bg, plain_bg, "plain bg at x={x}");
+                }
+            }
+        }
     }
 
     #[test]
