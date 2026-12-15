@@ -72,8 +72,8 @@ jobs:
           # by fork commit + sha256, fail closed. Keep the pin in
           # sync with android/scripts/fetch-hc.sh: same binary in
           # the APK, Termux artifact, and this try page.
-          hc_fork_commit="15ab0fffc43eb853ab0876f4ddb69259ba3863cd"
-          hc_sha="7f348a32815e9aad9c97b8ec472bb1e7dd7f96937193e1d56af7b551a2b95126"
+          hc_fork_commit="e724820bbff025546164ca8255852ce40a1e6607"
+          hc_sha="05cc2bd1711b6fe842aa809ff3bc3e2ac04fc692b19a8bfca5455423cbdef0e1"
           echo "fork hc commit $hc_fork_commit"
           curl -fsSL "https://github.com/jshawnwang/herdr-core/releases/download/dev/herdr-core-linux-aarch64.tar.gz" -o _site/try/herdr-core-linux-aarch64.tar.gz
           echo "$hc_sha  _site/try/herdr-core-linux-aarch64.tar.gz" | sha256sum -c -
