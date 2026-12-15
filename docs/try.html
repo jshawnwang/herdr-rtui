@@ -25,6 +25,7 @@ main{max-width:980px;width:100%;margin:auto;padding:1.2rem 1rem}h1{font-size:1.6
 button{background:var(--card);color:var(--green);border:1px solid var(--green);border-radius:8px;padding:.5rem 1rem;cursor:pointer;font:inherit}
 fieldset{border:1px solid var(--border);border-radius:12px;margin:1rem 0;padding:.75rem 1rem}legend{color:var(--muted);padding:0 .4rem}
 fieldset label{display:block;margin:.35rem 0;cursor:pointer}fieldset input{accent-color:var(--green)}
+fieldset input[type=text]{background:var(--term);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:.25rem .5rem;font:inherit}
 .accent{color:var(--green)}.cyan{color:var(--cyan)}
 #real-term{background:var(--term)!important}
 </style></head><body><header class="topbar"><a class="brand" href="index.html"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</a><span class="spacer"></span><a class="nav" href="index.html#try">← spaces</a><button id="theme-btn" type="button" aria-label="toggle dark/light theme">☀ light</button></header><main>
@@ -42,8 +43,9 @@ Pick your base system below. <b>BusyBox</b> is unkernel's built-in base shell
 requests, so launch fetches only the parts boot reads, not the whole image.
 Our static musl binary runs on all three (a glibc binary would not run on
 Alpine/musl without gcompat, hence musl). Downloads on launch only: kernel
-~10-12 MB + binary ~1.5 MB + the chosen image parts. Networking is off in
-this try page, so <code>apk</code>/<code>apt</code> package installs will not work —
+~10-12 MB + binary ~1.5 MB + the chosen image parts. Networking is off
+by default in this try page (opt-in Tailscale spike below, refs #338), so
+<code>apk</code>/<code>apt</code> package installs will not work —
 the distro userland itself is real. Needs JSPI: Chrome/Edge 137+, Firefox
 153+, Safari 27+. Unsupported browsers keep the instant demo above.
 Licenses: unkernel SDK MIT, kernel GPL-2.0 (loaded from CDN, not bundled
@@ -52,6 +54,21 @@ here); BusyBox/Alpine/Debian images under their own licenses.</p>
 <label><input type="radio" name="distro" value="busybox" checked> <b>BusyBox</b> — built-in base shell, 0 MB extra (default, fastest)</label>
 <label><input type="radio" name="distro" value="alpine"> <b>Alpine</b> — 3.86 MiB image, lazy Range-loaded</label>
 <label><input type="radio" name="distro" value="debian"> <b>Debian</b> — 74.2 MiB image, lazy Range-loaded (only boot parts fetched)</label>
+</fieldset>
+<fieldset id="tailscale-picker"><legend>Tailscale (experimental spike, refs #338) · 實驗性</legend>
+<label><input type="checkbox" id="ts-join"> <b>Join my tailnet</b> as an ephemeral node when launching · 啟動時以 ephemeral node 加入我的 tailnet</label>
+<p class="muted">Off by default; networking is off unless you tick this. Login is
+interactive (a link appears below — no auth key in the page or URL), node keys
+stay in page memory only (never localStorage/IndexedDB) and Disconnect logs
+the node out. Traffic is relayed over DERP; non-tailnet traffic goes to a
+deliberately unreachable backend, so it fails instead of using a proxy.
+Real-tailnet use is UNVERIFIED until tested with a peer hc listener on
+TCP 7420. 預設關閉；金鑰只留在頁面記憶體，斷線即登出。</p>
+<label>Peer hc host (MagicDNS name or 100.x, optional) · 對端主機
+<input type="text" id="ts-peer" placeholder="my-machine" autocomplete="off" spellcheck="false"></label>
+<p><span id="ts-status" class="muted">tailscale: off · 關閉</span>
+<a id="ts-auth" href="#" target="_blank" rel="noopener" style="display:none">Log in to Tailscale · 登入</a>
+<button id="ts-disconnect" type="button" style="display:none">Disconnect · 斷線</button></p>
 </fieldset>
 <p><button id="launch">Launch shell (unkernel) — then type herdr-rtui</button> <button id="report-issue" type="button">Report issue</button> <span id="real-status" class="muted"></span></p>
 <div id="real-term" style="display:none;background:#0a0f18;border:1px solid #26324d;border-radius:12px;padding:8px"></div>
@@ -147,6 +164,39 @@ const distroRadios=[...document.querySelectorAll('input[name="distro"]')];
 const preselect=new URLSearchParams(location.search).get('distro');
 if(DISTROS[preselect])distroRadios.forEach(r=>r.checked=r.value===preselect);
 const chosenDistro=()=>DISTROS[distroRadios.find(r=>r.checked)?.value]||DISTROS.busybox;
+// Tailscale spike (#338): opt-in only. The SDK client is lazy-loaded
+// by unkernel only when net.tailscale is present; default launch
+// passes no net at all (networking off). Node state (keys) is kept
+// in this closure only — never localStorage/IndexedDB — and dropped
+// on disconnect. Failure is shown with its reason, never demo.
+const tsJoin=document.getElementById('ts-join'),tsPeer=document.getElementById('ts-peer'),
+  tsStatus=document.getElementById('ts-status'),tsAuth=document.getElementById('ts-auth'),
+  tsDisconnect=document.getElementById('ts-disconnect');
+let tsState=null,tsVm=null,tsPeerEntered='';
+function tsShow(text){tsStatus.textContent='tailscale: '+text;}
+function tsOnEvent(e){
+  if(e.type==='state'){tsState=e.state;return;} // memory only, never persisted
+  if(e.type==='authurl'){
+    if(/^https:\/\//.test(e.url)){tsAuth.href=e.url;tsAuth.style.display='';
+      tsShow('login needed — open the login link · 需要登入');}
+    else tsShow('failed · 失敗: login link was not https, ignored');
+    return;}
+  if(e.type==='status'){const st=e.status;
+    if(st.state==='running'){tsAuth.style.display='none';
+      tsShow('live · 已連線 '+(st.addresses?.[0]||'')+(st.name?' ('+st.name+')':'')
+        +' — in the shell: nc '+(tsPeerEntered||'<peer>')+' 7420');}
+    else if(st.state==='needs-login'||st.state==='needs-machine-auth')
+      tsShow(st.state+' — open the login link · 需要登入');
+    else if(st.error)tsShow('failed · 失敗: '+st.error);
+    else tsShow(st.state+' · 連線中…');}}
+tsDisconnect.onclick=async()=>{tsDisconnect.disabled=true;
+  try{await tsVm?.tailscale?.logout();}catch(e){}
+  tsState=null;tsVm=null;tsAuth.style.display='none';
+  tsDisconnect.style.display='none';tsDisconnect.disabled=false;
+  tsShow('off (logged out, keys dropped) — reload the page to rejoin · 已登出，重新整理頁面才能再加入');};
+if(new URLSearchParams(location.search).get('tailscale')==='1')tsJoin.checked=true;
+const tsPeerName=()=>{const v=tsPeer.value.trim();
+  return /^[A-Za-z0-9._-]+$/.test(v)?v:'';};
 function tarFiles(buf){ // minimal ustar reader: name -> Uint8Array
   const out={},u=new Uint8Array(buf),dec=new TextDecoder();
   let longName='';
@@ -164,7 +214,10 @@ function tarFiles(buf){ // minimal ustar reader: name -> Uint8Array
   return out;}
 btn.onclick=async()=>{
   const distro=chosenDistro();
+  const joinTs=tsJoin.checked,peer=joinTs?tsPeerName():'';tsPeerEntered=peer;
   btn.disabled=true;distroRadios.forEach(r=>r.disabled=true);
+  tsJoin.disabled=true;tsPeer.disabled=true;
+  if(joinTs)tsShow('connecting · 連線中… (ephemeral node, DERP relay)');
   try{
     if(!window.WebAssembly||!('Suspending' in WebAssembly))throw new Error('JSPI unsupported in this browser — use Chrome/Edge 137+, Firefox 153+ or Safari 27+, or the instant demo above.');
     status.textContent='loading unkernel SDK…';
@@ -202,10 +255,17 @@ btn.onclick=async()=>{
     status.textContent='booting Linux ('+distro.label+')…';
     const vm=await createKernel({memoryMiB:512,
       ...(distro.url?{distro:distro.url}:{}),
+      // #338: backend is required by NetSpec; point it nowhere so
+      // non-tailnet traffic fails visibly instead of via a proxy.
+      ...(joinTs?{net:{kind:'net',
+        backend:{kind:'wisp',servers:['wss://wisp.invalid/']},
+        tailscale:{ephemeral:true,hostname:'herdr-rtui-try'}},
+        onTailscale:tsOnEvent}:{}),
       mounts:{'/work':{'herdr-rtui':bin,'hc':hc,mods,
       'hello.txt':'hello from real shell\nTry: ls, cat hello.txt, echo real\n',
       'README-sample.md':'# sample\nreal files for files-diff mod\n',
       sample:{'main.txt':'sample file\n','notes.txt':'Ctrl+B c new pane, Ctrl+B v split, Ctrl+B m mod picker\n'}}}});
+    if(joinTs){tsVm=vm;tsDisconnect.style.display='';}
     const el=document.getElementById('real-term');el.style.display='block';
     const term=new window.Terminal({cols:100,rows:30,convertEol:true,theme:{background:'#0a0f18'}});
     term.open(el);term.focus();
@@ -224,7 +284,7 @@ btn.onclick=async()=>{
     // (#229: cp/chmod "Input/output error", then hc Permission denied;
     // fresh retry passed). Retry a bounded number of times with each
     // attempt visible; a persistent failure still ends in HC FAILED.
-    const boot=['mkdir -p /tmp/rt /tmp/state /tmp/cache /tmp/bin /tmp/home','for i in 1 2 3 4 5; do cp /work/herdr-rtui /tmp/bin/herdr-rtui-real && cp /work/hc /tmp/bin/hc && chmod +x /tmp/bin/herdr-rtui-real /tmp/bin/hc /work/herdr-rtui /work/hc && mkdir -p /tmp/bin/mods && cp -r /work/mods/braille-clock /work/mods/paint-clock /work/mods/gameboy /tmp/bin/mods/ && [ -x /tmp/bin/herdr-rtui-real ] && [ -x /tmp/bin/hc ] && [ -x /work/herdr-rtui ] && [ -f /tmp/bin/mods/braille-clock/mod.js ] && [ -f /tmp/bin/mods/paint-clock/mod.js ] && [ -f /tmp/bin/mods/gameboy/mod.js ] && break; echo "setup attempt $i failed, retrying..."; sleep 1; done','printf \'#!/bin/sh\nexec /tmp/bin/herdr-rtui-real --no-config --hc-path /tmp/bin/hc "$@"\n\' > /tmp/bin/herdr-rtui; chmod +x /tmp/bin/herdr-rtui','cd /work','export PATH=/tmp/bin:/work:/usr/local/bin:/usr/bin:/bin HOME=/tmp/home SHELL=/bin/sh XDG_RUNTIME_DIR=/tmp/rt XDG_STATE_HOME=/tmp/state XDG_CACHE_HOME=/tmp/cache HC_BIN=/tmp/bin/hc HC_SESSION=default','echo "base: '+distro.label+' ($(id -un) uid=$(id -u))"','[ -f /etc/os-release ] && grep -E "^(NAME|VERSION_ID)=" /etc/os-release || echo "os-release: none/unreadable"','echo "hc: $(hc --version 2>&1)"','hc run --bg --name shell /bin/sh; echo "hc run exit=$?"','sleep 1','hc ls; echo "hc ls exit=$?"','herdr-rtui --check; echo "check exit=$?"','herdr-rtui --list-mods; echo "list-mods exit=$?"','./herdr-rtui --version; echo "dot-slash exit=$?"','if hc ls >/dev/null 2>&1; then echo ""; echo "Shell ready ('+distro.label+'). Type herdr-rtui to enter the TUI."; echo "Try first: echo hello; ls; hc ls"; else echo "HC FAILED above - shell for debug: ls -la /work /tmp/bin; hc --help"; fi; exec /bin/sh'].join('; ');
+    const boot=['mkdir -p /tmp/rt /tmp/state /tmp/cache /tmp/bin /tmp/home','for i in 1 2 3 4 5; do cp /work/herdr-rtui /tmp/bin/herdr-rtui-real && cp /work/hc /tmp/bin/hc && chmod +x /tmp/bin/herdr-rtui-real /tmp/bin/hc /work/herdr-rtui /work/hc && mkdir -p /tmp/bin/mods && cp -r /work/mods/braille-clock /work/mods/paint-clock /work/mods/gameboy /tmp/bin/mods/ && [ -x /tmp/bin/herdr-rtui-real ] && [ -x /tmp/bin/hc ] && [ -x /work/herdr-rtui ] && [ -f /tmp/bin/mods/braille-clock/mod.js ] && [ -f /tmp/bin/mods/paint-clock/mod.js ] && [ -f /tmp/bin/mods/gameboy/mod.js ] && break; echo "setup attempt $i failed, retrying..."; sleep 1; done','printf \'#!/bin/sh\nexec /tmp/bin/herdr-rtui-real --no-config --hc-path /tmp/bin/hc "$@"\n\' > /tmp/bin/herdr-rtui; chmod +x /tmp/bin/herdr-rtui','cd /work','export PATH=/tmp/bin:/work:/usr/local/bin:/usr/bin:/bin HOME=/tmp/home SHELL=/bin/sh XDG_RUNTIME_DIR=/tmp/rt XDG_STATE_HOME=/tmp/state XDG_CACHE_HOME=/tmp/cache HC_BIN=/tmp/bin/hc HC_SESSION=default','echo "base: '+distro.label+' ($(id -un) uid=$(id -u))"','[ -f /etc/os-release ] && grep -E "^(NAME|VERSION_ID)=" /etc/os-release || echo "os-release: none/unreadable"','echo "hc: $(hc --version 2>&1)"','hc run --bg --name shell /bin/sh; echo "hc run exit=$?"','sleep 1','hc ls; echo "hc ls exit=$?"','herdr-rtui --check; echo "check exit=$?"','herdr-rtui --list-mods; echo "list-mods exit=$?"','./herdr-rtui --version; echo "dot-slash exit=$?"',(peer?'echo "tailscale peer hint: nc '+peer+' 7420"; ':'')+'if hc ls >/dev/null 2>&1; then echo ""; echo "Shell ready ('+distro.label+'). Type herdr-rtui to enter the TUI."; echo "Try first: echo hello; ls; hc ls"; else echo "HC FAILED above - shell for debug: ls -la /work /tmp/bin; hc --help"; fi; exec /bin/sh'].join('; ');
     const pty=await vm.spawn('/bin/sh',['-c',boot],{cols:100,rows:30,env:{TERM:'xterm-256color',HOME:'/tmp/home',SHELL:'/bin/sh',PATH:'/tmp/bin:/work:/usr/local/bin:/usr/bin:/bin'}});
     term.onData(d=>pty.write(d));
     // Status honesty (#229): never claim REAL hc before the boot
@@ -240,7 +300,9 @@ btn.onclick=async()=>{
             status.textContent='⚠ hc failed to start on '+distro.label+' — debug shell below, not REAL hc. Reload to retry.';}}}
       status.textContent='shell exited — reload to run again.';})();
     status.textContent='booting '+distro.label+' shell ('+(tryVersion||'dev build')+') — waiting for boot check (Shell ready = hc live)…';
-  }catch(e){status.textContent='⚠ '+e.message;btn.disabled=false;distroRadios.forEach(r=>r.disabled=false);}
+  }catch(e){status.textContent='⚠ '+e.message;btn.disabled=false;distroRadios.forEach(r=>r.disabled=false);
+    tsJoin.disabled=false;tsPeer.disabled=false;
+    if(joinTs)tsShow('failed · 失敗: '+e.message);}
 };
 </script><script>
 (function(){var b=document.getElementById('theme-btn');

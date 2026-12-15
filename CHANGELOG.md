@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- Try page Tailscale spike (refs #338): opt-in ephemeral tailnet join via unkernel SDK's built-in JS Tailscale client (DERP relay, interactive login link, keys memory-only, disconnect logs out, non-tailnet backend deliberately unreachable, failure visible); default launch unchanged with networking off. UNVERIFIED: real-tailnet join + peer hc :7420 end-to-end, DERP latency, phone browser.
 - Android release APK, not debug (refs #352 #296 #334): CI `assembleRelease` (debuggable=false), artifact `herdr-rtui-android-release-apk` with installable signed APK + sha256, apksigner/aapt verified in CI; owner keystore via CI secrets when configured, interim debug-key-signed sideload-only label, no store/formal release claim. UNVERIFIED: device install/run.
 - Android QuickJS build: APK herdr-rtui now builds default features + bindgen for aarch64-linux-android so JS mods run in-app (was JSON-only); design for capability-gated `herdr.android` host bindings in `docs/android-js-mods.md` + zh-TW (refs #339, #340). UNVERIFIED: JS mod render/input on device, size delta reported by CI.
 - Android app runs herdr-rtui on launch (refs #334, #296, #309): the default/front-door tab is a herdr-rtui session in the terminal surface, live against the bundled local hc (extra keys / sticky Ctrl-Alt / Ctrl-B panel / composer included); Shell stays a tab, Inbox stays a labelled placeholder. If rtui is missing or exits, the session prints the reason and falls back to a shell — never silent demo. UNVERIFIED: real-device render/input/background.
