@@ -82,7 +82,7 @@ def colorize(line, name=""):
             j = i
             while j < len(line) and 0x2800 <= ord(line[j]) <= 0x28FF:
                 j += 1
-            segs.append((line[i:j], (207, 224, 138)))
+            segs.append((line[i:j], (224, 248, 208)))
             i = j
         elif line[i] in BOX:
             j = i
@@ -141,7 +141,11 @@ def pty_capture_lines(binary, rel, cols=100, rows=30, wait_s=240.0):
             header = next((l for l in lines if "gameboy demo" in l), "")
             braille = sum(1 for l in lines for c in l
                           if 0x2800 < ord(c) <= 0x28FF)
-            if "booting" not in header and braille > 300:
+            distinct = len({c for l in lines for c in l
+                            if 0x2800 < ord(c) <= 0x28FF})
+            solid = sum(1 for l in lines for c in l if c == "⣿")
+            if ("booting" not in header and braille > 100
+                    and distinct > 20 and solid < braille // 2):
                 break
             r, _, _ = select.select([master], [], [], 0.2)
             if master in r:
