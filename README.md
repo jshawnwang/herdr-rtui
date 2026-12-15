@@ -585,7 +585,8 @@ settings.json keeps only the active space expanded (default
 Mouse: click the coloured chrome symbols (above) or mod
 buttons; left-drag selects text clamped to
 the pane it started in (never over a neighboring split pane)
-and copies on release via OSC 52 (`copied N chars` in the status
+and copies on release via OSC 52 — a soft-wrapped line copies
+as the original single line, hard line breaks stay (`copied N chars` in the status
 bar; Ctrl+C/y re-copy a selection, Esc clears it; Shift+drag is
 your terminal's own selection fallback where OSC 52 is off).
 

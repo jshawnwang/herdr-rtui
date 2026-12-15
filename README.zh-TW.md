@@ -556,7 +556,8 @@ spaces/machines 清單（標題顯示 `↑`/`↓`）；settings.json 的
 `"space_fold": "accordion"` 只保持目前 space 展開（預設
 `"manual"`；摺疊狀態只限本次 session，不保存）。
 滑鼠：點擊彩色 chrome 符號（見上）或 mod 按鈕；左拖選取文字時
-限制在起始 pane 內（不會越過相鄰的分割 pane）、放開時透過 OSC 52 複製（狀態列顯示
+限制在起始 pane 內（不會越過相鄰的分割 pane）、放開時透過 OSC 52 複製
+（自動折行的長行複製回原本的單行，真正的換行保留）（狀態列顯示
 `copied N chars`；Ctrl+C/y 重新複製選取、Esc 清除；
 Shift+拖曳是 OSC 52 關閉時你終端機自己的選取 fallback）。
 

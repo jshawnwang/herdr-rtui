@@ -402,6 +402,13 @@ impl VtGrid {
     pub fn scrolled(&self) -> usize {
         self.parser.screen().scrollback()
     }
+    /// True when visible row `row` soft-wraps onto the next
+    /// row (no hard line break between them). Mouse-selection
+    /// copy uses this so a wrapped logical line copies as the
+    /// original single line, not with inserted newlines.
+    pub fn row_wrapped(&self, row: u16) -> bool {
+        self.parser.screen().row_wrapped(row)
+    }
     /// Cursor cell inside `area`, or None when the program
     /// hid it / the view is scrolled into history.
     pub fn cursor(&self, area: ratatui::layout::Rect) -> Option<(u16, u16)> {
