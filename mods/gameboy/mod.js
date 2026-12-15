@@ -1,40 +1,31 @@
 // gameboy — killer demo mod (#292), just for fun.
 //
-// A real Game Boy game (Tobu Tobu Girl, homebrew) running in
-// a terminal pane: vendored JS emulator core in QuickJS,
-// canvas() braille screen, clickable joypad + prefix hotkeys,
-// attract mode until you touch it. It proves the mod runtime
-// (timers + canvas + click/hotkey input, in cells, no GPU);
-// it is NOT an emulator product: no ROM loading, no sound,
-// no saves, no plain-key input (mods only get prefix
-// hotkeys + clicks today).
+// A real Game Boy game running in a mod pane in BOTH
+// herdr-app and herdr-rtui: vendored JS emulator core,
+// upstream-shaped shell (gpui-kit View + PathBuilder
+// paint_path shade-run rects + gpui-base Button joypad +
+// cx.timer.every), attract mode until you touch it.
+// Libbet (32KB puzzle) is the default for fast boot;
+// Game button switches to Tobu Tobu Girl (platformer).
 //
-// Slow-motion, honestly: a JS core in the QuickJS
-// interpreter runs a GB frame in tens of ms, so the game
-// advances slower than realtime (the header shows the
-// measured ms/frame and effective game fps). Each 50 ms
-// tick runs as many frames as fit a small work budget
-// (at least one, at most three = realtime), skipping
-// scanline drawing for all but the last frame of the tick.
-// Boot fast-forwards the same way across ticks until the
-// title screen, instead of blocking mod load.
+// Install herdr-app: copy this directory to
+//   ~/.config/herdr-app/mods/gameboy/, rename mod.js to
+//   main.js, keep mod.json + vendor/ + rom*.js.
+// herdr-rtui: bundled; Ctrl+B m picker or
+//   herdr-rtui --mod mods/gameboy/mod.js
+// (rtui renders paint_path as braille letterbox.)
 //
-// Core: roblouie/gameboy-emulator subset, ISC, vendored in
-// vendor/ (UPSTREAM.md + patches/, incl. 0004 QuickJS
-// performance). Game: Tobu Tobu Girl by Tangram Games,
-// MIT code / CC BY 4.0 assets, official ROM
-// base64-embedded in rom.js (mods cannot read binary files).
-// No commercial ROM, no boot ROM.
+// Slow-motion, honestly: JS core frame takes tens of ms,
+// header shows measured ms/frame + effective game fps.
+// Not an emulator product: no ROM loading, sound, saves,
+// plain-key input. Tap = short press (~9 GB frames).
 //
-// Run: cargo run -p herdr-rtui -- --mod mods/gameboy/mod.js
-// Keys (prefix = ctrl+b default): prefix+arrows or
-// prefix+w/a/s/d = d-pad, prefix+f = A, prefix+g = B,
-// prefix+space = Start, prefix+e = Select. A click or
-// hotkey is a short press (~9 GB frames); there is no
-// key-hold delivery to mods yet, so play is tap-based and
-// clunky. That is the honest demo limit; attract is the show.
-import { v_flex, h_flex, text, paragraph, button, canvas } from "ratatui-shell";
-import { action } from "herdr";
+// Core: roblouie/gameboy-emulator subset, ISC, vendor/
+// (UPSTREAM.md + patches/). Games: Libbet zlib, Tobu
+// MIT/CC BY, official ROMs base64-embedded (mods cannot
+// read binary files). No commercial ROM, no boot ROM.
+import { View, div, PathBuilder, Background } from "gpui-kit";
+import { v_flex, h_flex, Button } from "gpui-base";
 import { Buffer } from "buffer";
 import { GPU } from "./vendor/core/gpu/gpu.js";
 import { CPU } from "./vendor/core/cpu/cpu.js";
@@ -58,7 +49,7 @@ const LOAD_PRERUN_MS = 0; // phone/WASM hosts: parse+decode alone can eat the 10
 // ~60 ms of work), splitting frames across ticks when
 // needed and running up to 3 frames/tick (= realtime)
 // when the host is fast enough.
-const TICK_WORK_MS = 60;
+const TICK_WORK_MS = 120;
 const MAX_CYCLES_PER_TICK = 3 * 70224;
 const MIN_CYCLES_PER_TICK = 70224 / 8;
 // Attract title settled by each game's titleFrame.
@@ -67,10 +58,8 @@ const MIN_CYCLES_PER_TICK = 70224 / 8;
 // canvas bg is the lightest shade; dots are drawn for
 // shades 1..3, darkest last so it wins a shared braille
 // cell's single fg.
-const SHADE_FG = [null, "#6f8f1f", "#2f6b2f", "#0b2e13"];
-const SCREEN_BG = "#cfe08a";
-const XS = Array.from({ length: W }, (_, x) => (x + 0.5) / W);
-const YS = Array.from({ length: H }, (_, y) => (y + 0.5) / H);
+const SHADE_FG = [null, "#6e9254", "#a3c585", "#e0f8d0"];
+const SCREEN_BG = "#355426";
 
 // Two embedded homebrew games: Tobu Tobu Girl (platformer,
 // title eyeball) and Libbet (puzzle, big sprites, tap
@@ -210,99 +199,113 @@ function press(flag) {
   releaseAt[flag] = frame + 9; // short tap, ~9 GB frames
 }
 
-const BUTTONS = [
-  ["gb_left", "isPressingLeft"], ["gb_up", "isPressingUp"],
-  ["gb_down", "isPressingDown"], ["gb_right", "isPressingRight"],
-  ["gb_b", "isPressingB"], ["gb_a", "isPressingA"],
-  ["gb_select", "isPressingSelect"], ["gb_start", "isPressingStart"],
-];
-for (const [name, flag] of BUTTONS) action(name, () => press(flag));
-action("gb_attract", () => {
-  attract = !attract;
-  if (attract) clearInput();
-});
-action("gb_reset", () => reset());
-action("gb_game", () => {
-  gameIndex = (gameIndex + 1) % GAMES.length;
-  shapesCache = null;
-  reset();
-});
-
-export const hotkeys = {
-  "prefix+left": "gb_left", "prefix+up": "gb_up",
-  "prefix+down": "gb_down", "prefix+right": "gb_right",
-  "prefix+a": "gb_left", "prefix+w": "gb_up",
-  "prefix+s": "gb_down", "prefix+d": "gb_right",
-  "prefix+f": "gb_a", "prefix+g": "gb_b",
-  "prefix+space": "gb_start", "prefix+e": "gb_select",
-};
-
-reset();
-
-setInterval(() => {
+function tick() {
   const t0 = Date.now();
   const ran = runCycles(cyclesPerTick);
   const elapsed = Math.max(1, Date.now() - t0);
   const ms = elapsed * CYCLES_PER_FRAME / ran;
   msPerFrame = msPerFrame ? msPerFrame * 0.8 + ms * 0.2 : ms;
-  // Adapt the slice toward TICK_WORK_MS of work per tick.
   const scaled = cyclesPerTick * TICK_WORK_MS / elapsed;
   cyclesPerTick = Math.max(MIN_CYCLES_PER_TICK,
     Math.min(MAX_CYCLES_PER_TICK, scaled));
-}, 50);
-
-let shapesCache = null, shapesFrame = -1;
-function screenShapes() {
-  if (shapesCache && shapesFrame === frame) return shapesCache;
-  const data = gpu.displayImageData.data;
-  const byShade = [[], [], []];
-  // Aggregate 2x2 pixels to the darkest shade: a quarter of
-  // the points for the host to convert every render, still
-  // finer than the braille dot grid at gallery size.
-  for (let y = 0; y < H; y += 2) {
-    for (let x = 0; x < W; x += 2) {
-      const i = (y * W + x) * 4;
-      const r = Math.min(data[i], data[i + 4],
-        data[i + W * 4], data[i + W * 4 + 4]);
-      const shade = r > 200 ? 0 : r > 128 ? 1 : r > 32 ? 2 : 3;
-      if (shade > 0) byShade[shade - 1].push([XS[x], YS[y]]);
-    }
-  }
-  const shapes = [];
-  for (let shade = 1; shade <= 3; shade++) {
-    const pts = byShade[shade - 1];
-    // Host caps a points shape at 4096; split, never drop.
-    for (let i = 0; i < pts.length; i += 4000) {
-      shapes.push({ type: "points", fg: SHADE_FG[shade], points: pts.slice(i, i + 4000) });
-    }
-  }
-  shapesCache = shapes;
-  shapesFrame = frame;
-  return shapes;
 }
 
-export default function render() {
-  const mode = attract ? "attract" : "playing";
-  const gameFps = Math.round(cyclesPerTick / CYCLES_PER_FRAME * 20);
-  const speed = frame < GAMES[gameIndex].titleFrame ? "booting" : gameFps >= 60 ? "realtime" : `slow-mo ~${gameFps}/60`;
-  const btn = (label, action) =>
-    button(label, action, { weight: label.length + 4 });
-  return v_flex([
-    text(`gameboy demo · ${GAMES[gameIndex].label} · ${mode} · ${speed} · ${msPerFrame.toFixed(0)}ms`,
-      { bold: true, fg: "#cfe08a" }),
-    canvas(screenShapes(), { height: 16, bg: SCREEN_BG, title: " gameboy " }),
-    h_flex([
-      btn("◀", "gb_left"), btn("▲", "gb_up"),
-      btn("▼", "gb_down"), btn("▶", "gb_right"),
-      btn("B", "gb_b"), btn("A", "gb_a"),
-    ], { gap: 0 }),
-    h_flex([
-      btn("Select", "gb_select"), btn("Start", "gb_start"),
-      btn(attract ? "Attract:on" : "Attract:off", "gb_attract"),
-    ], { gap: 0 }),
-    h_flex([
-      btn("Reset", "gb_reset"), btn("Close", "close"),
-      btn("Game:" + GAMES[gameIndex].label, "gb_game"),
-    ], { gap: 0 }),
-  ], { gap: 0 });
+// Shade-run rects, percent coords (one shared viewport in
+// both apps). 2x2 aggregate to darkest shade, horizontal
+// runs merged, cached per frame. 4x4 aggregate: dock
+// is ~32 cells wide, finer rects only cost host raster.
+let pathCache = null, pathFrame = -1;
+function screenPaths() {
+  if (pathCache && pathFrame === frame) return pathCache;
+  const data = gpu.displayImageData.data;
+  const builders = [null, PathBuilder.fill(), PathBuilder.fill(), PathBuilder.fill()];
+  let rects = 0;
+  for (let y = 0; y < H; y += 4) {
+    let runShade = 0, runX = 0;
+    for (let x = 0; x <= W; x += 4) {
+      let shade = 0;
+      if (x < W) {
+        const i = (y * W + x) * 4;
+        const r = Math.min(data[i], data[i + 4],
+          data[i + W * 4], data[i + W * 4 + 4]);
+        shade = r > 200 ? 0 : r > 128 ? 1 : r > 32 ? 2 : 3;
+      }
+      if (shade !== runShade) {
+        if (runShade > 0) {
+          const x0 = `${runX * 100 / W}%`, x1 = `${x * 100 / W}%`;
+          const y0 = `${y * 100 / H}%`, y1 = `${(y + 4) * 100 / H}%`;
+          builders[runShade].move_to(x0, y0).line_to(x1, y0)
+            .line_to(x1, y1).line_to(x0, y1).close();
+          rects++;
+        }
+        runShade = shade; runX = x;
+      }
+    }
+  }
+  pathCache = { paths: builders.map((b) => b && b.build()), rects };
+  pathFrame = frame;
+  return pathCache;
+}
+
+export default class Gameboy extends View {
+  init(props, cx) {
+    if (!cpu) reset(); // rtui compat may re-init on reload
+    let n = 0;
+    // Notify every 4th tick: paint_path raster is the
+    // expensive part in rtui braille route.
+    cx.timer.every(50, (cx) => { tick(); if (++n % 4 === 0) cx.notify(); });
+  }
+
+  render(cx) {
+    const mode = attract ? "attract" : "playing";
+    const gameFps = Math.round(cyclesPerTick / CYCLES_PER_FRAME * 20);
+    const speed = frame < GAMES[gameIndex].titleFrame ? "booting"
+      : gameFps >= 60 ? "realtime" : `slow-mo ~${gameFps}/60`;
+    const btn = (id, label, fn) => Button.new(id)
+      .on_click((_e, cx) => { fn(); cx.notify(); }).child(label);
+    const pressBtn = (id, label, flag) =>
+      btn(id, label, () => press(flag));
+    const { paths } = screenPaths();
+    // Upstream: cx.paint_path; rtui compat: window.paint_path.
+    const paint = cx.paint_path ? cx.paint_path.bind(cx) : window.paint_path;
+    let el = v_flex().p(8).gap(8)
+      .child(div().font_semibold().child(
+        `gameboy demo · ${GAMES[gameIndex].label} · ${mode} · ${speed} · ${msPerFrame.toFixed(0)}ms`));
+    // Bg rect only upstream: rtui braille route would fill
+    // every dot with it (solid block, game unreadable).
+    if (cx.paint_path) {
+      el = el.child(paint(
+        PathBuilder.fill().move_to("0%","0%").line_to("100%","0%").line_to("100%","100%").line_to("0%","100%").close().build(),
+        Background.solid(SCREEN_BG)));
+    }
+    for (let shade = 1; shade <= 3; shade++) {
+      el = el.child(paint(paths[shade],
+        Background.solid(SHADE_FG[shade])));
+    }
+    return el
+      .child(h_flex().gap(4)
+        .child(pressBtn("gb-left", "◀", "isPressingLeft"))
+        .child(pressBtn("gb-up", "▲", "isPressingUp"))
+        .child(pressBtn("gb-down", "▼", "isPressingDown"))
+        .child(pressBtn("gb-right", "▶", "isPressingRight")))
+      .child(h_flex().gap(4)
+        .child(pressBtn("gb-b", "B", "isPressingB"))
+        .child(pressBtn("gb-a", "A", "isPressingA")))
+      .child(h_flex().gap(4)
+        .child(pressBtn("gb-select", "Sel", "isPressingSelect"))
+        .child(pressBtn("gb-start", "Start", "isPressingStart"))
+        .child(btn("gb-attract", attract ? "Att✓" : "Att✗",
+          () => { attract = !attract; if (attract) clearInput(); })))
+      .child(h_flex().gap(4)
+        .child(btn("gb-reset", "Reset", () => reset()))
+        .child(Button.new("gb-close")
+          .on_click((_e, cx) => { if (cx.close) cx.close(); })
+          .child("Close")))
+      .child(h_flex().gap(4)
+        .child(btn("gb-game", "Game:" + GAMES[gameIndex].label, () => {
+          gameIndex = (gameIndex + 1) % GAMES.length;
+          pathCache = null;
+          reset();
+        })));
+  }
 }
