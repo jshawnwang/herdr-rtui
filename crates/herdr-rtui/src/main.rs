@@ -35,6 +35,7 @@
 //! refresh the snapshot + mods automatically, with reconnect
 //! backoff; demo mode has no subscription and says so.
 
+mod attach;
 mod config;
 mod hc;
 mod overlay;
@@ -2829,6 +2830,128 @@ fn split_click_index(
     }
 }
 
+/// Interior rect of the selected terminal's pane, matching
+/// draw() exactly (zoom, dock, split, border). Attach claims
+/// this size in hc, so it must be the drawn interior — a
+/// mismatch makes vim/less geometry wrong by the border.
+/// None when there is no output pane (main-place mod layout):
+/// attach stays off there and polling + draft remains.
+fn selected_pane_inner(
+    frame: ratatui::layout::Rect,
+    cfg: &config::Config,
+    layout: &LayoutState,
+    app: &App,
+    snap: &hc::Snapshot,
+) -> Option<ratatui::layout::Rect> {
+    let geo = match app.zoom {
+        Some(z) => zoomed_geometry(frame, cfg, layout, z),
+        None => pane_geometry(frame, cfg, layout),
+    };
+    let output = geo.output?;
+    let bordered = cfg.border_style.border_type().is_some();
+    let area = match visible_split(app, snap, output) {
+        Some((first, second, dir)) => {
+            let (a, b) = split_rects(output, dir, bordered);
+            if app.selected == first {
+                a
+            } else if app.selected == second {
+                b
+            } else {
+                return None;
+            }
+        }
+        None => output,
+    };
+    let inner = if bordered && area.width > 2 && area.height > 2 {
+        ratatui::layout::Rect {
+            x: area.x + 1,
+            y: area.y + 1,
+            width: area.width - 2,
+            height: area.height - 2,
+        }
+    } else {
+        area
+    };
+    (inner.width >= 10 && inner.height >= 3).then_some(inner)
+}
+
+/// Mouse bytes for the attached program when the event is
+/// inside the selected pane interior and the program asked
+/// for mouse reporting (#287). Shift is the local-selection
+/// escape hatch (documented), never forwarded. None keeps
+/// the local click/selection handling.
+fn attach_mouse_bytes(
+    grid: &attach::VtGrid,
+    inner: ratatui::layout::Rect,
+    mouse: &crossterm::event::MouseEvent,
+) -> Option<Vec<u8>> {
+    if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+        return None;
+    }
+    if mouse.column < inner.x
+        || mouse.column >= inner.x + inner.width
+        || mouse.row < inner.y
+        || mouse.row >= inner.y + inner.height
+    {
+        return None;
+    }
+    attach::mouse_to_bytes(
+        mouse.kind,
+        mouse.modifiers,
+        mouse.column - inner.x + 1,
+        mouse.row - inner.y + 1,
+        grid.mouse_mode(),
+        grid.mouse_encoding(),
+    )
+}
+
+/// Handle a mouse event for the attached pane (#287):
+/// forward to the program when it enabled mouse reporting,
+/// wheel scrolls VT scrollback when it did not. Returns
+/// true when consumed; false keeps local click/selection
+/// (incl. Shift+drag local selection, sidebar/mod clicks —
+/// the visible focus route out of a full-screen program).
+#[allow(clippy::too_many_arguments)]
+fn attach_mouse_forward(
+    state: &mut Option<(attach::AttachHandle, attach::VtGrid)>,
+    frame: ratatui::layout::Rect,
+    cfg: &config::Config,
+    layout: &LayoutState,
+    app: &App,
+    snap: &hc::Snapshot,
+    mouse: &crossterm::event::MouseEvent,
+) -> bool {
+    if !app.focused() || state.is_none() {
+        return false;
+    }
+    let Some(inner) = selected_pane_inner(frame, cfg, layout, app, snap) else {
+        return false;
+    };
+    let inside = mouse.column >= inner.x
+        && mouse.column < inner.x + inner.width
+        && mouse.row >= inner.y
+        && mouse.row < inner.y + inner.height;
+    if !inside {
+        return false;
+    }
+    let (handle, grid) = state.as_mut().unwrap();
+    if let Some(bytes) = attach_mouse_bytes(grid, inner, mouse) {
+        handle.send(bytes);
+        return true;
+    }
+    match mouse.kind {
+        MouseEventKind::ScrollUp => {
+            grid.scroll(3);
+            true
+        }
+        MouseEventKind::ScrollDown => {
+            grid.scroll(-3);
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Refresh the non-selected split pane's output too (#78).
 fn refresh_split_output(snap: &mut hc::Snapshot, app: &App) {
     if let Some(split) = &app.split {
@@ -4167,6 +4290,14 @@ fn pane_at(
         return Some((FocusPane::Mod, None));
     }
     if cfg.sidebar_visible && geo.sidebar.width > 0 && inside(geo.sidebar) {
+        // Sidebar title/border click = Sidebar focus, no
+        // selection change (#287 focus route out of a
+        // full-screen program when the prefix is eaten by an
+        // outer multiplexer; terminal rows still select +
+        // focus Pane per #68).
+        if y == geo.sidebar.y {
+            return Some((FocusPane::Sidebar, None));
+        }
         // First sidebar row sits below the top border.
         // Padding shifts rows in draw; clicks use the same
         // inner offset (border + vertical padding is 0).
@@ -5739,9 +5870,9 @@ fn help_sections(
         section(
             "Pane focus (program keys)".into(),
             vec![
-                g("typing + Enter", "send a line to the terminal", &[]),
+                g("typing", "raw keys to the program (live attach); draft line in demo/fallback", &[]),
                 g("Ctrl+A/E/U/K/W", "line editing (also arrows, Home/End)", &[]),
-                g("Tab / Shift-Tab / Esc", "reserved for the program (not delivered until raw attach)", &[]),
+                g("Tab / Shift-Tab / Esc", "to the program (raw attach; keys fallback)", &[]),
                 g("Locked", "Ctrl+g: only Ctrl+g intercepted, all else reserved", &[]),
             ],
         ),
@@ -5750,7 +5881,9 @@ fn help_sections(
             vec![
                 g("[ ] / { }", "sidebar width / mod dock size", &[]),
                 g("drag separator", "resize pane (saved)", &[]),
-                g("drag text", "select + copy (OSC 52); Esc clears", &[]),
+                g("drag text", "select + copy (OSC 52); Shift+drag in attached pane; Esc clears", &[]),
+                g("click status bar", "cycle focus (route out of full-screen programs)", &[]),
+                g("wheel in pane", "program mouse, else scrollback (attached)", &[]),
             ],
         ),
         HelpSection {
@@ -5957,6 +6090,7 @@ fn draw(
     selection: Option<&Selection>,
     layout: &LayoutState,
     overlays: &mut overlay::OverlayStack,
+    attach_grid: Option<&attach::VtGrid>,
 ) {
     hitboxes.clear();
     // Zellij-style chrome: tab bar (top), connected pane frame
@@ -6192,9 +6326,22 @@ fn draw(
             } else {
                 String::new()
             };
+            // Scrollback view indicator (#287): title names
+            // how far back the wheel scrolled; any key snaps
+            // back to the live bottom.
+            let scroll_suffix = if is_selected {
+                attach_grid
+                    .map(|g| g.scrolled())
+                    .filter(|n| *n > 0)
+                    .map(|n| format!(" \u{2191}{n}"))
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
             let suffix_w = kind.map_or(0, |_| 2)
                 + display_width(demo_suffix)
-                + display_width(&read_suffix);
+                + display_width(&read_suffix)
+                + display_width(&scroll_suffix);
             let budget = (area.width as usize)
                 .saturating_sub(4)
                 .saturating_sub(suffix_w);
@@ -6216,11 +6363,38 @@ fn draw(
                     status_style(StatusKind::Error, cfg),
                 ));
             }
+            if !scroll_suffix.is_empty() {
+                title_spans.push(Span::styled(
+                    scroll_suffix,
+                    Style::default().fg(color(&cfg.palette.accent)),
+                ));
+            }
             let block = pane
                 .block_line(Line::from(title_spans), is_selected && app.focused())
                 .style(Style::default().fg(color(&cfg.palette.foreground)).bg(color(&cfg.palette.background)));
             let inner = block.inner(area);
             f.render_widget(block, area);
+            // Attached live terminal (#287, mode A): the VT
+            // grid fills the pane interior and the cursor is
+            // the program's own — no synthetic input row, no
+            // draft. Polling + draft below is the fallback
+            // (demo, attach unavailable, non-selected split).
+            if is_selected && snap.live {
+                if let Some(grid) = attach_grid {
+                    grid.render(
+                        f.buffer_mut(),
+                        inner,
+                        color(&cfg.palette.foreground),
+                        color(&cfg.palette.background),
+                    );
+                    if app.focused() {
+                        if let Some((cx, cy)) = grid.cursor(inner) {
+                            f.set_cursor_position((cx, cy));
+                        }
+                    }
+                    continue;
+                }
+            }
             // Input sits directly under the last output line
             // (#58 follow-up), selected pane only. A trailing
             // shell prompt in the output becomes the input
@@ -6364,7 +6538,7 @@ fn draw(
             (
                 mode_pill("Pane", target),
                 if snap.live {
-                    format!(" Enter send \u{00b7} {pretty} ? help ")
+                    format!(" raw keys \u{00b7} click bar focus \u{00b7} {pretty} ? ")
                 } else {
                     format!(" Enter echo (demo) \u{00b7} {pretty} ? help ")
                 },
@@ -6412,7 +6586,7 @@ fn draw(
             (
                 mode_pill("Pane", target),
                 if snap.live {
-                    format!(" Enter send · Tab/Esc program · {pretty} Tab focus · {pretty} ? help ")
+                    format!(" raw keys · Tab/Esc program · {pretty} Tab focus · click status bar focus · {pretty} ? help ")
                 } else {
                     format!(" Enter echo (demo only) · Tab/Esc program · {pretty} Tab focus · {pretty} ? help ")
                 },
@@ -6609,7 +6783,7 @@ fn snapshot(args: &Args) -> Result<(), String> {
     let mut terminal = Terminal::new(backend).map_err(|e| e.to_string())?;
     let mut hitboxes = Vec::new();
     terminal
-        .draw(|f| draw(f, &snap, &watcher, &mut hitboxes, None, &app, events_label(&snap, None), &args.cfg, None, &layout, &mut overlays))
+        .draw(|f| draw(f, &snap, &watcher, &mut hitboxes, None, &app, events_label(&snap, None), &args.cfg, None, &layout, &mut overlays, None))
         .map_err(|e| e.to_string())?;
     let buffer = terminal.backend().buffer().clone();
     let mut out = String::new();
@@ -6976,6 +7150,15 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     // terminal.send results arrive here (sent off-thread: hc may
     // wait seconds for a draft/quiet period before delivering).
     let (send_tx, send_rx) = std::sync::mpsc::channel::<String>();
+    // Raw attach (#287 mode A): selected live terminal is
+    // always attached at pane-interior size; grid + real
+    // cursor replace polling/draft for that pane. Failure
+    // records (address, reason) and falls back honestly —
+    // no retry storm for the same terminal until selection
+    // or socket changes.
+    let (attach_tx, attach_rx) = std::sync::mpsc::channel::<attach::AttachEvent>();
+    let mut attach_state: Option<(attach::AttachHandle, attach::VtGrid)> = None;
+    let mut attach_failed: Option<(String, String)> = None;
     // Async host requests (herdr.hc) + notify rate limiting.
     let mut host_requests = HostRequestDispatcher::new();
     let mut notify_limiter = NotifyLimiter::default();
@@ -7660,6 +7843,90 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     watcher.set_data(herdr_data(&snap, &app, &args));
                 }
             }
+            // Attach lifecycle (#287): drain stream events,
+            // then make the attachment match selection + pane
+            // size. Detach on selection change/demo/no pane;
+            // resize propagates to hc + grid together.
+            while let Ok(ev) = attach_rx.try_recv() {
+                match ev {
+                    attach::AttachEvent::Data(address, bytes) => {
+                        if let Some((handle, grid)) = &mut attach_state {
+                            if handle.address == address {
+                                grid.process(&bytes);
+                            }
+                        }
+                    }
+                    attach::AttachEvent::Closed(address, reason) => {
+                        let current = attach_state
+                            .as_ref()
+                            .is_some_and(|(h, _)| h.address == address);
+                        if current && reason != "detached" {
+                            attach_state = None;
+                            attach_failed = Some((address.clone(), reason.clone()));
+                            last_action = Some(format!(
+                                "attach unavailable for {address} ({reason}) \u{2014} polling + draft row"
+                            ));
+                        }
+                    }
+                }
+            }
+            {
+                let frame_size = terminal.size().unwrap_or(ratatui::layout::Size {
+                    width: 100,
+                    height: 30,
+                });
+                let frame = ratatui::layout::Rect::new(0, 0, frame_size.width, frame_size.height);
+                let inner = selected_pane_inner(frame, &args.cfg, &layout, &app, &snap);
+                let want = if snap.live {
+                    match (snap.socket.clone(), app.selected_address(&snap), inner) {
+                        (Some(socket), Some(address), Some(inner)) => {
+                            Some((socket, address, inner))
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                match want {
+                    None => {
+                        attach_state = None;
+                    }
+                    Some((socket, address, inner)) => {
+                        let stale = attach_state
+                            .as_ref()
+                            .is_some_and(|(h, _)| h.address != address);
+                        if stale {
+                            attach_state = None;
+                        }
+                        if attach_failed
+                            .as_ref()
+                            .is_some_and(|(a, _)| a != &address)
+                        {
+                            attach_failed = None;
+                        }
+                        match &mut attach_state {
+                            Some((handle, grid)) => {
+                                handle.resize(inner.width, inner.height);
+                                grid.set_size(inner.width, inner.height);
+                            }
+                            None => {
+                                if attach_failed.is_none() {
+                                    let handle = attach::spawn(
+                                        socket,
+                                        address,
+                                        inner.width,
+                                        inner.height,
+                                        attach_tx.clone(),
+                                    );
+                                    let grid =
+                                        attach::VtGrid::new(inner.width, inner.height);
+                                    attach_state = Some((handle, grid));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             terminal
                 .draw(|f| {
                     draw(
@@ -7674,6 +7941,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         selection.as_ref(),
                         &layout,
                         &mut overlays,
+                        attach_state.as_ref().map(|(_, g)| g),
                     );
                     last_frame = Some(f.buffer_mut().clone());
                 })
@@ -7700,6 +7968,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 .chain(
                     (host_requests.outstanding > 0)
                         .then_some(Duration::from_millis(25)),
+                )
+                // Attach stream bytes land on mpsc; wake at
+                // ~30 fps while attached so vim/less echo and
+                // cursor moves feel like a normal shell.
+                .chain(
+                    attach_state
+                        .is_some()
+                        .then_some(Duration::from_millis(33)),
                 )
                 .min()
                 .map(|d| d.clamp(Duration::from_millis(5), Duration::from_millis(250)))
@@ -7730,10 +8006,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     {
                         // Locked gate: ONLY Ctrl+g is
                         // intercepted (unlocks). Every other
-                        // key incl. the prefix is reserved for
-                        // the program — honestly not delivered
-                        // until raw attach, never typed into
-                        // the draft.
+                        // key incl. the prefix goes to the
+                        // program — raw bytes when attached
+                        // (#287), terminal.keys in fallback,
+                        // never typed into the draft.
                         if app.locked {
                             if chord_for_key(&key).as_ref().is_some_and(|c| {
                                 config::essential_lock_action(c).is_some()
@@ -7741,6 +8017,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 app.locked = false;
                                 last_action = Some("unlocked".into());
                                 watcher.set_data(herdr_data(&snap, &app, &args));
+                            } else if let Some((handle, grid)) = &mut attach_state {
+                                grid.reset_scroll();
+                                if let Some(bytes) = attach::key_to_bytes(
+                                    &key,
+                                    grid.application_cursor(),
+                                ) {
+                                    handle.send(bytes);
+                                }
                             } else if let Some(name) = hc_key_name(&key) {
                                 // Locked keys really go to the
                                 // program via terminal.keys —
@@ -8080,6 +8364,35 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 KeyDispatch::Fallthrough => {}
                             }
                         }
+                        // Attached Pane (#287): draft-editor and
+                        // send-prefix actions are the shell's
+                        // own keys now — deliver the original
+                        // key raw (Ctrl+A/W/U, Alt+B/F, literal
+                        // prefix) instead of editing a draft
+                        // that no longer exists on this pane.
+                        // User bindings for other actions and
+                        // the prefix table still win above.
+                        let attach_focused =
+                            app.focused() && attach_state.is_some();
+                        if attach_focused
+                            && matches!(
+                                action,
+                                Some(config::Action::Draft(_))
+                                    | Some(config::Action::SendPrefix)
+                            )
+                        {
+                            if let Some((handle, grid)) = &mut attach_state {
+                                grid.reset_scroll();
+                                if let Some(bytes) = attach::key_to_bytes(
+                                    &key,
+                                    grid.application_cursor(),
+                                ) {
+                                    handle.send(bytes);
+                                }
+                            }
+                            action = None;
+                            consumed = true;
+                        }
                         // Modifier fallthrough fix (#163 PR2):
                         // an unbound ctrl/alt/cmd chord must
                         // never run its plain key (Alt+] widen,
@@ -8105,6 +8418,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 if (chord.ctrl || chord.alt || chord.cmd)
                                     && !draft_chord
                                     && !exact_ctrl_c
+                                    && !attach_focused
                                 {
                                     consumed = true;
                                     last_action = Some(format!(
@@ -8139,14 +8453,22 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     None if app.focused() => {
                                         // No selection to copy:
                                         // Ctrl+C interrupts the
-                                        // program (recovery for a
-                                        // stuck input line).
-                                        last_action = Some(dispatch_program_keys(
-                                            &snap,
-                                            &app,
-                                            vec!["ctrl+c".into()],
-                                            &send_tx,
-                                        ));
+                                        // program — raw ETX when
+                                        // attached (#287), else
+                                        // terminal.keys recovery.
+                                        if let Some((handle, grid)) =
+                                            &mut attach_state
+                                        {
+                                            grid.reset_scroll();
+                                            handle.send(vec![3]);
+                                        } else {
+                                            last_action = Some(dispatch_program_keys(
+                                                &snap,
+                                                &app,
+                                                vec!["ctrl+c".into()],
+                                                &send_tx,
+                                            ));
+                                        }
                                         continue;
                                     }
                                     None => {
@@ -8357,8 +8679,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::SendPrefix => {
+                                    // Attached Pane converts this
+                                    // to raw bytes above; here is
+                                    // the fallback (demo/no attach).
                                     last_action = Some(format!(
-                                        "{} reserved for program — not delivered until raw attach",
+                                        "{} reserved for program — not delivered without attach",
                                         args.cfg.prefix.describe()
                                     ));
                                 }
@@ -8918,6 +9243,22 @@ report_issue_effects(&args, &snap),
                         if app.prefix_pending || consumed {
                             // Swallow the prefix key itself and
                             // any key a binding consumed.
+                        } else if attach_focused {
+                            // Raw keys (#287): every unbound key
+                            // is the program's — vim hjkl/i/Esc/
+                            // :q!, less Space/q, shell history
+                            // and completion all behave like a
+                            // normal shell. No draft, so no
+                            // concatenation ($ qq) class of bug.
+                            if let Some((handle, grid)) = &mut attach_state {
+                                grid.reset_scroll();
+                                if let Some(bytes) = attach::key_to_bytes(
+                                    &key,
+                                    grid.application_cursor(),
+                                ) {
+                                    handle.send(bytes);
+                                }
+                            }
                         } else if app.focused() {
                             match key.code {
                                 // #163: Tab/Shift-Tab/Esc belong
@@ -9367,6 +9708,27 @@ report_issue_effects(&args, &snap),
                             _ => {}
                         }
                     }
+                    // Attached pane mouse (#287): program
+                    // mouse reporting / scrollback wheel win
+                    // inside the pane; sidebar/mod/tab clicks
+                    // and Shift+drag stay local (focus route).
+                    Event::Mouse(mouse)
+                        if overlays.top_modal().is_none()
+                            && attach_mouse_forward(
+                                &mut attach_state,
+                                last_frame
+                                    .as_ref()
+                                    .map(|b| b.area)
+                                    .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30)),
+                                &args.cfg,
+                                &layout,
+                                &app,
+                                &snap,
+                                &mouse,
+                            ) =>
+                    {
+                        selection = None;
+                    }
                     Event::Mouse(mouse) => match mouse.kind {
                         // Press only records the anchor; the
                         // click-vs-drag decision is made on
@@ -9407,7 +9769,28 @@ report_issue_effects(&args, &snap),
                                     // pane (#68): it looks like
                                     // the terminal, so typing
                                     // must go to the terminal.
-                                    if args.cfg.show_tab_bar
+                                    if args.cfg.show_status_bar
+                                        && mouse.row == geo.status_bar.y
+                                    {
+                                        // Status-bar click cycles
+                                        // focus (#287): always a
+                                        // visible route out of a
+                                        // full-screen program,
+                                        // even when an outer
+                                        // multiplexer eats the
+                                        // prefix chord.
+                                        app.cycle_focus_sidebar(
+                                            true,
+                                            snap.terminals.len(),
+                                            args.cfg.sidebar_visible,
+                                            layout.mod_shown(),
+                                        );
+                                        last_action = Some(format!(
+                                            "focus {} (click status bar cycles)",
+                                            app.focus_pane.label()
+                                        ));
+                                        watcher.set_data(herdr_data(&snap, &app, &args));
+                                    } else if args.cfg.show_tab_bar
                                         && mouse.row == geo.tab_bar.y
                                         && tab_at(
                                             frame.width,
@@ -9769,7 +10152,19 @@ report_issue_effects(&args, &snap),
                         selection = None;
                         app.prefix_pending = false;
                                     app.prefix_since = None;
-                        if app.focused() {
+                        if app.focused() && attach_state.is_some() {
+                            // Attached: paste is program input,
+                            // bracketed when it asked (#287).
+                            let n = text.chars().count();
+                            if let Some((handle, grid)) = &mut attach_state {
+                                grid.reset_scroll();
+                                handle.send(attach::paste_to_bytes(
+                                    &text,
+                                    grid.bracketed_paste(),
+                                ));
+                            }
+                            last_action = Some(format!("pasted {n} chars"));
+                        } else if app.focused() {
                             let (n, truncated) = app.paste(&text);
                             last_action = Some(if truncated {
                                 format!("pasted {n} chars (truncated)")
@@ -10072,7 +10467,7 @@ mod tests {
             Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
         let mut hitboxes = Vec::new();
         term.draw(|f| {
-            draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default())
+            draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default(), None)
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -11428,7 +11823,7 @@ mod tests {
         let mut hitboxes = Vec::new();
         let cfg = config::Config::default();
         term.draw(|f| {
-            draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default())
+            draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default(), None)
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -11489,7 +11884,7 @@ mod tests {
                 Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
             let mut hitboxes = Vec::new();
             term.draw(|f| {
-                draw(f, &snap, &watcher, &mut hitboxes, None, app, "events: demo", cfg, None, layout, &mut overlay::OverlayStack::default())
+                draw(f, &snap, &watcher, &mut hitboxes, None, app, "events: demo", cfg, None, layout, &mut overlay::OverlayStack::default(), None)
             })
             .unwrap();
             let buf = term.backend().buffer();
@@ -12092,7 +12487,7 @@ mod tests {
         let mut hitboxes = Vec::new();
         term.draw(|f| draw(f, &snap, &watcher, &mut hitboxes, None, &app,
             "events: demo", &cfg, None, &layout,
-            &mut overlay::OverlayStack::default())).unwrap();
+            &mut overlay::OverlayStack::default(), None)).unwrap();
         let buf = term.backend().buffer();
         let text = (0..buf.area.height).map(|y| (0..buf.area.width)
             .map(|x| buf[(x, y)].symbol()).collect::<String>())
@@ -12347,7 +12742,7 @@ mod tests {
             Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         let mut hitboxes = Vec::new();
         term.draw(|f| {
-            draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default())
+            draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default(), None)
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -12446,6 +12841,7 @@ mod tests {
                     None,
                     &layout,
                     &mut overlay::OverlayStack::default(),
+                    None,
                 )
             })
             .unwrap();
@@ -12558,6 +12954,7 @@ mod tests {
                         None,
                         &layout,
                         &mut overlay::OverlayStack::default(),
+                        None,
                     )
                 })
                 .unwrap();
@@ -12701,7 +13098,7 @@ mod tests {
             let app = App::default();
             let layout = LayoutState::from_cfg(cfg);
             term.draw(|f| {
-                draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", cfg, None, &layout, &mut overlay::OverlayStack::default())
+                draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", cfg, None, &layout, &mut overlay::OverlayStack::default(), None)
             })
             .unwrap();
             let buf = term.backend().buffer();
@@ -12803,7 +13200,7 @@ mod tests {
             let app = App::default();
             let layout = LayoutState::from_cfg(cfg);
             term.draw(|f| {
-                draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", cfg, None, &layout, &mut overlay::OverlayStack::default())
+                draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", cfg, None, &layout, &mut overlay::OverlayStack::default(), None)
             })
             .unwrap();
             term.backend().buffer().clone()
