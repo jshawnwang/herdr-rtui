@@ -751,7 +751,7 @@ pub use loader::{
 pub const PTY_PANE_ACTION: &str = "__pty_pane_focus";
 pub use render::{
     action_at, merge_border_junctions, render, render_styled, render_styled_in_frame,
-    render_with_hitboxes, BorderStyle, Hitbox, PaneStyle,
+    render_styled_in_frame_edges, render_with_hitboxes, BorderStyle, Hitbox, PaneStyle,
 };
 
 /// A side effect a mod asked the host to perform
