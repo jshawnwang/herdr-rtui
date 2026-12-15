@@ -154,11 +154,12 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             if [ -x "${'$'}HERDR_NATIVE_DIR/libherdr-rtui.so" ]; then
               :
             else
-              herdr-rtui() {
-                echo "herdr-rtui binary is not bundled in this build yet."
-                echo "Drop an aarch64 Android build in ~/bin, or wait for the"
-                echo "slice that bundles it. Shell + BusyBox are real; see About."
-              }
+              # No herdr-rtui() function here: ash rejects hyphenated
+              # function names, and parses the whole if-compound first,
+              # so it errored even when the binary was bundled (#322).
+              echo "herdr-rtui binary is not bundled in this build yet."
+              echo "Drop an aarch64 Android build in ~/bin, or wait for the"
+              echo "slice that bundles it. Shell + BusyBox are real; see About."
             fi
             [ -f ~/.profile ] && . ~/.profile
             if [ -x "${'$'}HERDR_NATIVE_DIR/libhc.so" ]; then
