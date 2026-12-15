@@ -570,28 +570,28 @@ and copies on release via OSC 52 (`copied N chars` in the status
 bar; Ctrl+C/y re-copy a selection, Esc clears it; Shift+drag is
 your terminal's own selection fallback where OSC 52 is off).
 
-How it talks to hc, honestly: this is **read polling, not attach
-streaming**. The host polls `terminal.read {terminal, lines: 0}`
-(screen only — asking for history lines makes hc stitch
-alt-screen scrollback, ~25 s while an agent works, #74) about
-once a second for the selected terminal and submits whole
-lines with `terminal.send {terminal, text}` (off the UI thread;
-hc may wait for a person's draft or ~3 s of quiet before
-delivering, and refuses a blocked program). That matches the
-plain-mode RPCs: `terminal.send` is paste + Enter, and
-`terminal.keys` is named keys after a quiet wait — neither is
-raw keystrokes. Raw streaming exists (`terminal.attach` on a
-framed connection, DATA frames carrying terminal bytes), but
-rendering it needs a VT emulator / cell buffer, which this
-client does not have yet; that is the honest next step for a
-true attach pane, along with resize (RESIZE frames) and
-scrollback beyond what `terminal.read` returns. Until then the
-pane crops a larger-than-pane screen to its content (#74): it
-follows the tail for shells/streaming, and shows the densest
-window, dedented, for a centered agent UI (a 200x120 hc
-terminal would otherwise render as blank screen). In demo mode
-the pane shows clearly-labelled simulated output and submitted
-lines echo into it, so the interaction is testable offline.
+How it talks to hc, honestly: the selected live terminal is
+**attached** — framed `terminal.attach` at the pane-interior
+size, raw bytes both ways, rendered through a VT grid
+(`vt100` crate, MIT) with the program's own cursor. Typing is
+raw keystrokes like a normal shell: shell history/completion,
+`vim`/`less` at their cursor, Esc/`:q!`, Ctrl+C interrupt,
+resize propagates (RESIZE frames), program mouse reporting
+is forwarded (Shift+drag stays local selection), wheel
+scrolls scrollback when the program did not claim the mouse,
+and clicking the status bar cycles focus — a visible route
+out of a full-screen program even when an outer multiplexer
+eats the prefix chord. Attaching claims the terminal grid at
+pane size, so a second viewer of the same terminal shares
+that size. `terminal.read` polling (screen only, about once
+a second) still feeds the sidebar/mod data, the non-selected
+split pane, and the fallback: demo mode, attach refused/
+unavailable (status bar says why), and main-place mod layouts
+keep the labelled draft input row + `terminal.send` line
+submit, cropping a larger-than-pane screen to its content
+(#74). In demo mode the pane shows clearly-labelled simulated
+output and submitted lines echo into it, so the interaction
+is testable offline.
 
 ### Live updates
 
@@ -858,14 +858,16 @@ Verified 2026-12-11 against public master of
   bundled core, login-shell PATH; `herdr-rtui --debug` traces it.
 
 Verified live (upstream `hc` 0.1.23): `terminal.list` decoding,
-`terminal.read` polling, `terminal.send` line submit, and
-`events.subscribe` updates.
+`terminal.read` polling, `terminal.send` line submit,
+`events.subscribe` updates, and framed `terminal.attach`
+(raw keys, vim insert/resize/exit, VT grid cursor).
 
 Unverified / not claimed:
 
-- The framed `terminal.attach` stream (raw bytes + VT emulator) —
-  not implemented; the pane polls `terminal.read` and submits whole
-  lines. The adapter decodes defensively and falls back to raw JSON.
+- Attach on non-selected split panes and inside main-place mod
+  layouts (those still poll `terminal.read` + draft row); agent-TUI
+  behavior under attach beyond shell/vim/less basics. The adapter
+  decodes defensively and falls back to polling + draft.
 - Windows live-`hc` transport (named pipe / TCP unverified) — demo
   mode there. Invite expiry, non-admin peer rights.
 - Anything in the Google AI Mode proposal beyond the above
@@ -879,10 +881,7 @@ never launch) — see the install section above.
 
 ## Next steps
 
-1. **Attach streaming** — framed `terminal.attach` + a VT
-   emulator / cell buffer in the pane (raw bytes, RESIZE, true
-   keystrokes), replacing read polling.
-2. **Windows live hc** — verify a named-pipe/TCP transport so the
+1. **Windows live hc** — verify a named-pipe/TCP transport so the
    Windows build leaves demo-only mode.
 
 ## Credits / inspiration
