@@ -63,10 +63,11 @@ socket search already tries there); no env setup needed.
   gzip unzip wget ping ps kill find xargs sha256sum diff patch …`.
   Applet names dispatch by symlink to the bundled binary.
 - `herdr-rtui` is callable from the shell when CI bundled the Android
-  build (`libherdr-rtui.so`); that build is the JSON-mods
-  (`--no-default-features`) variant, same honest label as the Termux
-  prebuilt, until the QuickJS Android build is green. If a build has
-  no bundled binary, the shell says so plainly instead of faking it.
+  build (`libherdr-rtui.so`); that build now includes QuickJS
+  (default features + `bindgen` for aarch64-linux-android), so JS
+  mods run in-app — see `docs/android-js-mods.md`. The Termux
+  prebuilt keeps its honest JSON-only label. If a build has no
+  bundled binary, the shell says so plainly instead of faking it.
 - HOME is app-private files; config and mods are plain files there.
   `~/bin` is first on PATH, ready for user binaries.
 
@@ -143,5 +144,5 @@ gradle -p android assembleDebug
   storage, PTY shell terminal under hc, core surviving in the
   background, and the same binary in Termux. Device verification
   is the human step after the slice-2 PR.
-- QuickJS/JS mods in-app (JSON mods only, as labelled above).
+- JS mods in-app on a real device (QuickJS build in CI; render/input UNVERIFIED).
 - https in BusyBox `wget` with the trimmed config.
