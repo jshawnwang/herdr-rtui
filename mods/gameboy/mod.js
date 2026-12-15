@@ -148,8 +148,8 @@ function applyAttract(f) {
     // Title -> Start -> A into the puzzle, then slow
     // d-pad taps roll Libbet around the floor.
     if (f >= 120 && f < 135) { input.isPressingStart = true; return; }
-    if (f >= 300 && f < 315) { input.isPressingA = true; return; }
-    const g = f - 400;
+    if (f >= 500 && f < 515) { input.isPressingStart = true; return; }
+    const g = f - 800;
     if (g < 0) return;
     const phase = Math.floor(g / 90) % 4;
     if (g % 90 < 12) {
