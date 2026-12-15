@@ -53,6 +53,11 @@ pre button.copy{position:absolute;top:.45rem;right:.45rem;font:inherit;font-size
 .chips{display:flex;gap:.5rem;flex-wrap:wrap;margin:.8rem 0}
 .chips a{border:1px solid var(--cyan);border-radius:999px;padding:.35rem .9rem;color:var(--cyan);text-decoration:none}
 .chips a:hover{background:var(--sel)}
+.shiny{display:flex;gap:.45rem;flex-wrap:wrap;margin:.9rem 0}
+.shiny a{border:1.5px solid var(--c);border-radius:999px;padding:.3rem .8rem;color:var(--c);text-decoration:none;font-size:.92em}
+.shiny a:hover,.shiny a:focus-visible{background:var(--sel)}
+.shiny .c1{--c:#00a8cc}.shiny .c2{--c:#b58900}.shiny .c3{--c:#2e9e4f}.shiny .c4{--c:#7c5cd6}.shiny .c5{--c:#d64570}.shiny .c6{--c:#e07b24}.shiny .c7{--c:#0f9b8e}.shiny .c8{--c:#c94f4f}
+
 .dock{border-left:1px solid var(--border);background:var(--panel);padding:.8rem;display:flex;flex-direction:column;gap:.6rem;overflow:auto;min-height:0}
 .dock .dockhead{display:flex;align-items:center;gap:.5rem}
 .dock select{font:inherit;background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:.15rem .4rem;flex:1;min-width:0}
@@ -93,6 +98,16 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   <section id="home" data-pane="home" class="on">
     <h1 class="slogan">GUI 很好，<br>但我們是 CLI 派的。</h1>
     <p class="subslogan">終端機優先，mod 驅動。</p>
+    <div class="shiny">
+      <a class="c1" href="#try" data-goto="try">✦ 瀏覽器裡的真 Linux</a>
+      <a class="c2" href="#handover" data-goto="handover">⇅ 試試 handover</a>
+      <a class="c3" href="#story" data-goto="story">📱 Android app · dev</a>
+      <a class="c4" href="#mods" data-goto="mods">🎮 Game Boy mod</a>
+      <a class="c5" href="#story" data-goto="story">🤝 分享單一 pane · 有範圍·會過期·可撤銷 · 展望</a>
+      <a class="c6" href="#features" data-goto="features">⌨+🖱 鍵盤優先、滑鼠友善</a>
+      <a class="c7" href="#mods" data-goto="mods">🧩 JS mods，hot reload</a>
+      <a class="c8" href="#story" data-goto="story">🐶 Dogfood：同一個 agent、同一個 pane</a>
+    </div>
     <p>herdr-rtui 是 herdr-core 的 Ratatui 終端機用戶端：字元格、無 GPU、可透過 SSH 使用，並支援 JavaScript mods。</p>
     <div class="buttons">
       <a href="try.html">▶ 即時試用</a>
@@ -202,8 +217,12 @@ export default v_flex(
 
     <h2>展望：Android + 你的機器</h2>
     <p><strong>Android app — 已合併，目前 sideload/dev。</strong>Kotlin app（Termux 終端機函式庫、BusyBox <code>ash</code> shell、額外按鍵列、sticky 修飾鍵、Ctrl+B 面板、composer），內建本機 herdr-core 自動啟動，herdr-rtui 在手機上即時連線 — 失敗會明說，絕不默默變 demo。BusyBox shell 已在實機測試、手感對了；hc-live 實機仍 <strong>UNVERIFIED</strong>（sideload 關卡），也還沒有 Play Store 或正式 release。好奇的話從原始碼建置或關注 repo — 歡迎回饋。</p>
-    <p><strong>我們的 hc fork。</strong>內建 core 現在來自 <a href="https://github.com/jshawnwang/herdr-core">jshawnwang/herdr-core</a>，我們 fork 的 herdr-core，有 rolling dev 建置（musl aarch64 + x86_64），讓 Android 與 headless 機器快點拿到修復；適合的改動優先回上游。</p>
+    <p><strong>我們的 hc fork。</strong>內建 core 正在切換到 <a href="https://github.com/jshawnwang/herdr-core">jshawnwang/herdr-core</a>，我們 fork 的 herdr-core，有 rolling dev 建置（musl aarch64 + x86_64），讓 Android 與 headless 機器快點拿到修復；適合的改動優先回上游。</p>
     <p><strong>下一步：透過 Tailscale 連你的機器。</strong>計畫是本機 hc 新增一台 Tailscale machine — peer 匯出它的 hc、以 WhoIs allowlist 驗證身分、一次性配對碼配對 — 手機（或任何 client）連到你真正的終端機，不是副本。設計已在上游公開討論（<a href="https://github.com/herdrdev/herdr-core/issues/644">herdr-core#644</a>），prototype bridge 已存在（<a href="https://github.com/jshawnwang/herdr-rtui/pull/317">PR #317</a>，未合併），真實 tailnet 驗證待做。再遠一點：網頁 try 的 unkernel guest 或許能以 ephemeral Tailscale node 加入、撥號到你的 peer — 瀏覽器變成真正的遠端 client。很期待；試試看，告訴我們哪裡壞了。</p>
+
+    <p><strong>Dogfood 夢想：同一個 agent、同一個 pane。</strong>長遠來看，這是為了一起工作 — 人和 Muse 在同一個 agent、同一個 pane 裡，日常 dogfood。Muse 在 hc 終端機裡工作，你即時看著 — 從桌面 rtui、Android app、或網頁 unkernel — 同一個 session，透過那條 Tailscale machine route 連到。你隨時跳進來、在同一個 pane 打字；agent 卡住時，你從手機核准（herdr-cm 的 CM⇅ needs-you 收件匣、Android 通知）。Working / waiting / done 來自 hc 事件，誠實狀態，絕不靠猜畫面。我們遇到的每個摩擦都變成一個 herdr bug，立案、修好 — 在 herdr-rtui 裡面打造 herdr-rtui。今天的拼圖：Android app 已合併、rtui front door/layout 在 PR 中、hc fork dev release 已上線、fork 上的 hc-tailscale in-core 進行中（上游討論中，尚無上游 PR）、unkernel 內建 Tailscale client spike 已開始、mod JS/Android bindings 設計已立案。還沒端到端出貨 — 這正是「展望」的部分。來一起看著它發生。</p>
+
+    <p><strong>分享單一 pane（設計中、進行中 — 尚未出貨）。</strong>像分享螢幕，但有範圍、會過期、可撤銷。今天上游 hc 可以 <code>attach --observe</code> 唯讀看一個終端機，但連上 core API 就是完全控制 — 沒有範圍受限的 guest 分享。我們的 fork 計畫：把一個 pane 分享成它自己的 endpoint，guest 像加 machine 一樣加入，他的世界就是那個 pane — 在 hc server 端強制執行，絕不靠隱藏 UI。模式有唯讀與 pointer（彩色游標、ping、高亮 — 只有存在感，永遠不能打字）；control 之後再說。每位 guest 都有強制 token（長隨機、只顯示一次、只存 hash）與到期時間 — 15 分 / 1 小時 / 8 小時，預設 1 小時；過期永遠失效，線上 guest 會被切斷並告知誠實原因，隨時可撤銷，稽核不含秘密。路徑：先 local，再 LAN（per-share TLS、指紋綁定 invite/QR，intranet/離線友善），Tailscale scoped grant 之後；純 LAN token-only 與 tailscale-only 都被否決。多個分享彼此隔離 — endpoint、token、到期各自獨立 — 與 hc-tailscale 共用存取基礎，但 pairing code 不是 share token。實作正在開始；slice 合併時會更新這裡。</p>
     <footer>herdr-rtui · Apache-2.0 · <a href="https://herdr.dev/">herdr-core</a> 的前端（Apache-2.0）· 以 Ratatui + QuickJS 建置 · 邊框靈感來自 <a href="https://zellij.dev/">Zellij</a> · 靈感亦來自同事兼好友的 <a href="https://github.com/treeleaves30760/pairmux">pairmux</a> · 麻糬（太太的 Muse）檢查 · 想法與 self-review 迴圈，謝謝 <a href="https://gemini.google.com/">Gemini</a> · <a href="https://github.com/jshawnwang/herdr-rtui/issues">回報問題</a></footer>
   </section>
   </main>

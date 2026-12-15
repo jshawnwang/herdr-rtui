@@ -30,14 +30,17 @@ import java.nio.file.Files
 /**
  * herdr-rtui for Android: a thin modern layer around the same
  * herdr-rtui. This activity owns touch, keyboard, tabs and theme only;
- * spaces/status/mods stay in herdr-rtui itself (later slices wire the
- * Pane and Inbox tabs to it). Slice 1 proves the shell: BusyBox ash in
- * a PTY, extra keys, sticky modifiers, Ctrl-B shortcut panel, composer.
- * Slice 2 (#309) bundles a local hc (herdr-core, libhc.so) and
- * auto-starts it with a BusyBox ash shell terminal on launch, so
- * herdr-rtui connects live to the local core instead of demo. If hc
- * cannot start, the reason is shown in the status chip and in
- * ~/hc-status.txt — never a silent demo.
+ * spaces/status/mods stay in herdr-rtui itself. Slice 1 proves the
+ * shell: BusyBox ash in a PTY, extra keys, sticky modifiers, Ctrl-B
+ * shortcut panel, composer. Slice 2 (#309) bundles a local hc
+ * (herdr-core, libhc.so) and auto-starts it with a BusyBox ash shell
+ * terminal on launch. Slice 3: the app runs herdr-rtui itself — the
+ * default/front-door tab is a herdr-rtui session in this terminal
+ * surface, live against the bundled local hc; Shell stays a tab.
+ * If hc or rtui cannot start, the reason is shown in the status chip
+ * and the rtui session falls back to a shell — never a silent demo
+ * or a placeholder presented as live. Inbox stays a labelled
+ * placeholder until a later slice wires it to real state.
  */
 class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
 
@@ -65,8 +68,10 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
     private lateinit var composerRow: LinearLayout
     private lateinit var composerInput: EditText
     private lateinit var inboxView: View
-    private lateinit var paneView: View
     private lateinit var shellView: View
+    // Session indices: 0 = herdr-rtui (front door), 1 = shell.
+    private var rtuiSession = -1
+    private var shellSession = -1
     private val tabButtons = mutableListOf<Button>()
 
     private val sessions = mutableListOf<TerminalSession>()
@@ -88,9 +93,13 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         super.onCreate(savedInstanceState)
         bootstrapFiles()
         setContentView(buildLayout())
-        newSession()
         startLocalHc()
-        selectTab(2) // Shell first in slice 1; Inbox becomes home later.
+        // Front door: herdr-rtui live against local hc. Its session
+        // waits for the hc socket, then execs rtui (shell fallback
+        // with the reason if either fails). Shell stays a tab.
+        rtuiSession = newRtuiSession()
+        shellSession = newSession()
+        selectTab(1) // herdr-rtui first; Inbox is a labelled placeholder.
     }
 
     override fun onDestroy() {
@@ -144,6 +153,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             }
         }
         writeHcConfig()
+        writeRtuiConfig()
 
         // Managed profile, rewritten each launch; user edits go in ~/.profile.
         File(homeDir, ".profile.herdr").writeText(
@@ -229,6 +239,34 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         }
     }
 
+    /**
+     * Managed Android layout profile for herdr-rtui, first write
+     * only (or while it still carries our marker): portrait
+     * single-pane full-width — sidebar starts hidden as a drawer
+     * (`prefix+b` / status-bar ◀ toggles it), compact click bar,
+     * accordion space fold. Same binary/config/mods; a user-edited
+     * settings.json (marker removed) is left alone. Responsive
+     * auto|android|desktop selection inside rtui is a follow-up.
+     */
+    private fun writeRtuiConfig() {
+        val configDir = File(homeDir, ".config/herdr-rtui").apply { mkdirs() }
+        val config = File(configDir, "settings.json")
+        val marker = "herdr-rtui Android layer"
+        val existing = runCatching { config.readText() }.getOrNull()
+        if (existing != null && !existing.contains(marker)) return
+        runCatching {
+            config.writeText(
+                "{\n" +
+                    "  \"_comment\": \"Managed by $marker: Android layout profile. " +
+                    "Remove this line to own this file.\",\n" +
+                    "  \"show_sidebar\": false,\n" +
+                    "  \"click_bar\": \"compact\",\n" +
+                    "  \"space_fold\": \"accordion\"\n" +
+                    "}\n"
+            )
+        }
+    }
+
     private fun runHc(args: List<String>): Pair<Boolean, String> {
         val core = hc ?: return false to "hc binary not bundled"
         return try {
@@ -298,7 +336,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         runOnUiThread { if (::statusChip.isInitialized) updateStatus() }
     }
 
-    private fun newSession() {
+    private fun newSession(): Int {
         val shellPath = busybox?.absolutePath ?: "/system/bin/sh"
         val session = TerminalSession(
             shellPath,
@@ -309,8 +347,46 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             this
         )
         sessions.add(session)
-        sessionNames.add(if (sessions.size == 1) "shell" else "shell ${sessions.size}")
+        val shells = sessionNames.count { it.startsWith("shell") }
+        sessionNames.add(if (shells == 0) "shell" else "shell ${shells + 1}")
         attachSession(sessions.lastIndex)
+        return sessions.lastIndex
+    }
+
+    /**
+     * The front-door session: wait briefly for the local hc socket
+     * (auto-start runs async), then exec the bundled herdr-rtui in
+     * this PTY with the same env as the shell (HC_BIN/HC_SOCKET,
+     * HOME config/mods). If rtui is not bundled, exits, or hc never
+     * appears, print the reason and fall back to an interactive
+     * shell in the same session — visible, never silent demo.
+     */
+    private fun newRtuiSession(): Int {
+        val shellPath = busybox?.absolutePath ?: "/system/bin/sh"
+        val script = if (herdrRtui != null) {
+            "echo 'herdr-rtui: starting local hc…';" +
+            " i=0; while [ ! -S \$HC_SOCKET ] && [ \$i -lt 10 ]; do" +
+            " sleep 1; i=\$((i+1)); done;" +
+            " [ -S \$HC_SOCKET ] || echo 'herdr-rtui: hc socket not up yet, rtui will retry/auto-launch';" +
+            " herdr-rtui; rc=\$?;" +
+            " echo 'herdr-rtui exited. Shell fallback - type herdr-rtui to retry.';" +
+            " [ -f ~/hc-status.txt ] && cat ~/hc-status.txt; exec sh -i"
+        } else {
+            "echo 'herdr-rtui binary is not bundled in this build.';" +
+            " echo 'Shell fallback. See About in the Inbox tab.'; exec sh -i"
+        }
+        val session = TerminalSession(
+            shellPath,
+            homeDir.absolutePath,
+            arrayOf("sh", "-c", script),
+            shellEnv(),
+            2000,
+            this
+        )
+        sessions.add(session)
+        sessionNames.add("herdr-rtui")
+        attachSession(sessions.lastIndex)
+        return sessions.lastIndex
     }
 
     private fun attachSession(index: Int) {
@@ -395,13 +471,8 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             "Inbox — needs-you list (later slice)",
             "Approvals, blocked and done terminals as cards, sorted needs-you " +
                 "first, rendered by this layer from herdr-rtui state. Not wired " +
-                "in slice 1; nothing here is live data."
-        )
-        paneView = placeholder(
-            "Pane — same herdr-rtui, full screen (later slice)",
-            "The Pane tab will run the same herdr-rtui binary in this terminal " +
-                "surface, with the shortcut panel and composer around it.\n\n" +
-                aboutText()
+                "yet; nothing here is live data. The herdr-rtui tab is the " +
+                "live front door.\n\n" + aboutText()
         )
         shellView = buildShellView()
 
@@ -411,7 +482,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
             )
         }
-        for (view in listOf(inboxView, paneView, shellView)) {
+        for (view in listOf(inboxView, shellView)) {
             view.layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.MATCH_PARENT
@@ -422,7 +493,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
 
         // Bottom tabs.
         val tabs = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf("Inbox", "Pane", "Shell").forEachIndexed { index, label ->
+        listOf("Inbox", "herdr-rtui", "Shell").forEachIndexed { index, label ->
             val tab = button(label) { selectTab(index) }
             tab.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             tabButtons.add(tab)
@@ -583,13 +654,19 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
     }
 
     private fun selectTab(index: Int) {
+        // Inbox is a labelled placeholder; herdr-rtui and Shell share
+        // the one terminal surface (extra keys, Ctrl-B panel and
+        // composer work with both), attaching their own session.
         inboxView.visibility = if (index == 0) View.VISIBLE else View.GONE
-        paneView.visibility = if (index == 1) View.VISIBLE else View.GONE
-        shellView.visibility = if (index == 2) View.VISIBLE else View.GONE
+        shellView.visibility = if (index == 0) View.GONE else View.VISIBLE
         tabButtons.forEachIndexed { i, tab ->
             tab.setTextColor(if (i == index) accent else muted)
         }
-        if (index == 2) terminalView.requestFocus()
+        when (index) {
+            1 -> if (rtuiSession >= 0) attachSession(rtuiSession)
+            2 -> if (shellSession >= 0) attachSession(shellSession)
+        }
+        if (index != 0) terminalView.requestFocus()
     }
 
     // ---- input ----------------------------------------------------------
