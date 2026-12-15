@@ -611,10 +611,19 @@ def check_links():
         for t in targets:
             if t.startswith(("http://", "https://", "mailto:", "data:")):
                 continue
+            # Query strings (try.html?distro=alpine) name the same
+            # local file; the distro value must be one try.html
+            # actually preselects.
+            path, _, query = t.partition("?")
+            if query.startswith("distro=") and \
+                    query.removeprefix("distro=") not in \
+                    ("busybox", "alpine", "debian"):
+                broken.append(f"{rel} -> {t} (unknown distro)")
+                continue
             # docs/*.html are copied to the Pages site root, so
             # assets/... resolves against the repo root there.
-            if not ((ROOT / rel).parent / t).exists() \
-                    and not (ROOT / t).exists():
+            if not ((ROOT / rel).parent / path).exists() \
+                    and not (ROOT / path).exists():
                 broken.append(f"{rel} -> {t}")
     report("PASS" if not broken else "FAIL", "docs/local-links",
            "; ".join(sorted(set(broken))[:8]) if broken
