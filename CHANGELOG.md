@@ -60,6 +60,7 @@
 - Try-page Debian first-boot flakiness + status honesty (#229): boot setup copying `herdr-rtui`/`hc` into `/tmp/bin` now retries up to 5 times with each attempt visible in the terminal (first Debian launch could hit transient `cp`/`chmod` Input/output errors, leaving `hc: Permission denied`; a fresh retry passed — root cause not established, persistent failure still ends in `HC FAILED`). The page status no longer claims `REAL hc` immediately after spawn: it shows a neutral "waiting for boot check" until the shell reports `Shell ready` (hc live), and an explicit failure status if it reports `HC FAILED`. (Pages/dev only.)
 
 ### Changed
+- Mainpage story space gains a looking-forward section (EN/繁中): Android app merged/sideload status with hc-live-on-device UNVERIFIED, hc fork rolling dev builds, Tailscale machine-route plan (upstream design + unmerged prototype) and unkernel+Tailscale web idea — honest merged/dev/unverified labels, no APK/Play Store claim.
 - Borderless outer edges + icon/color status (refs #314):
   far-left/right edges flush, dividers stay handles; status
   word where it fits, `✓` done, blocked ≠ error, demo labelled.
@@ -83,8 +84,7 @@
 ## 0.2.9 — 2026-12-14
 
 ### Added
-- `gameboy/` gallery entry hosted in-repo (RECIPE + preview + generated main.js layout, sync drift check) (#329).
-- `gameboy` shell matches herdr-app mod pattern: theme tokens, header + chip, div-chip joypad (#329).
+- `gameboy` shell matches herdr-app mod pattern: theme tokens, header + chip, div-chip joypad (#326).
 - `gameboy` now installs in both herdr-app (`herdr-app check` 0.1.21 passed, GUI unverified) and herdr-rtui: upstream-shaped shell, right dock (#292).
 - Vendored herdr-shell headless runtime (#193): herdr-app's herdr-shell is now vendored as a headless patch stack (`vendor/herdr-shell`, pinned in `UPSTREAM.toml`) with a daily sync canary, a forbidden-deps guard (no GPUI/wgpu/Wayland/X11/font-kit/Cranelift in the graph), a vendor size budget, headless runtime seams, a Ratatui adapter for the vendored semantic seam, and an async core in the `herdr-shell-headless` proof binary (relative imports, props, `cx.spawn`/`timer`/`sleep`). This is upstream-alignment groundwork toward sharing the mod runtime with herdr-app; the shipped TUI still runs mods on ratatui-shell, so there is no user-visible behavior change from this item alone.
 - Upstream sync automation (#193): the daily `upstream-sync` workflow now opens one updating sync PR when vendored herdr-shell drift is clean (patch stack applies; forbidden-deps guard, workspace check, headless tests, vendor size budget pass), and files/updates one drift issue when it is broken. Pin advances only inside that PR for human merge after the full matrix; bot diff allowlisted to `vendor/herdr-shell/**` + `Cargo.lock`, never workflow files. `scripts/upstream-sync-apply.sh` + fixture tests; canary remains read-only detection.
@@ -112,7 +112,7 @@
 - Bundled herdr-core (#127): release/dev archives (Linux, macOS) and npm installs now include a pinned, unmodified herdr-core binary beside herdr-rtui, so a plain first run is real with no separate install and no network. herdr-core is Apache-2.0; its LICENSE + THIRD-PARTY-NOTICES ship in licenses/herdr-core/ with version + SHA-256 matching the upstream manifest. A user-installed hc/herdr-core still wins. Windows/Android archives remain notify-only (no verified transport/upstream target).
 
 ### Fixed
-- `gameboy` screen now paints in herdr-app GUI: sized container + pixel coords (check-passed was not GUI-visible) (#329).
+- `gameboy` screen now paints in herdr-app GUI: sized container + pixel coords (check-passed was not GUI-visible) (#326).
 - Windows full-matrix tests (#187): the Termux path test is gated to Unix (Termux `/data/data/...` paths are not absolute on Windows), the auto-launch shell test uses a platform-absolute `$SHELL` (a drive-letter path on Windows, where `/bin/fish` and drive-relative paths correctly fall back to `sh`), and the LLRT `path.join`/`dirname` assertions normalize separators (Node win32 backslashes on Windows, POSIX slashes elsewhere). Test-only; runtime behavior and the #103 relative-SHELL protection are unchanged.
 - `readFile` regular files only (#107, partial): a FIFO, device, socket or other non-regular file is now rejected before opening instead of blocking the host (a FIFO with no writer hung `readFile`); directories keep their error. Other #107 items remain open.
 - Numeric config clamp before cast (#106): `sidebar_width` and `main_split` are clamped in u64 before casting to u16, so values above 65535 no longer wrap (e.g. 65556 no longer becomes 20); a non-numeric `sidebar_width` now reports a config error instead of being silently ignored.
