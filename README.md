@@ -76,8 +76,15 @@ per-space identity colors (deterministic hue per space,
 `○` idle/demo, `✓` done, `×` error, `?` unknown — icon + color
 everywhere, plus the status word where there is room;
 `"icons": "ascii"` for fonts without the shapes),
-a default **[ Report issue ]** button in the tab bar (`[report]`
-below 100 columns; plus
+mouse-clickable chrome symbols in accent colour, no brackets
+(tab `+`/`×`, pane-header top-right `|` split beside, `-` split
+below, `↗` maximize, `×` close — splits act on the clicked pane —
+status-bar `≡` menu / `?` help / `r` refresh / `◆` mod picker /
+`◀` sidebar, CM opens the menu; hover names the action +
+shortcut, quit is menu-only, `"click_bar": "compact"|"off"` or
+`--click-bar` trims/removes them, compact is automatic under
+80 columns), a default **Report issue** button in the tab bar
+(`report` below 100 columns; plus
 `Ctrl+B i` and `--report-issue` diagnostics + prefilled issue
 URL, no mod to load), and 35 bundled mods (34 runnable + the converter fixture; start
 from the tiny `example-button` / `example-toggle` /
@@ -575,7 +582,8 @@ the sidebar scrolls the spaces/machines list when it is too
 long (title shows `↑`/`↓`); `"space_fold": "accordion"` in
 settings.json keeps only the active space expanded (default
 `"manual"`; fold state is session-only, never saved).
-Mouse: click mod buttons; left-drag selects text clamped to
+Mouse: click the coloured chrome symbols (above) or mod
+buttons; left-drag selects text clamped to
 the pane it started in (never over a neighboring split pane)
 and copies on release via OSC 52 (`copied N chars` in the status
 bar; Ctrl+C/y re-copy a selection, Esc clears it; Shift+drag is
@@ -674,7 +682,8 @@ path; docked at startup — without it no mod pane shows, and a
 merely discovered installed mod does not auto-open; herdr-app-home mods are import-only, never auto-run — #132), `mod_sizes` (per-mod dock size saved by resize),
 `session`/`socket` for hc, `sidebar_width`, `prefix`,
 `border_style`/`padding` (below), `space_fold`
-(`"manual"` default / `"accordion"`, above), and
+(`"manual"` default / `"accordion"`, above), `click_bar`
+(`"full"` default / `"compact"` / `"off"`, above), and
 `hotkeys` enable/disable/remap (below). `keys.json` bindings
 whose command has an rtui equivalent dispatch live
 (`agent.next/prev/select`, `tab.next/prev/select`,
@@ -712,7 +721,7 @@ many horizontal cells inside pane borders if you want air.
 key in `settings.json`, colors as tokens); it and the other
 rtui-only keys (`layout`, `mod`, `session`, `socket`,
 `sidebar_width`, `prefix`, `hotkeys`, `padding`, `show_tab_bar`,
-`show_status_bar`, `space_fold`) are extensions in the
+`show_status_bar`, `space_fold`, `click_bar`) are extensions in the
 same file/format — see the audit table in the user guide.
 
 Not applied (recognized, reported): fonts/font sizes, sounds,

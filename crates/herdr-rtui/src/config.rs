@@ -46,7 +46,8 @@
 //! settings keys (`mod`, `layout`, `session`, `socket`,
 //! `sidebar_width`, `border_style`, `padding`, `show_tab_bar`,
 //! `show_status_bar`, `show_sidebar`, `auto_launch_hc`,
-//! `hc_path`, `icons`, `space_color`, `space_fold`,
+//! `hc_path`, `icons`, `click_bar`, `space_color`,
+//! `space_fold`,
 //! `space_colors`, `hotkeys`
 //! enable/disable/remap). Unknown keys
 //! are ignored and reported, never fatal; malformed files are
@@ -209,6 +210,9 @@ pub enum Action {
     /// Open the TUI mod picker overlay (#175, core
     /// `prefix+m`): switch mods without restart.
     ModPicker,
+    /// Open the click-bar menu (#301 M1 chrome,
+    /// `prefix+=`): same actions as the clickable bar.
+    Menu,
     /// Full-screen zoom toggle (prefix+z): view state only.
     ZoomToggle,
     /// Force full redraw/repaint (prefix+ctrl+r).
@@ -232,6 +236,11 @@ pub enum Action {
     /// Close split pane, else tab (legacy `prefix+x`, #97).
     /// The terminal itself keeps running in hc.
     CloseTab,
+    /// Close the whole tab only (#301 M1 chrome), never
+    /// just the split pane. Terminals keep running in hc.
+    CloseTabOnly,
+    /// Close/unload the current mod (#301 M1 chrome).
+    CloseMod,
     /// Split vertical (legacy `prefix+v`): new terminal beside
     /// the current one, both visible, new one focused.
     SplitVertical,
@@ -388,6 +397,7 @@ impl Action {
             Action::ReloadConfig => "reload_config".into(),
             Action::ReportIssue => "report_issue".into(),
             Action::ModPicker => "mod_picker".into(),
+            Action::Menu => "menu".into(),
             Action::ZoomToggle => "zoom_toggle".into(),
             Action::Redraw => "redraw".into(),
             Action::LayoutSwitch(None) => "layout_switch".into(),
@@ -398,6 +408,8 @@ impl Action {
             Action::TabPrev => "tab_prev".into(),
             Action::TabSelect(i) => format!("tab_select:{}", i + 1),
             Action::CloseTab => "close_tab".into(),
+            Action::CloseTabOnly => "close_tab_only".into(),
+            Action::CloseMod => "close_mod".into(),
             Action::SplitVertical => "split_vertical".into(),
             Action::SplitHorizontal => "split_horizontal".into(),
             Action::SpaceNext => "space_next".into(),
@@ -445,6 +457,7 @@ pub fn action_for_command(cmd: &str) -> Action {
         "reload_config" | "reload" => Action::ReloadConfig,
         "report_issue" | "report.issue" => Action::ReportIssue,
         "mod_picker" | "mod.picker" | "mods.picker" => Action::ModPicker,
+        "menu" | "app.menu" => Action::Menu,
         "zoom_toggle" | "zoom.toggle" => Action::ZoomToggle,
         "redraw" => Action::Redraw,
         // Upstream `layout.switch` (#194): no arg cycles,
@@ -466,6 +479,8 @@ pub fn action_for_command(cmd: &str) -> Action {
             .map(|i| Action::TabSelect(i - 1))
             .unwrap_or_else(|| Action::Unsupported(cmd.into())),
         "close_tab" | "tab.close" | "close_pane" | "pane.close" => Action::CloseTab,
+        "close_tab_only" | "tab.close_only" => Action::CloseTabOnly,
+        "close_mod" | "mod.close" => Action::CloseMod,
         "split_vertical" | "split.vertical" | "pane.split_vertical" | "pane.split" => {
             Action::SplitVertical
         }
@@ -597,6 +612,7 @@ pub const CORE_PREFIX_SPECS: &[&str] = &[
     "prefix+9", "prefix+x", "prefix+shift+x", "prefix+v",
     "prefix+-", "prefix+i", "prefix+shift+r", "prefix+m",
     "prefix+shift+l", "prefix+z", "prefix+r", "prefix+ctrl+r",
+    "prefix+=",
 ];
 
 /// Settings remap/disable value for a chord, accepting every
@@ -685,6 +701,9 @@ pub fn builtin_prefix_action(
         // the sidebar stays select-machine; only the prefix
         // sequence is claimed here.
         "m" if !chord.shift => Some(Action::ModPicker),
+        // #301 M1 chrome: prefix+= opens the same menu as
+        // the clickable bar (shift+= is `+`, not claimed).
+        "=" if !chord.shift => Some(Action::Menu),
         "z" if !chord.shift => Some(Action::ZoomToggle),
         // #194: prefix+L switches layout (upstream
         // ctrl-shift-l -> layout.switch; plain Ctrl+L stays
@@ -1387,6 +1406,36 @@ impl SpaceFold {
     }
 }
 
+/// Clickable chrome bar (settings `click_bar`, rtui
+/// extension, #301): `full` (default) shows every click
+/// target, `compact` shows fewer, `off` hides the bar.
+/// Keyboard paths (`prefix+=` menu) work in every mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClickBar {
+    #[default]
+    Full,
+    Compact,
+    Off,
+}
+
+impl ClickBar {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "full" => Some(Self::Full),
+            "compact" => Some(Self::Compact),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Compact => "compact",
+            Self::Off => "off",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub app_home: PathBuf,
@@ -1427,6 +1476,9 @@ pub struct Config {
     pub show_status_bar: bool,
     /// Chrome status-symbol set (rtui extension). Default unicode.
     pub icons: IconSet,
+    /// Clickable chrome bar mode (rtui extension, #301).
+    /// Default full; see `ClickBar`.
+    pub click_bar: ClickBar,
     /// Per-space identity color (rtui extension): true = auto
     /// (deterministic hue per space name), false = off.
     pub space_color: bool,
@@ -1523,6 +1575,7 @@ impl Default for Config {
             show_tab_bar: true,
             show_status_bar: true,
             icons: IconSet::Unicode,
+            click_bar: ClickBar::Full,
             space_fold: SpaceFold::Manual,
             space_color: true,
             space_colors: BTreeMap::new(),
@@ -1567,6 +1620,7 @@ pub struct Overrides {
     pub show_status_bar: Option<bool>,
     pub show_sidebar: Option<bool>,
     pub icons: Option<String>,
+    pub click_bar: Option<String>,
     pub space_color: Option<String>,
     pub auto_launch_hc: Option<bool>,
     pub hc_path: Option<PathBuf>,
@@ -1659,7 +1713,7 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
 const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
-    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "space_color", "space_colors", "space_fold", "which_key", "which_key_delay_ms", "main_split", "mod_sizes",
+    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "which_key_delay_ms", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "overlay_windows",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
@@ -2589,6 +2643,9 @@ impl Config {
         if let Some(i) = &over.icons {
             self.set_icons(i, "cli");
         }
+        if let Some(c) = &over.click_bar {
+            self.set_click_bar(c, "cli");
+        }
         if let Some(v) = &over.space_color {
             self.set_space_color(v, "cli");
         }
@@ -2696,6 +2753,26 @@ impl Config {
                 self.space_fold = SpaceFold::Manual;
                 self.report.errors.push(format!(
                     "invalid space_fold {value:?} (manual|accordion); falling back to manual"
+                ));
+            }
+        }
+    }
+
+    /// `click_bar`: full|compact|off clickable chrome bar
+    /// (#301). Invalid values are reported and fall back
+    /// to full, never fatal.
+    fn set_click_bar(&mut self, value: &str, source: &str) {
+        match ClickBar::parse(value) {
+            Some(c) => {
+                self.click_bar = c;
+                self.report
+                    .applied
+                    .push(format!("click_bar={} ({source})", c.name()));
+            }
+            None => {
+                self.click_bar = ClickBar::Full;
+                self.report.errors.push(format!(
+                    "invalid click_bar {value:?} (full|compact|off); falling back to full"
                 ));
             }
         }
@@ -3062,6 +3139,18 @@ impl Config {
                     self.space_fold = SpaceFold::Manual;
                     self.report.errors.push(
                         "space_fold must be a string (manual|accordion); falling back to manual"
+                            .into(),
+                    );
+                }
+            }
+        }
+        if let Some(v) = settings.get("click_bar") {
+            match v.as_str() {
+                Some(c) => self.set_click_bar(c, "settings"),
+                None => {
+                    self.click_bar = ClickBar::Full;
+                    self.report.errors.push(
+                        "click_bar must be a string (full|compact|off); falling back to full"
                             .into(),
                     );
                 }
@@ -3866,13 +3955,14 @@ impl Config {
             self.layout_name.as_deref().unwrap_or("-")
         );
         let _ = writeln!(out, 
-            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} space_fold {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
+            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} click_bar {} space_fold {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
             self.border_style.name(),
             self.padding,
             self.show_tab_bar,
             self.show_status_bar,
             self.sidebar_visible,
             self.icons.name(),
+            self.click_bar.name(),
             self.space_fold.name(),
             if self.space_color { "auto" } else { "off" },
             self.sidebar_width,
@@ -4286,6 +4376,76 @@ mod tests {
         let cfg = Config::load(&over);
         assert_eq!(cfg.space_fold, SpaceFold::Manual);
         assert!(cfg.report.errors.iter().any(|e| e.contains("space_fold")));
+    }
+
+    #[test]
+    fn click_bar_config_settings_cli_and_fallback() {
+        // #301: default full; settings compact applied and
+        // reported; CLI wins; invalid/non-string fall back.
+        assert_eq!(Config::default().click_bar, ClickBar::Full);
+        let app = tmp("clickbar-app");
+        let rtui = tmp("clickbar-rtui");
+        write(&rtui.join("settings.json"), r#"{"click_bar":"compact"}"#);
+        let over = Overrides {
+            app_home: Some(app.clone()),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        };
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.click_bar, ClickBar::Compact);
+        assert!(cfg.report.applied.iter().any(|a| a.contains("click_bar=compact")));
+        assert!(!cfg.report.unknown.contains(&"click_bar".to_string()));
+        assert!(cfg.report_text().contains("click_bar compact"));
+        // CLI wins over settings.
+        let cfg = Config::load(&Overrides {
+            click_bar: Some("off".into()),
+            ..over.clone()
+        });
+        assert_eq!(cfg.click_bar, ClickBar::Off);
+        assert!(cfg.report.applied.iter().any(|a| a.contains("click_bar=off (cli)")));
+        // Invalid: reported, falls back to full.
+        write(&rtui.join("settings.json"), r#"{"click_bar":"wide"}"#);
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.click_bar, ClickBar::Full);
+        assert!(
+            cfg.report.errors.iter().any(|e| e.contains("click_bar")),
+            "{:?}",
+            cfg.report.errors
+        );
+        // Non-string: same fallback.
+        write(&rtui.join("settings.json"), r#"{"click_bar":true}"#);
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.click_bar, ClickBar::Full);
+        assert!(cfg.report.errors.iter().any(|e| e.contains("click_bar")));
+    }
+
+    #[test]
+    fn menu_close_actions_and_builtin_prefix_301() {
+        // #301 M1 chrome actions: command spellings + names;
+        // existing close_tab mapping is unchanged.
+        assert_eq!(action_for_command("menu"), Action::Menu);
+        assert_eq!(action_for_command("app.menu"), Action::Menu);
+        assert_eq!(action_for_command("close_tab_only"), Action::CloseTabOnly);
+        assert_eq!(action_for_command("tab.close_only"), Action::CloseTabOnly);
+        assert_eq!(action_for_command("close_mod"), Action::CloseMod);
+        assert_eq!(action_for_command("mod.close"), Action::CloseMod);
+        assert_eq!(action_for_command("close_tab"), Action::CloseTab);
+        assert_eq!(action_for_command("tab.close"), Action::CloseTab);
+        assert_eq!(action_for_command("close_pane"), Action::CloseTab);
+        assert_eq!(Action::Menu.name(), "menu");
+        assert_eq!(Action::CloseTabOnly.name(), "close_tab_only");
+        assert_eq!(Action::CloseMod.name(), "close_mod");
+        // Built-in prefix+= (no shift) opens the menu;
+        // prefix++ (shift+=) is not claimed.
+        let none = BTreeMap::new();
+        assert_eq!(
+            builtin_prefix_action(&parse_chord("prefix+=").unwrap(), true, &none),
+            Some(Action::Menu)
+        );
+        assert_eq!(
+            builtin_prefix_action(&parse_chord("prefix+shift+=").unwrap(), true, &none),
+            None
+        );
     }
 
     #[test]

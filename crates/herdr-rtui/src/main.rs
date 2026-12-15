@@ -180,6 +180,11 @@ CONFIG:
                     ● ○ ! × ?) or ascii (* o ! x ?) for
                     fonts without the shapes; or "icons"
                     in settings.json
+  --click-bar <m>   mouse-clickable chrome symbols: full
+                    (default), compact (refresh/zoom move
+                    into the ≡ menu; also automatic under
+                    80 cols), or off (keyboard only); or
+                    "click_bar" in settings.json
   --space-color <m> per-space identity color: auto (default,
                     deterministic hue per space name) or off;
                     or "space_color" / "space_colors"
@@ -232,7 +237,11 @@ keys.json scopes global/terminal/mod:/layout:/prefix are
 real, unknown sections ignored+reported; hr ships no
 chord defaults. --check prints the effective key table.
 Mouse click focuses a pane / selects a terminal / clicks mod
-buttons; left-drag selects text
+buttons; coloured chrome symbols are clickable (tab + / ×,
+pane-header | split beside, - split below, maximize, × close,
+status ≡ menu / ? help / r refresh / mod / sidebar, CM menu;
+hover names the action + shortcut, --click-bar compact|off);
+left-drag selects text
 and copies on release (OSC 52), Ctrl+C/y re-copy a selection,
 Esc clears it. Shift+drag uses your terminal's own selection
 where supported. Drag a pane separator to resize (sidebar /
@@ -624,6 +633,11 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--icons" => {
                 a.overrides.icons =
                     Some(it.next().ok_or("--icons needs unicode or ascii")?);
+            }
+            "--click-bar" => {
+                a.overrides.click_bar = Some(
+                    it.next().ok_or("--click-bar needs full, compact or off")?,
+                );
             }
             "--space-color" => {
                 a.overrides.space_color =
@@ -1419,6 +1433,30 @@ fn switch_mod(
     Ok(entry.name.clone())
 }
 
+/// M1 mouse-clickable chrome target (refs #301). One kind
+/// per visible symbol; pane kinds carry the terminal index
+/// of the pane they sit on, so split/zoom/close act on the
+/// clicked pane, never only the focused one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChromeKind {
+    NewTab,
+    CloseTab(usize),
+    SplitBeside(usize),
+    SplitBelow(usize),
+    ZoomPane(usize),
+    ClosePane(usize),
+    ToggleSidebar,
+    ModPicker,
+    CloseMod,
+    Menu,
+    Help,
+    Refresh,
+    Cm,
+    ReportIssue,
+    /// Menu-only (refs #301: quit is never a bar symbol).
+    Quit,
+}
+
 #[derive(Debug)]
 struct App {
     /// Real tabs (#97), default one `main` tab. The fields
@@ -1475,6 +1513,15 @@ struct App {
     /// Mod picker overlay (#175): Some while open (modal,
     /// like help). None = closed.
     picker: Option<ModPicker>,
+    /// M1 chrome menu (refs #301): Some(selected row) while
+    /// the ≡ menu is open (modal, like picker/help).
+    menu: Option<usize>,
+    /// Chrome symbol under the pointer (refs #301): hover
+    /// highlight + status-bar hint. None = not hovering.
+    hover_chrome: Option<ChromeKind>,
+    /// Chrome symbol pressed but not yet released: fires
+    /// only on same-target release, brighter while held.
+    pressed_chrome: Option<ChromeKind>,
     /// #163 flags: prefix one-shot pending, and locked
     /// (only Ctrl+g intercepted; every other key incl. the
     /// prefix is reserved for the program until raw attach).
@@ -1507,6 +1554,9 @@ impl Default for App {
             help: None,
             help_scroll: 0,
             picker: None,
+            menu: None,
+            hover_chrome: None,
+            pressed_chrome: None,
             prefix_pending: false,
             prefix_since: None,
             zoom: None,
@@ -5748,8 +5798,8 @@ fn tab_at(width: u16, app: &App, right_len: usize, x: u16) -> Option<usize> {
 /// can file it with diagnostics in one click. Same action as
 /// built-in `prefix+i` / `--report-issue`: copy the prefilled
 /// issue URL + open it; nothing is sent automatically.
-const REPORT_ISSUE_BUTTON: &str = "[ Report issue ]";
-const REPORT_ISSUE_BUTTON_COMPACT: &str = "[report]";
+const REPORT_ISSUE_BUTTON: &str = "Report issue";
+const REPORT_ISSUE_BUTTON_COMPACT: &str = "report";
 
 /// Full button on wide terminals, compact below 100 cols so
 /// tabs keep their space; same click target either way.
@@ -5826,6 +5876,7 @@ fn draw_tab_bar(
     snap: &hc::Snapshot,
     cfg: &config::Config,
     app: &App,
+    layout: &LayoutState,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -5889,6 +5940,20 @@ fn draw_tab_bar(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(chrome)),
         area,
     );
+    // M1 chrome (refs #301): tab close ×, new tab +, and
+    // report-issue hover/press styling, stamped over the
+    // bar. Colour marks them clickable; no brackets.
+    let targets: Vec<ChromeTarget> = chrome_targets(f.area(), cfg, app, snap, layout)
+        .into_iter()
+        .filter(|t| {
+            t.y == area.y
+                && matches!(
+                    t.kind,
+                    ChromeKind::NewTab | ChromeKind::CloseTab(_) | ChromeKind::ReportIssue
+                )
+        })
+        .collect();
+    stamp_chrome(f, &targets, app, cfg, chrome);
 }
 
 /// Row for the input line inside the output pane: directly
@@ -6315,6 +6380,516 @@ fn split_refusal(
     None
 }
 
+/// One visible M1 chrome symbol (refs #301): a single
+/// cell (report-issue text is wider), its label + shortcut
+/// hint for hover, and whether it can act right now.
+/// Computed once from the same geometry draw uses, shared
+/// by draw and mouse hit-testing so they never disagree.
+#[derive(Debug, Clone)]
+struct ChromeTarget {
+    kind: ChromeKind,
+    x: u16,
+    y: u16,
+    w: u16,
+    glyph: &'static str,
+    label: String,
+    hint: String,
+    enabled: bool,
+}
+
+/// Compact chrome: configured, or forced by a narrow frame
+/// (refresh/zoom drop into the ≡ menu, refs #301).
+fn chrome_compact(cfg: &config::Config, width: u16) -> bool {
+    cfg.click_bar == config::ClickBar::Compact || width < 80
+}
+
+fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -> &'static str {
+    let ascii = cfg.icons == config::IconSet::Ascii;
+    match kind {
+        ChromeKind::NewTab => "+",
+        ChromeKind::CloseTab(_)
+        | ChromeKind::ClosePane(_)
+        | ChromeKind::CloseMod => {
+            if ascii { "x" } else { "\u{00d7}" }
+        }
+        ChromeKind::SplitBeside(_) => "|",
+        ChromeKind::SplitBelow(_) => "-",
+        ChromeKind::ZoomPane(_) => {
+            if ascii { "^" } else { "\u{2197}" }
+        }
+        ChromeKind::ToggleSidebar => match (ascii, sidebar_visible) {
+            (true, true) => "<",
+            (true, false) => ">",
+            (false, true) => "\u{25c0}",
+            (false, false) => "\u{25b6}",
+        },
+        ChromeKind::ModPicker => {
+            if ascii { "M" } else { "\u{25c6}" }
+        }
+        ChromeKind::Menu => {
+            if ascii { "=" } else { "\u{2261}" }
+        }
+        ChromeKind::Help => "?",
+        // Coloured letter, not a rare glyph (refs #301).
+        ChromeKind::Refresh => "r",
+        ChromeKind::Cm | ChromeKind::ReportIssue | ChromeKind::Quit => "",
+    }
+}
+
+fn chrome_targets(
+    frame: ratatui::layout::Rect,
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+) -> Vec<ChromeTarget> {
+    if cfg.click_bar == config::ClickBar::Off || frame.width < 40 || frame.height < 5 {
+        return Vec::new();
+    }
+    let compact = chrome_compact(cfg, frame.width);
+    let prefix = prefix_label(&cfg.prefix);
+    let geo = match app.zoom {
+        Some(z) => zoomed_geometry(frame, cfg, layout, z),
+        None => pane_geometry(frame, cfg, layout),
+    };
+    let bordered = cfg.border_style.border_type().is_some();
+    let mut out: Vec<ChromeTarget> = Vec::new();
+    macro_rules! push {
+        ($kind:expr, $x:expr, $y:expr, $label:expr, $hint:expr, $enabled:expr $(,)?) => {{
+            let kind: ChromeKind = $kind;
+            out.push(ChromeTarget {
+                kind,
+                x: $x,
+                y: $y,
+                w: 1,
+                glyph: chrome_glyph(kind, cfg, cfg.sidebar_visible),
+                label: $label.to_string(),
+                hint: $hint,
+                enabled: $enabled,
+            });
+        }};
+    }
+    // Tab bar: tab close × inside each tab, + after the
+    // last visible tab, report-issue text at the right.
+    if cfg.show_tab_bar && app.zoom.is_none() {
+        let right_len = tab_bar_right_len(frame.width, snap, cfg);
+        let regions = tab_regions(frame.width, app, right_len);
+        for (x0, x1, i) in &regions {
+            if x1.saturating_sub(*x0) >= 6 {
+                push!(
+                    ChromeKind::CloseTab(*i),
+                    x1 - 2,
+                    geo.tab_bar.y,
+                    "close tab",
+                    if app.tabs.len() > 1 {
+                        format!("{prefix} x closes pane/tab")
+                    } else {
+                        "last tab \u{2014} cannot close".into()
+                    },
+                    app.tabs.len() > 1,
+                );
+            }
+        }
+        if let Some((_, x1, _)) = regions.last() {
+            let x = x1 + 1;
+            if (x as usize) < frame.width.saturating_sub(right_len as u16) as usize {
+                push!(
+                    ChromeKind::NewTab,
+                    x,
+                    geo.tab_bar.y,
+                    "new tab",
+                    format!("{prefix} c"),
+                    true,
+                );
+            }
+        }
+        if let Some((a, b)) = report_issue_button_region(frame.width, snap, cfg) {
+            push!(
+                ChromeKind::ReportIssue,
+                a,
+                geo.tab_bar.y,
+                "report issue",
+                format!("{prefix} i"),
+                true,
+            );
+            if let Some(t) = out.last_mut() {
+                t.w = b - a;
+                t.glyph = report_issue_button(frame.width);
+            }
+        }
+    }
+    // Terminal pane headers, top-right, flush to the pane's
+    // right edge (borderless outer edge, refs #314):
+    // split beside |, split below -, maximize, close ×.
+    // Both splits are direct buttons (refs #301), acting
+    // on this pane; never dimmed for pane count, only for
+    // an honest split refusal (size / outside tree).
+    if let Some(output) = geo.output {
+        let panes: Vec<(usize, ratatui::layout::Rect)> =
+            match visible_panes(app, snap, output, bordered) {
+                Some(p) => p,
+                None => snap
+                    .terminals
+                    .get(app.selected)
+                    .map(|_| vec![(app.selected, output)])
+                    .unwrap_or_default(),
+            };
+        for (idx, area) in panes {
+            if area.width < 12 || area.height < 3 {
+                continue;
+            }
+            let right = area.x + area.width - 1;
+            let y = area.y;
+            let address = snap
+                .terminals
+                .get(idx)
+                .map(|t| t.address.clone())
+                .unwrap_or_default();
+            let close_enabled = app
+                .split
+                .as_ref()
+                .is_some_and(|t| t.contains(&address))
+                || app.tabs.len() > 1;
+            push!(
+                ChromeKind::ClosePane(idx),
+                right,
+                y,
+                "close pane",
+                if close_enabled {
+                    format!("{prefix} x (terminal keeps running)")
+                } else {
+                    "last pane of last tab \u{2014} cannot close".into()
+                },
+                close_enabled,
+            );
+            let mut x = right.saturating_sub(2);
+            if !compact && area.width >= 18 {
+                push!(
+                    ChromeKind::ZoomPane(idx),
+                    x,
+                    y,
+                    if app.zoom.is_some() { "unmaximize pane" } else { "maximize pane" },
+                    format!("{prefix} z"),
+                    true,
+                );
+                x = x.saturating_sub(2);
+            }
+            for (kind, dir, label, key) in [
+                (ChromeKind::SplitBelow(idx), SplitDir::Horizontal, "split below", "-"),
+                (ChromeKind::SplitBeside(idx), SplitDir::Vertical, "split beside", "v"),
+            ] {
+                let refusal = split_refusal(app, &address, dir, geo.output, bordered, &prefix);
+                push!(
+                    kind,
+                    x,
+                    y,
+                    label,
+                    refusal.clone().unwrap_or_else(|| format!("{prefix} {key}")),
+                    refusal.is_none(),
+                );
+                x = x.saturating_sub(2);
+            }
+        }
+    }
+    // Mod pane header top-right: picker + close mod.
+    if geo.main.width >= 12 && geo.main.height >= 3 && layout.mod_shown() {
+        let right = geo.main.x + geo.main.width - 1;
+        push!(
+            ChromeKind::CloseMod,
+            right,
+            geo.main.y,
+            "close mod",
+            format!("{prefix} m \u{2192} None"),
+            true,
+        );
+        if !compact {
+            push!(
+                ChromeKind::ModPicker,
+                right.saturating_sub(2),
+                geo.main.y,
+                "mod picker",
+                format!("{prefix} m"),
+                true,
+            );
+        }
+    }
+    // Status bar right: ≡ ? (compact) plus refresh, mod
+    // picker, sidebar toggle in full; CM slot stays last.
+    if cfg.show_status_bar && geo.status_bar.width >= 40 {
+        let kinds: &[ChromeKind] = if compact {
+            &[ChromeKind::Menu, ChromeKind::Help]
+        } else {
+            &[
+                ChromeKind::Menu,
+                ChromeKind::Help,
+                ChromeKind::Refresh,
+                ChromeKind::ModPicker,
+                ChromeKind::ToggleSidebar,
+            ]
+        };
+        let cm_x = geo.status_bar.x + geo.status_bar.width - 3;
+        for (i, kind) in kinds.iter().enumerate() {
+            let x = cm_x - ((kinds.len() - i) as u16) * 2;
+            let (label, hint) = match kind {
+                ChromeKind::Menu => ("menu", format!("{prefix} =")),
+                ChromeKind::Help => ("help", format!("{prefix} ?")),
+                ChromeKind::Refresh => ("refresh", format!("{prefix} r")),
+                ChromeKind::ModPicker => ("mod picker", format!("{prefix} m")),
+                ChromeKind::ToggleSidebar => (
+                    if cfg.sidebar_visible { "hide sidebar" } else { "show sidebar" },
+                    format!("{prefix} b"),
+                ),
+                _ => ("", String::new()),
+            };
+            push!(*kind, x, geo.status_bar.y, label, hint, true);
+        }
+        out.push(ChromeTarget {
+            kind: ChromeKind::Cm,
+            x: cm_x,
+            y: geo.status_bar.y,
+            w: 3,
+            glyph: "",
+            label: "herdr-cm".into(),
+            hint: "click opens menu".into(),
+            enabled: true,
+        });
+    }
+    out
+}
+
+fn chrome_at(
+    frame: ratatui::layout::Rect,
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+    x: u16,
+    y: u16,
+) -> Option<ChromeTarget> {
+    chrome_targets(frame, cfg, app, snap, layout)
+        .into_iter()
+        .rev()
+        .find(|t| y == t.y && x >= t.x && x < t.x + t.w)
+}
+
+/// Cells the status-bar chrome icons + CM slot reserve, so
+/// status segments never slide under them (refs #301).
+fn status_chrome_reserve(cfg: &config::Config, width: u16) -> usize {
+    if cfg.click_bar == config::ClickBar::Off || width < 40 {
+        4
+    } else if chrome_compact(cfg, width) {
+        4 + 4
+    } else {
+        4 + 10
+    }
+}
+
+/// ≡ menu rows (refs #301): less-used actions one click
+/// away, refresh/zoom always here (they drop off the bar
+/// when compact), quit menu-only. Disabled rows stay
+/// visible and dim with the honest reason in the hint.
+fn menu_items(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+) -> Vec<(String, String, ChromeKind, bool)> {
+    let prefix = prefix_label(&cfg.prefix);
+    let sel = app.selected;
+    let address = app.selected_address(snap).unwrap_or_default();
+    let bordered = cfg.border_style.border_type().is_some();
+    let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
+    let geo = pane_geometry(frame, cfg, layout);
+    let split_hint = |dir: SplitDir, key: &str| {
+        split_refusal(app, &address, dir, geo.output, bordered, &prefix)
+            .map(|r| (r, false))
+            .unwrap_or_else(|| (format!("{prefix} {key}"), true))
+    };
+    let (beside_hint, beside_ok) = split_hint(SplitDir::Vertical, "v");
+    let (below_hint, below_ok) = split_hint(SplitDir::Horizontal, "-");
+    let close_pane_ok = app.split.as_ref().is_some_and(|t| t.contains(&address))
+        || app.tabs.len() > 1;
+    vec![
+        ("new tab".into(), format!("{prefix} c"), ChromeKind::NewTab, true),
+        ("split beside".into(), beside_hint, ChromeKind::SplitBeside(sel), beside_ok),
+        ("split below".into(), below_hint, ChromeKind::SplitBelow(sel), below_ok),
+        (
+            if app.zoom.is_some() { "unmaximize pane".into() } else { "maximize pane".into() },
+            format!("{prefix} z"),
+            ChromeKind::ZoomPane(sel),
+            true,
+        ),
+        (
+            "close pane".into(),
+            if close_pane_ok {
+                format!("{prefix} x")
+            } else {
+                "last pane of last tab".into()
+            },
+            ChromeKind::ClosePane(sel),
+            close_pane_ok,
+        ),
+        (
+            "close tab".into(),
+            if app.tabs.len() > 1 {
+                "tab \u{00d7}".into()
+            } else {
+                "last tab".into()
+            },
+            ChromeKind::CloseTab(app.active_tab),
+            app.tabs.len() > 1,
+        ),
+        (
+            if cfg.sidebar_visible { "hide sidebar".into() } else { "show sidebar".into() },
+            format!("{prefix} b"),
+            ChromeKind::ToggleSidebar,
+            true,
+        ),
+        ("mod picker".into(), format!("{prefix} m"), ChromeKind::ModPicker, true),
+        (
+            "close mod".into(),
+            if layout.mod_shown() {
+                format!("{prefix} m \u{2192} None")
+            } else {
+                "no mod shown".into()
+            },
+            ChromeKind::CloseMod,
+            layout.mod_shown(),
+        ),
+        ("refresh".into(), format!("{prefix} r"), ChromeKind::Refresh, true),
+        ("help".into(), format!("{prefix} ?"), ChromeKind::Help, true),
+        ("report issue".into(), format!("{prefix} i"), ChromeKind::ReportIssue, true),
+        ("quit".into(), format!("{prefix} q"), ChromeKind::Quit, true),
+    ]
+}
+
+fn menu_rect(frame: ratatui::layout::Rect, row_count: usize) -> ratatui::layout::Rect {
+    let width = 36.min(frame.width.saturating_sub(2)).max(16);
+    let height = ((row_count + 2) as u16).min(frame.height.saturating_sub(1)).max(3);
+    ratatui::layout::Rect {
+        x: frame.x + frame.width.saturating_sub(width + 1),
+        y: frame.y + 1,
+        width,
+        height,
+    }
+}
+
+/// Stamp chrome symbols into the frame buffer (refs
+/// #301): vivid accent at rest, hover background, brighter
+/// press, dim disabled, close × red on hover only. Called
+/// after border-junction merging for pane headers so the
+/// merge cannot rewrite the glyphs.
+fn stamp_chrome(
+    f: &mut Frame,
+    targets: &[ChromeTarget],
+    app: &App,
+    cfg: &config::Config,
+    bg: Color,
+) {
+    let accent = color(&cfg.palette.accent);
+    for t in targets {
+        if t.glyph.is_empty() {
+            continue;
+        }
+        let hover = app.hover_chrome == Some(t.kind);
+        let pressed = app.pressed_chrome == Some(t.kind);
+        let is_close = matches!(
+            t.kind,
+            ChromeKind::CloseTab(_) | ChromeKind::ClosePane(_) | ChromeKind::CloseMod
+        );
+        let style = if !t.enabled {
+            Style::default().fg(color(&cfg.palette.dim)).bg(bg)
+        } else if pressed {
+            Style::default()
+                .fg(fg_on(accent))
+                .bg(accent)
+                .add_modifier(Modifier::BOLD)
+        } else if hover {
+            Style::default()
+                .fg(if is_close {
+                    status_style(StatusKind::Error, cfg).fg.unwrap_or(accent)
+                } else {
+                    accent
+                })
+                .bg(color(&cfg.palette.selection))
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(accent).bg(bg).add_modifier(Modifier::BOLD)
+        };
+        let buf = f.buffer_mut();
+        for (i, ch) in t.glyph.chars().enumerate() {
+            let x = t.x + i as u16;
+            if x < buf.area.x + buf.area.width && t.y < buf.area.y + buf.area.height {
+                let cell = &mut buf[(x, t.y)];
+                cell.set_char(ch);
+                cell.set_style(style);
+            }
+        }
+    }
+}
+
+/// ≡ menu overlay (refs #301), anchored top-right under
+/// the tab bar. Rows: glyph, label, shortcut hint right;
+/// disabled rows dim. Drawn above panes, below help/picker.
+fn draw_menu(
+    f: &mut Frame,
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+) {
+    let Some(sel) = app.menu else { return };
+    let items = menu_items(cfg, app, snap, layout);
+    let rect = menu_rect(f.area(), items.len());
+    if rect.width < 16 || rect.height < 3 {
+        return;
+    }
+    let accent = color(&cfg.palette.accent);
+    let dim = Style::default().fg(color(&cfg.palette.dim));
+    let sel_style = Style::default()
+        .fg(accent)
+        .bg(color(&cfg.palette.selection))
+        .add_modifier(Modifier::BOLD);
+    let inner_w = rect.width.saturating_sub(2) as usize;
+    let lines: Vec<Line> = items
+        .iter()
+        .enumerate()
+        .map(|(i, (label, hint, kind, enabled))| {
+            let glyph = chrome_glyph(*kind, cfg, cfg.sidebar_visible);
+            let left = format!(" {glyph} {label}");
+            let hint = ellipsize(hint, inner_w.saturating_sub(display_width(&left) + 2));
+            let pad = inner_w
+                .saturating_sub(display_width(&left) + display_width(&hint) + 1);
+            let style = if !enabled {
+                dim
+            } else if i == sel {
+                sel_style
+            } else {
+                Style::default().fg(color(&cfg.palette.foreground))
+            };
+            Line::from(vec![
+                Span::styled(left, style),
+                Span::styled(" ".repeat(pad), style),
+                Span::styled(format!("{hint} "), if i == sel && *enabled { sel_style } else { dim }),
+            ])
+        })
+        .collect();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(accent))
+        .title(format!(
+            " {} menu ",
+            chrome_glyph(ChromeKind::Menu, cfg, cfg.sidebar_visible)
+        ))
+        .style(
+            Style::default()
+                .fg(color(&cfg.palette.foreground))
+                .bg(color(&cfg.palette.chrome)),
+        );
+    f.render_widget(Clear, rect);
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
 /// Status-bar segments in draw order: (text, style kind)
 /// with kind 0 = mode pill, 1 = normal, 2 = dim detail.
 /// Idle order is mode · hints · count · detail. When there
@@ -6599,6 +7174,9 @@ fn help_sections(
                 ),
                 g("Shift+r", "reload config", &[
                     e("prefix+shift+r", "Shift+r", "reload config", "reload_config"),
+                ]),
+                g("=", "menu (same actions as clickable chrome)", &[
+                    e("prefix+=", "=", "menu", "menu"),
                 ]),
                 g("b", "hide/show the sidebar", &[
                     e("prefix+b", "b", "hide/show the sidebar", "toggle_sidebar"),
@@ -6904,7 +7482,7 @@ fn draw(
         None => pane_geometry(f.area(), cfg, layout),
     };
     if cfg.show_tab_bar && app.zoom.is_none() {
-        draw_tab_bar(f, geo.tab_bar, snap, cfg, app);
+        draw_tab_bar(f, geo.tab_bar, snap, cfg, app, layout);
     }
     let pane_area = geo.pane_area;
     let cols = [geo.sidebar, geo.main];
@@ -7199,11 +7777,23 @@ fn draw(
                 + display_width(demo_suffix)
                 + display_width(&read_suffix)
                 + display_width(&scroll_suffix);
+            // Reserve the top-right chrome icons (refs
+            // #301: | - maximize ×, compact drops maximize)
+            // so title/status never run under them.
+            let chrome_w = if cfg.click_bar == config::ClickBar::Off || area.width < 12 {
+                0
+            } else if chrome_compact(cfg, f.area().width) || area.width < 18 {
+                6
+            } else {
+                8
+            };
             let show_word = kind.is_some()
-                && display_width(label) + suffix_w + word_w + 4 <= area.width as usize;
+                && display_width(label) + suffix_w + word_w + 4 + chrome_w
+                    <= area.width as usize;
             let suffix_w = suffix_w + if show_word { word_w } else { 0 };
             let budget = (area.width as usize)
                 .saturating_sub(4)
+                .saturating_sub(chrome_w)
                 .saturating_sub(suffix_w);
             let mut title_spans = vec![Span::raw(ellipsize(label, budget))];
             if let Some(kind) = kind {
@@ -7378,6 +7968,28 @@ fn draw(
         }
     }
 
+    // M1 pane/mod header icons (refs #301), stamped after
+    // junction merging + dock tees so neither rewrites
+    // them: split beside |, split below -, maximize,
+    // close × at each pane's top-right, flush to the edge.
+    {
+        let targets: Vec<ChromeTarget> = chrome_targets(f.area(), cfg, app, snap, layout)
+            .into_iter()
+            .filter(|t| {
+                matches!(
+                    t.kind,
+                    ChromeKind::SplitBeside(_)
+                        | ChromeKind::SplitBelow(_)
+                        | ChromeKind::ZoomPane(_)
+                        | ChromeKind::ClosePane(_)
+                        | ChromeKind::CloseMod
+                        | ChromeKind::ModPicker
+                )
+            })
+            .collect();
+        stamp_chrome(f, &targets, app, cfg, color(&cfg.palette.background));
+    }
+
     if cfg.show_status_bar {
         // Bottom status/help bar (#163): Focus pill first
         // (Pane/Sidebar/Mod/Overlay, upstream naming), or
@@ -7388,7 +8000,10 @@ fn draw(
         let pretty = prefix_label(&cfg.prefix);
         // Short hint variants below 100 cols so hints + count
         // fit whole at 60/80 instead of truncating mid-chord.
-        let narrow = geo.status_bar.width < 100;
+        // M1 chrome icons (#301) take 10 more cells in full
+        // mode, so short hints run to 110 there.
+        let narrow = geo.status_bar.width
+            < if cfg.click_bar == config::ClickBar::Full { 110 } else { 100 };
         // Typing target named persistently in the pill, not
         // only in transient "sent to …" feedback.
         let target = snap
@@ -7408,7 +8023,11 @@ fn draw(
         } else if app.focused() && narrow {
             (
                 mode_pill("Pane", target),
-                if snap.live {
+                if geo.status_bar.width < 70 {
+                    // 60-col bar + chrome icons (#301):
+                    // pill + short hints + count fit whole.
+                    format!(" {pretty} ? help ")
+                } else if snap.live {
                     format!(" raw keys \u{00b7} click bar focus \u{00b7} {pretty} ? ")
                 } else {
                     format!(" Enter echo (demo) \u{00b7} {pretty} ? help ")
@@ -7479,6 +8098,16 @@ fn draw(
                     )
                 },
             )
+        };
+        // Hover hint (refs #301): the chrome symbol under
+        // the pointer names itself + its shortcut here.
+        let hints = match app.hover_chrome.and_then(|kind| {
+            chrome_targets(f.area(), cfg, app, snap, layout)
+                .into_iter()
+                .find(|t| t.kind == kind)
+        }) {
+            Some(t) => format!(" {} \u{00b7} {} ", t.label, t.hint),
+            None => hints,
         };
         let timers = if layout.mod_shown() && watcher.timer_count() > 0 {
             format!(" · timers {}", watcher.timer_count())
@@ -7569,7 +8198,8 @@ fn draw(
         let line = Line::from(
             fit_status_segments(
                 status_line_segments(mode, hints, count, detail, status_seg, last_action.is_some()),
-                (geo.status_bar.width as usize).saturating_sub(4),
+                (geo.status_bar.width as usize)
+                    .saturating_sub(status_chrome_reserve(cfg, geo.status_bar.width)),
             )
                 .into_iter()
                 .map(|(text, kind)| {
@@ -7612,8 +8242,42 @@ fn draw(
                 .style(Style::default().bg(chrome)),
                 slot,
             );
+            // CM hover/press (refs #301): the slot itself
+            // is a target (click opens the menu).
+            if app.hover_chrome == Some(ChromeKind::Cm)
+                || app.pressed_chrome == Some(ChromeKind::Cm)
+            {
+                let bg = if app.pressed_chrome == Some(ChromeKind::Cm) {
+                    color(&cfg.palette.accent)
+                } else {
+                    color(&cfg.palette.selection)
+                };
+                for dx in 0..3 {
+                    f.buffer_mut()[(slot.x + dx, slot.y)].set_bg(bg);
+                }
+            }
         }
+        // Status-bar chrome icons (refs #301): ≡ ? r ◆ ◀
+        // left of the CM slot, colour = clickable.
+        let targets: Vec<ChromeTarget> = chrome_targets(f.area(), cfg, app, snap, layout)
+            .into_iter()
+            .filter(|t| {
+                t.y == geo.status_bar.y
+                    && matches!(
+                        t.kind,
+                        ChromeKind::Menu
+                            | ChromeKind::Help
+                            | ChromeKind::Refresh
+                            | ChromeKind::ModPicker
+                            | ChromeKind::ToggleSidebar
+                    )
+            })
+            .collect();
+        stamp_chrome(f, &targets, app, cfg, chrome);
     }
+    // ≡ menu (refs #301) above panes/bars, below
+    // help/picker (mutually exclusive in practice).
+    draw_menu(f, cfg, app, snap, layout);
     if let Some(sel) = selection.filter(|s| s.is_drag()) {
         highlight_selection(f.buffer_mut(), sel);
     }
@@ -8091,6 +8755,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     // seeded above from config + manifest (#195), persisted
     // on release / keypress.
     let mut resize_drag: Option<ResizeDrag> = None;
+    // M1 chrome clicks (refs #301) queue the same Action
+    // the keyboard would dispatch; the loop feeds them
+    // through the one dispatch match next iteration, so
+    // mouse and keys can never drift apart.
+    let mut pending_actions: std::collections::VecDeque<config::Action> =
+        std::collections::VecDeque::new();
     // Last rendered frame, captured in the draw closure, for
     // selection text extraction (see copy_selection).
     let mut last_frame: Option<ratatui::buffer::Buffer> = None;
@@ -8217,6 +8887,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         macro_rules! open_picker {
             () => {{
                 app.help = None;
+                app.menu = None;
                 let entries = config::picker_mods(
                     config::exe_dir().as_deref(),
                     &args.cfg.rtui_home,
@@ -8407,6 +9078,93 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     $why,
                     prefix_label(&args.cfg.prefix)
                 ));
+                watcher.set_data(herdr_data(&snap, &app, &args));
+            }};
+        }
+        // Execute an M1 chrome click (refs #301): select
+        // the clicked pane/tab first where the action is
+        // pane-addressed (split beside/below act on THAT
+        // pane), then queue the keyboard Action.
+        macro_rules! chrome_execute {
+            ($kind:expr) => {{
+                let kind: ChromeKind = $kind;
+                match kind {
+                    ChromeKind::NewTab => {
+                        pending_actions.push_back(config::Action::NewTab)
+                    }
+                    ChromeKind::CloseTab(i) => {
+                        if app.switch_tab(i, &snap) {
+                            refresh_output(&mut snap, app.selected);
+                            refresh_split_output(&mut snap, &app);
+                        }
+                        pending_actions
+                            .push_back(config::Action::CloseTabOnly);
+                    }
+                    ChromeKind::SplitBeside(i) => {
+                        app.selected = i;
+                        app.sidebar_scroll = None;
+                        app.focus_pane = FocusPane::Pane;
+                        pending_actions
+                            .push_back(config::Action::SplitVertical);
+                    }
+                    ChromeKind::SplitBelow(i) => {
+                        app.selected = i;
+                        app.sidebar_scroll = None;
+                        app.focus_pane = FocusPane::Pane;
+                        pending_actions
+                            .push_back(config::Action::SplitHorizontal);
+                    }
+                    ChromeKind::ZoomPane(i) => {
+                        app.selected = i;
+                        app.sidebar_scroll = None;
+                        app.focus_pane = FocusPane::Pane;
+                        pending_actions
+                            .push_back(config::Action::ZoomToggle);
+                    }
+                    ChromeKind::ClosePane(i) => {
+                        app.selected = i;
+                        app.sidebar_scroll = None;
+                        app.focus_pane = FocusPane::Pane;
+                        pending_actions
+                            .push_back(config::Action::CloseTab);
+                    }
+                    ChromeKind::ToggleSidebar => pending_actions
+                        .push_back(config::Action::ToggleSidebar),
+                    ChromeKind::ModPicker => {
+                        app.menu = None;
+                        pending_actions
+                            .push_back(config::Action::ModPicker);
+                    }
+                    ChromeKind::CloseMod => {
+                        pending_actions
+                            .push_back(config::Action::CloseMod)
+                    }
+                    ChromeKind::Menu | ChromeKind::Cm => {
+                        app.help = None;
+                        app.picker = None;
+                        app.menu = if app.menu.is_some() {
+                            None
+                        } else {
+                            Some(0)
+                        };
+                        last_action = Some(if app.menu.is_some() {
+                            "menu: j/k move, Enter run, Esc close".into()
+                        } else {
+                            "menu closed".into()
+                        });
+                    }
+                    ChromeKind::Help => {
+                        app.menu = None;
+                        pending_actions.push_back(config::Action::Help);
+                    }
+                    ChromeKind::Refresh => pending_actions
+                        .push_back(config::Action::Refresh),
+                    ChromeKind::ReportIssue => pending_actions
+                        .push_back(config::Action::ReportIssue),
+                    ChromeKind::Quit => {
+                        pending_actions.push_back(config::Action::Quit)
+                    }
+                }
                 watcher.set_data(herdr_data(&snap, &app, &args));
             }};
         }
@@ -8883,8 +9641,21 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 .min()
                 .map(|d| d.clamp(Duration::from_millis(5), Duration::from_millis(250)))
                 .unwrap_or(Duration::from_millis(250));
-            if event::poll(poll_timeout).map_err(|e| e.to_string())? {
-                let ev = event::read().map_err(|e| e.to_string())?;
+            // Queued chrome actions (refs #301) run next
+            // iteration through the same dispatch as keys,
+            // via a synthetic F13 the key arm recognises.
+            let synthetic = !pending_actions.is_empty();
+            if synthetic
+                || event::poll(poll_timeout).map_err(|e| e.to_string())?
+            {
+                let ev = if synthetic {
+                    Event::Key(crossterm::event::KeyEvent::new(
+                        KeyCode::F(13),
+                        KeyModifiers::NONE,
+                    ))
+                } else {
+                    event::read().map_err(|e| e.to_string())?
+                };
                 // Any human key / click acknowledges CM⇅.
                 match &ev {
                     Event::Key(k)
@@ -8939,6 +9710,48 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     vec![name],
                                     &send_tx,
                                 ));
+                            }
+                            continue;
+                        }
+                        // ≡ menu is modal (refs #301): j/k
+                        // move, Enter runs the row's action
+                        // (queued like a chrome click), Esc/q
+                        // closes; nothing reaches the panes.
+                        if app.menu.is_some() {
+                            let items =
+                                menu_items(&args.cfg, &app, &snap, &layout);
+                            match key.code {
+                                KeyCode::Esc | KeyCode::Char('q') => {
+                                    app.menu = None;
+                                    last_action =
+                                        Some("menu closed".into());
+                                }
+                                KeyCode::Down | KeyCode::Char('j') => {
+                                    if let Some(sel) = &mut app.menu {
+                                        *sel = (*sel + 1)
+                                            .min(items.len().saturating_sub(1));
+                                    }
+                                }
+                                KeyCode::Up | KeyCode::Char('k') => {
+                                    if let Some(sel) = &mut app.menu {
+                                        *sel = sel.saturating_sub(1);
+                                    }
+                                }
+                                KeyCode::Enter => {
+                                    let sel = app.menu.take().unwrap_or(0);
+                                    if let Some((label, hint, kind, enabled)) =
+                                        items.get(sel).cloned()
+                                    {
+                                        if enabled {
+                                            chrome_execute!(kind);
+                                        } else {
+                                            last_action = Some(format!(
+                                                "{label}: {hint}"
+                                            ));
+                                        }
+                                    }
+                                }
+                                _ => {}
                             }
                             continue;
                         }
@@ -9188,6 +10001,19 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         let mut quit = false;
                         let mut consumed = false;
                         let mut action = None;
+                        // Synthetic F13 = queued chrome
+                        // action (refs #301); a real F13
+                        // with an empty queue falls through
+                        // to normal binding lookup.
+                        if key.code == KeyCode::F(13)
+                            && !pending_actions.is_empty()
+                        {
+                            action = pending_actions.pop_front();
+                            consumed = true;
+                            selection = None;
+                            app.prefix_pending = false;
+                            app.prefix_since = None;
+                        }
                         // A closed mod's hotkeys do not fire
                         // (#195); place=none mods stay enabled.
                         let (mod_bindings, _) = if layout.mod_dock == ModDock::Hidden {
@@ -9195,7 +10021,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         } else {
                             args.cfg.resolve_mod_hotkeys(&watcher.hotkeys)
                         };
-                        if let Some(chord) = chord_for_key(&key) {
+                        if action.is_none() {
+                          if let Some(chord) = chord_for_key(&key) {
                             // #163 precedence: user keys.json
                             // > core prefix table > mod.
                             let loaded_mod = mod_short_name(&watcher.path);
@@ -9266,6 +10093,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 }
                                 KeyDispatch::Fallthrough => {}
                             }
+                          }
                         }
                         // Attached Pane (#287): draft-editor and
                         // send-prefix actions are the shell's
@@ -9656,6 +10484,64 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     last_action = Some(if app.zoom.is_some() {
                                         format!("zoom {} \u{2014} {} z back", app.focus_pane.label(), prefix_label(&args.cfg.prefix))
                                     } else { "zoom off".into() });
+                                }
+                                config::Action::Menu => {
+                                    // ≡ menu (refs #301):
+                                    // prefix+= toggles it,
+                                    // same as clicking ≡ / CM.
+                                    app.help = None;
+                                    app.picker = None;
+                                    app.menu = if app.menu.is_some() {
+                                        None
+                                    } else {
+                                        Some(0)
+                                    };
+                                    last_action = Some(
+                                        if app.menu.is_some() {
+                                            "menu: j/k move, Enter run, Esc close"
+                                                .into()
+                                        } else {
+                                            "menu closed".into()
+                                        },
+                                    );
+                                }
+                                config::Action::CloseMod => {
+                                    if layout.mod_shown() {
+                                        close_mod!("closed");
+                                    } else {
+                                        last_action = Some(format!(
+                                            "no mod shown \u{2014} {} m picker",
+                                            prefix_label(&args.cfg.prefix)
+                                        ));
+                                    }
+                                }
+                                config::Action::CloseTabOnly => {
+                                    // Tab × (refs #301):
+                                    // close the tab itself,
+                                    // never a split pane
+                                    // first (that is
+                                    // prefix+x / pane ×).
+                                    if app.close_tab(&snap) {
+                                        refresh_output(
+                                            &mut snap,
+                                            app.selected,
+                                        );
+                                        refresh_split_output(
+                                            &mut snap, &app,
+                                        );
+                                        last_action = Some(format!(
+                                            "tab closed \u{2014} {}",
+                                            app.tab_label()
+                                        ));
+                                    } else {
+                                        last_action = Some(
+                                            "last tab \u{2014} cannot close"
+                                                .into(),
+                                        );
+                                    }
+                                    watcher.set_data(herdr_data(
+                                        &snap, &app, &args,
+                                    ));
                                 }
                                 config::Action::ModPicker => {
                                     if app.picker.is_some() {
@@ -10731,6 +11617,152 @@ report_issue_effects(&args, &snap),
                             _ => {}
                         }
                     }
+                    // ≡ menu mouse (refs #301): click a row
+                    // runs it, click outside closes, wheel /
+                    // hover moves the selection. Modal like
+                    // picker/help; nothing reaches panes.
+                    Event::Mouse(mouse) if app.menu.is_some() => {
+                        let frame = last_frame
+                            .as_ref()
+                            .map(|b| b.area)
+                            .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                        let items =
+                            menu_items(&args.cfg, &app, &snap, &layout);
+                        let rect = menu_rect(frame, items.len());
+                        let row = (mouse.row >= rect.y + 1
+                            && mouse.row < rect.y + rect.height - 1
+                            && mouse.column >= rect.x
+                            && mouse.column < rect.x + rect.width)
+                            .then(|| (mouse.row - rect.y - 1) as usize)
+                            .filter(|i| *i < items.len());
+                        match mouse.kind {
+                            MouseEventKind::Down(MouseButton::Left) => {
+                                match row {
+                                    Some(i) => {
+                                        let (label, hint, kind, enabled) =
+                                            items[i].clone();
+                                        app.menu = None;
+                                        if enabled {
+                                            chrome_execute!(kind);
+                                        } else {
+                                            last_action = Some(format!(
+                                                "{label}: {hint}"
+                                            ));
+                                        }
+                                    }
+                                    None => {
+                                        app.menu = None;
+                                        last_action =
+                                            Some("menu closed".into());
+                                    }
+                                }
+                            }
+                            MouseEventKind::Moved
+                            | MouseEventKind::Drag(MouseButton::Left) => {
+                                if let Some(i) = row {
+                                    app.menu = Some(i);
+                                }
+                            }
+                            MouseEventKind::ScrollDown => {
+                                if let Some(sel) = &mut app.menu {
+                                    *sel = (*sel + 1)
+                                        .min(items.len().saturating_sub(1));
+                                }
+                            }
+                            MouseEventKind::ScrollUp => {
+                                if let Some(sel) = &mut app.menu {
+                                    *sel = sel.saturating_sub(1);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    // M1 chrome mouse (refs #301): symbols
+                    // win over attach forwarding, separator
+                    // resize, and selection — a pane-header
+                    // split | / - / maximize / × click must
+                    // never type into or drag the program.
+                    // Shift stays the selection escape.
+                    Event::Mouse(mouse)
+                        if overlays.top_modal().is_none()
+                            && !mouse
+                                .modifiers
+                                .contains(KeyModifiers::SHIFT)
+                            && chrome_at(
+                                last_frame
+                                    .as_ref()
+                                    .map(|b| b.area)
+                                    .unwrap_or(ratatui::layout::Rect::new(
+                                        0, 0, 100, 30,
+                                    )),
+                                &args.cfg,
+                                &app,
+                                &snap,
+                                &layout,
+                                mouse.column,
+                                mouse.row,
+                            )
+                            .is_some() =>
+                    {
+                        let frame = last_frame
+                            .as_ref()
+                            .map(|b| b.area)
+                            .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                        let target = chrome_at(
+                            frame,
+                            &args.cfg,
+                            &app,
+                            &snap,
+                            &layout,
+                            mouse.column,
+                            mouse.row,
+                        )
+                        .unwrap();
+                        match mouse.kind {
+                            MouseEventKind::Moved => {
+                                app.hover_chrome = Some(target.kind);
+                            }
+                            MouseEventKind::Down(MouseButton::Left) => {
+                                app.hover_chrome = Some(target.kind);
+                                app.pressed_chrome = Some(target.kind);
+                                selection = None;
+                                // Pane symbols focus their
+                                // pane on press, like any
+                                // pane click (#59).
+                                if let ChromeKind::SplitBeside(i)
+                                | ChromeKind::SplitBelow(i)
+                                | ChromeKind::ZoomPane(i)
+                                | ChromeKind::ClosePane(i) = target.kind
+                                {
+                                    app.selected = i;
+                                    app.sidebar_scroll = None;
+                                    app.focus_pane = FocusPane::Pane;
+                                    refresh_output(&mut snap, app.selected);
+                                    watcher.set_data(herdr_data(
+                                        &snap, &app, &args,
+                                    ));
+                                }
+                            }
+                            MouseEventKind::Drag(MouseButton::Left) => {
+                                app.hover_chrome = Some(target.kind);
+                            }
+                            MouseEventKind::Up(MouseButton::Left) => {
+                                let pressed = app.pressed_chrome.take();
+                                app.hover_chrome = Some(target.kind);
+                                if pressed == Some(target.kind) {
+                                    if target.enabled {
+                                        chrome_execute!(target.kind);
+                                    } else {
+                                        last_action = Some(format!(
+                                            "{}: {}",
+                                            target.label, target.hint
+                                        ));
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     // Attached pane mouse (#287): program
                     // mouse reporting / scrollback wheel win
                     // inside the pane; sidebar/mod/tab clicks
@@ -11040,10 +12072,13 @@ report_issue_effects(&args, &snap),
                                         // title (#175): open the
                                         // mod picker.
                                         open_picker!();
-                                    } else if report_issue_button_at(
-                                        &args.cfg, &snap, frame.width,
-                                        sel.anchor.0, sel.anchor.1,
-                                    ) {
+                                    } else if args.cfg.click_bar
+                                        != config::ClickBar::Off
+                                        && report_issue_button_at(
+                                            &args.cfg, &snap, frame.width,
+                                            sel.anchor.0, sel.anchor.1,
+                                        )
+                                    {
                                         // Host-chrome button:
                                         // same gesture-bound
                                         // copy+open as prefix+i.
@@ -11155,6 +12190,13 @@ report_issue_effects(&args, &snap),
                                 }
                             }
                         }
+                        // Pointer left the chrome symbols
+                        // (refs #301): hover hint clears.
+                        // (Moved over a mouse-reporting
+                        // program was forwarded above.)
+                        MouseEventKind::Moved => {
+                            app.hover_chrome = None;
+                        }
                         // Wheel over the sidebar scrolls its
                         // rows (refs #311/#104): 3 lines per
                         // notch, selection/focus untouched.
@@ -11214,7 +12256,7 @@ report_issue_effects(&args, &snap),
                         _ => {}
                     },
                     // Paste never lands under the help overlay.
-                    Event::Paste(_) if app.help.is_some() || app.picker.is_some() || app.locked || overlays.top_modal().is_some() => {}
+                    Event::Paste(_) if app.help.is_some() || app.picker.is_some() || app.menu.is_some() || app.locked || overlays.top_modal().is_some() => {}
                     Event::Paste(text) => {
                         // Bracketed paste (#84): text, never
                         // keys — no submit/focus/selection
@@ -11334,6 +12376,120 @@ mod tests {
         assert_eq!(config::builtin_prefix_action(
             &config::parse_chord("prefix+z").unwrap(), true, &Default::default()),
             Some(config::Action::ZoomToggle));
+    }
+
+    #[test]
+    fn chrome_targets_m1_clickable() {
+        // #301: every visible symbol target exists, pane
+        // header order is | - maximize x flush right, split
+        // carries the clicked pane, compact/off/ascii hold.
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let cfg = config::Config::default();
+        let app = App::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+        let kind = |k: ChromeKind| targets.iter().find(|t| t.kind == k);
+        for k in [
+            ChromeKind::NewTab,
+            ChromeKind::CloseTab(0),
+            ChromeKind::SplitBeside(0),
+            ChromeKind::SplitBelow(0),
+            ChromeKind::ZoomPane(0),
+            ChromeKind::ClosePane(0),
+            ChromeKind::Menu,
+            ChromeKind::Help,
+            ChromeKind::Refresh,
+            ChromeKind::ModPicker,
+            ChromeKind::ToggleSidebar,
+            ChromeKind::Cm,
+            ChromeKind::ReportIssue,
+        ] {
+            assert!(kind(k).is_some(), "missing {k:?}");
+        }
+        // Quit is menu-only, never a bar symbol.
+        assert!(kind(ChromeKind::Quit).is_none());
+        let (sb, sbl, zm, cp) = (
+            kind(ChromeKind::SplitBeside(0)).unwrap(),
+            kind(ChromeKind::SplitBelow(0)).unwrap(),
+            kind(ChromeKind::ZoomPane(0)).unwrap(),
+            kind(ChromeKind::ClosePane(0)).unwrap(),
+        );
+        assert_eq!((sb.glyph, sbl.glyph, zm.glyph, cp.glyph),
+                   ("|", "-", "\u{2197}", "\u{00d7}"));
+        assert!(sb.x < sbl.x && sbl.x < zm.x && zm.x < cp.x, "order | - max x");
+        assert_eq!(cp.x, 99, "close flush to right edge (#314)");
+        assert!(sb.enabled && sbl.enabled, "split enabled: {}", sb.hint);
+        assert!(sb.hint.contains("Ctrl+B"), "shortcut hint: {}", sb.hint);
+        // Last tab: close tab/pane dim with honest hint.
+        assert!(!kind(ChromeKind::CloseTab(0)).unwrap().enabled);
+        assert!(!cp.enabled && cp.hint.contains("last"), "{}", cp.hint);
+        // Hit test round-trips.
+        assert_eq!(
+            chrome_at(frame, &cfg, &app, &snap, &layout, sb.x, sb.y).unwrap().kind,
+            ChromeKind::SplitBeside(0)
+        );
+        // Two panes: split still enabled on BOTH panes,
+        // each target addressed to its own pane.
+        let app2 = App {
+            selected: 1,
+            focus_pane: FocusPane::Pane,
+            split: Some(PaneTree::pair("t2", SplitDir::Vertical, "t3")),
+            ..Default::default()
+        };
+        let t2 = chrome_targets(frame, &cfg, &app2, &snap, &layout);
+        for i in [1usize, 2] {
+            for k in [ChromeKind::SplitBeside(i), ChromeKind::SplitBelow(i)] {
+                let t = t2.iter().find(|t| t.kind == k)
+                    .unwrap_or_else(|| panic!("missing {k:?}"));
+                assert!(t.enabled, "{k:?} dimmed at 2 panes: {}", t.hint);
+            }
+            assert!(t2.iter().any(|t| t.kind == ChromeKind::ClosePane(i) && t.enabled));
+        }
+        // 60 cols: compact automatic — refresh/maximize in
+        // menu only, splits + menu/help stay.
+        let f60 = ratatui::layout::Rect::new(0, 0, 60, 24);
+        let t60 = chrome_targets(f60, &cfg, &app, &snap, &layout);
+        assert!(!t60.iter().any(|t| t.kind == ChromeKind::Refresh));
+        assert!(!t60.iter().any(|t| matches!(t.kind, ChromeKind::ZoomPane(_))));
+        assert!(t60.iter().any(|t| matches!(t.kind, ChromeKind::SplitBeside(_))));
+        assert!(t60.iter().any(|t| t.kind == ChromeKind::Menu));
+        let items = menu_items(&cfg, &app, &snap, &layout);
+        assert!(items.iter().any(|(_, _, k, e)| *k == ChromeKind::Refresh && *e));
+        assert!(items.iter().any(|(_, _, k, _)| matches!(k, ChromeKind::ZoomPane(_))));
+        assert!(items.iter().any(|(_, _, k, e)| *k == ChromeKind::Quit && *e),
+            "quit in menu");
+        assert!(items.iter().any(|(_, _, k, _)| matches!(k, ChromeKind::SplitBeside(_))));
+        assert!(items.iter().any(|(_, _, k, _)| matches!(k, ChromeKind::SplitBelow(_))));
+        // click_bar off: no targets at all.
+        let off = config::Config { click_bar: config::ClickBar::Off, ..cfg.clone() };
+        assert!(chrome_targets(frame, &off, &app, &snap, &layout).is_empty());
+        // Compact config at 100: same drops as 60 cols.
+        let compact = config::Config { click_bar: config::ClickBar::Compact, ..cfg.clone() };
+        let tc = chrome_targets(frame, &compact, &app, &snap, &layout);
+        assert!(!tc.iter().any(|t| t.kind == ChromeKind::Refresh));
+        assert!(tc.iter().any(|t| t.kind == ChromeKind::Menu));
+        // ASCII escape hatch covers every glyph.
+        let ascii = config::Config { icons: config::IconSet::Ascii, ..cfg.clone() };
+        let ta = chrome_targets(frame, &ascii, &app, &snap, &layout);
+        let glyph = |k: ChromeKind| ta.iter().find(|t| t.kind == k).unwrap().glyph;
+        assert_eq!(glyph(ChromeKind::ClosePane(0)), "x");
+        assert_eq!(glyph(ChromeKind::ZoomPane(0)), "^");
+        assert_eq!(glyph(ChromeKind::Menu), "=");
+        assert_eq!(glyph(ChromeKind::ModPicker), "M");
+        assert_eq!(glyph(ChromeKind::ToggleSidebar), "<");
+        assert!(ta.iter().all(|t| t.glyph.is_ascii()), "ascii glyphs");
+        // Mod docked: picker + close mod on its header.
+        let docked = LayoutState {
+            sidebar_width: 22,
+            mod_dock: ModDock::Right,
+            mod_size: 40,
+            mod_name: Some("test".into()),
+        };
+        let tm = chrome_targets(frame, &cfg, &app, &snap, &docked);
+        assert!(tm.iter().any(|t| t.kind == ChromeKind::CloseMod && t.enabled));
+        assert!(tm.iter().filter(|t| t.kind == ChromeKind::ModPicker).count() >= 2,
+            "mod header + status picker");
     }
     #[test]
     fn typing_target_always_visible_and_zoom_single_pane() {
@@ -13522,13 +14678,14 @@ mod tests {
         let cfg = config::Config::default();
         let text = draw_text(&cfg, &App::default());
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines[0].contains("╭ 1 main ╮"), "tab bar: {}", lines[0]);
+        assert!(lines[0].contains("╭ 1 main×╮ +"), "tab bar + close/new (#301): {}", lines[0]);
         // Default report-issue button: in the host chrome,
         // visible with no mod pane (#195), left of the
         // live/demo marker.
-        assert!(lines[0].contains("[ Report issue ]"), "tab bar: {}", lines[0]);
+        assert!(lines[0].contains("Report issue"), "tab bar: {}", lines[0]);
+        assert!(!lines[0].contains("[ Report"), "no brackets (#301): {}", lines[0]);
         assert!(
-            lines[0].find("[ Report issue ]") < lines[0].find("○ demo"),
+            lines[0].find("Report issue") < lines[0].find("○ demo"),
             "button left of demo marker: {}", lines[0]
         );
         assert!(!lines[0].contains("terminals"), "no label tabs: {}", lines[0]);
@@ -13549,7 +14706,7 @@ mod tests {
         assert!(docked.lines().nth(1).unwrap().contains('┬'), "dock top junction:\n{docked}");
         assert!(!text.contains("││"), "no double verticals:\n{text}");
         assert!(lines[29].starts_with("Sidebar"), "status bar: {}", lines[29]);
-        assert!(lines[29].contains("j/k select"), "{}", lines[29]);
+        assert!(lines[29].contains("j/k"), "{}", lines[29]); // short hints at 100 with chrome icons (#301)
         assert!(lines[29].contains("3 terminals"), "{}", lines[29]);
         // Focused: pill flips to Pane with hints only;
         // the input line itself is the last row inside the
@@ -13559,7 +14716,7 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines[29].starts_with("Pane"), "{text}");
         // #90: demo PANE hints say echo/not sent, not send.
-        assert!(lines[29].contains("Enter echo (demo only)"), "{}", lines[29]);
+        assert!(lines[29].contains("Enter echo (demo)"), "{}", lines[29]); // short form at 100 with chrome icons (#301)
         assert!(!lines[29].contains("$ ls"), "input not in status bar: {}", lines[29]);
         // #195 default: no mod strip/pane; the terminal pane
         // starts at the top border row and takes the full
@@ -13630,7 +14787,7 @@ mod tests {
         assert!(report_issue_button_at(&cfg, &snap, 100, b - 1, 0));
         assert!(!report_issue_button_at(&cfg, &snap, 100, b, 0), "gap/marker");
         assert!(!report_issue_button_at(&cfg, &snap, 100, a, 1), "tab row only");
-        // Narrow: compact [report] still fits at 40 cols;
+        // Narrow: compact report still fits at 40 cols;
         // very narrow: omitted rather than overlapping.
         let (a40, b40) = report_issue_button_region(40, &snap, &cfg).unwrap();
         assert_eq!((b40 - a40) as usize, REPORT_ISSUE_BUTTON_COMPACT.len());
@@ -14777,10 +15934,20 @@ mod tests {
             let top = &lines[0];
             assert!(top.contains("○ demo"), "{width} marker: {top}");
             if width >= 100 {
-                assert!(top.contains("[ Report issue ]"), "{width}: {top}");
+                assert!(top.contains("Report issue"), "{width}: {top}");
             } else {
-                assert!(top.contains("[report]"), "{width}: {top}");
-                assert!(!top.contains("[ Report issue ]"), "{width}: {top}");
+                assert!(top.contains("report"), "{width}: {top}");
+            }
+            assert!(!top.contains("[ Report") && !top.contains("[report]"),
+                "{width} no bracket buttons (#301): {top}");
+            // Pane-header chrome (#301): both splits direct,
+            // maximize full-only, close flush right.
+            if width >= 80 {
+                assert!(lines[1].trim_end().ends_with("|\u{2500}-\u{2500}\u{2197}\u{2500}\u{00d7}"),
+                    "{width} pane icons: {}", lines[1]);
+            } else {
+                assert!(lines[1].trim_end().ends_with("|\u{2500}-\u{2500}\u{00d7}"),
+                    "{width} compact pane icons: {}", lines[1]);
             }
             let all = lines.join("\n");
             assert!(!all.contains("[working]") && !all.contains("[blocked]"), "{width}:\n{all}");
@@ -14791,7 +15958,7 @@ mod tests {
             assert!(lines[1].contains("t1 claude ● working · demo"), "{width} title: {}", lines[1]);
             // #314: far-left/far-right outer edges borderless
             // (top/bottom lines flush), internal divider intact.
-            assert!(lines[1].trim_end().ends_with('─'), "{width}: {}", lines[1]);
+            assert!(lines[1].trim_end().ends_with('×'), "{width} close flush right: {}", lines[1]);
             for line in &lines[1..lines.len() - 1] {
                 let first = line.chars().next().unwrap();
                 let last = line.chars().last().unwrap();
@@ -14805,6 +15972,14 @@ mod tests {
             // Status: pill + short hints + count fit whole.
             let status = lines.last().unwrap();
             assert!(status.starts_with("Sidebar t1"), "{width}: {status}");
+            // Status chrome icons (#301) before CM slot.
+            if width >= 80 {
+                assert!(status.contains("\u{2261} ? r \u{25c6} \u{25c0} CM"),
+                    "{width} status icons: {status}");
+            } else {
+                assert!(status.contains("\u{2261} ? CM"),
+                    "{width} compact status icons: {status}");
+            }
             assert!(status.contains("3 terminals"), "{width}: {status}");
             if width < 100 {
                 assert!(status.contains("Ctrl+B ?"), "{width} short hints: {status}");

@@ -328,7 +328,7 @@ def check_frame_nonsense(snap, label):
     # the bar, and the old fake terminals/mods/layouts
     # labels must be gone. (herdr-app has tabs; we must too.)
     bar = lines[0] if lines else ""
-    if re.search(r"╭ 1 \S+ ╮", bar) and "layouts" not in bar:
+    if re.search(r"╭ 1 \S+×╮ \+", bar) and "layouts" not in bar:
         report("PASS", f"frame/real-tabs[{label}]",
                "numbered switchable tab in bar, no label tabs")
     else:
@@ -383,6 +383,24 @@ def check_frame_nonsense(snap, label):
     else:
         report("FAIL", f"frame/outer-edges[{label}]",
                f"border glyph on outer edge: {edge_bad[:2]}")
+    # M1 clickable chrome (refs #301): pane-header split
+    # beside/below + maximize + close flush right, tab +,
+    # status menu/help/refresh/mod/sidebar before CM, no
+    # bracket buttons in host chrome.
+    title_row = lines[1] if len(lines) > 1 else ""
+    status_row = lines[-1] if lines else ""
+    chrome_ok = (
+        title_row.rstrip().endswith("|\u2500-\u2500\u2197\u2500\u00d7")
+        and "\u00d7\u256e +" in (lines[0] if lines else "")
+        and "\u2261 ? r \u25c6 \u25c0 CM" in status_row
+        and "[ Report" not in snap and "[report]" not in snap
+    )
+    if chrome_ok:
+        report("PASS", f"frame/click-bar[{label}]",
+               "pane | - maximize x, tab +/x, status icons, no brackets")
+    else:
+        report("FAIL", f"frame/click-bar[{label}]",
+               f"chrome symbols missing: title={title_row[-16:]!r} status={status_row[-24:]!r}")
     interior = frame
     blank = [l for l in interior
              if re.fullmatch(r"[│\s┬┴├┤─╭╮╰╯]*", l)]
