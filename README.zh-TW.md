@@ -562,11 +562,16 @@ Ctrl+L 仍屬於程式），打字編輯行緩衝、Enter 送出行
 paste 防護吞掉送出 Enter、文字堆在同一行時的救援；
 Ctrl+C 中斷程式，有選取時複製優先）、
 Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。滑鼠點擊聚焦 pane；
-點擊側邊欄選取。側邊欄 space 可摺疊：點擊 `▾`/`▸` 標記（或在
-Sidebar focus 按 `h`/`l`）摺疊／展開 space——終端機列隱藏，
-數量與狀態仍顯示——點擊 space 名稱切換到它，再點目前的
-space 則摺疊它。滑鼠滾輪在側邊欄上可捲動過長的
-spaces/machines 清單（標題顯示 `↑`/`↓`）；settings.json 的
+點擊側邊欄選取。側邊欄是階層結構——machine -> spaces -> 所有
+pane（`▾ local (5)` / `  ▾ herdr-rtui (2)` /
+`    ● claude`），每行一個圖示，顏色負責 machine/space
+身分與彙總狀態；hc 沒有列出 machine 時會合成 local machine，
+同名 space 在兩台 machine 上是兩個 space。點擊 `▾`/`▸` 標記
+（或在 Sidebar focus 按 `h`/`l`）摺疊／展開 machine 或
+space——其列隱藏、數量仍顯示、裡面有 pane 需要你時標記變
+琥珀色——點擊名稱選取／切換，再點目前的則摺疊它。`m` 選取
+machine，`f` 把其他 machine 摺疊來聚焦它。滑鼠滾輪在側邊欄
+上可捲動過長的清單（標題顯示 `↑`/`↓`）；settings.json 的
 `"space_fold": "accordion"` 只保持目前 space 展開（預設
 `"manual"`；摺疊狀態只限本次 session，不保存）。
 滑鼠：點擊彩色 chrome 符號（見上）或 mod 按鈕；左拖選取文字時

@@ -1252,7 +1252,9 @@ globalThis.herdr = (() => {
     name: String(r.label ?? ""),
     status: r.status ? String(r.status) : String(r.detail ?? ""),
     selected: !!d.selected_machine
-      && (r.address || r.label) === d.selected_machine,
+      && ((r.address || r.label) === d.selected_machine
+        || r.label === d.selected_machine
+        || r.machine === d.selected_machine),
     layout: d.live ? "ready" : "unavailable",
   }));
   // #71: machine.exec / network.invite.* exist in the hc
@@ -1368,19 +1370,28 @@ globalThis.herdr = (() => {
       focused: !!d.selected && (t.address || t.label) === d.selected,
     })),
     spaces: () => {
-      // #110: real grouping — terminals carry their space
-      // (record space / cwd folder / main, host-filled).
+      // #110/#349: real grouping — terminals carry their
+      // resolved machine id (`local` included) + space
+      // (record space / cwd folder / main, host-filled),
+      // so the same space name on two machines is two
+      // spaces, exactly like the sidebar hierarchy.
       const groups = new Map();
       terminals().forEach((t, i) => {
+        const machine = t.machine || "local";
         const name = t.space || "main";
-        if (!groups.has(name)) groups.set(name, []);
-        groups.get(name).push([t, i]);
+        const id = machine + "/" + name;
+        if (!groups.has(id)) groups.set(id, { machine, name, rows: [] });
+        groups.get(id).rows.push([t, i]);
       });
-      if (!groups.size) groups.set("main", []);
-      return [...groups.entries()].map(([name, rows], gi) => ({
-        id: name, index: gi + 1, name, named: name !== "main",
-        folder: "", machine: null, branch: null,
-        active: d.active_space ? name === d.active_space
+      if (!groups.size)
+        groups.set("local/main", { machine: "local", name: "main", rows: [] });
+      return [...groups.entries()].map(([id, g], gi) => {
+        const { machine, name, rows } = g;
+        return {
+        id, index: gi + 1, name, named: name !== "main",
+        folder: "", machine, branch: null,
+        active: d.active_space
+          ? id === d.active_space || name === d.active_space
           : rows.some(([t]) => !!d.selected
               && (t.address || t.label) === d.selected),
         status: rows.some(([t]) => t.status === "blocked") ? "blocked"
@@ -1392,7 +1403,8 @@ globalThis.herdr = (() => {
           status: t.status, panes: 1, zoomed: false, settled: false,
           settled_at: null, changed_at: null, working_since: null,
         })),
-      }));
+        };
+      });
     },
     panes: () => terminals().map((t, i) => ({
       pane: String(i + 1), terminal: t.address || t.label,

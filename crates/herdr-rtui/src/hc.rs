@@ -480,6 +480,66 @@ fn entry_from(v: &Value) -> Entry {
     }
 }
 
+/// Decode one `machine.list` record (refs #349). MachineView
+/// carries name / target / id (permanent core id, token-like)
+/// / host / state / key (member public key hex). The label is
+/// the name only — host when the name is empty — and NEVER
+/// id/key/target: terminal-shaped decoding prefixed the
+/// token-like core id to the name, so an unconnected machine
+/// read as a token. Address (spawn `--on`, copy) is likewise
+/// name/host, the identifier `hc run --on` takes.
+fn machine_entry_from(v: &Value) -> Entry {
+    let get = |keys: &[&str]| -> Option<String> {
+        keys.iter().find_map(|k| match v.get(*k) {
+            Some(Value::String(s)) if !s.trim().is_empty() => {
+                Some(s.trim().to_string())
+            }
+            _ => None,
+        })
+    };
+    let label = get(&["name", "title", "host"])
+        .unwrap_or_else(|| "machine".into());
+    let address = if label == "machine" {
+        String::new()
+    } else {
+        label.clone()
+    };
+    // State word drives dim/red vs connected styling; accept
+    // status.state, bare state/status, connected/reachable.
+    let status = v
+        .get("status")
+        .and_then(|s| s.get("state"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| get(&["state", "status"]))
+        .map(|s| truncate_chars(s.trim(), 64))
+        .filter(|s| !s.is_empty())
+        .or_else(|| match (v.get("connected"), v.get("reachable")) {
+            (Some(Value::Bool(true)), _) | (_, Some(Value::Bool(true))) => {
+                Some("connected".into())
+            }
+            (Some(Value::Bool(false)), _) | (_, Some(Value::Bool(false))) => {
+                Some("unreachable".into())
+            }
+            _ => None,
+        });
+    Entry {
+        label: truncate_chars(&label, 256),
+        detail: status.clone().unwrap_or_default(),
+        address: truncate_chars(&address, 256),
+        output: Vec::new(),
+        cwd: None,
+        status,
+        machine: if address.is_empty() {
+            None
+        } else {
+            Some(truncate_chars(&address, 128))
+        },
+        space: None,
+        read_error: None,
+    }
+}
+
 /// Validate an hc socket before trusting it (#81 fake-hc
 /// impersonation): it must be a socket (not a symlink/regular
 /// file), owned by our euid, with no write permission for
@@ -667,10 +727,17 @@ fn rpc_exchange(
 }
 
 fn entries_capped(result: &Value, key: &str) -> Vec<Entry> {
+    // Machines decode by name/host only, never id/key
+    // (refs #349); terminals keep address+name labels.
+    let decode: fn(&Value) -> Entry = if key == "machines" {
+        machine_entry_from
+    } else {
+        entry_from
+    };
     result
         .get(key)
         .and_then(Value::as_array)
-        .map(|a| a.iter().take(MAX_ENTRIES).map(entry_from).collect())
+        .map(|a| a.iter().take(MAX_ENTRIES).map(decode).collect())
         .unwrap_or_default()
 }
 
@@ -2985,11 +3052,42 @@ mod tests {
         }));
         assert_eq!(e.status.as_deref(), Some("blocked"));
         assert_eq!(e.machine.as_deref(), Some("laptop"));
-        // Machine record shapes are unverified live: defensive.
-        let m = entry_from(&json!({"name":"box","connected":true}));
+        // Machine records decode by name/host only
+        // (refs #349): id is the permanent core id
+        // (token-like) and key the member public key —
+        // neither may prefix or replace the name.
+        let m = machine_entry_from(&json!({"name":"box","connected":true}));
+        assert_eq!(m.label, "box");
         assert_eq!(m.address, "box");
         assert_eq!(m.detail, "connected");
-        let m = entry_from(&json!({"id":"box","reachable":false}));
+        let m = machine_entry_from(&json!({
+            "name":"build-box","target":"ssh://build-box",
+            "id":"core-9f8e7d6c5b4a-tokenlike",
+            "host":"build-box.lan","state":"unconnected",
+            "key":"aabbccddeeff00112233445566778899"
+        }));
+        assert_eq!(m.label, "build-box");
+        assert_eq!(m.address, "build-box");
+        assert_eq!(m.detail, "unconnected");
+        assert_eq!(m.status.as_deref(), Some("unconnected"));
+        for token in ["core-9f8e7d6c5b4a-tokenlike", "aabbccddeeff", "ssh://"] {
+            assert!(!m.label.contains(token), "label leaks {token}");
+            assert!(!m.address.contains(token), "address leaks {token}");
+            assert!(!m.detail.contains(token), "detail leaks {token}");
+        }
+        // Name empty: host is the label, still never id/key.
+        let m = machine_entry_from(&json!({
+            "name":"","id":"core-tokenlike","host":"spare.lan",
+            "key":"00112233","state":"connected"
+        }));
+        assert_eq!(m.label, "spare.lan");
+        assert_eq!(m.address, "spare.lan");
+        // No name/host at all: honest generic, no token.
+        let m = machine_entry_from(&json!({
+            "id":"core-tokenlike","key":"00112233","reachable":false
+        }));
+        assert_eq!(m.label, "machine");
+        assert_eq!(m.address, "");
         assert_eq!(m.detail, "unreachable");
     }
 

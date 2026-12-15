@@ -671,20 +671,46 @@ fn parse_args() -> Result<Option<Args>, String> {
 
 fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
     let cfg = &args.cfg;
-    let entries = |rows: &[hc::Entry]| {
-        rows.iter()
-            .map(|e| {
-                let mut entry = HerdrEntry::new(e.label.clone(), e.detail.clone());
-                entry.address = e.address.clone();
-                entry.output = e.output.clone();
-                entry.cwd = e.cwd.clone();
-                entry.status = e.status.clone();
-                entry.machine = e.machine.clone();
-                entry.space = Some(terminal_space(e));
-                entry
-            })
-            .collect()
-    };
+    // Mod-facing terminals carry the resolved machine id
+    // (`local` included) + space name, so mod `spaces()`
+    // groups machine+space exactly like the sidebar
+    // (refs #349).
+    let terminals: Vec<HerdrEntry> = snap
+        .terminals
+        .iter()
+        .map(|e| {
+            let mut entry = HerdrEntry::new(e.label.clone(), e.detail.clone());
+            entry.address = e.address.clone();
+            entry.output = e.output.clone();
+            entry.cwd = e.cwd.clone();
+            entry.status = e.status.clone();
+            entry.machine = Some(terminal_machine_id(snap, e));
+            entry.space = Some(terminal_space(e));
+            entry
+        })
+        .collect();
+    // Mod-facing machines are the hierarchy nodes (local
+    // synthesized when hc lists none), not the raw
+    // `machine.list` — mods see what the sidebar shows.
+    let machines: Vec<HerdrEntry> = machine_nodes(snap)
+        .iter()
+        .map(|node| {
+            let detail = match node.state {
+                MachineState::Connected => "connected",
+                MachineState::Unreachable => "unreachable",
+                MachineState::Local => "local",
+                MachineState::Unknown => "unknown",
+            };
+            let mut entry = HerdrEntry::new(node.label.clone(), detail);
+            entry.address = if node.local {
+                String::new()
+            } else {
+                node.id.clone()
+            };
+            entry.machine = Some(node.id.clone());
+            entry
+        })
+        .collect();
     // File/git bindings follow the selected terminal's working
     // directory when its hc record carries one; otherwise the
     // process cwd, labelled honestly. Demo uses a fixture.
@@ -709,11 +735,11 @@ fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
     HerdrData {
         source: snap.source.clone(),
         live: snap.live,
-        terminals: entries(&snap.terminals),
-        machines: entries(&snap.machines),
+        terminals,
+        machines,
         selected: app.selected_address(snap),
         selected_machine: app.selected_machine_key(snap),
-        active_space: app.active_space.clone(),
+        active_space: app.active_space.as_ref().map(|id| id.key()),
         focused: app.focused(),
         workdir,
         workdir_source,
@@ -1497,23 +1523,35 @@ struct App {
     active_tab: usize,
     selected: usize,
     /// Sidebar-selected machine (#71), index into
-    /// `snap.machines`. None = terminal selection mode.
-    /// `m` cycles machines (then back to None), clicking a
-    /// machine row selects it, j/k then move the machine.
+    /// `machine_nodes(snap)` (local first, then listed,
+    /// then terminal-derived). None = terminal selection
+    /// mode. `m` cycles machines (then back to None),
+    /// clicking a machine row selects it, j/k then move
+    /// the machine, h/l fold/unfold it.
     selected_machine: Option<usize>,
-    /// Filter the sidebar terminal list to the selected
-    /// machine (`f`, #71).
-    machine_filter: bool,
-    /// Active space (#110): terminals filter to it. None =
-    /// all spaces shown (default frame); clicking a space
-    /// row or `s` / `space.next` switches space.
-    active_space: Option<String>,
-    /// Folded sidebar spaces by name (refs #311): terminal
-    /// rows hidden, count + aggregate status stay on the
-    /// space row. Session-only, never persisted — spaces
-    /// are a derived grouping, so a saved fold could hide
-    /// terminals under a name that later means another cwd.
-    folded_spaces: std::collections::BTreeSet<String>,
+    /// Machine focus (`f`, refs #349): every other
+    /// machine is folded so the selected machine's spaces
+    /// get the sidebar. Replaces the old terminal filter
+    /// — the hierarchy already lists every pane, so focus
+    /// folds rows instead of hiding terminals from j/k
+    /// behind a filter header. `f` again / Esc unfolds.
+    machine_focus: bool,
+    /// Folded sidebar machines by machine id (refs #349):
+    /// space/pane rows hidden, count stays on the machine
+    /// row. Session-only, like space folds.
+    folded_machines: std::collections::BTreeSet<String>,
+    /// Active space (#110), machine-qualified (refs
+    /// #349): the same space name on two machines is two
+    /// spaces. None = no explicit switch yet (the shown
+    /// space is the selected terminal's).
+    active_space: Option<SpaceId>,
+    /// Folded sidebar spaces by machine+space (refs
+    /// #311/#349): terminal rows hidden, count stays on
+    /// the space row. Session-only, never persisted —
+    /// spaces are a derived grouping, so a saved fold
+    /// could hide terminals under a name that later means
+    /// another cwd.
+    folded_spaces: std::collections::BTreeSet<SpaceId>,
     /// Sidebar fold mode from settings `space_fold`
     /// (manual default, or accordion). Set from cfg where
     /// the live/snapshot App is created and on config
@@ -1583,7 +1621,8 @@ impl Default for App {
             active_tab: 0,
             selected: 0,
             selected_machine: None,
-            machine_filter: false,
+            machine_focus: false,
+            folded_machines: Default::default(),
             active_space: None,
             folded_spaces: Default::default(),
             space_fold: config::SpaceFold::Manual,
@@ -1635,7 +1674,7 @@ impl App {
             .map(|t| t.address.clone())
             .filter(|a| !a.is_empty())
     }
-    /// Key identifying a machine for filter/copy/spawn:
+    /// Key identifying a listed machine for copy/spawn:
     /// its address, else its label's first word (#71).
     fn machine_key(m: &hc::Entry) -> String {
         if !m.address.is_empty() {
@@ -1644,27 +1683,43 @@ impl App {
             m.label.split_whitespace().next().unwrap_or("").to_string()
         }
     }
-    fn selected_machine_entry<'a>(&self, snap: &'a hc::Snapshot) -> Option<&'a hc::Entry> {
-        self.selected_machine.and_then(|i| snap.machines.get(i))
+    /// Machine nodes for the hierarchy (refs #349): local
+    /// first (synthesized when `machine.list` is empty or
+    /// has no local entry), then listed machines, then
+    /// machines only terminals name.
+    fn machines(&self, snap: &hc::Snapshot) -> Vec<MachineInfo> {
+        machine_nodes(snap)
     }
+    fn selected_machine_node(&self, snap: &hc::Snapshot) -> Option<MachineInfo> {
+        self.selected_machine
+            .and_then(|i| machine_nodes(snap).into_iter().nth(i))
+    }
+    /// Selected machine id (`local` for the local node).
     fn selected_machine_key(&self, snap: &hc::Snapshot) -> Option<String> {
-        self.selected_machine_entry(snap)
-            .map(Self::machine_key)
-            .filter(|k| !k.is_empty())
+        self.selected_machine_node(snap).map(|node| node.id)
+    }
+    fn is_machine_folded(&self, id: &str) -> bool {
+        self.folded_machines.contains(id)
     }
     /// `m`: cycle machine selection None -> 0 -> 1 -> … -> None.
-    fn cycle_machine(&mut self, count: usize) {
+    fn cycle_machine(&mut self, snap: &hc::Snapshot) {
+        let count = machine_nodes(snap).len();
         self.sidebar_scroll = None;
         self.selected_machine = match self.selected_machine {
             None if count > 0 => Some(0),
             Some(i) if i + 1 < count => Some(i + 1),
             _ => None,
         };
-        if self.selected_machine.is_none() {
-            self.machine_filter = false;
+        if self.selected_machine.is_none() && self.machine_focus {
+            // Leaving machine selection ends focus too, so
+            // no machine stays folded behind a filter the
+            // user can no longer see or toggle.
+            self.machine_focus = false;
+            self.folded_machines.clear();
         }
     }
-    fn move_machine(&mut self, count: usize, forward: bool) {
+    fn move_machine(&mut self, snap: &hc::Snapshot, forward: bool) {
+        let count = machine_nodes(snap).len();
         self.sidebar_scroll = None;
         if let Some(i) = self.selected_machine {
             self.selected_machine = Some(if forward {
@@ -1674,33 +1729,128 @@ impl App {
             });
         }
     }
-    /// Spaces in first-seen order with terminal counts and
-    /// aggregate status (#110, herdr-app left sidebar).
-    fn spaces(&self, snap: &hc::Snapshot) -> Vec<SpaceInfo> {
-        spaces_of(&snap)
+    /// Toggle one machine's fold (marker click, refs
+    /// #349): no selection change. Returns (terminal
+    /// count, folded now).
+    fn toggle_machine_fold(&mut self, snap: &hc::Snapshot, id: &str) -> Option<(usize, bool)> {
+        let count = machine_nodes(snap)
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.terminals)?;
+        let folded = if self.folded_machines.remove(id) {
+            false
+        } else {
+            self.folded_machines.insert(id.to_string());
+            true
+        };
+        if folded {
+            self.pin_scroll_to_machine(snap, id);
+        }
+        Some((count, folded))
     }
-    /// Space shown active: the filter if set, else the
-    /// selected terminal's space.
-    fn shown_space(&self, snap: &hc::Snapshot) -> Option<String> {
+    /// `h`/`l` with a machine selected: fold/unfold it.
+    /// Returns (label, count, folded, changed).
+    fn set_selected_machine_fold(
+        &mut self,
+        snap: &hc::Snapshot,
+        fold: bool,
+    ) -> Option<(String, usize, bool, bool)> {
+        let node = self.selected_machine_node(snap)?;
+        let changed = if fold {
+            self.folded_machines.insert(node.id.clone())
+        } else {
+            self.folded_machines.remove(&node.id)
+        };
+        if fold && changed {
+            self.pin_scroll_to_machine(snap, &node.id);
+        }
+        Some((node.label, node.terminals, fold, changed))
+    }
+    /// Machine-row name click (refs #349, parallel to
+    /// space rows): clicking the selected, expanded
+    /// machine folds it; clicking any other (or a folded)
+    /// machine selects and unfolds it. Returns (count,
+    /// folded now) — folded now means this click folded.
+    fn click_machine_name(&mut self, snap: &hc::Snapshot, idx: usize) -> Option<(usize, bool)> {
+        let node = machine_nodes(snap).into_iter().nth(idx)?;
+        if self.selected_machine == Some(idx) && !self.is_machine_folded(&node.id) {
+            self.folded_machines.insert(node.id.clone());
+            self.sidebar_scroll = None;
+            self.pin_scroll_to_machine(snap, &node.id);
+            return Some((node.terminals, true));
+        }
+        self.selected_machine = Some(idx);
+        self.folded_machines.remove(&node.id);
+        self.sidebar_scroll = None;
+        Some((node.terminals, false))
+    }
+    /// `f` with a machine selected (refs #349): focus it
+    /// by folding every other machine; `f` again unfolds
+    /// all. Returns focus-on now.
+    fn toggle_machine_focus(&mut self, snap: &hc::Snapshot) -> Option<bool> {
+        let node = self.selected_machine_node(snap)?;
+        self.machine_focus = !self.machine_focus;
+        if self.machine_focus {
+            self.folded_machines = machine_nodes(snap)
+                .into_iter()
+                .map(|m| m.id)
+                .filter(|id| *id != node.id)
+                .collect();
+        } else {
+            self.folded_machines.clear();
+        }
+        self.sidebar_scroll = None;
+        Some(self.machine_focus)
+    }
+    /// After folding the machine that holds the selected
+    /// terminal, pin the manual scroll offset to that
+    /// machine's row so the window does not jump.
+    fn pin_scroll_to_machine(&mut self, snap: &hc::Snapshot, id: &str) {
+        let selected_machine = snap
+            .terminals
+            .get(self.selected)
+            .map(|t| terminal_machine_id(snap, t));
+        if selected_machine.as_deref() != Some(id) {
+            return;
+        }
+        let nodes = machine_nodes(snap);
+        if let Some(idx) = nodes.iter().position(|m| m.id == id) {
+            let rows = sidebar_rows(snap, self);
+            if let Some(pos) = rows.iter().position(|r| *r == SidebarRow::Machine(idx)) {
+                self.sidebar_scroll = Some(pos);
+            }
+        }
+    }
+    /// Spaces in hierarchy order (machine order, then
+    /// first-seen within the machine) with terminal
+    /// counts and aggregate status (#110, refs #349).
+    fn spaces(&self, snap: &hc::Snapshot) -> Vec<SpaceInfo> {
+        spaces_of(snap)
+    }
+    /// Space shown active: the explicit switch if set,
+    /// else the selected terminal's space.
+    fn shown_space(&self, snap: &hc::Snapshot) -> Option<SpaceId> {
         self.active_space.clone().or_else(|| {
-            snap.terminals.get(self.selected).map(terminal_space)
+            snap.terminals
+                .get(self.selected)
+                .map(|t| terminal_space_id(snap, t))
         })
     }
     /// Is this sidebar space folded (terminal rows hidden)?
-    fn is_folded(&self, name: &str) -> bool {
-        self.folded_spaces.contains(name)
+    fn is_folded(&self, id: &SpaceId) -> bool {
+        self.folded_spaces.contains(id)
     }
     /// Accordion mode: fold every space except `keep`.
     /// No-op in manual mode.
-    fn accordion_apply(&mut self, snap: &hc::Snapshot, keep: &str) {
+    fn accordion_apply(&mut self, snap: &hc::Snapshot, keep: &SpaceId) {
         if self.space_fold != config::SpaceFold::Accordion {
             return;
         }
         self.folded_spaces = self
             .spaces(snap)
             .into_iter()
-            .map(|sp| sp.name)
-            .filter(|n| n != keep)
+            .map(|sp| sp.id)
+            .filter(|id| id != keep)
             .collect();
     }
     /// Take the fold mode from cfg (startup, snapshot,
@@ -1715,6 +1865,7 @@ impl App {
         self.space_fold = cfg.space_fold;
         if let Some(keep) = self.shown_space(snap) {
             self.folded_spaces.remove(&keep);
+            self.folded_machines.remove(&keep.machine);
             self.accordion_apply(snap, &keep);
         }
     }
@@ -1722,16 +1873,16 @@ impl App {
     /// terminal, pin the manual scroll offset to that
     /// space's row so the window does not jump to the top
     /// (the selected terminal row no longer exists).
-    fn pin_scroll_to_space(&mut self, snap: &hc::Snapshot, name: &str) {
+    fn pin_scroll_to_space(&mut self, snap: &hc::Snapshot, id: &SpaceId) {
         let selected_space = snap
             .terminals
             .get(self.selected)
-            .map(terminal_space);
-        if selected_space.as_deref() != Some(name) {
+            .map(|t| terminal_space_id(snap, t));
+        if selected_space.as_ref() != Some(id) {
             return;
         }
         let spaces = self.spaces(snap);
-        if let Some(idx) = spaces.iter().position(|sp| sp.name == name) {
+        if let Some(idx) = spaces.iter().position(|sp| &sp.id == id) {
             let rows = sidebar_rows(snap, self);
             if let Some(pos) = rows
                 .iter()
@@ -1744,179 +1895,156 @@ impl App {
     /// Toggle one space's fold (marker click, refs #311
     /// A): no space switch, no selection change. Returns
     /// (terminal count, folded now).
-    fn toggle_space_fold(
-        &mut self,
-        snap: &hc::Snapshot,
-        name: &str,
-    ) -> Option<(usize, bool)> {
+    fn toggle_space_fold(&mut self, snap: &hc::Snapshot, id: &SpaceId) -> Option<(usize, bool)> {
         let count = self
             .spaces(snap)
             .iter()
-            .find(|sp| sp.name == name)
+            .find(|sp| &sp.id == id)
             .map(|sp| sp.terminals)?;
-        let folded = if self.folded_spaces.remove(name) {
+        let folded = if self.folded_spaces.remove(id) {
             false
         } else {
-            self.folded_spaces.insert(name.to_string());
+            self.folded_spaces.insert(id.clone());
             true
         };
         if folded {
-            self.pin_scroll_to_space(snap, name);
+            self.pin_scroll_to_space(snap, id);
         }
         Some((count, folded))
     }
     /// `h`/`l` in Sidebar focus: fold/unfold the selected
-    /// terminal's space. Returns (name, count, folded,
+    /// terminal's space. Returns (id, count, folded,
     /// changed).
     fn set_selected_space_fold(
         &mut self,
         snap: &hc::Snapshot,
         fold: bool,
-    ) -> Option<(String, usize, bool, bool)> {
-        let name = snap
+    ) -> Option<(SpaceId, usize, bool, bool)> {
+        let id = snap
             .terminals
             .get(self.selected)
-            .map(terminal_space)?;
+            .map(|t| terminal_space_id(snap, t))?;
         let count = self
             .spaces(snap)
             .iter()
-            .find(|sp| sp.name == name)
+            .find(|sp| sp.id == id)
             .map(|sp| sp.terminals)?;
         let changed = if fold {
-            self.folded_spaces.insert(name.clone())
+            self.folded_spaces.insert(id.clone())
         } else {
-            self.folded_spaces.remove(&name)
+            self.folded_spaces.remove(&id)
         };
         if fold && changed {
-            self.pin_scroll_to_space(snap, &name);
+            self.pin_scroll_to_space(snap, &id);
         }
-        Some((name, count, fold, changed))
+        Some((id, count, fold, changed))
     }
     /// Switch to a space: select its first terminal and
-    /// unfold it (selection is never hidden after a
-    /// switch); accordion mode folds the other spaces.
-    /// Returns the space name.
-    fn select_space(&mut self, snap: &hc::Snapshot, name: &str) -> Option<String> {
-        if !self.spaces(snap).iter().any(|sp| sp.name == name) {
+    /// unfold it and its machine (selection is never
+    /// hidden after a switch); accordion mode folds the
+    /// other spaces. Returns the space id.
+    fn select_space(&mut self, snap: &hc::Snapshot, id: &SpaceId) -> Option<SpaceId> {
+        if !self.spaces(snap).iter().any(|sp| &sp.id == id) {
             return None;
         }
-        self.active_space = Some(name.to_string());
-        self.folded_spaces.remove(name);
-        self.accordion_apply(snap, name);
+        self.active_space = Some(id.clone());
+        self.selected_machine = None;
+        self.folded_spaces.remove(id);
+        self.folded_machines.remove(&id.machine);
+        self.accordion_apply(snap, id);
         self.sidebar_scroll = None;
         if let Some(i) = snap
             .terminals
             .iter()
-            .position(|t| terminal_space(t) == name)
+            .position(|t| &terminal_space_id(snap, t) == id)
         {
             self.selected = i;
         }
-        Some(name.to_string())
+        Some(id.clone())
     }
     /// Space-row name click (refs #311 B): clicking the
     /// shown/active space while expanded folds it;
     /// clicking a folded or inactive space switches to it
     /// and unfolds it. Returns (count, folded now) —
     /// folded now means this click folded, not switched.
-    fn click_space_name(
-        &mut self,
-        snap: &hc::Snapshot,
-        name: &str,
-    ) -> Option<(usize, bool)> {
+    fn click_space_name(&mut self, snap: &hc::Snapshot, id: &SpaceId) -> Option<(usize, bool)> {
         let count = self
             .spaces(snap)
             .iter()
-            .find(|sp| sp.name == name)
+            .find(|sp| &sp.id == id)
             .map(|sp| sp.terminals)?;
-        if self.shown_space(snap).as_deref() == Some(name)
-            && !self.is_folded(name)
-        {
-            self.folded_spaces.insert(name.to_string());
+        if self.shown_space(snap).as_ref() == Some(id) && !self.is_folded(id) {
+            self.folded_spaces.insert(id.clone());
             self.sidebar_scroll = None;
-            self.pin_scroll_to_space(snap, name);
+            self.pin_scroll_to_space(snap, id);
             return Some((count, true));
         }
-        self.select_space(snap, name)?;
+        self.select_space(snap, id)?;
         Some((count, false))
     }
-    /// `s` / space.next|prev: cycle spaces (wraps).
-    fn cycle_space(&mut self, snap: &hc::Snapshot, forward: bool) -> Option<String> {
+    /// `s` / space.next|prev: cycle spaces in hierarchy
+    /// order (wraps across machines).
+    fn cycle_space(&mut self, snap: &hc::Snapshot, forward: bool) -> Option<SpaceId> {
         let spaces = self.spaces(snap);
         if spaces.is_empty() {
             return None;
         }
         let cur = self
             .shown_space(snap)
-            .and_then(|n| spaces.iter().position(|sp| sp.name == n));
+            .and_then(|id| spaces.iter().position(|sp| sp.id == id));
         let idx = match (cur, forward) {
             (Some(i), true) => (i + 1) % spaces.len(),
             (Some(i), false) => (i + spaces.len() - 1) % spaces.len(),
             (None, _) => 0,
         };
-        let name = spaces[idx].name.clone();
-        self.select_space(snap, &name)
+        let id = spaces[idx].id.clone();
+        self.select_space(snap, &id)
     }
-    /// Esc in the sidebar (#151): clear the machine/space filter, never
-    /// quit. Returns true if a filter was set.
+    /// Esc in the sidebar (#151): clear machine focus
+    /// (unfold all machines) and the active space, never
+    /// quit. Returns true if either was set.
     fn clear_sidebar_filter(&mut self) -> bool {
-        let had_filter = self.machine_filter || self.active_space.is_some();
-        self.machine_filter = false;
+        let had_filter = self.machine_focus || self.active_space.is_some();
+        if self.machine_focus {
+            self.folded_machines.clear();
+        }
+        self.machine_focus = false;
         self.active_space = None;
         had_filter
     }
-    /// Terminal indices shown in the sidebar, in nested
-    /// order (each space's terminals under it, #110;
-    /// folded spaces contribute none, refs #311): all,
-    /// or only the selected machine's when the filter is on
-    /// (#71). The active space no longer hides the others —
-    /// spaces nest their terminals, so there is no separate
-    /// terminals section to filter. A terminal belongs to a
-    /// machine by its `machine` field or `machine/` prefix.
+    /// Terminal indices shown in the sidebar, in
+    /// hierarchy order (machine -> space -> pane, refs
+    /// #349; folded machines/spaces contribute none).
     fn visible_terminals(&self, snap: &hc::Snapshot) -> Vec<usize> {
         self.visible_terminals_fold(snap, true)
     }
     /// As `visible_terminals`; `respect_fold` false lists
-    /// folded spaces' terminals too (accordion j/k crosses
-    /// into a folded space and unfolds it, refs #311 C).
-    fn visible_terminals_fold(
-        &self,
-        snap: &hc::Snapshot,
-        respect_fold: bool,
-    ) -> Vec<usize> {
-        let key = if self.machine_filter {
-            self.selected_machine_key(snap)
-        } else {
-            None
-        };
-        let on_machine = |t: &hc::Entry| match &key {
-            None => true,
-            Some(k) => {
-                t.machine.as_deref() == Some(k.as_str())
-                    || t.address.starts_with(&format!("{k}/"))
-            }
-        };
+    /// folded machines'/spaces' terminals too (accordion
+    /// j/k crosses into a folded space and unfolds it,
+    /// refs #311 C; nearest-neighbour stepping).
+    fn visible_terminals_fold(&self, snap: &hc::Snapshot, respect_fold: bool) -> Vec<usize> {
         let mut out = Vec::new();
         for sp in self.spaces(snap) {
-            if respect_fold && self.is_folded(&sp.name) {
+            if respect_fold && (self.is_machine_folded(&sp.id.machine) || self.is_folded(&sp.id)) {
                 continue;
             }
             out.extend(
                 snap.terminals
                     .iter()
                     .enumerate()
-                    .filter(|(_, t)| on_machine(t) && terminal_space(t) == sp.name)
+                    .filter(|(_, t)| terminal_space_id(snap, t) == sp.id)
                     .map(|(i, _)| i),
             );
         }
         out
     }
-    /// j/k over the visible (filtered) terminal list:
-    /// folded spaces are skipped in manual mode; in
+    /// j/k over the visible terminal list: folded
+    /// machines/spaces are skipped in manual mode; in
     /// accordion mode selection may cross into a folded
     /// space, which then unfolds while the others fold
-    /// (refs #311). A selection inside a folded space
-    /// (folded under it) moves to the nearest visible
-    /// neighbour in nested order, never jumps to the top.
+    /// (refs #311). A selection inside a folded
+    /// machine/space moves to the nearest visible
+    /// neighbour in hierarchy order, never jumps to top.
     fn select_visible(&mut self, snap: &hc::Snapshot, forward: bool) {
         self.sidebar_scroll = None;
         let accordion = self.space_fold == config::SpaceFold::Accordion;
@@ -1929,14 +2057,8 @@ impl App {
             (Some(p), true) => visible[(p + 1).min(visible.len() - 1)],
             (Some(p), false) => visible[p.saturating_sub(1)],
             (None, _) => {
-                // Selected terminal is hidden (folded space
-                // or machine filter): step from its place
-                // in the full nested order.
                 let full = self.visible_terminals_fold(snap, false);
                 match full.iter().position(|&i| i == self.selected) {
-                    // In the full order but folded away:
-                    // nearest visible neighbour in the step
-                    // direction, else clamp (stay put).
                     Some(here) => {
                         let pick = if forward {
                             full[here..]
@@ -1950,40 +2072,44 @@ impl App {
                         };
                         pick.copied().unwrap_or(self.selected)
                     }
-                    // Filtered out entirely (machine
-                    // filter): first visible, as before.
                     None => visible[0],
                 }
             }
         };
         if accordion {
-            if let Some(name) = snap
+            if let Some(id) = snap
                 .terminals
                 .get(self.selected)
-                .map(terminal_space)
+                .map(|t| terminal_space_id(snap, t))
             {
-                self.folded_spaces.remove(&name);
-                self.accordion_apply(snap, &name);
+                self.folded_spaces.remove(&id);
+                self.folded_machines.remove(&id.machine);
+                self.accordion_apply(snap, &id);
             }
         }
     }
-    /// One-line machine detail for the sidebar/status (#71):
-    /// key, status/detail, how many terminals it owns.
+    /// One-line machine detail for the sidebar/status
+    /// (#71): state, how many terminals it owns, and
+    /// honest provenance when hc did not list it.
     fn machine_detail(&self, snap: &hc::Snapshot) -> Option<String> {
-        let m = self.selected_machine_entry(snap)?;
-        let count = machine_terminal_count(snap, m);
-        let state = match machine_state(m) {
+        let node = self.selected_machine_node(snap)?;
+        let state = match node.state {
             MachineState::Connected => "connected",
             MachineState::Unreachable => "unreachable",
             MachineState::Local => "local",
-            MachineState::Unknown => {
-                let raw = m.status.as_deref().unwrap_or(&m.detail);
-                if raw.is_empty() { "unknown" } else { raw }
-            }
+            MachineState::Unknown => "unknown",
+        };
+        let provenance = if node.entry.is_none() && node.local {
+            " \u{00b7} not in machine.list"
+        } else if node.entry.is_none() {
+            " \u{00b7} from terminals, not in machine.list"
+        } else {
+            ""
         };
         Some(format!(
-            "{state} \u{00b7} {count} terminal{}",
-            if count == 1 { "" } else { "s" }
+            "{state} \u{00b7} {} terminal{}{provenance}",
+            node.terminals,
+            if node.terminals == 1 { "" } else { "s" }
         ))
     }
     /// #104: keep the live input buffer owned by the selected terminal.
@@ -4411,28 +4537,55 @@ fn check(args: &Args) -> Result<(), String> {
             "demo (no subscription; TUI subscribes when live)"
         }
     );
+    // Hierarchy (refs #349): machines -> spaces -> panes,
+    // same grouping the sidebar shows; local synthesized
+    // when machine.list is empty, labelled as such.
+    let nodes = machine_nodes(&snap);
     let spaces = spaces_of(&snap);
-    let _ = writeln!(out, "spaces ({}):", spaces.len());
-    for sp in &spaces {
+    let _ = writeln!(out, "machines ({}):", nodes.len());
+    for node in &nodes {
         let _ = writeln!(
             out,
-            "  {} — {} terminal(s){}",
-            sp.name,
-            sp.terminals,
-            sp.status
+            "  {} — {} terminal(s){}{}",
+            node.label,
+            node.terminals,
+            node.status
                 .as_deref()
                 .map(|st| format!(" [{st}]"))
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            if node.entry.is_none() {
+                " (not in machine.list)"
+            } else {
+                ""
+            }
         );
+        for sp in spaces.iter().filter(|sp| sp.id.machine == node.id) {
+            let _ = writeln!(
+                out,
+                "    {} — {} terminal(s){}",
+                sp.name,
+                sp.terminals,
+                sp.status
+                    .as_deref()
+                    .map(|st| format!(" [{st}]"))
+                    .unwrap_or_default()
+            );
+            for t in snap
+                .terminals
+                .iter()
+                .filter(|t| terminal_space_id(&snap, t) == sp.id)
+            {
+                let _ = writeln!(
+                    out,
+                    "      {} — {} ({} output lines)",
+                    t.label,
+                    t.detail,
+                    t.output.len()
+                );
+            }
+        }
     }
     let _ = writeln!(out, "terminals ({}):", snap.terminals.len());
-    for t in &snap.terminals {
-        let _ = writeln!(out, "  {} — {} ({} output lines)", t.label, t.detail, t.output.len());
-    }
-    let _ = writeln!(out, "machines ({}):", snap.machines.len());
-    for m in &snap.machines {
-        let _ = writeln!(out, "  {} — {}", m.label, m.detail);
-    }
     {
         let layout = args.initial_layout();
         let _ = writeln!(
@@ -5100,43 +5253,229 @@ fn terminal_space(t: &hc::Entry) -> String {
     "main".to_string()
 }
 
-/// One space row in the left sidebar (#110).
+/// Machine-qualified space identity (refs #349): the same
+/// space name on two machines is two spaces, so fold /
+/// active / accordion / color keys carry both halves.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct SpaceId {
+    machine: String,
+    name: String,
+}
+
+impl SpaceId {
+    fn new(machine: &str, name: &str) -> Self {
+        SpaceId {
+            machine: machine.to_string(),
+            name: name.to_string(),
+        }
+    }
+    /// `machine/name` — the mod-facing `active_space` and
+    /// the `space_colors` override key form.
+    fn key(&self) -> String {
+        format!("{}/{}", self.machine, self.name)
+    }
+    /// Human label: bare name on the local machine,
+    /// `machine·name` elsewhere so a status message never
+    /// hides which machine a space lives on.
+    fn label(&self) -> String {
+        if self.machine == "local" {
+            self.name.clone()
+        } else {
+            format!("{}\u{00b7}{}", self.machine, self.name)
+        }
+    }
+}
+
+/// One machine node in the sidebar hierarchy (refs #349).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MachineInfo {
+    /// Canonical id: `local`, else the listed machine's
+    /// key (address / first label word), else the name
+    /// terminals carry.
+    id: String,
+    label: String,
+    /// Index into `snap.machines` when hc listed it;
+    /// None = synthesized local / terminal-derived.
+    entry: Option<usize>,
+    terminals: usize,
+    /// Aggregate: blocked > working > idle (None if empty).
+    status: Option<String>,
+    state: MachineState,
+    local: bool,
+}
+
+/// Raw machine name a terminal record carries: its
+/// `machine` field, else the `machine/` address prefix.
+/// None = local/unknown (refs #349).
+fn terminal_machine_raw(t: &hc::Entry) -> Option<String> {
+    if let Some(m) = &t.machine {
+        if !m.trim().is_empty() {
+            return Some(m.trim().to_string());
+        }
+    }
+    let (prefix, rest) = t.address.split_once('/')?;
+    if prefix.is_empty() || rest.is_empty() {
+        None
+    } else {
+        Some(prefix.to_string())
+    }
+}
+
+fn is_local_machine_name(raw: &str) -> bool {
+    matches!(raw, "local" | "this machine" | "this")
+}
+
+/// Resolve a terminal's machine to a node id: local when
+/// the record names none (or a local alias), the listed
+/// machine it matches (id / label / first label word),
+/// else the raw name (a terminal-derived node).
+fn terminal_machine_id(snap: &hc::Snapshot, t: &hc::Entry) -> String {
+    let Some(raw) = terminal_machine_raw(t) else {
+        return "local".to_string();
+    };
+    if is_local_machine_name(&raw) {
+        return "local".to_string();
+    }
+    for m in &snap.machines {
+        if machine_state(m) == MachineState::Local {
+            continue;
+        }
+        let key = App::machine_key(m);
+        if raw == key || raw == m.label || Some(raw.as_str()) == m.label.split_whitespace().next() {
+            return if key.is_empty() { m.label.clone() } else { key };
+        }
+    }
+    raw
+}
+
+fn terminal_space_id(snap: &hc::Snapshot, t: &hc::Entry) -> SpaceId {
+    SpaceId {
+        machine: terminal_machine_id(snap, t),
+        name: terminal_space(t),
+    }
+}
+
+fn status_rank(status: Option<&str>) -> u8 {
+    match status {
+        Some("blocked") => 3,
+        Some("working" | "running") => 2,
+        Some(_) => 1,
+        None => 0,
+    }
+}
+
+/// Machine nodes in sidebar order (refs #349): local
+/// first — synthesized and labelled `local` when
+/// `machine.list` is empty or lists no local machine, so
+/// local panes never float without a parent — then listed
+/// machines in list order (empty ones included, count 0),
+/// then machines only terminals name, first-seen.
+fn machine_nodes(snap: &hc::Snapshot) -> Vec<MachineInfo> {
+    let local_entry = snap
+        .machines
+        .iter()
+        .position(|m| machine_state(m) == MachineState::Local);
+    let local_label = match local_entry {
+        Some(i) if snap.machines[i].label != "this machine" => snap.machines[i].label.clone(),
+        _ => "local".to_string(),
+    };
+    let mut nodes = vec![MachineInfo {
+        id: "local".to_string(),
+        label: local_label,
+        entry: local_entry,
+        terminals: 0,
+        status: None,
+        state: MachineState::Local,
+        local: true,
+    }];
+    for (i, m) in snap.machines.iter().enumerate() {
+        if Some(i) == local_entry {
+            continue;
+        }
+        let key = App::machine_key(m);
+        let id = if key.is_empty() { m.label.clone() } else { key };
+        if nodes.iter().any(|n| n.id == id) {
+            continue;
+        }
+        nodes.push(MachineInfo {
+            id,
+            label: m.label.clone(),
+            entry: Some(i),
+            terminals: 0,
+            status: None,
+            state: machine_state(m),
+            local: false,
+        });
+    }
+    for t in &snap.terminals {
+        let id = terminal_machine_id(snap, t);
+        if !nodes.iter().any(|n| n.id == id) {
+            nodes.push(MachineInfo {
+                label: id.clone(),
+                id,
+                entry: None,
+                terminals: 0,
+                status: None,
+                state: MachineState::Unknown,
+                local: false,
+            });
+        }
+    }
+    for t in &snap.terminals {
+        let id = terminal_machine_id(snap, t);
+        if let Some(node) = nodes.iter_mut().find(|n| n.id == id) {
+            node.terminals += 1;
+            if status_rank(t.status.as_deref()) > status_rank(node.status.as_deref()) {
+                node.status = t.status.clone();
+            }
+        }
+    }
+    nodes
+}
+
+/// One space row in the left sidebar (#110, refs #349).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SpaceInfo {
+    id: SpaceId,
     name: String,
     terminals: usize,
     /// Aggregate: blocked > working > idle (None if empty).
     status: Option<String>,
 }
 
+/// Spaces in hierarchy order: machine order first, then
+/// first-seen within each machine. No terminals at all
+/// still yields one `main` space under local, so the
+/// empty frame says where a first terminal would land.
 fn spaces_of(snap: &hc::Snapshot) -> Vec<SpaceInfo> {
     let mut out: Vec<SpaceInfo> = Vec::new();
-    for t in &snap.terminals {
-        let name = terminal_space(t);
-        let pos = match out.iter().position(|sp| sp.name == name) {
-            Some(i) => i,
-            None => {
-                out.push(SpaceInfo {
-                    name,
-                    terminals: 0,
-                    status: None,
-                });
-                out.len() - 1
+    for node in machine_nodes(snap) {
+        for t in &snap.terminals {
+            let id = terminal_space_id(snap, t);
+            if id.machine != node.id {
+                continue;
             }
-        };
-        out[pos].terminals += 1;
-        let rank = |st: Option<&str>| match st {
-            Some("blocked") => 3,
-            Some("working") => 2,
-            Some(_) => 1,
-            None => 0,
-        };
-        if rank(t.status.as_deref()) > rank(out[pos].status.as_deref()) {
-            out[pos].status = t.status.clone();
+            let pos = match out.iter().position(|sp| sp.id == id) {
+                Some(i) => i,
+                None => {
+                    out.push(SpaceInfo {
+                        name: id.name.clone(),
+                        id,
+                        terminals: 0,
+                        status: None,
+                    });
+                    out.len() - 1
+                }
+            };
+            out[pos].terminals += 1;
+            if status_rank(t.status.as_deref()) > status_rank(out[pos].status.as_deref()) {
+                out[pos].status = t.status.clone();
+            }
         }
     }
     if out.is_empty() {
         out.push(SpaceInfo {
+            id: SpaceId::new("local", "main"),
             name: "main".into(),
             terminals: 0,
             status: None,
@@ -5145,60 +5484,61 @@ fn spaces_of(snap: &hc::Snapshot) -> Vec<SpaceInfo> {
     out
 }
 
-/// One sidebar row (#110/#71): each space with its
-/// terminals nested under it (no separate terminals
-/// section — Shawn: spaces already hold them), then the
-/// machines header, selectable machine rows, and the
-/// selected machine's detail/action hints. Draw and click
+/// One sidebar row (refs #349): machine -> spaces -> all
+/// panes, one icon per line (fold marker on machine/space
+/// lines, status icon on pane lines). Draw and click
 /// hit-testing share this list so rows never drift apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidebarRow {
-    Space(usize),
-    FilterHeader,
-    Terminal(usize),
-    EmptyFilter,
-    MachineHeader,
     Machine(usize),
-    MachineEmpty,
     MachineDetail,
+    Space(usize),
+    Terminal(usize),
+    /// `(no terminals)` at the given indent (2 = empty
+    /// machine, 4 = empty space).
+    Empty(usize),
 }
 
 fn sidebar_rows(snap: &hc::Snapshot, app: &App) -> Vec<SidebarRow> {
     let mut rows = Vec::new();
-    // herdr-app left sidebar (#110): spaces with their
-    // terminals nested under each, machines below.
-    if app.machine_filter && app.selected_machine.is_some() {
-        rows.push(SidebarRow::FilterHeader);
-    }
-    let visible = app.visible_terminals(snap);
-    for (i, sp) in app.spaces(snap).iter().enumerate() {
-        rows.push(SidebarRow::Space(i));
-        if app.is_folded(&sp.name) {
-            // Folded (refs #311): count + aggregate status
-            // stay on the space row; terminal rows hidden
-            // (no "(no terminals)" — they exist, folded).
+    let spaces = app.spaces(snap);
+    for (mi, node) in machine_nodes(snap).iter().enumerate() {
+        rows.push(SidebarRow::Machine(mi));
+        if app.is_machine_folded(&node.id) {
+            // Folded: count stays on the machine row;
+            // spaces/panes (and detail) hidden.
             continue;
         }
-        let nested: Vec<usize> = visible
-            .iter()
-            .copied()
-            .filter(|&t| terminal_space(&snap.terminals[t]) == sp.name)
-            .collect();
-        if nested.is_empty() {
-            rows.push(SidebarRow::EmptyFilter);
-        }
-        rows.extend(nested.into_iter().map(SidebarRow::Terminal));
-    }
-    if snap.machines.is_empty() {
-        // hc reported none (common locally): one collapsed
-        // line instead of header + empty rows.
-        rows.push(SidebarRow::MachineEmpty);
-    } else {
-        rows.push(SidebarRow::MachineHeader);
-        rows.extend((0..snap.machines.len()).map(SidebarRow::Machine));
-        if app.selected_machine.is_some() {
-            // Detail only; action keys live in the status bar.
+        if app.selected_machine == Some(mi) {
             rows.push(SidebarRow::MachineDetail);
+        }
+        let machine_spaces: Vec<usize> = spaces
+            .iter()
+            .enumerate()
+            .filter(|(_, sp)| sp.id.machine == node.id)
+            .map(|(i, _)| i)
+            .collect();
+        if machine_spaces.is_empty() {
+            rows.push(SidebarRow::Empty(2));
+            continue;
+        }
+        for si in machine_spaces {
+            let sp = &spaces[si];
+            rows.push(SidebarRow::Space(si));
+            if app.is_folded(&sp.id) {
+                continue;
+            }
+            let nested: Vec<usize> = snap
+                .terminals
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| terminal_space_id(snap, t) == sp.id)
+                .map(|(i, _)| i)
+                .collect();
+            if nested.is_empty() {
+                rows.push(SidebarRow::Empty(4));
+            }
+            rows.extend(nested.into_iter().map(SidebarRow::Terminal));
         }
     }
     rows
@@ -5307,7 +5647,11 @@ enum SidebarHit {
     /// only, no switch (refs #311 A).
     SpaceMarker(usize),
     Terminal(usize),
+    /// Machine-row name: select, or fold when already
+    /// selected and expanded (refs #349).
     Machine(usize),
+    /// Machine-row fold marker zone: toggle fold only.
+    MachineMarker(usize),
 }
 
 /// Which pane a click focuses, and (sidebar only) which
@@ -5351,9 +5695,11 @@ fn pane_at(
         // terminal pane, so typing works immediately (#68).
         // Clicking a machine row selects the machine (#71).
         // Clicking elsewhere keeps sidebar focus.
-        // Fold-marker zone (refs #311 A): the first two
-        // inner cells of a space row, where draw puts
-        // `▾ `/`▸ ` — inner offset is left border (only
+        // Fold-marker zones (refs #311 A/#349): machine
+        // marker = first two inner cells, space marker =
+        // the two cells after its 2-cell indent, where
+        // draw puts `▾ `/`▸ ` — inner offset is left
+        // border (only
         // when the sidebar is not flush to the screen
         // edge, refs #314) + horizontal padding, exactly
         // as `inner_area` in draw.
@@ -5368,20 +5714,15 @@ fn pane_at(
             }
             + cfg.padding.min(2);
         return Some(match rows.get(row) {
-            Some(SidebarRow::Space(i))
-                if x >= inner_x && x < inner_x + 2 =>
-            {
+            Some(SidebarRow::Space(i)) if x >= inner_x + 2 && x < inner_x + 4 => {
                 (FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(*i)))
             }
-            Some(SidebarRow::Space(i)) => {
-                (FocusPane::Sidebar, Some(SidebarHit::Space(*i)))
+            Some(SidebarRow::Space(i)) => (FocusPane::Sidebar, Some(SidebarHit::Space(*i))),
+            Some(SidebarRow::Terminal(i)) => (FocusPane::Pane, Some(SidebarHit::Terminal(*i))),
+            Some(SidebarRow::Machine(i)) if x >= inner_x && x < inner_x + 2 => {
+                (FocusPane::Sidebar, Some(SidebarHit::MachineMarker(*i)))
             }
-            Some(SidebarRow::Terminal(i)) => {
-                (FocusPane::Pane, Some(SidebarHit::Terminal(*i)))
-            }
-            Some(SidebarRow::Machine(i)) => {
-                (FocusPane::Sidebar, Some(SidebarHit::Machine(*i)))
-            }
+            Some(SidebarRow::Machine(i)) => (FocusPane::Sidebar, Some(SidebarHit::Machine(*i))),
             _ => (FocusPane::Sidebar, None),
         });
     }
@@ -5413,11 +5754,11 @@ fn sidebar_click(
             let Some(sp) = app.spaces(snap).get(i).cloned() else {
                 return (None, false);
             };
-            match app.toggle_space_fold(snap, &sp.name) {
+            match app.toggle_space_fold(snap, &sp.id) {
                 Some((count, true)) => (
                     Some(format!(
                         "space {} folded ({count} terminal{} hidden \u{2014} click {unfold_marker} or l to unfold)",
-                        sp.name,
+                        sp.id.label(),
                         plural(count)
                     )),
                     false,
@@ -5425,7 +5766,7 @@ fn sidebar_click(
                 Some((count, false)) => (
                     Some(format!(
                         "space {} unfolded ({count} terminal{})",
-                        sp.name,
+                        sp.id.label(),
                         plural(count)
                     )),
                     false,
@@ -5437,11 +5778,11 @@ fn sidebar_click(
             let Some(sp) = app.spaces(snap).get(i).cloned() else {
                 return (None, false);
             };
-            match app.click_space_name(snap, &sp.name) {
+            match app.click_space_name(snap, &sp.id) {
                 Some((count, true)) => (
                     Some(format!(
                         "space {} folded ({count} terminal{} hidden \u{2014} click {unfold_marker} or l to unfold)",
-                        sp.name,
+                        sp.id.label(),
                         plural(count)
                     )),
                     false,
@@ -5449,7 +5790,7 @@ fn sidebar_click(
                 Some((count, false)) => (
                     Some(format!(
                         "space {} ({count} terminal{})",
-                        sp.name,
+                        sp.id.label(),
                         plural(count)
                     )),
                     true,
@@ -5459,13 +5800,52 @@ fn sidebar_click(
         }
         SidebarHit::Terminal(i) => {
             app.selected = i;
+            // Selection mode follows the clicked row kind:
+            // j/k move terminals again, not machines.
+            app.selected_machine = None;
             app.sidebar_scroll = None;
             (None, true)
         }
+        SidebarHit::MachineMarker(i) => {
+            let Some(node) = app.machines(snap).get(i).cloned() else {
+                return (None, false);
+            };
+            match app.toggle_machine_fold(snap, &node.id) {
+                Some((count, true)) => (
+                    Some(format!(
+                        "machine {} folded ({count} terminal{} hidden \u{2014} click {unfold_marker} or l to unfold)",
+                        node.label,
+                        plural(count)
+                    )),
+                    false,
+                ),
+                Some((count, false)) => (
+                    Some(format!(
+                        "machine {} unfolded ({count} terminal{})",
+                        node.label,
+                        plural(count)
+                    )),
+                    false,
+                ),
+                None => (None, false),
+            }
+        }
         SidebarHit::Machine(i) => {
-            app.selected_machine = Some(i);
-            app.sidebar_scroll = None;
-            (app.machine_detail(snap), false)
+            let Some(node) = app.machines(snap).get(i).cloned() else {
+                return (None, false);
+            };
+            match app.click_machine_name(snap, i) {
+                Some((count, true)) => (
+                    Some(format!(
+                        "machine {} folded ({count} terminal{} hidden \u{2014} click {unfold_marker} or l to unfold)",
+                        node.label,
+                        plural(count)
+                    )),
+                    false,
+                ),
+                Some((_, false)) => (app.machine_detail(snap), false),
+                None => (None, false),
+            }
         }
     }
 }
@@ -6119,11 +6499,13 @@ fn dispatch_program_keys(
     format!("sending {label}…")
 }
 
-/// Sidebar terminal row text, name-first: the address prefix
-/// and detail/machine suffixes never eat the name. Detail and
-/// `@machine` appear only when they fit whole; a hash-like
-/// name token is shortened to 8 chars + ….
-fn terminal_row_text(t: &hc::Entry, machine_count: usize, budget: usize) -> String {
+/// Sidebar terminal row text, name-first: the address
+/// prefix and detail never eat the name. Detail appears
+/// only when it fits whole; a hash-like name token is
+/// shortened to 8 chars + …. No `@machine` suffix — the
+/// hierarchy line above already names the machine
+/// (refs #349, one icon per line).
+fn terminal_row_text(t: &hc::Entry, budget: usize) -> String {
     let name = t
         .label
         .strip_prefix(&format!("{} ", t.address))
@@ -6151,11 +6533,6 @@ fn terminal_row_text(t: &hc::Entry, machine_count: usize, budget: usize) -> Stri
         && display_width(&text) + 1 + display_width(&t.detail) <= budget
     {
         text = format!("{text} {}", t.detail);
-    }
-    if let Some(m) = &t.machine {
-        if machine_count > 1 && display_width(&text) + 2 + display_width(m) <= budget {
-            text = format!("{text} @{m}");
-        }
     }
     text
 }
@@ -6215,9 +6592,9 @@ fn sidebar_status_line(
     Line::from(spans)
 }
 
-/// Machine reachability for the `@` host marker. Machines are
-/// neutral/state-colored only — no per-machine hue, so they
-/// never fight the space identity color.
+/// Machine reachability for the hierarchy row (refs
+/// #349): identity color normally, dim/red when
+/// unreachable — state overrides identity honestly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MachineState {
     Connected,
@@ -6241,6 +6618,8 @@ fn machine_state(m: &hc::Entry) -> MachineState {
     } else if text.contains("unreachable")
         || text.contains("offline")
         || text.contains("disconnected")
+        || text.contains("unconnected")
+        || text.contains("not connected")
     {
         MachineState::Unreachable
     } else if text.contains("connected")
@@ -6254,69 +6633,64 @@ fn machine_state(m: &hc::Entry) -> MachineState {
     }
 }
 
-fn machine_terminal_count(snap: &hc::Snapshot, m: &hc::Entry) -> usize {
-    let key = App::machine_key(m);
-    let local = machine_state(m) == MachineState::Local;
-    snap.terminals
-        .iter()
-        .filter(|t| {
-            t.machine.as_deref() == Some(key.as_str())
-                || (!key.is_empty() && t.address.starts_with(&format!("{key}/")))
-                || (local && t.machine.is_none())
-        })
-        .count()
+/// Fold marker, the one icon on a machine/space line
+/// (refs #349): `▾` expanded, `▸` folded; ascii `v`/`>`.
+fn fold_marker(folded: bool, cfg: &config::Config) -> &'static str {
+    match (cfg.icons, folded) {
+        (config::IconSet::Unicode, false) => "\u{25be} ",
+        (config::IconSet::Unicode, true) => "\u{25b8} ",
+        (config::IconSet::Ascii, false) => "v ",
+        (config::IconSet::Ascii, true) => "> ",
+    }
 }
 
-/// `@ name (count)` (+ dim `(local)`), ellipsized to budget.
-/// `@` is ASCII-safe in both icon sets; its color is state:
-/// green connected/local, warning unreachable, dim unknown.
+/// `▾ label (count)` — one icon (the fold marker), color
+/// does the rest (refs #349): marker + name in the
+/// machine's deterministic identity color; unreachable
+/// goes dim with a red marker honestly; a needs-you pane
+/// inside turns the marker amber (status wins over
+/// identity, folded rows still signal). Selected row
+/// keeps the full-width fill + bold.
 fn machine_row_line(
-    marker: &str,
-    m: &hc::Entry,
-    count: usize,
+    node: &MachineInfo,
+    folded: bool,
     width: usize,
     style: Style,
     cfg: &config::Config,
 ) -> Line<'static> {
-    let state = machine_state(m);
-    let at_style = match state {
-        MachineState::Connected | MachineState::Local => {
-            status_style(StatusKind::Live, cfg)
-        }
-        MachineState::Unreachable => status_style(StatusKind::Blocked, cfg),
-        MachineState::Unknown => Style::default().fg(color(&cfg.palette.dim)),
-    };
-    let mut at = Span::styled("@", at_style);
+    let identity = machine_color_hex(&node.id, cfg)
+        .map(|hex| color(&hex))
+        .unwrap_or_else(|| color(&cfg.palette.foreground));
+    let needs_you = node.status.as_deref() == Some("blocked");
+    let marker_style =
+        if style.bg.is_some() && !needs_you && node.state != MachineState::Unreachable {
+            style
+        } else if node.state == MachineState::Unreachable {
+            status_style(StatusKind::Error, cfg)
+        } else if needs_you {
+            status_style(StatusKind::Blocked, cfg)
+        } else {
+            Style::default().fg(identity).add_modifier(Modifier::BOLD)
+        };
+    let mut marker_style = marker_style;
     if let Some(bg) = style.bg {
-        at.style = at.style.bg(bg);
+        marker_style = marker_style.bg(bg);
     }
-    let local_suffix = if state == MachineState::Local && m.label != "this machine" {
-        " (local)"
-    } else {
-        ""
-    };
-    let name_style = if state == MachineState::Unreachable && style.bg.is_none() {
+    let name_style = if style.bg.is_some() {
+        style
+    } else if node.state == MachineState::Unreachable {
         Style::default().fg(color(&cfg.palette.dim))
     } else {
-        style
+        Style::default().fg(identity).add_modifier(Modifier::BOLD)
     };
-    let budget = width
-        .saturating_sub(display_width(marker) + 2 + display_width(local_suffix));
+    let budget = width.saturating_sub(2);
     let mut spans = vec![
-        Span::styled(marker.to_string(), style),
-        at,
+        Span::styled(fold_marker(folded, cfg), marker_style),
         Span::styled(
-            format!(" {}", ellipsize(&format!("{} ({count})", m.label), budget)),
+            ellipsize(&format!("{} ({})", node.label, node.terminals), budget),
             name_style,
         ),
     ];
-    if !local_suffix.is_empty() {
-        let mut dim = Style::default().fg(color(&cfg.palette.dim));
-        if let Some(bg) = style.bg {
-            dim = dim.bg(bg);
-        }
-        spans.push(Span::styled(local_suffix, dim));
-    }
     if let Some(bg) = style.bg {
         let used: usize = spans.iter().map(|sp| display_width(&sp.content)).sum();
         if used < width {
@@ -6327,6 +6701,43 @@ fn machine_row_line(
         }
     }
     Line::from(spans)
+}
+
+/// `  ▾ name (count)` — one icon (the fold marker),
+/// indented under its machine (refs #349). Name in the
+/// space's identity color (machine+space keyed), active
+/// bold; marker takes the aggregate status color when
+/// something inside is blocked/working, else identity.
+fn space_row_line(
+    sp: &SpaceInfo,
+    folded: bool,
+    active: bool,
+    width: usize,
+    cfg: &config::Config,
+) -> Line<'static> {
+    let identity = space_color_hex_id(&sp.id, cfg)
+        .map(|hex| color(&hex))
+        .unwrap_or_else(|| color(&cfg.palette.accent));
+    let name_style = if active {
+        Style::default().fg(identity).add_modifier(Modifier::BOLD)
+    } else if cfg.space_color {
+        Style::default().fg(identity)
+    } else {
+        Style::default().fg(color(&cfg.palette.foreground))
+    };
+    let marker_style = match status_kind(sp.status.as_deref()) {
+        Some(kind @ (StatusKind::Blocked | StatusKind::Working)) => status_style(kind, cfg),
+        _ => name_style,
+    };
+    let budget = width.saturating_sub(4);
+    Line::from(vec![
+        Span::styled("  ", name_style),
+        Span::styled(fold_marker(folded, cfg), marker_style),
+        Span::styled(
+            ellipsize(&format!("{} ({})", sp.name, sp.terminals), budget),
+            name_style,
+        ),
+    ])
 }
 
 /// Curated per-space identity hues (dark/light variants),
@@ -6372,12 +6783,53 @@ fn space_color_hex(name: &str, cfg: &config::Config) -> Option<String> {
     Some(hues[space_hue_index(name)].to_string())
 }
 
+/// Space identity color keyed machine+space (refs
+/// #349): `space_colors` overrides match `machine/name`
+/// first, then the bare name (existing settings keep
+/// working); the hash seed is the qualified key, so the
+/// same space name on two machines differs.
+fn space_color_hex_id(id: &SpaceId, cfg: &config::Config) -> Option<String> {
+    if !cfg.space_color {
+        return None;
+    }
+    if let Some(hex) = cfg
+        .space_colors
+        .get(&id.key())
+        .or_else(|| cfg.space_colors.get(&id.name))
+    {
+        return Some(hex.clone());
+    }
+    let hues = if palette_is_light(cfg) {
+        SPACE_HUES_LIGHT
+    } else {
+        SPACE_HUES_DARK
+    };
+    Some(hues[space_hue_index(&id.key())].to_string())
+}
+
+/// Machine identity color (refs #349): same curated
+/// palette and `space_color` on/off switch as spaces,
+/// seeded `machine:<id>` so a machine and a same-named
+/// space do not collide. Same machine, same color,
+/// every session; theme-aware dark/light variants.
+fn machine_color_hex(id: &str, cfg: &config::Config) -> Option<String> {
+    if !cfg.space_color {
+        return None;
+    }
+    let hues = if palette_is_light(cfg) {
+        SPACE_HUES_LIGHT
+    } else {
+        SPACE_HUES_DARK
+    };
+    Some(hues[space_hue_index(&format!("machine:{id}"))].to_string())
+}
+
 /// Identity color of the shown space, or the theme accent
 /// when space colors are off / no space is shown. Hue only —
 /// geometry never depends on this.
 fn current_space_color(app: &App, snap: &hc::Snapshot, cfg: &config::Config) -> Color {
     app.shown_space(snap)
-        .and_then(|name| space_color_hex(&name, cfg))
+        .and_then(|id| space_color_hex_id(&id, cfg))
         .map(|hex| color(&hex))
         .unwrap_or_else(|| color(&cfg.palette.accent))
 }
@@ -7911,26 +8363,41 @@ fn help_sections(
                 ),
                 g(
                     "h / l",
-                    "fold / unfold space (sidebar; click \u{25be}/\u{25b8} too)",
+                    "fold / unfold space or selected machine (sidebar)",
                     &[
-                        e("h", "h", "fold space (sidebar)", ""),
-                        e("l", "l", "unfold space (sidebar)", ""),
+                        e("h", "h", "fold space/machine (sidebar)", ""),
+                        e("l", "l", "unfold space/machine (sidebar)", ""),
                     ],
                 ),
                 g(
                     "s / m",
-                    "switch space / select machine",
+                    "switch space / select machine (f focuses it)",
                     &[
                         e("s", "s", "switch space", "space_next"),
                         e("m", "m", "select machine", ""),
+                        e("f", "f", "focus selected machine (fold others)", ""),
                     ],
                 ),
-                g("Enter", "focus the selected terminal pane", &[
-                    e("enter", "Enter", "focus the selected terminal pane", "focus"),
-                ]),
-                g("Esc", "Sidebar: clear filter · Mod: back", &[
-                    e("esc", "Esc", "Sidebar: clear filter · Mod: back", "unfocus"),
-                ]),
+                g(
+                    "Enter",
+                    "focus the selected terminal pane",
+                    &[e(
+                        "enter",
+                        "Enter",
+                        "focus the selected terminal pane",
+                        "focus",
+                    )],
+                ),
+                g(
+                    "Esc",
+                    "Sidebar: clear focus · Mod: back",
+                    &[e(
+                        "esc",
+                        "Esc",
+                        "Sidebar: clear focus · Mod: back",
+                        "unfocus",
+                    )],
+                ),
                 g("r", "refresh", &[e("r", "r", "refresh", "refresh")]),
             ],
         ),
@@ -8050,11 +8517,27 @@ fn help_sections(
             vec![
                 g("[ ] / { }", "sidebar width / mod dock size", &[]),
                 g("drag separator", "resize pane (saved)", &[]),
-                g("drag text", "select + copy (OSC 52), this pane; Shift+drag cross-pane; Esc clears", &[]),
-                g("click status bar", "cycle focus (route out of full-screen programs)", &[]),
-                g("wheel in pane", "program mouse, else scrollback (attached)", &[]),
-                g("wheel in sidebar", "scroll spaces/machines list", &[]),
-                g("click space", "switch space; click again folds it", &[]),
+                g(
+                    "drag text",
+                    "select + copy (OSC 52), this pane; Shift+drag cross-pane; Esc clears",
+                    &[],
+                ),
+                g(
+                    "click status bar",
+                    "cycle focus (route out of full-screen programs)",
+                    &[],
+                ),
+                g(
+                    "wheel in pane",
+                    "program mouse, else scrollback (attached)",
+                    &[],
+                ),
+                g("wheel in sidebar", "scroll machine/space/pane list", &[]),
+                g(
+                    "click machine/space",
+                    "select/switch; click again folds it; marker folds only",
+                    &[],
+                ),
             ],
         ),
         HelpSection {
@@ -8190,8 +8673,9 @@ fn draw_which_key(f: &mut Frame, cfg: &config::Config, app: &App, snap: &hc::Sna
         x: area.x, y: area.y + area.height.saturating_sub(h + 1),
         width: area.width, height: h,
     };
-    let identity = app.shown_space(snap)
-        .and_then(|n| space_color_hex(&n, cfg))
+    let identity = app
+        .shown_space(snap)
+        .and_then(|id| space_color_hex_id(&id, cfg))
         .map(|hex| color(&hex))
         .unwrap_or_else(|| color(&cfg.palette.accent));
     let block = Block::default().borders(Borders::TOP | Borders::BOTTOM)
@@ -8350,10 +8834,10 @@ fn draw(
     };
     let sidebar_text_width = (cols[0].width as usize)
         .saturating_sub(sidebar_border_cells + 2 * cfg.padding.min(2) as usize);
-    // Sidebar rows (#71/#74): status badge first so
-    // ellipsizing a long label can never hide
-    // working/blocked/idle; machines selectable with
-    // detail + action hints under the selected one.
+    // Sidebar rows (refs #349): machine -> spaces ->
+    // panes, one icon per line; color carries identity
+    // and aggregate status, pane icon shape+color carry
+    // pane status.
     let sel_style = Style::default()
         .fg(color(&cfg.palette.accent))
         .bg(color(&cfg.palette.selection))
@@ -8373,94 +8857,17 @@ fn draw(
         .iter()
         .copied()
         .map(|row| match row {
-            SidebarRow::Space(i) => {
-                let spaces = app.spaces(snap);
-                let sp = &spaces[i];
-                let active = app.shown_space(snap).as_deref() == Some(sp.name.as_str());
-                // Space identity color on the name; active =
-                // bold, no fill (fill = selected row only).
-                // Status symbol keeps its state color.
-                let identity = space_color_hex(&sp.name, cfg)
-                    .map(|hex| color(&hex))
-                    .unwrap_or_else(|| color(&cfg.palette.accent));
-                let style = if active {
-                    Style::default().fg(identity).add_modifier(Modifier::BOLD)
-                } else if cfg.space_color {
-                    Style::default().fg(identity)
-                } else {
-                    Style::default().fg(color(&cfg.palette.foreground))
-                };
-                // Fold marker before the status symbol
-                // (refs #311): `▾ ● name (n)` expanded,
-                // `▸ ! name (n)` folded; ascii `v`/`>`.
-                let marker = match (cfg.icons, app.is_folded(&sp.name)) {
-                    (config::IconSet::Unicode, false) => "\u{25be} ",
-                    (config::IconSet::Unicode, true) => "\u{25b8} ",
-                    (config::IconSet::Ascii, false) => "v ",
-                    (config::IconSet::Ascii, true) => "> ",
-                };
-                sidebar_status_line(
-                    marker,
-                    status_kind(sp.status.as_deref()),
-                    &format!("{} ({})", sp.name, sp.terminals),
-                    sidebar_text_width,
-                    style,
-                    cfg,
-                )
-            }
-            SidebarRow::FilterHeader => Line::from(Span::styled(
-                ellipsize(
-                    &format!(
-                        "filter: {}",
-                        app.selected_machine_key(snap).unwrap_or_default()
-                    ),
-                    sidebar_text_width,
-                ),
-                dim_style,
-            )),
-            SidebarRow::EmptyFilter => Line::from(Span::styled(
-                ellipsize("    (no terminals)", sidebar_text_width),
-                dim_style,
-            )),
-            SidebarRow::Terminal(i) => {
-                let t = &snap.terminals[i];
-                let style = if i == app.selected {
-                    sel_style
-                } else {
-                    Style::default().fg(color(&cfg.palette.foreground))
-                };
-                // Name-first: address/detail/@machine never
-                // eat the name (terminal_row_text).
-                let budget = sidebar_text_width.saturating_sub(4);
-                sidebar_status_line(
-                    "  ",
-                    status_kind(t.status.as_deref()),
-                    &terminal_row_text(t, snap.machines.len(), budget),
-                    sidebar_text_width,
-                    style,
-                    cfg,
-                )
-            }
-            SidebarRow::MachineHeader => Line::from(Span::styled(
-                ellipsize("machines", sidebar_text_width),
-                dim_style,
-            )),
-            SidebarRow::MachineEmpty => Line::from(Span::styled(
-                ellipsize("machines \u{2014} none", sidebar_text_width),
-                dim_style,
-            )),
             SidebarRow::Machine(i) => {
-                let m = &snap.machines[i];
-                let selected = app.selected_machine == Some(i);
-                let style = if selected {
+                let nodes = app.machines(snap);
+                let node = &nodes[i];
+                let style = if app.selected_machine == Some(i) {
                     sel_style
                 } else {
                     Style::default().fg(color(&cfg.palette.foreground))
                 };
                 machine_row_line(
-                    "",
-                    m,
-                    machine_terminal_count(snap, m),
+                    node,
+                    app.is_machine_folded(&node.id),
                     sidebar_text_width,
                     style,
                     cfg,
@@ -8473,6 +8880,39 @@ fn draw(
                 ),
                 dim_style,
             )),
+            SidebarRow::Space(i) => {
+                let spaces = app.spaces(snap);
+                let sp = &spaces[i];
+                let active = app.shown_space(snap).as_ref() == Some(&sp.id);
+                space_row_line(sp, app.is_folded(&sp.id), active, sidebar_text_width, cfg)
+            }
+            SidebarRow::Empty(indent) => Line::from(Span::styled(
+                ellipsize(
+                    &format!("{}(no terminals)", " ".repeat(indent)),
+                    sidebar_text_width,
+                ),
+                dim_style,
+            )),
+            SidebarRow::Terminal(i) => {
+                let t = &snap.terminals[i];
+                let style = if i == app.selected {
+                    sel_style
+                } else {
+                    Style::default().fg(color(&cfg.palette.foreground))
+                };
+                // Name-first, indent 4 under its space:
+                // status icon is the line's one icon,
+                // detail never eats the name.
+                let budget = sidebar_text_width.saturating_sub(6);
+                sidebar_status_line(
+                    "    ",
+                    status_kind(t.status.as_deref()),
+                    &terminal_row_text(t, budget),
+                    sidebar_text_width,
+                    style,
+                    cfg,
+                )
+            }
         })
         .collect();
     // Zellij-style panes: title embedded in the top border,
@@ -8489,8 +8929,8 @@ fn draw(
         padding: cfg.padding,
     };
     // Scroll indicator (refs #311): only the direction(s)
-    // the wheel can still move, e.g. `spaces \u{2193}` at
-    // the top of an overflowing list, `spaces \u{2191}\u{2193}`
+    // the wheel can still move, e.g. `machines \u{2193}` at
+    // the top of an overflowing list, `machines \u{2191}\u{2193}`
     // mid-list; ascii `^`/`v`. Short enough for the
     // 22-cell sidebar title.
     let scroll_hint = if all_sidebar_rows.len() > sidebar_height && sidebar_height > 0 {
@@ -8509,9 +8949,9 @@ fn draw(
         ""
     };
     let sidebar_title = if snap.live {
-        format!("spaces{scroll_hint}")
+        format!("machines{scroll_hint}")
     } else {
-        format!("spaces \u{00b7} demo{scroll_hint}")
+        format!("machines \u{00b7} demo{scroll_hint}")
     };
     let sidebar_block = pane
         .block_edges(
@@ -8629,7 +9069,7 @@ fn draw(
                 let name_budget = width.saturating_sub(4);
                 let name = term.map_or_else(
                     || "terminal".to_string(),
-                    |t| terminal_row_text(t, 1, name_budget),
+                    |t| terminal_row_text(t, name_budget),
                 );
                 let mut spans = vec![
                     Span::styled(format!("{marker} "), base),
@@ -8764,7 +9204,7 @@ fn draw(
                 };
                 let name = term.map_or_else(
                     || "terminal".to_string(),
-                    |t| terminal_row_text(t, 1, budget),
+                    |t| terminal_row_text(t, budget),
                 );
                 let mut spans = vec![
                     Span::styled(
@@ -9126,7 +9566,7 @@ fn draw(
             (
                 mode_pill("Sidebar", target),
                 if app.selected_machine.is_some() {
-                    " j/k machine · Enter new · y copy · f filter · m next ".to_string()
+                    " j/k machine · Enter new · y copy · f focus · h/l fold · m next ".to_string()
                 } else {
                     format!(
                         " Tab {} · j/k select · Enter Pane · {pretty} ? help · {pretty} q quit ",
@@ -9975,9 +10415,15 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     }
                 }
                 app.clamp(snap.terminals.len());
-                if app.selected_machine.is_some_and(|i| i >= snap.machines.len()) {
+                if app
+                    .selected_machine
+                    .is_some_and(|i| i >= machine_nodes(&snap).len())
+                {
                     app.selected_machine = None;
-                    app.machine_filter = false;
+                    if app.machine_focus {
+                        app.machine_focus = false;
+                        app.folded_machines.clear();
+                    }
                 }
                 refresh_output(&mut snap, app.selected);
                 refresh_split_output(&mut snap, &app);
@@ -11559,13 +12005,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         config::Action::SpaceSelect(i) => app
                                             .spaces(&snap)
                                             .get(i)
-                                            .map(|sp| sp.name.clone())
-                                            .and_then(|n| app.select_space(&snap, &n)),
+                                            .map(|sp| sp.id.clone())
+                                            .and_then(|id| app.select_space(&snap, &id)),
                                         _ => unreachable!(),
                                     };
-                                    if let Some(name) = switched {
+                                    if let Some(id) = switched {
                                         refresh_output(&mut snap, app.selected);
-                                        last_action = Some(format!("space {name}"));
+                                        last_action = Some(format!("space {}", id.label()));
                                     }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
@@ -12602,7 +13048,7 @@ report_issue_effects(&args, &snap),
                                     refresh_output(&mut snap, app.selected);
                                     last_action = Some(if cleared {
                                         format!(
-                                            "filter cleared — {} q quits",
+                                            "focus cleared — {} q quits",
                                             args.cfg.prefix.describe()
                                         )
                                     } else {
@@ -12622,47 +13068,44 @@ report_issue_effects(&args, &snap),
                                     ));
                                 }
                                 KeyCode::Char('r') => refresh_all!(),
-                                // #71 machine selection: m cycles
-                                // machines (then none), j/k move
-                                // the machine while one is
-                                // selected, f filters terminals
-                                // to it, y copies its address,
-                                // i explains invite honestly.
+                                // #71/#349 machine selection: m
+                                // cycles machines (then none),
+                                // j/k move the machine while one
+                                // is selected, f focuses it
+                                // (folds the others), h/l fold
+                                // it, y copies its id, i
+                                // explains invite honestly.
                                 KeyCode::Char('s') => {
-                                    // #110: cycle spaces; terminals
-                                    // filter to the active space.
-                                    if let Some(name) = app.cycle_space(&snap, true) {
+                                    // #110/#349: cycle spaces in
+                                    // hierarchy order, across
+                                    // machines.
+                                    if let Some(id) = app.cycle_space(&snap, true) {
                                         refresh_output(&mut snap, app.selected);
                                         last_action = Some(format!(
-                                            "space {name} — {} terminal(s) shown",
+                                            "space {} — {} terminal(s) shown",
+                                            id.label(),
                                             app.visible_terminals(&snap).len()
                                         ));
                                     }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 KeyCode::Char('m') => {
-                                    app.cycle_machine(snap.machines.len());
+                                    app.cycle_machine(&snap);
                                     last_action = Some(match app.machine_detail(&snap) {
                                         Some(d) => format!(
-                                            "{d} — Enter new terminal · y copy · f filter"
+                                            "{d} — Enter new terminal · y copy · f focus · h/l fold"
                                         ),
                                         None => "machine selection cleared".into(),
                                     });
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
-                                KeyCode::Char('f')
-                                    if app.selected_machine.is_some() =>
-                                {
-                                    app.machine_filter = !app.machine_filter;
-                                    last_action = Some(if app.machine_filter {
-                                        format!(
-                                            "filter: {} terminal(s) on {}",
-                                            app.visible_terminals(&snap).len(),
-                                            app.selected_machine_key(&snap)
-                                                .unwrap_or_default()
-                                        )
-                                    } else {
-                                        "machine filter off".into()
+                                KeyCode::Char('f') if app.selected_machine.is_some() => {
+                                    last_action = Some(match app.toggle_machine_focus(&snap) {
+                                        Some(true) => format!(
+                                            "focus {} — other machines folded (f/Esc unfolds)",
+                                            app.selected_machine_key(&snap).unwrap_or_default()
+                                        ),
+                                        _ => "machine focus off — all machines unfolded".into(),
                                     });
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
@@ -12678,7 +13121,7 @@ report_issue_effects(&args, &snap),
                                             &mut notify_limiter,
                                         )
                                         .0
-                                        .or(Some(format!("copied machine address {key} (OSC 52)")));
+                                        .or(Some(format!("copied machine id {key} (OSC 52)")));
                                     }
                                 }
                                 KeyCode::Char('i')
@@ -12689,45 +13132,85 @@ report_issue_effects(&args, &snap),
                                     // binding error (#71).
                                     let _ = hc::UNVERIFIED_RPC_REASON;
                                     last_action = Some(
-                                        "invite: network.invite.create unverified — not sent (#71)".into(),
+                                        if app.selected_machine_node(&snap).is_some_and(|n| n.local)
+                                        {
+                                            "invite: local machine — nothing to invite".into()
+                                        } else {
+                                            "invite: network.invite.create unverified — not sent (#71)".into()
+                                        },
                                     );
                                 }
-                                // refs #311: plain h/l fold /
-                                // unfold the selected terminal's
-                                // space in Sidebar focus (free
-                                // keys there; prefix+h/l stays
-                                // spatial focus, Pane typing is
-                                // untouched).
-                                KeyCode::Char('h')
-                                    if app.focus_pane == FocusPane::Sidebar =>
-                                {
-                                    if let Some((name, count, _, changed)) =
+                                // refs #311/#349: plain h/l fold /
+                                // unfold in Sidebar focus — the
+                                // selected machine when one is
+                                // selected, else the selected
+                                // terminal's space (free keys
+                                // there; prefix+h/l stays spatial
+                                // focus, Pane typing untouched).
+                                KeyCode::Char('h') if app.focus_pane == FocusPane::Sidebar => {
+                                    if app.selected_machine.is_some() {
+                                        if let Some((label, count, _, changed)) =
+                                            app.set_selected_machine_fold(&snap, true)
+                                        {
+                                            last_action = Some(if changed {
+                                                format!(
+                                                    "machine {label} folded ({count} terminal{} hidden \u{2014} l unfolds)",
+                                                    if count == 1 { "" } else { "s" }
+                                                )
+                                            } else {
+                                                format!(
+                                                    "machine {label} already folded (l unfolds)"
+                                                )
+                                            });
+                                        }
+                                    } else if let Some((id, count, _, changed)) =
                                         app.set_selected_space_fold(&snap, true)
                                     {
                                         last_action = Some(if changed {
                                             format!(
-                                                "space {name} folded ({count} terminal{} hidden \u{2014} l or click \u{25b8} unfolds)",
+                                                "space {} folded ({count} terminal{} hidden \u{2014} l or click \u{25b8} unfolds)",
+                                                id.label(),
                                                 if count == 1 { "" } else { "s" }
                                             )
                                         } else {
-                                            format!("space {name} already folded (l unfolds)")
+                                            format!(
+                                                "space {} already folded (l unfolds)",
+                                                id.label()
+                                            )
                                         });
                                     }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
-                                KeyCode::Char('l')
-                                    if app.focus_pane == FocusPane::Sidebar =>
-                                {
-                                    if let Some((name, count, _, changed)) =
+                                KeyCode::Char('l') if app.focus_pane == FocusPane::Sidebar => {
+                                    if app.selected_machine.is_some() {
+                                        if let Some((label, count, _, changed)) =
+                                            app.set_selected_machine_fold(&snap, false)
+                                        {
+                                            last_action = Some(if changed {
+                                                format!(
+                                                    "machine {label} unfolded ({count} terminal{})",
+                                                    if count == 1 { "" } else { "s" }
+                                                )
+                                            } else {
+                                                format!(
+                                                    "machine {label} already unfolded (h folds)"
+                                                )
+                                            });
+                                        }
+                                    } else if let Some((id, count, _, changed)) =
                                         app.set_selected_space_fold(&snap, false)
                                     {
                                         last_action = Some(if changed {
                                             format!(
-                                                "space {name} unfolded ({count} terminal{})",
+                                                "space {} unfolded ({count} terminal{})",
+                                                id.label(),
                                                 if count == 1 { "" } else { "s" }
                                             )
                                         } else {
-                                            format!("space {name} already unfolded (h folds)")
+                                            format!(
+                                                "space {} already unfolded (h folds)",
+                                                id.label()
+                                            )
                                         });
                                     }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
@@ -12736,7 +13219,7 @@ report_issue_effects(&args, &snap),
                                     if app.selected_machine.is_some()
                                         && app.focus_pane == FocusPane::Sidebar
                                     {
-                                        app.move_machine(snap.machines.len(), true);
+                                        app.move_machine(&snap, true);
                                         last_action = app.machine_detail(&snap);
                                     } else {
                                         app.select_visible(&snap, true);
@@ -12748,7 +13231,7 @@ report_issue_effects(&args, &snap),
                                     if app.selected_machine.is_some()
                                         && app.focus_pane == FocusPane::Sidebar
                                     {
-                                        app.move_machine(snap.machines.len(), false);
+                                        app.move_machine(&snap, false);
                                         last_action = app.machine_detail(&snap);
                                     } else {
                                         app.select_visible(&snap, false);
@@ -12760,12 +13243,19 @@ report_issue_effects(&args, &snap),
                                     if app.selected_machine.is_some()
                                         && app.focus_pane == FocusPane::Sidebar =>
                                 {
-                                    // #71: new terminal on the
-                                    // selected machine (live:
-                                    // hc run --on; demo: honest
+                                    // #71/#349: new terminal on
+                                    // the selected machine (live:
+                                    // local = plain hc run, remote
+                                    // = hc run --on; demo: honest
                                     // no-op message, nothing sent).
-                                    match (snap.live, app.selected_machine_key(&snap)) {
-                                        (true, Some(machine)) => {
+                                    match (snap.live, app.selected_machine_node(&snap)) {
+                                        (true, Some(node)) => {
+                                            let machine = node.label.clone();
+                                            let on = if node.local {
+                                                None
+                                            } else {
+                                                Some(node.id.as_str())
+                                            };
                                             let before: Vec<String> = snap
                                                 .terminals
                                                 .iter()
@@ -12778,7 +13268,7 @@ report_issue_effects(&args, &snap),
                                                 args.cfg.socket.as_deref(),
                                                 args.cfg.session.as_deref(),
                                                 &name,
-                                                Some(&machine),
+                                                on,
                                             ) {
                                                 Ok(()) => {
                                                     refresh_all!();
@@ -13728,11 +14218,11 @@ mod tests {
         let mut t = entry("t3 worker-long-name", "t3");
         t.detail = "some-detail".into();
         t.machine = Some("box".into());
-        assert_eq!(terminal_row_text(&t, 2, 16), "worker-long-name");
-        assert_eq!(terminal_row_text(&t, 2, 30), "worker-long-name some-detail");
-        assert_eq!(terminal_row_text(&t, 1, 40), "worker-long-name some-detail");
+        assert_eq!(terminal_row_text(&t, 16), "worker-long-name");
+        assert_eq!(terminal_row_text(&t, 30), "worker-long-name some-detail");
+        assert_eq!(terminal_row_text(&t, 40), "worker-long-name some-detail");
         let h = entry("t9 0123456789abcdef0123", "t9");
-        assert_eq!(terminal_row_text(&h, 1, 16), "01234567…");
+        assert_eq!(terminal_row_text(&h, 16), "01234567…");
     }
     #[test]
     fn refresh_redraw_chords_and_stale_marker() {
@@ -15380,14 +15870,17 @@ mod tests {
 
     #[test]
     fn esc_clears_sidebar_filter_151() {
-        // #151: sidebar Esc clears the machine/space filter
-        // instead of quitting; with no filter it is a no-op.
+        // #151/#349: sidebar Esc clears machine focus +
+        // active space instead of quitting; no-op when
+        // neither is set. Focus folds unfold too.
         let mut app = App::default();
         assert!(!app.clear_sidebar_filter());
-        app.machine_filter = true;
-        app.active_space = Some("ws-1".into());
+        app.machine_focus = true;
+        app.folded_machines.insert("box".into());
+        app.active_space = Some(SpaceId::new("local", "ws-1"));
         assert!(app.clear_sidebar_filter());
-        assert!(!app.machine_filter);
+        assert!(!app.machine_focus);
+        assert!(app.folded_machines.is_empty());
         assert_eq!(app.active_space, None);
         assert!(!app.clear_sidebar_filter(), "second Esc is a no-op");
     }
@@ -15510,6 +16003,9 @@ mod tests {
 
     #[test]
     fn machine_select_filter_detail_71() {
+        // #71/#349: hierarchy nodes local-first (local
+        // synthesized, terminal-derived/listed after),
+        // m cycles, f focuses by folding other machines.
         let mut remote = entry("box/t3 opencode", "box/t3");
         remote.machine = Some("box".into());
         remote.status = Some("working".into());
@@ -15524,76 +16020,102 @@ mod tests {
             diagnostic: Vec::new(),
             hc_missing: false, stale: false,
         };
+        let nodes = machine_nodes(&snap);
+        assert_eq!(
+            nodes.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            vec!["local", "box", "laptop"],
+            "local first even when hc lists only remotes"
+        );
+        assert_eq!(
+            nodes[0].terminals, 1,
+            "unknown-machine terminal under local"
+        );
+        assert_eq!(nodes[2].terminals, 0, "empty machine still shown");
         let mut app = App::default();
         assert_eq!(app.visible_terminals(&snap), vec![0, 1]);
-        app.cycle_machine(2);
+        app.cycle_machine(&snap);
         assert_eq!(app.selected_machine, Some(0));
+        assert_eq!(app.selected_machine_key(&snap).as_deref(), Some("local"));
+        assert!(app
+            .machine_detail(&snap)
+            .unwrap()
+            .contains("not in machine.list"));
+        app.cycle_machine(&snap);
         assert_eq!(app.selected_machine_key(&snap).as_deref(), Some("box"));
         assert_eq!(
             app.machine_detail(&snap).as_deref(),
             Some("connected \u{b7} 1 terminal")
         );
-        // Filter: only box's terminal; j/k stay inside it.
-        app.machine_filter = true;
+        // Focus: other machines fold, only box panes show;
+        // j/k stay inside the unfolded machine.
+        assert_eq!(app.toggle_machine_focus(&snap), Some(true));
         assert_eq!(app.visible_terminals(&snap), vec![1]);
         app.selected = 0;
         app.select_visible(&snap, true);
         assert_eq!(app.selected, 1);
         app.select_visible(&snap, true);
-        assert_eq!(app.selected, 1, "clamps inside filter");
+        assert_eq!(app.selected, 1, "clamps inside focused machine");
         let rows = sidebar_rows(&snap, &app);
-        assert!(rows.contains(&SidebarRow::FilterHeader));
+        assert!(
+            rows.contains(&SidebarRow::Machine(0)),
+            "folded local row stays"
+        );
         assert!(rows.contains(&SidebarRow::Terminal(1)));
         assert!(!rows.contains(&SidebarRow::Terminal(0)));
-        assert!(rows.contains(&SidebarRow::Machine(0)));
         assert!(rows.contains(&SidebarRow::MachineDetail));
-        // m cycles through machines then clears + un-filters.
-        app.cycle_machine(2);
-        assert_eq!(app.selected_machine, Some(1));
-        app.cycle_machine(2);
-        assert_eq!(app.selected_machine, None);
-        assert!(!app.machine_filter);
+        // f again unfolds all; m cycles then clears.
+        assert_eq!(app.toggle_machine_focus(&snap), Some(false));
         assert_eq!(app.visible_terminals(&snap), vec![0, 1]);
+        app.cycle_machine(&snap);
+        assert_eq!(app.selected_machine, Some(2));
+        app.cycle_machine(&snap);
+        assert_eq!(app.selected_machine, None);
+        assert!(!app.machine_focus);
     }
 
     #[test]
     fn spaces_sidebar_group_switch_filter_110() {
-        // #110: herdr-app left sidebar — spaces with
-        // terminals nested under each, machines below
-        // (section shown even when hc reports none).
+        // #110/#349: machine -> spaces -> panes hierarchy;
+        // local synthesized when machine.list has only the
+        // demo local entry / is empty.
         let snap = hc::demo_snapshot("demo");
         let mut app = App::default();
         let spaces = app.spaces(&snap);
         assert_eq!(spaces.len(), 2);
-        assert_eq!(spaces[0].name, "herdr-rtui");
+        assert_eq!(spaces[0].id, SpaceId::new("local", "herdr-rtui"));
         assert_eq!(spaces[0].terminals, 2);
         assert_eq!(spaces[0].status.as_deref(), Some("blocked"));
         assert_eq!(spaces[1].name, "scratch");
-        // Default: all terminals, active marker = selected's space.
         assert_eq!(app.visible_terminals(&snap), vec![0, 1, 2]);
-        assert_eq!(app.shown_space(&snap).as_deref(), Some("herdr-rtui"));
-        let rows = sidebar_rows(&snap, &app);
-        assert_eq!(rows[0], SidebarRow::Space(0));
         assert_eq!(
-            rows[..5],
-            [
+            app.shown_space(&snap),
+            Some(SpaceId::new("local", "herdr-rtui"))
+        );
+        let rows = sidebar_rows(&snap, &app);
+        assert_eq!(
+            rows,
+            vec![
+                SidebarRow::Machine(0),
                 SidebarRow::Space(0),
                 SidebarRow::Terminal(0),
                 SidebarRow::Terminal(1),
                 SidebarRow::Space(1),
                 SidebarRow::Terminal(2),
             ],
-            "terminals nested under their space, no terminals section"
+            "machine > spaces > panes, no flat sections"
         );
-        assert!(rows.contains(&SidebarRow::MachineHeader));
-        assert!(rows.contains(&SidebarRow::Machine(0)));
-        // Switch space: select its first terminal; the
-        // nested list still shows every space's terminals.
-        assert_eq!(app.cycle_space(&snap, true).as_deref(), Some("scratch"));
+        // Switch space: select its first terminal; every
+        // pane stays listed under its space.
+        assert_eq!(
+            app.cycle_space(&snap, true),
+            Some(SpaceId::new("local", "scratch"))
+        );
         assert_eq!(app.visible_terminals(&snap), vec![0, 1, 2]);
         assert_eq!(app.selected, 2);
-        assert_eq!(app.cycle_space(&snap, true).as_deref(), Some("herdr-rtui"));
-        assert_eq!(app.visible_terminals(&snap), vec![0, 1, 2]);
+        assert_eq!(
+            app.cycle_space(&snap, true),
+            Some(SpaceId::new("local", "herdr-rtui"))
+        );
         assert_eq!(app.selected, 0);
         // cwd folder grouping when the record has no space.
         let mut t = entry("t9 shell", "t9");
@@ -15601,10 +16123,26 @@ mod tests {
         assert_eq!(terminal_space(&t), "api");
         t.cwd = None;
         assert_eq!(terminal_space(&t), "main");
-        // Machines section stays visible with none reported.
+        // No machines reported: local node synthesized,
+        // hierarchy intact (never a flat/none section).
         let mut bare = snap.clone();
         bare.machines.clear();
-        assert!(sidebar_rows(&bare, &app).contains(&SidebarRow::MachineEmpty));
+        let nodes = machine_nodes(&bare);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].label, "local");
+        assert_eq!(nodes[0].entry, None);
+        assert_eq!(sidebar_rows(&bare, &app)[0], SidebarRow::Machine(0));
+        // No terminals at all: local > main (0) placeholder.
+        let mut empty = bare.clone();
+        empty.terminals.clear();
+        assert_eq!(
+            sidebar_rows(&empty, &app),
+            vec![
+                SidebarRow::Machine(0),
+                SidebarRow::Space(0),
+                SidebarRow::Empty(4),
+            ]
+        );
         // #108: 30 terminals in a short sidebar: rows window to
         // the height and the selected row stays visible.
         let many: Vec<SidebarRow> = (0..30).map(SidebarRow::Terminal).collect();
@@ -15635,8 +16173,11 @@ mod tests {
         // steps to the nearest visible neighbour.
         let snap = hc::demo_snapshot("demo");
         let mut app = App::default();
-        assert_eq!(app.toggle_space_fold(&snap, "scratch"), Some((1, true)));
-        assert!(app.is_folded("scratch"));
+        assert_eq!(
+            app.toggle_space_fold(&snap, &SpaceId::new("local", "scratch")),
+            Some((1, true))
+        );
+        assert!(app.is_folded(&SpaceId::new("local", "scratch")));
         let rows = sidebar_rows(&snap, &app);
         assert!(rows.contains(&SidebarRow::Space(1)));
         assert!(!rows.contains(&SidebarRow::Terminal(2)), "{rows:?}");
@@ -15646,41 +16187,51 @@ mod tests {
         app.select_visible(&snap, true);
         assert_eq!(app.selected, 1);
         // Marker toggle back: no switch, selection kept.
-        assert_eq!(app.toggle_space_fold(&snap, "scratch"), Some((1, false)));
+        assert_eq!(
+            app.toggle_space_fold(&snap, &SpaceId::new("local", "scratch")),
+            Some((1, false))
+        );
         assert_eq!(app.selected, 1);
         assert_eq!(app.visible_terminals(&snap), vec![0, 1, 2]);
         // h folds the selected terminal's space; the pane
         // selection stays, j steps out to the next visible.
         app.selected = 2;
-        let (name, count, folded, changed) =
-            app.set_selected_space_fold(&snap, true).unwrap();
-        assert_eq!((name.as_str(), count, folded, changed), ("scratch", 1, true, true));
+        let (id, count, folded, changed) = app.set_selected_space_fold(&snap, true).unwrap();
+        assert_eq!(
+            (id.name.as_str(), count, folded, changed),
+            ("scratch", 1, true, true)
+        );
         assert_eq!(app.selected, 2, "folding keeps selection/pane");
         app.select_visible(&snap, false);
         assert_eq!(app.selected, 1, "k from folded space -> nearest visible");
         // Folded first space: k clamps, j skips to scratch
         // (unfold scratch first — with every space folded
         // j/k correctly does nothing).
-        app.toggle_space_fold(&snap, "scratch");
+        app.toggle_space_fold(&snap, &SpaceId::new("local", "scratch"));
         app.selected = 0;
-        app.toggle_space_fold(&snap, "herdr-rtui");
+        app.toggle_space_fold(&snap, &SpaceId::new("local", "herdr-rtui"));
         app.select_visible(&snap, false);
         assert_eq!(app.selected, 0, "k at folded top clamps");
         app.select_visible(&snap, true);
         assert_eq!(app.selected, 2, "j skips both folded terminals");
-        app.toggle_space_fold(&snap, "herdr-rtui");
+        app.toggle_space_fold(&snap, &SpaceId::new("local", "herdr-rtui"));
         app.selected = 1;
         // l unfolds (selected now in herdr-rtui: fold+unfold it).
         app.set_selected_space_fold(&snap, true);
         let (_, _, folded, changed) =
             app.set_selected_space_fold(&snap, false).unwrap();
         assert!(!folded && changed);
-        assert!(!app.is_folded("herdr-rtui"));
+        assert!(!app.is_folded(&SpaceId::new("local", "herdr-rtui")));
         // Switching to a folded space unfolds it.
-        app.toggle_space_fold(&snap, "scratch");
-        assert!(app.is_folded("scratch"));
-        assert_eq!(app.select_space(&snap, "scratch").as_deref(), Some("scratch"));
-        assert!(!app.is_folded("scratch"));
+        app.toggle_space_fold(&snap, &SpaceId::new("local", "scratch"));
+        assert!(app.is_folded(&SpaceId::new("local", "scratch")));
+        assert_eq!(
+            app.select_space(&snap, &SpaceId::new("local", "scratch"))
+                .map(|id| id.name)
+                .as_deref(),
+            Some("scratch")
+        );
+        assert!(!app.is_folded(&SpaceId::new("local", "scratch")));
         assert_eq!(app.selected, 2);
     }
 
@@ -15699,50 +16250,82 @@ mod tests {
         // screen edge has no left border (refs #314), so
         // inner x = sidebar.x.
         let ix = geo.sidebar.x;
-        assert_eq!(pane_at(&geo, &cfg, ix, y, &rows),
-                   Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0)))));
-        assert_eq!(pane_at(&geo, &cfg, ix + 1, y, &rows),
-                   Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0)))));
-        assert_eq!(pane_at(&geo, &cfg, ix + 2, y, &rows),
-                   Some((FocusPane::Sidebar, Some(SidebarHit::Space(0)))));
+        // Space marker sits after the 2-cell hierarchy
+        // indent (refs #349): cells ix+2..ix+4.
+        assert_eq!(
+            pane_at(&geo, &cfg, ix + 2, y, &rows),
+            Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0))))
+        );
+        assert_eq!(
+            pane_at(&geo, &cfg, ix + 3, y, &rows),
+            Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0))))
+        );
+        assert_eq!(
+            pane_at(&geo, &cfg, ix + 4, y, &rows),
+            Some((FocusPane::Sidebar, Some(SidebarHit::Space(0))))
+        );
+        // Machine marker is the first two inner cells.
+        let mrows = [SidebarRow::Machine(0), SidebarRow::Space(0)];
+        assert_eq!(
+            pane_at(&geo, &cfg, ix, y, &mrows),
+            Some((FocusPane::Sidebar, Some(SidebarHit::MachineMarker(0))))
+        );
+        assert_eq!(
+            pane_at(&geo, &cfg, ix + 2, y, &mrows),
+            Some((FocusPane::Sidebar, Some(SidebarHit::Machine(0))))
+        );
         // Padding shifts the marker zone with draw.
         let mut cfg2 = cfg.clone();
         cfg2.padding = 2;
-        assert_eq!(pane_at(&geo, &cfg2, ix + 2, y, &rows),
-                   Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0)))));
-        assert_eq!(pane_at(&geo, &cfg2, ix + 4, y, &rows),
-                   Some((FocusPane::Sidebar, Some(SidebarHit::Space(0)))));
+        assert_eq!(
+            pane_at(&geo, &cfg2, ix + 4, y, &rows),
+            Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0))))
+        );
+        assert_eq!(
+            pane_at(&geo, &cfg2, ix + 6, y, &rows),
+            Some((FocusPane::Sidebar, Some(SidebarHit::Space(0))))
+        );
         // Borderless: inner x = sidebar.x (+ padding).
         let mut cfg3 = cfg.clone();
         cfg3.border_style = ratatui_shell::BorderStyle::None;
-        assert_eq!(pane_at(&geo, &cfg3, geo.sidebar.x, y, &rows),
-                   Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0)))));
-        assert_eq!(pane_at(&geo, &cfg3, geo.sidebar.x + 2, y, &rows),
-                   Some((FocusPane::Sidebar, Some(SidebarHit::Space(0)))));
+        assert_eq!(
+            pane_at(&geo, &cfg3, geo.sidebar.x + 2, y, &rows),
+            Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0))))
+        );
+        assert_eq!(
+            pane_at(&geo, &cfg3, geo.sidebar.x + 4, y, &rows),
+            Some((FocusPane::Sidebar, Some(SidebarHit::Space(0))))
+        );
 
         let snap = hc::demo_snapshot("demo");
         let mut app = App::default();
         // Shown space is herdr-rtui (selected t1): name
         // click folds it, selection/pane kept.
         let (msg, refresh) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(0));
-        assert!(app.is_folded("herdr-rtui"));
+        assert!(app.is_folded(&SpaceId::new("local", "herdr-rtui")));
         assert_eq!(app.selected, 0);
         assert!(!refresh);
         assert!(msg.unwrap().contains("folded (2 terminals hidden"), "honest fold message");
         // Name click again: folded -> unfold + switch.
         let (msg, refresh) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(0));
-        assert!(!app.is_folded("herdr-rtui"));
+        assert!(!app.is_folded(&SpaceId::new("local", "herdr-rtui")));
         assert!(refresh);
         assert!(msg.unwrap().contains("space herdr-rtui (2 terminals)"));
         // Inactive space name click switches + selects.
         sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(1));
         assert_eq!(app.selected, 2);
-        assert_eq!(app.shown_space(&snap).as_deref(), Some("scratch"));
+        assert_eq!(
+            app.shown_space(&snap).map(|id| id.name).as_deref(),
+            Some("scratch")
+        );
         // Marker click on the other space folds only it.
         sidebar_click(&mut app, &snap, &cfg, SidebarHit::SpaceMarker(0));
-        assert!(app.is_folded("herdr-rtui"));
+        assert!(app.is_folded(&SpaceId::new("local", "herdr-rtui")));
         assert_eq!(app.selected, 2, "marker never switches");
-        assert_eq!(app.shown_space(&snap).as_deref(), Some("scratch"));
+        assert_eq!(
+            app.shown_space(&snap).map(|id| id.name).as_deref(),
+            Some("scratch")
+        );
     }
 
     #[test]
@@ -15754,28 +16337,138 @@ mod tests {
         cfg.space_fold = config::SpaceFold::Accordion;
         let mut app = App::default();
         app.apply_space_fold_cfg(&cfg, &snap);
-        assert!(!app.is_folded("herdr-rtui"));
-        assert!(app.is_folded("scratch"), "accordion at startup");
+        assert!(!app.is_folded(&SpaceId::new("local", "herdr-rtui")));
+        assert!(
+            app.is_folded(&SpaceId::new("local", "scratch")),
+            "accordion at startup"
+        );
         // j/k crosses into the folded space and flips folds.
         app.selected = 1;
         app.select_visible(&snap, true);
         assert_eq!(app.selected, 2);
-        assert!(!app.is_folded("scratch"));
-        assert!(app.is_folded("herdr-rtui"));
+        assert!(!app.is_folded(&SpaceId::new("local", "scratch")));
+        assert!(app.is_folded(&SpaceId::new("local", "herdr-rtui")));
         app.select_visible(&snap, false);
         assert_eq!(app.selected, 1);
-        assert!(!app.is_folded("herdr-rtui"));
-        assert!(app.is_folded("scratch"));
+        assert!(!app.is_folded(&SpaceId::new("local", "herdr-rtui")));
+        assert!(app.is_folded(&SpaceId::new("local", "scratch")));
         // s cycle + select_space fold the others too.
-        assert_eq!(app.cycle_space(&snap, true).as_deref(), Some("scratch"));
-        assert!(app.is_folded("herdr-rtui") && !app.is_folded("scratch"));
-        assert_eq!(app.select_space(&snap, "herdr-rtui").as_deref(), Some("herdr-rtui"));
-        assert!(!app.is_folded("herdr-rtui") && app.is_folded("scratch"));
+        assert_eq!(
+            app.cycle_space(&snap, true).map(|id| id.name).as_deref(),
+            Some("scratch")
+        );
+        assert!(
+            app.is_folded(&SpaceId::new("local", "herdr-rtui"))
+                && !app.is_folded(&SpaceId::new("local", "scratch"))
+        );
+        assert_eq!(
+            app.select_space(&snap, &SpaceId::new("local", "herdr-rtui"))
+                .map(|id| id.name)
+                .as_deref(),
+            Some("herdr-rtui")
+        );
+        assert!(
+            !app.is_folded(&SpaceId::new("local", "herdr-rtui"))
+                && app.is_folded(&SpaceId::new("local", "scratch"))
+        );
         // Manual mode: switching folds nothing.
         let mut app = App::default();
-        app.toggle_space_fold(&snap, "scratch");
-        app.select_space(&snap, "herdr-rtui");
-        assert!(app.is_folded("scratch"), "manual keeps other folds");
+        app.toggle_space_fold(&snap, &SpaceId::new("local", "scratch"));
+        app.select_space(&snap, &SpaceId::new("local", "herdr-rtui"));
+        assert!(
+            app.is_folded(&SpaceId::new("local", "scratch")),
+            "manual keeps other folds"
+        );
+    }
+
+    #[test]
+    #[test]
+    fn hierarchy_same_space_two_machines_349() {
+        // refs #349: same space name on two machines is
+        // two spaces — fold/active/accordion keys are
+        // machine+space qualified; machine fold hides its
+        // spaces/panes; empty listed machine shows (0).
+        let mut local_api = entry("t1 claude", "t1");
+        local_api.space = Some("api".into());
+        let mut remote_api = entry("box/t2 codex", "box/t2");
+        remote_api.space = Some("api".into());
+        remote_api.status = Some("blocked".into());
+        let mut boxm = entry("box", "box");
+        boxm.detail = "connected".into();
+        let mut empty = entry("spare", "spare");
+        empty.detail = "connected".into();
+        let snap = hc::Snapshot {
+            source: "hc connected (test)".into(),
+            live: true,
+            terminals: vec![local_api, remote_api],
+            machines: vec![boxm, empty],
+            socket: None,
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        };
+        let local_id = SpaceId::new("local", "api");
+        let box_id = SpaceId::new("box", "api");
+        let spaces = spaces_of(&snap);
+        assert_eq!(
+            spaces.iter().map(|sp| sp.id.clone()).collect::<Vec<_>>(),
+            vec![local_id.clone(), box_id.clone()],
+            "hierarchy order: local spaces before box spaces"
+        );
+        assert_eq!(box_id.label(), "box\u{00b7}api");
+        assert_eq!(local_id.label(), "api");
+        let mut app = App::default();
+        // Folding box/api leaves local/api expanded.
+        assert_eq!(app.toggle_space_fold(&snap, &box_id), Some((1, true)));
+        assert!(app.is_folded(&box_id));
+        assert!(!app.is_folded(&local_id));
+        assert_eq!(app.visible_terminals(&snap), vec![0]);
+        // Switching to box/api unfolds it + its machine,
+        // selects its pane, active key is qualified.
+        app.folded_machines.insert("box".into());
+        assert_eq!(app.select_space(&snap, &box_id), Some(box_id.clone()));
+        assert!(!app.is_folded(&box_id));
+        assert!(!app.is_machine_folded("box"));
+        assert_eq!(app.selected, 1);
+        assert_eq!(
+            app.active_space.as_ref().map(|id| id.key()).as_deref(),
+            Some("box/api")
+        );
+        // Machine fold hides spaces/panes, row + count stay;
+        // empty spare machine row + (no terminals) present.
+        let cfg = config::Config::default();
+        let (msg, _) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::MachineMarker(1));
+        assert!(app.is_machine_folded("box"));
+        assert!(msg
+            .unwrap()
+            .contains("machine box folded (1 terminal hidden"));
+        let rows = sidebar_rows(&snap, &app);
+        assert!(rows.contains(&SidebarRow::Machine(1)));
+        assert!(!rows.contains(&SidebarRow::Terminal(1)), "{rows:?}");
+        assert!(rows.contains(&SidebarRow::Machine(2)), "empty spare shown");
+        assert!(
+            rows.contains(&SidebarRow::Empty(2)),
+            "empty machine labelled"
+        );
+        assert_eq!(app.visible_terminals(&snap), vec![0]);
+        // Name click on folded machine selects + unfolds;
+        // name click again folds it (parallel to spaces).
+        sidebar_click(&mut app, &snap, &cfg, SidebarHit::Machine(1));
+        assert_eq!(app.selected_machine, Some(1));
+        assert!(!app.is_machine_folded("box"));
+        sidebar_click(&mut app, &snap, &cfg, SidebarHit::Machine(1));
+        assert!(app.is_machine_folded("box"));
+        // Pane click returns j/k to terminal selection.
+        sidebar_click(&mut app, &snap, &cfg, SidebarHit::Terminal(0));
+        assert_eq!(app.selected_machine, None);
+        // Accordion across machines folds the other api.
+        let mut cfg_acc = config::Config::default();
+        cfg_acc.space_fold = config::SpaceFold::Accordion;
+        let mut app = App::default();
+        app.selected = 1;
+        app.apply_space_fold_cfg(&cfg_acc, &snap);
+        assert!(app.is_folded(&local_id));
+        assert!(!app.is_folded(&box_id));
     }
 
     #[test]
@@ -15799,7 +16492,7 @@ mod tests {
         let geo = pane_geometry(frame, &cfg, &layout);
         let height = sidebar_inner_height(&geo, &cfg);
         let rows = sidebar_rows(&snap, &App::default());
-        assert_eq!(rows.len(), 41, "20 spaces + 20 terminals + machines line");
+        assert_eq!(rows.len(), 41, "local machine + 20 spaces + 20 terminals");
         let mut app = App::default();
         app.selected = 0;
         // Wheel over sidebar: +3 rows, selection kept.
@@ -16936,14 +17629,17 @@ mod tests {
         let text = draw_text(&cfg, &App::default());
         assert!(!text.contains("╭ main ╮") && !text.contains("Sidebar  Tab"), "{text}");
         // #314: no outer corner at the far-left edge.
-        assert!(text.lines().next().unwrap().starts_with(" spaces"), "{text}");
+        assert!(text.lines().next().unwrap().starts_with(" machines"), "{text}");
         // Borderless still draws chrome + titles, no pane glyphs.
         let cfg = config::Config {
             border_style: ratatui_shell::BorderStyle::None,
             ..config::Config::default()
         };
         let text = draw_text(&cfg, &App::default());
-        assert!(text.contains("Sidebar") && text.contains("spaces \u{00b7} demo"), "{text}");
+        assert!(
+            text.contains("Sidebar") && text.contains("machines \u{00b7} demo"),
+            "{text}"
+        );
         assert!(!text.contains('┬') && !text.contains('├'), "{text}");
         // Sidebar hidden (show_sidebar false / Ctrl+B b):
         // no spaces/machines column, main pane takes the
@@ -16954,7 +17650,10 @@ mod tests {
             ..config::Config::default()
         };
         let text = draw_text(&cfg, &App::default());
-        assert!(!text.contains("spaces \u{00b7} demo"), "sidebar hidden:\n{text}");
+        assert!(
+            !text.contains("machines \u{00b7} demo"),
+            "sidebar hidden:\n{text}"
+        );
         assert!(!text.contains("machines"), "sidebar hidden:\n{text}");
         assert!(
             text.lines().nth(1).unwrap().starts_with(" t1 claude"),
@@ -17090,20 +17789,26 @@ mod tests {
             SidebarRow::Terminal(0),
             SidebarRow::Terminal(1),
             SidebarRow::Terminal(2),
-            SidebarRow::MachineHeader,
             SidebarRow::Machine(0),
+            SidebarRow::Space(0),
         ];
         assert_eq!(pane_at(&geo, &cfg, 5, geo.sidebar.y + 1, &rows),
                    Some((FocusPane::Pane, Some(SidebarHit::Terminal(0)))));
         assert_eq!(pane_at(&geo, &cfg, 5, geo.sidebar.y + 3, &rows),
                    Some((FocusPane::Pane, Some(SidebarHit::Terminal(2)))));
         // #71: machine row click selects the machine, sidebar focus.
-        assert_eq!(pane_at(&geo, &cfg, 5, geo.sidebar.y + 5, &rows),
-                   Some((FocusPane::Sidebar, Some(SidebarHit::Machine(0)))));
-        assert_eq!(pane_at(&geo, &cfg, 5, geo.sidebar.y + 9, &rows),
-                   Some((FocusPane::Sidebar, None)));
-        assert_eq!(pane_at(&geo, &cfg, 60, 10, &rows),
-                   Some((FocusPane::Pane, None)));
+        assert_eq!(
+            pane_at(&geo, &cfg, 5, geo.sidebar.y + 4, &rows),
+            Some((FocusPane::Sidebar, Some(SidebarHit::Machine(0))))
+        );
+        assert_eq!(
+            pane_at(&geo, &cfg, 5, geo.sidebar.y + 9, &rows),
+            Some((FocusPane::Sidebar, None))
+        );
+        assert_eq!(
+            pane_at(&geo, &cfg, 60, 10, &rows),
+            Some((FocusPane::Pane, None))
+        );
         assert_eq!(pane_at(&geo, &cfg, 60, 0, &rows), None, "tab bar");
         // Right dock: dock click focuses Mod, terminal click Pane.
         let layout = LayoutState { sidebar_width: 28, mod_dock: ModDock::Right, mod_size: 32, mod_name: Some("braille-clock".into()) };
@@ -18062,45 +18767,123 @@ mod tests {
 
     #[test]
     fn machine_rows_state_count_and_budget() {
+        // refs #349: one icon per line (fold marker),
+        // identity color on marker+name, unreachable
+        // dim/red, needs-you marker amber.
         let cfg = config::Config::default();
         let style = Style::default();
         let text = |line: &Line| {
             line.spans.iter().map(|sp| sp.content.as_ref()).collect::<String>()
         };
-        let mut m = entry("box", "box");
-        m.detail = "connected".into();
-        assert_eq!(machine_state(&m), MachineState::Connected);
-        assert_eq!(text(&machine_row_line("", &m, 2, 20, style, &cfg)), "@ box (2)");
-        m.detail = "unreachable".into();
-        assert_eq!(machine_state(&m), MachineState::Unreachable);
-        let line = machine_row_line("", &m, 0, 20, style, &cfg);
-        assert_eq!(text(&line), "@ box (0)");
-        // Warning-colored @, dim name.
-        assert_eq!(line.spans[1].style.fg, status_style(StatusKind::Blocked, &cfg).fg);
-        assert_eq!(line.spans[2].style.fg, Some(color(&cfg.palette.dim)));
-        m.detail = String::new();
-        assert_eq!(machine_state(&m), MachineState::Unknown);
-        let mut local = entry("laptop", "laptop");
-        local.detail = "local".into();
-        assert_eq!(machine_state(&local), MachineState::Local);
+        let node = |id: &str, label: &str, state: MachineState, terminals: usize| MachineInfo {
+            id: id.into(),
+            label: label.into(),
+            entry: Some(0),
+            terminals,
+            status: None,
+            state,
+            local: id == "local",
+        };
+        let box_node = node("box", "box", MachineState::Connected, 2);
+        let line = machine_row_line(&box_node, false, 20, style, &cfg);
+        assert_eq!(text(&line), "\u{25be} box (2)");
         assert_eq!(
-            text(&machine_row_line("", &local, 3, 20, style, &cfg)),
-            "@ laptop (3) (local)"
+            line.spans[0].style.fg, line.spans[1].style.fg,
+            "marker + name share identity color"
+        );
+        assert!(machine_color_hex("box", &cfg).is_some());
+        assert_eq!(
+            machine_color_hex("box", &cfg),
+            machine_color_hex("box", &cfg),
+            "same machine, same color"
+        );
+        let mut down = node("box", "box", MachineState::Unreachable, 0);
+        let line = machine_row_line(&down, true, 20, style, &cfg);
+        assert_eq!(text(&line), "\u{25b8} box (0)");
+        assert_eq!(
+            line.spans[0].style.fg,
+            status_style(StatusKind::Error, &cfg).fg
+        );
+        assert_eq!(line.spans[1].style.fg, Some(color(&cfg.palette.dim)));
+        down.state = MachineState::Connected;
+        down.status = Some("blocked".into());
+        let line = machine_row_line(&down, true, 20, style, &cfg);
+        assert_eq!(
+            line.spans[0].style.fg,
+            status_style(StatusKind::Blocked, &cfg).fg,
+            "needs-you inside: marker amber even folded"
+        );
+        // Space row: indent + marker only, no status symbol.
+        let sp = SpaceInfo {
+            id: SpaceId::new("box", "api"),
+            name: "api".into(),
+            terminals: 1,
+            status: Some("blocked".into()),
+        };
+        let line = space_row_line(&sp, false, true, 20, &cfg);
+        assert_eq!(text(&line), "  \u{25be} api (1)");
+        assert_eq!(
+            line.spans[1].style.fg,
+            status_style(StatusKind::Blocked, &cfg).fg
+        );
+        // Same space name, two machines: different identity
+        // seed; qualified override wins over bare name.
+        let mut cfg2 = cfg.clone();
+        cfg2.space_colors.insert("api".into(), "#111111".into());
+        cfg2.space_colors.insert("box/api".into(), "#222222".into());
+        assert_eq!(
+            space_color_hex_id(&SpaceId::new("box", "api"), &cfg2).as_deref(),
+            Some("#222222")
+        );
+        assert_eq!(
+            space_color_hex_id(&SpaceId::new("local", "api"), &cfg2).as_deref(),
+            Some("#111111")
         );
         // 22-cell sidebar budget: ellipsized, never over.
-        let long = entry("a-very-long-machine-name", "a-very-long-machine-name");
-        let line = machine_row_line("", &long, 12, 20, style, &cfg);
+        let long = node(
+            "a-very-long-machine-name",
+            "a-very-long-machine-name",
+            MachineState::Unknown,
+            12,
+        );
+        let line = machine_row_line(&long, false, 20, style, &cfg);
         assert!(display_width(&text(&line)) <= 20, "{}", text(&line));
-        assert!(text(&line).contains('…'));
-        // Empty machines collapse to one row; no actions row.
+        assert!(text(&line).contains('\u{2026}'));
+        // Empty machine.list: local synthesized, count
+        // includes machine-less terminals.
         let mut snap = hc::demo_snapshot("demo");
         snap.machines.clear();
-        let rows = sidebar_rows(&snap, &App::default());
-        assert!(rows.contains(&SidebarRow::MachineEmpty));
-        assert!(!rows.contains(&SidebarRow::MachineHeader));
-        // Local count includes machine-less terminals.
-        let snap = hc::demo_snapshot("demo");
-        assert_eq!(machine_terminal_count(&snap, &snap.machines[0]), 3);
+        let nodes = machine_nodes(&snap);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].terminals, 3);
+        assert_eq!(
+            sidebar_rows(&snap, &App::default())[0],
+            SidebarRow::Machine(0)
+        );
+        // Unconnected machine (refs #349): name only in the
+        // sidebar, dim/unreachable state — never the
+        // token-like core id or member key (decode-side
+        // guarantee tested in hc.rs; here the rendered row).
+        let mut snap = hc::demo_snapshot("demo");
+        snap.machines = vec![hc::Entry {
+            label: "build-box".into(),
+            detail: "unconnected".into(),
+            address: "build-box".into(),
+            output: Vec::new(),
+            cwd: None,
+            status: Some("unconnected".into()),
+            machine: Some("build-box".into()),
+            space: None,
+            read_error: None,
+        }];
+        let nodes = machine_nodes(&snap);
+        let remote = nodes.iter().find(|n| n.id == "build-box").unwrap();
+        assert_eq!(remote.label, "build-box");
+        assert_eq!(remote.state, MachineState::Unreachable);
+        let line = machine_row_line(remote, false, 20, style, &cfg);
+        assert_eq!(text(&line), "\u{25be} build-box (0)");
+        assert_eq!(line.spans[1].style.fg, Some(color(&cfg.palette.dim)));
+        assert!(!text(&line).contains("core-"));
     }
 
     #[test]
@@ -18155,8 +18938,14 @@ mod tests {
             let all = lines.join("\n");
             assert!(!all.contains("[working]") && !all.contains("[blocked]"), "{width}:\n{all}");
             assert!(all.contains("t1 claude"), "{width} name visible:\n{all}");
-            assert!(all.contains("@ this machine (3)"), "{width} machine row:\n{all}");
-            assert!(!all.contains("Enter new · y copy"), "{width} no actions row:\n{all}");
+            assert!(
+                all.contains("\u{25be} local (3)"),
+                "{width} machine row:\n{all}"
+            );
+            assert!(
+                !all.contains("Enter new · y copy"),
+                "{width} no actions row:\n{all}"
+            );
             // Title ellipsized inside its budget, border intact.
             assert!(lines[1].contains("t1 claude ● working · demo"), "{width} title: {}", lines[1]);
             // #314: far-left/far-right outer edges borderless
@@ -18269,24 +19058,32 @@ mod tests {
         let row_text = |buf: &ratatui::buffer::Buffer, y: u16| -> String {
             (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
         };
-        // Space rows: herdr-rtui (row 2), scratch (row 5).
-        assert!(row_text(&buf, 2).contains("herdr-rtui (2)"), "{}", row_text(&buf, 2));
-        assert!(row_text(&buf, 5).contains("scratch (1)"), "{}", row_text(&buf, 5));
+        // Hierarchy rows (refs #349): local machine
+        // (row 2), herdr-rtui space (row 3), scratch (row 6).
+        assert!(row_text(&buf, 2).contains("\u{25be} local (3)"), "{}", row_text(&buf, 2));
+        assert!(row_text(&buf, 3).contains("herdr-rtui (2)"), "{}", row_text(&buf, 3));
+        assert!(row_text(&buf, 6).contains("scratch (1)"), "{}", row_text(&buf, 6));
         let fg_at = |buf: &ratatui::buffer::Buffer, y: u16, needle: &str| {
             let row = row_text(buf, y);
             let x = row.find(needle).unwrap() as u16;
             buf[(x, y)].fg
         };
-        let c1 = fg_at(&buf, 2, "herdr-rtui");
-        let c2 = fg_at(&buf, 5, "scratch");
+        let c1 = fg_at(&buf, 3, "herdr-rtui");
+        let c2 = fg_at(&buf, 6, "scratch");
         assert_ne!(c1, c2, "different spaces, different base colors");
-        assert_eq!(c1, color(&space_color_hex("herdr-rtui", &cfg).unwrap()));
-        // Fold marker first (refs #311), then the state
-        // symbol, whose color is NOT the identity color.
-        // #314: no left border column, so the marker sits
-        // flush at x=0 and the symbol at x=2.
-        assert_eq!(buf[(0, 2)].symbol(), "\u{25be}");
-        assert_eq!(Some(buf[(2, 2)].fg), status_style(StatusKind::Blocked, &cfg).fg);
+        assert_eq!(
+            c1,
+            color(&space_color_hex_id(&SpaceId::new("local", "herdr-rtui"), &cfg).unwrap())
+        );
+        // Machine name in its identity color; space marker
+        // (the line's one icon, after the 2-cell indent)
+        // takes the aggregate blocked color, not identity.
+        assert_eq!(
+            fg_at(&buf, 2, "local"),
+            color(&machine_color_hex("local", &cfg).unwrap())
+        );
+        assert_eq!(buf[(2, 3)].symbol(), "\u{25be}");
+        assert_eq!(Some(buf[(2, 3)].fg), status_style(StatusKind::Blocked, &cfg).fg);
         let off = config::Config { space_color: false, ..cfg.clone() };
         let buf_off = frame(&off);
         for y in 0..24 {

@@ -590,14 +590,21 @@ the recovery when a paste-guarding agent TUI swallowed the
 submit Enter and lines piled onto one input line; Ctrl+C
 interrupts the program, copy wins with a selection),
 Ctrl+B q (`prefix+q`) quits; plain q does not. Mouse click focuses a pane; sidebar click selects.
-Sidebar spaces fold: click the `▾`/`▸` marker (or `h`/`l` in
-Sidebar focus) to fold/unfold a space — its terminal rows hide,
-count and status stay — click a space name to switch to it, and
-click the current space again to fold it. The mouse wheel over
-the sidebar scrolls the spaces/machines list when it is too
-long (title shows `↑`/`↓`); `"space_fold": "accordion"` in
-settings.json keeps only the active space expanded (default
-`"manual"`; fold state is session-only, never saved).
+The sidebar is a hierarchy — machine -> spaces -> all panes
+(`▾ local (5)` / `  ▾ herdr-rtui (2)` / `    ● claude`),
+one icon per line with color carrying machine/space identity
+and aggregate status; the local machine is synthesized when
+hc lists none, and the same space name on two machines is two
+spaces. Click the `▾`/`▸` marker (or `h`/`l` in Sidebar
+focus) to fold/unfold a machine or space — its rows hide,
+count stays, the marker turns amber when something inside
+needs you — click a name to select/switch, and click the
+current one again to fold it. `m` selects a machine, `f`
+focuses it by folding the others. The mouse wheel over the
+sidebar scrolls the list when it is too long (title shows
+`↑`/`↓`); `"space_fold": "accordion"` in settings.json keeps
+only the active space expanded (default `"manual"`; fold
+state is session-only, never saved).
 Mouse: click the coloured chrome symbols (above) or mod
 buttons; left-drag selects text clamped to
 the pane it started in (never over a neighboring split pane)
