@@ -15,7 +15,7 @@
   names environments not run.
 
 ### Added
-- `gameboy` killer-demo mod (#292): Tobu Tobu Girl (MIT/CC BY) + Libbet (zlib) homebrew slow-motion in braille cells, vendored JS core, attract + joypad. Not realtime; mods 34 -> 35.
+- Split tree per tab, no pane limit (#293): `main·Np`, hjkl/click focus, close collapses; resize later.
 - Mainpage v4 + download space (Pages only): project page EN/繁中 now looks like herdr-rtui — top bar with language + dark/light switch (prefers-color-scheme start, persisted), sidebar spaces with per-space colors as the only navigation (home/try/features/run it/download/handover/mods/story, one pane at a time, j/k + Enter, Ctrl+B ? help, Ctrl+B t theme), docked braille-cell clock mod (paint-clock geometry/colors, picker switches to braille-clock, Refresh/Close/Reopen), status `CM○ idle · web chrome · not hc live`. New download space: latest stable v0.2.9 vs rolling dev prerelease, copyable commands, dev stamp fetched at runtime from try/version.txt (never hardcoded). Try pane keeps the full unkernel hero with distro launch chips. Handover space: honest in-pane demo simulation of the herdr-cm human→subagent→human loop (CM○/CM●/CM⇅, click or 1/2 keys, labelled demo, no LLM). No hc-live claim before launch; unkernel not embedded in-pane. Self-review local-links check now resolves query-string links (`try.html?distro=…`) and validates the distro value.
 
 ### Fixed
@@ -29,6 +29,7 @@
 - Mod could not be turned off (overlay kind): picker re-selecting an open overlay mod re-opened it instead of closing, and `(none)` closed only the dock, so an overlay mod had no picker off switch despite the footer promising "re-select closes". Now re-selecting the current ● mod turns it off for every kind (dock/main/none/overlay), `(none — turn off mods)` turns off the dock plus all open overlays naming what turned off, feedback for a persisted default says it returns on restart and names the clear route (`Shift+S` on none), and a turned-off dock mod no longer runs timers/hot-reload/hotkeys until re-opened.
 
 ### Added
+- `gameboy` killer-demo mod (#292): Tobu + Libbet homebrew, braille slow-motion; mods 34 -> 35.
 - Raw terminal attach (refs #287): the selected live terminal is always attached at pane-interior size (framed `terminal.attach`, DATA/CREDIT/RESIZE/CLOSE) and rendered through a VT grid (`vt100` crate, MIT, pinned 0.15 — newer needs unicode-width >= 0.2.1 vs ratatui 0.29's exact 0.2.0), so the cursor is the program's own and typing is raw keystrokes like a normal shell: `vim` cursor in the buffer, `hjkl`/arrows, `i` insert at cursor, Esc `:wq`/`:q!` on the command line exiting to the shell prompt, `less` Space/`q`, shell history/completion, Ctrl+C interrupt, literal prefix (`prefix+prefix`), bracketed paste when requested. Resize propagates to hc + grid; program mouse reporting is forwarded (Shift+drag = local selection), wheel scrolls 1000-line scrollback when the program did not claim the mouse, and clicking the status bar cycles focus (sidebar title click focuses Sidebar) — a visible route out of full-screen programs when an outer multiplexer eats the prefix chord. Attach failure/demo/main-place layouts keep the labelled polling + draft-row fallback with the reason in the status bar; attaching claims the terminal grid at pane size (second viewers share it). Non-selected split panes still poll.
 
 
