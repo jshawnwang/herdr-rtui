@@ -124,12 +124,12 @@ socket search already tries there); no env setup needed.
 
 ## Build
 
-CI builds a debug APK (`.github/workflows/android.yml`): BusyBox from
+CI builds a release APK (`.github/workflows/android.yml`): BusyBox from
 pinned upstream source, the pinned static hc binary
 (`scripts/fetch-hc.sh`), herdr-rtui for `aarch64-linux-android`, then
-Gradle `assembleDebug`. The APK and the standalone hc binary are
-uploaded as workflow artifacts; there is no release publishing and
-no signing secret — debug signing only, sideload it to try.
+Gradle `assembleRelease` (debuggable=false; see Release APK below
+for signing). The APK and the standalone hc binary are uploaded as
+workflow artifacts; sideload it to try.
 
 Locally you need JDK 17, Gradle 8.9, the Android SDK/NDK, and Rust
 with the `aarch64-linux-android` target:
@@ -180,3 +180,24 @@ gradle -p android assembleDebug
   is the human step after the slice-2 PR.
 - JS mods in-app on a real device (QuickJS build in CI; render/input UNVERIFIED).
 - https in BusyBox `wget` with the trimmed config.
+
+## Release APK (not debug)
+
+CI builds `assembleRelease` (debuggable=false) and uploads
+`herdr-rtui-android-release-apk` containing
+`herdr-rtui-android-release.apk` + `.sha256`, verified in CI with
+apksigner + aapt (signed, not debuggable). Signing: owner release
+keystore from CI secrets (`ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+`ANDROID_KEY_PASSWORD`) when configured; until then the release
+build is debug-key-signed and sideload-only — not a store/formal
+release. Generate a keystore locally, never commit it:
+
+```sh
+keytool -genkeypair -v -keystore release.keystore -alias herdr-rtui \
+  -keyalg RSA -keysize 2048 -validity 10000
+base64 -w0 release.keystore  # value for ANDROID_KEYSTORE_BASE64 secret
+```
+
+Note: switching signing keys means uninstalling the old APK first
+(Android refuses in-place upgrade across keys).

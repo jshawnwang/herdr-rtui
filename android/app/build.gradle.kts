@@ -12,7 +12,7 @@ android {
         minSdk = 28
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0-slice1"
+        versionName = System.getenv("ANDROID_VERSION_NAME") ?: "0.1.0"
 
         // arm64 only: bundled native binaries (BusyBox, herdr-rtui)
         // are aarch64. Other ABIs are a later slice, not a silent gap.
@@ -21,13 +21,40 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            // Keystore comes from CI secrets only; never committed.
+            // Env: ANDROID_KEYSTORE_PATH (decoded by workflow),
+            // ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
+            // ANDROID_KEY_PASSWORD. Absent => debug-key fallback below.
+            val ks = System.getenv("ANDROID_KEYSTORE_PATH")
+            if (!ks.isNullOrBlank()) {
+                storeFile = file(ks)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         debug {
-            // Debug signing only. No release signing in slice 1.
             isMinifyEnabled = false
         }
         release {
+            // Release build: debuggable=false (default), installable
+            // signed APK. Minify stays off until device-verified with
+            // the Termux terminal libs + QuickJS jniLibs.
             isMinifyEnabled = false
+            isShrinkResources = false
+            signingConfig = if (System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank()) {
+                // Interim sideload-only: release build signed with the
+                // debug key, clearly labelled; not a store/formal
+                // release. Owner keystore secrets replace this.
+                signingConfigs.getByName("debug")
+            } else {
+                signingConfigs.getByName("release")
+            }
         }
     }
 
