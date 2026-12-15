@@ -216,6 +216,7 @@ def check_demo_labelled(binary, outdir):
         "braille-clock + paint-clock, plus the gameboy "
         "killer demo",
         "mods.gameboy=gameboy",
+        "o+345",
     ) if n not in try_html]
     # Two clock examples sit side by side in gallery + mods
     # README (owner: keep both clocks, put them closer).
