@@ -2442,6 +2442,10 @@ struct Selection {
     /// highlight/copy never cross its border. None = whole
     /// frame (unit tests / legacy paths).
     bounds: Option<ratatui::layout::Rect>,
+    /// Press started in the terminal output area: copy may
+    /// use the full-width-row wrap heuristic there (never
+    /// in sidebar/mod/chrome, where a full row is a label).
+    terminal: bool,
 }
 
 impl Selection {
@@ -2498,28 +2502,117 @@ impl Selection {
     }
 }
 
+/// Soft-wrap map for the attached pane interior, captured
+/// in draw() from the same frame copy extracts from: which
+/// visual rows continue onto the next row with no hard line
+/// break between them. The frame buffer alone cannot tell a
+/// wrapped logical line from separate lines, so without this
+/// a wrapped line copies with inserted newlines that were
+/// not in the original content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SelectionWrap {
+    area: ratatui::layout::Rect,
+    /// One flag per row of `area`, top to bottom.
+    wrapped: Vec<bool>,
+}
+
+impl SelectionWrap {
+    /// Row `y` (selected through `x1`, next row selected from
+    /// `next_x0`) continues onto the next row: the grid says
+    /// it wraps, and the selection covers the seam. One cell
+    /// of tolerance each side: selection bounds inset every
+    /// border, while draw drops borderless outer edges, so
+    /// bounds and grid area can differ by a column at the
+    /// screen edge (and in zoom) without any grid cell
+    /// between the selected spans going unselected. A
+    /// selection in another pane/dock is further away than
+    /// that and never joins.
+    fn continues(&self, y: u16, x1: u16, next_x0: u16) -> bool {
+        self.area.width > 0
+            && y >= self.area.y
+            && y < self.area.y + self.area.height
+            && self
+                .wrapped
+                .get((y - self.area.y) as usize)
+                .copied()
+                .unwrap_or(false)
+            && x1 + 1 >= self.area.x + self.area.width - 1
+            && next_x0 <= self.area.x + 1
+    }
+}
+
 /// Extract the selected text from a rendered buffer: symbols in
-/// reading order, trailing spaces trimmed per line, lines joined
-/// with `\n`. Wide-char continuation cells have empty symbols
-/// and contribute nothing.
-fn selection_text(buffer: &ratatui::buffer::Buffer, sel: &Selection) -> String {
+/// reading order, trailing spaces trimmed per hard line, hard
+/// lines joined with `\n`. Rows the attached grid marks as
+/// soft-wrapped join with no newline and no trimming, so a
+/// wrapped logical line copies as the original single line.
+/// The grid only knows wraps it streamed itself — attach
+/// repaint and split-resize reflow lose the flags — so in a
+/// terminal pane a row filled to the pane's right edge with
+/// non-space, followed by a row starting non-space at the
+/// left edge, also joins (the usual terminal heuristic; a
+/// hard line exactly filling the pane width joins too, the
+/// documented tradeoff). Sidebar/mod/chrome keep one newline
+/// per visual row. Wide-char continuation cells (skip)
+/// contribute nothing, so no space is invented after a wide
+/// glyph.
+fn selection_text(
+    buffer: &ratatui::buffer::Buffer,
+    sel: &Selection,
+    wrap: Option<&SelectionWrap>,
+) -> String {
     let area = buffer.area;
     let ((_, sy), (_, ey)) = sel.ordered();
-    let mut lines = Vec::new();
+    // (row, x0, x1, raw text) per selected visual row.
+    let mut rows: Vec<(u16, u16, u16, String)> = Vec::new();
     for y in sy..=ey.min(area.height.saturating_sub(1)) {
         let Some((x0, x1)) = sel.row_range(y, area.width) else {
             continue;
         };
         let mut line = String::new();
         for x in x0..=x1 {
-            line.push_str(buffer[(area.x + x, area.y + y)].symbol());
+            let cell = &buffer[(area.x + x, area.y + y)];
+            if !cell.skip {
+                line.push_str(cell.symbol());
+            }
         }
-        lines.push(line.trim_end().to_string());
+        rows.push((y, x0, x1, line));
     }
-    while lines.last().is_some_and(|l| l.is_empty()) {
-        lines.pop();
+    // Trailing blank rows are frame padding, not content;
+    // a blank row in the middle is an original empty line.
+    while rows
+        .last()
+        .is_some_and(|(_, _, _, l)| l.trim_end().is_empty())
+    {
+        rows.pop();
     }
-    lines.join("\n")
+    let mut text = String::new();
+    for (i, (y, _, x1, line)) in rows.iter().enumerate() {
+        let next = rows.get(i + 1);
+        let continues = next.is_some_and(|(ny, nx0, _, nline)| {
+            *ny == y + 1
+                && (wrap.is_some_and(|w| w.continues(*y, *x1, *nx0))
+                    || (sel.terminal
+                        && sel.bounds.is_some_and(|b| {
+                            b.width > 0
+                                && *x1 == b.x + b.width - 1
+                                && *nx0 == b.x
+                        })
+                        && line.chars().last().is_some_and(|c| c != ' ')
+                        && nline.chars().next().is_some_and(|c| c != ' ')))
+        });
+        if continues {
+            // Wrapped row: keep every cell exactly as drawn,
+            // join straight onto the next row.
+            text.push_str(line);
+        } else {
+            text.push_str(line.trim_end());
+            if next.is_some() {
+                text.push('\n');
+            }
+        }
+    }
+    text
 }
 
 /// Highlight the selection in-place (reversed video) after the
@@ -2571,9 +2664,12 @@ fn osc52_copy(text: &str) -> String {
 fn copy_selection(
     terminal: &mut Terminal<ratatui::backend::CrosstermBackend<Stdout>>,
     frame: Option<&ratatui::buffer::Buffer>,
+    wrap: Option<&SelectionWrap>,
     sel: &Selection,
 ) -> String {
-    let text = frame.map(|b| selection_text(b, sel)).unwrap_or_default();
+    let text = frame
+        .map(|b| selection_text(b, sel, wrap))
+        .unwrap_or_default();
     let chars = text.chars().count();
     let backend = terminal.backend_mut();
     let _ = backend.write_all(osc52_copy(&text).as_bytes());
@@ -7470,7 +7566,11 @@ fn draw(
     layout: &LayoutState,
     overlays: &mut overlay::OverlayStack,
     attach_grid: Option<&attach::VtGrid>,
-) {
+) -> Option<SelectionWrap> {
+    // Set when the attached grid paints its pane: the wrap
+    // map selection copy needs to tell soft-wrapped rows
+    // from hard line breaks in this exact frame.
+    let mut selection_wrap: Option<SelectionWrap> = None;
     hitboxes.clear();
     // Zellij-style chrome: tab bar (top), connected pane frame
     // (middle), mode/help status bar (bottom). Each bar is
@@ -7839,6 +7939,20 @@ fn draw(
             // (demo, attach unavailable, non-selected split).
             if is_selected && snap.live {
                 if let Some(grid) = attach_grid {
+                    // Grid-sized area: draw inner can be a
+                    // column wider than the grid at a
+                    // borderless screen edge; the extra
+                    // column is blank, not wrapped content.
+                    selection_wrap = Some(SelectionWrap {
+                        area: ratatui::layout::Rect {
+                            width: inner.width.min(grid.cols),
+                            height: inner.height.min(grid.rows),
+                            ..inner
+                        },
+                        wrapped: (0..inner.height.min(grid.rows))
+                            .map(|row| grid.row_wrapped(row))
+                            .collect(),
+                    });
                     grid.render(
                         f.buffer_mut(),
                         inner,
@@ -8301,6 +8415,7 @@ fn draw(
             &overlays.names(),
         );
     }
+    selection_wrap
 }
 
 /// Render one frame to a plain-text snapshot (no TTY needed).
@@ -8349,7 +8464,7 @@ fn snapshot(args: &Args) -> Result<(), String> {
     let mut terminal = Terminal::new(backend).map_err(|e| e.to_string())?;
     let mut hitboxes = Vec::new();
     terminal
-        .draw(|f| draw(f, &snap, &watcher, &mut hitboxes, None, &app, events_label(&snap, None), &args.cfg, None, &layout, &mut overlays, None))
+        .draw(|f| { let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, events_label(&snap, None), &args.cfg, None, &layout, &mut overlays, None); })
         .map_err(|e| e.to_string())?;
     let buffer = terminal.backend().buffer().clone();
     let mut out = String::new();
@@ -8761,8 +8876,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     // mouse and keys can never drift apart.
     let mut pending_actions: std::collections::VecDeque<config::Action> =
         std::collections::VecDeque::new();
-    // Last rendered frame, captured in the draw closure, for
-    // selection text extraction (see copy_selection).
+    // Last rendered frame + attached-pane wrap map, captured
+    // in the draw closure, for selection text extraction
+    // (see copy_selection).
+    let mut last_wrap: Option<SelectionWrap> = None;
     let mut last_frame: Option<ratatui::buffer::Buffer> = None;
 
     // Terminal setup (#84): guard armed before the first
@@ -9590,7 +9707,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             }
             terminal
                 .draw(|f| {
-                    draw(
+                    last_wrap = draw(
                         f,
                         &snap,
                         &watcher,
@@ -10177,6 +10294,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         last_action = Some(copy_selection(
                                             &mut terminal,
                                             last_frame.as_ref(),
+                                            last_wrap.as_ref(),
                                             &sel,
                                         ));
                                         continue;
@@ -10229,6 +10347,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     last_action = Some(copy_selection(
                                         &mut terminal,
                                         last_frame.as_ref(),
+                                        last_wrap.as_ref(),
                                         &sel,
                                     ));
                                     continue;
@@ -11918,6 +12037,12 @@ report_issue_effects(&args, &snap),
                                             &sel_geo, &args.cfg, &app, &snap,
                                             mouse.column, mouse.row,
                                         )),
+                                        terminal: sel_geo.output.is_some_and(|o| {
+                                            mouse.column >= o.x
+                                                && mouse.column < o.x + o.width
+                                                && mouse.row >= o.y
+                                                && mouse.row < o.y + o.height
+                                        }),
                                     });
                                 }
                             }
@@ -12043,6 +12168,7 @@ report_issue_effects(&args, &snap),
                                     last_action = Some(copy_selection(
                                         &mut terminal,
                                         last_frame.as_ref(),
+                                        last_wrap.as_ref(),
                                         &sel,
                                     ));
                                 } else {
@@ -12699,7 +12825,7 @@ mod tests {
                 .unwrap();
             let mut hitboxes = Vec::new();
             term.draw(|f| {
-                draw(
+                let _ = draw(
                     f,
                     &snap,
                     &watcher,
@@ -12712,7 +12838,7 @@ mod tests {
                     &layout,
                     &mut overlay::OverlayStack::default(),
                     None,
-                )
+                );
             })
             .unwrap();
             let buf = term.backend().buffer();
@@ -12979,7 +13105,7 @@ mod tests {
             Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
         let mut hitboxes = Vec::new();
         term.draw(|f| {
-            draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default(), None)
+            let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default(), None);
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -14065,7 +14191,7 @@ mod tests {
         let bounds = selection_bounds(&geo, &cfg, &app, &snap, 5, 5);
         assert_eq!(bounds.x, 1);
         assert_eq!(bounds.x + bounds.width - 1, 26, "sidebar interior right edge");
-        let sel = Selection { anchor: (5, 5), head: (90, 25), bounds: Some(bounds) };
+        let sel = Selection { anchor: (5, 5), head: (90, 25), bounds: Some(bounds), terminal: false };
         let ((sx, sy), (ex, ey)) = sel.ordered();
         assert_eq!((sx, sy), (5, 5));
         assert!(ex <= 26 && ey < geo.pane_area.y + geo.pane_area.height - 1, "clamped: {ex},{ey}");
@@ -14073,14 +14199,14 @@ mod tests {
         let buffer = ratatui::buffer::Buffer::with_lines(
             (0..30).map(|_| "x".repeat(100)).collect::<Vec<_>>(),
         );
-        let text = selection_text(&buffer, &sel);
+        let text = selection_text(&buffer, &sel, None);
         assert!(text.lines().all(|l| l.chars().count() <= 26), "{text}");
         // Drag starting in output pane clamps to its interior.
         let out = geo.output.unwrap();
         let bounds = selection_bounds(&geo, &cfg, &app, &snap, 60, out.y + 2);
         assert_eq!(bounds.x, geo.main.x + 1);
         assert_eq!(bounds.y, out.y + 1);
-        let sel = Selection { anchor: (60, out.y + 2), head: (0, 0), bounds: Some(bounds) };
+        let sel = Selection { anchor: (60, out.y + 2), head: (0, 0), bounds: Some(bounds), terminal: false };
         let ((sx, sy), _) = sel.ordered();
         assert_eq!((sx, sy), (bounds.x, bounds.y), "clamped up-left to interior");
     }
@@ -14126,11 +14252,11 @@ mod tests {
                 "bounds = starting sub-pane interior"
             );
             for head in [(0, 0), (99, 29)] {
-                let sel = Selection { anchor: (px, py), head, bounds: Some(bounds) };
+                let sel = Selection { anchor: (px, py), head, bounds: Some(bounds), terminal: false };
                 let ((sx, sy), (ex, ey)) = sel.ordered();
                 assert!(sx >= bounds.x && ex < bounds.x + bounds.width, "x clamped {sx}..{ex}");
                 assert!(sy >= bounds.y && ey < bounds.y + bounds.height, "y clamped {sy}..{ey}");
-                let text = selection_text(&buffer, &sel);
+                let text = selection_text(&buffer, &sel, None);
                 assert!(
                     text.lines().all(|l| l.chars().count() <= bounds.width as usize),
                     "copied text stays in pane: {text}"
@@ -14469,38 +14595,154 @@ mod tests {
             "third         ",
         ]);
         // Single row, partial.
-        let sel = Selection { anchor: (6, 0), head: (10, 0), bounds: None };
-        assert_eq!(selection_text(&buffer, &sel), "world");
+        let sel = Selection { anchor: (6, 0), head: (10, 0), bounds: None, terminal: false };
+        assert_eq!(selection_text(&buffer, &sel, None), "world");
         // Multi-row: partial first/last, full middle, trailing
         // spaces trimmed per line.
-        let sel = Selection { anchor: (6, 0), head: (4, 2), bounds: None };
+        let sel = Selection { anchor: (6, 0), head: (4, 2), bounds: None, terminal: false };
         assert_eq!(
-            selection_text(&buffer, &sel),
+            selection_text(&buffer, &sel, None),
             "world\nsecond line\nthird"
         );
         // Dragging up/left selects the same text.
-        let sel = Selection { anchor: (4, 2), head: (6, 0), bounds: None };
+        let sel = Selection { anchor: (4, 2), head: (6, 0), bounds: None, terminal: false };
         assert_eq!(
-            selection_text(&buffer, &sel),
+            selection_text(&buffer, &sel, None),
             "world\nsecond line\nthird"
         );
         // Head past the frame edge clamps instead of panicking.
-        let sel = Selection { anchor: (0, 2), head: (99, 99), bounds: None };
-        assert_eq!(selection_text(&buffer, &sel), "third");
+        let sel = Selection { anchor: (0, 2), head: (99, 99), bounds: None, terminal: false };
+        assert_eq!(selection_text(&buffer, &sel, None), "third");
+    }
+
+    #[test]
+    fn mouse_selection_wrapped_rows_copy_original_line() {
+        // One logical line soft-wrapped over rows 0-1, then a
+        // hard break, then a short line. Copy must reproduce
+        // the original: no newline at the wrap seam, exactly
+        // one at the hard break.
+        let buffer = ratatui::buffer::Buffer::with_lines([
+            "WRAPSTART-AAAA",
+            "AAAA-WRAPEND  ",
+            "HARDONE       ",
+            "HARDTWO       ",
+        ]);
+        let wrap = SelectionWrap {
+            area: ratatui::layout::Rect::new(0, 0, 14, 4),
+            wrapped: vec![true, false, false, false],
+        };
+        let sel = Selection {
+            anchor: (0, 0),
+            head: (13, 3),
+            bounds: Some(ratatui::layout::Rect::new(0, 0, 14, 4)),
+            terminal: true,
+        };
+        assert_eq!(
+            selection_text(&buffer, &sel, Some(&wrap)),
+            "WRAPSTART-AAAAAAAA-WRAPEND\nHARDONE\nHARDTWO"
+        );
+        // Without wrap metadata (attach repaint / split
+        // reflow lost the flags) the full-width-row heuristic
+        // still joins in a terminal pane.
+        assert_eq!(
+            selection_text(&buffer, &sel, None),
+            "WRAPSTART-AAAAAAAA-WRAPEND\nHARDONE\nHARDTWO"
+        );
+        // Non-terminal surfaces keep one newline per visual
+        // row: a full sidebar/mod row is a label, not a wrap.
+        let sel_chrome = Selection { terminal: false, ..sel };
+        assert_eq!(
+            selection_text(&buffer, &sel_chrome, None),
+            "WRAPSTART-AAAA\nAAAA-WRAPEND\nHARDONE\nHARDTWO"
+        );
+        // Partial first/last rows across the seam still join:
+        // the selected span is one contiguous original span.
+        let sel = Selection {
+            anchor: (10, 0),
+            head: (3, 1),
+            bounds: Some(ratatui::layout::Rect::new(0, 0, 14, 4)),
+            terminal: true,
+        };
+        assert_eq!(selection_text(&buffer, &sel, Some(&wrap)), "AAAAAAAA");
+        // Borderless screen edge: bounds inset one column
+        // more than the grid area still joins (no grid cell
+        // unselected at the seam).
+        let sel = Selection {
+            anchor: (0, 0),
+            head: (12, 1),
+            bounds: Some(ratatui::layout::Rect::new(0, 0, 13, 4)),
+            terminal: true,
+        };
+        assert_eq!(
+            selection_text(&buffer, &sel, Some(&wrap)),
+            "WRAPSTART-AAAAAAA-WRAPEND"
+        );
+        // Seam not covered (selection bounds narrower than the
+        // wrapped pane, no heuristic): no invented contiguity,
+        // newline stays.
+        let sel = Selection {
+            anchor: (0, 0),
+            head: (9, 1),
+            bounds: Some(ratatui::layout::Rect::new(0, 0, 10, 4)),
+            terminal: false,
+        };
+        assert_eq!(
+            selection_text(&buffer, &sel, Some(&wrap)),
+            "WRAPSTART-\nAAAA-WRAPE"
+        );
+        // Heuristic needs a filled edge: a row ending in
+        // space (hard break or space at the seam) keeps its
+        // newline without wrap flags.
+        let buffer = ratatui::buffer::Buffer::with_lines([
+            "short line    ",
+            "next line     ",
+        ]);
+        let sel = Selection {
+            anchor: (0, 0),
+            head: (13, 1),
+            bounds: Some(ratatui::layout::Rect::new(0, 0, 14, 2)),
+            terminal: true,
+        };
+        assert_eq!(
+            selection_text(&buffer, &sel, None),
+            "short line\nnext line"
+        );
+    }
+
+    #[test]
+    fn mouse_selection_wide_char_no_invented_space() {
+        // Wide glyph + skip continuation cell (as the VT grid
+        // paints it): copy is the glyphs only, no space after
+        // each wide char.
+        let mut buffer = ratatui::buffer::Buffer::empty(
+            ratatui::layout::Rect::new(0, 0, 6, 1),
+        );
+        buffer.set_stringn(0, 0, "\u{4e2d}\u{6587}ab", 6, ratatui::style::Style::default());
+        // Grid render marks continuations skip with a space
+        // symbol left behind; extraction must ignore them.
+        buffer[(1, 0)].set_symbol(" ");
+        buffer[(1, 0)].set_skip(true);
+        buffer[(3, 0)].set_symbol(" ");
+        buffer[(3, 0)].set_skip(true);
+        let sel = Selection { anchor: (0, 0), head: (5, 0), bounds: None, terminal: false };
+        assert_eq!(
+            selection_text(&buffer, &sel, None),
+            "\u{4e2d}\u{6587}ab"
+        );
     }
 
     #[test]
     fn mouse_drag_vs_click_threshold() {
         // Same cell down/up is a click (button dispatch).
-        let click = Selection { anchor: (5, 5), head: (5, 5), bounds: None };
+        let click = Selection { anchor: (5, 5), head: (5, 5), bounds: None, terminal: false };
         assert!(!click.is_drag());
         // One-cell drift is still a click (#59: real mice
         // move between press and release; that must focus).
-        assert!(!Selection { anchor: (5, 5), head: (6, 5), bounds: None }.is_drag());
-        assert!(!Selection { anchor: (5, 5), head: (5, 6), bounds: None }.is_drag());
+        assert!(!Selection { anchor: (5, 5), head: (6, 5), bounds: None, terminal: false }.is_drag());
+        assert!(!Selection { anchor: (5, 5), head: (5, 6), bounds: None, terminal: false }.is_drag());
         // Beyond one cell is a drag-select.
-        assert!(Selection { anchor: (5, 5), head: (7, 5), bounds: None }.is_drag());
-        assert!(Selection { anchor: (5, 5), head: (5, 7), bounds: None }.is_drag());
+        assert!(Selection { anchor: (5, 5), head: (7, 5), bounds: None, terminal: false }.is_drag());
+        assert!(Selection { anchor: (5, 5), head: (5, 7), bounds: None, terminal: false }.is_drag());
     }
 
     #[test]
@@ -14598,7 +14840,7 @@ mod tests {
         let mut hitboxes = Vec::new();
         let cfg = config::Config::default();
         term.draw(|f| {
-            draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default(), None)
+            let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default(), None);
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -14620,7 +14862,7 @@ mod tests {
     #[test]
     fn selection_highlight_reverses_cells_only() {
         let mut buffer = ratatui::buffer::Buffer::with_lines(["abc", "def"]);
-        let sel = Selection { anchor: (1, 0), head: (1, 1), bounds: None };
+        let sel = Selection { anchor: (1, 0), head: (1, 1), bounds: None, terminal: false };
         highlight_selection(&mut buffer, &sel);
         assert!(!buffer[(0, 0)].modifier.contains(Modifier::REVERSED));
         assert!(buffer[(1, 0)].modifier.contains(Modifier::REVERSED));
@@ -14629,7 +14871,7 @@ mod tests {
         assert!(buffer[(1, 1)].modifier.contains(Modifier::REVERSED));
         assert!(!buffer[(2, 1)].modifier.contains(Modifier::REVERSED));
         // Symbols untouched: extraction still plain text.
-        assert_eq!(selection_text(&buffer, &sel), "bc\nde");
+        assert_eq!(selection_text(&buffer, &sel, None), "bc\nde");
     }
 
     #[test]
@@ -14659,7 +14901,7 @@ mod tests {
                 Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
             let mut hitboxes = Vec::new();
             term.draw(|f| {
-                draw(f, &snap, &watcher, &mut hitboxes, None, app, "events: demo", cfg, None, layout, &mut overlay::OverlayStack::default(), None)
+                let _ = draw(f, &snap, &watcher, &mut hitboxes, None, app, "events: demo", cfg, None, layout, &mut overlay::OverlayStack::default(), None);
             })
             .unwrap();
             let buf = term.backend().buffer();
@@ -15270,9 +15512,9 @@ mod tests {
         let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
         let mut term = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         let mut hitboxes = Vec::new();
-        term.draw(|f| draw(f, &snap, &watcher, &mut hitboxes, None, &app,
+        term.draw(|f| { let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app,
             "events: demo", &cfg, None, &layout,
-            &mut overlay::OverlayStack::default(), None)).unwrap();
+            &mut overlay::OverlayStack::default(), None); }).unwrap();
         let buf = term.backend().buffer();
         let text = (0..buf.area.height).map(|y| (0..buf.area.width)
             .map(|x| buf[(x, y)].symbol()).collect::<String>())
@@ -15527,7 +15769,7 @@ mod tests {
             Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         let mut hitboxes = Vec::new();
         term.draw(|f| {
-            draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default(), None)
+            let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default(), None);
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -15615,7 +15857,7 @@ mod tests {
                 Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
             let mut hitboxes = Vec::new();
             term.draw(|f| {
-                draw(
+                let _ = draw(
                     f,
                     &snap,
                     &watcher,
@@ -15628,7 +15870,7 @@ mod tests {
                     &layout,
                     &mut overlay::OverlayStack::default(),
                     None,
-                )
+                );
             })
             .unwrap();
             let buf = term.backend().buffer();
@@ -15728,7 +15970,7 @@ mod tests {
                     Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
                 let mut hitboxes = Vec::new();
                 term.draw(|f| {
-                    draw(
+                    let _ = draw(
                         f,
                         &snap,
                         &watcher,
@@ -15741,7 +15983,7 @@ mod tests {
                         &layout,
                         &mut overlay::OverlayStack::default(),
                         None,
-                    )
+                    );
                 })
                 .unwrap();
                 let buf = term.backend().buffer();
@@ -15920,7 +16162,7 @@ mod tests {
             let app = App::default();
             let layout = LayoutState::from_cfg(cfg);
             term.draw(|f| {
-                draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", cfg, None, &layout, &mut overlay::OverlayStack::default(), None)
+                let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", cfg, None, &layout, &mut overlay::OverlayStack::default(), None);
             })
             .unwrap();
             let buf = term.backend().buffer();
@@ -16057,7 +16299,7 @@ mod tests {
             let app = App::default();
             let layout = LayoutState::from_cfg(cfg);
             term.draw(|f| {
-                draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", cfg, None, &layout, &mut overlay::OverlayStack::default(), None)
+                let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", cfg, None, &layout, &mut overlay::OverlayStack::default(), None);
             })
             .unwrap();
             term.backend().buffer().clone()
