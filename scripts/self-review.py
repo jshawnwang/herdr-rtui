@@ -506,7 +506,7 @@ MOD_MARKERS = {
     # == Fixed == sits below the long Added entry, off the
     # first frame on current main too; Added is the visible
     # section marker (stale-marker fix, refs #314 gate run).
-    "changelog": ["[ > Unreleased ]", "[ 0.2.9 (current) ]", "[ 0.2.8 ]", "== Added =="],
+    "changelog": ["[ > Unreleased ]", "[ 0.2.9 (current) ]", "[ 0.2.8 ]", "== Added =="],  # first Unreleased section in snapshot viewport
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
     "example-async": ["clock:", "ticks:", "t3 shell"],
