@@ -68,6 +68,9 @@ tar xzf ${asset}
 ./herdr-rtui-v*/herdr-rtui --version
 \`\`\`
 
+Android direct APK (release build, sideload):
+https://github.com/${repo}/releases/download/${tag}/herdr-rtui-android.apk
+
 The aarch64 asset (\`${asset_arm}\`) is what the
 [unkernel try page](https://jshawnwang.github.io/herdr-rtui/try.html)
 runs, so the browser try tracks dev, not the formal release.
@@ -84,7 +87,7 @@ if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
     --jq '.assets[].name' > "$assets_list"
   while IFS= read -r name; do
     case "$name" in
-      "$asset"|"$asset_arm"|SHA256SUMS.txt) ;;
+      "$asset"|"$asset_arm"|SHA256SUMS.txt|herdr-rtui-android.apk|herdr-rtui-android.apk.sha256) ;; # preserve direct APK (refs #352)
       *) gh release delete-asset "$tag" "$name" --repo "$repo" --yes ;;
     esac
   done < "$assets_list"
