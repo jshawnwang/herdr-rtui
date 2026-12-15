@@ -10,9 +10,9 @@ other agents' quirks do not burn tokens here.
 
 ## Chat topology
 
-Side chats keep topics from mixing; they are not a per-PR ritual —
-except the job-specific Reviewer chat for UI work (below).
-Separate 1:1 threads, each with its own context.
+Side chats keep topics from mixing. One topic = one request chat
+and one implementation chat (below); they are not a per-PR ritual
+beyond that. Separate 1:1 threads, each with its own context.
 
 - **Main chat:** direction, decisions, priorities, final reports.
 - **Stay put when the topic already matches:** if the current chat
@@ -29,16 +29,26 @@ Separate 1:1 threads, each with its own context.
   spawned the work or a decision is needed): PR link, CI, merge
   commit, evidence, `UNVERIFIED:`, next human action. Silent
   completion is a lost result.
-- **Reviewer chat (UI jobs):** one job-specific Reviewer side chat
-  per UI job, created for that job only; it ends with the job
-  (lifecycle below). See "Reviewer: binary handoff + dev re-check".
-- **Lifecycle:** a side chat ends when its topic does. Before
-  archiving it, leave enough on GitHub to reconstruct the work
-  without the chat: issue how/why + evidence + `UNVERIFIED:`, PR
-  link/merge commit, follow-up issues for anything still open.
-  Once the issue and PR are closed and that record is complete,
-  archive the side chat; never let it be the only place a
-  decision lives.
+- **Topic flow R → I → R:** one topic = **R** (request chat) →
+  **I** (implementation chat) → review in R → (problem → I → R) →
+  human review in R → human closes the related issue → archive
+  both chats. Titles: `Title -R` / `Title -I`. Request and review
+  live in the same chat R; that is fine. What matters is
+  implementation independence: I is a dedicated chat per topic
+  (never put everything into one implementation chat), builds
+  independently, does not pass its own work, and hands evidence
+  to R. R reviews against the spec/checklist with a real run and
+  does not write I's code. Human review in R is the close gate
+  (this refines `ready-to-review`). A separate Reviewer chat
+  remains an option for risky core work, not the default.
+  See "Review in R: handoff + dev re-check".
+- **Lifecycle:** a topic's chats end when the topic does. Before
+  archiving, leave enough on GitHub to reconstruct the work
+  without the chats: issue how/why + evidence + `UNVERIFIED:`,
+  PR link/merge commit, follow-up issues for anything still
+  open. Once the human has reviewed in R, closed the issue, and
+  that record is complete, archive both chats; never let a chat
+  be the only place a decision lives.
 
 ## Avoiding side-chat conflicts
 
@@ -79,9 +89,9 @@ release, unclear tradeoff).
 
 Browser does GitHub end to end: issues, branches, web-editor
 edits, PRs, CI watching, squash-merge when green — for
-UI-visible changes only after a Reviewer pass (below) or a human
-override — issue how/why comment, `ready-to-review`; human
-closes. Verify live surfaces after merge (Pages EN/中文, try
+UI-visible changes only after review passes in R (below) or a
+human override — issue how/why comment, `ready-to-review`;
+human reviews in R and closes. Verify live surfaces after merge (Pages EN/中文, try
 page/unkernel, release assets).
 One browser window per parallel unit; send mid-flight deltas to the same
 task with exact replacement text. Browser alone is not evidence:
@@ -97,9 +107,9 @@ pair with VM verification.
 - **One workspace per parallel unit/topic** under `~/workspace/`;
   parallel chats never share a checkout.
 - Evidence leaves the VM as asciinema links, never `.cast` files
-  or VM paths — one internal exception: the Reviewer binary
-  handoff (path + SHA-256) stays in chat between owning and
-  Reviewer chats, never in public issue/PR text. Public evidence
+  or VM paths — one internal exception: the pre-push handoff
+  (binary path + SHA-256) stays in chat between I and R, never
+  in public issue/PR text. Public evidence
   is links only. Repo build/run is owner-authorized; untrusted
   code is not. No secrets in chat, files, casts, or PR bodies.
 
@@ -147,46 +157,96 @@ null), Qwen Code 0.29.10 (blocked/auth). Badges appear only
 when agents report status to hc. Clean up only your named
 terminal; never stop a core other chats use.
 
-## Reviewer: binary handoff + dev re-check
+## Review in R: handoff + dev re-check
 
-UI-visible work gets an independent Reviewer before it is pushed,
-and a re-check of the merged dev build after. The point is a
-normal-user/docs lens: run it like a user, read it like a user,
-not like its author.
+UI-visible work gets an independent review in R before it is
+pushed, and a re-check of the merged dev build after. The point
+is a normal-user/docs lens: run it like a user, read it like a
+user, not like its author. I builds; R reviews; I never passes
+its own work and R does not write I's code.
 
-- **One job-specific Reviewer chat per UI job** (a bug fix counts;
-  include related bugs). It looks at that job only. The Reviewer
-  does not fix code, and the owning chat does not pass its own
-  work. Findings too far/unrelated: file an issue and start a new
-  side chat for that fix; do not expand this job's scope.
-- **Quiet chatter:** handoffs, findings, and blockers only between
-  owning and Reviewer chats; no running commentary.
-- **Pre-push binary handoff.** Before pushing, the owning chat
-  hands the Reviewer the exact pre-merge binary: workspace path +
-  SHA-256, issue/branch/commit, version stamp, target, bundled
-  `hc` version, a focused checklist, risky areas, known gaps, and
-  its evidence. Internal paths are chat-only (above); public
-  evidence stays links.
-- **Reviewer runs that exact binary**, real hc-live, never a
-  rebuild or demo: first-run, splits, common programs inside
-  panes (vim/less), every hotkey, mouse incl. select/copy,
-  stress (many terminals/spaces, rapid keys), small sizes
-  (60/80 cols). Check the checklist/risky areas against the real
-  run, not paper only.
-- **Reviewer reports** findings by severity with repro steps +
-  snapshot/cast, what passed, and `UNVERIFIED:`; fix-first items
-  named plainly; a clear **pass** or **block** verdict. Report
-  goes to the owning chat and the human.
-- **Blocker gate:** no push/merge with Reviewer blockers unless
-  the human explicitly overrides. Fix, hand over a new binary
+- **Quiet chatter:** handoffs, findings, and blockers only
+  between I and R; no running commentary.
+- **Pre-push handoff.** Before pushing, I hands R the exact
+  pre-merge artifact: binary path + SHA-256 (or page/files +
+  hashes for docs), issue/branch/commit, version stamp, target,
+  bundled `hc` version, a focused checklist, risky areas, known
+  gaps, and its evidence. Internal paths are chat-only (above);
+  public evidence stays links.
+- **R runs that exact artifact**, real hc-live for binaries,
+  never a rebuild or demo: first-run, splits, common programs
+  inside panes (vim/less), every hotkey, mouse incl.
+  select/copy, stress (many terminals/spaces, rapid keys),
+  small sizes (60/80 cols). Check the checklist/risky areas
+  against the real run, not paper only. Docs/pages: real
+  screenshots at desktop + phone sizes, dark + light.
+- **R reports** findings by severity with repro steps +
+  snapshot/cast/screenshot, what passed, and `UNVERIFIED:`;
+  fix-first items named plainly; a clear **pass** or **block**
+  verdict, to I and the human.
+- **Blocker gate:** no push/merge with R blockers unless the
+  human explicitly overrides. Fix in I, hand over a new artifact
   (new SHA-256), loop until pass or override.
-- **Post-merge dev re-check:** after merge, the Reviewer
-  downloads the dev build, pins its exact version stamp, verifies
-  checksum, and re-checks blockers/claimed fixes on that build:
-  fixed / still present / changed, reported the same way.
+- **Post-merge dev re-check:** after merge, R (or I, reported to
+  R) downloads the dev build, pins its exact version stamp,
+  verifies checksum, and re-checks blockers/claimed fixes on
+  that build: fixed / still present / changed.
 - **Identity discipline:** every finding is tied to an exact
   binary SHA-256 or dev version stamp. Never mix findings across
   versions; a new binary or stamp restarts the identity.
+- A separate Reviewer chat may still be spun up for risky core
+  work; it follows this same handoff/verdict protocol and
+  reports into R.
+
+## Test environments
+
+Name the environment in every evidence report. Canonical list:
+
+1. **Local real hc** — agent VM, real herdr-core + real
+   herdr-rtui, isolated session. The default proof for live
+   behavior.
+2. **Downloaded dev build** — the rolling prerelease a user
+   actually downloads; pin the exact stamp (`--version`) and
+   checksum. Proves packaging/first-run as shipped.
+3. **Google Cloud Shell** — browser terminal in tmux
+   (`TERM=tmux-256color`); the prefix chord can be eaten by the
+   outer layers, geometry is wide/short, long prompts are
+   normal. Required for terminal-facing changes, with a
+   plain-shell baseline in the same environment (same prompt,
+   no hr) before blaming hr. Mask account/project/host in any
+   screenshot before public use; synthetic/masked data only.
+4. **unkernel try page** — real kernel + hc + hr in the
+   browser; proves the try path, not a user's machine.
+5. **CI** — build/test/snapshot per platform. Green CI is not
+   live proof; platforms whose live-hc path was not run stay
+   `UNVERIFIED:`.
+6. **Demo / fake-hc / snapshot-only** — partial evidence only;
+   never upgrades a live claim.
+7. **herdr-app GUI** — required whenever a change claims
+   herdr-app compatibility or mirrors its behavior (mod compat,
+   host bindings, place/dock, keys, notify, upstream
+   alignment). `herdr-app check` runs headless agent-side and
+   is repeatable: label that level **herdr-app check-passed**,
+   never "GUI verified". GUI rendering stays `UNVERIFIED:`
+   until actually run. The check has already caught real mod
+   incompatibilities (APIs that exist in rtui but not
+   upstream) in a mod whose compatibility was assumed — that
+   is why this environment is required for compat claims.
+8. **Agent's own herdr-rtui** — the agent runs hr itself
+   against real hc for joint live inspection / shared terminal
+   with the human; screenshots must be real hc-live, never
+   demo. Proves agent-side live behavior and a repro the human
+   can see. Limits: agent VM geometry/terminal only; not the
+   human's machines, not herdr-app GUI.
+
+Rule: every report names environment + exact version/stamp +
+steps; `UNVERIFIED:` names the environments not run that the
+claim would need; R checks coverage matches the claim. The
+human's own machines and human review in R are issue-reporting
+and the close gate, **not** a test environment — never list
+them as one. Public text stays generic about environments
+(e.g. "headless / no-GPU machines"); no private machine,
+account, or company details.
 
 ## Evidence, terminology, handoff
 
