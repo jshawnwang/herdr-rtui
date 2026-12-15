@@ -561,8 +561,6 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         column.addView(panelRow)
 
         // Extra keys: one scrollable row.
-            )
-        )
 
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row2.addView(button("Esc") { sendModified("\u001B") })
