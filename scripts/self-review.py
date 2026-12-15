@@ -317,7 +317,7 @@ def check_frame_nonsense(snap, label):
     if "type command" in snap or "type command" in read("docs/try.html"):
         report("FAIL", f"frame/ps1-prompt[{label}]",
                "'type command, Enter send' placeholder instead of PS1")
-    elif any(re.search(r"[#$%]\s*│\s*$", l) for l in lines):
+    elif any(re.search(r"[#$%]\s*(│\s*)?$", l) for l in lines):
         report("PASS", f"frame/ps1-prompt[{label}]",
                "shell PS1 prompt, no placeholder")
     else:
@@ -339,8 +339,8 @@ def check_frame_nonsense(snap, label):
     # working/blocked/idle symbols visible in the sidebar
     # (names not ellipsized away by [status] text), machine
     # row is "@ name (count)".
-    if "● claude" in snap and "! codex" in snap and "@ this machine" in snap \
-            and "[working]" not in snap:
+    if "● claude working" in snap and "! codex blocked" in snap \
+            and "@ this machine" in snap and "[working]" not in snap:
         report("PASS", f"frame/status-machines[{label}]",
                "status symbols + @ machine row visible, names fit")
     else:
@@ -369,7 +369,21 @@ def check_frame_nonsense(snap, label):
         report("FAIL", f"frame/space-fold-marker[{label}]",
                "space fold marker missing from sidebar")
 
-    interior = [l for l in lines if l.startswith("│")]
+    # #314: far-left/far-right outer edges borderless in the
+    # pane frame (rows between tab bar and status bar),
+    # internal divider still present.
+    frame = lines[1:-1]
+    width = max((len(l) for l in lines), default=0)
+    edge_bad = [l for l in frame
+                if l[:1] in "│╭╰├"
+                or l.ljust(width)[-1:] in "│╮╯┤"]
+    if frame and not edge_bad and any("│" in l for l in frame):
+        report("PASS", f"frame/outer-edges[{label}]",
+               "outer edges borderless, internal divider intact")
+    else:
+        report("FAIL", f"frame/outer-edges[{label}]",
+               f"border glyph on outer edge: {edge_bad[:2]}")
+    interior = frame
     blank = [l for l in interior
              if re.fullmatch(r"[│\s┬┴├┤─╭╮╰╯]*", l)]
     if interior and len(blank) / len(interior) > 0.5:
@@ -489,7 +503,10 @@ MOD_MARKERS = {
     # before) the current release, so the current button is
     # not necessarily the `>` one. Update markers at each
     # release prep.
-    "changelog": ["[ > Unreleased ]", "[ 0.2.9 (current) ]", "[ 0.2.8 ]", "== Fixed =="],
+    # == Fixed == sits below the long Added entry, off the
+    # first frame on current main too; Added is the visible
+    # section marker (stale-marker fix, refs #314 gate run).
+    "changelog": ["[ > Unreleased ]", "[ 0.2.9 (current) ]", "[ 0.2.8 ]", "== Added =="],
     "example": ["character cells", "[ Refresh (r) ]", "test against a real hc"],
     "example-agents": ["3 agent(s)", "t1 claude", "working", "space"],
     "example-async": ["clock:", "ticks:", "t3 shell"],
