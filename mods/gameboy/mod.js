@@ -76,18 +76,25 @@ const YS = Array.from({ length: H }, (_, y) => (y + 0.5) / H);
 // title eyeball) and Libbet (puzzle, big sprites, tap
 // friendly). Native base64 decode: a JS loop over 350k
 // chars would eat the load budget in the interpreter.
+// Lazy decode: only the selected game pays decode cost at
+// load (Libbet default); Tobu decodes on first switch.
 const GAMES = [
   { id: "tobu", label: "Tobu", titleFrame: 420,
-    bytes: Buffer.from(ROM_BASE64, "base64") },
+    size: 256 * 1024, b64: ROM_BASE64, bytes: null },
   { id: "libbet", label: "Libbet", titleFrame: 180,
-    bytes: Buffer.from(LIBBET_ROM_BASE64, "base64") },
+    size: 32 * 1024, b64: LIBBET_ROM_BASE64, bytes: null },
 ];
-if (GAMES[0].bytes.length !== 256 * 1024 ||
-    GAMES[1].bytes.length !== 32 * 1024) {
-  throw new Error("gameboy: ROM decode " +
-    GAMES.map((g) => g.bytes.length).join("/"));
+function romBytes(g) {
+  if (!g.bytes) {
+    g.bytes = Buffer.from(g.b64, "base64");
+    if (g.bytes.length !== g.size) {
+      throw new Error("gameboy: ROM decode " + g.id +
+        " " + g.bytes.length);
+    }
+  }
+  return g.bytes;
 }
-let gameIndex = 0;
+let gameIndex = 1; // Libbet default: 32KB ROM-only boots far faster on slow/WASM hosts; Game button switches to Tobu
 
 let gpu, cpu, drawScanline, frame, frameCycles, attract, msPerFrame, cyclesPerTick;
 const releaseAt = {}; // input flag -> frame to release (user taps)
@@ -109,10 +116,10 @@ function reset() {
   gpu.displayImageData.data.fill(255);
   gpu.drawImageData.data.fill(255);
   const bus = new Memory(gpu, ic, tc);
-  const romBytes = GAMES[gameIndex].bytes;
+  const bytes = romBytes(GAMES[gameIndex]);
   bus.insertCartridge(CartridgeLoader.FromArrayBuffer(
-    romBytes.buffer.slice(romBytes.byteOffset,
-      romBytes.byteOffset + romBytes.byteLength)));
+    bytes.buffer.slice(bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength)));
   cpu = new CPU(bus, ic, tc);
   cpu.initialize();
   bus.reset();
