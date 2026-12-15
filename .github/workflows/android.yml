@@ -48,7 +48,7 @@ jobs:
         with:
           key: aarch64-linux-android-apk
 
-      - name: Build herdr-rtui for Android (JSON mods, no QuickJS)
+      - name: Build herdr-rtui for Android (QuickJS JS mods)
         shell: bash
         run: |
           set -euo pipefail
@@ -62,9 +62,15 @@ jobs:
           export CXX_aarch64_linux_android="$bin/aarch64-linux-android26-clang++"
           export AR_aarch64_linux_android="$bin/llvm-ar"
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android26-clang"
-          # Same honest label as the Termux prebuilt: JSON mods only
-          # until the QuickJS Android build is green.
-          cargo build --locked --release --no-default-features \
+          # JS mods in the APK: default features (QuickJS) plus
+          # bindgen, which ratatui-shell documents for targets
+          # without pre-generated QuickJS bindings such as
+          # aarch64-linux-android. Needs libclang for bindgen.
+          sudo apt-get update -qq && sudo apt-get install -y -qq libclang-dev
+          export LIBCLANG_PATH="$(dirname "$(find /usr/lib -name 'libclang.so*' 2>/dev/null | head -1)")"
+          test -n "$LIBCLANG_PATH" && ls "$LIBCLANG_PATH"/libclang.so*
+          export BINDGEN_EXTRA_CLANG_ARGS="--target=aarch64-linux-android26 --sysroot=$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          cargo build --locked --release --features bindgen \
             -p herdr-rtui --target aarch64-linux-android
           mkdir -p android/app/src/main/jniLibs/arm64-v8a
           cp target/aarch64-linux-android/release/herdr-rtui \
