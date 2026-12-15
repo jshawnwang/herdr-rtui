@@ -44,6 +44,7 @@ import { TimerController } from "./vendor/core/cpu/timer-controller.js";
 import { CartridgeLoader } from "./vendor/core/cartridge/cartridge-loader.js";
 import { input } from "./vendor/core/input/input.js";
 import { ROM_BASE64 } from "./rom.js";
+import { LIBBET_ROM_BASE64 } from "./rom-libbet.js";
 
 const W = 160, H = 144;
 const CYCLES_PER_FRAME = 70224; // 154 lines x 456 dots
@@ -60,7 +61,7 @@ const LOAD_PRERUN_MS = 150;
 const TICK_WORK_MS = 60;
 const MAX_CYCLES_PER_TICK = 3 * 70224;
 const MIN_CYCLES_PER_TICK = 70224 / 8;
-const TITLE_FRAME = 420;       // attract title settled by here
+// Attract title settled by each game's titleFrame.
 // DMG greens with widened separation (authentic palette
 // shades 0/1 are too close to read as braille dots):
 // canvas bg is the lightest shade; dots are drawn for
@@ -71,12 +72,22 @@ const SCREEN_BG = "#cfe08a";
 const XS = Array.from({ length: W }, (_, x) => (x + 0.5) / W);
 const YS = Array.from({ length: H }, (_, y) => (y + 0.5) / H);
 
-// Native base64 decode: a JS loop over 350k chars would eat
-// the load budget in the interpreter.
-const romBytes = Buffer.from(ROM_BASE64, "base64");
-if (romBytes.length !== 256 * 1024) {
-  throw new Error("gameboy: ROM decode " + romBytes.length + " bytes");
+// Two embedded homebrew games: Tobu Tobu Girl (platformer,
+// title eyeball) and Libbet (puzzle, big sprites, tap
+// friendly). Native base64 decode: a JS loop over 350k
+// chars would eat the load budget in the interpreter.
+const GAMES = [
+  { id: "tobu", label: "Tobu", titleFrame: 420,
+    bytes: Buffer.from(ROM_BASE64, "base64") },
+  { id: "libbet", label: "Libbet", titleFrame: 180,
+    bytes: Buffer.from(LIBBET_ROM_BASE64, "base64") },
+];
+if (GAMES[0].bytes.length !== 256 * 1024 ||
+    GAMES[1].bytes.length !== 32 * 1024) {
+  throw new Error("gameboy: ROM decode " +
+    GAMES.map((g) => g.bytes.length).join("/"));
 }
+let gameIndex = 0;
 
 let gpu, cpu, drawScanline, frame, frameCycles, attract, msPerFrame, cyclesPerTick;
 const releaseAt = {}; // input flag -> frame to release (user taps)
@@ -98,6 +109,7 @@ function reset() {
   gpu.displayImageData.data.fill(255);
   gpu.drawImageData.data.fill(255);
   const bus = new Memory(gpu, ic, tc);
+  const romBytes = GAMES[gameIndex].bytes;
   bus.insertCartridge(CartridgeLoader.FromArrayBuffer(
     romBytes.buffer.slice(romBytes.byteOffset,
       romBytes.byteOffset + romBytes.byteLength)));
@@ -117,7 +129,7 @@ function reset() {
   // shows the game booting. Ticks fast-forward the rest.
   gpu.drawScanline = () => {};
   const deadline = Date.now() + LOAD_PRERUN_MS;
-  while (frame < TITLE_FRAME && Date.now() < deadline) {
+  while (frame < GAMES[gameIndex].titleFrame && Date.now() < deadline) {
     runCycles(CYCLES_PER_FRAME / 4);
   }
   gpu.drawScanline = drawScanline;
@@ -132,6 +144,22 @@ function reset() {
 // game after a game over. Any user press ends attract.
 function applyAttract(f) {
   clearInput();
+  if (GAMES[gameIndex].id === "libbet") {
+    // Title -> Start -> A into the puzzle, then slow
+    // d-pad taps roll Libbet around the floor.
+    if (f >= 120 && f < 135) { input.isPressingStart = true; return; }
+    if (f >= 300 && f < 315) { input.isPressingA = true; return; }
+    const g = f - 400;
+    if (g < 0) return;
+    const phase = Math.floor(g / 90) % 4;
+    if (g % 90 < 12) {
+      input.isPressingRight = phase === 0;
+      input.isPressingDown = phase === 1;
+      input.isPressingLeft = phase === 2;
+      input.isPressingUp = phase === 3;
+    }
+    return;
+  }
   if (f >= 330 && f < 345) { input.isPressingStart = true; return; }
   if (f >= 520 && f < 535) { input.isPressingStart = true; return; }
   const g = f - 560; // gameplay phase
@@ -187,6 +215,11 @@ action("gb_attract", () => {
   if (attract) clearInput();
 });
 action("gb_reset", () => reset());
+action("gb_game", () => {
+  gameIndex = (gameIndex + 1) % GAMES.length;
+  shapesCache = null;
+  reset();
+});
 
 export const hotkeys = {
   "prefix+left": "gb_left", "prefix+up": "gb_up",
@@ -244,11 +277,11 @@ function screenShapes() {
 export default function render() {
   const mode = attract ? "attract" : "playing";
   const gameFps = Math.round(cyclesPerTick / CYCLES_PER_FRAME * 20);
-  const speed = frame < TITLE_FRAME ? "booting" : gameFps >= 60 ? "realtime" : `slow-mo ~${gameFps}/60`;
+  const speed = frame < GAMES[gameIndex].titleFrame ? "booting" : gameFps >= 60 ? "realtime" : `slow-mo ~${gameFps}/60`;
   const btn = (label, action) =>
     button(label, action, { weight: label.length + 4 });
   return v_flex([
-    text(`gameboy demo · Tobu · ${mode} · ${speed} · ${msPerFrame.toFixed(0)}ms`,
+    text(`gameboy demo · ${GAMES[gameIndex].label} · ${mode} · ${speed} · ${msPerFrame.toFixed(0)}ms`,
       { bold: true, fg: "#cfe08a" }),
     canvas(screenShapes(), { height: 16, bg: SCREEN_BG, title: " gameboy " }),
     h_flex([
@@ -262,7 +295,7 @@ export default function render() {
     ], { gap: 0 }),
     h_flex([
       btn("Reset", "gb_reset"), btn("Close", "close"),
-      text("prefix+f/g", { weight: 12 }),
+      btn("Game:" + GAMES[gameIndex].label, "gb_game"),
     ], { gap: 0 }),
   ], { gap: 0 });
 }
