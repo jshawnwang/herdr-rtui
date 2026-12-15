@@ -1,0 +1,13 @@
+[package]
+name = "hc-tailscale"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Prototype Tailscale bridge for herdr-core: tailnet listener, WhoIs allowlist, raw proxy to the local hc socket"
+
+# Dependencies mirror herdr-core's own set (serde, serde_json, toml) so
+# this crate can move upstream with near-zero change. No client/TUI deps.
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { version = "1", default-features = false, features = ["parse", "serde"] }

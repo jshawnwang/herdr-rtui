@@ -30,6 +30,7 @@
 - Mod could not be turned off (overlay kind): picker re-selecting an open overlay mod re-opened it instead of closing, and `(none)` closed only the dock, so an overlay mod had no picker off switch despite the footer promising "re-select closes". Now re-selecting the current ● mod turns it off for every kind (dock/main/none/overlay), `(none — turn off mods)` turns off the dock plus all open overlays naming what turned off, feedback for a persisted default says it returns on restart and names the clear route (`Shift+S` on none), and a turned-off dock mod no longer runs timers/hot-reload/hotkeys until re-opened.
 
 ### Added
+- `hc-tailscale` prototype bridge (refs #310): tailnet listener + WhoIs allowlist -> local hc socket, upstream-able `[tailscale]` config (herdrdev/herdr-core#644); docs EN/繁中, real-tailnet UNVERIFIED.
 - Try page (unkernel) now mounts the `gameboy` killer demo beside the two clocks (#292).
 - Try page tar reader now honors ustar prefix, so gameboy vendor paths are not truncated (#292).
 - Try page tar reader now honors GNU LongLink names too (#292).
