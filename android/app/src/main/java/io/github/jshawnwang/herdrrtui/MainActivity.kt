@@ -28,11 +28,16 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * herdr-rtui for Android, slice 1: a thin modern layer around the same
+ * herdr-rtui for Android: a thin modern layer around the same
  * herdr-rtui. This activity owns touch, keyboard, tabs and theme only;
  * spaces/status/mods stay in herdr-rtui itself (later slices wire the
  * Pane and Inbox tabs to it). Slice 1 proves the shell: BusyBox ash in
  * a PTY, extra keys, sticky modifiers, Ctrl-B shortcut panel, composer.
+ * Slice 2 (#309) bundles a local hc (herdr-core, libhc.so) and
+ * auto-starts it with a BusyBox ash shell terminal on launch, so
+ * herdr-rtui connects live to the local core instead of demo. If hc
+ * cannot start, the reason is shown in the status chip and in
+ * ~/hc-status.txt — never a silent demo.
  */
 class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
 
@@ -45,8 +50,13 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
     private lateinit var homeDir: File
     private lateinit var appletDir: File
     private lateinit var nativeDir: File
+    private lateinit var runtimeDir: File
+    private lateinit var socketFile: File
     private var busybox: File? = null
     private var herdrRtui: File? = null
+    private var hc: File? = null
+    // Shown in the status chip; hc start is async, result lands here.
+    @Volatile private var hcStatus: String = "hc: starting…"
 
     private lateinit var terminalView: TerminalView
     private lateinit var statusChip: TextView
@@ -79,6 +89,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         bootstrapFiles()
         setContentView(buildLayout())
         newSession()
+        startLocalHc()
         selectTab(2) // Shell first in slice 1; Inbox becomes home later.
     }
 
@@ -94,8 +105,14 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         File(homeDir, "bin").mkdirs()
         appletDir = File(filesDir, "applets").apply { mkdirs() }
         nativeDir = File(applicationInfo.nativeLibraryDir)
+        // hc state/socket live in app-private storage. The socket path
+        // stays short (Unix socket paths cap around 108 chars).
+        runtimeDir = File(filesDir, "run").apply { mkdirs() }
+        socketFile = File(runtimeDir, "default.sock")
         busybox = File(nativeDir, "libbusybox.so").takeIf { it.exists() }
         herdrRtui = File(nativeDir, "libherdr-rtui.so").takeIf { it.exists() }
+        hc = File(nativeDir, "libhc.so").takeIf { it.exists() }
+        if (hc == null) hcStatus = "hc: not bundled in this build"
 
         // BusyBox applet dispatch by argv0: one symlink per applet name,
         // pointing at the bundled binary in nativeLibraryDir (exec-allowed).
@@ -116,6 +133,17 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
                 Files.createSymbolicLink(link.toPath(), rtui.toPath())
             }
         }
+        // hc on PATH under both names rtui discovery looks for.
+        hc?.let { core ->
+            for (name in listOf("hc", "herdr-core")) {
+                val link = File(appletDir, name)
+                runCatching {
+                    if (Files.isSymbolicLink(link.toPath()) || link.exists()) link.delete()
+                    Files.createSymbolicLink(link.toPath(), core.toPath())
+                }
+            }
+        }
+        writeHcConfig()
 
         // Managed profile, rewritten each launch; user edits go in ~/.profile.
         File(homeDir, ".profile.herdr").writeText(
@@ -133,6 +161,12 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
               }
             fi
             [ -f ~/.profile ] && . ~/.profile
+            if [ -x "${'$'}HERDR_NATIVE_DIR/libhc.so" ]; then
+              echo "hc bundled: 'hc ls' lists terminals, 'herdr-rtui' connects live."
+            else
+              echo "hc is not bundled in this build; herdr-rtui has no local core."
+            fi
+            [ -f ~/hc-status.txt ] && cat ~/hc-status.txt
             echo "Shell ready. Type herdr-rtui to enter."
             """.trimIndent() + "\n"
         )
@@ -145,7 +179,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             "/system/bin",
             "/system/xbin"
         ).joinToString(":")
-        return arrayOf(
+        val env = mutableListOf(
             "HOME=${homeDir.absolutePath}",
             "PATH=$path",
             "TERM=xterm-256color",
@@ -153,8 +187,114 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             "ENV=${File(homeDir, ".profile.herdr").absolutePath}",
             "HERDR_NATIVE_DIR=${nativeDir.absolutePath}",
             "TMPDIR=${cacheDir.absolutePath}",
-            "SHELL=${busybox?.absolutePath ?: "/system/bin/sh"}"
+            // The applet symlink name is what BusyBox dispatches on,
+            // and what rtui passes to `hc run --bg --name shell $SHELL`.
+            "SHELL=${shellPath()}",
+            // Local hc: explicit binary + socket, state/config in HOME.
+            // rtui discovery honors $HC_BIN/$HC_SOCKET first, so the
+            // bundled core is found without any settings file.
+            "HC_SOCKET=${socketFile.absolutePath}",
+            "HC_SESSION=default",
+            "XDG_RUNTIME_DIR=${runtimeDir.absolutePath}",
+            "XDG_STATE_HOME=${File(homeDir, ".local/state").absolutePath}",
+            "XDG_CONFIG_HOME=${File(homeDir, ".config").absolutePath}"
         )
+        hc?.let { env.add("HC_BIN=${it.absolutePath}") }
+        return env.toTypedArray()
+    }
+
+    private fun shellPath(): String =
+        if (busybox != null) File(appletDir, "sh").absolutePath
+        else "/system/bin/sh"
+
+    /**
+     * Managed hc config, first write only (or while it still carries
+     * our marker): point hc's shell at BusyBox ash, since Android has
+     * no /bin/sh for hc to spawn. A user-edited config.toml (marker
+     * removed) is left alone.
+     */
+    private fun writeHcConfig() {
+        val configDir = File(homeDir, ".config/herdr-core").apply { mkdirs() }
+        val config = File(configDir, "config.toml")
+        val marker = "# Managed by herdr-rtui Android layer"
+        val existing = runCatching { config.readText() }.getOrNull()
+        if (existing != null && !existing.contains(marker)) return
+        val shell = shellPath().replace("\\", "\\\\").replace("\"", "\\\"")
+        runCatching {
+            config.writeText(
+                "$marker. Remove this line to own this file.\n" +
+                    "shell = [\"$shell\"]\n"
+            )
+        }
+    }
+
+    private fun runHc(args: List<String>): Pair<Boolean, String> {
+        val core = hc ?: return false to "hc binary not bundled"
+        return try {
+            // Output to a file, not a pipe: `server start` daemonizes,
+            // and a daemon inheriting a pipe would keep readText()
+            // blocked past the timeout below.
+            val outFile = File(cacheDir, "hc-out.txt")
+            val builder = ProcessBuilder(listOf(core.absolutePath) + args)
+                .directory(homeDir)
+                .redirectErrorStream(true)
+                .redirectOutput(outFile)
+            val env = builder.environment()
+            env.clear()
+            for (entry in shellEnv()) {
+                val eq = entry.indexOf('=')
+                if (eq > 0) env[entry.substring(0, eq)] = entry.substring(eq + 1)
+            }
+            val process = builder.start()
+            val finished = process.waitFor(15, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                false to "hc ${args.firstOrNull()} timed out"
+            } else {
+                val output = runCatching { outFile.readText() }.getOrDefault("")
+                (process.exitValue() == 0) to output.trim()
+            }
+        } catch (e: Exception) {
+            false to "could not run hc: ${e.message}"
+        }
+    }
+
+    /**
+     * Auto-start the local core with a BusyBox ash shell terminal, so
+     * herdr-rtui connects live on first run. Idempotent: `server
+     * start` on a running core is a no-op, and a shell terminal is
+     * only added when none is live. Failure is visible (status chip
+     * + ~/hc-status.txt), never a silent demo.
+     */
+    private fun startLocalHc() {
+        if (hc == null) {
+            recordHcStatus("hc: not bundled in this build — no local core")
+            return
+        }
+        Thread {
+            val (started, startOut) = runHc(listOf("server", "start"))
+            if (!started) {
+                recordHcStatus("hc: FAILED to start — ${startOut.lineSequence().firstOrNull() ?: "unknown error"}")
+                return@Thread
+            }
+            val (listed, listOut) = runHc(listOf("ls"))
+            if (listed && !listOut.contains("\"state\":\"live\"")) {
+                val (ran, runOut) = runHc(
+                    listOf("run", "--bg", "--name", "shell", shellPath())
+                )
+                if (!ran) {
+                    recordHcStatus("hc: core up, shell FAILED — ${runOut.lineSequence().firstOrNull() ?: "unknown error"}")
+                    return@Thread
+                }
+            }
+            recordHcStatus("hc: live · socket ${socketFile.absolutePath}")
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun recordHcStatus(status: String) {
+        hcStatus = status
+        runCatching { File(homeDir, "hc-status.txt").writeText(status + "\n") }
+        runOnUiThread { if (::statusChip.isInitialized) updateStatus() }
     }
 
     private fun newSession() {
@@ -190,7 +330,7 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
     private fun updateStatus() {
         val shell = if (busybox != null) "BusyBox ash" else "/system/bin/sh (no BusyBox in this build)"
         val rtui = if (herdrRtui != null) "rtui bundled" else "rtui not bundled yet"
-        statusChip.text = "slice 1 · $shell · $rtui"
+        statusChip.text = "$shell · $rtui · $hcStatus"
     }
 
     // ---- layout ---------------------------------------------------------
@@ -319,7 +459,10 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             "BusyBox (basic utilities, ash shell): GPL-2.0-only, separate " +
             "binary, never linked into herdr-rtui. Corresponding source: " +
             "the pinned upstream tarball plus android/busybox/ config and " +
-            "build script in the herdr-rtui repository; see android/README.md."
+            "build script in the herdr-rtui repository; see android/README.md.\n" +
+            "herdr-core (hc, bundled as libhc.so): Apache-2.0, unmodified " +
+            "official static binary; LICENSE + THIRD-PARTY-NOTICES ship in " +
+            "the APK assets under herdr-core/."
 
     private fun buildShellView(): View {
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
