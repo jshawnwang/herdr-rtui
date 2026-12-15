@@ -429,9 +429,21 @@ OpenAI-compatible / Anthropic / 明確設定的 `mock`，金鑰
 經 `api_key_env` 留在 host 端（永不進 mod JS），host
 budgets（calls/tokens/cost/concurrency），structured
 `value` + usage/cost，demo/無金鑰清楚拒絕，非串流
-（#222）。沒有通用 fetch。`herdr.notify({title, body})` 不需手勢即可排隊，以狀態列
+（#222）。沒有通用 fetch。`herdr.exec(command, args?, {cwd?,
+on?, timeout?})` 是上游形狀的程式執行 binding（#353）：
+只用 argv（host 不做 shell interpolation）、繼承真實使用者
+環境、resolve `{code, stdout, stderr, truncated}`（包含
+非零 exit code），無法啟動時才 reject；預設 cwd 是選取
+終端機的工作目錄，`timeout` 毫秒預設 30 秒、上限 clamp
+600 秒（Unix 上殺整個 process group），輸出每 stream
+上限 8 MiB、超過以 `truncated` 標示，stdin 關閉，最多
+4 個同時執行。`options.on` 因未驗證而拒絕（#71）；
+demo/`--check`/`--snapshot` 清楚拒絕且永不 spawn。
+已安裝的 mod 是受信任的程式碼：`exec` 以你的環境與權限
+執行，如同上游——只安裝你信任的 mod。`child_process`
+仍不支援。`herdr.notify({title, body})` 不需手勢即可排隊，以狀態列
 加 bell/OSC 9 顯示，並有 rate limit 與合併（每 2 秒 1 則）。
-通用 `exec`/`run` 仍被拒絕。其他沒有 rtui 等價物的 host
+通用 `run` 仍被拒絕。其他沒有 rtui 等價物的 host
 APIs——檔案選擇器、`writeTextFile`、`nextCommand`、
 `watchFolder`、`terminalRows`——被呼叫時拋出清楚的
 "not supported in herdr-rtui" 錯誤，永遠不默默假裝。

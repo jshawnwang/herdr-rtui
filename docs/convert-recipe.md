@@ -88,10 +88,13 @@ Search `TODO(convert-mod)`. Top unsupported across 160 mods
 
 - Visual-only (rounded, hover, cursor, tooltip, opacity,
   absolute/relative): leave removed. Cells have no hover.
-- Host actions (`run()`, `exec()`, `nextCommand()`,
+- Host actions (`run()`, `nextCommand()`,
   `watchFolder()`): no rtui equivalent. Keep the TODO,
   surface the loss in your report; if the mod's core purpose
-  is that action, say so — don't fake it. `notify()` and
+  is that action, say so — don't fake it. `exec()` is
+  Approximated since #353 (upstream shape, argv/real env,
+  caps, `options.on` + demo/snapshot reject) and survives
+  conversion; check `on:`/demo behaviour by hand. `notify()` and
   `hc()` are Approximated now: notify is status + bell/OSC 9
   rate-limited (not an OS toast); hc is a typed allowlist
   (`terminal.run/wait/read/list`, caps, demo/snapshot

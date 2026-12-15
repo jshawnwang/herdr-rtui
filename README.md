@@ -444,9 +444,22 @@ OpenAI-compatible / Anthropic / explicit `mock`, keys
 host-side via `api_key_env` (never in mod JS), host budgets
 (calls/tokens/cost/concurrency), structured `value` +
 usage/cost, demo/no-key clear reject, non-streaming (#222).
-No generic fetch. `herdr.notify({title, body})` queues without a gesture and
+No generic fetch. `herdr.exec(command, args?, {cwd?, on?,
+timeout?})` is the upstream-shaped program runner (#353):
+argv only (no host shell interpolation), real user
+environment, resolves `{code, stdout, stderr, truncated}`
+including non-zero exits, rejects when it cannot start;
+default cwd is the selected terminal's working directory,
+`timeout` ms defaults to 30 s and clamps at 600 s (process
+group killed on Unix), output caps at 8 MiB per stream with
+`truncated` flagging excess, stdin closed, max 4 concurrent.
+`options.on` rejects as unverified (#71); demo/`--check`/
+`--snapshot` reject and never spawn. An installed mod is
+trusted code: `exec` runs with your environment and
+permissions, like upstream — only install mods you trust.
+`child_process` stays unsupported. `herdr.notify({title, body})` queues without a gesture and
 shows in the status bar with bell/OSC 9, rate-limited and
-coalesced (1 per 2 s). Generic `exec`/`run` stay denied.
+coalesced (1 per 2 s). Generic `run` stays denied.
 Other host APIs with no rtui equivalent — file pickers,
 `writeTextFile`, `nextCommand`, `watchFolder`,
 `terminalRows` — throw a clear "not supported in

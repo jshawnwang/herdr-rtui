@@ -157,8 +157,9 @@ main{flex:1;overflow:auto;min-height:0}
       <p>mods in this repo snapshot in CI on every push — the previews
       above are those frames.</p></div>
   </div>
-  <p>Unsupported APIs (overlays, <code>run()</code>/<code>exec()</code> host
-  calls, hover/rounded/absolute positioning) degrade instead of crashing,
+  <p>Unsupported APIs (<code>run()</code> host calls,
+  hover/rounded/absolute positioning) degrade instead of crashing;
+  <code>exec()</code> runs in the live TUI and rejects in demo,
   and <code>convert-mod</code> lists supported / converted / approximated /
   not-supported with line numbers. Full matrix:
   <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/docs/compat-test-report.md">compat test report</a>.</p>

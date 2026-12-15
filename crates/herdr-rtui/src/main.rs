@@ -2995,7 +2995,8 @@ struct HostRequestDone {
 }
 
 /// Bounded worker pool for async host requests
-/// (`herdr.hc` / `herdr.worktree` / `herdr.llmComplete`):
+/// (`herdr.hc` / `herdr.worktree` / `herdr.llmComplete` /
+/// `herdr.exec`):
 /// 8 workers, at most 64 submitted-not-done; excess is
 /// rejected immediately (delivered as an error), never
 /// queued without bound. Results return on mpsc and are
@@ -3303,6 +3304,30 @@ fn cap_hc_result(value: &serde_json::Value) -> Result<String, String> {
 /// Execute one host request on a worker thread. Demo / no
 /// socket rejects clearly; nothing is faked.
 fn execute_host_request(job: &HostRequestJob) -> Result<String, String> {
+    if job.request.op == "exec" {
+        // Same demo/live gate as hc (also enforced in JS
+        // and in exec::execute): demo never spawns. The
+        // result is not put through the 256 KiB hc cap —
+        // exec has its own upstream 8 MiB/stream cap.
+        if !job.live {
+            return Err(
+                "herdr.exec is not available in demo (no live hc)"
+                    .into(),
+            );
+        }
+        let workdir = job
+            .workdir
+            .clone()
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let ctx = ratatui_shell::exec::ExecContext {
+            workdir,
+            live: job.live,
+        };
+        let result =
+            ratatui_shell::exec::execute(&job.request.params, &ctx)?;
+        return Ok(result.to_string());
+    }
     if job.request.op == "worktree" {
         // Same demo/live gate as hc (also enforced in JS and
         // in worktree::execute): demo never touches git.
@@ -14242,10 +14267,38 @@ mod tests {
         assert!(execute_host_request(&llm_job)
             .unwrap_err()
             .contains("herdr.llmComplete is not available in demo"));
+        // Exec op: demo gate rejects and never spawns;
+        // live runs argv-only and resolves the result JSON.
+        let exec_job = HostRequestJob {
+            request: ratatui_shell::HostRequest {
+                id: 5,
+                op: "exec".into(),
+                params: r#"{"command":"echo","args":["hi;there"],"options":{"cwd":null,"on":null,"timeout":null}}"#.into(),
+            },
+            ..wt_job.clone()
+        };
+        assert!(execute_host_request(&exec_job)
+            .unwrap_err()
+            .contains("herdr.exec is not available in demo"));
+        // Live echo is Unix-only here (Windows has no
+        // echo.exe); the exec host tests cover the rest.
+        #[cfg(unix)]
+        {
+            let exec_live = HostRequestJob {
+                live: true,
+                workdir: Some(std::env::temp_dir()),
+                ..exec_job
+            };
+            let out = execute_host_request(&exec_live).unwrap();
+            assert!(out.contains(r#""code":0"#), "{out}");
+            assert!(out.contains("hi;there"), "{out}");
+        }
+        #[cfg(not(unix))]
+        let _ = exec_job;
         let bad_job = HostRequestJob {
             request: ratatui_shell::HostRequest {
                 id: 3,
-                op: "exec".into(),
+                op: "bogus".into(),
                 params: "{}".into(),
             },
             ..wt_job

@@ -1471,11 +1471,76 @@ globalThis.herdr = (() => {
     readFile: (path) => hostCall("readFile", path),
     gitStatus: () => hostCall("gitStatus"),
     gitDiff: (path) => hostCall("gitDiff", path),
-    exec: unsupportedAsync("exec"),
+    // Upstream exec binding (#353, herdr.d.ts shape):
+    // exec(command, args?, {cwd?, on?, timeout?}) resolves
+    // {code, stdout, stderr, truncated} incl. non-zero
+    // exits, rejects when it cannot start. Argv only — the
+    // host never shell-interpolates. Real user environment,
+    // 8 MiB/stream output cap, timeout ms default 30000
+    // capped at 600000 (host clamps), stdin closed, max 4
+    // concurrent. Not gesture-bound: gallery mods call it
+    // in init with .catch. options.on (another machine via
+    // herdr-core) rejects: unverified (#71). Demo/snapshot/
+    // check reject clearly and never spawn (upstream check
+    // runs init for real; rtui check stays side-effect
+    // free). Validated again host-side; child_process
+    // stays unsupported.
+    exec: (command, args, options) => {
+      const bad = (msg) => Promise.reject(new TypeError(msg));
+      if (typeof command !== "string" || command.length === 0
+          || command.length > 4096 || command.includes("\0"))
+        return bad("herdr.exec(command, args?, options?): "
+          + "command must be a non-empty string up to 4096 chars");
+      const argv = (args === undefined || args === null) ? [] : args;
+      if (!Array.isArray(argv) || argv.length > 256
+          || argv.some((a) => typeof a !== "string"
+              || a.length > 16384 || a.includes("\0")))
+        return bad("herdr.exec: args must be an array of up to "
+          + "256 strings, each up to 16384 chars");
+      const opts = (options === undefined || options === null)
+        ? {} : options;
+      if (typeof opts !== "object" || Array.isArray(opts))
+        return bad("herdr.exec: options must be an object");
+      for (const k of Object.keys(opts))
+        if (!["cwd", "on", "timeout"].includes(k))
+          return bad("herdr.exec: unknown option " + JSON.stringify(k)
+            + " rejected (allowed: cwd, on, timeout)");
+      if (opts.on !== undefined && opts.on !== null)
+        return Promise.reject(new Error(
+          "herdr.exec: options.on (run on another machine) "
+          + "is not supported in herdr-rtui yet — its "
+          + "herdr-core params are unverified (#71)"));
+      if (opts.cwd !== undefined && opts.cwd !== null
+          && (typeof opts.cwd !== "string" || opts.cwd.length === 0
+              || opts.cwd.length > 4096 || opts.cwd.includes("\0")))
+        return bad("herdr.exec: options.cwd must be a non-empty "
+          + "string up to 4096 chars");
+      if (opts.timeout !== undefined && opts.timeout !== null
+          && (typeof opts.timeout !== "number"
+              || !Number.isFinite(opts.timeout) || opts.timeout <= 0))
+        return bad("herdr.exec: options.timeout must be a "
+          + "positive number of milliseconds");
+      if (!globalThis.__rtui_host_requests)
+        return Promise.reject(new Error(
+          "herdr.exec is not available in demo/snapshot/check "
+          + "(no host request dispatcher); run the TUI with live hc"));
+      if (!d.live)
+        return Promise.reject(new Error(
+          "herdr.exec is not available in demo (no live hc)"));
+      return globalThis.__rtui_host_request("exec", JSON.stringify({
+        command, args: argv,
+        options: {
+          cwd: opts.cwd ?? null,
+          on: null,
+          timeout: opts.timeout ?? null,
+        },
+      }));
+    },
     // Typed hc binding: allowlisted methods only
     // (terminal.run/wait/read/list), validated again
     // host-side with per-method timeout + result caps.
-    // Generic exec/run stay denied (#119); unverified
+    // Generic run stays denied (#119); exec is its own
+    // upstream-shaped binding above (#353). Unverified
     // methods (#71: machine.exec, network.invite.*,
     // terminal.run --on) stay rejected, never invented.
     // opts.timeoutMs is a host-side cap request, not sent
@@ -1515,7 +1580,7 @@ globalThis.herdr = (() => {
     // only, repo host-derived from the selected terminal's
     // cwd (params.repo rejected host-side), validated again
     // host-side with per-action timeout + result caps.
-    // Generic exec/run stay denied (#119). Demo/check/
+    // Generic run stays denied (#119). Demo/check/
     // snapshot reject clearly, like hc.
     worktree: (action, params, opts) => {
       const a = String(action ?? "");
@@ -1548,7 +1613,7 @@ globalThis.herdr = (() => {
     },
     // Typed llmComplete binding: configured provider/model
     // only, keys host-side (api_key_env in herdr-cm config),
-    // budgets host-enforced. No generic fetch/exec, no key
+    // budgets host-enforced. No generic fetch, no key
     // ever in mod JS (unknown params incl. apiKey reject
     // host-side). Demo/check/snapshot reject clearly.
     llmComplete: (params, opts) => {
@@ -2997,12 +3062,15 @@ impl ModSession {
             serde_json::from_str(&json).unwrap_or_default();
         let mut out = Vec::new();
         for (id, op, params) in rows.into_iter().take(64) {
-            if op != "hc" && op != "worktree" && op != "llmComplete" {
+            if op != "hc" && op != "worktree" && op != "llmComplete"
+                && op != "exec"
+            {
                 let _ = self.deliver(
                     id,
                     Err(format!("herdr.{op}: unknown host request op")),
                 );
-            } else if params.len() > if op == "llmComplete" {
+            } else if params.len() > if op == "llmComplete" || op == "exec" {
+                // exec argv alone may reach 128 KiB (host cap).
                 256 * 1024
             } else {
                 64 * 1024
@@ -4102,6 +4170,126 @@ mod tests {
         assert!(
             w.node.text.as_deref().unwrap()
                 .contains("herdr.llmComplete is not available in demo"),
+            "{:?}", w.node.text
+        );
+        assert!(w.take_requests().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn exec_binding_queues_op_and_rejects_clearly() {
+        // herdr.exec (#353) queues op "exec" for the host
+        // dispatcher and resolves {code, stdout, stderr};
+        // bad types and options.on reject in JS and queue
+        // nothing; demo and no-dispatcher (check/snapshot
+        // shape) reject clearly and never spawn. Init-time
+        // call (gallery shape) queues without a gesture.
+        let dir = temp_dir("exec-binding");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, concat!(
+            "import { action, exec } from \"herdr\";\n",
+            "import { text } from \"ratatui-shell\";\n",
+            "let log = 'idle';\n",
+            "exec(\"ls\", []).then((r) => { log = 'init=' + r.code; })\n",
+            "  .catch((e) => { log = 'init-err=' + e.message; });\n",
+            "action(\"go\", async () => {\n",
+            "  try {\n",
+            "    const r = await exec(\"echo\", [\"hi;there\"],\n",
+            "      {timeout: 5000});\n",
+            "    log = 'code=' + r.code + ' out=' + r.stdout.trim();\n",
+            "  } catch (e) { log = 'err=' + e.message; }\n",
+            "});\n",
+            "action(\"bad\", async () => {\n",
+            "  const cases = [\n",
+            "    () => exec(3), () => exec(\"echo\", \"x\"),\n",
+            "    () => exec(\"echo\", [1]),\n",
+            "    () => exec(\"echo\", [], {on: \"box\"}),\n",
+            "    () => exec(\"echo\", [], {timeout: 0}),\n",
+            "    () => exec(\"echo\", [], {shell: true}),\n",
+            "  ];\n",
+            "  let msgs = [];\n",
+            "  for (const c of cases) {\n",
+            "    try { await c(); msgs.push(\'ALLOWED\'); }\n",
+            "    catch (e) { msgs.push(e.message); }\n",
+            "  }\n",
+            "  log = msgs.join(\" | \");\n",
+            "});\n",
+            "export default () => text(log);\n",
+        )).unwrap();
+        let live = HerdrData {
+            live: true,
+            source: "hc connected (test)".into(),
+            ..Default::default()
+        };
+        // No dispatcher (check/snapshot shape): the init
+        // call rejects clearly instead of spawning/hanging.
+        let mut w = ModWatcher::new_with(p.clone(), live.clone()).unwrap();
+        w.tick_after(Duration::from_millis(10));
+        assert!(
+            w.node.text.as_deref().unwrap()
+                .contains("not available in demo/snapshot/check"),
+            "{:?}", w.node.text
+        );
+        assert!(w.take_requests().is_empty());
+        // With dispatcher + live: init call queues op exec.
+        let mut w =
+            ModWatcher::new_with_host_requests(p.clone(), live).unwrap();
+        let reqs = w.take_requests();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert_eq!(reqs[0].op, "exec");
+        assert!(reqs[0].params.contains("\"ls\""), "{}", reqs[0].params);
+        assert!(w.deliver(
+            reqs[0].id,
+            Ok("{\"code\":0,\"stdout\":\"\",\"stderr\":\"\",\"truncated\":false}".into()),
+        ));
+        assert_eq!(w.node.text.as_deref(), Some("init=0"));
+        // Action call resolves the delivered result.
+        assert!(w.click("go"));
+        let reqs = w.take_requests();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert!(reqs[0].params.contains("hi;there"), "{}", reqs[0].params);
+        assert!(reqs[0].params.contains("5000"), "{}", reqs[0].params);
+        assert!(w.deliver(
+            reqs[0].id,
+            Ok("{\"code\":0,\"stdout\":\"hi;there\\n\",\"stderr\":\"\",\"truncated\":false}".into()),
+        ));
+        assert_eq!(
+            w.node.text.as_deref(),
+            Some("code=0 out=hi;there")
+        );
+        // Host rejection (cannot start) settles as a reject.
+        assert!(w.click("go"));
+        let reqs = w.take_requests();
+        assert!(w.deliver(
+            reqs[0].id,
+            Err("herdr.exec: cannot start \"echo\": No such file".into()),
+        ));
+        assert!(
+            w.node.text.as_deref().unwrap().contains("cannot start"),
+            "{:?}", w.node.text
+        );
+        // Bad types / on / timeout / unknown option reject
+        // in JS, queue nothing.
+        assert!(w.click("bad"));
+        w.tick_after(Duration::from_millis(10));
+        let log = w.node.text.clone().unwrap();
+        assert!(!log.contains("ALLOWED"), "{log}");
+        assert!(log.contains("command must be"), "{log}");
+        assert!(log.contains("options.on"), "{log}");
+        assert!(log.contains("unknown option"), "{log}");
+        assert!(w.take_requests().is_empty());
+        // Demo data with dispatcher: clear reject, no spawn.
+        let demo = HerdrData {
+            live: false,
+            source: "demo data (test)".into(),
+            ..Default::default()
+        };
+        let mut w = ModWatcher::new_with_host_requests(p, demo).unwrap();
+        w.tick_after(Duration::from_millis(10));
+        assert!(
+            w.node.text.as_deref().unwrap()
+                .contains("herdr.exec is not available in demo"),
             "{:?}", w.node.text
         );
         assert!(w.take_requests().is_empty());
@@ -5565,8 +5753,9 @@ mod tests {
             n.text.as_deref(),
             Some("rtui 2 blocked blocked 2 2 #39ff14 {}")
         );
-        // Unsupported async host APIs reject clearly (mods'
-        // .catch degradation works); sync ones throw.
+        // exec in demo/no-dispatcher rejects clearly (mods'
+        // .catch degradation works, #353); sync unsupported
+        // APIs throw.
         let n = parse_mod_source(
             "import { exec } from \"herdr\";\n\
              let msg = 'pending';\n\
@@ -5575,7 +5764,7 @@ mod tests {
         )
         .unwrap();
         assert!(format!("{n:?}").contains("pending")
-            || format!("{n:?}").contains("not supported"), "{n:?}");
+            || format!("{n:?}").contains("not available"), "{n:?}");
         // notify queues without a gesture now (returns true);
         // genuinely unsupported sync APIs still throw.
         let n = parse_mod_source(

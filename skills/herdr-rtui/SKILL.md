@@ -211,10 +211,15 @@ confirm-gated removal, capped summaries, demo rejects);
 (configured provider/model + allowlist, keys host-side via
 api_key_env, budgets, structured value + usage/cost, demo/
 no-key rejects, non-streaming #222, no generic fetch);
-`herdr.notify({title,body})` queues gesture-free, status +
-bell/OSC 9, rate-limited. Unsupported host APIs (`exec`,
-`run`, file IO/pickers, `watchFolder`, `terminalRows`) throw
-clearly.
+`herdr.exec(command, args?, {cwd?, on?, timeout?})` is
+upstream-shaped (#353): argv only, real env, resolves
+`{code,stdout,stderr,truncated}`, 8 MiB/stream, timeout
+30 s default/600 s cap, max 4 concurrent, `options.on`
+rejected (#71), demo/check/snapshot reject and never spawn;
+installed mods are trusted code. `herdr.notify({title,body})` queues gesture-free, status +
+bell/OSC 9, rate-limited. Unsupported host APIs (`run`,
+file IO/pickers, `watchFolder`, `terminalRows`,
+`child_process`) throw clearly.
 
 Audit before porting — report is the deliverable, nothing silently
 dropped:
@@ -246,8 +251,9 @@ via `events.subscribe` when connected; demo never subscribes.
   config examples, reports, or public docs. Keep examples generic.
 - `terminal.send` types into a real terminal: only submit lines the
   user asked for; prefer demo/`--check` for verification.
-- Mods run local JS (QuickJS, bounded timers/interrupts) but have no
-  exec/file host APIs; still treat third-party mods as code — read
-  before running, audit with convert-mod.
+- Mods run local JS (QuickJS, bounded timers/interrupts) and
+  `herdr.exec` runs programs with the user's real environment
+  in the live TUI; treat third-party mods as trusted code —
+  read before running, audit with convert-mod.
 - Never claim live hc, a platform build, or a mod works without the
   `--check`/snapshot/test output to show it.
