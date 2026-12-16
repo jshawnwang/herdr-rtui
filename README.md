@@ -75,7 +75,10 @@ per-space identity colors (deterministic hue per space,
 `"space_color": "off"` to disable), compact colored status symbols (`●` live/working, `!` blocked,
 `○` idle/demo, `✓` done, `×` error, `?` unknown — icon + color
 everywhere, plus the status word where there is room;
-`"icons": "ascii"` for fonts without the shapes),
+"icons": "ascii"` for fonts without the shapes; one-icon motion
+in the same cell — working spins, blocked `!` and its machine/space
+marker pulse, idle still, 8 fps only while active,
+`"motion": false` turns it off),
 mouse-clickable chrome symbols in accent colour, no brackets
 (tab `+`/`×`, pane-header top-right `▤` stack view, `|` split beside,
 -` split below, `↗` maximize, `×` close, tiny short pane-id first at the header's left-top (`t1 claude ●`, click copies full `host·pane-id`) — splits act on the clicked pane —
