@@ -36,7 +36,7 @@ import { v_flex, div, paragraph, table } from "ratatui-shell";
 
 // #163: every legacy prefix key is in hr's core prefix
 // table now (q/n/p/1..9/hjkl spatial/tab cycle/b/?/shift+r/
-// i/c/x/v/-/m/shift+l), and core beats mods — registering them here
+// c/x/v/-/m/shift+l), and core beats mods — registering them here
 // would only shadow. This mod is now the panel that lists
 // the core table; it binds nothing itself.
 export const hotkeys = {};
@@ -45,7 +45,7 @@ const CORE_KEYS = [
   ["prefix+1..9", "tab_select"], ["prefix+h/j/k/l", "spatial focus"],
   ["prefix+tab/shift+tab", "cycle focus"], ["prefix+b", "toggle_sidebar"],
   ["prefix+?", "help"], ["prefix+shift+r", "reload_config"],
-  ["prefix+i", "report_issue"], ["prefix+c", "new_tab"],
+  ["prefix+c", "new_tab"],
   ["prefix+x/shift+x", "close_tab (split else tab, not mod)"],
   ["prefix+v", "split_vertical"],
   ["prefix+minus", "split_horizontal"], ["prefix+g", "locked_toggle"],
