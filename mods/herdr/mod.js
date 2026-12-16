@@ -20,7 +20,7 @@ export default function render() {
     ]),
     paragraph(
       "Click a terminal (left) or the terminal pane, type, Enter sends. " +
-      `${p} then: c new tab · n/p switch tab · b sidebar · ? help · i report issue · q quit`
+      `${p} then: c new tab · n/p switch tab · b sidebar · ? help · q quit`
     ),
     // Report issue is host-handled ("report_issue", like
     // refresh/quit): copies the prefilled issue URL with

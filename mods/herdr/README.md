@@ -4,7 +4,7 @@ A functional dashboard mod: live hc status, agent
 counts/table, key hints, and a **[ Report issue ]** button
 (host-handled: copies the prefilled issue URL with
 diagnostics and opens it — the same button is always in the
-tab bar, and `prefix+i` does the same from any mod).
+tab bar from any mod).
 
 Not shown by default (#195): the default frame is sidebar +
 terminal only. Open it from the mod picker (`prefix+m`), run

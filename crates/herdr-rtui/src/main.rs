@@ -2935,8 +2935,8 @@ fn open_url(url: &str) -> Result<(), String> {
 
 /// Copy + open the prefilled report-issue URL for this
 /// session (diagnostics included, home redacted). Shared by
-/// built-in `prefix+i`, the tab-bar `[ Report issue ]`
-/// button, and any mod button with action `report_issue`.
+/// the tab-bar `[ Report issue ]` button, the menu item, and
+/// any mod button with action `report_issue`.
 fn report_issue_effects(
     args: &Args,
     snap: &hc::Snapshot,
@@ -6927,7 +6927,7 @@ fn tab_at(width: u16, app: &App, right_len: usize, x: u16) -> Option<usize> {
 /// visible in the tab bar (no mod needs loading or showing),
 /// so a user who just hit a bug
 /// can file it with diagnostics in one click. Same action as
-/// built-in `prefix+i` / `--report-issue`: copy the prefilled
+/// `--report-issue`: copy the prefilled
 /// issue URL + open it; nothing is sent automatically.
 const REPORT_ISSUE_BUTTON: &str = "Report issue";
 const REPORT_ISSUE_BUTTON_COMPACT: &str = "report";
@@ -8006,7 +8006,7 @@ fn menu_items(
         ),
         ("refresh".into(), format!("{prefix} r"), ChromeKind::Refresh, true),
         ("help".into(), format!("{prefix} ?"), ChromeKind::Help, true),
-        ("report issue".into(), format!("{prefix} i"), ChromeKind::ReportIssue, true),
+        ("report issue".into(), "".into(), ChromeKind::ReportIssue, true),
         ("quit".into(), format!("{prefix} q"), ChromeKind::Quit, true),
     ];
     // Mod badge (refs #355): keyboard route to the badge
@@ -8503,9 +8503,6 @@ fn help_sections(
                         e("prefix+-", "-", "split horizontal (below, tree)", "split_horizontal"),
                     ],
                 ),
-                g("i", "report issue", &[
-                    e("prefix+i", "i", "report issue", "report_issue"),
-                ]),
                 g("m", "mod picker (re-select or none turns mod off)", &[
                     e("prefix+m", "m", "mod picker (re-select or none turns mod off)", "mod_picker"),
                 ]),
@@ -14008,8 +14005,8 @@ report_issue_effects(&args, &snap),
                                         )
                                     {
                                         // Host-chrome button:
-                                        // same gesture-bound
-                                        // copy+open as prefix+i.
+                                        // gesture-bound
+                                        // copy+open.
                                         last_action = execute_effects(
 &mut terminal,
 report_issue_effects(&args, &snap),
@@ -17708,8 +17705,8 @@ mod tests {
         assert!(lines[1].contains("t1 claude \u{25cf} working \u{00b7} demo"), "terminal title row 1: {}", lines[1]);
         // #90: demo title + prompt are labelled no-shell/echo.
         assert!(!lines[1].contains("typing here"), "no hint phrase in title: {}", lines[1]);
-        assert!(lines[20].contains("not sent anywhere"), "last output: {}", lines[20]);
-        assert!(lines[21].contains("demo$ ls"), "labelled demo prompt under output: {}", lines[21]);
+        assert!(lines[19].contains("not sent anywhere"), "last output: {}", lines[19]);
+        assert!(lines[20].contains("demo$ ls"), "labelled demo prompt under output: {}", lines[20]);
         assert!(!lines[27].contains("$ ls"), "not at pane bottom: {}", lines[27]);
         assert!(!lines[28].contains('┴'), "borderless bottom (#351): {}", lines[28]);
         // Empty input: normal shell PS1 + cursor, no
@@ -17718,8 +17715,8 @@ mod tests {
         let text = draw_text(&cfg, &app);
         let lines: Vec<&str> = text.lines().collect();
         assert!(
-            lines[21].contains("$ ") || lines[21].contains("# "),
-            "PS1 under output: {}", lines[21]
+            lines[20].contains("$ ") || lines[20].contains("# "),
+            "PS1 under output: {}", lines[20]
         );
         assert!(!text.contains("type command"), "no placeholder:\n{text}");
         // Bars off: frame fills the height, no chrome rows.
@@ -17782,7 +17779,7 @@ mod tests {
         assert!(report_issue_button_region(32, &snap, &cfg).is_some(), "glyph brand frees the button at 32");
         assert_eq!(report_issue_button_region(20, &snap, &cfg), None);
         // Tab bar hidden by config: no phantom click target
-        // (prefix+i / --report-issue still work).
+        // (--report-issue still works).
         let cfg = config::Config { show_tab_bar: false, ..cfg };
         assert!(!report_issue_button_at(&cfg, &snap, 100, a, 0));
         // Effects: copy + open the prefilled diagnostics URL.

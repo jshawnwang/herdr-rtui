@@ -9,8 +9,7 @@ herdr-rtui --mod mods/report-issue/mod.js
 
 1. Press **[ Report issue ]** — it copies the prefilled issue
    URL (diagnostics included) and opens it in your browser.
-   Or **[ Copy diagnostics ]** for just the markdown, or
-   `prefix+i` (`ctrl+b`, then `i`).
+   Or **[ Copy diagnostics ]** for just the markdown.
 2. Add what you did, what you expected, and what happened.
    A `--snapshot` frame helps for layout bugs.
 3. Review and submit. Layout preset:

@@ -7,8 +7,7 @@
 // Nothing is sent automatically — you review and submit.
 // Run: herdr-rtui --mod mods/report-issue/mod.js
 // Layout: layouts/report-issue.json (mods/layout-report-issue)
-// Hotkey: core prefix+i (report issue, #163) — this mod
-// binds nothing; its button opens the same flow.
+// This mod binds no hotkey; its button opens the flow.
 import { source, live, terminals, changelog, action,
          copyText, openUrl, reportIssue } from "herdr";
 import { v_flex, h_flex, text, paragraph, button } from "ratatui-shell";
@@ -66,7 +65,7 @@ export default () => v_flex([
     "source:    " + source() + "\n" +
     "terminals: " + terminals().length),
   paragraph(
-    "Or press prefix+i (ctrl+b, then i). CLI: herdr-rtui --report-issue\n" +
+    "CLI: herdr-rtui --report-issue\n" +
     (showPrivacy
       ? "Diagnostics contain only: version, OS/arch, hc " +
         "connected-or-demo reason, socket candidates tried, " +
