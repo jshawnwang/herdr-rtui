@@ -350,7 +350,7 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("keys", Category::Approximated, "always []"),
     ("fonts", Category::Approximated, "always []"),
     ("settings", Category::Approximated, "only {prefix} in rtui"),
-    ("home", Category::Approximated, "always empty string"),
+    ("home", Category::Supported, "user home directory (real in demo/check/snapshot too)"),
     ("appHome", Category::Approximated, "always empty string"),
 ];
 /// JS builtins / common methods never classified.
