@@ -394,8 +394,7 @@ on the host tick, `.on_click(fn)` dispatched by mouse click,
 gpui-base components approximated (`Button`/`Link`/`Checkbox`/
 `Switch`/`Tab` as buttons, `Tabs` as a row, `TextView` as a
 paragraph), gpui `list(id, count, get_key, render)` rendered
-eagerly, `image()`/`svg()` as compact glyphs (◆/▦, never
-the long path; a Button's text children all join its label).
+eagerly, `image()`/`svg()` as text placeholders.
 
 Pixel→cell mapping: lengths are pixels in gpui, cells here —
 `gap`/`p`/`px`/`pl`/`pr` map at ~8 px per cell (positive
@@ -449,6 +448,13 @@ extension — allowlisted `terminal.run` / `terminal.wait` /
 `terminal.read` / `terminal.list` only, per-method timeout
 caps, 256 KiB result cap, bounded dispatcher; it rejects
 in demo/`--check`/`--snapshot` and for any other method.
+`herdr.run(name, args)` dispatches upstream commands
+(37 of 82 mapped; table in docs/mod-compat.md): known-command
+arg validation throws synchronously like upstream, dispatch is
+async (any context, max 16 pending) and failures surface as
+status/toast — never fake success. Unsupported/unknown
+commands toast honestly. `herdr.commands()` lists the
+supported subset; `run("refresh")` is an rtui extension.
 Mods are trusted code, not sandboxed — same as upstream.
 `herdr.worktree(action, params, {timeoutMs})` is the same
 shape for worker worktrees — `create` / `list` / `remove` /

@@ -381,7 +381,7 @@ export default class M extends View {
 由滑鼠點擊派發、gpui-base 元件近似（`Button`/`Link`/
 `Checkbox`/`Switch`/`Tab` 作為按鈕、`Tabs` 作為一列、
 `TextView` 作為段落）、gpui `list(id, count, get_key,
-render)` eager 渲染、`image()`/`svg()` 作為精簡符號（◆/▦，永不顯示長路徑；Button 的文字子節點都會併入標籤）。
+render)` eager 渲染、`image()`/`svg()` 作為文字 placeholder。
 
 像素→格對應：gpui 的長度是像素，這裡是格——
 `gap`/`p`/`px`/`pl`/`pr` 以約 8 px 一格對應（正長度至少
@@ -431,6 +431,13 @@ per-method timeout 上限、256 KiB 結果上限與有界
 dispatcher；demo/`--check`/`--snapshot` 與其他 method
 清楚拒絕。Mod 是 trusted code、不是 sandbox——跟
 upstream 一樣。
+`herdr.run(name, args)` dispatch upstream 指令
+（82 個中對應 37 個；表在 docs/mod-compat.zh-TW.md）：已知指令
+的參數驗證跟 upstream 一樣同步 throw，dispatch 非同步
+（任何 context、最多 16 個 pending），失敗以 status/toast
+呈現——絕不假裝成功。不支援/未知指令誠實 toast。
+`herdr.commands()` 列出支援子集；`run("refresh")` 是
+rtui 擴充。
 `herdr.worktree(action, params, {timeoutMs})` 是同形狀的
 worker worktree binding——只允許 `create` / `list` /
 `remove` / `collect`，repo 由 host 從選取終端機的 cwd
