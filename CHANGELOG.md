@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Fixed
+- Android APK in formal releases: tag push (v*) builds release APK and uploads herdr-rtui-android.apk + sha256 to that GitHub release (v0.2.10 had none: android workflow only published to dev prerelease).
 - macOS release test: debug-scan socket path shortened under SUN_LEN.
 
 ### Changed

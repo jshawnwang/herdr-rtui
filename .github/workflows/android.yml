@@ -12,6 +12,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    tags: ["v*"]
 
 permissions:
   contents: write
@@ -45,6 +46,7 @@ jobs:
           ! grep -q '+ New' android/app/src/main/java/io/github/jshawnwang/herdrrtui/MainActivity.kt
           grep -q 'isSingleLine = true' android/app/src/main/java/io/github/jshawnwang/herdrrtui/MainActivity.kt
           grep -q 'WindowInsets.Type.ime' android/app/src/main/java/io/github/jshawnwang/herdrrtui/MainActivity.kt
+          grep -q 'Publish APK to formal release' .github/workflows/android.yml
           echo "layout/config gates ok (device rows/vi/Enter still human gate)"
 
       - name: Build BusyBox (basic utilities, GPL-2.0)
@@ -109,7 +111,7 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          ANDROID_VERSION_NAME: 0.1.0-${{ github.sha }}
+          ANDROID_VERSION_NAME: ${{ github.ref_type == 'tag' && github.ref_name || format('0.1.0-{0}', github.sha) }}
         run: gradle -p android assembleRelease --stacktrace
 
       - name: Report APK size and contents
@@ -167,3 +169,18 @@ jobs:
           sha256sum herdr-rtui-android.apk > herdr-rtui-android.apk.sha256
           gh release upload dev herdr-rtui-android.apk herdr-rtui-android.apk.sha256 --clobber
           echo "direct: https://github.com/${{ github.repository }}/releases/download/dev/herdr-rtui-android.apk"
+
+      - name: Publish APK to formal release (tag)
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/release-apk/herdr-rtui-android-release.apk herdr-rtui-android.apk
+          sha256sum herdr-rtui-android.apk > herdr-rtui-android.apk.sha256
+          # Formal release job may still be creating the release; wait.
+          for i in $(seq 1 30); do
+            if gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then break; fi
+            echo "waiting for release ${{ github.ref_name }} ($i/30)"; sleep 20
+          done
+          gh release upload "${{ github.ref_name }}" herdr-rtui-android.apk herdr-rtui-android.apk.sha256 --clobber
+          echo "formal: https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/herdr-rtui-android.apk"
