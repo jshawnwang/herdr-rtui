@@ -381,7 +381,7 @@ export default class M extends View {
 由滑鼠點擊派發、gpui-base 元件近似（`Button`/`Link`/
 `Checkbox`/`Switch`/`Tab` 作為按鈕、`Tabs` 作為一列、
 `TextView` 作為段落）、gpui `list(id, count, get_key,
-render)` eager 渲染、`image()`/`svg()` 作為文字 placeholder。
+render)` eager 渲染、`image()`/`svg()` 作為精簡符號（◆/▦，永不顯示長路徑；Button 的文字子節點都會併入標籤）。
 
 像素→格對應：gpui 的長度是像素，這裡是格——
 `gap`/`p`/`px`/`pl`/`pr` 以約 8 px 一格對應（正長度至少

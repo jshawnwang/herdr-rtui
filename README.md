@@ -394,7 +394,8 @@ on the host tick, `.on_click(fn)` dispatched by mouse click,
 gpui-base components approximated (`Button`/`Link`/`Checkbox`/
 `Switch`/`Tab` as buttons, `Tabs` as a row, `TextView` as a
 paragraph), gpui `list(id, count, get_key, render)` rendered
-eagerly, `image()`/`svg()` as text placeholders.
+eagerly, `image()`/`svg()` as compact glyphs (◆/▦, never
+the long path; a Button's text children all join its label).
 
 Pixel→cell mapping: lengths are pixels in gpui, cells here —
 `gap`/`p`/`px`/`pl`/`pr` map at ~8 px per cell (positive
