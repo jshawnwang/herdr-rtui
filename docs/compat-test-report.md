@@ -1,5 +1,10 @@
 # Compat + converter test report — real herdr-app mods
 
+> **Historical (2026-12-11).** Numbers below predate exec/hc(argv)/
+> home()/Input/Textarea and are not current compat evidence. The
+> canonical, generated inventory is
+> [docs/mod-compat.md](mod-compat.md) (refs #423).
+
 Tested 2026-12-11 against herdrdev/herdr-app `defaults/mods/*`
 (master at test time): every shipped mod's `main.js` (+ sibling
 `.js` files) was downloaded to a scratch dir (not vendored here),
