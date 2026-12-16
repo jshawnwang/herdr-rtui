@@ -455,7 +455,15 @@ if (typeof globalThis.localStorage === "undefined") {
     const n = normalize(c);
     if (n === null) return;
     if (Array.isArray(n)) { n.forEach((x) => addChild(t, x)); return; }
-    if (t.type === "button" && n.type === "text" && !t.text) { t.text = n.text; return; }
+    if (t.type === "button" && (n.type === "text" || n.type === "svg")) {
+      // Label accumulates every text/svg child in order:
+      // Button.child(svg(...)).child("Report issue") must
+      // show the text, not just the icon (svg is a compact
+      // glyph, never its long path — space is expensive).
+      const part = String(n.text ?? "").trim();
+      if (part) t.text = t.text ? t.text + " " + part : part;
+      return;
+    }
     if (!Array.isArray(t.children)) t.children = [];
     // Consecutive paint_path siblings overlay in one canvas
     // node (#172): upstream paints face + hands into the same
@@ -693,8 +701,10 @@ if (typeof globalThis.localStorage === "undefined") {
   // dimension so circles stay round.
   globalThis.canvas = (shapes, o = {}) =>
     fluent({ type: "canvas", shapes: Array.isArray(shapes) ? shapes : [], ...o });
-  globalThis.svg = (path) => globalThis.text("[svg: " + String(path) + "]");
-  globalThis.image = (path) => globalThis.text("[image: " + String(path) + "]");
+  // svg/image have no cell rendering; compact glyph only,
+  // never the long path (it ate button labels + row width).
+  globalThis.svg = (_path) => fluent({ type: "svg", text: "\u25c6", children: [] });
+  globalThis.image = (_path) => fluent({ type: "svg", text: "\u25a6", children: [] });
   // pty_pane() | pty_pane("t1") | pty_pane({terminal:"t1", title, scroll, ...})
   globalThis.pty_pane = (arg, o = {}) => {
     const opts = (arg && typeof arg === "object") ? { ...arg, ...o } : { ...o };
@@ -6483,6 +6493,42 @@ export default class M extends View {
         assert!(w.input(&id, "submit", ""));
         let log = w.node.children[1].children[0].text.clone().unwrap();
         assert!(log.contains("s:\"hi\\naX\\n\""), "{log}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn button_svg_text_children_label_and_click() {
+        // Button.child(svg).child(text): label is glyph +
+        // text (never the svg path), on_click dispatches.
+        let dir = temp_dir("svgbtn");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, r#"
+import { View, div, svg } from "gpui-kit";
+import { v_flex, Button } from "gpui-base";
+export default class M extends View {
+  init(props, cx) { this.n = 0; }
+  render(cx) {
+    return v_flex()
+      .child(div().child("clicks: " + this.n))
+      .child(Button.new("report")
+        .child(svg("mods/report-issue/bug.svg"))
+        .child("Report issue")
+        .on_click((_e, cx) => { this.n++; cx.notify(); }))
+      .child(Button.new("plain").child("Plain")
+        .on_click((_e, cx) => { this.n += 10; cx.notify(); }));
+  }
+}
+"#).unwrap();
+        let mut w = ModWatcher::new(p).unwrap();
+        let btn = &w.node.children[1];
+        assert_eq!(btn.kind, "button");
+        assert_eq!(btn.text.as_deref(), Some("\u{25c6} Report issue"));
+        let action = btn.on_click.clone().expect("on_click id");
+        assert!(w.click(&action));
+        assert_eq!(w.node.children[0].children[0].text.as_deref(),
+            Some("clicks: 1"));
+        assert_eq!(w.node.children[2].text.as_deref(), Some("Plain"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
