@@ -422,7 +422,7 @@ def check_frame_nonsense(snap, label):
     chrome_ok = (
         title_row.rstrip().endswith("\u25a4\u2500|\u2500-\u2500\u2197\u2500\u00d7")
         and "\u00d7\u256e +" in (lines[0] if lines else "")
-        and "\u2261 ? r \u25c6 \u25c0 CM" in status_row
+        and "\u2261?r\u25c6\u25c0 CM" in status_row
         and "[ Report" not in snap and "[report]" not in snap
     )
     if chrome_ok:

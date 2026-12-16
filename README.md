@@ -722,9 +722,12 @@ keys.json; hr ships no chord default), `app.help`,
 not silently dropped. See `config.example.json` /
 `keys.example.json`.
 
-The layout is Zellij-style by default: a top tab bar (rounded
-active tab `╭ main ╮`), a bottom mode/help status bar
-(`Pane`/`Sidebar`/`Mod` Focus pill, key hints, terminal count), and one
+The layout is Zellij-style by default: a top tab bar (`>_` glyph
+brand, rounded active tab `╭ main ╮` — the wordmark shows only
+with no tabs), a compact bottom mode/help status bar
+(`Pane`/`Sidebar`/`Mod` Focus pill, key hints, `│3 terms` count,
+adjacent `≡?r◆◀` chrome icons; space is expensive, the freed
+cells go to the detail segment), and one
 connected pane frame — adjacent panes share a single border
 line with tee junctions (`├┤┬┴┼`), rounded corners
 (`╭─╮│╰─╯`), the pane title embedded in the top border, the

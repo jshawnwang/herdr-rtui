@@ -406,10 +406,16 @@ shown in full with the cursor at its end when it fits leaving typing
 room; on narrow panes it left-truncates (`…` plus the tail) so the
 `$`/`#`, cursor, and typing room survive. Last-action feedback
 jumps ahead of the hints/count so a narrow bar truncates
-static text before feedback; then terminal count, event
-state (`events: live` /
-`reconnecting` / `demo`), mod reload count, data source
-(`hc connected …` or `demo data`), and timer count. Hide either
+static text before feedback; then terminal count (`│3 terms`),
+event state (`events: live` / `reconnecting` / `demo`), mod
+reload count (`↻0`; ascii icons: `reload:0`), data source
+(`hc connected …` or `demo data`), and timer count. The bar is
+compact by default with no toggle (space is expensive): the pill
+background separates instead of a trailing pad, `·`/`│`
+separators carry no padding, and the chrome icons sit adjacent
+(`≡?r◆◀ CM`, one gap before CM) — freed cells go to the detail
+segment. The tab bar brand is glyph-only `>_` while tabs exist;
+the `>_ herdr-rtui` wordmark shows only in the no-tab state. Hide either
 bar with `show_tab_bar` / `show_status_bar`, and the left
 spaces/machines sidebar with `show_sidebar` (below) or
 `Ctrl+B b` at runtime.
@@ -536,7 +542,7 @@ for both, and herdr-app ignores keys it does not know.
 | `which_key` / `which_key_delay_ms` (rtui extension) | After pressing the prefix and pausing (default 800 ms), a which-key menu lists the next keys from your effective bindings (remaps/disables honored); press a key to run it, Esc cancels. Fast typists never see it. `which_key: false` disables |
 | `space_color` / `space_colors` (rtui extension) | Per-machine/space identity color: `space_color: "auto"` (default) gives each machine and each machine+space a deterministic hue from a curated palette (same machine/space, same color, every session; the same space name on two machines differs); `"off"` disables both. `space_colors: {"api": "#rrggbb"}` overrides per space name, `{"build-box/api": "#rrggbb"}` per machine+space (qualified wins). Applied to space name, active tab fill, focused border, mode pill, brand — hue only, geometry never moves; state symbols keep their state colors. CLI `--space-color auto\|off` wins; invalid values fall back to `auto` with a `--check` error |
 | `space_fold` (rtui extension) | Sidebar space folding: `"manual"` (default) folds only on marker/name click or `h`/`l`; `"accordion"` keeps only the active space expanded — switching space (`s`, click, `space.next`/`prev`/`select`) or moving selection into another space folds the rest. Fold state is session-only, never persisted; invalid values are reported in `--check` and fall back to `"manual"` (refs #311) |
-| `click_bar` (rtui extension) | Mouse-clickable chrome symbols (refs #301): `"full"` (default) shows tab `+`/`×`, pane-header `\|`/`-`/`↗`/`×`, mod `◆`/`×`, status `≡ ? r ◆ ◀` + CM menu; `"compact"` drops refresh/maximize into the `≡` menu (also automatic under 80 columns); `"off"` removes the symbols (keyboard only, `prefix+=` menu still works). `--click-bar full\|compact\|off` mirrors it; invalid values are reported in `--check` and fall back to `"full"` |
+| `click_bar` (rtui extension) | Mouse-clickable chrome symbols (refs #301): `"full"` (default) shows tab `+`/`×`, pane-header `\|`/`-`/`↗`/`×`, mod `◆`/`×`, status `≡?r◆◀` + CM menu; `"compact"` drops refresh/maximize into the `≡` menu (also automatic under 80 columns); `"off"` removes the symbols (keyboard only, `prefix+=` menu still works). `--click-bar full\|compact\|off` mirrors it; invalid values are reported in `--check` and fall back to `"full"` |
 | `padding` (rtui extension) | Horizontal cells inside pane borders, `0` (default, tight Zellij-style: 0 outer margin, connected shared borders) / `1` / `2`; 0 vertical padding always; CLI `--padding` wins; invalid values reported in `--check`, fall back to `0`. `padding > 0` is deliberate air: mod panes no longer share the frame's side borders |
 | `show_tab_bar` (rtui extension) | Zellij-style top tab bar, `true` (default) / `false`; CLI `--no-tab-bar` wins; non-boolean values reported in `--check`, fall back to `true` |
 | `show_status_bar` (rtui extension) | Bottom mode/help status bar, `true` (default) / `false`; CLI `--no-status-bar` wins; non-boolean values reported in `--check`, fall back to `true` |
@@ -1072,7 +1078,7 @@ Host modules:
   rate-limited to 1 per 2 s with extras coalesced and
   counted on the next shown notification. `setBadge(text)`
   is the upstream badge API (text on the app icon there;
-  here a status-bar slot left of the `≡ ? r ◆ ◀` cluster,
+  here a status-bar slot left of the `≡?r◆◀` cluster,
   refs #355): the text is the mod's icon/label (`"!"`,
   `"3"`, `"●"`), `null`/`""` clears, last call wins across
   mods, and closing, switching away from, or erroring the

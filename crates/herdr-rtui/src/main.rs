@@ -6336,13 +6336,7 @@ fn badge_layout(
     }
     let display = badge_display(&badge.text, cfg.icons);
     let cells = display_width(&display);
-    let icons = if cfg.click_bar == config::ClickBar::Off || width < 40 {
-        0
-    } else if chrome_compact(cfg, width) {
-        4
-    } else {
-        10
-    };
+    let icons = status_icon_span(cfg, width);
     // CM slot (3) + icon cluster + badge + one gap space.
     let x = (width as usize).checked_sub(3 + icons + cells + 1)?;
     if x < 12 {
@@ -6883,22 +6877,34 @@ fn tab_labels(app: &App) -> Vec<String> {
         .collect()
 }
 
+/// Brand in the tab bar: glyph-only `>_ ` (3 cells) while
+/// tabs exist — space is expensive, the wordmark earns its
+/// cells only in the no-tab state, where nothing else
+/// claims the row. Draw and tab click regions share this.
+fn brand_text(has_tabs: bool) -> &'static str {
+    if has_tabs { ">_ " } else { ">_ herdr-rtui " }
+}
+
+fn brand_width(has_tabs: bool) -> usize {
+    display_width(brand_text(has_tabs))
+}
+
 /// Click regions (x_start, x_end_exclusive, tab index) for
-/// the tab bar, shared by draw and mouse hit-test. Brand
-/// ` herdr-rtui  ` is 13 cells; tabs that would run into
-/// the right live/demo marker are windowed around active.
+/// the tab bar, shared by draw and mouse hit-test. Tabs
+/// that would run into the right live/demo marker are
+/// windowed around active.
 fn tab_regions(width: u16, app: &App, right_len: usize) -> Vec<(u16, u16, usize)> {
     let labels = tab_labels(app);
     let avail_end = (width as usize).saturating_sub(right_len + 1);
     let mut start = 0usize;
     let total_from = |from: usize| -> usize {
-        13 + labels[from..].iter().map(|l| display_width(l) + 1).sum::<usize>()
+        brand_width(!app.tabs.is_empty()) + labels[from..].iter().map(|l| display_width(l) + 1).sum::<usize>()
     };
     while start < app.active_tab && total_from(start) > avail_end {
         start += 1;
     }
     let mut regions = Vec::new();
-    let mut x = 13usize;
+    let mut x = brand_width(!app.tabs.is_empty());
     for (i, label) in labels.iter().enumerate().skip(start) {
         let w = display_width(label);
         if x + w > avail_end && i != app.active_tab {
@@ -6963,8 +6969,8 @@ fn report_issue_button_region(
     let btn_len = display_width(report_issue_button(width));
     let end = (width as usize).checked_sub(right_len + 1)?;
     let start = end.checked_sub(btn_len)?;
-    // Keep brand (13 cells) + at least one tab clear.
-    (start >= 24).then_some((start as u16, end as u16))
+    // Keep glyph brand + at least one tab clear.
+    (start >= brand_width(true) + 11).then_some((start as u16, end as u16))
 }
 
 /// Cells reserved at the tab bar's right end: button + gap
@@ -7015,11 +7021,12 @@ fn draw_tab_bar(
     let right_len = tab_bar_right_len(area.width, snap, cfg);
     let labels = tab_labels(app);
     let regions = tab_regions(area.width, app, right_len);
+    let brand = brand_text(!app.tabs.is_empty());
     let mut spans = vec![Span::styled(
-        " herdr-rtui  ",
+        brand,
         Style::default().fg(space).bg(chrome).add_modifier(Modifier::BOLD),
     )];
-    let mut used = 13usize;
+    let mut used = brand_width(!app.tabs.is_empty());
     for (x0, _x1, i) in &regions {
         let gap = (*x0 as usize).saturating_sub(used);
         if gap > 0 {
@@ -7791,7 +7798,7 @@ fn chrome_targets(
             );
         }
     }
-    // Status bar right: ≡ ? (compact) plus refresh, mod
+    // Status bar right: ≡? (compact) plus refresh, mod
     // picker, sidebar toggle in full; CM slot stays last.
     if cfg.show_status_bar && geo.status_bar.width >= 40 {
         let kinds: &[ChromeKind] = if compact {
@@ -7807,7 +7814,9 @@ fn chrome_targets(
         };
         let cm_x = geo.status_bar.x + geo.status_bar.width - 3;
         for (i, kind) in kinds.iter().enumerate() {
-            let x = cm_x - ((kinds.len() - i) as u16) * 2;
+            // Adjacent icons, one gap before CM (compact
+            // status bar: colour/hover separates them).
+            let x = cm_x - 1 - (kinds.len() - i) as u16;
             let (label, hint) = match kind {
                 ChromeKind::Menu => ("menu", format!("{prefix} =")),
                 ChromeKind::Help => ("help", format!("{prefix} ?")),
@@ -7873,6 +7882,20 @@ fn chrome_at(
         .find(|t| y == t.y && x >= t.x && x < t.x + t.w)
 }
 
+/// Status-bar icon cluster span: adjacent 1-cell icons +
+/// one gap before the CM slot (6 full / 3 compact / 0
+/// off-or-narrow). Chrome targets, segment reserve and
+/// badge layout share this so nothing slides under.
+fn status_icon_span(cfg: &config::Config, width: u16) -> usize {
+    if cfg.click_bar == config::ClickBar::Off || width < 40 {
+        0
+    } else if chrome_compact(cfg, width) {
+        3
+    } else {
+        6
+    }
+}
+
 /// Cells the status-bar chrome icons + CM slot reserve, so
 /// status segments never slide under them (refs #301).
 /// The mod badge (#355) reserves its cells + one gap on
@@ -7883,13 +7906,7 @@ fn status_chrome_reserve(
     app: &App,
     width: u16,
 ) -> usize {
-    let base = if cfg.click_bar == config::ClickBar::Off || width < 40 {
-        4
-    } else if chrome_compact(cfg, width) {
-        4 + 4
-    } else {
-        4 + 10
-    };
+    let base = 4 + status_icon_span(cfg, width);
     base + badge_layout(cfg, app, width)
         .map(|(_, cells, _)| cells + 1)
         .unwrap_or(0)
@@ -8157,9 +8174,20 @@ fn draw_menu(
 /// typing/selection target is named persistently, not
 /// only while typing. Compact: one short address token.
 fn mode_pill(label: &str, selected: Option<&str>) -> String {
+    // No trailing pad: the pill background is the separator
+    // (compact status bar, space is expensive).
     match selected {
-        Some(addr) => format!("{label} {addr} "),
-        None => format!("{label} "),
+        Some(addr) => format!("{label} {addr}"),
+        None => label.to_string(),
+    }
+}
+
+/// Reload count in the status detail: `↻0`, ascii
+/// `reload:0` (no ascii glyph reads as reload).
+fn reload_label(reloads: u64, icons: config::IconSet) -> String {
+    match icons {
+        config::IconSet::Unicode => format!("\u{21bb}{reloads}"),
+        config::IconSet::Ascii => format!("reload:{reloads}"),
     }
 }
 
@@ -9479,7 +9507,7 @@ fn draw(
         let pretty = prefix_label(&cfg.prefix);
         // Short hint variants below 100 cols so hints + count
         // fit whole at 60/80 instead of truncating mid-chord.
-        // M1 chrome icons (#301) take 10 more cells in full
+        // M1 chrome icons (#301) take 6 more cells in full
         // mode, so short hints run to 110 there.
         let narrow = geo.status_bar.width
             < if cfg.click_bar == config::ClickBar::Full { 110 } else { 100 };
@@ -9490,7 +9518,7 @@ fn draw(
             .get(app.selected)
             .map(|t| t.address.as_str());
         let (mode, hints): (String, String) = if app.zoom.is_some() {
-            (mode_pill("Zoom", target), format!(" {pretty} z back "))
+            (mode_pill("Zoom", target), format!(" {pretty} z back"))
         } else if stack_active(app, snap)
             && !app.locked
             && !app.prefix_pending
@@ -9502,53 +9530,53 @@ fn draw(
             (
                 mode_pill("Stack", target),
                 if narrow {
-                    format!(" {pretty} j/k \u{00b7} Shift+s split ")
+                    format!(" {pretty} j/k\u{00b7}Shift+s split")
                 } else {
                     format!(
-                        " {pretty} j/k cycle \u{00b7} click title \u{00b7} {pretty} Shift+s split view "
+                        " {pretty} j/k cycle\u{00b7}click title\u{00b7}{pretty} Shift+s split view"
                     )
                 },
             )
         } else if app.locked && narrow {
-            (mode_pill("Locked", target), " Ctrl+g unlock ".into())
+            (mode_pill("Locked", target), " Ctrl+g unlock".into())
         } else if app.prefix_pending && narrow {
-            (mode_pill("Prefix\u{2026}", target), " one key \u{00b7} Esc \u{00b7} ? \u{00b7} q quit ".into())
+            (mode_pill("Prefix\u{2026}", target), " one key\u{00b7}Esc\u{00b7}?\u{00b7}q quit".into())
         } else if app.picker.is_some() && narrow {
-            (mode_pill("Overlay", target), " j/k \u{00b7} Enter \u{00b7} Esc ".into())
+            (mode_pill("Overlay", target), " j/k\u{00b7}Enter\u{00b7}Esc".into())
         } else if app.help.is_some() && narrow {
-            (mode_pill("Overlay", target), " help \u{00b7} Esc close ".into())
+            (mode_pill("Overlay", target), " help\u{00b7}Esc close".into())
         } else if app.focused() && narrow {
             (
                 mode_pill("Pane", target),
                 if geo.status_bar.width < 70 {
                     // 60-col bar + chrome icons (#301):
                     // pill + short hints + count fit whole.
-                    format!(" {pretty} ? help ")
+                    format!(" {pretty} ? help")
                 } else if snap.live {
-                    format!(" raw keys \u{00b7} click bar focus \u{00b7} {pretty} ? ")
+                    format!(" raw keys\u{00b7}click bar focus\u{00b7}{pretty} ?")
                 } else {
-                    format!(" Enter echo (demo) \u{00b7} {pretty} ? help ")
+                    format!(" Enter echo (demo)\u{00b7}{pretty} ? help")
                 },
             )
         } else if app.focus_pane == FocusPane::Mod && narrow && !app.locked && !app.prefix_pending {
-            (mode_pill("Mod", target), format!(" Tab Pane \u{00b7} {pretty} hjkl \u{00b7} {pretty} ? "))
+            (mode_pill("Mod", target), format!(" Tab Pane\u{00b7}{pretty} hjkl\u{00b7}{pretty} ?"))
         } else if narrow && !app.locked && !app.prefix_pending && app.picker.is_none()
             && overlays.top_modal().is_none() && app.help.is_none() && !app.focused()
         {
             (
                 mode_pill("Sidebar", target),
                 if app.selected_machine.is_some() {
-                    " j/k \u{00b7} Enter new \u{00b7} y \u{00b7} f \u{00b7} m ".to_string()
+                    " j/k\u{00b7}Enter new\u{00b7}y\u{00b7}f\u{00b7}m".to_string()
                 } else if geo.status_bar.width < 70 {
                     // 60-col bar + fixed CM slot: drop Enter so
                     // pill + hints + count still fit whole.
                     format!(
-                        " Tab {} \u{00b7} j/k \u{00b7} {pretty} ? ",
+                        " Tab {}\u{00b7}j/k\u{00b7}{pretty} ?",
                         if layout.mod_shown() { "Mod" } else { "Pane" }
                     )
                 } else {
                     format!(
-                        " Tab {} \u{00b7} j/k \u{00b7} Enter \u{00b7} {pretty} ? ",
+                        " Tab {}\u{00b7}j/k\u{00b7}Enter\u{00b7}{pretty} ?",
                         if layout.mod_shown() { "Mod" } else { "Pane" }
                     )
                 },
@@ -9556,41 +9584,41 @@ fn draw(
         } else if app.locked {
             (
                 mode_pill("Locked", target),
-                " keys reserved for program · Ctrl+g unlock ".into(),
+                " keys reserved for program·Ctrl+g unlock".into(),
             )
         } else if app.prefix_pending {
             (
                 mode_pill("Prefix…", target),
-                format!(" {pretty} then one key · Esc back · ? help · q quit "),
+                format!(" {pretty} then one key·Esc back·? help·q quit"),
             )
         } else if app.picker.is_some() {
-            (mode_pill("Overlay", target), " mods · j/k move · Enter switch · Esc cancel ".into())
+            (mode_pill("Overlay", target), " mods·j/k move·Enter switch·Esc cancel".into())
         } else if overlays.top_modal().is_some() {
-            (mode_pill("Overlay", target), " mod overlay · Esc close ".into())
+            (mode_pill("Overlay", target), " mod overlay·Esc close".into())
         } else if app.help.is_some() {
-            (mode_pill("Overlay", target), " help · Esc/q/? close · j/k scroll ".into())
+            (mode_pill("Overlay", target), " help·Esc/q/? close·j/k scroll".into())
         } else if app.focused() {
             (
                 mode_pill("Pane", target),
                 if snap.live {
-                    format!(" raw keys · Tab/Esc program · {pretty} Tab focus · click status bar focus · {pretty} ? help ")
+                    format!(" raw keys·Tab/Esc program·{pretty} Tab focus·click status bar focus·{pretty} ? help")
                 } else {
-                    format!(" Enter echo (demo only) · Tab/Esc program · {pretty} Tab focus · {pretty} ? help ")
+                    format!(" Enter echo (demo only)·Tab/Esc program·{pretty} Tab focus·{pretty} ? help")
                 },
             )
         } else if app.focus_pane == FocusPane::Mod {
             (
                 mode_pill("Mod", target),
-                format!(" Tab Pane · Shift-Tab Sidebar · {pretty} hjkl focus · {pretty} ? help "),
+                format!(" Tab Pane·Shift-Tab Sidebar·{pretty} hjkl focus·{pretty} ? help"),
             )
         } else {
             (
                 mode_pill("Sidebar", target),
                 if app.selected_machine.is_some() {
-                    " j/k machine · Enter new · y copy · f focus · h/l fold · m next ".to_string()
+                    " j/k machine·Enter new·y copy·f focus·h/l fold·m next ".to_string()
                 } else {
                     format!(
-                        " Tab {} · j/k select · Enter Pane · {pretty} ? help · {pretty} q quit ",
+                        " Tab {}·j/k select·Enter Pane·{pretty} ? help·{pretty} q quit",
                         if layout.mod_shown() { "Mod" } else { "Pane" }
                     )
                 },
@@ -9603,11 +9631,11 @@ fn draw(
                 .into_iter()
                 .find(|t| t.kind == kind)
         }) {
-            Some(t) => format!(" {} \u{00b7} {} ", t.label, t.hint),
+            Some(t) => format!(" {}\u{00b7}{}", t.label, t.hint),
             None => hints,
         };
         let timers = if layout.mod_shown() && watcher.timer_count() > 0 {
-            format!(" · timers {}", watcher.timer_count())
+            format!("·timers {}", watcher.timer_count())
         } else {
             String::new()
         };
@@ -9618,32 +9646,34 @@ fn draw(
         // for the key just pressed, ahead of the standing
         // demo/source explanation, so truncation eats the
         // explanation before the feedback.
+        // Compact detail: │ and · carry no padding spaces;
+        // the freed cells go to the detail itself.
         let detail = format!(
-            "│ {}{}{}{} · reloads {} · {}{}",
-            last_action.map(|a| format!("{a} · ")).unwrap_or_default(),
+            "│{}{}{}{}·{}·{}{}",
+            last_action.map(|a| format!("{a}·")).unwrap_or_default(),
             if snap.hc_missing {
-                "demo, no shell: install hc / set hc_path · "
+                "demo, no shell: install hc / set hc_path·"
             } else {
                 ""
             },
             watcher
                 .last_error
                 .as_ref()
-                .map(|e| format!("mod error: {e} · "))
+                .map(|e| format!("mod error: {e}·"))
                 .unwrap_or_else(|| {
                     watcher
                         .adapter_warnings
                         .first()
-                        .map(|w| format!("{w} · "))
+                        .map(|w| format!("{w}·"))
                         .unwrap_or_default()
                 }),
             events_label,
-            watcher.reloads,
+            reload_label(watcher.reloads, cfg.icons),
             source,
             timers,
         );
         let count = format!(
-            "│ {} terminal{} ",
+            "│{} term{}",
             snap.terminals.len(),
             if snap.terminals.len() == 1 { "" } else { "s" }
         );
@@ -9686,7 +9716,7 @@ fn draw(
                 }
             };
             Some((
-                format!("│ {} {} ", status_symbol(kind, cfg.icons), word),
+                format!("│{} {}", status_symbol(kind, cfg.icons), word),
                 status_segment_kind(kind),
             ))
         } else {
@@ -9791,7 +9821,7 @@ fn draw(
                 slot,
             );
         }
-        // Status-bar chrome icons (refs #301): ≡ ? r ◆ ◀
+        // Status-bar chrome icons (refs #301): ≡?r◆◀
         // left of the CM slot, colour = clickable.
         let targets: Vec<ChromeTarget> = chrome_targets(f.area(), cfg, app, snap, layout)
             .into_iter()
@@ -14608,20 +14638,20 @@ mod tests {
         // Full (80/100): badge left of the whole cluster.
         for width in [80u16, 100] {
             let status = frame(&cfg, width);
-            assert!(status.contains("● ≡ ? r ◆ ◀ CM"),
+            assert!(status.contains("● ≡?r◆◀ CM"),
                     "{width} full badge: {status}");
             assert_eq!(display_width(status.trim_end()), width as usize,
                        "{width} no overflow");
         }
         // Compact automatic at 60: badge + ≡ ? + CM.
         let status = frame(&cfg, 60);
-        assert!(status.contains("● ≡ ? CM"), "60 compact badge: {status}");
+        assert!(status.contains("● ≡? CM"), "60 compact badge: {status}");
         assert_eq!(display_width(status.trim_end()), 60);
         // Compact config at 100: same compact cluster.
         let compact = config::Config {
             click_bar: config::ClickBar::Compact, ..cfg.clone()
         };
-        assert!(frame(&compact, 100).contains("● ≡ ? CM"),
+        assert!(frame(&compact, 100).contains("● ≡? CM"),
                 "compact cfg badge");
         // Off: badge visible as status, no cluster, CM last.
         let off = config::Config {
@@ -14636,9 +14666,11 @@ mod tests {
             icons: config::IconSet::Ascii, ..cfg.clone()
         };
         let status = frame(&ascii, 100);
-        assert!(status.contains("* = ? r M < CM"),
+        assert!(status.contains("* =?rM< CM"),
                 "ascii badge: {status}");
         assert!(!status.contains('●'), "ascii no unicode badge");
+        assert!(status.contains("reload:0") && !status.contains('\u{21bb}'),
+                "ascii reload fallback: {status}");
     }
 
     #[test]
@@ -15272,27 +15304,60 @@ mod tests {
         }
     }
     #[test]
+    fn compact_status_and_glyph_brand() {
+        // Brand: glyph-only while tabs exist (3 cells, tabs
+        // start right after), wordmark only with no tabs.
+        assert_eq!(brand_text(true), ">_ ");
+        assert_eq!(brand_width(true), 3);
+        assert_eq!(brand_text(false), ">_ herdr-rtui ");
+        assert_eq!(brand_width(false), 14);
+        let app = App::default();
+        assert_eq!(tab_regions(100, &app, 10)[0].0, 3, "tab click follows glyph");
+        assert_eq!(tab_at(100, &app, 10, 2), None, "brand not a tab");
+        assert_eq!(tab_at(100, &app, 10, 3), Some(0));
+        // Reload label: unicode glyph, ascii word.
+        assert_eq!(reload_label(0, config::IconSet::Unicode), "\u{21bb}0");
+        assert_eq!(reload_label(2, config::IconSet::Ascii), "reload:2");
+        // Icon span unified: full 6, compact 3, off 0.
+        let cfg = config::Config::default();
+        assert_eq!(status_icon_span(&cfg, 100), 6);
+        assert_eq!(status_icon_span(&cfg, 60), 3);
+        let off = config::Config { click_bar: config::ClickBar::Off, ..cfg.clone() };
+        assert_eq!(status_icon_span(&off, 100), 0);
+        // Adjacent targets: menu..toggle consecutive, one
+        // gap, then CM.
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let layout = LayoutState::from_cfg(&cfg);
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+        let x = |k: ChromeKind| targets.iter().find(|t| t.kind == k).unwrap().x;
+        assert_eq!(x(ChromeKind::Help), x(ChromeKind::Menu) + 1);
+        assert_eq!(x(ChromeKind::ToggleSidebar), x(ChromeKind::Menu) + 4);
+        assert_eq!(x(ChromeKind::Cm), x(ChromeKind::ToggleSidebar) + 2);
+    }
+
+    #[test]
     fn pill_names_target_and_zoom_focus_never_invisible() {
         // Every pill state names the selected terminal.
         for label in ["Pane", "Sidebar", "Mod", "Overlay", "Locked", "Prefix\u{2026}", "Zoom"] {
-            assert_eq!(mode_pill(label, Some("t2")), format!("{label} t2 "));
+            assert_eq!(mode_pill(label, Some("t2")), format!("{label} t2"));
         }
-        assert_eq!(mode_pill("Sidebar", None), "Sidebar ");
+        assert_eq!(mode_pill("Sidebar", None), "Sidebar");
         // 60-col budget: longest narrow pill + hints + count
         // still fit the 56-cell segment budget whole.
         let segs = fit_status_segments(
             status_line_segments(
                 mode_pill("Sidebar", Some("t1")),
-                " Tab Pane \u{00b7} j/k \u{00b7} Ctrl+B ? ".into(),
-                "\u{2502} 3 terminals ".into(),
+                " Tab Pane\u{00b7}j/k\u{00b7}Ctrl+B ?".into(),
+                "\u{2502}3 terms".into(),
                 "\u{2502} detail".into(),
                 None,
                 false,
             ),
             56,
         );
-        assert_eq!(segs[0].0, "Sidebar t1 ");
-        assert!(segs.iter().any(|(t, _)| t.contains("3 terminals")), "{segs:?}");
+        assert_eq!(segs[0].0, "Sidebar t1");
+        assert!(segs.iter().any(|(t, _)| t.contains("3 terms")), "{segs:?}");
         // Zoom Pane + prefix+Tab cycle: focus lands on the
         // (previously invisible) Sidebar and zoom exits.
         let mut app = App {
@@ -17624,7 +17689,7 @@ mod tests {
         assert!(!text.contains("││"), "no double verticals:\n{text}");
         assert!(lines[29].starts_with("Sidebar"), "status bar: {}", lines[29]);
         assert!(lines[29].contains("j/k"), "{}", lines[29]); // short hints at 100 with chrome icons (#301)
-        assert!(lines[29].contains("3 terminals"), "{}", lines[29]);
+        assert!(lines[29].contains("│3 terms"), "{}", lines[29]);
         // Focused: pill flips to Pane with hints only;
         // the input line itself is the last row inside the
         // output pane (#58), not in the status bar.
@@ -17714,7 +17779,8 @@ mod tests {
         // very narrow: omitted rather than overlapping.
         let (a40, b40) = report_issue_button_region(40, &snap, &cfg).unwrap();
         assert_eq!((b40 - a40) as usize, REPORT_ISSUE_BUTTON_COMPACT.len());
-        assert_eq!(report_issue_button_region(32, &snap, &cfg), None);
+        assert!(report_issue_button_region(32, &snap, &cfg).is_some(), "glyph brand frees the button at 32");
+        assert_eq!(report_issue_button_region(20, &snap, &cfg), None);
         // Tab bar hidden by config: no phantom click target
         // (prefix+i / --report-issue still work).
         let cfg = config::Config { show_tab_bar: false, ..cfg };
@@ -18498,10 +18564,10 @@ mod tests {
         // right after the mode pill; idle order unchanged.
         let seg = |feedback: bool| {
             status_line_segments(
-                "Mod ".into(),
-                " hints ".into(),
-                "│ 3 terminals ".into(),
-                "│ detail".into(),
+                "Mod".into(),
+                " hints".into(),
+                "│3 terms".into(),
+                "│detail".into(),
                 None,
                 feedback,
             )
@@ -18509,8 +18575,8 @@ mod tests {
             .map(|(t, _)| t)
             .collect::<Vec<_>>()
         };
-        assert_eq!(seg(true), ["Mod ", "│ detail", "│ 3 terminals ", " hints "]);
-        assert_eq!(seg(false), ["Mod ", " hints ", "│ 3 terminals ", "│ detail"]);
+        assert_eq!(seg(true), ["Mod", "│detail", "│3 terms", " hints"]);
+        assert_eq!(seg(false), ["Mod", " hints", "│3 terms", "│detail"]);
     }
 
     #[test]
@@ -18796,10 +18862,10 @@ mod tests {
         let labels = tab_labels(&app);
         assert_eq!(display_width(&labels[0]), 14); // ╭ 1 你好世界 ╮
         let regions = tab_regions(100, &app, 10);
-        assert_eq!(regions[0], (13, 27, 0), "CJK tab spans its cells");
-        assert_eq!(regions[1].0, 28, "next tab after one gap");
-        assert_eq!(tab_at(100, &app, 10, 26), Some(0));
-        assert_eq!(tab_at(100, &app, 10, 28), Some(1));
+        assert_eq!(regions[0], (3, 17, 0), "CJK tab spans its cells");
+        assert_eq!(regions[1].0, 18, "next tab after one gap");
+        assert_eq!(tab_at(100, &app, 10, 16), Some(0));
+        assert_eq!(tab_at(100, &app, 10, 18), Some(1));
     }
 
     #[test]
@@ -19003,13 +19069,13 @@ mod tests {
             assert!(status.starts_with("Sidebar t1"), "{width}: {status}");
             // Status chrome icons (#301) before CM slot.
             if width >= 80 {
-                assert!(status.contains("\u{2261} ? r \u{25c6} \u{25c0} CM"),
+                assert!(status.contains("\u{2261}?r\u{25c6}\u{25c0} CM"),
                     "{width} status icons: {status}");
             } else {
-                assert!(status.contains("\u{2261} ? CM"),
+                assert!(status.contains("\u{2261}? CM"),
                     "{width} compact status icons: {status}");
             }
-            assert!(status.contains("3 terminals"), "{width}: {status}");
+            assert!(status.contains("│3 terms"), "{width}: {status}");
             if width < 100 {
                 assert!(status.contains("Ctrl+B ?"), "{width} short hints: {status}");
             }
@@ -19191,7 +19257,7 @@ fn main() {
         assert_eq!(app.input, "echo main");
         assert!(app.split.is_none());
         // prefix+2 / click region for tab 2.
-        assert_eq!(tab_at(100, &app, 7, 24), Some(1));
+        assert_eq!(tab_at(100, &app, 7, 14), Some(1));
         assert!(app.switch_tab(1, &snap));
         assert_eq!(app.selected, idx);
         assert_eq!(app.input, "ls");

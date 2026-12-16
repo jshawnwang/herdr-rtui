@@ -681,9 +681,11 @@ rtui 等價物的綁定即時派發（`agent.next/prev/select`、
 `--check` 列為 ignored，不默默丟棄。見
 `config.example.json` / `keys.example.json`。
 
-版面預設是 Zellij 風格：頂部 tab bar（圓角 active tab
-`╭ main ╮`）、底部 Focus/help 狀態列（`Pane`/`Sidebar`/`Mod`
-pill、按鍵提示、終端機數），以及一個連通的 pane frame
+版面預設是 Zellij 風格：頂部 tab bar（`>_` glyph brand、
+圓角 active tab `╭ main ╮`——wordmark 只在沒有 tab 時顯示）、
+底部 compact Focus/help 狀態列（`Pane`/`Sidebar`/`Mod` pill、
+按鍵提示、`│3 terms` 計數、相鄰的 `≡?r◆◀` chrome icons；
+space is expensive，省下的 cells 給 detail segment），以及一個連通的 pane frame
 ——相鄰 panes 共用單一邊框線與 tee junctions
 （`├┤┬┴┼`）、圓角（`╭─╮│╰─╯`）、pane 標題嵌入上邊框、
 最左／最右／底部螢幕邊無邊線（內容貼齊邊緣、省下那一欄／列
