@@ -594,7 +594,7 @@ MOD_MARKERS = {
     "example-compat": ["herdr-app style", "3 agent(s)", "[ Count (click me) ]"],
     "example-counter": ["counter", "0 click(s)", "[ reset ]"],
     "example-button": ["button", "clicked 0 time(s)", "[ Click me ]"],
-    "example-input": ["input", "click field", "filter\u2026", "[ Focus filter ]"],
+    "example-input": ["input", "click field", "filter\u2026", "message\u2026", "[ Focus filter ]"],
     "example-toggle": ["toggle", "state: OFF", "[ ] notifications"],
     # Badge slot in the status bar, left of the ≡ cluster
     # (refs #355): "○ ≡" proves icon + position.
