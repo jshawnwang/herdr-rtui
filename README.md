@@ -739,7 +739,26 @@ internal dividers, which stay the resize handle), the
 focused pane's border accent-colored and bold, unfocused panes
 dim. Hide the bars with `"show_tab_bar": false` /
 `"show_status_bar": false` in `settings.json` (or
-`--no-tab-bar` / `--no-status-bar`). It is user-configurable, not hard-coded: set
+`--no-tab-bar` / `--no-status-bar`).
+
+**Pinned tabs (tab = pin).** `prefix+Shift+p`, the pane-header
+`⚑` icon, or the `≡` menu pins the selected pane into its own
+tab labelled `⚑ machine·name` (ascii `*`), tinted by its
+machine/space identity; the `⚑` takes the status colour when
+the pane needs you (blocked amber, error/unavailable red).
+Pins persist in `settings.json` `pinned_tabs` (rtui extension)
+and restore as tabs on restart, across machines. Unpin =
+close the tab (`prefix+Shift+p` on it, or tab `×`); the
+terminal keeps running — killing a pane stays separate. If
+the machine is offline or the pane is gone, the pinned tab
+stays with an honest `⚑ machine·name — unavailable` state
+(pill reads `⚑ unavailable`, typing is not delivered to any
+fallback pane, draft kept) and reconnects by address when
+the pane returns; it is never silently dropped. This is a
+deliberate divergence from herdr-app: here a tab can be a
+pin. `pin_toggle` in keys.json remaps/disables it.
+
+It is user-configurable, not hard-coded: set
 `"border_style": "rounded" | "plain" | "heavy" | "double" | "none"`
 in `settings.json` or pass `--border-style <style>` (invalid
 values are reported in `--check` and fall back to rounded).

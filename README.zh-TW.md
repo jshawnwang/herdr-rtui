@@ -694,8 +694,24 @@ interior；邊框只屬於內部 divider，divider 仍是 resize handle）、
 聚焦 pane 的邊框 accent 色加粗、未聚焦 panes dim。
 用 `settings.json` 的 `"show_tab_bar": false` /
 `"show_status_bar": false`（或 `--no-tab-bar` /
-`--no-status-bar`）隱藏 bars。它可由使用者設定、不是
-寫死的：在 `settings.json` 設定
+`--no-status-bar`）隱藏 bars。
+
+**釘選分頁（tab = pin）。** `prefix+Shift+p`、pane 標題的
+`⚑` 圖示或 `≡` 選單，可把選取的 pane 釘成自己的分頁，
+標籤為 `⚑ machine·name`（ascii 為 `*`），以其
+machine/space identity 上色；pane 需要你時 `⚑` 改用狀態色
+（blocked 琥珀、error/unavailable 紅）。釘選保存在
+`settings.json` 的 `pinned_tabs`（rtui extension），重啟後
+還原成分頁，跨 machine 也一樣。取消釘選 = 關閉分頁
+（在該分頁按 `prefix+Shift+p` 或分頁 `×`）；terminal 繼續
+執行——kill pane 是另一件事。若 machine 離線或 pane 不在，
+釘選分頁會保留並誠實顯示 `⚑ machine·name — unavailable`
+（pill 顯示 `⚑ unavailable`，輸入不會送到任何 fallback
+pane，draft 保留），pane 回來時依 address 重新連上；
+永不默默丟棄。這是與 herdr-app 的刻意分歧：這裡分頁可以
+是 pin。keys.json 的 `pin_toggle` 可 remap/disable。
+
+它可由使用者設定、不是寫死的：在 `settings.json` 設定
 `"border_style": "rounded" | "plain" | "heavy" | "double" | "none"`
 或傳 `--border-style <style>`（無效值在 `--check` 報告並
 fallback 到 rounded）。邊框顏色來自 theme `colors`：
