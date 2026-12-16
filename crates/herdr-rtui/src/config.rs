@@ -616,7 +616,7 @@ pub const CORE_PREFIX_SPECS: &[&str] = &[
     "prefix+1", "prefix+2", "prefix+3", "prefix+4",
     "prefix+5", "prefix+6", "prefix+7", "prefix+8",
     "prefix+9", "prefix+x", "prefix+shift+x", "prefix+v",
-    "prefix+-", "prefix+i", "prefix+shift+r", "prefix+m",
+    "prefix+-", "prefix+shift+r", "prefix+m",
     "prefix+shift+l", "prefix+z", "prefix+shift+s",
     "prefix+r", "prefix+ctrl+r",
     "prefix+=",
@@ -699,11 +699,6 @@ pub fn builtin_prefix_action(
         "n" if !chord.shift => Some(Action::TabNext),
         "p" if !chord.shift => Some(Action::TabPrev),
         "x" => Some(Action::CloseTab),
-        // #49: the demo pane advertises Ctrl+B i (report issue)
-        // with every mod, so it must work built-in too — a mod
-        // or keys.json binding for prefix+i still wins (this is
-        // only consulted when nothing else binds the chord).
-        "i" if !chord.shift => Some(Action::ReportIssue),
         // #175: prefix+m opens the mod picker. Plain `m` in
         // the sidebar stays select-machine; only the prefix
         // sequence is claimed here.
@@ -4563,10 +4558,9 @@ mod tests {
         let (bound, notes) = Config::default().resolve_mod_hotkeys(&[
             ("prefix+tab".into(), "select_next".into()),
             ("prefix+n".into(), "select_next".into()),
-            ("prefix+i".into(), "report_open".into()),
         ]);
         assert!(bound.is_empty(), "{bound:?}");
-        assert_eq!(notes.iter().filter(|n| n.contains("shadowed by core")).count(), 3, "{notes:?}");
+        assert_eq!(notes.iter().filter(|n| n.contains("shadowed by core")).count(), 2, "{notes:?}");
         cfg.hotkeys_enabled = false;
         let (bound, _) = cfg.resolve_mod_hotkeys(&[("prefix+q".into(), "quit".into())]);
         assert!(bound.is_empty());
@@ -5091,7 +5085,6 @@ mod tests {
             ("prefix+v", Action::SplitVertical),
             ("prefix+minus", Action::SplitHorizontal),
             ("prefix+-", Action::SplitHorizontal),
-            ("prefix+i", Action::ReportIssue),
             ("prefix+m", Action::ModPicker),
             ("prefix+b", Action::ToggleSidebar),
             // #151: quit is built in, not legacy-mod-only.
