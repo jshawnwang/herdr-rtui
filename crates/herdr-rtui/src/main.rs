@@ -1646,6 +1646,14 @@ struct App {
     /// M1 chrome menu (refs #301): Some(selected row) while
     /// the ≡ menu is open (modal, like picker/help).
     menu: Option<usize>,
+    /// Fallback selection address seen when the active
+    /// pinned tab became unavailable (refs #402): the
+    /// selection index points at some other terminal
+    /// then, but that alone is not a switch away. Only
+    /// a later selection change (or an explicit sidebar
+    /// / needs-you pick of even that pane) leaves the
+    /// unavailable pin tab.
+    pin_fallback_address: Option<String>,
     /// Chrome symbol under the pointer (refs #301): hover
     /// highlight + status-bar hint. None = not hovering.
     hover_chrome: Option<ChromeKind>,
@@ -1697,6 +1705,7 @@ impl Default for App {
             help_scroll: 0,
             picker: None,
             menu: None,
+            pin_fallback_address: None,
             hover_chrome: None,
             pressed_chrome: None,
             badge: None,
@@ -2288,6 +2297,11 @@ impl App {
             }
         }
         self.clamp(snap.terminals.len());
+        self.pin_fallback_address = if self.pin_unavailable(snap).is_some() {
+            snap.terminals.get(self.selected).map(|t| t.address.clone())
+        } else {
+            None
+        };
     }
     /// Switch to tab `idx` (click / prefix+1..9). False if
     /// out of range or already active.
@@ -2370,16 +2384,24 @@ impl App {
     /// needs-you click) moves to the first non-pin tab
     /// with that pane selected, so the tab highlight
     /// follows the pane instead of staying on the old
-    /// pin (refs #402). Unavailable pin stays: selection
-    /// there is only the fallback index, not a switch.
+    /// pin (refs #402). An unavailable pin stays while
+    /// merely viewed (selection is only the fallback
+    /// index), but selecting another pane leaves it.
     fn sync_pin_tab_selection(&mut self, snap: &hc::Snapshot) -> bool {
+        self.leave_pin_tab(snap, false)
+    }
+    /// Explicit pick (sidebar terminal/space click,
+    /// needs-you jump): leave the pinned tab for the
+    /// picked pane even when it is the fallback
+    /// selection an unavailable pin was showing.
+    fn force_leave_pin_tab(&mut self, snap: &hc::Snapshot) -> bool {
+        self.leave_pin_tab(snap, true)
+    }
+    fn leave_pin_tab(&mut self, snap: &hc::Snapshot, force: bool) -> bool {
         let Some(pin) = self.tabs.get(self.active_tab).and_then(|t| t.pin.clone())
         else {
             return false;
         };
-        if self.pin_unavailable(snap).is_some() {
-            return false;
-        }
         let Some(addr) = snap
             .terminals
             .get(self.selected)
@@ -2388,7 +2410,25 @@ impl App {
             return false;
         };
         if addr == pin.address {
+            self.pin_fallback_address = None;
             return false;
+        }
+        if self.pin_unavailable(snap).is_some() && !force {
+            // Opening/viewing an unavailable pin: the
+            // selection index is only a fallback. Stay
+            // until the selection actually changes from
+            // the baseline seen on landing here; a
+            // refresh reordering terminals must not
+            // bounce the user off the pin (refresh keeps
+            // the fallback address, see refresh_all).
+            match &self.pin_fallback_address {
+                None => {
+                    self.pin_fallback_address = Some(addr);
+                    return false;
+                }
+                Some(base) if *base == addr => return false,
+                Some(_) => {}
+            }
         }
         let focus = self.focus_pane;
         self.save_tab(snap);
@@ -2406,6 +2446,7 @@ impl App {
         }
         self.focus_pane = focus;
         self.sidebar_scroll = None;
+        self.pin_fallback_address = None;
         true
     }
     /// Pin/unpin toggle (prefix+Shift+p / menu).
@@ -7425,16 +7466,21 @@ fn draw_tab_bar(
                     .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled("\u{256e}", Style::default().fg(fill).bg(chrome)));
-        } else if let (Some(p), Some(tint)) = (&pin, pin_tint) {
+        } else if let Some(p) = &pin {
+            // Inactive pin is dim like any inactive tab:
+            // identity tint read as a second highlight
+            // after switching away (refs #402). Status
+            // colour only when it needs you / is gone.
             let fg = match snap.terminals.iter().find(|t| t.address == p.address) {
-                None => status_style(StatusKind::Error, cfg).fg.unwrap_or(tint),
+                None => status_style(StatusKind::Error, cfg).fg,
                 Some(t) => match status_kind(t.status.as_deref()) {
                     Some(k @ (StatusKind::Blocked | StatusKind::Error)) => {
-                        status_style(k, cfg).fg.unwrap_or(tint)
+                        status_style(k, cfg).fg
                     }
-                    _ => tint,
+                    _ => None,
                 },
-            };
+            }
+            .unwrap_or_else(|| color(&cfg.palette.dim));
             spans.push(Span::styled(
                 label.clone(),
                 Style::default().fg(fg).bg(chrome),
@@ -11093,7 +11139,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         .cloned()
                         .collect()
                 };
-                let selected_address = app.selected_address(&snap);
+                // Preserve the selected terminal across the
+                // re-snapshot even on an unavailable pin tab,
+                // where selected_address() is None (no typing
+                // target): the fallback index must not drift
+                // to another pane on reorder (refs #402).
+                let selected_address = app.selected_address(&snap).or_else(|| {
+                    snap.terminals.get(app.selected).map(|t| t.address.clone())
+                });
                 snap = args.snapshot_auto(&mut auto_launch_attempted);
                 if !snap.live {
                     for extra in demo_extra {
@@ -13654,6 +13707,7 @@ report_issue_effects(&args, &snap),
                             let dir = if key.code == KeyCode::Down { 1 } else { -1 };
                             if let Some(idx) = blocked_jump(&snap, app.selected, dir) {
                                 app.selected = idx;
+                                app.force_leave_pin_tab(&snap);
                                 app.focus_pane = FocusPane::Pane;
                                 refresh_output(&mut snap, app.selected);
                                 watcher.set_data(herdr_data(&snap, &app, &args));
@@ -14079,6 +14133,10 @@ report_issue_effects(&args, &snap),
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 KeyCode::Enter => {
+                                    // Explicit sidebar pick:
+                                    // leave an unavailable pin
+                                    // for this pane (refs #402).
+                                    app.force_leave_pin_tab(&snap);
                                     if app.focus(snap.terminals.len()) {
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                     }
@@ -14442,6 +14500,7 @@ report_issue_effects(&args, &snap),
                                         // mouse parity Alt+Down.
                                         if let Some(idx) = blocked_jump(&snap, app.selected, 1) {
                                             app.selected = idx;
+                                            app.force_leave_pin_tab(&snap);
                                             app.sidebar_scroll = None;
                                             app.focus_pane = FocusPane::Pane;
                                             refresh_output(&mut snap, app.selected);
@@ -14535,9 +14594,17 @@ report_issue_effects(&args, &snap),
                                     ) {
                                         app.focus_pane = pane;
                                         if let Some(hit) = hit {
+                                            let picked = matches!(
+                                                hit,
+                                                SidebarHit::Terminal(_)
+                                                    | SidebarHit::Space(_)
+                                            );
                                             let (msg, refresh) = sidebar_click(
                                                 &mut app, &snap, &args.cfg, hit,
                                             );
+                                            if picked {
+                                                app.force_leave_pin_tab(&snap);
+                                            }
                                             if refresh {
                                                 refresh_output(&mut snap, app.selected);
                                             }
@@ -16950,7 +17017,8 @@ mod tests {
     fn pin_highlight_follows_pane_short_inactive_no_flag() {
         // Refs #402: selecting a non-pin pane while on
         // the pinned tab moves active/highlight to main;
-        // inactive pin is short initials, identity tint,
+        // inactive pin is short initials, dim (no tint
+        // that reads as a second highlight),
         // no fill, no flag anywhere; hover names full.
         let mut a1 = entry("t1 claude", "t1");
         a1.cwd = Some("/work/alpha".into());
@@ -17015,7 +17083,12 @@ mod tests {
         assert_eq!(
             buf[(short_x, 0)].bg,
             color(&cfg.palette.chrome),
-            "inactive pin tint only, no active fill"
+            "inactive pin no active fill"
+        );
+        assert_eq!(
+            buf[(short_x, 0)].fg,
+            color(&cfg.palette.dim),
+            "inactive pin dim, not identity-tinted highlight"
         );
         let main_x = top[..top.find("main").unwrap()].chars().count() as u16;
         assert_ne!(buf[(main_x, 0)].bg, color(&cfg.palette.chrome), "main filled");
@@ -17072,12 +17145,31 @@ mod tests {
             app5.shown_space(&snap),
             Some(SpaceId::new("local", "empty"))
         );
-        // Unavailable pin: fallback selection is not a switch.
-        let gone = hc::Snapshot { terminals: vec![snap.terminals[1].clone()], ..snap.clone() };
-        assert!(app.switch_tab(1, &snap));
-        app.selected = 0;
-        assert!(!app.sync_pin_tab_selection(&gone));
+        // Unavailable pin: merely viewing it stays (the
+        // selection index is only a fallback), but
+        // selecting another pane leaves it — the #403
+        // early-return trapped the highlight there.
+        let mut c1 = entry("t3 shell", "t3");
+        c1.cwd = Some("/work/gamma".into());
+        let gone = hc::Snapshot {
+            terminals: vec![snap.terminals[1].clone(), c1],
+            ..snap.clone()
+        };
+        assert!(app.switch_tab(1, &gone));
+        assert!(app.pin_unavailable(&gone).is_some());
+        assert!(!app.sync_pin_tab_selection(&gone), "viewing stays");
         assert_eq!(app.active_tab, 1);
+        // j/k / sidebar / Alt jump to another pane: leave.
+        let fallback = gone.terminals[app.selected].address.clone();
+        app.selected = usize::from(app.selected == 0);
+        assert!(app.sync_pin_tab_selection(&gone), "selecting other leaves");
+        assert_eq!(app.active_tab, 0, "main active, pin not highlighted");
+        assert_ne!(gone.terminals[app.selected].address, fallback);
+        // Explicit pick of the fallback pane itself leaves too.
+        assert!(app.switch_tab(1, &gone));
+        assert!(!app.sync_pin_tab_selection(&gone), "viewing stays again");
+        assert!(app.force_leave_pin_tab(&gone), "explicit pick leaves");
+        assert_eq!(app.active_tab, 0);
     }
 
     #[test]
