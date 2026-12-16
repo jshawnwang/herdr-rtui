@@ -228,7 +228,7 @@ Paths follow the herdr pattern with Termux layout: `$HOME` is
 
 Small screen tips:
 
-- `"sidebar_width": 18` (clamped 16–60) and
+- `"sidebar_width": 16` (default 17, clamped 16–60) and
   `"border_style": "none"` in `~/.config/herdr-rtui/settings.json`
   give the mod/PTY pane more cells; rotate to landscape for
   table-heavy mods.
@@ -357,7 +357,9 @@ focused pane, and live `events.subscribe` updates.
 
 Layout, Zellij-style: a tab bar (top), one connected pane frame —
 left sidebar (machine -> spaces -> all panes, like herdr-app:
-`▾ local (5)` / `  ▾ herdr-rtui (2)` / `    ● claude` —
+`▾ local` / `  ▾ herdr-rtui` / `    ● claude`; folded
+rows keep their count (`▸ alpha (2)`, `▸ local (3)`),
+expanded rows drop it — they already list their panes —
 one icon per line, the fold marker on machine/space lines and
 the status icon on pane lines, color carrying machine/space
 identity and aggregate status; terminal rows are name-first —
@@ -365,7 +367,7 @@ detail drops before the name truncates, hash-like names
 shorten, and there is no `@machine` suffix because the
 hierarchy line above already names the machine. The local
 machine is synthesized and labelled `local` when hc lists no
-machines; empty machines still show with count 0; terminals
+machines; empty machines still show (folded count 0); terminals
 whose record names no machine group under local, and the same
 space name on two machines is two spaces) and the terminal pane (full main height; **no mod
 pane by default**, #195 — enabling a mod docks it in a new
@@ -539,11 +541,11 @@ for both, and herdr-app ignores keys it does not know.
 | `mod` (rtui extension) | Default mod: discovered mod name or a path; docked at startup by its manifest `place`/`size`. Without it (and without `--mod`) no mod pane shows; a merely discovered installed mod does not auto-open |
 | `session` (rtui extension) | hc session name |
 | `socket` (rtui extension) | hc socket path |
-| `sidebar_width` (rtui extension) | Sidebar width in cells (clamped 16–60 in settings, default 22; on screen also at most half the frame width); dragging the separator or `[` / `]` rewrites this key in the rtui-home settings.json (or the `--config` file), preserving other keys; under `--no-config` resize is session-only and the status bar says so |
+| `sidebar_width` (rtui extension) | Sidebar width in cells (clamped 16–60 in settings, default 17, was 22 — a saved value still wins, resize or remove it for the new default; on screen also at most half the frame width); dragging the separator or `[` / `]` rewrites this key in the rtui-home settings.json (or the `--config` file), preserving other keys; under `--no-config` resize is session-only and the status bar says so |
 | `mod_sizes` (rtui extension) | Per-mod dock size in cells, e.g. `{"braille-clock": 36}`: written by `{`/`}`/drag resize, wins over that mod's manifest `size` only. Manifest `size` over 100 is read as upstream pixels (~10px per cell) |
 | `main_split` (legacy, ignored) | Pre-#195 top-strip percent. `0` matches the new no-mod default; any saved value is reported ignored in `--check` and never reinterpreted as a dock size — remove it; dock sizes live in `mod_sizes` |
 | `border_style` (rtui extension) | Pane border lines, Zellij-style: `rounded` (default, `╭─╮│╰─╯`), `plain`, `heavy`, `double`, or `none`; CLI `--border-style` wins; invalid values are reported in `--check` and fall back to `rounded`. Title sits in the top border; focused pane is accent+bold, unfocused dim. Colors: `colors.border` / `colors.border_focus` (rtui extension token; focus defaults to `accent`) |
-| `icons` (rtui extension) | Chrome status symbols: `unicode` (default, `● ○ ! ✓ × ?`) or `ascii` (`* o ! + x ?`) for fonts without the shapes; CLI `--icons` wins; invalid values are reported in `--check` and fall back to `unicode`. Colors are semantic (green live/working/done, amber blocked, red error, dim idle/demo/unknown), shape always differs, never color alone, and the status word joins icon+color where there is room (sidebar rows, pane title, wide status bar) |
+| `icons` (rtui extension) | Chrome status symbols: `unicode` (default, `● ○ ! ✓ × ?`) or `ascii` (`* o ! + x ?`) for fonts without the shapes; CLI `--icons` wins; invalid values are reported in `--check` and fall back to `unicode`. Colors are semantic (green live/working/done, amber blocked, red error, dim idle/demo/unknown), shape always differs, never color alone, and the status word joins icon+color where there is room (sidebar rows only for working/blocked — live/idle/done/error/unknown are icon+color only there; pane title and wide status bar keep the word) |
 | `which_key` / `which_key_delay_ms` (rtui extension) | After pressing the prefix and pausing (default 800 ms), a which-key menu lists the next keys from your effective bindings (remaps/disables honored); press a key to run it, Esc cancels. Fast typists never see it. `which_key: false` disables |
 | `space_color` / `space_colors` (rtui extension) | Per-machine/space identity color: `space_color: "auto"` (default) gives each machine and each machine+space a deterministic hue from a curated palette (same machine/space, same color, every session; the same space name on two machines differs); `"off"` disables both. `space_colors: {"api": "#rrggbb"}` overrides per space name, `{"build-box/api": "#rrggbb"}` per machine+space (qualified wins). Applied to space name, active tab fill, focused border, mode pill, brand — hue only, geometry never moves; state symbols keep their state colors. CLI `--space-color auto\|off` wins; invalid values fall back to `auto` with a `--check` error |
 | `space_fold` (rtui extension) | Sidebar space folding: `"manual"` (default) folds only on marker/name click or `h`/`l`; `"accordion"` keeps only the active space expanded — switching space (`s`, click, `space.next`/`prev`/`select`) or moving selection into another space folds the rest. Fold state is session-only, never persisted; invalid values are reported in `--check` and fall back to `"manual"` (refs #311) |
@@ -586,7 +588,7 @@ Example (trimmed; the repo's `config.example.json` carries more keys):
   "mod": "legacy-hotkeys",
   "prefix": "ctrl+b",
   "session": "default",
-  "sidebar_width": 22,
+  "sidebar_width": 17,
   "border_style": "rounded",
   "padding": 0,
   "show_tab_bar": true,
@@ -787,9 +789,11 @@ error), dim `○` idle, green `✓` done, red `×` error,
 `?` unknown (shape differs too, never color alone; settings
 `"icons": "ascii"` / `--icons ascii` switches to `* o ! + x ?`
 for fonts without the shapes). The status word follows the
-symbol where it fits whole (sidebar row, pane title, and the
-status bar on wide terminals, where demo/stale is labelled
-instead of the terminal state); tight slots keep icon+color. Machines read `@ name (count)`: the
+symbol where it fits whole (sidebar row only for
+working/blocked, pane title, and the status bar on wide
+terminals, where demo/stale is labelled instead of the
+terminal state); tight slots and other sidebar states
+keep icon+color only. Machines read `@ name (count)`: the
 `@` is green when connected/local, amber when unreachable, dim
 when unknown, with a dim `(local)` suffix for the local machine;
 selecting one shows `state · N terminals` under it, and the

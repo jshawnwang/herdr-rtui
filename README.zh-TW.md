@@ -230,7 +230,7 @@ herdr-rtui --demo
 ```
 
 手機小螢幕：在 `~/.config/herdr-rtui/settings.json` 設定
-`"sidebar_width": 18`（或更低）與 `"border_style": "none"`
+`"sidebar_width": 16`（預設 17）與 `"border_style": "none"`
 可以多一點空間。觸控、OSC 52 複製、透過 SSH 連到 `hc`，
 請看使用者指南的 Termux 章節。
 
@@ -563,9 +563,14 @@ paste 防護吞掉送出 Enter、文字堆在同一行時的救援；
 Ctrl+C 中斷程式，有選取時複製優先）、
 Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。滑鼠點擊聚焦 pane；
 點擊側邊欄選取。側邊欄是階層結構——machine -> spaces -> 所有
-pane（`▾ local (5)` / `  ▾ herdr-rtui (2)` /
-`    ● claude`），每行一個圖示，顏色負責 machine/space
-身分與彙總狀態；hc 沒有列出 machine 時會合成 local machine，
+pane（`▾ local` / `  ▾ herdr-rtui` / `    ● claude`；
+摺疊列保留數量，如 `▸ alpha (2)`），每行一個圖示，顏色負責
+machine/space
+身分與彙總狀態。側邊欄 pane 列只為 working/blocked 保留狀態
+文字——live/idle/done/error/unknown 在側邊欄只有圖示+顏色
+（pane 標題／狀態列仍有文字）——側邊欄預設寬 17 格（原 22；
+已保存的 `sidebar_width` 仍優先，調整或移除它才用新預設）；
+hc 沒有列出 machine 時會合成 local machine，
 同名 space 在兩台 machine 上是兩個 space。點擊 `▾`/`▸` 標記
 （或在 Sidebar focus 按 `h`/`l`）摺疊／展開 machine 或
 space——其列隱藏、數量仍顯示、裡面有 pane 需要你時標記變

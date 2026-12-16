@@ -1596,7 +1596,7 @@ impl Default for Config {
             app_home: PathBuf::new(),
             rtui_home: PathBuf::new(),
             palette: Palette::default(),
-            sidebar_width: 22,
+            sidebar_width: 17,
             sidebar_visible: true,
             main_split: 0,
             main_split_explicit: false,
@@ -4310,7 +4310,7 @@ mod tests {
     fn padding_config_cli_and_default() {
         // Tight default: 0 padding, narrower sidebar.
         assert_eq!(Config::default().padding, 0);
-        assert_eq!(Config::default().sidebar_width, 22);
+        assert_eq!(Config::default().sidebar_width, 17);
         assert_eq!(Config::default().main_split, 0, "no mod pane by default (#195)");
         let app = tmp("pad-app");
         let rtui = tmp("pad-rtui");
@@ -4829,7 +4829,7 @@ mod tests {
         assert_eq!(cfg.main_split, 100, "legacy value clamped for reporting");
         write(&rtui.join("settings.json"), r#"{"sidebar_width":"wide"}"#);
         let cfg = Config::load(&over);
-        assert_eq!(cfg.sidebar_width, 22, "wrong type keeps default");
+        assert_eq!(cfg.sidebar_width, 17, "wrong type keeps default");
         assert!(
             cfg.report.errors.iter().any(|e| e.contains("sidebar_width")),
             "{:?}",

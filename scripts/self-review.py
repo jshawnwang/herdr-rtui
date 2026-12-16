@@ -361,8 +361,10 @@ def check_frame_nonsense(snap, label):
     # icon per line: machine/space lines carry only the
     # fold marker (no @, no aggregate status symbol),
     # pane lines only their status icon.
-    if "● claude working" in snap and "! codex blocked" in snap \
-            and "\u25be local (3)" in snap and "@ local" not in snap and "@ this machine" not in snap \
+    if "● claude" in snap and "! codex" in snap \
+            and "\u25be local" in snap and "local (3)" not in snap \
+            and "○ shell idle" not in snap \
+            and "@ local" not in snap and "@ this machine" not in snap \
             and "[working]" not in snap:
         report("PASS", f"frame/status-machines[{label}]",
                "status symbols + machine hierarchy row visible, names fit")
@@ -375,8 +377,8 @@ def check_frame_nonsense(snap, label):
     # before their panes, no separate machines section
     # below and no terminals section.
     order = [snap.find(x) for x in
-             ("\u25be local (3)", "\u25be herdr-rtui (2)",
-              "● claude", "! codex", "\u25be scratch (1)", "○ shell")]
+             ("\u25be local", "\u25be herdr-rtui",
+              "● claude", "! codex", "\u25be scratch", "○ shell")]
     if (all(i >= 0 for i in order) and order == sorted(order)
             and "machines —" not in snap
             and "— terminals" not in snap):
@@ -388,9 +390,9 @@ def check_frame_nonsense(snap, label):
 
     # Sidebar fold markers (refs #311/#349): expanded
     # machine and space rows show \u25be as their one icon.
-    if "\u25be local" in snap and "  \u25be herdr-rtui (2)" in snap:
+    if "\u25be local" in snap and "  \u25be herdr-rtui" in snap and "herdr-rtui (2)" not in snap:
         report("PASS", f"frame/space-fold-marker[{label}]",
-               "expanded machine/space show fold marker + count")
+               "expanded machine/space show fold marker, no count")
     else:
         report("FAIL", f"frame/space-fold-marker[{label}]",
                "machine/space fold marker missing from sidebar")

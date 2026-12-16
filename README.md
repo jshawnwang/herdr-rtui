@@ -236,7 +236,7 @@ sh scripts/install-termux.sh   # pkg rust+clang, build, install to $PREFIX/bin
 herdr-rtui --demo
 ```
 
-Small phone screen: set `"sidebar_width": 18` (or lower) and
+Small phone screen: set `"sidebar_width": 16` (default 17) and
 `"border_style": "none"` in `~/.config/herdr-rtui/settings.json`
 for more room. See the user guide's Termux section for touch,
 OSC 52 copy, and reaching `hc` over SSH.
@@ -591,8 +591,14 @@ submit Enter and lines piled onto one input line; Ctrl+C
 interrupts the program, copy wins with a selection),
 Ctrl+B q (`prefix+q`) quits; plain q does not. Mouse click focuses a pane; sidebar click selects.
 The sidebar is a hierarchy — machine -> spaces -> all panes
-(`▾ local (5)` / `  ▾ herdr-rtui (2)` / `    ● claude`),
-one icon per line with color carrying machine/space identity
+(`▾ local` / `  ▾ herdr-rtui` / `    ● claude`; folded
+rows keep their count, `▸ alpha (2)`), one icon per line
+with color carrying machine/space identity. Sidebar pane
+rows keep the status word only for working/blocked —
+live/idle/done/error/unknown are icon+color only there
+(pane title/status keep the word) — and the default
+sidebar is 17 cells wide (was 22; a saved `sidebar_width`
+still wins, resize or remove it for the new default)
 and aggregate status; the local machine is synthesized when
 hc lists none, and the same space name on two machines is two
 spaces. Click the `▾`/`▸` marker (or `h`/`l` in Sidebar
