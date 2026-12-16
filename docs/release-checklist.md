@@ -27,7 +27,16 @@
 
   Manual `release` run (default `full=false`) rebuilds and
   republishes one on demand. It is a prerelease, never
-  "Latest"; no npm, never all platforms for dev.
+  "Latest"; no npm, never all platforms for dev. No Android
+  APK for dev (refs #415): Android builds only on `v*` tags
+  (formal release) or manual dispatch
+  (`gh workflow run android.yml`, or Actions UI) when a phone
+  test is needed; a manual dispatch from `main` publishes the
+  APK to the `dev` prerelease as an explicit escape hatch,
+  and the next automatic dev publish removes it again.
+  Fuller tests are manual too:
+  `gh workflow run test.yml -f full=true` (cross-platform +
+  Android check), or the Actions UI equivalent.
 - Full, only when a human says ready: manual `test` run
   `full=true` (all platforms), manual `release` run
   `full=true` + tag (the next patch the dev builds were
