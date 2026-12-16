@@ -1690,6 +1690,8 @@ struct App {
     /// Chrome symbol under the pointer (refs #301): hover
     /// highlight + status-bar hint. None = not hovering.
     hover_chrome: Option<ChromeKind>,
+    /// Pointer cell for mod .hover()/.cursor_pointer().
+    pointer: Option<(u16, u16)>,
     /// Chrome symbol pressed but not yet released: fires
     /// only on same-target release, brighter while held.
     pressed_chrome: Option<ChromeKind>,
@@ -1747,6 +1749,7 @@ impl Default for App {
             pin_fallback_address: None,
             machine_switch: None,
             hover_chrome: None,
+            pointer: None,
             pressed_chrome: None,
             badge: None,
             prefix_pending: false,
@@ -10141,6 +10144,8 @@ fn draw(
         unfocused: color(&cfg.palette.border),
         padding: cfg.padding,
         ascii: cfg.icons == config::IconSet::Ascii,
+        pointer: app.pointer,
+        hover_bg: color(&cfg.palette.selection),
     };
     // Scroll indicator (refs #311): only the direction(s)
     // the wheel can still move, e.g. `machines \u{2193}` at
@@ -15862,9 +15867,11 @@ report_issue_effects(&args, &snap),
                         match mouse.kind {
                             MouseEventKind::Moved => {
                                 app.hover_chrome = Some(target.kind);
+                                app.pointer = Some((mouse.column, mouse.row));
                             }
                             MouseEventKind::Down(MouseButton::Left) => {
                                 app.hover_chrome = Some(target.kind);
+                                app.pointer = Some((mouse.column, mouse.row));
                                 app.pressed_chrome = Some(target.kind);
                                 selection = None;
                                 // Pane symbols focus their
@@ -15887,10 +15894,12 @@ report_issue_effects(&args, &snap),
                             }
                             MouseEventKind::Drag(MouseButton::Left) => {
                                 app.hover_chrome = Some(target.kind);
+                                app.pointer = Some((mouse.column, mouse.row));
                             }
                             MouseEventKind::Up(MouseButton::Left) => {
                                 let pressed = app.pressed_chrome.take();
                                 app.hover_chrome = Some(target.kind);
+                                app.pointer = Some((mouse.column, mouse.row));
                                 if pressed == Some(target.kind) {
                                     if target.enabled {
                                         chrome_execute!(target.kind);
@@ -16464,6 +16473,8 @@ report_issue_effects(&args, &snap),
                         // program was forwarded above.)
                         MouseEventKind::Moved => {
                             app.hover_chrome = None;
+                            app.pointer = Some((mouse.column, mouse.row));
+                            overlays.mouse_move(mouse.column, mouse.row);
                         }
                         // Wheel over the sidebar scrolls its
                         // rows (refs #311/#104): 3 lines per

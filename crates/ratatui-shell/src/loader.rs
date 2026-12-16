@@ -589,7 +589,23 @@ if (typeof globalThis.localStorage === "undefined") {
     // Known gpui methods with no cell equivalent: deliberate
     // no-ops (the converter lists them as approximated / not
     // supported). Handlers other than on_click are not called.
-    hover: () => {}, active: () => {}, focus: () => {},
+    // .hover(|s| ...): run the closure once on a style-only
+    // node, capture fg/bg/bold/dim/italic/underline/opacity
+    // (B1); host paints it while pointer is over the node.
+    // Closure errors / unsupported style methods swallow.
+    hover: (t, fn) => {
+      if (typeof fn !== "function") return;
+      const s = {};
+      try { fn(fluent(s)); } catch (_e) { /* style-only */ }
+      const h = {};
+      for (const k of ["fg", "bg", "bold", "dim", "italic",
+                       "underline", "opacity"])
+        if (s[k] !== undefined) h[k] = s[k];
+      t.hover = h;
+    },
+    // .cursor_pointer(): C2 hover-highlight affordance.
+    cursor_pointer: (t) => { t.cursor_pointer = true; },
+    active: () => {}, focus: () => {},
     on_mouse_down: () => {}, on_mouse_up: () => {},
     on_mouse_down_out: () => {}, on_mouse_move: () => {},
     on_key_down: () => {}, on_key_up: () => {},
@@ -6641,7 +6657,10 @@ export default class M extends View {
         )
         .unwrap();
         assert_eq!(n.children[0].text.as_deref(), Some("still here"));
-        assert_eq!(n.bg, None, "hover style is not applied");
+        assert_eq!(n.bg, None, "hover not resting bg");
+        assert_eq!(n.hover.as_ref().and_then(|h| h.bg.as_deref()),
+            Some("#ffffff"), "hover closure captured");
+        assert!(n.cursor_pointer, "cursor_pointer captured");
     }
 
     #[cfg(feature = "quickjs")]

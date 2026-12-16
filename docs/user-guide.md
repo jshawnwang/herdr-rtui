@@ -1346,7 +1346,10 @@ Visual approximations: `.rounded*()` draws ╭╮╰╯ border corners
 border; flush-shared corners stay frame junctions;
 heavy/double host styles keep their glyphs),
 `.opacity(x)` blends fg toward bg/backdrop with a dim fallback
-and multiplies down the subtree.
+and multiplies down the subtree, `.hover(|s| ...)` captures
+the style closure and paints it pointer-over (innermost
+wins), `.cursor_pointer()` paints the host hover highlight
+pointer-over (no OS cursor shape in cells).
 
 Tested against the real thing: all 24 mods shipped in herdr-app's
 `defaults/mods/` load and snapshot in rtui — see
@@ -1367,8 +1370,8 @@ suggested replacement where one exists:
 - **Supported** — works as-is
 - **Converted** — rewritten (gpui imports → `"ratatui-shell"`)
 - **Approximated** — pixel→cell styles, synthesized agents/spaces, …
-- **Not supported** — no rtui equivalent (`.rounded()`, `.hover()`,
-  …)
+- **Not supported** — no rtui equivalent (`.shadow_lg()`,
+  `.on_mouse_down()`, …)
 
 Nothing is silently dropped: unsupported chain links are removed and
 unsupported statements commented out, both marked `TODO(convert-mod)`,
@@ -1601,8 +1604,8 @@ Numbered walkthroughs for each feature above. Demo mode needs no
 ### #5 Compat
 1. Run `herdr-rtui --demo --mod mods/example-compat/mod.js` — a
    herdr-app-style `View` + fluent chains mod, in cells.
-2. Point `--mod` at a herdr-app mod; GPU-only calls (hover, rounded)
-   degrade as no-ops, unsupported host APIs (`run`,
+2. Point `--mod` at a herdr-app mod; GPU-only calls (shadows)
+   degrade as no-ops, hover/rounded/opacity approximate in cells, unsupported host APIs (`run`,
    `child_process`) throw a clear error instead of crashing;
    `exec()` runs in the live TUI and rejects in demo.
 

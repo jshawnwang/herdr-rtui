@@ -146,6 +146,37 @@ pub struct UiNode {
     /// Multiplies down the subtree at render.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f32>,
+    /// gpui `.hover(|s| ...)` approximation: style-only
+    /// closure captured at load, applied while the pointer
+    /// is over this node's rendered area (innermost wins).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hover: Option<HoverStyle>,
+    /// gpui `.cursor_pointer()` approximation (C2): no OS
+    /// cursor shape in cells, so pointer-over paints the
+    /// host hover highlight (colour marks clickable, #301).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cursor_pointer: bool,
+}
+
+/// Style captured from a `.hover(|s| ...)` closure (B1 full
+/// style: fg/bg/bold/dim/italic/underline/opacity;
+/// `border_color` maps to fg like the resting style).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct HoverStyle {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bold: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub dim: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub italic: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub underline: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
 }
 
 /// One shape in a `canvas` node (rtui extension, not a GPUI API;
@@ -511,6 +542,8 @@ impl UiNode {
             soft_wrap: None,
             rounded_corners: None,
             opacity: None,
+            hover: None,
+            cursor_pointer: false,
         }
     }
     fn container(kind: &str, children: Vec<UiNode>) -> Self {
@@ -544,6 +577,8 @@ impl UiNode {
             soft_wrap: None,
             rounded_corners: None,
             opacity: None,
+            hover: None,
+            cursor_pointer: false,
         }
     }
     pub fn title(mut self, t: impl Into<String>) -> Self {
@@ -669,6 +704,8 @@ impl UiNode {
             };
             check(&node.kind)?;
             for s in [&node.text, &node.title, &node.on_click, &node.terminal, &node.fg, &node.bg, &node.input_id, &node.placeholder]
+                .into_iter()
+                .chain(node.hover.iter().flat_map(|h| [&h.fg, &h.bg]))
                 .into_iter()
                 .flatten()
             {

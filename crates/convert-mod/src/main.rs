@@ -273,10 +273,11 @@ const APPROX_METHODS: &[(&str, &str)] = &[
     ("role", "ignored; no a11y tree in cells"),
     ("rounded", "╭╮╰╯ border corners; borderless unchanged"),
     ("opacity", "fg blend toward bg/backdrop, dim fallback"),
+    ("hover", "style closure captured, painted pointer-over"),
+    ("cursor_pointer", "hover highlight affordance in cells"),
 ];
 /// Methods with no cell equivalent. Removed/commented in output.
 const UNSUPPORTED_METHODS: &[(&str, &str)] = &[
-    ("hover", "no hover state in cells; style the resting state"),
     ("active", "no active state in cells"),
     ("on_mouse_down", "only on_click is dispatched; use on_click"),
     ("on_mouse_up", "only on_click is dispatched; use on_click"),
@@ -287,7 +288,6 @@ const UNSUPPORTED_METHODS: &[(&str, &str)] = &[
     ("on_scroll_wheel", "no scroll events; use pty_pane scroll"),
     ("on_hover", "no hover events in cells"),
     ("tooltip", "no tooltips in cells; put text inline"),
-    ("cursor_pointer", "terminal cursor is not styled"),
     ("shadow", "no shadows in cells"),
     ("shadow_sm", "no shadows in cells"),
     ("shadow_md", "no shadows in cells"),
@@ -2017,7 +2017,7 @@ export default class M extends View {\n\
     return v_flex().p(16).gap(12).bg(theme().background)\n\
       .child(div().font_semibold().child(\"agents: \" + agents().length))\n\
       .child(image(\"icons/x.svg\").w(18).h(18))\n\
-      .child(Button.new(\"go\").rounded(6).cursor_pointer()\n\
+      .child(Button.new(\"go\").rounded(6).cursor_pointer().shadow_lg()\n\
         .hover((s) => s.bg(\"#ffffff\"))\n\
         .on_click(async (_e, cx) => {\n\
           await exec(\"ls\", []);\n\
@@ -2035,7 +2035,7 @@ export default class M extends View {\n\
         assert!(r.count(Category::Supported) > 0, "{}", r.render_text("f"));
         assert!(r.count(Category::Converted) >= 2, "gpui imports");
         assert!(r.count(Category::Approximated) > 0, "styles/agents");
-        assert!(r.count(Category::NotSupported) >= 2, "hover/cursor");
+        assert!(r.count(Category::NotSupported) >= 1, "shadow");
         let text = r.render_text("fixture.js");
         for heading in ["Supported", "Converted", "Approximated", "Not supported"] {
             assert!(text.contains(heading), "{text}");
@@ -2054,7 +2054,8 @@ export default class M extends View {\n\
         assert!(conv.output.contains("TODO(convert-mod)"), "{}", conv.output);
         // Unsupported statements commented, not silently dropped.
         assert!(conv.output.contains(".rounded(6)"), "rounded kept approximated: {}", conv.output);
-        assert!(conv.output.contains("TODO(convert-mod): .hover()"), "{}", conv.output);
+        assert!(conv.output.contains(".hover((s) => s.bg"), "hover kept approximated: {}", conv.output);
+        assert!(conv.output.contains(".cursor_pointer()"), "cursor kept: {}", conv.output);
         // exec is Approximated since #353: the call survives
         // conversion unmarked (live TUI runs it; demo rejects).
         assert!(conv.output.contains("await exec(\"ls\", []);"), "{}", conv.output);
@@ -2154,8 +2155,8 @@ export default class M extends View {\n\
             "{}", conv.output);
         // Removed code is preserved inside the TODO comment.
         assert!(conv.output.contains(".rounded(5)"), "rounded kept: {}", conv.output);
-        assert!(conv.output.contains("TODO(convert-mod): .hover()"),
-            "{}", conv.output);
+        assert!(conv.output.contains(".hover((s) => s.opacity(0.88))"),
+            "hover kept: {}", conv.output);
         assert!(conv.output.contains("(void 0 /* TODO(convert-mod): run()"),
             "{}", conv.output);
     }
@@ -2239,8 +2240,7 @@ export default class M extends View {\n\
         let src = "export default div().hover(\"a\\\")b\").child(\"ok\");\n";
         let conv = convert(src, "esc.js");
         assert!(conv.output.contains(".child(\"ok\");"), "{}", conv.output);
-        assert!(conv.output.contains("TODO(convert-mod): .hover()"),
-            "{}", conv.output);
+        assert!(conv.output.contains(".hover("), "hover kept: {}", conv.output);
     }
 
     #[test]

@@ -76,6 +76,11 @@ pub struct PaneStyle {
     /// ASCII-only glyphs (`icons: ascii`): the mod `input`
     /// edge is `|` instead of `▎` (#413).
     pub ascii: bool,
+    /// Pointer cell for mod `.hover()` / `.cursor_pointer()`
+    /// painting; None = no pointer known (snapshot/demo).
+    pub pointer: Option<(u16, u16)>,
+    /// Host hover highlight bg (C2 cursor_pointer affordance).
+    pub hover_bg: Color,
 }
 
 impl Default for PaneStyle {
@@ -86,6 +91,8 @@ impl Default for PaneStyle {
             unfocused: Color::DarkGray,
             padding: 0,
             ascii: false,
+            pointer: None,
+            hover_bg: Color::Rgb(0x26, 0x32, 0x4d),
         }
     }
 }
@@ -1012,6 +1019,54 @@ fn render_canvas(frame: &mut Frame, area: Rect, node: &UiNode) {
     frame.render_widget(widget, area);
 }
 
+/// One hover region collected during render; painted after
+/// the tree (depth ascending, innermost wins).
+struct HoverPaint { rect: Rect, style: Style, depth: usize }
+
+fn hover_style(node: &UiNode, pane: &PaneStyle, opacity: f32) -> Option<Style> {
+    if node.hover.is_none() && !node.cursor_pointer { return None; }
+    let mut style = Style::default();
+    if let Some(h) = &node.hover {
+        let o = (opacity * h.opacity.unwrap_or(1.0)).clamp(0.0, 1.0);
+        let fg = h.fg.as_deref().and_then(hex_rgb);
+        let bg = h.bg.as_deref().and_then(hex_rgb);
+        if o < 1.0 {
+            match fg {
+                Some(f) => style = style.fg(blend(bg.unwrap_or((0,0,0)), f, o)),
+                None => style = style.add_modifier(Modifier::DIM),
+            }
+            if let Some(b) = bg { style = style.bg(blend((0,0,0), b, o)); }
+        } else {
+            if let Some((r,g,b)) = fg { style = style.fg(Color::Rgb(r,g,b)); }
+            if let Some((r,g,b)) = bg { style = style.bg(Color::Rgb(r,g,b)); }
+        }
+        if h.bold { style = style.add_modifier(Modifier::BOLD); }
+        if h.dim { style = style.add_modifier(Modifier::DIM); }
+        if h.italic { style = style.add_modifier(Modifier::ITALIC); }
+        if h.underline { style = style.add_modifier(Modifier::UNDERLINED); }
+        if bg.is_none() && node.cursor_pointer {
+            style = style.bg(pane.hover_bg);
+        }
+    } else {
+        style = style.bg(pane.hover_bg);
+    }
+    Some(style)
+}
+
+fn paint_hovers(frame: &mut Frame, mut paints: Vec<HoverPaint>) {
+    paints.sort_by_key(|h| h.depth);
+    let buf = frame.buffer_mut();
+    let bounds = buf.area;
+    for h in paints {
+        let rect = h.rect.intersection(bounds);
+        for y in rect.y..rect.y + rect.height {
+            for x in rect.x..rect.x + rect.width {
+                buf[(x, y)].set_style(h.style);
+            }
+        }
+    }
+}
+
 pub fn render(frame: &mut Frame, area: Rect, node: &UiNode) {
     render_with_hitboxes(frame, area, node, &mut Vec::new());
 }
@@ -1034,8 +1089,10 @@ pub fn render_styled(
     hitboxes: &mut Vec<Hitbox>,
     pane: &PaneStyle,
 ) {
-    render_node(frame, area, node, hitboxes, pane, Flush::default(), area, Borders::NONE, 0, 1.0);
+    let mut paints = Vec::new();
+    render_node(frame, area, node, hitboxes, pane, Flush::default(), area, Borders::NONE, 0, 1.0, &mut paints);
     merge_border_junctions(frame.buffer_mut(), area);
+    paint_hovers(frame, paints);
 }
 
 /// Like [`render_styled`], but `inner` is the content area of an
@@ -1079,8 +1136,10 @@ pub fn render_styled_in_frame_edges(
         right: frame_borders.contains(Borders::RIGHT),
     };
     let outer_missing = (Borders::LEFT | Borders::RIGHT) - frame_borders;
-    render_node(frame, inner, node, hitboxes, pane, flush, frame_area, outer_missing, 0, 1.0);
+    let mut paints = Vec::new();
+    render_node(frame, inner, node, hitboxes, pane, flush, frame_area, outer_missing, 0, 1.0, &mut paints);
     merge_border_junctions(frame.buffer_mut(), frame_area);
+    paint_hovers(frame, paints);
 }
 
 /// Border sides for a bordered node at `rect`: all sides,
@@ -1140,8 +1199,20 @@ fn render_node(
     outer_missing: Borders,
     depth: usize,
     opacity: f32,
+    paints: &mut Vec<HoverPaint>,
 ) {
     let opacity = (opacity * node.opacity.unwrap_or(1.0)).clamp(0.0, 1.0);
+    if let Some((px, py)) = pane.pointer {
+        let rect = if node.kind == "button" {
+            Rect { height: 1, ..area }
+        } else { area };
+        if px >= rect.x && px < rect.x + rect.width
+            && py >= rect.y && py < rect.y + rect.height {
+            if let Some(style) = hover_style(node, pane, opacity) {
+                paints.push(HoverPaint { rect, style, depth });
+            }
+        }
+    }
     // Defence in depth (#82): trees are validated at entry,
     // but a programmatically built deep tree must not
     // stack-overflow render either.
@@ -1156,8 +1227,8 @@ fn render_node(
         return;
     }
     match node.kind.as_str() {
-        "v_flex" => flex(frame, area, node, Direction::Vertical, hitboxes, pane, flush, limit, outer_missing, depth, opacity),
-        "h_flex" => flex(frame, area, node, Direction::Horizontal, hitboxes, pane, flush, limit, outer_missing, depth, opacity),
+        "v_flex" => flex(frame, area, node, Direction::Vertical, hitboxes, pane, flush, limit, outer_missing, depth, opacity, paints),
+        "h_flex" => flex(frame, area, node, Direction::Horizontal, hitboxes, pane, flush, limit, outer_missing, depth, opacity, paints),
         "div" => {
             let (inner, child_flush) = if node.title.is_some() || node.padding > 0 {
                 let bordered = is_bordered(node, pane);
@@ -1200,7 +1271,7 @@ fn render_node(
                 }
                 (area, flush)
             };
-            flex(frame, inner, node, Direction::Vertical, hitboxes, pane, child_flush, limit, outer_missing, depth, opacity);
+            flex(frame, inner, node, Direction::Vertical, hitboxes, pane, child_flush, limit, outer_missing, depth, opacity, paints);
         }
         "text" | "paragraph" | "svg" => {
             frame.render_widget(
@@ -1506,6 +1577,7 @@ fn flex(
     outer_missing: Borders,
     depth: usize,
     opacity: f32,
+    paints: &mut Vec<HoverPaint>,
 ) {
     if node.children.is_empty() {
         if let Some(t) = &node.text {
@@ -1615,7 +1687,7 @@ fn flex(
         }
         chunk.width = chunk.width.min(area.x + area.width - chunk.x);
         chunk.height = chunk.height.min(area.y + area.height - chunk.y);
-        render_node(frame, chunk, child, hitboxes, pane, child_flush, limit, outer_missing, depth + 1, opacity);
+        render_node(frame, chunk, child, hitboxes, pane, child_flush, limit, outer_missing, depth + 1, opacity, paints);
     }
 }
 
@@ -1721,6 +1793,52 @@ mod tests {
         term.draw(|f| render(f, f.area(), &plain)).unwrap();
         assert!(term.backend().buffer()[(0, 0)]
             .modifier.contains(Modifier::DIM), "dim fallback");
+    }
+
+    #[test]
+    fn hover_and_cursor_pointer_paint_pointer_over() {
+        // Outer hover bg red, inner button hover bg green +
+        // bold fg; cursor_pointer-only row gets host hover_bg.
+        let mut btn = button("Go");
+        btn.hover = Some(crate::HoverStyle {
+            bg: Some("#00ff00".into()),
+            fg: Some("#0000ff".into()),
+            bold: true,
+            ..Default::default()
+        });
+        let mut cur = text("cur");
+        cur.cursor_pointer = true;
+        let mut tree = v_flex(vec![btn, cur, text("plain")]);
+        tree.hover = Some(crate::HoverStyle {
+            bg: Some("#ff0000".into()),
+            ..Default::default()
+        });
+        let draw = |pointer| {
+            let pane = PaneStyle { pointer, ..Default::default() };
+            let mut term = Terminal::new(TestBackend::new(20, 4)).unwrap();
+            let mut hb = Vec::new();
+            term.draw(|f| render_styled(f, f.area(), &tree, &mut hb, &pane)).unwrap();
+            term
+        };
+        // No pointer: resting, no hover paint.
+        let term = draw(None);
+        assert_ne!(term.backend().buffer()[(0, 0)].bg, Color::Rgb(0, 255, 0));
+        // Pointer over button: innermost (green/blue/bold) wins
+        // over outer red; other rows unpainted... outer covers
+        // whole area, so plain row is red, cursor row green?
+        // cursor row is inside outer too: depth wins there.
+        let term = draw(Some((1, 0)));
+        let cell = &term.backend().buffer()[(1, 0)];
+        assert_eq!(cell.bg, Color::Rgb(0, 255, 0), "inner hover bg");
+        assert_eq!(cell.fg, Color::Rgb(0, 0, 255), "inner hover fg");
+        assert!(cell.modifier.contains(Modifier::BOLD));
+        // Pointer over cursor_pointer row: host hover_bg.
+        let term = draw(Some((0, 1)));
+        assert_eq!(term.backend().buffer()[(0, 1)].bg,
+            Color::Rgb(0x26, 0x32, 0x4d), "cursor affordance");
+        // Pointer over plain row: outer hover only.
+        let term = draw(Some((0, 2)));
+        assert_eq!(term.backend().buffer()[(0, 2)].bg, Color::Rgb(255, 0, 0));
     }
 
     fn buffer_text(term: &Terminal<TestBackend>) -> String {
