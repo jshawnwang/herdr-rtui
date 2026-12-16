@@ -408,8 +408,8 @@ are bold, `text_size` ≤ 11 and light weights are dim;
 (`items_*` / `justify_*`), margins, min/max sizes are ignored.
 
 Unknown style methods are no-ops returning the element (Proxy),
-so a herdr-app mod degrades instead of crashing — hover, cursor,
-rounded corners, shadows, absolute positioning, mouse-move /
+so a herdr-app mod degrades instead of crashing — shadows,
+absolute positioning, mouse-move /
 key / scroll handlers are all in that bucket. That silence is
 exactly what `convert-mod` exists to audit (below).
 
@@ -459,7 +459,10 @@ supported subset; `run("refresh")` is an rtui extension.
 Visual approximations: `.rounded*()` draws ╭╮╰╯ border corners
 (per-corner variants; borderless cards unchanged, no invented
 border; flush-shared corners stay frame junctions), `.opacity(x)` blends fg toward bg/backdrop with a dim
-fallback and multiplies down the subtree.
+fallback and multiplies down the subtree, `.hover(|s| ...)`
+captures the style closure and paints it pointer-over
+(innermost wins), `.cursor_pointer()` paints the host hover
+highlight pointer-over (no OS cursor shape in cells).
 Mods are trusted code, not sandboxed — same as upstream.
 `herdr.worktree(action, params, {timeoutMs})` is the same
 shape for worker worktrees — `create` / `list` / `remove` /
