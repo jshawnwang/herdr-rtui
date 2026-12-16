@@ -185,7 +185,8 @@ def check_demo_labelled(binary, outdir):
         "wisp.invalid", "login needed", "failed ·",
         "UNVERIFIED until tested", 'id="ts-auth-url"',
         "could not reach the Tailscale control plane",
-        "approval seen, waiting for live node", "shell ready \\u00b7 unkernel",
+        "approval seen, waiting for live node",
+        "TS_WHOIS_PORT=7421", "allow_devices works", "shell ready \\u00b7 unkernel",
     ) if n not in try_html]
     if "localStorage.setItem('kw.tailscale'" in try_html or \
             "indexedDB" in try_html.split("ts-join")[1].split("</fieldset>")[0].replace(
