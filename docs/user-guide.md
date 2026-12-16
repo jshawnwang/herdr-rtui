@@ -1172,7 +1172,8 @@ from `"herdr"`; host actions: `quit`, `refresh`, `select_next`,
 name is a mod
 action (reported in the status bar if the mod registered no handler).
 
-Text fields in mods (`InputState` / `Input`, refs #413):
+Text fields in mods (`InputState` / `Input` single-line,
+`TextareaState` / `Textarea` multiline, refs #413):
 click a field to focus it — opening a mod never steals
 typing from the pane. While a field has keyboard, Tab /
 Shift+Tab cycle fields in render order, Esc returns
@@ -1205,10 +1206,18 @@ never sets them); `set_masked(true)` renders bullets;
 methods are accepted but not rendered (no number-input or
 token content in cells); `paste_other` never fires (no
 clipboard image); unknown event names throw, like
-upstream. Limits: Textarea is still a single-line alias
-(multiline is slice 2), no mouse text selection / undo /
-autocomplete. Android IME/composer and herdr-app GUI are
-UNVERIFIED.
+upstream. Textarea: `TextareaState.new({ placeholder,
+rows: 4 })`, Enter inserts a newline, Ctrl+Enter submits
+(Alt+Enter fallback; legacy terminals send Ctrl+J, also
+accepted), soft wrap with fixed rows and scroll following
+the cursor, Up/Down move by logical line (soft-wrapped
+visual rows are render-only), Home/End and Ctrl+A/E/U/K
+are line-wise, bracketed paste keeps newlines (tabs fold
+to two spaces); `set_rows` / `set_soft_wrap` /
+`set_auto_grow(min, max)` match upstream; status hint
+shows `Esc pane·^Enter submit`. Limits: no mouse text
+selection / undo / autocomplete / Editor. Android
+IME/composer and herdr-app GUI are UNVERIFIED.
 
 Files + diff, in-app: `--mod mods/files-diff/mod.js` browses
 the selected terminal's working directory — click a file or
