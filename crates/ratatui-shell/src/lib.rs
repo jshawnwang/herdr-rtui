@@ -414,6 +414,15 @@ pub struct HerdrData {
     /// panel config and the host LLM config never split-brain.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub herdr_cm_config: String,
+    /// The user's home directory (`herdr.home()`, upstream
+    /// shape). Host-supplied real value in every mode —
+    /// live, demo, --check and --snapshot alike: it is pure
+    /// information with no side effect, so it is never faked
+    /// or blanked (a mod that displays it in a snapshot will
+    /// show the real path). Empty only when a test/host did
+    /// not supply one; the binary always does ("/" fallback).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub home: String,
     /// Configured legacy prefix chord, describe form (`ctrl+b`;
     /// `herdr.settings().prefix`). Empty when the host did not
     /// supply one.

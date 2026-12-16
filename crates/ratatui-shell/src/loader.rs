@@ -1559,7 +1559,10 @@ globalThis.herdr = (() => {
       throw new Error("herdr.run(" + String(name)
         + ") is not supported in herdr-rtui (platform rtui)");
     },
-    home: () => "",
+    // Upstream home(): the user's home directory, host-
+    // supplied (d.home). Real in demo/check/snapshot too —
+    // pure info, never silently faked as "".
+    home: () => String(d.home ?? ""),
     // Host-resolved herdr-cm config path (same file host
     // llmComplete reads); "" when host did not supply one.
     herdrCmConfig: () => String(d.herdr_cm_config ?? ""),
@@ -4894,6 +4897,27 @@ mod tests {
             crate::HostEffect::HandoverState("error".into()),
         ]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn home_returns_host_supplied_user_home() {
+        // Upstream home(): real user home, also in demo data
+        // (pure info, never the old "" stub).
+        let data = HerdrData {
+            live: false,
+            source: "demo data (test)".into(),
+            home: "/home/example".into(),
+            ..Default::default()
+        };
+        let n = parse_mod_source_with(
+            "import { home } from \"herdr\";\n\
+             import { text } from \"ratatui-shell\";\n\
+             export default () => text(home());",
+            &data,
+        )
+        .unwrap();
+        assert_eq!(n.text.as_deref(), Some("/home/example"));
     }
 
     #[cfg(feature = "quickjs")]
