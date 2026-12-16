@@ -827,7 +827,7 @@
   },
   "herdr.commands": {
    "class": "approximated",
-   "note": "stub: always []"
+   "note": "lists supported run subset with args (refs #424); about text generic"
   },
   "herdr.exec": {
    "class": "approximated",
@@ -942,8 +942,8 @@
    "note": "guarded read under workdir/config roots, 64KiB cap vs upstream 1MiB; options.on ignored/rejected path"
   },
   "herdr.run": {
-   "class": "unsupported",
-   "note": "only run(\"refresh\") works; app commands throw (top shipped-mod usage)"
+   "class": "approximated",
+   "note": "37/82 upstream commands mapped (same/approx per docs/mod-compat.md run table, refs #424); known arg validation sync throw, dispatch async toast on failure; unsupported/unknown honest toast; refresh is rtui extension"
   },
   "herdr.sendFeedback": {
    "class": "unsupported",
