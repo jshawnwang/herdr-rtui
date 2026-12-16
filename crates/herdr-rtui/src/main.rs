@@ -8191,6 +8191,61 @@ fn reload_label(reloads: u64, icons: config::IconSet) -> String {
     }
 }
 
+/// Status detail segment. Normal earns no cells (space is
+/// expensive): live hc connected + socket path, `events:
+/// live`, and `↻0` are the expected state, so none of them
+/// show. Only what needs attention stays — last-action
+/// feedback, demo reason + remedy, mod error/warning,
+/// events connecting/reconnecting, reloads once > 0, timers.
+/// `--check` still prints the full source incl. socket.
+#[allow(clippy::too_many_arguments)]
+fn status_detail(
+    live: bool,
+    hc_missing: bool,
+    source: &str,
+    events_label: &str,
+    reloads: u64,
+    icons: config::IconSet,
+    last_action: Option<&str>,
+    mod_note: Option<String>,
+    timers: usize,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    // Last action leads: feedback for the key just pressed,
+    // ahead of standing explanations, so truncation eats
+    // the explanation before the feedback.
+    if let Some(action) = last_action {
+        parts.push(action.to_string());
+    }
+    if hc_missing {
+        parts.push("demo, no shell: install hc / set hc_path".into());
+    }
+    if let Some(note) = mod_note {
+        parts.push(note);
+    }
+    // Demo source below already says demo + reason;
+    // `events: demo` would restate it.
+    if events_label != "events: live" && events_label != "events: demo" {
+        parts.push(events_label.to_string());
+    }
+    if reloads > 0 {
+        parts.push(reload_label(reloads, icons));
+    }
+    if !live {
+        // Full demo source, incl. reason — never a bare
+        // unexplained "demo data".
+        parts.push(source.to_string());
+    }
+    if timers > 0 {
+        parts.push(format!("timers {timers}"));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("\u{2502}{}", parts.join("\u{00b7}"))
+    }
+}
+
 /// Esc/unfocus feedback: name the zoom exit too, like Tab.
 fn unfocus_feedback(was_zoomed: bool, zoom_off: bool) -> String {
     if was_zoomed && zoom_off {
@@ -9631,43 +9686,27 @@ fn draw(
             Some(t) => format!(" {}\u{00b7}{}", t.label, t.hint),
             None => hints,
         };
-        let timers = if layout.mod_shown() && watcher.timer_count() > 0 {
-            format!("·timers {}", watcher.timer_count())
-        } else {
-            String::new()
-        };
-        // Full source, incl. demo reason + remedy — never a
-        // bare unexplained "demo data".
-        let source = snap.source.as_str();
-        // Last action leads the detail: it is the feedback
-        // for the key just pressed, ahead of the standing
-        // demo/source explanation, so truncation eats the
-        // explanation before the feedback.
         // Compact detail: │ and · carry no padding spaces;
-        // the freed cells go to the detail itself.
-        let detail = format!(
-            "│{}{}{}{}·{}·{}{}",
-            last_action.map(|a| format!("{a}·")).unwrap_or_default(),
-            if snap.hc_missing {
-                "demo, no shell: install hc / set hc_path·"
-            } else {
-                ""
-            },
+        // normal connected state earns no cells at all
+        // (see status_detail).
+        let detail = status_detail(
+            snap.live,
+            snap.hc_missing,
+            &snap.source,
+            events_label,
+            watcher.reloads,
+            cfg.icons,
+            last_action,
             watcher
                 .last_error
                 .as_ref()
-                .map(|e| format!("mod error: {e}·"))
-                .unwrap_or_else(|| {
-                    watcher
-                        .adapter_warnings
-                        .first()
-                        .map(|w| format!("{w}·"))
-                        .unwrap_or_default()
-                }),
-            events_label,
-            reload_label(watcher.reloads, cfg.icons),
-            source,
-            timers,
+                .map(|e| format!("mod error: {e}"))
+                .or_else(|| watcher.adapter_warnings.first().cloned()),
+            if layout.mod_shown() {
+                watcher.timer_count()
+            } else {
+                0
+            },
         );
         let count = format!(
             "│{} term{}",
@@ -14666,8 +14705,13 @@ mod tests {
         assert!(status.contains("* =?rM< CM"),
                 "ascii badge: {status}");
         assert!(!status.contains('●'), "ascii no unicode badge");
-        assert!(status.contains("reload:0") && !status.contains('\u{21bb}'),
-                "ascii reload fallback: {status}");
+        // Normal state earns no cells: no reload:0, and
+        // demo source stays (reason) without events: demo.
+        assert!(!status.contains("reload:0") && !status.contains('\u{21bb}'),
+                "ascii reload 0 hidden: {status}");
+        assert!(status.contains("demo data (--demo)")
+                    && !status.contains("events: demo"),
+                "demo reason kept, events restatement dropped: {status}");
     }
 
     #[test]
@@ -15315,6 +15359,31 @@ mod tests {
         // Reload label: unicode glyph, ascii word.
         assert_eq!(reload_label(0, config::IconSet::Unicode), "\u{21bb}0");
         assert_eq!(reload_label(2, config::IconSet::Ascii), "reload:2");
+        // Detail: connected/live/↻0 normal = no segment at
+        // all (no socket path in the bar); abnormal states
+        // stay with their next action.
+        let u = config::IconSet::Unicode;
+        let sock = "hc connected (/run/user/1000/herdr-core/default.sock)";
+        assert_eq!(
+            status_detail(true, false, sock, "events: live", 0, u, None, None, 0),
+            ""
+        );
+        assert_eq!(
+            status_detail(true, false, sock, "events: reconnecting (down)",
+                          2, u, Some("refreshed"), None, 3),
+            "\u{2502}refreshed\u{00b7}events: reconnecting (down)\u{00b7}\u{21bb}2\u{00b7}timers 3"
+        );
+        assert_eq!(
+            status_detail(false, true, "demo data (no hc socket found)",
+                          "events: demo", 0, u, None, None, 0),
+            "\u{2502}demo, no shell: install hc / set hc_path\u{00b7}demo data (no hc socket found)"
+        );
+        assert_eq!(
+            status_detail(false, false, "demo data (--demo)",
+                          "events: demo", 0, u, None,
+                          Some("mod error: boom".into()), 0),
+            "\u{2502}mod error: boom\u{00b7}demo data (--demo)"
+        );
         // Icon span unified: full 6, compact 3, off 0.
         let cfg = config::Config::default();
         assert_eq!(status_icon_span(&cfg, 100), 6);
