@@ -72,7 +72,7 @@ TCP 7420. 預設關閉；金鑰只留在頁面記憶體，斷線即登出。</p>
 </fieldset>
 <p><button id="launch">Launch shell (unkernel) — then type herdr-rtui</button> <button id="report-issue" type="button">Report issue</button> <span id="real-status" class="muted"></span></p>
 <div id="real-term" style="display:none;background:#0a0f18;border:1px solid #26324d;border-radius:12px;padding:8px"></div>
-</main><footer class="statusbar"><span id="chrome-status">CM○ idle · web chrome · not hc live</span></footer><script>
+</main><footer class="statusbar"><span id="chrome-status">web chrome · not hc live</span></footer><script>
 const W=100,H=28;let focus='pane',sel=0,input='',out=['(demo output — no live hc)','$ echo hello from t1','hello from t1','working… (simulated)'],quit=false,prefix=false;
 const terms=[['t1','claude','working'],['t2','codex','blocked'],['t3','shell','idle']];
 function pad(s,n){s=String(s);return s.length>=n?s.slice(0,n):s+' '.repeat(n-s.length)}
@@ -100,7 +100,7 @@ function frame(){
  mod.push('\u2500'.repeat(mw-1)+'\u256f');
  for(let i=0;i<27;i++)L.push(pad(side[i]||'',sw)+pad(mod[i]||'',mw));
  const mode=prefix?'Prefix\u2026':focus==='sidebar'?'Sidebar':focus==='mod'?'Mod':'Pane';
- L.push(pad(mode+' '+terms[sel][0]+'  Enter echo (demo only) \u00b7 Ctrl+B Tab focus \u00b7 Ctrl+B ? help',76)+'\u2502 3 terminals CM\u25cb');
+ L.push(pad(mode+' '+terms[sel][0]+'  Enter echo (demo only) \u00b7 Ctrl+B Tab focus \u00b7 Ctrl+B ? help',76)+'\u2502 3 terminals');
  return L.join('\n');
 }
 function draw(){document.getElementById('frame').textContent=frame();
@@ -311,5 +311,5 @@ document.documentElement.dataset.theme=t;try{localStorage.setItem('hr-theme',t);
 label();var m=document.querySelector('main');if(m&&!location.hash)m.scrollTop=0;})();
 </script><script>
 document.getElementById('launch').addEventListener('click',function(){
-document.getElementById('chrome-status').textContent='CM\u25cf launching \u00b7 unkernel \u00b7 not hc live yet';});
+document.getElementById('chrome-status').textContent='launching \u00b7 unkernel \u00b7 not hc live yet';});
 </script></body></html>

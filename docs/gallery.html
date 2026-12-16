@@ -87,7 +87,7 @@ main{flex:1;overflow:auto;min-height:0}
   run in a herdr-app GUI by us;
   <span class="badge partial">herdr-app: partial</span> means gpui UI
   plus herdr-app APIs but an unverified/rtui-side piece (today only
-  herdr-cm: live()/source() imports, relative ./lib/ imports);
+  live()/source() imports, relative ./lib/ imports);
   <span class="badge no">herdr-app: no (rtui-only)</span> means it
   imports <code>ratatui-shell</code> / rtui host bindings herdr-app
   does not provide. Same labels in
@@ -166,7 +166,7 @@ main{flex:1;overflow:auto;min-height:0}
 
   <footer>herdr-rtui · Apache-2.0 · previews are real <code>--snapshot --demo</code> frames</footer>
 </main>
-<footer class="statusbar">CM○ idle · web chrome · demo snapshots, not hc live</footer>
+<footer class="statusbar">web chrome · demo snapshots, not hc live</footer>
 <script>
 const MODS = [
   ["herdr", "Dashboard mod: live hc status, agent counts/table, key hints. Not shown by default; open from the picker (prefix+m), docks right at 52 cols.", "no"],
@@ -176,7 +176,6 @@ const MODS = [
   ["gameboy", "Killer demo, just for fun: real Game Boy games (Libbet zlib by default + Tobu Tobu Girl MIT/CC BY, official ROMs embedded, Game button switches) in both herdr-app (herdr-app check 0.1.21 passed, GUI unverified; copy to ~/.config/herdr-app/mods/gameboy/, rename mod.js to main.js) and herdr-rtui braille letterbox. Vendored JS core (roblouie, ISC), slow-motion attract (not realtime; header ms/frame; preview is a PTY capture after boot), clickable joypad (tap = short press). Not an emulator product: no ROM loading, sound, or saves.", "yes"],
   ["example-canvas", "Canvas shapes: canvas() line/circle/rect/points drawn in braille with per-shape color (rtui extension) — the beautiful path, finer control in cells.", "no"],
   ["example-paint", "GPUI painting: PathBuilder fill/stroke + window.paint_path auto-routed to braille — the convenient path, upstream mods port unchanged.", "yes"],
-  ["herdr-cm", "Codemode-style orchestration mod: job panel, plain live/demo + config status, example script via restricted tools object on the vendored pi-codemode runner, spawn/wait/inspect via typed hc binding when live. Same package intended for herdr-app (rename mod.js to main.js); labelled partial — live()/source() imports are rtui bindings, relative ./lib/ imports unverified there, typed hc/worktree/llmComplete host bindings not in herdr-app yet.", "partial"],
   ["example-agents", "Agents dashboard: agents(), status counts with theme colors, table.", "no"],
   ["example-monitor", "Selected-terminal monitor: pty_pane, selected()/focused(), mod hotkeys.", "no"],
   ["example-help", "Keybinding help panel rendered from host helpSections() — configured prefix, no hard-coded keys.", "no"],

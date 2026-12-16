@@ -76,6 +76,7 @@
 - Try-page Debian first-boot flakiness + status honesty (#229): boot setup copying `herdr-rtui`/`hc` into `/tmp/bin` now retries up to 5 times with each attempt visible in the terminal (first Debian launch could hit transient `cp`/`chmod` Input/output errors, leaving `hc: Permission denied`; a fresh retry passed — root cause not established, persistent failure still ends in `HC FAILED`). The page status no longer claims `REAL hc` immediately after spawn: it shows a neutral "waiting for boot check" until the shell reports `Shell ready` (hc live), and an explicit failure status if it reports `HC FAILED`. (Pages/dev only.)
 
 ### Changed
+- Web pages: removed codemode/handover everywhere (handover space/chip/demo, CM status, gallery card, mentions EN/繁中); status bars plain web chrome. Web only, code unchanged.
 - Architecture proposal subpage (EN/繁中, linked from story, published via pages.yml): herdr-core vs herdr-shell core naming, ui-backends gpui/ratatui/headless/android, UiBackend trait sketch, today vendored reality, risks — labelled proposal, not shipped upstream.
 - Mainpage rewritten around CLI-lovers positioning (EN/繁中): fast Ratatui client slogan, shell/QuickJS tagline, dogfooding, static musl/bundled hc/JS mods/split panes, prominent browser try + star CTA; features lead rewritten, story gains Muse pair workflow; honest in-progress roadmap labels kept.
 - Mainpage star CTA (EN/繁中): prominent ⭐ Star on GitHub / 給我們一顆星 button on home plus one small story-footer repeat, linking the repo; no star-count number.
