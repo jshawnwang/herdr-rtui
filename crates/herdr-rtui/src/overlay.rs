@@ -254,7 +254,15 @@ impl OverlayStack {
         let pos = spec
             .key
             .as_ref()
-            .and_then(|k| self.remembered.get(k).copied());
+            .and_then(|k| self.remembered.get(k).copied())
+            // Pointer popup anchors where it opened (#413):
+            // following last_pointer would move it under the
+            // click that tries to focus a field inside it.
+            .or_else(|| {
+                (spec.kind_or_default() == OverlayKind::Popup
+                    && matches!(spec.at, None | Some(OverlayAt::Pointer)))
+                .then_some(self.last_pointer)
+            });
         let title = entry
             .title
             .clone()
@@ -489,7 +497,9 @@ impl OverlayStack {
                 area.x + area.width.saturating_sub(width) / 2,
                 area.y + area.height.saturating_sub(height) / 2,
             ),
-            OverlayKind::Popup => match o.spec.at {
+            OverlayKind::Popup => match o.pos {
+                Some(p) => p,
+                None => match o.spec.at {
                 Some(OverlayAt::Top) => {
                     let offset = o
                         .spec
@@ -505,7 +515,8 @@ impl OverlayStack {
                     area.x + (x / PX_PER_CELL).round() as u16,
                     area.y + (y / PX_PER_ROW).round() as u16,
                 ),
-                _ => self.last_pointer,
+                    _ => self.last_pointer,
+                },
             },
             OverlayKind::Window => match (o.pos, o.spec.at) {
                 (Some(p), _) => p,
@@ -545,6 +556,7 @@ impl OverlayStack {
             accent: hex_color(&cfg.palette.focus),
             unfocused: hex_color(&cfg.palette.border),
             padding: 0,
+            ascii: cfg.icons == crate::config::IconSet::Ascii,
         };
         // Rects first (immutable pass), then draw mutably.
         let rects: Vec<Rect> = self.overlays.iter().map(|o| self.rect_for(o, area)).collect();
@@ -709,6 +721,18 @@ impl OverlayStack {
 
     pub fn take_pending_click(&mut self) -> Option<(String, String)> {
         self.pending_click.take()
+    }
+
+    /// Topmost overlay whose mod has a focused Input field
+    /// (#413): (overlay id, field id). Overlay/dialog fields
+    /// type like dock fields; Esc blurs first, then closes.
+    pub fn top_input(&self) -> Option<(String, String)> {
+        self.overlays.iter().rev().find_map(|o| {
+            o.watcher
+                .node
+                .focused_input_id()
+                .map(|fid| (o.id.clone(), fid))
+        })
     }
 
     pub fn watcher_mut(&mut self, id: &str) -> Option<&mut ModWatcher> {
