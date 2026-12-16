@@ -608,7 +608,7 @@ Tab/Shift-Tab/Esc/Up/Down are delivered to the program
 via hc `terminal.keys`; plain Tab cycles focus in
 Sidebar/Mod only; `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc`/
 `prefix+Enter` move focus, `Ctrl+g` toggles locked, prefix pause shows which-key, `prefix+z` zoom,
-`prefix+Shift+s` stack view (below),
+`prefix+Shift+s` stack on/off (default on, below),
 `prefix+m` opens the mod picker (bundled + installed mods,
 type to filter, Enter opens the mod docked by its manifest
 `place`/`size` — right split by default; the None row or
@@ -902,13 +902,13 @@ master `src/config/model.rs`): `prefix+q` quit (detach),
 `prefix+shift+tab` cycle focus, `Ctrl+g` locked toggle,
 `prefix+esc`/`prefix+enter` unfocus/focus, `prefix+b` toggle sidebar, `prefix+?`
 help, `prefix+shift+r` reload config, and new panes/tabs
-(#78, #97): `prefix+c` new tab, `prefix+v` split vertical (beside),
+(#78, #97, #427): `prefix+c` new pane in stack (stack off: new tab; menu/`tab.new` always a real tab), `prefix+v` split vertical (beside),
 `prefix+minus` split horizontal (below), `prefix+x` / `prefix+shift+x`
 close the split pane, else the tab — never the mod dock
 (`prefix+m` → None closes that; the terminal keeps running) — live mode spawns a
 shell via `hc run --bg`, selects and focuses it, splits keep
 the previous terminal visible (click either pane to select;
-split tree with no pane limit (herdr-app layout model: same-axis splits reuse the parent, other-axis splits nest) — tab label shows `·Np` (e.g. `main·4p`), `prefix+hjkl`/click focus any pane, `Ctrl+B x` closes the focused pane and collapses its parent, nothing is ever silently evicted (a split that cannot render at 8x4 cells per pane is refused before spawning); selecting a terminal outside the tree shows it alone so typing target is always visible, status pill names it in every state (machine-only pane pill, `Sidebar t1` / `Locked t2`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place; `prefix+Shift+s` toggles stack view over the same tree — collapsed title rows (`▸` + status icon/color/word + name) on top in tree order, selected pane expanded full-width below, its top border its title row (`▾`, named once), click a title or `prefix+j/k` to cycle (wrap), `prefix+h/l` stays region focus, pill reads `Stack <target>`, title list caps at half height with an honest `+N more` row, split/close while stacked join/expand in place, down to one pane auto-exits, toggle off restores the exact split and weights, session-only per tab, `stack_toggle` in keys.json remaps/disables it, `prefix+s` stays legacy settings; also in the `≡` menu and as the pane-header `▤` icon); demo
+split tree with no pane limit (herdr-app layout model: same-axis splits reuse the parent, other-axis splits nest) — tab label shows `·Np` (e.g. `main·4p`), `prefix+hjkl`/click focus any pane, `Ctrl+B x` closes the focused pane and collapses its parent, nothing is ever silently evicted (a split that cannot render at 8x4 cells per pane is refused before spawning); selecting a terminal outside the tree shows it alone so typing target is always visible, status pill names it in every state (machine-only pane pill, `Sidebar t1` / `Locked t2`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place; stack is on by default in every tab (`"stack_default": false` opts out; one pane shows no title row, `prefix+c` adds a pane after the expanded one, expanded+focused, and toggling off puts it split below its origin); `prefix+Shift+s` toggles stack over the same tree per tab (session-only, restart returns to the default) — collapsed title rows (`▸` + status icon/color/word + name) on top in tree order, selected pane expanded full-width below, its top border its title row (`▾`, named once), click a title or `prefix+j/k` to cycle (wrap), `prefix+h/l` stays region focus, pill reads `Stack <target>`, title list caps at half height with an honest `+N more` row, split/close while stacked join/expand in place, down to one pane stack stays on (no title row), toggle off restores the exact split and weights, `stack_toggle` in keys.json remaps/disables it, `prefix+s` stays legacy settings; also in the `≡` menu and as the pane-header `▤` icon); demo
 mode adds a labelled demo pane. The new-pane keys and
 `prefix+?` are also built in, so they work with the default
 mod — precedence is user keys.json > core prefix table >
