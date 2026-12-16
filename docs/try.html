@@ -175,6 +175,32 @@ const tsJoin=document.getElementById('ts-join'),tsPeer=document.getElementById('
   tsDisconnect=document.getElementById('ts-disconnect'),
   tsAuthUrl=document.getElementById('ts-auth-url');
 let tsState=null,tsVm=null,tsPeerEntered='',tsAuthWaitSince=0,tsAuthWaitTimer=null;
+let tsPeers=[],tsSelf={name:'',addresses:[]};
+// WhoIs shim (refs #338, fork #13): the guest has no tailscaled, so
+// hc's LocalAPI whois cannot connect. The SDK exposes no whois/user/
+// tags/caps, only status peers (MagicDNS name + addresses). Host
+// answers the same HTTP whois shape over vsock 2:7421 from that
+// netmap: Node.Name only, so allow_devices works and user/tag/cap
+// honestly cannot match. Unknown address = 404 (deny). Identity
+// comes from the netmap, never from the caller's claim; only guest
+// programs can reach vsock, tailnet peers cannot.
+const TS_WHOIS_PORT=7421;
+function tsWhoisBody(addr){
+  const ip=String(addr||'').replace(/^\[(.+)\]:\d+$/,'$1').replace(/:\d+$/,'');
+  const hit=[tsSelf,...tsPeers].find(n=>n.name&&(n.addresses||[]).includes(ip));
+  return hit?JSON.stringify({Node:{Name:hit.name.replace(/\.?$/,'.')}}):null;}
+async function tsWhoisServe(conn){
+  try{const rd=conn.readable.getReader();let buf='';
+    while(!buf.includes('\r\n\r\n')&&buf.length<8192){
+      const{value,done}=await rd.read();if(done)break;
+      buf+=new TextDecoder().decode(value);}
+    const m=buf.match(/^GET \/localapi\/v0\/whois\?addr=([^ &]+)/);
+    const body=m?tsWhoisBody(decodeURIComponent(m[1])):null;
+    const out=body?'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: '
+      +body.length+'\r\n\r\n'+body
+      :'HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n';
+    const wr=conn.writable.getWriter();await wr.write(out);await wr.close();
+  }catch(e){try{conn.close();}catch(_){}}}
 function tsShow(text){tsStatus.textContent='tailscale: '+text;}
 function tsOnEvent(e){
   if(e.type==='state'){tsState=e.state;return;} // memory only, never persisted
@@ -184,7 +210,8 @@ function tsOnEvent(e){
       tsShow('login needed — open the login link in another browser/device (or copy the URL below; do not navigate this tab away) · 需要登入，請用其他瀏覽器/裝置開啟，勿離開此頁');}
     else tsShow('failed · 失敗: login link was not https, ignored');
     return;}
-  if(e.type==='status'){const st=e.status;
+  if(e.type==='status'){const st=e.status;tsPeers=st.peers||[];
+    tsSelf={name:st.name||'',addresses:st.addresses||[]};
     if(st.state==='running'){tsAuthWaitSince=0;clearTimeout(tsAuthWaitTimer);tsAuth.style.display='none';tsAuthUrl.style.display='none';tsAuthUrl.value='';
       tsShow('live · 已連線 '+(st.addresses?.[0]||'')+(st.name?' ('+st.name+')':'')
         +' — in the shell: nc '+(tsPeerEntered||'<peer>')+' 7420');}
@@ -279,7 +306,9 @@ btn.onclick=async()=>{
       'hello.txt':'hello from real shell\nTry: ls, cat hello.txt, echo real\n',
       'README-sample.md':'# sample\nreal files for files-diff mod\n',
       sample:{'main.txt':'sample file\n','notes.txt':'Ctrl+B c new pane, Ctrl+B v split, Ctrl+B m mod picker\n'}}}});
-    if(joinTs){tsVm=vm;tsDisconnect.style.display='';}
+    if(joinTs){tsVm=vm;tsDisconnect.style.display='';
+      try{vm.vsock.listen(TS_WHOIS_PORT,tsWhoisServe);}
+      catch(e){tsShow('failed · 失敗: whois shim vsock listen: '+e.message);}}
     const el=document.getElementById('real-term');el.style.display='block';
     const term=new window.Terminal({cols:100,rows:30,convertEol:true,theme:{background:'#0a0f18'}});
     term.open(el);term.focus();
