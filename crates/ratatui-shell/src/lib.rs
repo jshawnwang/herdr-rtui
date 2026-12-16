@@ -133,6 +133,19 @@ pub struct UiNode {
     /// `textarea` node: soft-wrap long lines (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soft_wrap: Option<bool>,
+    /// gpui `.rounded*` approximation: which border corners
+    /// draw rounded glyphs (bitmask TL=1 TR=2 BL=4 BR=8).
+    /// `None` = host border style decides; `Some(0)` = square
+    /// (`.rounded_none()`). Borderless nodes ignore it (A1:
+    /// no border row/col is invented for a bg card).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rounded_corners: Option<u8>,
+    /// gpui `.opacity(x)` approximation, 0.0..=1.0: fg blends
+    /// toward bg (or the dark backdrop), bg blends toward the
+    /// backdrop, dim fallback when colors are unknown.
+    /// Multiplies down the subtree at render.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
 }
 
 /// One shape in a `canvas` node (rtui extension, not a GPUI API;
@@ -496,6 +509,8 @@ impl UiNode {
             cursor: None,
             input_rows: None,
             soft_wrap: None,
+            rounded_corners: None,
+            opacity: None,
         }
     }
     fn container(kind: &str, children: Vec<UiNode>) -> Self {
@@ -527,6 +542,8 @@ impl UiNode {
             cursor: None,
             input_rows: None,
             soft_wrap: None,
+            rounded_corners: None,
+            opacity: None,
         }
     }
     pub fn title(mut self, t: impl Into<String>) -> Self {

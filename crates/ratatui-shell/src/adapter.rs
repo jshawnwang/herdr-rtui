@@ -276,7 +276,14 @@ fn apply_prop(
         "font_semibold" => node.bold = true,
         "flex_1" => node.weight = 2,
         "flex_none" => node.weight = 1,
-        "text_size" | "size" | "rounded" | "truncate" | "items_center"
+        "rounded" => {
+            let n = number(arg)?;
+            node.rounded_corners = Some(if n == 0.0 { 0 } else { 15 });
+        }
+        "opacity" => {
+            node.opacity = Some((number(arg)? as f32).clamp(0.0, 1.0));
+        }
+        "text_size" | "size" | "truncate" | "items_center"
         | "cursor_pointer" | "hover" => {
             warnings.push(format!(
                 "semantic adapter: {name} has no cell equivalent; approximated"

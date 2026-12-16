@@ -603,7 +603,13 @@ if (typeof globalThis.localStorage === "undefined") {
     justify_end: () => {}, justify_between: () => {},
     justify_around: () => {}, justify_evenly: () => {},
     relative: () => {}, absolute: () => {}, inset_0: () => {},
-    opacity: () => {}, shadow: () => {}, shadow_sm: () => {},
+    // .opacity(x): stored, render blends fg toward bg /
+    // backdrop + dim fallback, multiplies down subtree.
+    opacity: (t, v) => {
+      const n = Number(v);
+      if (Number.isFinite(n)) t.opacity = Math.min(1, Math.max(0, n));
+    },
+    shadow: () => {}, shadow_sm: () => {},
     shadow_md: () => {}, shadow_lg: () => {},
     track_focus: () => {}, tab_index: () => {},
     role: () => {}, aria_label: () => {},
@@ -619,7 +625,7 @@ if (typeof globalThis.localStorage === "undefined") {
             "weight","items","rows","lines","scroll","focused",
             "terminal","on_click","fg","bg","bold","dim","italic",
             "underline","id","shapes","height","input_id",
-            "placeholder","cursor"].includes(prop))
+            "placeholder","cursor","rounded_corners"].includes(prop))
           return (...args) => { METHODS[prop](t, ...args); return p; };
         if (prop in t) return t[prop];
         if (prop === "then") return undefined;
@@ -636,6 +642,26 @@ if (typeof globalThis.localStorage === "undefined") {
           return out;
         };
         if (prop === "map") return (fn) => fn(p);
+        // .rounded*(): per-corner mask TL=1 TR=2 BL=4 BR=8.
+        // rounded/rounded_full/lg/... = all, _t/_b/_l/_r sides,
+        // _tl/_tr/_bl/_br single, *_none clears those corners,
+        // .rounded(0) clears all. Borderless = ignored at
+        // render (A1, no invented border).
+        if (/^rounded(_|$)/.test(prop))
+          return (...args) => {
+            const rest = prop.slice("rounded".length).replace(/^_/, "");
+            const parts = rest ? rest.split("_") : [];
+            const side = { t: 3, b: 12, l: 5, r: 10,
+                           tl: 1, tr: 2, bl: 4, br: 8 };
+            let mask = 15;
+            if (parts.length && side[parts[0]] !== undefined)
+              mask = side[parts[0]];
+            const none = parts.includes("none")
+              || (args.length && Number(args[0]) === 0);
+            const cur = t.rounded_corners ?? 0;
+            t.rounded_corners = none ? (cur & ~mask) : (cur | mask);
+            return p;
+          };
         const tw = /^(gap|p|px|py|pt|pb|pl|pr|m|mx|my|mt|mb|ml|mr|w|h|size)_(.+)$/.exec(prop);
         if (tw && METHODS[tw[1]])
           return () => { METHODS[tw[1]](t, tailwindPx(tw[2])); return p; };
@@ -6335,6 +6361,25 @@ mod tests {
         assert_eq!(row.children[0].weight, 3, "flex_1 -> weight");
         assert!(row.children[1].dim, "text_size 11 -> dim");
         assert_eq!(n.children[2].children[0].text.as_deref(), Some("shown"));
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn rounded_and_opacity_methods_parse() {
+        let n = parse_mod_source(
+            "import { div } from \"gpui-kit\";\n\
+             export default div()\n\
+               .child(div().border().rounded(8).opacity(0.5).child(\"a\"))\n\
+               .child(div().border().rounded_t().child(\"b\"))\n\
+               .child(div().border().rounded_full().rounded_bl_none().child(\"c\"))\n\
+               .child(div().border().rounded().rounded(0).opacity(2).child(\"d\"));",
+        ).unwrap();
+        assert_eq!(n.children[0].rounded_corners, Some(15));
+        assert_eq!(n.children[0].opacity, Some(0.5));
+        assert_eq!(n.children[1].rounded_corners, Some(3));
+        assert_eq!(n.children[2].rounded_corners, Some(15 & !4));
+        assert_eq!(n.children[3].rounded_corners, Some(0));
+        assert_eq!(n.children[3].opacity, Some(1.0), "clamped");
     }
 
     #[cfg(feature = "quickjs")]
