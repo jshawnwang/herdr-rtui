@@ -406,10 +406,14 @@ shown in full with the cursor at its end when it fits leaving typing
 room; on narrow panes it left-truncates (`…` plus the tail) so the
 `$`/`#`, cursor, and typing room survive. Last-action feedback
 jumps ahead of the hints/count so a narrow bar truncates
-static text before feedback; then terminal count (`│3 terms`),
-event state (`events: live` / `reconnecting` / `demo`), mod
-reload count (`↻0`; ascii icons: `reload:0`), data source
-(`hc connected …` or `demo data`), and timer count. The bar is
+static text before feedback; then terminal count (`│3 terms`).
+Normal earns no cells: hc connected (socket path), `events:
+live`, and reload count `↻0` do not show — `--check` still
+prints the full source incl. socket. Only what needs attention
+shows: demo reason + remedy (`demo data …`, install hc / set
+`hc_path` when no shell), events connecting/reconnecting, mod
+error/warning, reload count once above 0 (`↻2`; ascii icons:
+`reload:2`), and timer count. The bar is
 compact by default with no toggle (space is expensive): the pill
 background separates instead of a trailing pad, `·`/`│`
 separators carry no padding, and the chrome icons sit adjacent
