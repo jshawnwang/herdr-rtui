@@ -405,11 +405,12 @@ def check_frame_nonsense(snap, label):
     frame = lines[1:-1]
     width = max((len(l) for l in lines), default=0)
     edge_bad = [l for l in frame
-                if l[:1] in "│╭╰├"
-                or l.ljust(width)[-1:] in "│╮╯┤"]
+                if l[:1] in "│┃╭╰├"
+                or l.ljust(width)[-1:] in "│┃╮╯┤"]
     bottom = frame[-1] if frame else ""
     bottom_bad = "───" in bottom or "╰" in bottom or "╯" in bottom
-    if frame and not edge_bad and not bottom_bad and any("│" in l for l in frame):
+    # Internal divider glows heavy ┃ (#398); │ also ok.
+    if frame and not edge_bad and not bottom_bad and any("┃" in l or "│" in l for l in frame):
         report("PASS", f"frame/outer-edges[{label}]",
                "outer edges borderless incl. bottom row reclaimed, internal divider intact")
     else:

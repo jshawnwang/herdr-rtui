@@ -81,9 +81,8 @@ mod 可用 `setBadge(text)` 設定自己的狀態列 badge 圖示
 （語意顏色、點擊聚焦該 mod、hover 顯示 mod 名稱 + 快捷鍵）；
 hover 顯示動作 + 快捷鍵，quit 只在選單裡，
 `"click_bar": "compact"|"off"` 或 `--click-bar` 可精簡／移除，
-80 欄以下自動 compact）、分頁列上預設的 **Report issue** 按鈕
-（100 欄以下顯示 `report`）
-（另有 `--report-issue` 診斷資訊 + 預填好的
+80 欄以下自動 compact；report issue 在 `≡` 選單裡，
+另有 `--report-issue` 診斷資訊 + 預填好的
 issue URL，不必載入 mod），以及 36 個內建 mods（35 個可執行 + converter fixture；可從
 小巧的 `example-button` / `example-toggle` /
 `example-progress` 開始），每個都在 CI 中 snapshot、在畫廊
@@ -579,6 +578,12 @@ machine，`f` 把其他 machine 摺疊來聚焦它。滑鼠滾輪在側邊欄
 上可捲動過長的清單（標題顯示 `↑`/`↓`）；settings.json 的
 `"space_fold": "accordion"` 只保持目前 space 展開（預設
 `"manual"`；摺疊狀態只限本次 session，不保存）。
+當 pane 被 blocked（需要你）時，狀態列上方會出現一列指出它
+（`! 1 needs you: codex — Alt+↓ next`）；`Alt+↓`/`Alt+↑` 在
+blocked pane 之間循環（只在有人 blocked 時攔截，否則按鍵照常
+送到程式），點擊該列跳到下一個，pane 只在該列顯示時縮小一列。
+空的或 unreachable 狀態同樣有一列下一步提示；平靜且正常時不佔
+任何格子。狀態列提示用短式 `^B` prefix（`^B?` = `Ctrl+B ?`）。聚焦的分隔線以 space 身分色粗線（`┃`）發光。
 滑鼠：點擊彩色 chrome 符號（見上）或 mod 按鈕；左拖選取文字時
 限制在起始 pane 內（不會越過相鄰的分割 pane）、放開時透過 OSC 52 複製
 （自動折行的長行複製回原本的單行，真正的換行保留）（狀態列顯示
@@ -688,7 +693,7 @@ rtui 等價物的綁定即時派發（`agent.next/prev/select`、
 
 版面預設是 Zellij 風格：頂部 tab bar（`>_` glyph brand、
 圓角 active tab `╭ main ╮`——wordmark 只在沒有 tab 時顯示）、
-底部 compact Focus/help 狀態列（`Pane`/`Sidebar`/`Mod` pill、
+底部 compact Focus/help 狀態列（machine-only pane pill／`Sidebar`/`Mod` pill、
 按鍵提示、`│3 terms` 計數、相鄰的 `≡?r◆◀` chrome icons；
 space is expensive，省下的 cells 給 detail segment），以及一個連通的 pane frame
 ——相鄰 panes 共用單一邊框線與 tee junctions
@@ -796,7 +801,7 @@ Settings 也接受 `"start_focus": "pane"|"sidebar"` 與
 關閉分割 pane，否則關閉分頁——不會關閉 mod dock
 （`prefix+m` → None 才關閉 mod；終端機繼續運行）——即時模式透過 `hc run --bg`
 啟動 shell、選取並聚焦它，分割保留前一個終端機可見（點擊任一
-pane 選取；分割樹、沒有 pane 數量上限（herdr-app layout 模型：同軸分割重用父層、異軸分割巢狀）——分頁標籤顯示 `·Np`（如 `main·4p`），`prefix+hjkl`／點擊聚焦任一 pane，`Ctrl+B x` 關閉聚焦 pane 並收合父層，絕不默默取代任何 pane（每個 pane 不足 8x4 cells 的分割會在啟動前被拒絕）；選取 split tree 外的 terminal 會單獨顯示它，typing target 永遠可見，status pill 在每個狀態都會標明（`Sidebar t1`、`Locked t2`）；`prefix+Tab`／plain Tab 與 `prefix+Esc`／Esc 會退出 zoom；`prefix+hjkl` 在 zoom 內切換 split pane；`prefix+Shift+s` 在同一棵樹上切換 stack view——collapsed 標題列（`▸` + 狀態 icon/color/文字 + 名稱）依樹順序在上方，選取的 pane 在下方全寬展開，其上邊框就是它的標題列（`▾`，只命名一次），點擊標題或 `prefix+j/k` 循環（wrap），`prefix+h/l` 仍是 region focus，pill 顯示 `Stack <target>`，標題列上限為半高並有誠實的 `+N more` 列，stacked 時 split/close 就地加入/展開，剩一個 pane 自動退出，切換回來還原 exact split 與 weights，只限本次 session 且跟隨分頁，keys.json 的 `stack_toggle` 可 remap/disable，`prefix+s` 仍是 legacy settings；`≡` 選單與 pane 標題 `▤` 圖示也能切換）；demo 模式
+pane 選取；分割樹、沒有 pane 數量上限（herdr-app layout 模型：同軸分割重用父層、異軸分割巢狀）——分頁標籤顯示 `·Np`（如 `main·4p`），`prefix+hjkl`／點擊聚焦任一 pane，`Ctrl+B x` 關閉聚焦 pane 並收合父層，絕不默默取代任何 pane（每個 pane 不足 8x4 cells 的分割會在啟動前被拒絕）；選取 split tree 外的 terminal 會單獨顯示它，typing target 永遠可見，status pill 在每個狀態都會標明（machine-only pane pill、`Sidebar t1`、`Locked t2`）；`prefix+Tab`／plain Tab 與 `prefix+Esc`／Esc 會退出 zoom；`prefix+hjkl` 在 zoom 內切換 split pane；`prefix+Shift+s` 在同一棵樹上切換 stack view——collapsed 標題列（`▸` + 狀態 icon/color/文字 + 名稱）依樹順序在上方，選取的 pane 在下方全寬展開，其上邊框就是它的標題列（`▾`，只命名一次），點擊標題或 `prefix+j/k` 循環（wrap），`prefix+h/l` 仍是 region focus，pill 顯示 `Stack <target>`，標題列上限為半高並有誠實的 `+N more` 列，stacked 時 split/close 就地加入/展開，剩一個 pane 自動退出，切換回來還原 exact split 與 weights，只限本次 session 且跟隨分頁，keys.json 的 `stack_toggle` 可 remap/disable，`prefix+s` 仍是 legacy settings；`≡` 選單與 pane 標題 `▤` 圖示也能切換）；demo 模式
 加上標示 demo 的 pane。新 pane 按鍵與 `prefix+?` 也是內建的，
 所以預設 mod 下就能用（優先序：使用者 keys.json > core
 prefix table > mod hotkeys；mod 綁定 core chord 會被 shadow

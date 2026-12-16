@@ -399,7 +399,7 @@ focus. The right end shows a vivid green `●` when hc is live
 (normal state stays quiet), `○ demo`, or `○ no hc` when no core
 answered (abnormal state keeps its word; the status bar then
 also says `demo: hc not found — start hc / set HC_SOCKET`). The
-status bar leads with the Focus pill (`Pane` / `Sidebar` / `Mod` /
+status bar leads with the Focus pill (machine name only in pane focus, `Sidebar` / `Mod` /
 `Overlay`, or `Prefix…` / `Locked` while those flags are set, #163),
 key hints only — the input line (prompt + text + cursor) is the last
 row inside the terminal/output pane. A long shell prompt
@@ -434,6 +434,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `prefix+z` | Zoom focused surface full-screen (toggle; terminal zoom shows only the focused terminal, not both split panes); tab/space switch exits; `prefix+Tab`/plain Tab (Sidebar/Mod) and `prefix+Esc`/Esc (from Mod) exit zoom instead of focusing an invisible pane, while `prefix+hjkl` switches the zoomed split pane in place (stays zoomed) |
 | `prefix+Shift+s` | Stack view toggle over the current tab's existing split tree (refs #351, inspired by Zellij's stack mode; view-only like zoom, no herdr-core change, no Stack node, no new-stacked-pane action): one-line title rows for collapsed panes on top in tree order (`▸` + status icon/color/word + pane name/address, icon+name kept first at 60 cols), selected pane expanded below at full width / remaining height — its top border is its title row (`▾` + status + name/address, named once) with header icons (`▤` stack, `|`/`-` split, `↗` maximize, `×` close). Click a title row to expand + focus it; `prefix+j/k` cycles next/prev in the stack (wrap); `prefix+h/l` stays region focus; typing goes only to the expanded, named pane and the pill reads `Stack <target>`. Also in the `≡` menu and as the pane-header `▤` icon (`S` ascii); `stack_toggle` in keys.json remaps/disables it, `prefix+s` stays legacy settings. Toggle off restores the exact split tree and weights; `prefix+z` from stack goes full-screen and `z` again returns to stack; the stack toggle while zoomed lands in stack; split while stacked joins the tree expanded+focused, still stacked; closing the expanded pane expands a neighbor; down to 1 pane auto-exits stack with feedback; a single-pane toggle is an honest no-op naming why. Many panes: the title list caps at half the pane height, windowed around the selected pane with an honest `+N more` row, expanded pane keeps a usable minimum; collapsed panes are never resized to one row, and mouse selection/wheel never leaks into them. Session-only, per tab (not persisted). Outer edges are borderless (left/right/bottom, space is expensive): no border line between the view and the status bar — that row is usable interior, separation is by background/pill; internal dividers stay |
 | `prefix+Shift+p` | Pin/unpin the selected pane as its own tab (slice 2, tab = pin): label `⚑ machine·name` (one icon; ascii `*`), tinted by machine/space identity, `⚑` takes status colour when the pane needs you (blocked amber, error red). Also the pane-header `⚑` icon (left of `▤`) and the `≡` menu row; `pin_toggle` / `pin.toggle` in keys.json remaps/disables it, plain typing is never stolen. Pins persist in `settings.json` `pinned_tabs` (rtui extension: `{machine, space, address, name}`) and restore as tabs at startup, across machines; `main` stays active. Already-pinned switches to its tab, no duplicate. Unpin = close the tab (`prefix+Shift+p` on the pinned tab, tab `×`, or `prefix+x` with no split); the terminal keeps running in hc — killing a pane is separate. Machine offline / pane gone: the tab stays, pane title reads `⚑ machine·name — unavailable`, the pill reads `⚑ unavailable`, and typing is **not** delivered to any fallback pane (attach/draft/program keys blocked, draft kept with feedback); it reconnects by address when the pane returns and is never silently dropped |
+| `Alt+Down` / `Alt+Up`, click needs-you strip | Jump to next/prev blocked (needs-you) pane, wrapping (refs #398). The strip above the status bar shows only while someone is blocked (`! N needs you: names — Alt+↓ next · Alt+↑ prev · click next`), reserving one row (pane shrinks, never overlaid); calm earns no cells. The chord is intercepted only while someone is blocked — otherwise it reaches the program untouched. Empty/unreachable/no-hc states get one next-action line the same way (remedy + key), normal shows none. Focused divider glows heavy `┃` in space identity colour, zero geometry. Status/hover hints shorten the prefix to `^B` form (`^B?` help, `^B q` quit, `^G` unlock; non-Ctrl chords keep full label, guide/menu/help overlay keep `Ctrl+B` notation) |
 | `Ctrl+g` | Locked toggle both ways (single chord, no prefix layer): only Ctrl+g is intercepted while locked; every other key incl. the prefix is delivered to the program via `terminal.keys`. Essential: cannot be remapped/disabled away; `prefix: "ctrl+g"` is refused as a conflict |
 | `j` / `Down`, `k` / `Up` | Select terminal in the sidebar |
 | `s` / click a space | Switch space (#110): its first terminal is selected; panes stay nested under machine -> space. Spaces group terminals by machine (record field or `machine/` address prefix, none = local) then record space, else cwd folder, else `main` (hc has no spaces RPC); `s` cycles in hierarchy order across machines; `space.next`/`space.prev`/`space.select:<n>` in keys.json do the same. Clicking the current space's name again folds it; clicking a folded space switches to it and unfolds it (refs #311) |
@@ -457,7 +458,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `[` / `]` | Narrow / widen the sidebar by 2 cells (saved) |
 | `{` / `}` | Shrink / grow the mod dock by 2 columns (right/left dock, clamped 16–80) or 1 row (bottom/top, 5–30); saved per mod in `mod_sizes` (dragging the separator works too). With no mod docked they hint how to open one. Narrow handling: a side dock shrinks so the terminal keeps 40 columns; only when even a 24-column dock would squeeze it does the dock fall back to the bottom (12 rows) until the frame widens; resizing that fallback saves the height, and widening re-clamps it into the side range |
 | `Ctrl+B` then `c` | New tab (#97): live spawns a shell terminal (`hc run --bg`), selects + focuses it in the new tab; demo adds a labelled demo pane |
-| `Ctrl+B` then `v` / `-` | Split vertical (beside) / horizontal (below) into the tab's split tree (no pane limit; same-axis splits reuse the parent, other-axis splits nest): new terminal focused, every pane stays visible; click any pane or `prefix+hjkl` to focus it. Tab label `·Np` while split (e.g. `main·4p`); a split that would leave a pane under 8x4 cells is refused before anything spawns. `Ctrl+B x` closes the focused pane and collapses its parent. Selecting a terminal outside the tree shows it alone — typing target always visible, status pill names it in every state (`Pane t3`, `Sidebar t1`, `Locked t2`, `Overlay t3`, `Prefix… t3`, `Zoom t3`, `Stack t3`) |
+| `Ctrl+B` then `v` / `-` | Split vertical (beside) / horizontal (below) into the tab's split tree (no pane limit; same-axis splits reuse the parent, other-axis splits nest): new terminal focused, every pane stays visible; click any pane or `prefix+hjkl` to focus it. Tab label `·Np` while split (e.g. `main·4p`); a split that would leave a pane under 8x4 cells is refused before anything spawns. `Ctrl+B x` closes the focused pane and collapses its parent. Selecting a terminal outside the tree shows it alone — typing target always visible, status pill names it in every state (machine-only pane pill, `Sidebar t1`, `Locked t2`, `Overlay t3`, `Prefix… t3`, `Zoom t3`, `Stack t3`) |
 | `Ctrl+C` / `y` (selection) | Copy the current selection again |
 | `Esc` (selection) | Clear the selection |
 
@@ -1326,9 +1327,9 @@ Something broken? Step by step:
 The report contains no terminal contents, no environment
 variables, and no secrets (home paths are shortened to `~`), and
 nothing is sent automatically — you review and paste it yourself.
-In-app, by default — no mod to load: the tab bar always shows
-a **Report issue** button (`report` below 100 columns;
-whatever mod is open, or none),
+In-app, by default — no mod to load: the `≡` menu has a
+**report issue** row (the tab-bar button was removed,
+refs #398; whatever mod is open, or none),
 the `herdr` dashboard mod has the same button. Both copy
 the prefilled issue URL
 (diagnostics included) and open it in your browser; review,
@@ -1401,7 +1402,7 @@ but has no cell equivalent. Malformed JSON is reported with the file
 path and that layer falls back.
 
 **Keys do nothing / typing is stolen.**
-Check the Focus pill: `Pane`, `Sidebar`, `Mod`, `Overlay`
+Check the Focus pill: machine name (pane focus), `Sidebar`, `Mod`, `Overlay`
 (or `Prefix…` / `Locked`). Plain `Tab` cycles in Sidebar/Mod
 only; Pane Tab/Esc belong to the program, `prefix+Tab`/`hjkl`
 move focus, `Enter` jumps to the terminal pane,
