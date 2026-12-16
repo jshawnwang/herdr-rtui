@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- Pinned tabs, tab = pin (refs #394): `prefix+Shift+p` / pane-header `⚑` / `≡` menu pins the selected pane into its own tab labelled `⚑ machine·name` (one icon, ascii `*`), tinted by machine/space identity with the `⚑` taking status colour when the pane needs you (blocked amber, error/unavailable red); always on, no preview gate or config toggle (empty `pinned_tabs` is the off state). Pins persist in `settings.json` `pinned_tabs` (rtui extension) and restore as tabs at startup across machines; unpin = close tab, terminal keeps running. Machine offline / pane gone: tab stays with `⚑ machine·name — unavailable` title and `⚑ unavailable` pill, typing is not delivered to any fallback pane (attach/draft/program keys blocked, draft kept), reconnects by address on return, never silently dropped. Deliberate divergence from herdr-app (tab = pin), documented in `docs/upstream-alignment.md`; docs EN/繁中 parity (README pair + user guide). UNVERIFIED: live cross-machine attach (no second machine run yet).
+
 ### Fixed
 - Android APK in formal releases: tag push (v*) builds release APK and uploads herdr-rtui-android.apk + sha256 to that GitHub release (v0.2.10 had none: android workflow only published to dev prerelease).
 - macOS release test: debug-scan socket path shortened under SUN_LEN.

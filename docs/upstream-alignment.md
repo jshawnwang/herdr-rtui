@@ -56,6 +56,13 @@ templates, `deny.toml`, `justfile` still missing).
 - **rtui config extensions** (`border_style`, `padding`,
   `auto_launch_hc`, …) stay, marked as extensions; upstream keys keep
   upstream meaning.
+- **Tab = pin (slice 2).** herdr-app tabs are layout containers;
+  rtui additionally lets a tab *be* a pinned pane (`⚑
+  machine·name`, persisted `pinned_tabs` settings extension,
+  unavailable state when the machine/pane is gone). Deliberate
+  divergence, owner-chosen: pinning a pane cross-machine into
+  the tab bar is the rtui workflow; the sidebar hierarchy
+  (machine -> spaces -> panes) stays herdr-app-shaped.
 - **Own preset/mod names** where they are rtui features (report-issue,
   flowchart, Zellij-style borders). Alignment is structure, not
   feature removal.
