@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- macOS release test: debug-scan socket path shortened under SUN_LEN.
+
 ## 0.2.10 — 2026-12-16
 
 ### Added
