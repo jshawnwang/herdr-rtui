@@ -706,17 +706,19 @@ interior；邊框只屬於內部 divider，divider 仍是 resize handle）、
 `"show_status_bar": false`（或 `--no-tab-bar` /
 `--no-status-bar`）隱藏 bars。
 
-**釘選分頁（tab = pin）。** `prefix+Shift+p`、pane 標題的
-`⚑` 圖示或 `≡` 選單，可把選取的 pane 釘成自己的分頁，
-標籤為 `⚑ machine·name`（ascii 為 `*`），以其
-machine/space identity 上色；pane 需要你時 `⚑` 改用狀態色
-（blocked 琥珀、error/unavailable 紅）。釘選保存在
+**釘選分頁（tab = pin）。** `prefix+Shift+p` 或 `≡` 選單
+可把選取的 pane 釘成自己的分頁：聚焦時標籤為
+`machine·name` 加 identity 填色，未聚焦時縮成首字母
+（`l·c`，hover 顯示全名）以 machine/space identity 上色；
+pane 需要你時改用狀態色（blocked 琥珀、
+error/unavailable 紅），永遠不用 active 填色。選取其他
+pane 時高亮會跟著移到該 pane 的分頁。釘選保存在
 `settings.json` 的 `pinned_tabs`（rtui extension），重啟後
 還原成分頁，跨 machine 也一樣。取消釘選 = 關閉分頁
 （在該分頁按 `prefix+Shift+p` 或分頁 `×`）；terminal 繼續
 執行——kill pane 是另一件事。若 machine 離線或 pane 不在，
-釘選分頁會保留並誠實顯示 `⚑ machine·name — unavailable`
-（pill 顯示 `⚑ unavailable`，輸入不會送到任何 fallback
+釘選分頁會保留並誠實顯示 `machine·name — unavailable`
+（pill 顯示 `unavailable`，輸入不會送到任何 fallback
 pane，draft 保留），pane 回來時依 address 重新連上；
 永不默默丟棄。這是與 herdr-app 的刻意分歧：這裡分頁可以
 是 pin。keys.json 的 `pin_toggle` 可 remap/disable。

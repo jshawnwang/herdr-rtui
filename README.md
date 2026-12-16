@@ -755,18 +755,20 @@ dim. Hide the bars with `"show_tab_bar": false` /
 `"show_status_bar": false` in `settings.json` (or
 `--no-tab-bar` / `--no-status-bar`).
 
-**Pinned tabs (tab = pin).** `prefix+Shift+p`, the pane-header
-`⚑` icon, or the `≡` menu pins the selected pane into its own
-tab labelled `⚑ machine·name` (ascii `*`), tinted by its
-machine/space identity; the `⚑` takes the status colour when
-the pane needs you (blocked amber, error/unavailable red).
+**Pinned tabs (tab = pin).** `prefix+Shift+p` or the `≡` menu
+pins the selected pane into its own tab: focused it reads
+`machine·name` on its identity fill, unfocused it shrinks to
+initials (`l·c`, full name on hover) tinted by machine/space
+identity — status colour when the pane needs you (blocked
+amber, error/unavailable red), never an active fill. Selecting
+another pane moves the highlight to that pane's tab.
 Pins persist in `settings.json` `pinned_tabs` (rtui extension)
 and restore as tabs on restart, across machines. Unpin =
 close the tab (`prefix+Shift+p` on it, or tab `×`); the
 terminal keeps running — killing a pane stays separate. If
 the machine is offline or the pane is gone, the pinned tab
-stays with an honest `⚑ machine·name — unavailable` state
-(pill reads `⚑ unavailable`, typing is not delivered to any
+stays with an honest `machine·name — unavailable` state
+(pill reads `unavailable`, typing is not delivered to any
 fallback pane, draft kept) and reconnects by address when
 the pane returns; it is never silently dropped. This is a
 deliberate divergence from herdr-app: here a tab can be a
