@@ -87,12 +87,18 @@ shortcut, quit is menu-only, `"click_bar": "compact"|"off"` or
 `--click-bar` trims/removes them, compact is automatic under
 80 columns; report issue lives in the `≡` menu plus
 `--report-issue` diagnostics + prefilled issue URL, no mod
-to load), and 36 bundled mods (35 runnable + the converter fixture; start
+to load), and 37 bundled mods (36 runnable + the converter fixture; start
 from the tiny `example-button` / `example-toggle` /
-`example-progress`), each snapshotted in CI, previewed in the
+`example-progress` / `example-input`), each snapshotted in CI, previewed in the
 gallery, and labelled there and in `mods/README.md` for
 herdr-app support (yes = code-compatible, GUI unverified;
-partial = herdr-cm only; no = rtui-only). Builds for Linux (glibc + musl), macOS (Apple Silicon +
+partial = herdr-cm only; no = rtui-only). Mod text fields
+are real: `InputState`/`Input` type with explicit focus
+(click or opt-in `autofocus`, Tab cycles, Esc back to the
+pane, prefix never trapped), herdr-app handler shape
+(`change`/`submit`/`focus`/`blur`, value via
+`state.value()`), in dock mods and overlays alike —
+start from `mods/example-input/`. Builds for Linux (glibc + musl), macOS (Apple Silicon +
 Intel), Windows x86_64, and Android arm64 (Termux; prebuilt archive
 is the no-QuickJS JSON-mod build, native build for full JS).
 Windows live-`hc` transport is not verified yet, so Windows runs in

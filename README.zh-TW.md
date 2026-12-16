@@ -83,11 +83,16 @@ hover 顯示動作 + 快捷鍵，quit 只在選單裡，
 `"click_bar": "compact"|"off"` 或 `--click-bar` 可精簡／移除，
 80 欄以下自動 compact；report issue 在 `≡` 選單裡，
 另有 `--report-issue` 診斷資訊 + 預填好的
-issue URL，不必載入 mod），以及 36 個內建 mods（35 個可執行 + converter fixture；可從
+issue URL，不必載入 mod），以及 37 個內建 mods（36 個可執行 + converter fixture；可從
 小巧的 `example-button` / `example-toggle` /
-`example-progress` 開始），每個都在 CI 中 snapshot、在畫廊
+`example-progress` / `example-input` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
-（yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。提供 Linux（glibc + musl）、macOS
+（yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。Mod 文字欄位是真的：
+`InputState`/`Input` 可打字，明確聚焦（點擊或 opt-in
+`autofocus`、Tab 切換、Esc 回到 pane、prefix 永不被困住），
+handler 形狀與 herdr-app 相同（`change`/`submit`/`focus`/`blur`，
+值用 `state.value()` 讀），dock mod 與 overlay 都能用——
+從 `mods/example-input/` 開始。提供 Linux（glibc + musl）、macOS
 （Apple Silicon + Intel）、Windows x86_64 與 Android arm64
 （Termux；預先編譯封存檔是無 QuickJS 的 JSON-mod 版本，
 完整 JS 需原生編譯）的建置。Windows 的即時 `hc` 傳輸尚未驗證，
