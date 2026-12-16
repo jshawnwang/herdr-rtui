@@ -8614,6 +8614,27 @@ fn which_key_visible(app: &App, cfg: &config::Config, now: std::time::Instant) -
         })
 }
 
+/// Time until the which-key hint is due, for the event-loop
+/// poll timeout (refs #382). `None` when no wake is needed:
+/// hint disabled, no prefix pending, picker/help open, or the
+/// hint is already visible (chaining 0 there would busy-loop
+/// the redraw). The caller mins this with the other timers and
+/// clamps to 5..=250 ms, so a long remaining time still wakes
+/// periodically, and the final wake lands on the deadline
+/// instead of up to ~250 ms after it.
+fn which_key_wake_in(app: &App, cfg: &config::Config, now: std::time::Instant)
+    -> Option<Duration>
+{
+    if !cfg.which_key || !app.prefix_pending
+        || app.picker.is_some() || app.help.is_some()
+    {
+        return None;
+    }
+    let since = app.prefix_since?;
+    let due = since + Duration::from_millis(cfg.which_key_delay_ms);
+    due.checked_duration_since(now).filter(|d| !d.is_zero())
+}
+
 fn which_key_entries(
     cfg: &config::Config,
     mod_bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
@@ -11337,11 +11358,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 .chain(overlays.next_timer_in())
                 // Host-request deliveries land on mpsc; wake
                 // sooner while any are outstanding.
-                .chain(
-                    (app.prefix_pending && args.cfg.which_key)
-                        .then_some(Duration::from_millis(
-                            args.cfg.which_key_delay_ms.clamp(5, 250))),
-                )
+                .chain(which_key_wake_in(
+                    &app,
+                    &args.cfg,
+                    std::time::Instant::now(),
+                ))
                 .chain(
                     (host_requests.outstanding > 0)
                         .then_some(Duration::from_millis(25)),
@@ -15330,11 +15351,27 @@ mod tests {
         assert!(!which_key_visible(&app, &cfg, t0));
         app.prefix_pending = true;
         app.prefix_since = Some(t0);
-        assert!(!which_key_visible(&app, &cfg, t0 + Duration::from_millis(299)));
-        assert!(which_key_visible(&app, &cfg, t0 + Duration::from_millis(300)));
+        // Default delay is 800 ms (refs #382 trial).
+        assert_eq!(cfg.which_key_delay_ms, 800);
+        assert!(!which_key_visible(&app, &cfg, t0 + Duration::from_millis(799)));
+        assert!(which_key_visible(&app, &cfg, t0 + Duration::from_millis(800)));
+        // Poll wake lands on the deadline, not a 250 ms tick
+        // after it; once visible, no wake is chained (that
+        // would busy-loop), and disabled means no wake at all.
+        assert_eq!(
+            which_key_wake_in(&app, &cfg, t0 + Duration::from_millis(750)),
+            Some(Duration::from_millis(50))
+        );
+        assert_eq!(
+            which_key_wake_in(&app, &cfg, t0),
+            Some(Duration::from_millis(800))
+        );
+        assert_eq!(which_key_wake_in(&app, &cfg, t0 + Duration::from_millis(800)), None);
+        assert_eq!(which_key_wake_in(&app, &cfg, t0 + Duration::from_secs(2)), None);
         let mut off = cfg.clone();
         off.which_key = false;
         assert!(!which_key_visible(&app, &off, t0 + Duration::from_secs(2)));
+        assert_eq!(which_key_wake_in(&app, &off, t0), None);
         let entries = which_key_entries(&cfg, &Default::default());
         assert!(entries.iter().any(|r| r[0].contains("c")), "{entries:?}");
         assert!(!entries.iter().any(|r| r[0] == "Ctrl+g"));
