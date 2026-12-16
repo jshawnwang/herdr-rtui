@@ -3051,8 +3051,8 @@ fn open_url(url: &str) -> Result<(), String> {
 
 /// Copy + open the prefilled report-issue URL for this
 /// session (diagnostics included, home redacted). Shared by
-/// the tab-bar `[ Report issue ]` button, the menu item, and
-/// any mod button with action `report_issue`.
+/// the ≡ menu item and any mod button with action
+/// `report_issue` (tab-bar button removed, refs #398).
 fn report_issue_effects(
     args: &Args,
     snap: &hc::Snapshot,
@@ -4077,9 +4077,10 @@ fn selected_pane_inner(
     app: &App,
     snap: &hc::Snapshot,
 ) -> Option<ratatui::layout::Rect> {
+    let strip_rows = strip_lines(snap, app, cfg).len() as u16;
     let geo = match app.zoom {
-        Some(z) => zoomed_geometry(frame, cfg, layout, z),
-        None => pane_geometry(frame, cfg, layout),
+        Some(z) => zoomed_geometry_strips(frame, cfg, layout, z, strip_rows),
+        None => pane_geometry_strips(frame, cfg, layout, strip_rows),
     };
     let output = geo.output?;
     let bordered = cfg.border_style.border_type().is_some();
@@ -5159,6 +5160,10 @@ fn start_resize_drag(geo: &Geometry, kind: ResizeKind, x: u16, y: u16) -> Resize
 struct Geometry {
     tab_bar: ratatui::layout::Rect,
     status_bar: ratatui::layout::Rect,
+    /// Reserved needs-you / next-action strip rows (#398):
+    /// height 0 when calm+normal, else 1-2 rows directly
+    /// above the status bar; pane_area shrinks to fit.
+    strips: ratatui::layout::Rect,
     pane_area: ratatui::layout::Rect,
     sidebar: ratatui::layout::Rect,
     /// Mod pane rect; zero-size when no mod pane is shown.
@@ -5176,11 +5181,27 @@ fn pane_geometry(
     cfg: &config::Config,
     layout: &LayoutState,
 ) -> Geometry {
+    pane_geometry_strips(area, cfg, layout, 0)
+}
+
+/// Geometry with `strip_rows` reserved above the status
+/// bar (#398). Strips never overlay the pane: pane_area
+/// (and every rect derived from it) shrinks by that many
+/// rows, and only while a strip is actually showing.
+fn pane_geometry_strips(
+    area: ratatui::layout::Rect,
+    cfg: &config::Config,
+    layout: &LayoutState,
+    strip_rows: u16,
+) -> Geometry {
+    // Keep at least a few pane rows on tiny frames.
+    let strip_rows = strip_rows.min(area.height.saturating_sub(6));
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(if cfg.show_tab_bar { 1 } else { 0 }),
             Constraint::Min(1),
+            Constraint::Length(strip_rows),
             Constraint::Length(if cfg.show_status_bar { 1 } else { 0 }),
         ])
         .split(area);
@@ -5283,7 +5304,8 @@ fn pane_geometry(
     };
     Geometry {
         tab_bar: rows[0],
-        status_bar: rows[2],
+        status_bar: rows[3],
+        strips: rows[2],
         pane_area,
         sidebar: cols[0],
         main,
@@ -5301,13 +5323,19 @@ fn pane_geometry(
 /// restore is exact by construction.
 fn zoomed_geometry(area: ratatui::layout::Rect, cfg: &config::Config,
                    layout: &LayoutState, zoom: FocusPane) -> Geometry {
+    zoomed_geometry_strips(area, cfg, layout, zoom, 0)
+}
+
+fn zoomed_geometry_strips(area: ratatui::layout::Rect, cfg: &config::Config,
+                   layout: &LayoutState, zoom: FocusPane,
+                   strip_rows: u16) -> Geometry {
     let mut zcfg = cfg.clone();
     zcfg.show_tab_bar = false;
     zcfg.show_status_bar = true;
     zcfg.sidebar_visible = zoom == FocusPane::Sidebar;
     let mut zlayout = layout.clone();
     zlayout.mod_dock = if zoom == FocusPane::Mod { ModDock::Main } else { ModDock::Hidden };
-    let mut geo = pane_geometry(area, &zcfg, &zlayout);
+    let mut geo = pane_geometry_strips(area, &zcfg, &zlayout, strip_rows);
     if zoom == FocusPane::Sidebar {
         geo.sidebar = geo.pane_area;
         geo.main = ratatui::layout::Rect { width: 0, height: 0, ..geo.pane_area };
@@ -7070,22 +7098,141 @@ fn tab_at(width: u16, app: &App, right_len: usize, x: u16) -> Option<usize> {
         .map(|(_, _, i)| i)
 }
 
-/// Default report-issue button in the host chrome: always
-/// visible in the tab bar (no mod needs loading or showing),
-/// so a user who just hit a bug
-/// can file it with diagnostics in one click. Same action as
-/// `--report-issue`: copy the prefilled
-/// issue URL + open it; nothing is sent automatically.
-const REPORT_ISSUE_BUTTON: &str = "Report issue";
-const REPORT_ISSUE_BUTTON_COMPACT: &str = "report";
+/// Needs-you inbox + next-action strips (refs #398,
+/// space audit 7+9): rows reserved above the status bar
+/// only while someone is blocked or the state is
+/// abnormal/empty; calm+normal earns no cells.
 
-/// Full button on wide terminals, compact below 100 cols so
-/// tabs keep their space; same click target either way.
-fn report_issue_button(width: u16) -> &'static str {
-    if width >= 100 {
-        REPORT_ISSUE_BUTTON
+/// Indices of blocked (needs-you) terminals.
+fn blocked_indices(snap: &hc::Snapshot) -> Vec<usize> {
+    snap.terminals
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.status.as_deref() == Some("blocked"))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Needs-you strip text: only built when someone is blocked.
+fn needs_you_strip(snap: &hc::Snapshot, cfg: &config::Config) -> Option<String> {
+    let blocked = blocked_indices(snap);
+    if blocked.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = blocked
+        .iter()
+        .map(|&i| {
+            let t = &snap.terminals[i];
+            let name = t
+                .label
+                .strip_prefix(&format!("{} ", t.address))
+                .unwrap_or(&t.label);
+            match &t.machine {
+                Some(m) => format!("{m}\u{b7}{name}"),
+                None => name.to_string(),
+            }
+        })
+        .collect();
+    // `!` matches the sidebar blocked icon in both icon
+    // sets (one icon, no new glyph to learn).
+    let _ = cfg;
+    Some(format!(
+        "! {} need{} you: {} \u{2014} Alt+\u{2193} next \u{b7} Alt+\u{2191} prev \u{b7} click next",
+        blocked.len(),
+        if blocked.len() == 1 { "s" } else { "" },
+        names.join(", ")
+    ))
+}
+
+/// One next-action line for abnormal/empty state,
+/// None when everything is normal (earns no cells).
+fn next_action_line(snap: &hc::Snapshot, app: &App, cfg: &config::Config) -> Option<String> {
+    let ascii = cfg.icons == config::IconSet::Ascii;
+    if snap.hc_missing {
+        return Some(format!(
+            "{} no hc \u{2014} install hc or set hc_path, r refresh, --check diagnoses",
+            if ascii { "x" } else { "\u{d7}" }
+        ));
+    }
+    if let Some(node) = app
+        .machines(snap)
+        .into_iter()
+        .find(|n| n.state == MachineState::Unreachable)
+    {
+        return Some(format!(
+            "{} {} unreachable \u{2014} check hc/network there, r refresh",
+            if ascii { "x" } else { "\u{d7}" },
+            node.label
+        ));
+    }
+    if snap.live && snap.terminals.is_empty() {
+        return Some(format!(
+            "{} no panes \u{2014} Enter in sidebar spawns a shell",
+            if ascii { "o" } else { "\u{25cb}" }
+        ));
+    }
+    if let Some(sp) = app.spaces(snap).into_iter().find(|sp| sp.terminals == 0) {
+        return Some(format!(
+            "{} {}\u{b7}{} empty \u{2014} Enter on the space spawns a shell there",
+            if ascii { "o" } else { "\u{25cb}" },
+            sp.id.machine,
+            sp.id.name
+        ));
+    }
+    None
+}
+
+/// Strip rows for this frame: (text, is_needs_you).
+/// Needs-you first, next-action second; empty when calm.
+fn strip_lines(
+    snap: &hc::Snapshot,
+    app: &App,
+    cfg: &config::Config,
+) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    if let Some(text) = needs_you_strip(snap, cfg) {
+        out.push((text, true));
+    }
+    if let Some(text) = next_action_line(snap, app, cfg) {
+        out.push((text, false));
+    }
+    out
+}
+
+/// True when (x, y) is on the needs-you strip row: click
+/// jumps to the next blocked pane (mouse parity for
+/// Alt+Down). Independent of click_bar: the strip is
+/// content, not chrome symbols.
+fn needs_you_strip_at(geo: &Geometry, snap: &hc::Snapshot, x: u16, y: u16) -> bool {
+    geo.strips.height > 0
+        && y == geo.strips.y
+        && x >= geo.strips.x
+        && x < geo.strips.x + geo.strips.width
+        && !blocked_indices(snap).is_empty()
+}
+
+/// Jump: next/prev blocked index from `selected`,
+/// wrapping; None when nobody is blocked.
+fn blocked_jump(snap: &hc::Snapshot, selected: usize, dir: i32) -> Option<usize> {
+    let blocked = blocked_indices(snap);
+    if blocked.is_empty() {
+        return None;
+    }
+    if dir > 0 {
+        Some(
+            *blocked
+                .iter()
+                .find(|&&i| i > selected)
+                .unwrap_or(&blocked[0]),
+        )
     } else {
-        REPORT_ISSUE_BUTTON_COMPACT
+        Some(
+            *blocked
+                .iter()
+                .rev()
+                .find(|&&i| i < selected)
+                .unwrap_or(blocked.last().unwrap()),
+        )
     }
 }
 
@@ -7104,50 +7251,19 @@ fn tab_bar_right(snap: &hc::Snapshot, cfg: &config::Config) -> String {
     }
 }
 
-/// Column span of the report-issue button: left of the
-/// live/demo marker with a one-cell gap. `None` on narrow
-/// terminals where it would crowd out brand + tabs.
-fn report_issue_button_region(
-    width: u16,
-    snap: &hc::Snapshot,
-    cfg: &config::Config,
-) -> Option<(u16, u16)> {
-    let right_len = display_width(&tab_bar_right(snap, cfg));
-    let btn_len = display_width(report_issue_button(width));
-    let end = (width as usize).checked_sub(right_len + 1)?;
-    let start = end.checked_sub(btn_len)?;
-    // Keep glyph brand + at least one tab clear.
-    (start >= brand_width(true) + 11).then_some((start as u16, end as u16))
-}
-
-/// Cells reserved at the tab bar's right end: button + gap
-/// + live/demo marker. Draw and tab click share this so a
-/// tab can never hide under (or be clicked through) the
-/// button.
-fn tab_bar_right_len(width: u16, snap: &hc::Snapshot, cfg: &config::Config) -> usize {
+/// Cells reserved at the tab bar's right end: the
+/// live/demo marker only. The Report issue tab button was
+/// removed (refs #398, space audit 4: 13 cells @100);
+/// report stays in the ≡ menu, `--report-issue`, and
+/// the report-issue mod.
+fn tab_bar_right_len(snap: &hc::Snapshot, cfg: &config::Config) -> usize {
     display_width(&tab_bar_right(snap, cfg))
-        + report_issue_button_region(width, snap, cfg)
-            .map_or(0, |(a, b)| (b - a) as usize + 1)
-}
-
-fn report_issue_button_at(
-    cfg: &config::Config,
-    snap: &hc::Snapshot,
-    width: u16,
-    x: u16,
-    y: u16,
-) -> bool {
-    cfg.show_tab_bar
-        && y == 0
-        && report_issue_button_region(width, snap, cfg)
-            .is_some_and(|(a, b)| x >= a && x < b)
 }
 
 /// Zellij-style top tab bar (#97 real tabs): brand, rounded
 /// accent active tab, dim inactive tabs — click a tab or
 /// prefix+n/p/1..9 to switch, prefix+c new tab, prefix+x
-/// close. `[ Report issue ]` button + live/demo marker at
-/// the right.
+/// close. Live/demo marker at the right.
 fn draw_tab_bar(
     f: &mut Frame,
     area: ratatui::layout::Rect,
@@ -7164,8 +7280,7 @@ fn draw_tab_bar(
     let space = current_space_color(app, snap, cfg);
     let dim = Style::default().fg(color(&cfg.palette.dim)).bg(chrome);
     let right = tab_bar_right(snap, cfg);
-    let button = report_issue_button_region(area.width, snap, cfg);
-    let right_len = tab_bar_right_len(area.width, snap, cfg);
+    let right_len = tab_bar_right_len(snap, cfg);
     let labels = tab_labels(app);
     let regions = tab_regions(area.width, app, right_len);
     let brand = brand_text(!app.tabs.is_empty());
@@ -7239,13 +7354,6 @@ fn draw_tab_bar(
     }
     let pad = (area.width as usize).saturating_sub(used + right_len);
     spans.push(Span::styled(" ".repeat(pad), Style::default().bg(chrome)));
-    if button.is_some() {
-        spans.push(Span::styled(
-            report_issue_button(area.width),
-            Style::default().fg(accent).bg(chrome).add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled(" ", Style::default().bg(chrome)));
-    }
     let kind = if snap.live && !snap.stale { StatusKind::Live } else { StatusKind::Demo };
     let mut sym = status_span(kind, cfg);
     sym.style = sym.style.bg(chrome);
@@ -7258,8 +7366,8 @@ fn draw_tab_bar(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(chrome)),
         area,
     );
-    // M1 chrome (refs #301): tab close ×, new tab +, and
-    // report-issue hover/press styling, stamped over the
+    // M1 chrome (refs #301): tab close × and new tab +
+    // hover/press styling, stamped over the
     // bar. Colour marks them clickable; no brackets.
     let targets: Vec<ChromeTarget> = chrome_targets(f.area(), cfg, app, snap, layout)
         .into_iter()
@@ -7267,7 +7375,7 @@ fn draw_tab_bar(
             t.y == area.y
                 && matches!(
                     t.kind,
-                    ChromeKind::NewTab | ChromeKind::CloseTab(_) | ChromeKind::ReportIssue
+                    ChromeKind::NewTab | ChromeKind::CloseTab(_)
                 )
         })
         .collect();
@@ -7629,6 +7737,21 @@ fn prefix_label(prefix: &config::Chord) -> String {
         .join("+")
 }
 
+/// Short prefix for space-expensive status/hover hints
+/// (refs #398): plain Ctrl+<char> reads `^B` (so help is
+/// `^B?`, 3 cells saved vs `Ctrl+B ?`); any other chord
+/// keeps the full `prefix_label` so it stays honest.
+/// Guide/menu/help-overlay notation stays `Ctrl+B`.
+fn prefix_short_label(prefix: &config::Chord) -> String {
+    let mut chars = prefix.key.chars();
+    if prefix.ctrl && !prefix.alt && !prefix.shift && !prefix.cmd {
+        if let (Some(c), None) = (chars.next(), chars.next()) {
+            return format!("^{}", c.to_uppercase());
+        }
+    }
+    prefix_label(prefix)
+}
+
 /// Status hint when `prefix+x`/`prefix+shift+x` can close
 /// nothing (last tab, no split). Semantics are unchanged —
 /// x closes the split pane, else the tab, never the mod
@@ -7797,10 +7920,12 @@ fn chrome_targets(
         return Vec::new();
     }
     let compact = chrome_compact(cfg, frame.width);
-    let prefix = prefix_label(&cfg.prefix);
+    // Hover hints render in the status bar: short prefix.
+    let prefix = prefix_short_label(&cfg.prefix);
+    let strip_rows = strip_lines(snap, app, cfg).len() as u16;
     let geo = match app.zoom {
-        Some(z) => zoomed_geometry(frame, cfg, layout, z),
-        None => pane_geometry(frame, cfg, layout),
+        Some(z) => zoomed_geometry_strips(frame, cfg, layout, z, strip_rows),
+        None => pane_geometry_strips(frame, cfg, layout, strip_rows),
     };
     let bordered = cfg.border_style.border_type().is_some();
     let mut out: Vec<ChromeTarget> = Vec::new();
@@ -7820,9 +7945,9 @@ fn chrome_targets(
         }};
     }
     // Tab bar: tab close × inside each tab, + after the
-    // last visible tab, report-issue text at the right.
+    // last visible tab.
     if cfg.show_tab_bar && app.zoom.is_none() {
-        let right_len = tab_bar_right_len(frame.width, snap, cfg);
+        let right_len = tab_bar_right_len(snap, cfg);
         let regions = tab_regions(frame.width, app, right_len);
         for (x0, x1, i) in &regions {
             if x1.saturating_sub(*x0) >= 6 {
@@ -7851,20 +7976,6 @@ fn chrome_targets(
                     format!("{prefix} c"),
                     true,
                 );
-            }
-        }
-        if let Some((a, b)) = report_issue_button_region(frame.width, snap, cfg) {
-            push!(
-                ChromeKind::ReportIssue,
-                a,
-                geo.tab_bar.y,
-                "report issue",
-                format!("{prefix} i"),
-                true,
-            );
-            if let Some(t) = out.last_mut() {
-                t.w = b - a;
-                t.glyph = report_issue_button(frame.width).to_string();
             }
         }
     }
@@ -8025,7 +8136,7 @@ fn chrome_targets(
             let x = cm_x - 1 - (kinds.len() - i) as u16;
             let (label, hint) = match kind {
                 ChromeKind::Menu => ("menu", format!("{prefix} =")),
-                ChromeKind::Help => ("help", format!("{prefix} ?")),
+                ChromeKind::Help => ("help", format!("{prefix}?")),
                 ChromeKind::Refresh => ("refresh", format!("{prefix} r")),
                 ChromeKind::ModPicker => ("mod picker", format!("{prefix} m")),
                 ChromeKind::ToggleSidebar => (
@@ -8389,6 +8500,28 @@ fn draw_menu(
 /// (Pane/Sidebar/Mod/Overlay/Locked/Prefix/Zoom), so the
 /// typing/selection target is named persistently, not
 /// only while typing. Compact: one short address token.
+/// Pane-focus pill (refs #398): machine name only, in
+/// machine identity colour — no `Pane` word, no pane
+/// name (space is expensive; pane title/sidebar name the
+/// pane). Sidebar keeps its focus word: selecting is not
+/// typing. Unavailable pin keeps `⚑ unavailable`.
+fn pane_pill_label(snap: &hc::Snapshot, selected: usize, pin_down: bool) -> String {
+    if pin_down {
+        return "\u{2691} unavailable".to_string();
+    }
+    match snap.terminals.get(selected) {
+        Some(t) => {
+            let id = terminal_machine_id(snap, t);
+            machine_nodes(snap)
+                .into_iter()
+                .find(|n| n.id == id)
+                .map(|n| n.label)
+                .unwrap_or(id)
+        }
+        None => "Pane".to_string(),
+    }
+}
+
 fn mode_pill(label: &str, selected: Option<&str>) -> String {
     // No trailing pad: the pill background is the separator
     // (compact status bar, space is expensive).
@@ -9137,9 +9270,10 @@ fn draw(
     // user-configurable (show_tab_bar / show_status_bar).
     // Rectangles come from pane_geometry, shared with the
     // mouse-resize hit-test.
+    let strips = strip_lines(snap, app, cfg);
     let geo = match app.zoom {
-        Some(z) => zoomed_geometry(f.area(), cfg, layout, z),
-        None => pane_geometry(f.area(), cfg, layout),
+        Some(z) => zoomed_geometry_strips(f.area(), cfg, layout, z, strips.len() as u16),
+        None => pane_geometry_strips(f.area(), cfg, layout, strips.len() as u16),
     };
     if cfg.show_tab_bar && app.zoom.is_none() {
         draw_tab_bar(f, geo.tab_bar, snap, cfg, app, layout);
@@ -9777,6 +9911,49 @@ fn draw(
     // Sidebar/mod shared column (and any other touching
     // borders) become proper ┬/┴/├/┤ junctions.
     ratatui_shell::merge_border_junctions(f.buffer_mut(), pane_area);
+    // Focused divider glow (refs #398, audit 10): heavy
+    // glyph + bold identity, zero geometry. Colour alone
+    // was indistinguishable (divider already tinted).
+    if bordered {
+        let glow = current_space_color(app, snap, cfg);
+        let mut cells: Vec<(u16, u16)> = Vec::new();
+        if cfg.sidebar_visible && cols[0].width > 0 {
+            let x = cols[0].x + cols[0].width - 1;
+            if x > pane_area.x && x < pane_area.x + pane_area.width - 1 {
+                for y in pane_area.y..pane_area.y + pane_area.height {
+                    cells.push((x, y));
+                }
+            }
+        }
+        if let Some(output) = geo.output {
+            if let Some(panes) = visible_panes(app, snap, output, bordered) {
+                if panes.len() > 1 {
+                    if let Some((_, area)) = panes.iter().find(|(i, _)| *i == app.selected) {
+                        for x in area.x..area.x + area.width {
+                            cells.push((x, area.y));
+                            cells.push((x, area.y + area.height - 1));
+                        }
+                        for y in area.y..area.y + area.height {
+                            cells.push((area.x, y));
+                            cells.push((area.x + area.width - 1, y));
+                        }
+                    }
+                }
+            }
+        }
+        for (x, y) in cells {
+            if x < f.area().width && y < f.area().height {
+                let cell = &mut f.buffer_mut()[(x, y)];
+                match cell.symbol() {
+                    "\u{2502}" => { cell.set_symbol("\u{2503}"); }
+                    "\u{2500}" => { cell.set_symbol("\u{2501}"); }
+                    "\u{252c}" | "\u{2534}" | "\u{251c}" | "\u{2524}" | "\u{253c}" => {}
+                    _ => continue,
+                }
+                cell.set_style(Style::default().fg(glow).add_modifier(Modifier::BOLD));
+            }
+        }
+    }
     // Dock separator corners (#195): the shared border cell
     // is overwritten by the later-drawn pane corner and its
     // neighbour is a title space, so junction merging cannot
@@ -9849,7 +10026,7 @@ fn draw(
         // hints naming the configured prefix — never a
         // hard-coded Ctrl+B, never vim mode labels.
         let chrome = color(&cfg.palette.chrome);
-        let pretty = prefix_label(&cfg.prefix);
+        let pretty = prefix_short_label(&cfg.prefix);
         // Short hint variants below 100 cols so hints + count
         // fit whole at 60/80 instead of truncating mid-chord.
         // M1 chrome icons (#301) take 6 more cells in full
@@ -9872,6 +10049,7 @@ fn draw(
                 .get(app.selected)
                 .map(|t| t.address.as_str()),
         };
+        let pane_pill = pane_pill_label(snap, app.selected, pin_down.is_some());
         let (mode, hints): (String, String) = if app.zoom.is_some() {
             (mode_pill("Zoom", target), format!(" {pretty} z back"))
         } else if stack_active(app, snap)
@@ -9893,7 +10071,7 @@ fn draw(
                 },
             )
         } else if app.locked && narrow {
-            (mode_pill("Locked", target), " Ctrl+g unlock".into())
+            (mode_pill("Locked", target), " ^G unlock".into())
         } else if app.prefix_pending && narrow {
             (mode_pill("Prefix\u{2026}", target), " one key\u{00b7}Esc\u{00b7}?\u{00b7}q quit".into())
         } else if app.picker.is_some() && narrow {
@@ -9902,19 +10080,19 @@ fn draw(
             (mode_pill("Overlay", target), " help\u{00b7}Esc close".into())
         } else if app.focused() && narrow {
             (
-                mode_pill("Pane", target),
+                pane_pill.clone(),
                 if geo.status_bar.width < 70 {
                     // 60-col bar + chrome icons (#301):
                     // pill + short hints + count fit whole.
-                    format!(" {pretty} ? help")
+                    format!(" {pretty}? help")
                 } else if snap.live {
-                    format!(" raw keys\u{00b7}click bar focus\u{00b7}{pretty} ?")
+                    format!(" raw keys\u{00b7}click bar focus\u{00b7}{pretty}?")
                 } else {
-                    format!(" Enter echo (demo)\u{00b7}{pretty} ? help")
+                    format!(" Enter echo (demo)\u{00b7}{pretty}? help")
                 },
             )
         } else if app.focus_pane == FocusPane::Mod && narrow && !app.locked && !app.prefix_pending {
-            (mode_pill("Mod", target), format!(" Tab Pane\u{00b7}{pretty} hjkl\u{00b7}{pretty} ?"))
+            (mode_pill("Mod", target), format!(" Tab Pane\u{00b7}{pretty} hjkl\u{00b7}{pretty}?"))
         } else if narrow && !app.locked && !app.prefix_pending && app.picker.is_none()
             && overlays.top_modal().is_none() && app.help.is_none() && !app.focused()
         {
@@ -9926,12 +10104,12 @@ fn draw(
                     // 60-col bar + fixed CM slot: drop Enter so
                     // pill + hints + count still fit whole.
                     format!(
-                        " Tab {}\u{00b7}j/k\u{00b7}{pretty} ?",
+                        " Tab {}\u{00b7}j/k\u{00b7}{pretty}?",
                         if layout.mod_shown() { "Mod" } else { "Pane" }
                     )
                 } else {
                     format!(
-                        " Tab {}\u{00b7}j/k\u{00b7}Enter\u{00b7}{pretty} ?",
+                        " Tab {}\u{00b7}j/k\u{00b7}Enter\u{00b7}{pretty}?",
                         if layout.mod_shown() { "Mod" } else { "Pane" }
                     )
                 },
@@ -9939,7 +10117,7 @@ fn draw(
         } else if app.locked {
             (
                 mode_pill("Locked", target),
-                " keys reserved for program·Ctrl+g unlock".into(),
+                " keys reserved for program·^G unlock".into(),
             )
         } else if app.prefix_pending {
             (
@@ -9954,17 +10132,17 @@ fn draw(
             (mode_pill("Overlay", target), " help·Esc/q/? close·j/k scroll".into())
         } else if app.focused() {
             (
-                mode_pill("Pane", target),
+                pane_pill.clone(),
                 if snap.live {
-                    format!(" raw keys·Tab/Esc program·{pretty} Tab focus·click status bar focus·{pretty} ? help")
+                    format!(" raw keys·Tab/Esc program·{pretty} Tab focus·click status bar focus·{pretty}? help")
                 } else {
-                    format!(" Enter echo (demo only)·Tab/Esc program·{pretty} Tab focus·{pretty} ? help")
+                    format!(" Enter echo (demo only)·Tab/Esc program·{pretty} Tab focus·{pretty}? help")
                 },
             )
         } else if app.focus_pane == FocusPane::Mod {
             (
                 mode_pill("Mod", target),
-                format!(" Tab Pane·Shift-Tab Sidebar·{pretty} hjkl focus·{pretty} ? help"),
+                format!(" Tab Pane·Shift-Tab Sidebar·{pretty} hjkl focus·{pretty}? help"),
             )
         } else {
             (
@@ -9973,7 +10151,7 @@ fn draw(
                     " j/k machine·Enter new·y copy·f focus·h/l fold·m next ".to_string()
                 } else {
                     format!(
-                        " Tab {}·j/k select·Enter Pane·{pretty} ? help·{pretty} q quit",
+                        " Tab {}·j/k select·Enter Pane·{pretty}? help·{pretty} q quit",
                         if layout.mod_shown() { "Mod" } else { "Pane" }
                     )
                 },
@@ -10061,6 +10239,22 @@ fn draw(
         } else {
             None
         };
+        // Pane pill: machine identity fill; other pills
+        // keep the shown space identity.
+        let pill_fill = if app.focused() && mode == pane_pill {
+            machine_color_hex(
+                &snap
+                    .terminals
+                    .get(app.selected)
+                    .map(|t| terminal_machine_id(snap, t))
+                    .unwrap_or_else(|| "local".into()),
+                cfg,
+            )
+            .map(|hex| color(&hex))
+            .unwrap_or_else(|| color(&cfg.palette.accent))
+        } else {
+            current_space_color(app, snap, cfg)
+        };
         let line = Line::from(
             fit_status_segments(
                 status_line_segments(mode, hints, count, detail, status_seg, last_action.is_some()),
@@ -10071,7 +10265,7 @@ fn draw(
                 .map(|(text, kind)| {
                     let style = match kind {
                         0 => {
-                            let fill = current_space_color(app, snap, cfg);
+                            let fill = pill_fill;
                             Style::default()
                                 .fg(fg_on(fill))
                                 .bg(fill)
@@ -10177,6 +10371,39 @@ fn draw(
             })
             .collect();
         stamp_chrome(f, &targets, app, cfg, chrome);
+    }
+    // Needs-you / next-action strips (#398): reserved
+    // rows above the status bar (geometry already shrank
+    // the pane); drawn only while showing.
+    {
+        let chrome = color(&cfg.palette.chrome);
+        for (i, (text, needs_you)) in strips.iter().enumerate() {
+            let y = geo.strips.y + i as u16;
+            if y >= geo.strips.y + geo.strips.height {
+                break;
+            }
+            let style = if *needs_you {
+                status_style(StatusKind::Blocked, cfg)
+                    .bg(chrome)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(color(&cfg.palette.foreground)).bg(chrome)
+            };
+            let area = ratatui::layout::Rect {
+                x: geo.strips.x,
+                y,
+                width: geo.strips.width,
+                height: 1,
+            };
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    ellipsize(text, area.width as usize),
+                    style,
+                )))
+                .style(Style::default().bg(chrome)),
+                area,
+            );
+        }
     }
     // ≡ menu (refs #301) above panes/bars, below
     // help/picker (mutually exclusive in practice).
@@ -12493,7 +12720,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             .as_ref()
                                             .map(|b| b.area)
                                             .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                                        let geo = pane_geometry(frame, &args.cfg, &layout);
+                                        let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
                                         if let Some(output) = geo.output {
                                             let bordered = args
                                                 .cfg
@@ -13317,7 +13544,27 @@ report_issue_effects(&args, &snap),
                         if quit {
                             break;
                         }
-                        if app.prefix_pending || consumed {
+                        if key.modifiers.contains(KeyModifiers::ALT)
+                            && matches!(key.code, KeyCode::Up | KeyCode::Down)
+                            && !blocked_indices(&snap).is_empty()
+                        {
+                            // Alt+Up/Down cycles (#398)
+                            // needs-you panes. Only when
+                            // someone is blocked, so the
+                            // chord otherwise reaches the
+                            // program (attach) untouched.
+                            let dir = if key.code == KeyCode::Down { 1 } else { -1 };
+                            if let Some(idx) = blocked_jump(&snap, app.selected, dir) {
+                                app.selected = idx;
+                                app.focus_pane = FocusPane::Pane;
+                                refresh_output(&mut snap, app.selected);
+                                watcher.set_data(herdr_data(&snap, &app, &args));
+                                last_action = Some(format!(
+                                    "needs you: {}",
+                                    snap.terminals[idx].label
+                                ));
+                            }
+                        } else if app.prefix_pending || consumed {
                             // Swallow the prefix key itself and
                             // any key a binding consumed.
                         } else if attach_focused {
@@ -14065,7 +14312,7 @@ report_issue_effects(&args, &snap),
                                 .as_ref()
                                 .map(|b| b.area)
                                 .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                            let geo = pane_geometry(frame, &args.cfg, &layout);
+                            let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
                             layout.normalize(frame.width);
                             // Shift at press means cross-pane
                             // select (#350), never resize grab.
@@ -14092,7 +14339,22 @@ report_issue_effects(&args, &snap),
                                     // pane (#68): it looks like
                                     // the terminal, so typing
                                     // must go to the terminal.
-                                    if args.cfg.show_status_bar
+                                    if needs_you_strip_at(&geo, &snap, mouse.column, mouse.row) {
+                                        // Click strip (#398):
+                                        // jump next blocked,
+                                        // mouse parity Alt+Down.
+                                        if let Some(idx) = blocked_jump(&snap, app.selected, 1) {
+                                            app.selected = idx;
+                                            app.sidebar_scroll = None;
+                                            app.focus_pane = FocusPane::Pane;
+                                            refresh_output(&mut snap, app.selected);
+                                            last_action = Some(format!(
+                                                "needs you: {}",
+                                                snap.terminals[idx].label
+                                            ));
+                                            watcher.set_data(herdr_data(&snap, &app, &args));
+                                        }
+                                    } else if args.cfg.show_status_bar
                                         && mouse.row == geo.status_bar.y
                                     {
                                         // Status-bar click cycles
@@ -14118,7 +14380,7 @@ report_issue_effects(&args, &snap),
                                         && tab_at(
                                             frame.width,
                                             &app,
-                                            tab_bar_right_len(frame.width, &snap, &args.cfg),
+                                            tab_bar_right_len(&snap, &args.cfg),
                                             mouse.column,
                                         )
                                         .is_some_and(|i| app.switch_tab(i, &snap))
@@ -14194,8 +14456,9 @@ report_issue_effects(&args, &snap),
                                     // would clamp to a pane that is
                                     // not on screen (#304).
                                     let sel_geo = match app.zoom {
-                                        Some(z) => zoomed_geometry(
+                                        Some(z) => zoomed_geometry_strips(
                                             frame, &args.cfg, &layout, z,
+                                            strip_lines(&snap, &app, &args.cfg).len() as u16,
                                         ),
                                         None => geo,
                                     };
@@ -14238,7 +14501,7 @@ report_issue_effects(&args, &snap),
                                     .as_ref()
                                     .map(|b| b.area)
                                     .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                                let geo = pane_geometry(frame, &args.cfg, &layout);
+                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
                                 apply_resize_drag(
                                     &mut layout, drag, &geo, frame,
                                     mouse.column, mouse.row,
@@ -14361,7 +14624,7 @@ report_issue_effects(&args, &snap),
                                         .as_ref()
                                         .map(|b| b.area)
                                         .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                                    let geo = pane_geometry(frame, &args.cfg, &layout);
+                                    let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
                                     if geo.main.width > 0
                                         && sel.anchor.1 == geo.main.y
                                         && sel.anchor.0 > geo.main.x
@@ -14377,22 +14640,6 @@ report_issue_effects(&args, &snap),
                                         // title (#175): open the
                                         // mod picker.
                                         open_picker!();
-                                    } else if args.cfg.click_bar
-                                        != config::ClickBar::Off
-                                        && report_issue_button_at(
-                                            &args.cfg, &snap, frame.width,
-                                            sel.anchor.0, sel.anchor.1,
-                                        )
-                                    {
-                                        // Host-chrome button:
-                                        // gesture-bound
-                                        // copy+open.
-                                        last_action = execute_effects(
-&mut terminal,
-report_issue_effects(&args, &snap),
-&mut notify_limiter,
-)
-.0;
                                     } else if ratatui_shell::action_at(&hitboxes, sel.anchor.0, sel.anchor.1)
                                         == Some(ratatui_shell::PTY_PANE_ACTION)
                                         && !snap.terminals.is_empty()
@@ -14531,18 +14778,18 @@ report_issue_effects(&args, &snap),
                             // zoomed Pane/Mod hides the
                             // sidebar, so no scroll there.
                             let geo = match app.zoom {
-                                Some(FocusPane::Sidebar) => zoomed_geometry(
+                                Some(FocusPane::Sidebar) => zoomed_geometry_strips(
                                     frame,
                                     &args.cfg,
                                     &layout,
                                     FocusPane::Sidebar,
+                                    strip_lines(&snap, &app, &args.cfg).len() as u16,
                                 ),
                                 // Zoomed Pane/Mod: sidebar not
                                 // on screen, wheel is the
                                 // pane's (handled above).
                                 Some(_) => {
-                                    let mut geo =
-                                        pane_geometry(frame, &args.cfg, &layout);
+                                    let mut geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
                                     geo.sidebar.width = 0;
                                     geo
                                 }
@@ -14717,12 +14964,12 @@ mod tests {
             ChromeKind::ModPicker,
             ChromeKind::ToggleSidebar,
             ChromeKind::Cm,
-            ChromeKind::ReportIssue,
         ] {
             assert!(kind(k).is_some(), "missing {k:?}");
         }
-        // Quit is menu-only, never a bar symbol.
+        // Quit + report issue are menu-only (#398).
         assert!(kind(ChromeKind::Quit).is_none());
+        assert!(kind(ChromeKind::ReportIssue).is_none());
         let (sb, sbl, zm, cp) = (
             kind(ChromeKind::SplitBeside(0)).unwrap(),
             kind(ChromeKind::SplitBelow(0)).unwrap(),
@@ -14737,7 +14984,7 @@ mod tests {
         assert!(sb.x < sbl.x && sbl.x < zm.x && zm.x < cp.x, "order | - max x");
         assert_eq!(cp.x, 99, "close flush to right edge (#314)");
         assert!(sb.enabled && sbl.enabled, "split enabled: {}", sb.hint);
-        assert!(sb.hint.contains("Ctrl+B"), "shortcut hint: {}", sb.hint);
+        assert!(sb.hint.contains("^B"), "shortcut hint: {}", sb.hint);
         // Last tab: close tab/pane dim with honest hint.
         assert!(!kind(ChromeKind::CloseTab(0)).unwrap().enabled);
         assert!(!cp.enabled && cp.hint.contains("last"), "{}", cp.hint);
@@ -15750,12 +15997,16 @@ mod tests {
             assert_eq!(mode_pill(label, Some("t2")), format!("{label} t2"));
         }
         assert_eq!(mode_pill("Sidebar", None), "Sidebar");
+        // #398 pane pill: machine only, no Pane word/name.
+        let demo = hc::demo_snapshot("demo");
+        assert_eq!(pane_pill_label(&demo, 0, false), "local");
+        assert_eq!(pane_pill_label(&demo, 0, true), "\u{2691} unavailable");
         // 60-col budget: longest narrow pill + hints + count
         // still fit the 56-cell segment budget whole.
         let segs = fit_status_segments(
             status_line_segments(
                 mode_pill("Sidebar", Some("t1")),
-                " Tab Pane\u{00b7}j/k\u{00b7}Ctrl+B ?".into(),
+                " Tab Pane\u{00b7}j/k\u{00b7}^B?".into(),
                 "\u{2502}3 terms".into(),
                 "\u{2502} detail".into(),
                 None,
@@ -18042,6 +18293,12 @@ mod tests {
         assert_eq!(prefix_label(&prefix), "Ctrl+B");
         let alt = config::parse_chord("ctrl+a").unwrap();
         assert_eq!(prefix_label(&alt), "Ctrl+A");
+        // #398 status short form: ^B? not Ctrl+B ?; other
+        // chords keep the full honest label.
+        assert_eq!(prefix_short_label(&prefix), "^B");
+        assert_eq!(prefix_short_label(&alt), "^A");
+        let shift = config::parse_chord("ctrl+shift+b").unwrap();
+        assert_eq!(prefix_short_label(&shift), prefix_label(&shift));
         let mut cfg = config::Config::default();
         cfg.key_bindings.push(config::KeyBinding {
             scope: config::KeyScope::Global,
@@ -18122,7 +18379,7 @@ mod tests {
         assert!(frame.contains("Esc/q/? close"), "{frame}");
         assert!(frame.contains("Move / focus"), "{frame}");
         // Status hint names the configured prefix too.
-        assert!(frame.contains("Ctrl+B ? help") || frame.contains("keyboard"), "{frame}");
+        assert!(frame.contains("^B? help") || frame.contains("keyboard"), "{frame}");
     }
 
     #[test]
@@ -18187,22 +18444,21 @@ mod tests {
         let text = draw_text(&cfg, &App::default());
         let lines: Vec<&str> = text.lines().collect();
         assert!(lines[0].contains("╭ 1 main×╮ +"), "tab bar + close/new (#301): {}", lines[0]);
-        // Default report-issue button: in the host chrome,
-        // visible with no mod pane (#195), left of the
-        // live/demo marker.
-        assert!(lines[0].contains("Report issue"), "tab bar: {}", lines[0]);
-        assert!(!lines[0].contains("[ Report"), "no brackets (#301): {}", lines[0]);
-        assert!(
-            lines[0].find("Report issue") < lines[0].find("○ demo"),
-            "button left of demo marker: {}", lines[0]
-        );
+        // Report issue tab button removed (#398): marker
+        // alone at the right; report lives in the menu/CLI.
+        assert!(!lines[0].contains("Report issue"), "tab bar: {}", lines[0]);
+        assert!(lines[0].trim_end().ends_with("○ demo"), "marker right: {}", lines[0]);
+        // Needs-you strip (#398): demo codex blocked, so one
+        // reserved row above the status bar; pane shrinks.
+        assert!(lines[28].contains("! 1 needs you: codex"), "strip: {}", lines[28]);
+        assert!(lines[28].contains("Alt+"), "strip hint: {}", lines[28]);
         assert!(!lines[0].contains("terminals"), "no label tabs: {}", lines[0]);
         assert!(lines[1].contains('┬'), "sidebar/terminal top junction: {}", lines[1]);
         // Borderless bottom edge (#351): no ┴ junction
         // row; the sidebar divider continues into the
         // reclaimed interior row above the status bar.
-        assert!(!lines[28].contains('┴'), "no bottom junction: {}", lines[28]);
-        assert!(lines[28].contains('│'), "divider continues: {}", lines[28]);
+        assert!(!lines[27].contains('┴'), "no bottom junction: {}", lines[27]);
+        assert!(lines[27].contains('┃'), "glow divider continues (#398): {}", lines[27]);
         // Docked mod: inner bordered panes share tee junctions.
         let docked = draw_text_layout(
             &cfg,
@@ -18220,13 +18476,13 @@ mod tests {
         assert!(lines[29].starts_with("Sidebar"), "status bar: {}", lines[29]);
         assert!(lines[29].contains("j/k"), "{}", lines[29]); // short hints at 100 with chrome icons (#301)
         assert!(lines[29].contains("│3 terms"), "{}", lines[29]);
-        // Focused: pill flips to Pane with hints only;
+        // Focused: pill flips to machine-only (#398);
         // the input line itself is the last row inside the
         // output pane (#58), not in the status bar.
         let app = App { selected: 0, focus_pane: FocusPane::Pane, input: "ls".into(), input_cursor: 2, split: None, ..Default::default() };
         let text = draw_text(&cfg, &app);
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines[29].starts_with("Pane"), "{text}");
+        assert!(lines[29].starts_with("local"), "{text}");
         // #90: demo PANE hints say echo/not sent, not send.
         assert!(lines[29].contains("Enter echo (demo)"), "{}", lines[29]); // short form at 100 with chrome icons (#301)
         assert!(!lines[29].contains("$ ls"), "input not in status bar: {}", lines[29]);
@@ -18241,7 +18497,7 @@ mod tests {
         assert!(lines[19].contains("not sent anywhere"), "last output: {}", lines[19]);
         assert!(lines[20].contains("demo$ ls"), "labelled demo prompt under output: {}", lines[20]);
         assert!(!lines[27].contains("$ ls"), "not at pane bottom: {}", lines[27]);
-        assert!(!lines[28].contains('┴'), "borderless bottom (#351): {}", lines[28]);
+        assert!(!lines[27].contains('┴'), "borderless bottom (#351): {}", lines[27]);
         // Empty input: normal shell PS1 + cursor, no
         // placeholder text (#96).
         let app = App { selected: 0, focus_pane: FocusPane::Pane, input: String::new(), input_cursor: 0, split: None, ..Default::default() };
@@ -18296,26 +18552,20 @@ mod tests {
     }
 
     #[test]
-    fn report_issue_button_default_chrome() {
+    fn report_issue_menu_and_effects() {
+        // Tab button removed (#398); menu row + effects stay.
         let snap = hc::demo_snapshot("demo data (--demo)");
         let cfg = config::Config::default();
-        let (a, b) = report_issue_button_region(100, &snap, &cfg).unwrap();
-        assert_eq!((b - a) as usize, REPORT_ISSUE_BUTTON.chars().count());
-        assert!(report_issue_button_at(&cfg, &snap, 100, a, 0));
-        assert!(report_issue_button_at(&cfg, &snap, 100, b - 1, 0));
-        assert!(!report_issue_button_at(&cfg, &snap, 100, b, 0), "gap/marker");
-        assert!(!report_issue_button_at(&cfg, &snap, 100, a, 1), "tab row only");
-        // Narrow: compact report still fits at 40 cols;
-        // very narrow: omitted rather than overlapping.
-        let (a40, b40) = report_issue_button_region(40, &snap, &cfg).unwrap();
-        assert_eq!((b40 - a40) as usize, REPORT_ISSUE_BUTTON_COMPACT.len());
-        assert!(report_issue_button_region(32, &snap, &cfg).is_some(), "glyph brand frees the button at 32");
-        assert_eq!(report_issue_button_region(20, &snap, &cfg), None);
-        // Tab bar hidden by config: no phantom click target
-        // (--report-issue still works).
-        let cfg = config::Config { show_tab_bar: false, ..cfg };
-        assert!(!report_issue_button_at(&cfg, &snap, 100, a, 0));
-        // Effects: copy + open the prefilled diagnostics URL.
+        let app = App::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let items = menu_items(&cfg, &app, &snap, &layout);
+        assert!(items.iter().any(|(label, _, k, e)| {
+            label == "report issue" && *k == ChromeKind::ReportIssue && *e
+        }), "menu report row");
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
+        assert!(!chrome_targets(frame, &cfg, &app, &snap, &layout)
+            .iter().any(|t| t.kind == ChromeKind::ReportIssue),
+            "no tab-bar report target");
         let args = Args { demo: true, ..Args::default() };
         let effects = report_issue_effects(&args, &snap);
         assert_eq!(effects.len(), 2);
@@ -18326,6 +18576,52 @@ mod tests {
             ),
             other => panic!("expected OpenUrl, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn needs_you_strip_geometry_click_and_next_action() {
+        // Demo: codex blocked -> strip; spaces non-empty,
+        // live-ish demo -> no next-action line.
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let cfg = config::Config::default();
+        let strip = needs_you_strip(&snap, &cfg).expect("blocked strip");
+        assert!(strip.starts_with("! 1 needs you: codex"), "{strip}");
+        assert!(strip.contains("Alt+") && strip.contains("click next"), "{strip}");
+        // Geometry: strip reserves a row, pane shrinks,
+        // calm reserves nothing.
+        let layout = LayoutState::from_cfg(&cfg);
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let geo = pane_geometry_strips(frame, &cfg, &layout, 1);
+        let calm_geo = pane_geometry(frame, &cfg, &layout);
+        assert_eq!(geo.strips.height, 1);
+        assert_eq!(geo.strips.y, geo.status_bar.y - 1);
+        assert_eq!(geo.pane_area.height, calm_geo.pane_area.height - 1);
+        assert_eq!(calm_geo.strips.height, 0);
+        // Click strip row jumps; other rows do not.
+        assert!(needs_you_strip_at(&geo, &snap, 5, geo.strips.y));
+        assert!(!needs_you_strip_at(&geo, &snap, 5, geo.strips.y - 1));
+        assert!(!needs_you_strip_at(&calm_geo, &snap, 5, calm_geo.status_bar.y - 1));
+        // Alt cycle wraps both ways.
+        let blocked = blocked_indices(&snap);
+        assert_eq!(blocked_jump(&snap, *blocked.last().unwrap(), 1), blocked.first().copied());
+        assert_eq!(blocked_jump(&snap, blocked[0], -1), blocked.last().copied());
+        assert_eq!(blocked_jump(&snap, 0, 1), blocked_indices(&snap).first().copied());
+        assert!(next_action_line(&snap, &App::default(), &cfg).is_none());
+        // No blocked -> no strip, no jump.
+        let mut calm = snap.clone();
+        for t in &mut calm.terminals { t.status = Some("idle".into()); }
+        assert!(needs_you_strip(&calm, &cfg).is_none());
+        assert_eq!(blocked_jump(&calm, 0, 1), None);
+        // Empty live -> next action.
+        let mut empty = snap.clone();
+        empty.live = true; empty.hc_missing = false; empty.terminals.clear();
+        let line = next_action_line(&empty, &App::default(), &cfg).unwrap();
+        assert!(line.contains("no panes") && line.contains("Enter"), "{line}");
+        // No hc -> next action with remedy.
+        let mut missing = snap.clone();
+        missing.hc_missing = true;
+        assert!(next_action_line(&missing, &App::default(), &cfg)
+            .unwrap().contains("hc_path"));
     }
 
     #[test]
@@ -19561,7 +19857,7 @@ mod tests {
     #[test]
     fn chrome_fits_widths_60_80_100_120() {
         // Stability contract: fixed budgets, defined shrink
-        // (report full->[report], hints long->short, names
+        // (hints long->short, names
         // ellipsize), right marker + mode pill never pushed
         // off, nothing jams the border.
         let snap = hc::demo_snapshot("demo data (--demo)");
@@ -19591,13 +19887,11 @@ mod tests {
             let lines = frame(&cfg, width);
             let top = &lines[0];
             assert!(top.contains("○ demo"), "{width} marker: {top}");
-            if width >= 100 {
-                assert!(top.contains("Report issue"), "{width}: {top}");
-            } else {
-                assert!(top.contains("report"), "{width}: {top}");
-            }
-            assert!(!top.contains("[ Report") && !top.contains("[report]"),
-                "{width} no bracket buttons (#301): {top}");
+            assert!(!top.contains("Report issue") && !top.contains("report"),
+                "{width} no report tab button (#398): {top}");
+            // Needs-you strip reserved above status (#398).
+            let strip = &lines[lines.len() - 2];
+            assert!(strip.contains("needs you: codex"), "{width} strip: {strip}");
             // Pane-header chrome (#301): both splits direct,
             // maximize full-only, close flush right.
             if width >= 80 {
@@ -19630,7 +19924,7 @@ mod tests {
                 assert!(!"│╭╰├".contains(first), "{width} left edge: {line}");
                 assert!(!"│╮╯┤".contains(last), "{width} right edge: {line}");
             }
-            assert!(lines[2].contains('│'), "{width} divider: {}", lines[2]);
+            assert!(lines[2].contains('┃'), "{width} glow divider (#398): {}", lines[2]);
             // Sidebar at default 17: icon+color, word only
             // where it fits whole for working/blocked —
             // claude/codex names leave no room (audit 5).
@@ -19650,7 +19944,8 @@ mod tests {
             }
             assert!(status.contains("│3 terms"), "{width}: {status}");
             if width < 100 {
-                assert!(status.contains("Ctrl+B ?"), "{width} short hints: {status}");
+                assert!(status.contains("^B?"), "{width} short hints: {status}");
+                assert!(!status.contains("Ctrl+B"), "{width} no long prefix in status: {status}");
             }
             if width >= 110 {
                 // Status-bar icon+word segment, demo labelled.

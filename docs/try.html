@@ -78,7 +78,7 @@ const terms=[['t1','claude','working'],['t2','codex','blocked'],['t3','shell','i
 function pad(s,n){s=String(s);return s.length>=n?s.slice(0,n):s+' '.repeat(n-s.length)}
 function frame(){
  if(quit)return 'herdr-rtui demo exited.\n\nPress Restart demo to run again.';
- const L=[];L.push(pad('>_ \u256d 1 main \u256e',W-24)+'[ Report issue ] \u25cb demo');
+ const L=[];L.push(pad('>_ \u256d 1 main \u256e',W-7)+'\u25cb demo');
  const sw=17,mw=W-sw-1;
  const side=['\u256d machines \u00b7 demo '+'\u2500'.repeat(sw-18)+'\u252c',
  '\u2502'+pad('\u25be local',sw-2)+'\u2502',
@@ -98,9 +98,10 @@ function frame(){
  'demo$ '+input);
  while(mod.length<26)mod.push('');
  mod.push('\u2500'.repeat(mw-1)+'\u256f');
- for(let i=0;i<27;i++)L.push(pad(side[i]||'',sw)+pad(mod[i]||'',mw));
- const mode=prefix?'Prefix\u2026':focus==='sidebar'?'Sidebar':focus==='mod'?'Mod':'Pane';
- L.push(pad(mode+' '+terms[sel][0]+' Enter echo (demo only)\u00b7Ctrl+B Tab focus\u00b7Ctrl+B ? help',76)+'\u25023 terms');
+ for(let i=0;i<26;i++)L.push(pad(side[i]||'',sw)+pad(mod[i]||'',mw));
+ L.push('! 1 needs you: codex \u2014 Alt+\u2193 next \u00b7 Alt+\u2191 prev \u00b7 click next');
+ const mode=prefix?'Prefix\u2026':focus==='sidebar'?'Sidebar':focus==='mod'?'Mod':'local';
+ L.push(pad(mode+(focus==='pane'?'':' '+terms[sel][0])+' Enter echo (demo only)\u00b7^B Tab focus\u00b7^B? help',76)+'\u25023 terms');
  return L.join('\n');
 }
 function draw(){document.getElementById('frame').textContent=frame();
