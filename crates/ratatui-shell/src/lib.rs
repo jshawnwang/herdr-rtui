@@ -115,6 +115,17 @@ pub struct UiNode {
     /// it when the pane is shorter.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub height: u16,
+    /// `input` node (#413): id of the JS `InputState` this field
+    /// edits. The host routes keys/clicks to that state by id;
+    /// `text` is its current value, `focused` its focus flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_id: Option<String>,
+    /// `input` node: dim placeholder shown while value is empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    /// `input` node: cursor position in chars (not bytes/cells).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<usize>,
 }
 
 /// One shape in a `canvas` node (rtui extension, not a GPUI API;
@@ -455,6 +466,9 @@ impl UiNode {
             underline: false,
             shapes: Vec::new(),
             height: 0,
+            input_id: None,
+            placeholder: None,
+            cursor: None,
         }
     }
     fn container(kind: &str, children: Vec<UiNode>) -> Self {
@@ -481,6 +495,9 @@ impl UiNode {
             underline: false,
             shapes: Vec::new(),
             height: 0,
+            input_id: None,
+            placeholder: None,
+            cursor: None,
         }
     }
     pub fn title(mut self, t: impl Into<String>) -> Self {
@@ -521,6 +538,38 @@ impl UiNode {
         n
     }
 
+    /// `input` field ids in render (tree) order (#413):
+    /// Tab / Shift+Tab cycle in exactly this order.
+    pub fn input_ids(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            if node.kind == "input" {
+                if let Some(id) = &node.input_id {
+                    if !out.contains(id) {
+                        out.push(id.clone());
+                    }
+                }
+            }
+            stack.extend(node.children.iter().rev());
+        }
+        out
+    }
+
+    /// Id of the focused `input` field in this tree, if any.
+    pub fn focused_input_id(&self) -> Option<String> {
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            if node.kind == "input" && node.focused {
+                if let Some(id) = &node.input_id {
+                    return Some(id.clone());
+                }
+            }
+            stack.extend(node.children.iter().rev());
+        }
+        None
+    }
+
     /// Validate a mod-supplied tree against resource caps
     /// (#82), iteratively. Called at tree entry (JS extract and
     /// JSON-tree parse) before the tree is cloned/rendered, so
@@ -558,7 +607,7 @@ impl UiNode {
                 Ok(())
             };
             check(&node.kind)?;
-            for s in [&node.text, &node.title, &node.on_click, &node.terminal, &node.fg, &node.bg]
+            for s in [&node.text, &node.title, &node.on_click, &node.terminal, &node.fg, &node.bg, &node.input_id, &node.placeholder]
                 .into_iter()
                 .flatten()
             {
@@ -657,6 +706,14 @@ pub fn paragraph(s: impl Into<String>) -> UiNode {
 pub fn button(label: impl Into<String>) -> UiNode {
     UiNode::leaf("button", label)
 }
+/// A single-line mod text field (#413), normally built by the
+/// JS `Input.new(state)` compat layer, not by hand: `id` is
+/// the `InputState` id keys route to, `value` its text.
+pub fn input(id: impl Into<String>, value: impl Into<String>) -> UiNode {
+    let mut n = UiNode::leaf("input", value);
+    n.input_id = Some(id.into());
+    n
+}
 pub fn list(items: Vec<String>) -> UiNode {
     let mut n = UiNode::container("list", Vec::new());
     n.items = items;
@@ -750,6 +807,12 @@ pub use loader::{
 };
 /// Hitbox action for a mod `pty_pane` click (#68).
 pub const PTY_PANE_ACTION: &str = "__pty_pane_focus";
+
+/// Hitbox action prefix for a mod `input` field (#413):
+/// `__rtui_input_focus:<id>`. Host-owned like
+/// [`PTY_PANE_ACTION`]: a click focuses that `InputState`
+/// instead of dispatching a mod click handler.
+pub const INPUT_FOCUS_ACTION_PREFIX: &str = "__rtui_input_focus:";
 pub use render::{
     action_at, merge_border_junctions, render, render_styled, render_styled_in_frame,
     render_styled_in_frame_edges, render_with_hitboxes, BorderStyle, Hitbox, PaneStyle,

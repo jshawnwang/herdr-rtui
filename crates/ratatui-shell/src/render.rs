@@ -73,6 +73,9 @@ pub struct PaneStyle {
     /// Default 0 (tight, Zellij-like); vertical padding is
     /// always 0. Host-configurable 0..=2.
     pub padding: u16,
+    /// ASCII-only glyphs (`icons: ascii`): the mod `input`
+    /// edge is `|` instead of `▎` (#413).
+    pub ascii: bool,
 }
 
 impl Default for PaneStyle {
@@ -82,6 +85,7 @@ impl Default for PaneStyle {
             accent: Color::Cyan,
             unfocused: Color::DarkGray,
             padding: 0,
+            ascii: false,
         }
     }
 }
@@ -580,6 +584,157 @@ fn path_dots(shape: &CanvasShape, dot_w: f64, dot_h: f64) -> Vec<(f64, f64)> {
 /// shapes missing coordinates or with an unknown type are
 /// skipped. One fg per braille cell: last shape painted wins
 /// a shared cell's color.
+
+/// Terminal cell width of one char: CJK/fullwidth glyphs take
+/// two cells, combining/zero-width marks and controls none.
+/// Same ranges as the host pane input line (#108), so a mod
+/// field scrolls/cursors exactly like the pane draft.
+fn char_width(c: char) -> usize {
+    let cp = c as u32;
+    if cp < 0x20 || (0x7f..0xa0).contains(&cp) {
+        return 0;
+    }
+    if matches!(
+        cp,
+        0x0300..=0x036f | 0x0483..=0x0489 | 0x0591..=0x05bd
+            | 0x0610..=0x061a | 0x064b..=0x065f | 0x0670
+            | 0x06d6..=0x06dc | 0x0e31 | 0x0e34..=0x0e3a
+            | 0x0e47..=0x0e4e | 0x1ab0..=0x1aff | 0x1dc0..=0x1dff
+            | 0x200b..=0x200f | 0x20d0..=0x20f0 | 0xfe00..=0xfe0f
+            | 0xfe20..=0xfe2f | 0xfeff
+    ) {
+        return 0;
+    }
+    if matches!(
+        cp,
+        0x1100..=0x115f | 0x2e80..=0x303e | 0x3041..=0x33ff
+            | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xa000..=0xa4cf
+            | 0xac00..=0xd7a3 | 0xf900..=0xfaff | 0xfe10..=0xfe19
+            | 0xfe30..=0xfe6f | 0xff00..=0xff60 | 0xffe0..=0xffe6
+            | 0x1f300..=0x1f64f | 0x1f900..=0x1f9ff
+            | 0x20000..=0x2fffd | 0x30000..=0x3fffd
+    ) {
+        return 2;
+    }
+    1
+}
+
+/// One mod `input` field (#413), one row: a 1-cell edge
+/// (accent + bold focused, dim unfocused — colour carries
+/// focus, no brackets, no extra row), then value or dim
+/// placeholder. Focused shows a reversed cursor cell and
+/// sets the real terminal cursor there (blinking); the
+/// text window scrolls to keep the cursor visible, wide
+/// chars included. Unfocused is dim with no cursor.
+fn render_input(
+    frame: &mut Frame,
+    area: Rect,
+    node: &UiNode,
+    hitboxes: &mut Vec<Hitbox>,
+    pane: &PaneStyle,
+) {
+    let row = Rect { height: 1, ..area };
+    if let Some(id) = node.input_id.as_deref().filter(|i| !i.is_empty()) {
+        hitboxes.push(Hitbox {
+            rect: row,
+            action: format!("{}{id}", crate::INPUT_FOCUS_ACTION_PREFIX),
+        });
+    }
+    let edge = if pane.ascii { "|" } else { "\u{258e}" };
+    let edge_style = if node.focused {
+        Style::default().fg(pane.accent).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(pane.unfocused).add_modifier(Modifier::DIM)
+    };
+    let mut spans = vec![Span::styled(edge, edge_style)];
+    let avail = (area.width as usize).saturating_sub(1);
+    if avail == 0 {
+        frame.render_widget(Paragraph::new(TextLine::from(spans)), row);
+        return;
+    }
+    let value = node.text.clone().unwrap_or_default();
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    if value.is_empty() {
+        let placeholder = node.placeholder.clone().unwrap_or_default();
+        let mut used = 0usize;
+        if node.focused {
+            spans.push(Span::styled(" ", Style::default().add_modifier(Modifier::REVERSED)));
+            used = 1;
+            frame.set_cursor_position((area.x + 1, area.y));
+        }
+        let mut shown = String::new();
+        for c in placeholder.chars() {
+            let w = char_width(c);
+            if used + w > avail {
+                break;
+            }
+            used += w;
+            shown.push(c);
+        }
+        if !shown.is_empty() {
+            spans.push(Span::styled(shown, dim));
+        }
+        frame.render_widget(Paragraph::new(TextLine::from(spans)), row);
+        return;
+    }
+    let chars: Vec<char> = value.chars().collect();
+    let cursor = node.cursor.unwrap_or(chars.len()).min(chars.len());
+    if !node.focused {
+        let total: usize = chars.iter().map(|c| char_width(*c)).sum();
+        let mut shown = String::new();
+        let mut used = 0usize;
+        for c in &chars {
+            let w = char_width(*c);
+            let reserve = usize::from(total > avail);
+            if used + w + reserve > avail {
+                break;
+            }
+            used += w;
+            shown.push(*c);
+        }
+        if total > avail && avail > 0 {
+            shown.push('\u{2026}');
+        }
+        spans.push(Span::styled(shown, dim));
+        frame.render_widget(Paragraph::new(TextLine::from(spans)), row);
+        return;
+    }
+    let mut start = cursor;
+    let mut before_width = 0usize;
+    while start > 0 {
+        let w = char_width(chars[start - 1]);
+        if before_width + w >= avail {
+            break;
+        }
+        before_width += w;
+        start -= 1;
+    }
+    let before: String = chars[start..cursor].iter().collect();
+    if !before.is_empty() {
+        spans.push(Span::raw(before));
+    }
+    let cursor_char = chars.get(cursor).copied().unwrap_or(' ');
+    spans.push(Span::styled(
+        cursor_char.to_string(),
+        Style::default().add_modifier(Modifier::REVERSED),
+    ));
+    frame.set_cursor_position((area.x + 1 + before_width as u16, area.y));
+    let mut used = before_width + char_width(cursor_char).max(1);
+    let mut after = String::new();
+    for c in &chars[(cursor + 1).min(chars.len())..] {
+        let w = char_width(*c);
+        if used + w > avail {
+            break;
+        }
+        used += w;
+        after.push(*c);
+    }
+    if !after.is_empty() {
+        spans.push(Span::raw(after));
+    }
+    frame.render_widget(Paragraph::new(TextLine::from(spans)), row);
+}
+
 fn render_canvas(frame: &mut Frame, area: Rect, node: &UiNode) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -942,6 +1097,7 @@ fn render_node(
                     .collect();
             frame.render_widget(Paragraph::new(visible.join("\n")), inner);
         }
+        "input" => render_input(frame, area, node, hitboxes, pane),
         "canvas" => {
             // Braille shape list (see CanvasShape): captured
             // PathBuilder paths (#172) and the canvas() builder
@@ -992,7 +1148,7 @@ fn desired_height(node: &UiNode, width: u16, depth: usize) -> u16 {
     let border = if node.title.is_some() || node.padding > 0 { 2 } else { 0 };
     match node.kind.as_str() {
         "text" | "paragraph" => wrapped_lines(node.text.as_deref().unwrap_or_default(), width),
-        "button" => 1,
+        "button" | "input" => 1,
         "list" => {
             let n = if node.items.is_empty() { node.children.len() } else { node.items.len() };
             (n as u16).saturating_add(if node.title.is_some() { 2 } else { 0 }).max(1)
@@ -1232,7 +1388,7 @@ fn flex(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{button, canvas, div, h_flex, list, pty_pane, table, text, v_flex, CanvasShape};
+    use crate::{button, canvas, div, h_flex, input, list, pty_pane, table, text, v_flex, CanvasShape};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
@@ -1342,6 +1498,49 @@ mod tests {
         }
         assert!(BorderStyle::parse("wavy").is_err());
         assert!(BorderStyle::parse("").is_err());
+    }
+
+
+    #[test]
+    fn input_field_edge_cursor_placeholder_hitbox() {
+        // #413: focused = accent edge + reversed cursor;
+        // unfocused = dim placeholder, no cursor cell.
+        // Click hitbox carries the focus id.
+        let pane = PaneStyle::default();
+        let mut node = input("input-1", "hi");
+        node.placeholder = Some("filter".into());
+        node.cursor = Some(1);
+        node.focused = true;
+        let mut hitboxes = Vec::new();
+        let mut term = Terminal::new(TestBackend::new(20, 3)).unwrap();
+        term.draw(|f| render_styled(f, f.area(), &node, &mut hitboxes, &pane))
+            .unwrap();
+        let buf = buffer_text(&term);
+        assert!(buf.contains("\u{258e}hi"), "{buf}");
+        assert_eq!(hitboxes.len(), 1);
+        assert_eq!(hitboxes[0].action, "__rtui_input_focus:input-1");
+        let edge = &term.backend().buffer()[(0, 0)];
+        assert_eq!(edge.fg, Color::Cyan);
+        assert!(edge.modifier.contains(Modifier::BOLD));
+        let cur = &term.backend().buffer()[(2, 0)];
+        assert!(cur.modifier.contains(Modifier::REVERSED), "{cur:?}");
+        let mut node = input("input-2", "");
+        node.placeholder = Some("filter".into());
+        let mut term = Terminal::new(TestBackend::new(20, 3)).unwrap();
+        term.draw(|f| render_styled(f, f.area(), &node, &mut Vec::new(), &pane))
+            .unwrap();
+        let buf = buffer_text(&term);
+        assert!(buf.contains("\u{258e}filter"), "{buf}");
+        assert!(!term.backend().buffer()[(1, 0)]
+            .modifier.contains(Modifier::REVERSED));
+        let mut node = input("input-3", "\u{4e2d}".repeat(30));
+        node.cursor = Some(30);
+        node.focused = true;
+        let mut term = Terminal::new(TestBackend::new(20, 3)).unwrap();
+        term.draw(|f| render_styled(f, f.area(), &node, &mut Vec::new(), &pane))
+            .unwrap();
+        let buf = buffer_text(&term);
+        assert!(buf.lines().next().unwrap().chars().count() <= 20, "{buf}");
     }
 
     #[test]
