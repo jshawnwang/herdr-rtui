@@ -604,8 +604,8 @@ spaces. Click the `▾`/`▸` marker (or `h`/`l` in Sidebar
 focus) to fold/unfold a machine or space — its rows hide,
 count stays, the marker turns amber when something inside
 needs you — click a name to select/switch, and click the
-current one again to fold it. `m` selects a machine, `f`
-focuses it by folding the others. The mouse wheel over the
+current one again to fold it. `m` switches machine (`j`/`k` its panes, `Enter` focus;
+`Alt+Shift+1..9` direct), `f` focuses it by folding the others. The mouse wheel over the
 sidebar scrolls the list when it is too long (title shows
 `↑`/`↓`); `"space_fold": "accordion"` in settings.json keeps
 only the active space expanded (default `"manual"`; fold
@@ -755,14 +755,27 @@ dim. Hide the bars with `"show_tab_bar": false` /
 `"show_status_bar": false` in `settings.json` (or
 `--no-tab-bar` / `--no-status-bar`).
 
-**Pinned tabs (tab = pin).** `prefix+Shift+p` or the `≡` menu
-pins the selected pane into its own tab: focused it reads
-`machine·name` on its identity fill, unfocused it shrinks to
-initials (`l·c`, full name on hover), dim like any
-inactive tab — status colour when the pane needs you (blocked
-amber, error/unavailable red), never an active fill. Selecting
-another pane moves the highlight to that pane's tab, even
-from an unavailable pin.
+**Pinned tabs (tab = pin).** Pins sit left, then other
+tabs; main anchors most right, just left of the live/demo
+ball, with no `main` label and no number — it reads
+host·pane like a pin. Numbers are the displayed
+pin/other-tab order (`prefix+digit` / `Alt+1..9` switch,
+pins are 1, 2, …; `prefix+n`/`p` cycle, pin == tab).
+Every tab fills in its host's group colour. Focused
+(active tab + selected pane + Pane focus) a tab reads
+full `host·pane×`; otherwise it folds to
+number+host initial+pane initial with no spaces and no
+`×` (`1lc`, `2bb`; main folds to `lc`), muted host fill,
+full name on hover — status colour text when the pane
+needs you (blocked amber, error/unavailable red).
+`prefix+Shift+p`, the `≡` menu, or the `⚑` on the
+current pane's header pins the selected pane into its
+own tab.
+Selecting another pane moves the highlight to that pane's
+tab, even from an unavailable pin. `Alt+Shift+1..9`
+switches machine (sidebar order; some terminals/WMs eat
+it — sidebar `m` is the fallback), then `j`/`k`/↑/↓ cycle
+that machine's panes and `Enter` focuses.
 Pins persist in `settings.json` `pinned_tabs` (rtui extension)
 and restore as tabs on restart, across machines. Unpin =
 close the tab (`prefix+Shift+p` on it, or tab `×`); the

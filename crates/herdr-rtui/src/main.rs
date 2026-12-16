@@ -1128,15 +1128,39 @@ fn pin_label(pin: &config::PinnedTab) -> String {
     format!("{}\u{b7}{}", pin.machine, pin.name)
 }
 
-/// Short non-focused pinned tab label (refs #402):
-/// machine initial · pane initial (`l·c`), identity
-/// tinted; full name on hover / when focused.
-fn pin_short_label(pin: &config::PinnedTab) -> String {
+/// Folded tab initials: host 1 + pane 1 (`lc`),
+/// no spaces, no close x (refs #409 variant 2).
+/// The tab number is prepended by `tab_labels_snap`
+/// (`1lc`); main has no number (`lc`).
+fn pin_folded_label(pin: &config::PinnedTab) -> String {
     let m = pin.machine.chars().next().unwrap_or('?');
-    match pin.name.chars().next() {
-        Some(n) => format!("{m}\u{b7}{n}"),
-        None => m.to_string(),
+    let n = pin.name.chars().next().unwrap_or('?');
+    format!("{m}{n}")
+}
+
+/// Main tab: anchored most right beside the live/demo
+/// marker, host\u{b7}pane label, no `main`, no number.
+fn is_main_tab(app: &App, i: usize) -> bool {
+    app.tabs.get(i).is_some_and(|t| t.pin.is_none() && t.name == "main")
+}
+
+/// Displayed tab number (1-based): pins/other tabs in
+/// visual order; main is unnumbered (None).
+fn tab_number(app: &App, i: usize) -> Option<usize> {
+    if is_main_tab(app, i) {
+        return None;
     }
+    Some(
+        (0..=i)
+            .filter(|&j| !is_main_tab(app, j))
+            .count(),
+    )
+}
+
+/// Tab index for a displayed number (0-based digit):
+/// Alt+1 = first pin/tab; main has no digit.
+fn tab_index_for_number(app: &App, digit: usize) -> Option<usize> {
+    (0..app.tabs.len()).find(|&i| tab_number(app, i) == Some(digit + 1))
 }
 
 /// Identity + display name for pinning terminal `t`.
@@ -1654,6 +1678,9 @@ struct App {
     /// / needs-you pick of even that pane) leaves the
     /// unavailable pin tab.
     pin_fallback_address: Option<String>,
+    /// Machine-switch mode: machine index whose
+    /// panes j/k cycle (Alt+Shift+number / prefix+m).
+    machine_switch: Option<usize>,
     /// Chrome symbol under the pointer (refs #301): hover
     /// highlight + status-bar hint. None = not hovering.
     hover_chrome: Option<ChromeKind>,
@@ -1706,6 +1733,7 @@ impl Default for App {
             picker: None,
             menu: None,
             pin_fallback_address: None,
+            machine_switch: None,
             hover_chrome: None,
             pressed_chrome: None,
             badge: None,
@@ -1795,6 +1823,44 @@ impl App {
             self.machine_focus = false;
             self.folded_machines.clear();
         }
+    }
+    /// Switch to machine `idx` (sidebar order),
+    /// select its first pane, sidebar focus; j/k then
+    /// cycle only that machine's panes, Enter focuses.
+    fn switch_machine(&mut self, snap: &hc::Snapshot, idx: usize) -> Option<String> {
+        let node = machine_nodes(snap).into_iter().nth(idx)?;
+        self.machine_switch = Some(idx);
+        self.selected_machine = Some(idx);
+        self.folded_machines.remove(&node.id);
+        self.focus_pane = FocusPane::Sidebar;
+        self.sidebar_scroll = None;
+        if let Some(i) = self.machine_panes(snap, &node.id).first() {
+            self.selected = *i;
+        }
+        Some(node.label)
+    }
+    fn machine_panes(&self, snap: &hc::Snapshot, machine: &str) -> Vec<usize> {
+        self.visible_terminals_fold(snap, false)
+            .into_iter()
+            .filter(|&i| terminal_machine_id(snap, &snap.terminals[i]) == machine)
+            .collect()
+    }
+    /// Switch mode: j/k/Up/Down cycle (wrap)
+    /// only the switched machine's panes.
+    fn cycle_machine_pane(&mut self, snap: &hc::Snapshot, forward: bool) -> bool {
+        let Some(node) = self.machine_switch
+            .and_then(|i| machine_nodes(snap).into_iter().nth(i))
+        else { return false };
+        let panes = self.machine_panes(snap, &node.id);
+        if panes.is_empty() { return false; }
+        let pos = panes.iter().position(|&i| i == self.selected);
+        self.selected = match pos {
+            Some(p) if forward => panes[(p + 1) % panes.len()],
+            Some(p) => panes[(p + panes.len() - 1) % panes.len()],
+            None => panes[0],
+        };
+        self.sidebar_scroll = None;
+        true
     }
     fn move_machine(&mut self, snap: &hc::Snapshot, forward: bool) {
         let count = machine_nodes(snap).len();
@@ -2342,6 +2408,7 @@ impl App {
         self.split = None;
         self.stack = false;
         self.focus_pane = FocusPane::Pane;
+        self.reorder_tabs();
     }
     /// Close the active tab (prefix+x with no split). The
     /// last tab stays: returns false so the caller can say so.
@@ -2351,6 +2418,7 @@ impl App {
         }
         self.tabs.remove(self.active_tab);
         self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+        self.reorder_tabs();
         self.load_tab(snap);
         true
     }
@@ -2358,18 +2426,49 @@ impl App {
     fn pinned_tabs(&self) -> Vec<config::PinnedTab> {
         self.tabs.iter().filter_map(|t| t.pin.clone()).collect()
     }
-    /// Restore persisted pins as tabs after `main`
+    /// Stable tab order: pins left, then other tabs,
+    /// main rightmost; active identity preserved.
+    /// Numbers are positions, so prefix/Alt+digit
+    /// follows display (pins first, main last).
+    fn reorder_tabs(&mut self) {
+        let mut order: Vec<usize> = (0..self.tabs.len()).collect();
+        order.sort_by_key(|&i| {
+            let t = &self.tabs[i];
+            if t.pin.is_some() {
+                0
+            } else if t.name == "main" {
+                2
+            } else {
+                1
+            }
+        });
+        let new_active = order.iter().position(|&i| i == self.active_tab).unwrap_or(0);
+        let old = std::mem::take(&mut self.tabs);
+        self.tabs = order.into_iter().map(|i| old[i].clone()).collect();
+        self.active_tab = new_active;
+    }
+    /// Machine-qualified pin match: same
+    /// address on two machines must not cross-match.
+    fn pin_matches(&self, snap: &hc::Snapshot, pin: &config::PinnedTab, t: &hc::Entry) -> bool {
+        t.address == pin.address
+            && terminal_space_id(snap, t).machine == pin.machine
+    }
+    /// Restore persisted pins as tabs before `main`
     /// (slice 2). Active tab stays main; a pin
     /// whose pane is gone still gets its tab
     /// (unavailable state), never silently dropped.
     fn restore_pins(&mut self, cfg: &config::Config) {
         for pin in &cfg.pinned_tabs {
             if !self.tabs.iter().any(|t| {
-                t.pin.as_ref().is_some_and(|p| p.address == pin.address)
+                t.pin.as_ref().is_some_and(|p| {
+                    p.address == pin.address
+                        && p.machine == pin.machine
+                })
             }) {
                 self.tabs.push(TabState::pinned(pin.clone()));
             }
         }
+        self.reorder_tabs();
     }
     /// Active tab's pin when its pane is absent from the
     /// snapshot (machine offline / pane gone): the tab
@@ -2377,7 +2476,7 @@ impl App {
     /// address when the pane returns.
     fn pin_unavailable(&self, snap: &hc::Snapshot) -> Option<config::PinnedTab> {
         let pin = self.tabs.get(self.active_tab)?.pin.clone()?;
-        (!snap.terminals.iter().any(|t| t.address == pin.address)).then_some(pin)
+        (!snap.terminals.iter().any(|t| self.pin_matches(snap, &pin, t))).then_some(pin)
     }
     /// Leaving a pinned tab by selecting another pane
     /// (sidebar j/k/click, space switch, Alt jump,
@@ -2402,14 +2501,11 @@ impl App {
         else {
             return false;
         };
-        let Some(addr) = snap
-            .terminals
-            .get(self.selected)
-            .map(|t| t.address.clone())
-        else {
+        let Some(sel) = snap.terminals.get(self.selected) else {
             return false;
         };
-        if addr == pin.address {
+        let addr = sel.address.clone();
+        if self.pin_matches(snap, &pin, sel) {
             self.pin_fallback_address = None;
             return false;
         }
@@ -2435,6 +2531,7 @@ impl App {
         let target = match self.tabs.iter().position(|t| t.pin.is_none()) {
             Some(i) => i,
             None => {
+                // Main is leftmost.
                 self.tabs.insert(0, TabState::new("main"));
                 0
             }
@@ -2472,7 +2569,9 @@ impl App {
             return "pin: pane has no address".into();
         }
         if let Some(i) = self.tabs.iter().position(|tab| {
-            tab.pin.as_ref().is_some_and(|p| p.address == t.address)
+            tab.pin
+                .as_ref()
+                .is_some_and(|p| self.pin_matches(snap, p, t))
         }) {
             self.switch_tab(i, snap);
             return format!("already pinned \u{2014} {}", self.tabs[i].name);
@@ -2482,6 +2581,7 @@ impl App {
         self.save_tab(snap);
         self.tabs.push(TabState::pinned(pin));
         self.active_tab = self.tabs.len() - 1;
+        self.reorder_tabs();
         self.load_tab(snap);
         self.focus_pane = FocusPane::Pane;
         format!("pinned {label}")
@@ -7170,7 +7270,58 @@ fn fg_on(fill: Color) -> Color {
 /// present while split, gone after `prefix+x` closes the
 /// last split pane. The active tab's tree lives in
 /// `app.split`; inactive tabs keep theirs in `TabState`.
+/// Full pin label/fill only when pin
+/// tab active AND its pane selected AND focus Pane.
+/// Sidebar/mod focus = folded, no fill (#406).
+fn pin_focused_full(app: &App, i: usize, snap: Option<&hc::Snapshot>) -> bool {
+    i == app.active_tab
+        && app.focus_pane == FocusPane::Pane
+        && snap.is_some_and(|snap| {
+            app.tabs[i].pin.as_ref().is_some_and(|pin| {
+                snap.terminals.get(app.selected)
+                    .is_some_and(|t| app.pin_matches(snap, pin, t))
+            })
+        })
+}
+
+/// Tab identity label source: a pin, main (anchored
+/// right, no "main" label), or another tab — all read
+/// host\u{b7}pane (refs #409 variant 2). A non-pin tab's
+/// pane is its selected terminal (live selection while
+/// active, saved address while inactive).
+fn tab_identity(app: &App, i: usize, snap: Option<&hc::Snapshot>) -> Option<config::PinnedTab> {
+    let t = &app.tabs[i];
+    if let Some(pin) = &t.pin {
+        return Some(pin.clone());
+    }
+    let snap = snap?;
+    let term = if i == app.active_tab {
+        snap.terminals.get(app.selected)
+    } else {
+        t.selected_address.as_ref().and_then(|a| {
+            snap.terminals.iter().find(|x| &x.address == a)
+        })
+    }?;
+    Some(pin_of(snap, term))
+}
+
+/// Full identity label/fill only while focused:
+/// pin as above; main active + Pane focus.
+fn tab_focused_full(app: &App, i: usize, snap: Option<&hc::Snapshot>) -> bool {
+    if app.tabs[i].pin.is_some() {
+        pin_focused_full(app, i, snap)
+    } else {
+        i == app.active_tab
+            && app.focus_pane == FocusPane::Pane
+            && tab_identity(app, i, snap).is_some()
+    }
+}
+
 fn tab_labels(app: &App) -> Vec<String> {
+    tab_labels_snap(app, None)
+}
+
+fn tab_labels_snap(app: &App, snap: Option<&hc::Snapshot>) -> Vec<String> {
     app.tabs
         .iter()
         .enumerate()
@@ -7185,15 +7336,40 @@ fn tab_labels(app: &App) -> Vec<String> {
             } else {
                 String::new()
             };
-            let base = match &t.pin {
-                Some(pin) if i != app.active_tab => pin_short_label(pin),
-                _ => t.name.clone(),
+            let identity = tab_identity(app, i, snap);
+            let focused = tab_focused_full(app, i, snap);
+            let folded = identity.is_some() && !focused;
+            let number = tab_number(app, i);
+            if folded {
+                // `1lc`: number+host1+pane1, no spaces,
+                // no x. Main folds to `lc` (no number).
+                let id = identity.as_ref().unwrap();
+                return match number {
+                    Some(n) => format!("{n}{}{suffix}", pin_folded_label(id)),
+                    None => format!("{}{suffix}", pin_folded_label(id)),
+                };
+            }
+            let base = match &identity {
+                Some(id) => pin_label(id),
+                None => t.name.clone(),
             };
             let name = format!("{}{}", ellipsize(&base, 14), suffix);
+            // Focused full: `╭ 1 local·claude ╮` (x is
+            // chrome-stamped over the trailing space);
+            // main focused: `╭ local·t3 ╮`, no number.
+            // Active-but-unfocused identity tabs already
+            // returned folded above; a non-identity active
+            // tab keeps the caps.
             if i == app.active_tab {
-                format!("\u{256d} {} {} \u{256e}", i + 1, name)
+                match number {
+                    Some(n) => format!("\u{256d} {n} {name} \u{256e}"),
+                    None => format!("\u{256d} {name} \u{256e}"),
+                }
             } else {
-                format!("  {} {}  ", i + 1, name)
+                match number {
+                    Some(n) => format!("  {n} {name}  "),
+                    None => format!("  {name}  "),
+                }
             }
         })
         .collect()
@@ -7216,30 +7392,63 @@ fn brand_width(has_tabs: bool) -> usize {
 /// that would run into the right live/demo marker are
 /// windowed around active.
 fn tab_regions(width: u16, app: &App, right_len: usize) -> Vec<(u16, u16, usize)> {
-    let labels = tab_labels(app);
-    let avail_end = (width as usize).saturating_sub(right_len + 1);
-    let mut start = 0usize;
+    tab_regions_snap(width, app, right_len, None)
+}
+
+fn tab_regions_snap(width: u16, app: &App, right_len: usize, snap: Option<&hc::Snapshot>) -> Vec<(u16, u16, usize)> {
+    let labels = tab_labels_snap(app, snap);
+    let brand = brand_width(!app.tabs.is_empty());
+    // Main anchors most right, just left beside the
+    // live/demo marker (one gap cell), whatever the
+    // left tabs do (refs #409 variant 2).
+    let main_idx = (0..app.tabs.len()).rev().find(|&i| is_main_tab(app, i));
+    let main_region = main_idx.map(|i| {
+        let w = display_width(&labels[i]);
+        let x1 = (width as usize).saturating_sub(right_len + 1);
+        let x0 = x1.saturating_sub(w).max(brand);
+        (x0 as u16, x1 as u16, i)
+    });
+    let left_end = main_region
+        .map(|(x0, _, _)| (x0 as usize).saturating_sub(2))
+        .unwrap_or_else(|| (width as usize).saturating_sub(right_len + 1));
+    let left: Vec<usize> = (0..app.tabs.len())
+        .filter(|&i| Some(i) != main_idx)
+        .collect();
     let total_from = |from: usize| -> usize {
-        brand_width(!app.tabs.is_empty()) + labels[from..].iter().map(|l| display_width(l) + 1).sum::<usize>()
+        brand + left[from..]
+            .iter()
+            .map(|&i| display_width(&labels[i]) + 1)
+            .sum::<usize>()
     };
-    while start < app.active_tab && total_from(start) > avail_end {
+    let mut start = 0usize;
+    while start < left.len()
+        && left[start] != app.active_tab
+        && total_from(start) > left_end
+    {
         start += 1;
     }
     let mut regions = Vec::new();
-    let mut x = brand_width(!app.tabs.is_empty());
-    for (i, label) in labels.iter().enumerate().skip(start) {
-        let w = display_width(label);
-        if x + w > avail_end && i != app.active_tab {
+    let mut x = brand;
+    for &i in &left[start..] {
+        let w = display_width(&labels[i]);
+        if x + w > left_end && i != app.active_tab {
             break;
         }
         regions.push((x as u16, (x + w) as u16, i));
         x += w + 1;
     }
+    if let Some(region) = main_region {
+        regions.push(region);
+    }
     regions
 }
 
 fn tab_at(width: u16, app: &App, right_len: usize, x: u16) -> Option<usize> {
-    tab_regions(width, app, right_len)
+    tab_at_snap(width, app, right_len, x, None)
+}
+
+fn tab_at_snap(width: u16, app: &App, right_len: usize, x: u16, snap: Option<&hc::Snapshot>) -> Option<usize> {
+    tab_regions_snap(width, app, right_len, snap)
         .into_iter()
         .find(|(a, b, _)| x >= *a && x < *b)
         .map(|(_, _, i)| i)
@@ -7360,6 +7569,34 @@ fn needs_you_strip_at(geo: &Geometry, snap: &hc::Snapshot, x: u16, y: u16) -> bo
 
 /// Jump: next/prev blocked index from `selected`,
 /// wrapping; None when nobody is blocked.
+/// Alt+Shift+1..9 digit: terminals send shifted symbol
+/// (!@#...) or digit+SHIFT; accept both.
+/// Alt+1..9 (no shift): switch tab by displayed
+/// number; pins left, other tabs, main unnumbered
+/// anchored right beside the live/demo marker.
+fn alt_digit(key: &crossterm::event::KeyEvent) -> Option<usize> {
+    if !key.modifiers.contains(KeyModifiers::ALT)
+        || key.modifiers.contains(KeyModifiers::SHIFT) {
+        return None;
+    }
+    let crossterm::event::KeyCode::Char(c) = key.code else { return None };
+    ('1'..='9').contains(&c).then(|| c as usize - '1' as usize)
+}
+
+fn alt_shift_digit(key: &crossterm::event::KeyEvent) -> Option<usize> {
+    if !key.modifiers.contains(KeyModifiers::ALT) {
+        return None;
+    }
+    let crossterm::event::KeyCode::Char(c) = key.code else { return None };
+    if let Some(i) = "!@#$%^&*(".find(c) {
+        return Some(i);
+    }
+    if key.modifiers.contains(KeyModifiers::SHIFT) && ('1'..='9').contains(&c) {
+        return Some(c as usize - '1' as usize);
+    }
+    None
+}
+
 fn blocked_jump(snap: &hc::Snapshot, selected: usize, dir: i32) -> Option<usize> {
     let blocked = blocked_indices(snap);
     if blocked.is_empty() {
@@ -7411,6 +7648,20 @@ fn tab_bar_right_len(snap: &hc::Snapshot, cfg: &config::Config) -> usize {
 /// accent active tab, dim inactive tabs — click a tab or
 /// prefix+n/p/1..9 to switch, prefix+c new tab, prefix+x
 /// close. Live/demo marker at the right.
+/// Blend a colour toward another (host fill muted for
+/// folded tabs so focused full fill still wins).
+fn blend_color(a: Color, b: Color, keep_a: f32) -> Color {
+    match (a, b) {
+        (Color::Rgb(r1, g1, b1), Color::Rgb(r2, g2, b2)) => {
+            let mix = |x: u8, y: u8| {
+                (x as f32 * keep_a + y as f32 * (1.0 - keep_a)).round() as u8
+            };
+            Color::Rgb(mix(r1, r2), mix(g1, g2), mix(b1, b2))
+        }
+        _ => a,
+    }
+}
+
 fn draw_tab_bar(
     f: &mut Frame,
     area: ratatui::layout::Rect,
@@ -7427,8 +7678,8 @@ fn draw_tab_bar(
     let dim = Style::default().fg(color(&cfg.palette.dim)).bg(chrome);
     let right = tab_bar_right(snap, cfg);
     let right_len = tab_bar_right_len(snap, cfg);
-    let labels = tab_labels(app);
-    let regions = tab_regions(area.width, app, right_len);
+    let labels = tab_labels_snap(app, Some(snap));
+    let regions = tab_regions_snap(area.width, app, right_len, Some(snap));
     let brand = brand_text(!app.tabs.is_empty());
     let mut spans = vec![Span::styled(
         brand,
@@ -7442,21 +7693,48 @@ fn draw_tab_bar(
             used += gap;
         }
         let label = &labels[*i];
-        // Pinned tab: identity tint; focused = full
-        // `machine·name` on identity fill, non-focused =
-        // short initials tinted (status colour when the
-        // pane needs you / unavailable), never a fill —
-        // highlight belongs to the active tab only
-        // (refs #402).
-        let pin = app.tabs[*i].pin.clone();
-        let pin_tint = pin.as_ref().and_then(|p| {
-            space_color_hex_id(&SpaceId::new(&p.machine, &p.space), cfg)
-                .map(|hex| color(&hex))
+        // Host group colour fill per host (refs #409
+        // variant 2): every identity tab fills in its
+        // host colour — focused full + bold + caps,
+        // folded `1lc` muted fill, active-folded full
+        // fill bold. Status colour fg when the pane
+        // needs you / is gone.
+        let pin = tab_identity(app, *i, Some(snap));
+        let host_tint = pin.as_ref().and_then(|p| {
+            machine_color_hex(&p.machine, cfg).map(|hex| color(&hex))
         });
-        if *i == app.active_tab {
-            // Rounded caps + fill in the identity color.
+        let focused = tab_focused_full(app, *i, Some(snap));
+        if pin.is_some() && !focused {
+            let host = host_tint.unwrap_or(space);
+            let active = *i == app.active_tab;
+            let fill = if active {
+                host
+            } else {
+                blend_color(host, chrome, 0.45)
+            };
+            let status_fg = pin.as_ref().and_then(|p| {
+                match snap.terminals.iter().find(|t| app.pin_matches(snap, p, t)) {
+                    None => status_style(StatusKind::Error, cfg).fg,
+                    Some(t) => match status_kind(t.status.as_deref()) {
+                        Some(k @ (StatusKind::Blocked | StatusKind::Error)) => {
+                            status_style(k, cfg).fg
+                        }
+                        _ => None,
+                    },
+                }
+            });
+            let mut style = Style::default()
+                .fg(status_fg.unwrap_or_else(|| fg_on(fill)))
+                .bg(fill);
+            if active || status_fg.is_some() {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            spans.push(Span::styled(label.clone(), style));
+        } else if *i == app.active_tab {
+            // Rounded caps + fill in the host colour
+            // (space colour for non-identity tabs).
             let inner: String = label.chars().skip(1).take(label.chars().count() - 2).collect();
-            let fill = pin_tint.unwrap_or(space);
+            let fill = host_tint.unwrap_or(space);
             spans.push(Span::styled("\u{256d}", Style::default().fg(fill).bg(chrome)));
             spans.push(Span::styled(
                 inner,
@@ -7466,25 +7744,6 @@ fn draw_tab_bar(
                     .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled("\u{256e}", Style::default().fg(fill).bg(chrome)));
-        } else if let Some(p) = &pin {
-            // Inactive pin is dim like any inactive tab:
-            // identity tint read as a second highlight
-            // after switching away (refs #402). Status
-            // colour only when it needs you / is gone.
-            let fg = match snap.terminals.iter().find(|t| t.address == p.address) {
-                None => status_style(StatusKind::Error, cfg).fg,
-                Some(t) => match status_kind(t.status.as_deref()) {
-                    Some(k @ (StatusKind::Blocked | StatusKind::Error)) => {
-                        status_style(k, cfg).fg
-                    }
-                    _ => None,
-                },
-            }
-            .unwrap_or_else(|| color(&cfg.palette.dim));
-            spans.push(Span::styled(
-                label.clone(),
-                Style::default().fg(fg).bg(chrome),
-            ));
         } else {
             spans.push(Span::styled(label.clone(), dim));
         }
@@ -8022,9 +8281,10 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         ChromeKind::StackPane(_) => {
             if ascii { "S" } else { "\u{25a4}" }
         }
-        // Pin is key/menu only, no header flag (refs
-        // #402); inactive pin tab hover is glyph-free.
-        ChromeKind::PinPane(_) | ChromeKind::PinTab(_) => "",
+        // Flag only on current/focused pane
+        // header, click pin/unpin; pin tab hover glyph-free.
+        ChromeKind::PinPane(_) => if ascii { "*" } else { "\u{2691}" },
+        ChromeKind::PinTab(_) => "",
         ChromeKind::ToggleSidebar => match (ascii, sidebar_visible) {
             (true, true) => "<",
             (true, false) => ">",
@@ -8086,10 +8346,12 @@ fn chrome_targets(
     // last visible tab.
     if cfg.show_tab_bar && app.zoom.is_none() {
         let right_len = tab_bar_right_len(snap, cfg);
-        let regions = tab_regions(frame.width, app, right_len);
+        let regions = tab_regions_snap(frame.width, app, right_len, Some(snap));
         for (x0, x1, i) in &regions {
-            if *i != app.active_tab {
-                if let Some(pin) = &app.tabs[*i].pin {
+            if *i != app.active_tab
+                || !tab_focused_full(app, *i, Some(snap))
+            {
+                if let Some(pin) = &tab_identity(app, *i, Some(snap)) {
                     out.push(ChromeTarget {
                         kind: ChromeKind::PinTab(*i),
                         x: *x0,
@@ -8097,12 +8359,14 @@ fn chrome_targets(
                         w: x1.saturating_sub(*x0),
                         glyph: String::new(),
                         label: pin_label(pin),
-                        hint: format!("{prefix} {}", i + 1),
+                        hint: tab_number(app, *i).map_or_else(|| "main tab".into(), |n| format!("{prefix} {n}")),
                         enabled: true,
                     });
                 }
             }
-            if x1.saturating_sub(*x0) >= 6 {
+            let folded_pin = tab_identity(app, *i, Some(snap)).is_some()
+                && !tab_focused_full(app, *i, Some(snap));
+            if x1.saturating_sub(*x0) >= 6 && !folded_pin {
                 push!(
                     ChromeKind::CloseTab(*i),
                     x1 - 2,
@@ -8117,7 +8381,15 @@ fn chrome_targets(
                 );
             }
         }
-        if let Some((_, x1, _)) = regions.last() {
+        // `+` after the last left tab (main anchors
+        // right; + never lands on it / the marker).
+        let left_last = regions.iter().rev().find(|(_, _, i)| !is_main_tab(app, *i));
+        let plus_x = left_last.map_or(brand_width(!app.tabs.is_empty()) as u16, |(_, x1, _)| x1 + 1);
+        if let Some((mx0, _, _)) = regions.iter().find(|(_, _, i)| is_main_tab(app, *i)) {
+            if plus_x + 1 < *mx0 {
+                push!(ChromeKind::NewTab, plus_x, geo.tab_bar.y, "new tab", format!("{prefix} c"), true);
+            }
+        } else if let Some((_, x1, _)) = regions.last() {
             let x = x1 + 1;
             if (x as usize) < frame.width.saturating_sub(right_len as u16) as usize {
                 push!(
@@ -8226,6 +8498,23 @@ fn chrome_targets(
                 },
                 stackable,
             );
+            // Flag only current/focused pane.
+            if idx == app.selected
+                && app.focus_pane == FocusPane::Pane
+                && app.pin_unavailable(snap).is_none()
+            {
+                let pinned_here = app.tabs[app.active_tab].pin.as_ref()
+                    .is_some_and(|pin| snap.terminals.get(idx)
+                        .is_some_and(|t| app.pin_matches(snap, pin, t)));
+                push!(
+                    ChromeKind::PinPane(idx),
+                    x.saturating_sub(2),
+                    y,
+                    if pinned_here { "unpin pane" } else { "pin pane as tab" },
+                    format!("{prefix} Shift+p"),
+                    true,
+                );
+            }
         }
     }
     // Mod pane header top-right: picker + close mod.
@@ -8944,6 +9233,21 @@ fn help_sections(
                         e("m", "m", "select machine", ""),
                         e("f", "f", "focus selected machine (fold others)", ""),
                     ],
+                ),
+                g(
+                    "Alt+Shift+1..9",
+                    "switch machine, j/k its panes, Enter focus (terminal may eat it, fallback m)",
+                    &[e(
+                        "alt+shift+1",
+                        "Alt+Shift+1..9",
+                        "switch machine (fallback m)",
+                        "",
+                    )],
+                ),
+                g(
+                    "Alt+1..9",
+                    "switch tab by number (pins/tabs; main unnumbered right)",
+                    &[e("alt+1", "Alt+1..9", "switch tab by number", "")],
                 ),
                 g(
                     "Enter",
@@ -10144,6 +10448,7 @@ fn draw(
                         | ChromeKind::SplitBelow(_)
                         | ChromeKind::ZoomPane(_)
                         | ChromeKind::StackPane(_)
+                        | ChromeKind::PinPane(_)
                         | ChromeKind::ClosePane(_)
                         | ChromeKind::CloseMod
                         | ChromeKind::ModPicker
@@ -13294,7 +13599,8 @@ report_issue_effects(&args, &snap),
                                             app.cycle_tab(false, &snap)
                                         }
                                         config::Action::TabSelect(i) => {
-                                            app.switch_tab(i, &snap)
+                                            tab_index_for_number(&app, i)
+                                                .is_some_and(|j| app.switch_tab(j, &snap))
                                         }
                                         _ => unreachable!(),
                                     };
@@ -13695,7 +14001,41 @@ report_issue_effects(&args, &snap),
                         if quit {
                             break;
                         }
-                        if key.modifiers.contains(KeyModifiers::ALT)
+                        if !app.prefix_pending && alt_digit(&key).is_some()
+                        {
+                            let idx = alt_digit(&key).unwrap();
+                            if tab_index_for_number(&app, idx)
+                                .is_some_and(|i| app.switch_tab(i, &snap))
+                            {
+                                app.focus_pane = FocusPane::Pane;
+                                refresh_output(&mut snap, app.selected);
+                                watcher.set_data(herdr_data(&snap, &app, &args));
+                                last_action = Some(app.tab_label());
+                            } else {
+                                last_action = Some(format!("no tab {}", idx + 1));
+                            }
+                        } else if !app.prefix_pending && alt_shift_digit(&key).is_some()
+                        {
+                            // Alt+Shift+1..9 switch
+                            // machine; terminal/WM may eat
+                            // it — fallback prefix+m cycles.
+                            let idx = alt_shift_digit(&key).unwrap();
+                            match app.switch_machine(&snap, idx) {
+                                Some(label) => {
+                                    refresh_output(&mut snap, app.selected);
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                    last_action = Some(format!(
+                                        "machine {label} \u{2014} j/k panes \u{b7} Enter focus"
+                                    ));
+                                }
+                                None => {
+                                    last_action = Some(format!(
+                                        "no machine {} (prefix+m cycles machines)",
+                                        idx + 1
+                                    ));
+                                }
+                            }
+                        } else if key.modifiers.contains(KeyModifiers::ALT)
                             && matches!(key.code, KeyCode::Up | KeyCode::Down)
                             && !blocked_indices(&snap).is_empty()
                         {
@@ -13870,7 +14210,12 @@ report_issue_effects(&args, &snap),
                                 // quit: it clears the machine/space
                                 // filter, else hints how to quit.
                                 KeyCode::Esc => {
-                                    let cleared = app.clear_sidebar_filter();
+                                    let cleared = if app.machine_switch.take().is_some() {
+                                        app.selected_machine = None;
+                                        true
+                                    } else {
+                                        app.clear_sidebar_filter()
+                                    };
                                     refresh_output(&mut snap, app.selected);
                                     last_action = Some(if cleared {
                                         format!(
@@ -13916,13 +14261,21 @@ report_issue_effects(&args, &snap),
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 KeyCode::Char('m') => {
-                                    app.cycle_machine(&snap);
-                                    last_action = Some(match app.machine_detail(&snap) {
-                                        Some(d) => format!(
-                                            "{d} — Enter new terminal · y copy · f focus · h/l fold"
+                                    // Fallback when Alt+Shift+number
+                                    // is eaten: m cycles machines
+                                    // into the same switch mode.
+                                    let count = machine_nodes(&snap).len();
+                                    let next = match app.machine_switch {
+                                        Some(i) if count > 0 => (i + 1) % count,
+                                        _ => 0,
+                                    };
+                                    last_action = Some(match app.switch_machine(&snap, next) {
+                                        Some(label) => format!(
+                                            "machine {label} \u{2014} j/k panes \u{b7} Enter focus \u{b7} m next machine"
                                         ),
-                                        None => "machine selection cleared".into(),
+                                        None => "no machines".into(),
                                     });
+                                    refresh_output(&mut snap, app.selected);
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 KeyCode::Char('f') if app.selected_machine.is_some() => {
@@ -14042,7 +14395,12 @@ report_issue_effects(&args, &snap),
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 KeyCode::Down | KeyCode::Char('j') => {
-                                    if app.selected_machine.is_some()
+                                    if app.machine_switch.is_some()
+                                        && app.focus_pane == FocusPane::Sidebar
+                                    {
+                                        app.cycle_machine_pane(&snap, true);
+                                        refresh_output(&mut snap, app.selected);
+                                    } else if app.selected_machine.is_some()
                                         && app.focus_pane == FocusPane::Sidebar
                                     {
                                         app.move_machine(&snap, true);
@@ -14054,7 +14412,12 @@ report_issue_effects(&args, &snap),
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 KeyCode::Up | KeyCode::Char('k') => {
-                                    if app.selected_machine.is_some()
+                                    if app.machine_switch.is_some()
+                                        && app.focus_pane == FocusPane::Sidebar
+                                    {
+                                        app.cycle_machine_pane(&snap, false);
+                                        refresh_output(&mut snap, app.selected);
+                                    } else if app.selected_machine.is_some()
                                         && app.focus_pane == FocusPane::Sidebar
                                     {
                                         app.move_machine(&snap, false);
@@ -14063,6 +14426,21 @@ report_issue_effects(&args, &snap),
                                         app.select_visible(&snap, false);
                                         refresh_output(&mut snap, app.selected);
                                     }
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                KeyCode::Enter
+                                    if app.machine_switch.is_some()
+                                        && app.focus_pane == FocusPane::Sidebar =>
+                                {
+                                    app.machine_switch = None;
+                                    app.selected_machine = None;
+                                    app.focus_pane = FocusPane::Pane;
+                                    refresh_output(&mut snap, app.selected);
+                                    last_action = Some(format!(
+                                        "focus {}",
+                                        snap.terminals.get(app.selected)
+                                            .map(|t| t.label.clone()).unwrap_or_default()
+                                    ));
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 KeyCode::Enter
@@ -14533,11 +14911,12 @@ report_issue_effects(&args, &snap),
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                     } else if args.cfg.show_tab_bar
                                         && mouse.row == geo.tab_bar.y
-                                        && tab_at(
+                                        && tab_at_snap(
                                             frame.width,
                                             &app,
                                             tab_bar_right_len(&snap, &args.cfg),
                                             mouse.column,
+                                            Some(&snap),
                                         )
                                         .is_some_and(|i| app.switch_tab(i, &snap))
                                     {
@@ -15110,7 +15489,13 @@ mod tests {
         // carries the clicked pane, compact/off/ascii hold.
         let snap = hc::demo_snapshot("demo data (--demo)");
         let cfg = config::Config::default();
-        let app = App::default();
+        // Folded main (sidebar focus): no close x.
+        let folded = chrome_targets(
+            ratatui::layout::Rect::new(0, 0, 100, 30), &cfg,
+            &App::default(), &snap, &LayoutState::from_cfg(&cfg));
+        assert!(!folded.iter().any(|t| t.kind == ChromeKind::CloseTab(0)));
+        let mut app = App::default();
+        app.focus_pane = FocusPane::Pane;
         let layout = LayoutState::from_cfg(&cfg);
         let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
         let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
@@ -15693,7 +16078,7 @@ mod tests {
             let buf = term.backend().buffer();
             let top: String =
                 (0..buf.area.width).map(|x| buf[(x, 0)].symbol()).collect();
-            assert!(top.contains("main\u{b7}4p"), "{width} tab bar: {top:?}");
+            assert!(top.contains("\u{b7}4p") && !top.contains("main"), "{width} tab bar: {top:?}");
             for (idx, rect) in &panes {
                 let title: String = (rect.x..rect.x + rect.width)
                     .map(|x| buf[(x, rect.y)].symbol())
@@ -16105,9 +16490,11 @@ mod tests {
         assert_eq!(brand_text(false), ">_ herdr-rtui ");
         assert_eq!(brand_width(false), 14);
         let app = App::default();
-        assert_eq!(tab_regions(100, &app, 10)[0].0, 3, "tab click follows glyph");
+        // Main anchors right beside the marker (refs
+        // #409): width 100, right 10, label 8 -> x 81.
+        assert_eq!(tab_regions(100, &app, 10)[0], (81, 89, 0), "main anchored right");
         assert_eq!(tab_at(100, &app, 10, 2), None, "brand not a tab");
-        assert_eq!(tab_at(100, &app, 10, 3), Some(0));
+        assert_eq!(tab_at(100, &app, 10, 81), Some(0));
         // Reload label: unicode glyph, ascii word.
         assert_eq!(reload_label(0, config::IconSet::Unicode), "\u{21bb}0");
         assert_eq!(reload_label(2, config::IconSet::Ascii), "reload:2");
@@ -16328,11 +16715,11 @@ mod tests {
         // split, gone once the last split pane closes;
         // inactive tabs keep their own marker.
         let mut app = App::default();
-        assert_eq!(tab_labels(&app), vec!["\u{256d} 1 main \u{256e}".to_string()]);
+        assert_eq!(tab_labels(&app), vec!["\u{256d} main \u{256e}".to_string()]);
         app.split = Some(PaneTree::pair("t1", SplitDir::Vertical, "t2"));
         assert_eq!(
             tab_labels(&app),
-            vec!["\u{256d} 1 main\u{b7}2p \u{256e}".to_string()]
+            vec!["\u{256d} main\u{b7}2p \u{256e}".to_string()]
         );
         assert_eq!(app.tab_label(), "tab 1/1 main \u{b7} 2 panes");
         // Frame: the marker is in the drawn tab bar at 80 cols.
@@ -16353,10 +16740,10 @@ mod tests {
         .unwrap();
         let buf = term.backend().buffer();
         let top: String = (0..buf.area.width).map(|x| buf[(x, 0)].symbol()).collect();
-        assert!(top.contains("main\u{b7}2p"), "tab bar: {top:?}");
+        assert!(top.contains("lc\u{b7}2p"), "main folded anchored: {top:?}");
         // Closing the split removes the marker everywhere.
         app.split = None;
-        assert_eq!(tab_labels(&app), vec!["\u{256d} 1 main \u{256e}".to_string()]);
+        assert_eq!(tab_labels(&app), vec!["\u{256d} main \u{256e}".to_string()]);
         assert_eq!(app.tab_label(), "tab 1/1 main");
         // Inactive tab with its own split keeps its marker.
         app.tabs.push(TabState::new("shell"));
@@ -16912,8 +17299,8 @@ mod tests {
         let msg = app.toggle_pin(&snap);
         assert!(msg.contains("box\u{b7}claude") && !msg.contains("\u{2691}"), "{msg}");
         assert_eq!(app.tabs.len(), 2);
-        assert_eq!(app.active_tab, 1);
-        assert_eq!(app.tabs[1].name, "box\u{b7}claude");
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.tabs[0].name, "box\u{b7}claude");
         assert!(app.pin_unavailable(&snap).is_none());
         // Pane gone: tab stays, unavailable, not dropped.
         let gone = hc::Snapshot { terminals: vec![snap.terminals[0].clone()], ..snap.clone() };
@@ -16935,12 +17322,12 @@ mod tests {
         );
         // Saving the tab keeps the pin identity address.
         app.save_tab(&gone);
-        assert_eq!(app.tabs[1].selected_address.as_deref(), Some("box/t9"));
+        assert_eq!(app.tabs[0].selected_address.as_deref(), Some("box/t9"));
         assert_eq!(app.pinned_tabs()[0].address, "box/t9");
         // Returns: reconnects by address.
         assert!(app.pin_unavailable(&snap).is_none());
         // Already pinned from main switches, no duplicate.
-        assert!(app.switch_tab(0, &snap));
+        assert!(app.switch_tab(1, &snap));
         app.selected = 1;
         assert!(app.toggle_pin(&snap).contains("already pinned"));
         assert_eq!(app.tabs.len(), 2);
@@ -16965,8 +17352,8 @@ mod tests {
         let mut app2 = App::default();
         app2.restore_pins(&cfg2);
         assert_eq!(app2.tabs.len(), 2);
-        assert_eq!(app2.tabs[1].name, "local\u{b7}a1");
-        assert_eq!(app2.active_tab, 0, "main stays active");
+        assert_eq!(app2.tabs[0].name, "local\u{b7}a1");
+        assert_eq!(app2.active_tab, 1, "main stays active");
         // Chord: prefix+Shift+p, plain prefix+p untouched.
         let chord = config::parse_chord("prefix+shift+p").unwrap();
         assert_eq!(
@@ -17019,7 +17406,8 @@ mod tests {
         // the pinned tab moves active/highlight to main;
         // inactive pin is short initials, dim (no tint
         // that reads as a second highlight),
-        // no fill, no flag anywhere; hover names full.
+        // no fill; flag only on current pane header;
+        // hover names full.
         let mut a1 = entry("t1 claude", "t1");
         a1.cwd = Some("/work/alpha".into());
         let mut b1 = entry("t2 codex", "t2");
@@ -17056,10 +17444,10 @@ mod tests {
         let mut app = App::default();
         app.selected = 0;
         app.toggle_pin(&snap);
-        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.active_tab, 0);
         let buf = draw_buf(&app);
         let top = row0(&buf);
-        assert!(top.contains("2 local\u{b7}claude"), "focused full: {top:?}");
+        assert!(top.contains("1 local\u{b7}claude"), "focused full: {top:?}");
         assert!(!top.contains('\u{2691}'), "no flag: {top:?}");
         let pin_x = top[..top.find("local").unwrap()].chars().count() as u16;
         let fill = buf[(pin_x, 0)].bg;
@@ -17067,30 +17455,27 @@ mod tests {
         // Switch to non-pin pane (sidebar j): highlight moves.
         app.selected = 1;
         assert!(app.sync_pin_tab_selection(&snap));
-        assert_eq!(app.active_tab, 0, "main active again");
+        assert_eq!(app.active_tab, 1, "main active again");
         assert_eq!(snap.terminals[app.selected].address, "t2");
         let buf = draw_buf(&app);
         let top = row0(&buf);
-        assert!(top.contains("1 main"), "{top:?}");
-        assert!(top.contains("2 l\u{b7}c"), "inactive short: {top:?}");
+        assert!(top.contains("\u{256d} local\u{b7}codex"), "main full host pane no number: {top:?}");
+        assert!(top.contains("1lc"), "inactive folded 1lc: {top:?}");
         assert!(!top.contains("local\u{b7}claude"), "full only focused/hover: {top:?}");
         let all: String = (0..buf.area.height)
             .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(!all.contains('\u{2691}'), "no flag in frame:\n{all}");
-        let short_x = top[..top.find("l\u{b7}c").unwrap()].chars().count() as u16;
-        assert_eq!(
-            buf[(short_x, 0)].bg,
-            color(&cfg.palette.chrome),
-            "inactive pin no active fill"
-        );
-        assert_eq!(
-            buf[(short_x, 0)].fg,
-            color(&cfg.palette.dim),
-            "inactive pin dim, not identity-tinted highlight"
-        );
-        let main_x = top[..top.find("main").unwrap()].chars().count() as u16;
+        assert_eq!(all.matches('\u{2691}').count(), 1, "flag current pane only:\n{all}");
+        let short_x = top[..top.find("1lc").unwrap()].chars().count() as u16;
+        // Host group fill, muted while folded (focused
+        // full fill wins); text readable on it.
+        let host = color(&machine_color_hex("local", &cfg).unwrap());
+        let muted = blend_color(host, color(&cfg.palette.chrome), 0.45);
+        assert_eq!(buf[(short_x, 0)].bg, muted, "folded host fill muted");
+        assert_eq!(buf[(short_x + 1, 0)].bg, muted, "host char on host fill");
+        assert_eq!(buf[(short_x, 0)].fg, fg_on(muted), "readable on fill");
+        let main_x = top[..top.find("codex").unwrap()].chars().count() as u16;
         assert_ne!(buf[(main_x, 0)].bg, color(&cfg.palette.chrome), "main filled");
         // Hover target over short pin names the full pin.
         let targets = chrome_targets(
@@ -17098,15 +17483,16 @@ mod tests {
         );
         let hover = targets
             .iter()
-            .find(|t| t.kind == ChromeKind::PinTab(1))
+            .find(|t| t.kind == ChromeKind::PinTab(0))
             .expect("pin hover target");
         assert_eq!(hover.label, "local\u{b7}claude");
         assert!(short_x >= hover.x && short_x < hover.x + hover.w);
-        // No pane-header pin chrome target remains.
-        assert!(
-            !targets.iter().any(|t| matches!(t.kind, ChromeKind::PinPane(_))),
-            "pin is key/menu only"
+        // Flag target only on the current/focused pane.
+        assert_eq!(
+            targets.iter().filter(|t| matches!(t.kind, ChromeKind::PinPane(_))).count(),
+            1
         );
+        assert!(targets.iter().any(|t| t.kind == ChromeKind::PinPane(app.selected)));
         // Space switch first (sets active_space=alpha),
         // then pin, then select beta pane: shown space
         // and main fill must follow to beta, not keep
@@ -17119,11 +17505,11 @@ mod tests {
         );
         app4.sync_active_space(&snap);
         app4.toggle_pin(&snap);
-        assert_eq!(app4.active_tab, 1);
+        assert_eq!(app4.active_tab, 0);
         app4.selected = 1;
         assert!(app4.sync_pin_tab_selection(&snap));
         app4.sync_active_space(&snap);
-        assert_eq!(app4.active_tab, 0);
+        assert_eq!(app4.active_tab, 1);
         assert_eq!(
             app4.shown_space(&snap),
             Some(SpaceId::new("local", "beta")),
@@ -17131,11 +17517,9 @@ mod tests {
         );
         let buf = draw_buf(&app4);
         let top = row0(&buf);
-        let main_x = top[..top.find("main").unwrap()].chars().count() as u16;
-        let beta_fill = color(
-            &space_color_hex_id(&SpaceId::new("local", "beta"), &cfg).unwrap(),
-        );
-        assert_eq!(buf[(main_x, 0)].bg, beta_fill, "main fill is beta identity");
+        let main_x = top[..top.find("codex").unwrap()].chars().count() as u16;
+        let host_fill = color(&machine_color_hex("local", &cfg).unwrap());
+        assert_eq!(buf[(main_x, 0)].bg, host_fill, "main fill is host colour");
         // Empty space stays shown (selection unchanged).
         let mut app5 = App::default();
         app5.sync_active_space(&snap);
@@ -17155,21 +17539,145 @@ mod tests {
             terminals: vec![snap.terminals[1].clone(), c1],
             ..snap.clone()
         };
-        assert!(app.switch_tab(1, &gone));
+        assert!(app.switch_tab(0, &gone));
         assert!(app.pin_unavailable(&gone).is_some());
         assert!(!app.sync_pin_tab_selection(&gone), "viewing stays");
-        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.active_tab, 0);
         // j/k / sidebar / Alt jump to another pane: leave.
         let fallback = gone.terminals[app.selected].address.clone();
         app.selected = usize::from(app.selected == 0);
         assert!(app.sync_pin_tab_selection(&gone), "selecting other leaves");
-        assert_eq!(app.active_tab, 0, "main active, pin not highlighted");
+        assert_eq!(app.active_tab, 1, "main active, pin not highlighted");
         assert_ne!(gone.terminals[app.selected].address, fallback);
         // Explicit pick of the fallback pane itself leaves too.
-        assert!(app.switch_tab(1, &gone));
+        assert!(app.switch_tab(0, &gone));
         assert!(!app.sync_pin_tab_selection(&gone), "viewing stays again");
         assert!(app.force_leave_pin_tab(&gone), "explicit pick leaves");
-        assert_eq!(app.active_tab, 0);
+        assert_eq!(app.active_tab, 1);
+    }
+
+
+    #[test]
+    fn pin_order_pins_others_main_fold_by_focus() {
+        let mut a1 = entry("t1 claude", "t1");
+        a1.cwd = Some("/work/alpha".into());
+        let mut b1 = entry("t2 codex", "t2");
+        b1.cwd = Some("/work/beta".into());
+        let snap = hc::Snapshot {
+            source: "test".into(), live: true,
+            terminals: vec![a1, b1], machines: vec![],
+            socket: None, diagnostic: vec![],
+            hc_missing: false, stale: false,
+        };
+        let cfg = config::Config {
+            pinned_tabs: vec![config::PinnedTab {
+                machine: "local".into(), space: "alpha".into(),
+                address: "t1".into(), name: "claude".into(),
+            }],
+            ..Default::default()
+        };
+        let layout = LayoutState::from_cfg(&cfg);
+        let mut app = App::default();
+        app.restore_pins(&cfg);
+        // Pins left, other tabs, main anchored right
+        // unnumbered; pin=1 (Alt+1), main active.
+        assert!(app.tabs[0].pin.is_some());
+        assert_eq!(app.tabs[1].name, "main");
+        assert_eq!(app.active_tab, 1);
+        let labels = tab_labels_snap(&app, Some(&snap));
+        assert_eq!(labels[0], "1lc", "{labels:?}");
+        assert_eq!(labels[1], "lc", "main folded no number: {labels:?}");
+        assert_eq!(tab_index_for_number(&app, 0), Some(0), "Alt+1 pin");
+        assert_eq!(tab_index_for_number(&app, 1), None, "main unnumbered");
+        let regions = tab_regions_snap(100, &app, 2, Some(&snap));
+        assert_eq!(regions[1], (95, 97, 1), "main anchored beside marker: {regions:?}");
+        // Other tabs go between pins and main.
+        app.new_tab("shell", &snap);
+        assert_eq!(
+            app.tabs.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["local\u{b7}claude", "shell", "main"]
+        );
+        assert_eq!(app.active_tab, 1, "new tab active at its number");
+        assert!(app.switch_tab(2, &snap));
+        // No close x on folded pin or folded main
+        // (sidebar focus); focused main keeps x.
+        let targets = chrome_targets(
+            ratatui::layout::Rect::new(0, 0, 100, 24), &cfg, &app, &snap, &layout);
+        assert!(!targets.iter().any(|t| t.kind == ChromeKind::CloseTab(2)));
+        assert!(!targets.iter().any(|t| t.kind == ChromeKind::CloseTab(0)));
+        app.focus_pane = FocusPane::Pane;
+        let labels = tab_labels_snap(&app, Some(&snap));
+        assert!(labels[2].contains("\u{256d} local\u{b7}claude"), "main full no number: {labels:?}");
+        let targets = chrome_targets(
+            ratatui::layout::Rect::new(0, 0, 100, 24), &cfg, &app, &snap, &layout);
+        assert!(targets.iter().any(|t| t.kind == ChromeKind::CloseTab(2)));
+        // Focus pin tab + pane: full label.
+        assert!(app.switch_tab(0, &snap));
+        app.focus_pane = FocusPane::Pane;
+        app.selected = 0;
+        let labels = tab_labels_snap(&app, Some(&snap));
+        assert!(labels[0].contains("1 local\u{b7}claude"), "{labels:?}");
+        // Sidebar focus: folded again, still active tab.
+        app.focus_pane = FocusPane::Sidebar;
+        let labels = tab_labels_snap(&app, Some(&snap));
+        assert_eq!(labels[0], "1lc", "{labels:?}");
+        // Host char identity colour in drawn frame.
+        let mod_path = std::env::temp_dir()
+            .join(format!("herdr-rtui-pinleft-{}.js", std::process::id()));
+        std::fs::write(&mod_path, r#"export default {"type":"text","text":"x"};"#).unwrap();
+        let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+        let mut term = Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        let mut hitboxes = Vec::new();
+        term.draw(|f| { draw(f, &snap, &watcher, &mut hitboxes, None, &app,
+            "events: live", &cfg, None, &layout,
+            &mut overlay::OverlayStack::default(), None); }).unwrap();
+        let buf = term.backend().buffer().clone();
+        let top: String = (0..100).map(|x| buf[(x, 0)].symbol()).collect();
+        let host_x = top[..top.find("1lc").unwrap()].chars().count() as u16 + 1;
+        let host = color(&machine_color_hex("local", &cfg).unwrap());
+        // Active-but-folded (sidebar focus): full host
+        // fill; inactive folded is the muted blend.
+        assert_eq!(buf[(host_x, 0)].bg, host, "active folded host fill: {top:?}");
+        assert_eq!(buf[(host_x, 0)].fg, fg_on(host), "readable on fill");
+        // Machine-qualify: remote pin t1 != local t1.
+        let pin = config::PinnedTab { machine: "box".into(), space: "alpha".into(),
+            address: "t1".into(), name: "claude".into() };
+        assert!(!app.pin_matches(&snap, &pin, &snap.terminals[0]));
+        // Machine switch: Alt+Shift+number parsing +
+        // j/k cycle only that machine's panes (wrap).
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        assert_eq!(alt_shift_digit(&KeyEvent::new(KeyCode::Char('!'), KeyModifiers::ALT)), Some(0));
+        assert_eq!(alt_shift_digit(&KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT | KeyModifiers::SHIFT)), Some(1));
+        assert_eq!(alt_shift_digit(&KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT)), None);
+        assert_eq!(alt_digit(&KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT)), Some(0));
+        assert_eq!(alt_digit(&KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT | KeyModifiers::SHIFT)), None);
+        let mut remote = entry("t3 shell", "box/t3");
+        remote.machine = Some("box".into());
+        let snap2 = hc::Snapshot { terminals: vec![
+            snap.terminals[0].clone(), snap.terminals[1].clone(), remote],
+            ..snap.clone() };
+        assert_eq!(app.switch_machine(&snap2, 1).as_deref(), Some("box"));
+        assert_eq!(app.selected, 2);
+        assert!(app.cycle_machine_pane(&snap2, true));
+        assert_eq!(app.selected, 2, "only box panes cycle");
+        assert_eq!(app.switch_machine(&snap2, 0).as_deref(), Some("local"));
+        assert_eq!(app.selected, 0);
+        assert!(app.cycle_machine_pane(&snap2, true));
+        assert_eq!(app.selected, 1);
+        assert!(app.cycle_machine_pane(&snap2, true));
+        assert_eq!(app.selected, 0, "wraps within local");
+        assert!(app.cycle_machine_pane(&snap2, false));
+        assert_eq!(app.selected, 1);
+        // Flag only on current/focused pane header.
+        app.focus_pane = FocusPane::Pane;
+        let targets = chrome_targets(
+            ratatui::layout::Rect::new(0, 0, 100, 24), &cfg, &app, &snap, &layout);
+        assert_eq!(targets.iter().filter(|t| matches!(t.kind, ChromeKind::PinPane(_))).count(), 1);
+        assert!(targets.iter().any(|t| t.kind == ChromeKind::PinPane(app.selected)));
+        app.focus_pane = FocusPane::Sidebar;
+        let targets = chrome_targets(
+            ratatui::layout::Rect::new(0, 0, 100, 24), &cfg, &app, &snap, &layout);
+        assert!(!targets.iter().any(|t| matches!(t.kind, ChromeKind::PinPane(_))));
     }
 
     #[test]
@@ -18766,7 +19274,7 @@ mod tests {
         let cfg = config::Config::default();
         let text = draw_text(&cfg, &App::default());
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines[0].contains("╭ 1 main×╮ +"), "tab bar + close/new (#301): {}", lines[0]);
+        assert!(lines[0].contains("+") && lines[0].contains("lc ○ demo"), "main folded anchored beside marker (#409): {}", lines[0]);
         // Report issue tab button removed (#398): marker
         // alone at the right; report lives in the menu/CLI.
         assert!(!lines[0].contains("Report issue"), "tab bar: {}", lines[0]);
