@@ -202,7 +202,8 @@ cargo run -p herdr-rtui -- --skill   # agent skill text (skills/herdr-rtui/SKILL
 
 ## Releases (invariants; mechanics in docs/release-checklist.md)
 
-- **Dev (default):** Linux musl only, auto-built on every merge to
+- **Dev (default):** Linux musl only (x86_64 + aarch64 for the try
+  page; no Android APK, refs #415), auto-built on every merge to
   `main`, published to the rolling `dev` prerelease. Never "Latest",
   never npm, never all platforms for dev.
 - **Full (human-ready only):** all platforms only when a human says

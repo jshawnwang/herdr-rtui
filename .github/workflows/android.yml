@@ -3,15 +3,13 @@ name: android
 # Android layer release APK in CI (front door + local hc + QuickJS).
 # Release build type (debuggable=false). Signing: owner keystore from
 # CI secrets when configured, else debug-key-signed sideload build,
-# clearly labelled. No store/formal release publishing here.
+# clearly labelled. No store publishing here.
+# Triggers (refs #415): formal release versions only (v* tags), plus
+# manual dispatch when a phone test is needed. No APK build for dev:
+# not on merge to main, not on PRs. Dev builds are musl only.
 on:
-  pull_request:
-    paths:
-      - "android/**"
-      - ".github/workflows/android.yml"
   workflow_dispatch:
   push:
-    branches: [main]
     tags: ["v*"]
 
 permissions:
@@ -159,7 +157,10 @@ jobs:
           if-no-files-found: error
 
       # Direct phone download: stable .apk URL on the rolling dev
-      # prerelease, no Actions-artifact zip. Main/dispatch only.
+      # prerelease, no Actions-artifact zip. Manual dispatch from
+      # main only (explicit escape hatch, refs #415); the next
+      # automatic dev publish removes it again — dev normally
+      # carries only the musl tarballs + SHA256SUMS.txt.
       - name: Publish direct APK to dev prerelease
         if: github.ref == 'refs/heads/main'
         env:

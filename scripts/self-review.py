@@ -294,6 +294,20 @@ def check_demo_labelled(binary, outdir):
         report("FAIL", "dev/version-pr",
                "release.yml dev version lost next-patch/pr<PR> stamp")
 
+    # No dev Android (refs #415): APK builds only on v* tags +
+    # manual dispatch; dev musl (x86_64 + aarch64) unchanged.
+    android_yml = read(".github/workflows/android.yml")
+    android_triggers = "pull_request" not in android_yml \
+        and "branches: [main]" not in android_yml \
+        and 'tags: ["v*"]' in android_yml \
+        and "workflow_dispatch" in android_yml
+    if android_triggers:
+        report("PASS", "dev/no-dev-android",
+               "Android on v* + manual dispatch only, no dev/PR APK")
+    else:
+        report("FAIL", "dev/no-dev-android",
+               "android.yml triggers regressed to dev/PR builds")
+
     # Sidebar hide/show (Ctrl+B b / show_sidebar): the
     # --no-sidebar frame must have no spaces/machines column
     # and still show the terminal pane full width. (A human
