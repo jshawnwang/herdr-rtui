@@ -1105,9 +1105,9 @@ impl TabState {
             pin: None,
         }
     }
-    /// A pinned tab for `pin` (slice 2): label
-    /// `⚑ machine·name` (one icon max; ascii renders `*`
-    /// in the tab bar), selected address = the pane.
+    /// A pinned tab for `pin` (slice 2): full label
+    /// `machine·name` while focused, short initials
+    /// while not (refs #402); selected = the pane.
     fn pinned(pin: config::PinnedTab) -> Self {
         let mut tab = TabState::new(&pin_label(&pin));
         tab.selected_address = Some(pin.address.clone());
@@ -1117,13 +1117,26 @@ impl TabState {
 }
 
 /// Pinned tabs are always on (slice 2, tab = pin):
-/// restore, pin key/click, ⚑ tab labels. No config
+/// restore, pin key/menu, identity tab labels. No config
 /// gate — an empty `pinned_tabs` is the off state, and
 /// unpinning every pin returns to the plain tab bar.
 
-/// `⚑ machine·name` — the pinned tab label (one icon).
+/// `machine·name` — the focused pinned tab label. No
+/// flag glyph (refs #402): the tab's own location +
+/// identity fill already say pin; space is expensive.
 fn pin_label(pin: &config::PinnedTab) -> String {
-    format!("\u{2691} {}\u{b7}{}", pin.machine, pin.name)
+    format!("{}\u{b7}{}", pin.machine, pin.name)
+}
+
+/// Short non-focused pinned tab label (refs #402):
+/// machine initial · pane initial (`l·c`), identity
+/// tinted; full name on hover / when focused.
+fn pin_short_label(pin: &config::PinnedTab) -> String {
+    let m = pin.machine.chars().next().unwrap_or('?');
+    match pin.name.chars().next() {
+        Some(n) => format!("{m}\u{b7}{n}"),
+        None => m.to_string(),
+    }
 }
 
 /// Identity + display name for pinning terminal `t`.
@@ -1516,8 +1529,11 @@ enum ChromeKind {
     ZoomPane(usize),
     /// Stack view toggle on this pane (refs #351).
     StackPane(usize),
-    /// Pin/unpin this pane as a pinned tab (slice 2).
+    /// Pin/unpin this pane as a pinned tab (menu row).
     PinPane(usize),
+    /// Inactive pinned tab (refs #402): hover names the
+    /// full `machine·name`, click switches to it.
+    PinTab(usize),
     ClosePane(usize),
     ToggleSidebar,
     ModPicker,
@@ -2306,7 +2322,50 @@ impl App {
         let pin = self.tabs.get(self.active_tab)?.pin.clone()?;
         (!snap.terminals.iter().any(|t| t.address == pin.address)).then_some(pin)
     }
-    /// Pin/unpin toggle (prefix+Shift+p / ⚑ click).
+    /// Leaving a pinned tab by selecting another pane
+    /// (sidebar j/k/click, space switch, Alt jump,
+    /// needs-you click) moves to the first non-pin tab
+    /// with that pane selected, so the tab highlight
+    /// follows the pane instead of staying on the old
+    /// pin (refs #402). Unavailable pin stays: selection
+    /// there is only the fallback index, not a switch.
+    fn sync_pin_tab_selection(&mut self, snap: &hc::Snapshot) -> bool {
+        let Some(pin) = self.tabs.get(self.active_tab).and_then(|t| t.pin.clone())
+        else {
+            return false;
+        };
+        if self.pin_unavailable(snap).is_some() {
+            return false;
+        }
+        let Some(addr) = snap
+            .terminals
+            .get(self.selected)
+            .map(|t| t.address.clone())
+        else {
+            return false;
+        };
+        if addr == pin.address {
+            return false;
+        }
+        let focus = self.focus_pane;
+        self.save_tab(snap);
+        let target = match self.tabs.iter().position(|t| t.pin.is_none()) {
+            Some(i) => i,
+            None => {
+                self.tabs.insert(0, TabState::new("main"));
+                0
+            }
+        };
+        self.active_tab = target;
+        self.load_tab(snap);
+        if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
+            self.selected = i;
+        }
+        self.focus_pane = focus;
+        self.sidebar_scroll = None;
+        true
+    }
+    /// Pin/unpin toggle (prefix+Shift+p / menu).
     /// On a pinned tab: unpin = close the tab (terminal
     /// keeps running; last tab converts back to main).
     /// Else pin the selected pane into a new tab and
@@ -6639,7 +6698,7 @@ fn dispatch_program_keys(
 ) -> String {
     if let Some(pin) = app.pin_unavailable(snap) {
         return format!(
-            "\u{2691} {}\u{b7}{} unavailable \u{2014} {} not delivered",
+            "{}\u{b7}{} unavailable \u{2014} {} not delivered",
             pin.machine,
             pin.name,
             keys.join("+")
@@ -7042,7 +7101,11 @@ fn tab_labels(app: &App) -> Vec<String> {
             } else {
                 String::new()
             };
-            let name = format!("{}{}", ellipsize(&t.name, 14), suffix);
+            let base = match &t.pin {
+                Some(pin) if i != app.active_tab => pin_short_label(pin),
+                _ => t.name.clone(),
+            };
+            let name = format!("{}{}", ellipsize(&base, 14), suffix);
             if i == app.active_tab {
                 format!("\u{256d} {} {} \u{256e}", i + 1, name)
             } else {
@@ -7276,7 +7339,6 @@ fn draw_tab_bar(
         return;
     }
     let chrome = color(&cfg.palette.chrome);
-    let accent = color(&cfg.palette.accent);
     let space = current_space_color(app, snap, cfg);
     let dim = Style::default().fg(color(&cfg.palette.dim)).bg(chrome);
     let right = tab_bar_right(snap, cfg);
@@ -7295,41 +7357,23 @@ fn draw_tab_bar(
             spans.push(Span::styled(" ".repeat(gap), Style::default().bg(chrome)));
             used += gap;
         }
-        let label_owned;
-        let label = if cfg.icons == config::IconSet::Ascii {
-            label_owned = labels[*i].replace('\u{2691}', "*");
-            &label_owned
-        } else {
-            &labels[*i]
-        };
-        // Pinned tab (slice 2): label tinted by its
-        // space/machine identity; the ⚑ itself takes
-        // status color when the pane needs you (blocked
-        // amber, static — pulse is 1b energy),
-        // red when unavailable, identity otherwise.
+        let label = &labels[*i];
+        // Pinned tab: identity tint; focused = full
+        // `machine·name` on identity fill, non-focused =
+        // short initials tinted (status colour when the
+        // pane needs you / unavailable), never a fill —
+        // highlight belongs to the active tab only
+        // (refs #402).
         let pin = app.tabs[*i].pin.clone();
         let pin_tint = pin.as_ref().and_then(|p| {
             space_color_hex_id(&SpaceId::new(&p.machine, &p.space), cfg)
                 .map(|hex| color(&hex))
         });
-        let pin_flag_style = pin.as_ref().map(|p| {
-            match snap.terminals.iter().find(|t| t.address == p.address) {
-                None => status_style(StatusKind::Error, cfg),
-                Some(t) => match status_kind(t.status.as_deref()) {
-                    Some(k @ (StatusKind::Blocked | StatusKind::Error)) => {
-                        status_style(k, cfg)
-                    }
-                    _ => Style::default()
-                        .fg(pin_tint.unwrap_or(accent))
-                        .add_modifier(Modifier::BOLD),
-                },
-            }
-        });
         if *i == app.active_tab {
-            // Rounded caps + fill in the space identity color.
+            // Rounded caps + fill in the identity color.
             let inner: String = label.chars().skip(1).take(label.chars().count() - 2).collect();
-            spans.push(Span::styled("\u{256d}", Style::default().fg(space).bg(chrome)));
             let fill = pin_tint.unwrap_or(space);
+            spans.push(Span::styled("\u{256d}", Style::default().fg(fill).bg(chrome)));
             spans.push(Span::styled(
                 inner,
                 Style::default()
@@ -7337,16 +7381,21 @@ fn draw_tab_bar(
                     .bg(fill)
                     .add_modifier(Modifier::BOLD),
             ));
-            spans.push(Span::styled("\u{256e}", Style::default().fg(space).bg(chrome)));
-        } else if let (Some(tint), Some(flag)) = (pin_tint, pin_flag_style) {
-            // Inactive pin: ⚑ in flag style, rest identity.
-            let mut chars = label.chars();
-            let head: String = chars.by_ref().take_while(|c| *c != '\u{2691}' && *c != '*').collect();
-            let rest: String = chars.collect();
-            let flag_glyph = if cfg.icons == config::IconSet::Ascii { "*" } else { "\u{2691}" };
-            spans.push(Span::styled(head, dim));
-            spans.push(Span::styled(flag_glyph.to_string(), flag.bg(chrome)));
-            spans.push(Span::styled(rest, Style::default().fg(tint).bg(chrome)));
+            spans.push(Span::styled("\u{256e}", Style::default().fg(fill).bg(chrome)));
+        } else if let (Some(p), Some(tint)) = (&pin, pin_tint) {
+            let fg = match snap.terminals.iter().find(|t| t.address == p.address) {
+                None => status_style(StatusKind::Error, cfg).fg.unwrap_or(tint),
+                Some(t) => match status_kind(t.status.as_deref()) {
+                    Some(k @ (StatusKind::Blocked | StatusKind::Error)) => {
+                        status_style(k, cfg).fg.unwrap_or(tint)
+                    }
+                    _ => tint,
+                },
+            };
+            spans.push(Span::styled(
+                label.clone(),
+                Style::default().fg(fg).bg(chrome),
+            ));
         } else {
             spans.push(Span::styled(label.clone(), dim));
         }
@@ -7884,9 +7933,9 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         ChromeKind::StackPane(_) => {
             if ascii { "S" } else { "\u{25a4}" }
         }
-        ChromeKind::PinPane(_) => {
-            if ascii { "*" } else { "\u{2691}" }
-        }
+        // Pin is key/menu only, no header flag (refs
+        // #402); inactive pin tab hover is glyph-free.
+        ChromeKind::PinPane(_) | ChromeKind::PinTab(_) => "",
         ChromeKind::ToggleSidebar => match (ascii, sidebar_visible) {
             (true, true) => "<",
             (true, false) => ">",
@@ -7950,6 +7999,20 @@ fn chrome_targets(
         let right_len = tab_bar_right_len(snap, cfg);
         let regions = tab_regions(frame.width, app, right_len);
         for (x0, x1, i) in &regions {
+            if *i != app.active_tab {
+                if let Some(pin) = &app.tabs[*i].pin {
+                    out.push(ChromeTarget {
+                        kind: ChromeKind::PinTab(*i),
+                        x: *x0,
+                        y: geo.tab_bar.y,
+                        w: x1.saturating_sub(*x0),
+                        glyph: String::new(),
+                        label: pin_label(pin),
+                        hint: format!("{prefix} {}", i + 1),
+                        enabled: true,
+                    });
+                }
+            }
             if x1.saturating_sub(*x0) >= 6 {
                 push!(
                     ChromeKind::CloseTab(*i),
@@ -8074,23 +8137,6 @@ fn chrome_targets(
                 },
                 stackable,
             );
-            // Pin toggle (slice 2), left of stack:
-            // ⚑ pins this pane into its own tab; on the
-            // pinned tab it unpins.
-            {
-                let pinned_here = app.tabs[app.active_tab]
-                    .pin
-                    .as_ref()
-                    .is_some_and(|p| p.address == address);
-                push!(
-                    ChromeKind::PinPane(idx),
-                    x.saturating_sub(2),
-                    y,
-                    if pinned_here { "unpin pane" } else { "pin pane as tab" },
-                    format!("{prefix} Shift+p"),
-                    true,
-                );
-            }
         }
     }
     // Mod pane header top-right: picker + close mod.
@@ -8504,10 +8550,10 @@ fn draw_menu(
 /// machine identity colour — no `Pane` word, no pane
 /// name (space is expensive; pane title/sidebar name the
 /// pane). Sidebar keeps its focus word: selecting is not
-/// typing. Unavailable pin keeps `⚑ unavailable`.
+/// typing. Unavailable pin pill reads `unavailable`.
 fn pane_pill_label(snap: &hc::Snapshot, selected: usize, pin_down: bool) -> String {
     if pin_down {
-        return "\u{2691} unavailable".to_string();
+        return "unavailable".to_string();
     }
     match snap.terminals.get(selected) {
         Some(t) => {
@@ -8925,7 +8971,7 @@ fn help_sections(
                 ),
                 g(
                     "Shift+p",
-                    "pin/unpin pane as tab (⚑ machine·name)",
+                    "pin/unpin pane as tab (machine·name)",
                     &[e(
                         "prefix+shift+p",
                         "Shift+p",
@@ -9598,7 +9644,7 @@ fn draw(
                     .map(|(idx, rect)| (rect, Some(idx)))
                     .collect(),
                 // Unavailable pin: no fallback terminal
-                // in the pane — title names the ⚑ pin.
+                // in the pane — title names the pin.
                 None if app.pin_unavailable(snap).is_some() => {
                     vec![(output_area, None)]
                 }
@@ -9854,7 +9900,7 @@ fn draw(
                 };
                 let lines = vec![
                     Line::from(Span::styled(
-                        format!("\u{2691} {}\u{b7}{} \u{2014} unavailable", pin.machine, pin.name),
+                        format!("{}\u{b7}{} \u{2014} unavailable", pin.machine, pin.name),
                         status_style(StatusKind::Error, cfg),
                     )),
                     Line::from(Span::styled(
@@ -10009,7 +10055,6 @@ fn draw(
                         | ChromeKind::SplitBelow(_)
                         | ChromeKind::ZoomPane(_)
                         | ChromeKind::StackPane(_)
-                        | ChromeKind::PinPane(_)
                         | ChromeKind::ClosePane(_)
                         | ChromeKind::CloseMod
                         | ChromeKind::ModPicker
@@ -10035,13 +10080,13 @@ fn draw(
             < if cfg.click_bar == config::ClickBar::Full { 110 } else { 100 };
         // Typing target named persistently in the pill, not
         // only in transient "sent to …" feedback.
-        // Unavailable pin: pill names the ⚑ pin, never
+        // Unavailable pin: pill says unavailable, never
         // the fallback terminal selection points at.
         let pin_down = app.pin_unavailable(snap);
         let target_owned;
         let target = match &pin_down {
             Some(_) => {
-                target_owned = "\u{2691} unavailable".to_string();
+                target_owned = "unavailable".to_string();
                 Some(target_owned.as_str())
             }
             None => snap
@@ -11404,6 +11449,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         pending_actions
                             .push_back(config::Action::PinToggle);
                     }
+                    ChromeKind::PinTab(i) => {
+                        if app.switch_tab(i, &snap) {
+                            app.focus_pane = FocusPane::Pane;
+                            last_action = Some(app.tab_label());
+                        }
+                    }
                     ChromeKind::ClosePane(i) => {
                         app.selected = i;
                         app.sidebar_scroll = None;
@@ -11619,6 +11670,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         loop {
             // #104: at the loop top, make the live input draft belong to
         // the selected terminal before anything is drawn or handled.
+        app.sync_pin_tab_selection(&snap);
         app.sync_input_draft(&snap);
         // Turned-off mod is truly off: no timers/hot-reload
         // until re-opened (watcher stays loaded for instant
@@ -11839,6 +11891,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             // #104: a refresh above may have moved the selection to
         // another terminal; re-sync so its draft is what is drawn
         // and what Enter would submit.
+        app.sync_pin_tab_selection(&snap);
         app.sync_input_draft(&snap);
         while let Ok(msg) = send_rx.try_recv() {
                 last_action = Some(msg);
@@ -13479,7 +13532,7 @@ report_issue_effects(&args, &snap),
                                                 // never send it to
                                                 // the fallback pane.
                                                 last_action = Some(format!(
-                                                    "\u{2691} {}\u{b7}{} unavailable \u{2014} draft kept, not sent",
+                                                    "{}\u{b7}{} unavailable \u{2014} draft kept, not sent",
                                                     pin.machine, pin.name
                                                 ));
                                             } else if let Some(line) = app.submit() {
@@ -13611,7 +13664,7 @@ report_issue_effects(&args, &snap),
                                 KeyCode::Enter => {
                                     if let Some(pin) = app.pin_unavailable(&snap) {
                                         last_action = Some(format!(
-                                            "\u{2691} {}\u{b7}{} unavailable \u{2014} draft kept, not sent",
+                                            "{}\u{b7}{} unavailable \u{2014} draft kept, not sent",
                                             pin.machine, pin.name
                                         ));
                                     } else if let Some(line) = app.submit() {
@@ -14237,7 +14290,6 @@ report_issue_effects(&args, &snap),
                                 | ChromeKind::SplitBelow(i)
                                 | ChromeKind::ZoomPane(i)
                                 | ChromeKind::StackPane(i)
-                                | ChromeKind::PinPane(i)
                                 | ChromeKind::ClosePane(i) = target.kind
                                 {
                                     app.selected = i;
@@ -16000,7 +16052,7 @@ mod tests {
         // #398 pane pill: machine only, no Pane word/name.
         let demo = hc::demo_snapshot("demo");
         assert_eq!(pane_pill_label(&demo, 0, false), "local");
-        assert_eq!(pane_pill_label(&demo, 0, true), "\u{2691} unavailable");
+        assert_eq!(pane_pill_label(&demo, 0, true), "unavailable");
         // 60-col budget: longest narrow pill + hints + count
         // still fit the 56-cell segment budget whole.
         let segs = fit_status_segments(
@@ -16728,7 +16780,7 @@ mod tests {
 
     #[test]
     fn pin_tab_toggle_unavailable_restore_persist() {
-        // Slice 2: pin = tab ⚑ machine·name,
+        // Slice 2: pin = tab machine·name,
         // unpin = close tab, pane gone = tab stays
         // unavailable, restore + settings round-trip.
         let mut a1 = entry("t1 a1", "t1");
@@ -16746,10 +16798,10 @@ mod tests {
         let mut app = App::default();
         app.selected = 1;
         let msg = app.toggle_pin(&snap);
-        assert!(msg.contains("\u{2691} box\u{b7}claude"), "{msg}");
+        assert!(msg.contains("box\u{b7}claude") && !msg.contains("\u{2691}"), "{msg}");
         assert_eq!(app.tabs.len(), 2);
         assert_eq!(app.active_tab, 1);
-        assert_eq!(app.tabs[1].name, "\u{2691} box\u{b7}claude");
+        assert_eq!(app.tabs[1].name, "box\u{b7}claude");
         assert!(app.pin_unavailable(&snap).is_none());
         // Pane gone: tab stays, unavailable, not dropped.
         let gone = hc::Snapshot { terminals: vec![snap.terminals[0].clone()], ..snap.clone() };
@@ -16765,7 +16817,7 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         let msg = dispatch_program_keys(&gone, &app, vec!["enter".into()], &tx);
         assert!(
-            msg.contains("\u{2691} box\u{b7}claude unavailable")
+            msg.contains("box\u{b7}claude unavailable")
                 && msg.contains("not delivered"),
             "{msg}"
         );
@@ -16801,7 +16853,7 @@ mod tests {
         let mut app2 = App::default();
         app2.restore_pins(&cfg2);
         assert_eq!(app2.tabs.len(), 2);
-        assert_eq!(app2.tabs[1].name, "\u{2691} local\u{b7}a1");
+        assert_eq!(app2.tabs[1].name, "local\u{b7}a1");
         assert_eq!(app2.active_tab, 0, "main stays active");
         // Chord: prefix+Shift+p, plain prefix+p untouched.
         let chord = config::parse_chord("prefix+shift+p").unwrap();
@@ -16811,7 +16863,7 @@ mod tests {
         );
         assert_eq!(config::action_for_command("pin.toggle"), config::Action::PinToggle);
         // Drawn unavailable frame: pill + pane title name
-        // the \u{2691} pin, never the fallback terminal.
+        // the pin, never the fallback terminal.
         let mut app3 = App::default();
         app3.selected = 1;
         app3.toggle_pin(&snap);
@@ -16839,14 +16891,110 @@ mod tests {
             .collect();
         let all = rows.join("\n");
         assert!(
-            all.contains("\u{2691} box\u{b7}claude \u{2014} unavailable"),
+            all.contains("box\u{b7}claude \u{2014} unavailable") && !all.contains("\u{2691}"),
             "pane title names pin:\n{all}"
         );
         let status = rows.last().unwrap();
         assert!(
-            status.contains("\u{2691} unavailable") && !status.contains("Pane t1"),
+            status.contains("unavailable") && !status.contains("Pane t1"),
             "pill names pin, not fallback: {status:?}"
         );
+    }
+
+    #[test]
+    fn pin_highlight_follows_pane_short_inactive_no_flag() {
+        // Refs #402: selecting a non-pin pane while on
+        // the pinned tab moves active/highlight to main;
+        // inactive pin is short initials, identity tint,
+        // no fill, no flag anywhere; hover names full.
+        let mut a1 = entry("t1 claude", "t1");
+        a1.cwd = Some("/work/alpha".into());
+        let mut b1 = entry("t2 codex", "t2");
+        b1.cwd = Some("/work/beta".into());
+        let snap = hc::Snapshot {
+            source: "test".into(), live: true,
+            terminals: vec![a1, b1], machines: vec![],
+            socket: None, diagnostic: vec![],
+            hc_missing: false, stale: false,
+        };
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let mod_path = std::env::temp_dir()
+            .join(format!("herdr-rtui-pin402-{}.js", std::process::id()));
+        std::fs::write(&mod_path, r#"export default {"type":"text","text":"x"};"#).unwrap();
+        let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+        let draw_buf = |app: &App| {
+            let mut term =
+                Terminal::new(ratatui::backend::TestBackend::new(100, 24)).unwrap();
+            let mut hitboxes = Vec::new();
+            term.draw(|f| {
+                draw(
+                    f, &snap, &watcher, &mut hitboxes, None, app,
+                    "events: live", &cfg, None, &layout,
+                    &mut overlay::OverlayStack::default(), None,
+                );
+            })
+            .unwrap();
+            term.backend().buffer().clone()
+        };
+        let row0 = |buf: &ratatui::buffer::Buffer| -> String {
+            (0..buf.area.width).map(|x| buf[(x, 0)].symbol()).collect()
+        };
+        let mut app = App::default();
+        app.selected = 0;
+        app.toggle_pin(&snap);
+        assert_eq!(app.active_tab, 1);
+        let buf = draw_buf(&app);
+        let top = row0(&buf);
+        assert!(top.contains("2 local\u{b7}claude"), "focused full: {top:?}");
+        assert!(!top.contains('\u{2691}'), "no flag: {top:?}");
+        let pin_x = top[..top.find("local").unwrap()].chars().count() as u16;
+        let fill = buf[(pin_x, 0)].bg;
+        assert_ne!(fill, color(&cfg.palette.chrome), "focused pin filled");
+        // Switch to non-pin pane (sidebar j): highlight moves.
+        app.selected = 1;
+        assert!(app.sync_pin_tab_selection(&snap));
+        assert_eq!(app.active_tab, 0, "main active again");
+        assert_eq!(snap.terminals[app.selected].address, "t2");
+        let buf = draw_buf(&app);
+        let top = row0(&buf);
+        assert!(top.contains("1 main"), "{top:?}");
+        assert!(top.contains("2 l\u{b7}c"), "inactive short: {top:?}");
+        assert!(!top.contains("local\u{b7}claude"), "full only focused/hover: {top:?}");
+        let all: String = (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!all.contains('\u{2691}'), "no flag in frame:\n{all}");
+        let short_x = top[..top.find("l\u{b7}c").unwrap()].chars().count() as u16;
+        assert_eq!(
+            buf[(short_x, 0)].bg,
+            color(&cfg.palette.chrome),
+            "inactive pin tint only, no active fill"
+        );
+        let main_x = top[..top.find("main").unwrap()].chars().count() as u16;
+        assert_ne!(buf[(main_x, 0)].bg, color(&cfg.palette.chrome), "main filled");
+        // Hover target over short pin names the full pin.
+        let targets = chrome_targets(
+            ratatui::layout::Rect::new(0, 0, 100, 24), &cfg, &app, &snap, &layout,
+        );
+        let hover = targets
+            .iter()
+            .find(|t| t.kind == ChromeKind::PinTab(1))
+            .expect("pin hover target");
+        assert_eq!(hover.label, "local\u{b7}claude");
+        assert!(short_x >= hover.x && short_x < hover.x + hover.w);
+        // No pane-header pin chrome target remains.
+        assert!(
+            !targets.iter().any(|t| matches!(t.kind, ChromeKind::PinPane(_))),
+            "pin is key/menu only"
+        );
+        // Unavailable pin: fallback selection is not a switch.
+        let gone = hc::Snapshot { terminals: vec![snap.terminals[1].clone()], ..snap.clone() };
+        assert!(app.switch_tab(1, &snap));
+        app.selected = 0;
+        assert!(!app.sync_pin_tab_selection(&gone));
+        assert_eq!(app.active_tab, 1);
     }
 
     #[test]
