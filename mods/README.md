@@ -80,7 +80,7 @@ Edit a mod file while herdr-rtui runs and it hot-reloads.
 | [layout-1998](layout-1998/mod.js) | Layout 6 **1998**: teal/gray window chrome, Start taskbar | no (rtui-only) | `--mod mods/layout-1998/mod.js` |
 | [files-diff](files-diff/mod.js) | File browser + git diff of the selected terminal's working directory: `workdir()`/`files()`/`readFile()`/`gitStatus()`/`gitDiff()`, click select, `prefix+d` preview/diff, `prefix+u` up | no (rtui-only) | `--mod mods/files-diff/mod.js` |
 | [changelog](changelog/mod.js) | In-app changelog viewer: `changelog()` entries, version buttons, `herdr.action` + mod hotkeys (`prefix+]`/`prefix+[`) | no (rtui-only) | `--mod mods/changelog/mod.js` (plain text: `herdr-rtui --changelog`) |
-| [report-issue](report-issue/mod.js) | Report an issue: [ Report issue ] button copies prefilled URL + opens browser, [ Copy diagnostics ], prefix+i | no (rtui-only) | `--mod mods/report-issue/mod.js` (CLI: `herdr-rtui --report-issue`) |
+| [report-issue](report-issue/mod.js) | Report an issue: [ Report issue ] button copies prefilled URL + opens browser, [ Copy diagnostics ] | no (rtui-only) | `--mod mods/report-issue/mod.js` (CLI: `herdr-rtui --report-issue`) |
 | [layout-report-issue](layout-report-issue/mod.js) | Report-issue layout preset | no (rtui-only) | `--mod mods/layout-report-issue/mod.js` (pairs with `layouts/report-issue.json`) |
 
 Most mod directories also have a `mod.json` manifest
