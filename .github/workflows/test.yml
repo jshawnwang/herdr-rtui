@@ -47,6 +47,12 @@ jobs:
         with:
           key: x86_64-unknown-linux-musl
 
+      # Compat inventory gate (refs #423): every upstream export/
+      # method classified, generated docs fresh. Offline: snapshot
+      # in compat/upstream.json, classification hand-reviewed.
+      - name: Mod compat inventory check
+        run: python3 scripts/mod-compat.py check
+
       - name: Build
         run: cargo build --locked --workspace --target "$TARGET"
 
