@@ -726,12 +726,16 @@ impl OverlayStack {
     /// Topmost overlay whose mod has a focused Input field
     /// (#413): (overlay id, field id). Overlay/dialog fields
     /// type like dock fields; Esc blurs first, then closes.
-    pub fn top_input(&self) -> Option<(String, String)> {
+    pub fn top_input(&self) -> Option<(String, String, String)> {
         self.overlays.iter().rev().find_map(|o| {
-            o.watcher
+            let fid = o.watcher.node.focused_input_id()?;
+            let kind = o
+                .watcher
                 .node
-                .focused_input_id()
-                .map(|fid| (o.id.clone(), fid))
+                .focused_input_kind()
+                .unwrap_or("input")
+                .to_string();
+            Some((o.id.clone(), fid, kind))
         })
     }
 

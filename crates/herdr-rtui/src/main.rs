@@ -8158,12 +8158,20 @@ fn prefix_short_label(prefix: &config::Chord) -> String {
 /// typing is the field's, never sidebar/mod plain keys.
 fn mod_input_op(
     key: &crossterm::event::KeyEvent,
+    multiline: bool,
 ) -> Option<(&'static str, String)> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     let op = |name: &'static str| Some((name, String::new()));
     match key.code {
+        // Textarea: Enter is a newline; Ctrl+Enter submits,
+        // Alt+Enter fallback (legacy terminals send Ctrl+J
+        // for Ctrl+Enter, handled in the ctrl-char arm).
+        KeyCode::Enter if multiline && (ctrl || alt) => op("submit"),
+        KeyCode::Enter if multiline => op("newline"),
         KeyCode::Enter => op("submit"),
+        KeyCode::Up if multiline => op("up"),
+        KeyCode::Down if multiline => op("down"),
         KeyCode::Backspace => op("backspace"),
         KeyCode::Delete => op("delete"),
         KeyCode::Left => op("left"),
@@ -8176,6 +8184,7 @@ fn mod_input_op(
             'u' => op("kill_line"),
             'k' => op("kill_to_end"),
             'w' => op("delete_word"),
+            'j' if multiline => op("submit"),
             _ => None,
         },
         KeyCode::Char(c)
@@ -10567,7 +10576,17 @@ fn draw(
             && app.help.is_none()
             && app.menu.is_none()
         {
-            (mode_pill("Overlay", target), " Esc blur\u{b7}Enter submit".into())
+            (
+                mode_pill("Overlay", target),
+                if overlays
+                    .top_input()
+                    .is_some_and(|(_, _, k)| k == "textarea")
+                {
+                    " Esc blur\u{b7}^Enter submit".into()
+                } else {
+                    " Esc blur\u{b7}Enter submit".into()
+                },
+            )
         } else if mod_input_focused
             && !app.locked
             && !app.prefix_pending
@@ -10575,7 +10594,14 @@ fn draw(
             && app.help.is_none()
             && overlays.top_modal().is_none()
         {
-            (mode_pill("Mod", target), " Esc pane\u{b7}Enter submit".into())
+            (
+                mode_pill("Mod", target),
+                if watcher.node.focused_input_kind() == Some("textarea") {
+                    " Esc pane\u{b7}^Enter submit".into()
+                } else {
+                    " Esc pane\u{b7}Enter submit".into()
+                },
+            )
         } else if app.zoom.is_some() {
             (mode_pill("Zoom", target), format!(" {pretty} z back"))
         } else if stack_active(app, snap)
@@ -12889,7 +12915,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             && chord_for_key(&key).as_ref()
                                 != Some(&args.cfg.prefix)
                         {
-                            if let Some((oid, fid)) =
+                            if let Some((oid, fid, kind)) =
                                 overlays.top_input()
                             {
                                 match key.code {
@@ -12926,7 +12952,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     }
                                     _ => {
                                         if let Some((op, text)) =
-                                            mod_input_op(&key)
+                                            mod_input_op(
+                                                &key,
+                                                kind == "textarea",
+                                            )
                                         {
                                             if let Some(w) = overlays
                                                 .watcher_mut(&oid)
@@ -13120,17 +13149,27 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         // only ctrl fallthrough allowed.
                         if action.is_none() && !consumed {
                             if let Some(chord) = chord_for_key(&key) {
-                                let draft_chord = (app.focused()
-                                    || (layout.mod_shown()
-                                        && app.focus_pane == FocusPane::Mod
-                                        && watcher.node.focused_input_id().is_some()))
+                                let field_focused = layout.mod_shown()
+                                    && app.focus_pane == FocusPane::Mod
+                                    && watcher.node.focused_input_id().is_some();
+                                let draft_chord = ((app.focused()
+                                    || field_focused)
                                     && chord.ctrl
                                     && !chord.alt
                                     && !chord.cmd
                                     && matches!(
                                         chord.key.as_str(),
                                         "a" | "e" | "u" | "k" | "w"
-                                    );
+                                    ))
+                                    // Textarea submit chords reach
+                                    // the focused field, not the
+                                    // unbound-chord hint.
+                                    || (field_focused
+                                        && !chord.cmd
+                                        && ((chord.ctrl
+                                            && chord.key == "j")
+                                            || ((chord.ctrl || chord.alt)
+                                                && chord.key == "enter")));
                                 let exact_ctrl_c = chord.ctrl
                                     && !chord.alt
                                     && !chord.cmd
@@ -14280,7 +14319,11 @@ report_issue_effects(&args, &snap),
                                     }
                                 }
                                 _ => {
-                                    if let Some((op, text)) = mod_input_op(&key) {
+                                    if let Some((op, text)) = mod_input_op(
+                                        &key,
+                                        watcher.node.focused_input_kind()
+                                            == Some("textarea"),
+                                    ) {
                                         watcher.input(&id, op, &text);
                                         let (msg, quit_effect) = handle_effects!(
                                             watcher
@@ -15660,7 +15703,7 @@ report_issue_effects(&args, &snap),
                         selection = None;
                         app.prefix_pending = false;
                                     app.prefix_since = None;
-                        if let Some((oid, fid)) = overlays.top_input() {
+                        if let Some((oid, fid, _kind)) = overlays.top_input() {
                             // Paste into the focused overlay
                             // field (#413), same folding.
                             if let Some(w) = overlays.watcher_mut(&oid) {
@@ -20544,7 +20587,8 @@ mod tests {
         // insert, unknown chords swallow; Tab cycle wraps
         // in render order.
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        let op = |c, m| mod_input_op(&KeyEvent::new(c, m));
+        let op = |c, m| mod_input_op(&KeyEvent::new(c, m), false);
+        let top = |c, m| mod_input_op(&KeyEvent::new(c, m), true);
         assert_eq!(op(KeyCode::Char('x'), KeyModifiers::NONE),
             Some(("insert", "x".into())));
         assert_eq!(op(KeyCode::Char('\u{4e2d}'), KeyModifiers::NONE),
@@ -20556,6 +20600,14 @@ mod tests {
         assert_eq!(op(KeyCode::Char('q'), KeyModifiers::CONTROL), None);
         assert_eq!(op(KeyCode::Char('q'), KeyModifiers::ALT), None);
         assert_eq!(op(KeyCode::Up, KeyModifiers::NONE), None);
+        // Textarea: Enter newline, Ctrl/Alt+Enter + Ctrl+J
+        // submit, Up/Down move.
+        assert_eq!(top(KeyCode::Enter, KeyModifiers::NONE).unwrap().0, "newline");
+        assert_eq!(top(KeyCode::Enter, KeyModifiers::CONTROL).unwrap().0, "submit");
+        assert_eq!(top(KeyCode::Enter, KeyModifiers::ALT).unwrap().0, "submit");
+        assert_eq!(top(KeyCode::Char('j'), KeyModifiers::CONTROL).unwrap().0, "submit");
+        assert_eq!(top(KeyCode::Up, KeyModifiers::NONE).unwrap().0, "up");
+        assert_eq!(top(KeyCode::Down, KeyModifiers::NONE).unwrap().0, "down");
         let node = ratatui_shell::v_flex(vec![
             ratatui_shell::input("input-1", ""),
             ratatui_shell::input("input-2", ""),
