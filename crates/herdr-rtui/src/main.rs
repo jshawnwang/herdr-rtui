@@ -1564,6 +1564,9 @@ enum ChromeKind {
     /// Inactive pinned tab (refs #402): hover names the
     /// full `machine·name`, click switches to it.
     PinTab(usize),
+    /// Tiny short pane-id in the pane header (refs #446):
+    /// click copies full `host\u{b7}pane-id`.
+    CopyPaneId(usize),
     ClosePane(usize),
     ToggleSidebar,
     ModPicker,
@@ -8550,7 +8553,7 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         // Flag only on current/focused pane
         // header, click pin/unpin; pin tab hover glyph-free.
         ChromeKind::PinPane(_) => if ascii { "*" } else { "\u{2691}" },
-        ChromeKind::PinTab(_) => "",
+        ChromeKind::PinTab(_) | ChromeKind::CopyPaneId(_) => "",
         ChromeKind::ToggleSidebar => match (ascii, sidebar_visible) {
             (true, true) => "<",
             (true, false) => ">",
@@ -8571,6 +8574,34 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         | ChromeKind::ReportIssue
         | ChromeKind::Quit => "",
     }
+}
+
+/// Short pane-id: hc address is already tiny (`t7`,
+/// remote `box/t3` -> `t3`); verified on real hc 0.1.23
+/// that a prefix (`t`) does NOT resolve, so never
+/// truncate further.
+fn pane_short_id(address: &str) -> &str {
+    address.rsplit('/').next().unwrap_or(address)
+}
+
+/// Full copy identity `host\u{b7}pane-id` (display form;
+/// hc itself resolves `t7` / `box/t3`, not this label).
+fn pane_copy_id(snap: &hc::Snapshot, t: &hc::Entry) -> String {
+    let id = terminal_machine_id(snap, t);
+    let host = machine_nodes(snap)
+        .into_iter()
+        .find(|n| n.id == id)
+        .map(|n| n.label)
+        .unwrap_or(id);
+    format!("{host}\u{b7}{}", pane_short_id(&t.address))
+}
+
+/// Pane title name without the address prefix (the tiny
+/// short id sits separately in the header, refs #446).
+fn pane_title_name(t: &hc::Entry) -> &str {
+    t.label
+        .strip_prefix(&format!("{} ", t.address))
+        .unwrap_or(&t.label)
 }
 
 fn chrome_targets(
@@ -8777,10 +8808,10 @@ fn chrome_targets(
                 !outside_tree,
             );
             // Flag only current/focused pane.
-            if idx == app.selected
+            let pin_shown = idx == app.selected
                 && app.focus_pane == FocusPane::Pane
-                && app.pin_unavailable(snap).is_none()
-            {
+                && app.pin_unavailable(snap).is_none();
+            if pin_shown {
                 let pinned_here = app.tabs[app.active_tab].pin.as_ref()
                     .is_some_and(|pin| snap.terminals.get(idx)
                         .is_some_and(|t| app.pin_matches(snap, pin, t)));
@@ -8792,6 +8823,32 @@ fn chrome_targets(
                     format!("{prefix} Shift+p"),
                     true,
                 );
+            }
+            // Tiny short pane-id (refs #446), first at the
+            // header's left-top (`t1 claude \u{25cf}`; stack
+            // expanded: after the \u{25be} marker); click
+            // copies full host\u{b7}pane-id. Title name
+            // drops the address prefix so id shows once.
+            if let Some(t) = snap.terminals.get(idx) {
+                let short = pane_short_id(&t.address);
+                if !short.is_empty() {
+                    let stack_off = if idx == app.selected
+                        && stack_active(app, snap) { 2 } else { 0 };
+                    // Title padding space + left border cell
+                    // when drawn (borderless edge: padding only).
+                    let border_off = if bordered
+                        && area.x > geo.pane_area.x { 1 } else { 0 };
+                    out.push(ChromeTarget {
+                        kind: ChromeKind::CopyPaneId(idx),
+                        x: area.x + 1 + border_off + stack_off,
+                        y,
+                        w: display_width(short) as u16,
+                        glyph: short.to_string(),
+                        label: format!("copy {}", pane_copy_id(snap, t)),
+                        hint: "click copies".into(),
+                        enabled: true,
+                    });
+                }
             }
         }
     }
@@ -8817,37 +8874,38 @@ fn chrome_targets(
             );
         }
     }
-    // Status bar right: ≡? (compact) plus refresh, mod
-    // picker, sidebar toggle in full; CM slot stays last.
+    // Status bar right (refs #446): only \u{2261} menu +
+    // sidebar toggle visible, each a 3-cell touch target
+    // (glyph centred) with a gap between and before CM.
+    // Help/refresh/mod-picker live in the \u{2261} menu;
+    // their keyboard routes are unchanged.
     if cfg.show_status_bar && geo.status_bar.width >= 40 {
-        let kinds: &[ChromeKind] = if compact {
-            &[ChromeKind::Menu, ChromeKind::Help]
-        } else {
-            &[
-                ChromeKind::Menu,
-                ChromeKind::Help,
-                ChromeKind::Refresh,
-                ChromeKind::ModPicker,
-                ChromeKind::ToggleSidebar,
-            ]
-        };
         let cm_x = geo.status_bar.x + geo.status_bar.width - 3;
+        let kinds = [ChromeKind::Menu, ChromeKind::ToggleSidebar];
         for (i, kind) in kinds.iter().enumerate() {
-            // Adjacent icons, one gap before CM (compact
-            // status bar: colour/hover separates them).
-            let x = cm_x - 1 - (kinds.len() - i) as u16;
+            // [3 touch][gap][3 touch][gap][CM 3]
+            let x = cm_x - 8 + (i as u16) * 4;
             let (label, hint) = match kind {
                 ChromeKind::Menu => ("menu", format!("{prefix} =")),
-                ChromeKind::Help => ("help", format!("{prefix}?")),
-                ChromeKind::Refresh => ("refresh", format!("{prefix} r")),
-                ChromeKind::ModPicker => ("mod picker", format!("{prefix} m")),
                 ChromeKind::ToggleSidebar => (
                     if cfg.sidebar_visible { "hide sidebar" } else { "show sidebar" },
                     format!("{prefix} b"),
                 ),
                 _ => ("", String::new()),
             };
-            push!(*kind, x, geo.status_bar.y, label, hint, true);
+            out.push(ChromeTarget {
+                kind: *kind,
+                x,
+                y: geo.status_bar.y,
+                w: 3,
+                glyph: format!(
+                    " {} ",
+                    chrome_glyph(*kind, cfg, cfg.sidebar_visible)
+                ),
+                label: label.to_string(),
+                hint,
+                enabled: true,
+            });
         }
         out.push(ChromeTarget {
             kind: ChromeKind::Cm,
@@ -8901,17 +8959,17 @@ fn chrome_at(
         .find(|t| y == t.y && x >= t.x && x < t.x + t.w)
 }
 
-/// Status-bar icon cluster span: adjacent 1-cell icons +
-/// one gap before the CM slot (6 full / 3 compact / 0
-/// off-or-narrow). Chrome targets, segment reserve and
-/// badge layout share this so nothing slides under.
+/// Status-bar icon cluster span (refs #446): two 3-cell
+/// touch targets (\u{2261} + sidebar toggle) + gap between
+/// + gap before the CM slot = 8, in full and compact
+/// alike (0 off-or-narrow). Chrome targets, segment
+/// reserve and badge layout share this so nothing
+/// slides under.
 fn status_icon_span(cfg: &config::Config, width: u16) -> usize {
     if cfg.click_bar == config::ClickBar::Off || width < 40 {
         0
-    } else if chrome_compact(cfg, width) {
-        3
     } else {
-        6
+        8
     }
 }
 
@@ -9229,24 +9287,26 @@ fn draw_menu(
 /// (Pane/Sidebar/Mod/Overlay/Locked/Prefix/Zoom), so the
 /// typing/selection target is named persistently, not
 /// only while typing. Compact: one short address token.
-/// Pane-focus pill (refs #398): machine name only, in
-/// machine identity colour — no `Pane` word, no pane
-/// name (space is expensive; pane title/sidebar name the
-/// pane). Sidebar keeps its focus word: selecting is not
-/// typing. Unavailable pin pill reads `unavailable`.
-fn pane_pill_label(snap: &hc::Snapshot, selected: usize, pin_down: bool) -> String {
+/// Pane-focus pill: one-cell host colour dot only — no
+/// host name, no `Pane` word, no pane name (space is
+/// expensive; tab/sidebar/pane title name host+pane, the
+/// dot colour is the host identity). Sidebar keeps its
+/// focus word: selecting is not typing. Unavailable pin
+/// pill reads `unavailable` (honest state keeps its word).
+fn pane_pill_label(
+    snap: &hc::Snapshot,
+    selected: usize,
+    pin_down: bool,
+    icons: config::IconSet,
+) -> String {
     if pin_down {
         return "unavailable".to_string();
     }
     match snap.terminals.get(selected) {
-        Some(t) => {
-            let id = terminal_machine_id(snap, t);
-            machine_nodes(snap)
-                .into_iter()
-                .find(|n| n.id == id)
-                .map(|n| n.label)
-                .unwrap_or(id)
-        }
+        Some(_) => match icons {
+            config::IconSet::Unicode => "\u{25cf}".to_string(),
+            config::IconSet::Ascii => "*".to_string(),
+        },
         None => "Pane".to_string(),
     }
 }
@@ -10401,8 +10461,13 @@ fn draw(
                         format!("{} \u{2014} unavailable", pin_label(&pin));
                     pin_down_label.as_str()
                 }
-                _ => term.map_or("terminal", |t| t.label.as_str()),
+                // Address prefix dropped: tiny short
+                // pane-id leads the header (#446).
+                _ => term.map_or("terminal", |t| pane_title_name(t)),
             };
+            let short_id = term.map(|t| pane_short_id(&t.address))
+                .filter(|id| !id.is_empty());
+            let id_w = short_id.map_or(0, |id| display_width(id) + 1);
             // Icon+color+word where label + word fit whole
             // (#314); tight split panes keep icon+color only.
             let word_w = kind.map_or(0, |k| 1 + display_width(status_word(k)));
@@ -10421,11 +10486,11 @@ fn draw(
                 10
             };
             let show_word = kind.is_some()
-                && display_width(label) + suffix_w + word_w + 4 + chrome_w
+                && id_w + display_width(label) + suffix_w + word_w + 4 + chrome_w
                     <= area.width as usize;
             let suffix_w = suffix_w + if show_word { word_w } else { 0 };
             let budget = (area.width as usize)
-                .saturating_sub(4)
+                .saturating_sub(4 + id_w)
                 .saturating_sub(chrome_w)
                 .saturating_sub(suffix_w);
             // Stack view (#351): the expanded pane's top
@@ -10451,6 +10516,13 @@ fn draw(
                             .add_modifier(Modifier::BOLD),
                     ),
                 ];
+                if let Some(id) = short_id {
+                    spans.push(Span::styled(
+                        id.to_string(),
+                        Style::default().fg(color(&cfg.palette.dim)),
+                    ));
+                    spans.push(Span::raw(" "));
+                }
                 if let Some(k) = kind {
                     spans.push(status_span(k, cfg));
                     spans.push(Span::raw(" "));
@@ -10467,12 +10539,16 @@ fn draw(
                         status_style(k, cfg),
                     ));
                 }
-                if let Some(t) = term {
-                    if !name.contains(&t.address) {
-                        spans.push(Span::raw(format!(" \u{b7} {}", t.address)));
-                    }
-                }
                 spans
+            } else if let Some(id) = short_id {
+                vec![
+                    Span::styled(
+                        id.to_string(),
+                        Style::default().fg(color(&cfg.palette.dim)),
+                    ),
+                    Span::raw(" "),
+                    Span::raw(ellipsize(label, budget)),
+                ]
             } else {
                 vec![Span::raw(ellipsize(label, budget))]
             };
@@ -10772,6 +10848,7 @@ fn draw(
                         | ChromeKind::ZoomPane(_)
                         | ChromeKind::StackPane(_)
                         | ChromeKind::PinPane(_)
+                        | ChromeKind::CopyPaneId(_)
                         | ChromeKind::ClosePane(_)
                         | ChromeKind::CloseMod
                         | ChromeKind::ModPicker
@@ -10811,7 +10888,7 @@ fn draw(
                 .get(app.selected)
                 .map(|t| t.address.as_str()),
         };
-        let pane_pill = pane_pill_label(snap, app.selected, pin_down.is_some());
+        let pane_pill = pane_pill_label(snap, app.selected, pin_down.is_some(), cfg.icons);
         let (mode, hints): (String, String) = if overlays.top_input().is_some()
             && !app.locked
             && !app.prefix_pending
@@ -11034,8 +11111,14 @@ fn draw(
         } else {
             None
         };
-        // Pane pill: machine identity fill; other pills
-        // keep the shown space identity.
+        // Pane pill: host colour dot on chrome (no fill
+        // block); unavailable keeps its identity fill so
+        // the word stays readable; other pills keep the
+        // shown space identity fill.
+        let host_dot = app.focused()
+            && mode == pane_pill
+            && pin_down.is_none()
+            && snap.terminals.get(app.selected).is_some();
         let pill_fill = if app.focused() && mode == pane_pill {
             machine_color_hex(
                 &snap
@@ -11059,6 +11142,10 @@ fn draw(
                 .into_iter()
                 .map(|(text, kind)| {
                     let style = match kind {
+                        0 if host_dot => Style::default()
+                            .fg(pill_fill)
+                            .bg(chrome)
+                            .add_modifier(Modifier::BOLD),
                         0 => {
                             let fill = pill_fill;
                             Style::default()
@@ -11149,7 +11236,7 @@ fn draw(
                 slot,
             );
         }
-        // Status-bar chrome icons (refs #301): ≡?r◆◀
+        // Status-bar chrome icons (refs #446): ≡ + ◀ touch
         // left of the CM slot, colour = clickable.
         let targets: Vec<ChromeTarget> = chrome_targets(f.area(), cfg, app, snap, layout)
             .into_iter()
@@ -12222,6 +12309,21 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         app.focus_pane = FocusPane::Pane;
                         pending_actions
                             .push_back(config::Action::PinToggle);
+                    }
+                    ChromeKind::CopyPaneId(i) => {
+                        app.selected = i;
+                        app.sidebar_scroll = None;
+                        app.focus_pane = FocusPane::Pane;
+                        if let Some(t) = snap.terminals.get(i) {
+                            let text = pane_copy_id(&snap, t);
+                            let backend = terminal.backend_mut();
+                            let _ = backend
+                                .write_all(osc52_copy(&text).as_bytes());
+                            let _ = backend.flush();
+                            last_action =
+                                Some(format!("copied {text} (OSC 52)"));
+                        }
+                        refresh_output(&mut snap, app.selected);
                     }
                     ChromeKind::PinTab(i) => {
                         if app.switch_tab(i, &snap) {
@@ -15881,6 +15983,7 @@ report_issue_effects(&args, &snap),
                                 | ChromeKind::SplitBelow(i)
                                 | ChromeKind::ZoomPane(i)
                                 | ChromeKind::StackPane(i)
+                                | ChromeKind::CopyPaneId(i)
                                 | ChromeKind::ClosePane(i) = target.kind
                                 {
                                     app.selected = i;
@@ -16729,14 +16832,22 @@ mod tests {
             ChromeKind::ZoomPane(0),
             ChromeKind::ClosePane(0),
             ChromeKind::Menu,
-            ChromeKind::Help,
-            ChromeKind::Refresh,
-            ChromeKind::ModPicker,
             ChromeKind::ToggleSidebar,
             ChromeKind::Cm,
         ] {
             assert!(kind(k).is_some(), "missing {k:?}");
         }
+        // Tiny pane-id (#446): short hc address, click
+        // copies full host\u{b7}pane-id.
+        let pid = kind(ChromeKind::CopyPaneId(0)).unwrap();
+        assert_eq!(pid.glyph, "t1");
+        assert_eq!(pid.label, "copy local\u{b7}t1");
+        // Left-top first (#446): title start, left of the
+        // pane name and far from the right icon cluster.
+        assert_eq!(pid.y, 1);
+        assert!(pid.x < 30, "pane-id left-top, x={}", pid.x);
+        assert_eq!(pane_short_id("box/t3"), "t3");
+        assert_eq!(pane_short_id("t7"), "t7");
         // Quit + report issue are menu-only (#398).
         assert!(kind(ChromeKind::Quit).is_none());
         assert!(kind(ChromeKind::ReportIssue).is_none());
@@ -16811,9 +16922,8 @@ mod tests {
         };
         assert_eq!(glyph(ChromeKind::ClosePane(0)), "x");
         assert_eq!(glyph(ChromeKind::ZoomPane(0)), "^");
-        assert_eq!(glyph(ChromeKind::Menu), "=");
-        assert_eq!(glyph(ChromeKind::ModPicker), "M");
-        assert_eq!(glyph(ChromeKind::ToggleSidebar), "<");
+        assert_eq!(glyph(ChromeKind::Menu), " = ");
+        assert_eq!(glyph(ChromeKind::ToggleSidebar), " < ");
         assert!(ta.iter().all(|t| t.glyph.is_ascii()), "ascii glyphs");
         // Mod docked: picker + close mod on its header.
         let docked = LayoutState {
@@ -16824,8 +16934,8 @@ mod tests {
         };
         let tm = chrome_targets(frame, &cfg, &app, &snap, &docked);
         assert!(tm.iter().any(|t| t.kind == ChromeKind::CloseMod && t.enabled));
-        assert!(tm.iter().filter(|t| t.kind == ChromeKind::ModPicker).count() >= 2,
-            "mod header + status picker");
+        assert_eq!(tm.iter().filter(|t| t.kind == ChromeKind::ModPicker).count(), 1,
+            "mod header picker only; status picker in menu");
     }
     #[test]
     fn mod_badge_sanitize_display_kind() {
@@ -17029,23 +17139,23 @@ mod tests {
                 .collect()
         };
         let cfg = config::Config::default();
-        // Full (80/100): badge left of the whole cluster.
+        // Badge left of the ≡/◀ touch cluster.
         for width in [80u16, 100] {
             let status = frame(&cfg, width);
-            assert!(status.contains("● ≡?r◆◀ CM"),
-                    "{width} full badge: {status}");
+            assert!(status.contains("●  ≡   ◀  CM"),
+                    "{width} badge + touch cluster: {status}");
             assert_eq!(display_width(status.trim_end()), width as usize,
                        "{width} no overflow");
         }
-        // Compact automatic at 60: badge + ≡ ? + CM.
+        // Same cluster at 60.
         let status = frame(&cfg, 60);
-        assert!(status.contains("● ≡? CM"), "60 compact badge: {status}");
+        assert!(status.contains("●  ≡   ◀  CM"), "60 badge: {status}");
         assert_eq!(display_width(status.trim_end()), 60);
         // Compact config at 100: same compact cluster.
         let compact = config::Config {
             click_bar: config::ClickBar::Compact, ..cfg.clone()
         };
-        assert!(frame(&compact, 100).contains("● ≡? CM"),
+        assert!(frame(&compact, 100).contains("●  ≡   ◀  CM"),
                 "compact cfg badge");
         // Off: badge visible as status, no cluster, CM last.
         let off = config::Config {
@@ -17060,7 +17170,7 @@ mod tests {
             icons: config::IconSet::Ascii, ..cfg.clone()
         };
         let status = frame(&ascii, 100);
-        assert!(status.contains("* =?rM< CM"),
+        assert!(status.contains("*  =   <  CM"),
                 "ascii badge: {status}");
         assert!(!status.contains('●'), "ascii no unicode badge");
         // Normal state earns no cells: no reload:0, and
@@ -17872,22 +17982,29 @@ mod tests {
                           Some("mod error: boom".into()), 0),
             "\u{2502}mod error: boom\u{00b7}demo data (--demo)"
         );
-        // Icon span unified: full 6, compact 3, off 0.
+        // Icon span: two 3-cell touch + gaps = 8, off 0.
         let cfg = config::Config::default();
-        assert_eq!(status_icon_span(&cfg, 100), 6);
-        assert_eq!(status_icon_span(&cfg, 60), 3);
+        assert_eq!(status_icon_span(&cfg, 100), 8);
+        assert_eq!(status_icon_span(&cfg, 60), 8);
         let off = config::Config { click_bar: config::ClickBar::Off, ..cfg.clone() };
         assert_eq!(status_icon_span(&off, 100), 0);
-        // Adjacent targets: menu..toggle consecutive, one
-        // gap, then CM.
+        // Touch targets: 3-cell menu, gap, 3-cell toggle,
+        // gap, CM. Help/refresh/mod-picker not visible on
+        // the bar; they live in the menu (keyboard same).
         let snap = hc::demo_snapshot("demo data (--demo)");
         let layout = LayoutState::from_cfg(&cfg);
         let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
         let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
-        let x = |k: ChromeKind| targets.iter().find(|t| t.kind == k).unwrap().x;
-        assert_eq!(x(ChromeKind::Help), x(ChromeKind::Menu) + 1);
-        assert_eq!(x(ChromeKind::ToggleSidebar), x(ChromeKind::Menu) + 4);
-        assert_eq!(x(ChromeKind::Cm), x(ChromeKind::ToggleSidebar) + 2);
+        let t = |k: ChromeKind| targets.iter().find(|t| t.kind == k).unwrap();
+        assert_eq!(t(ChromeKind::Menu).w, 3);
+        assert_eq!(t(ChromeKind::ToggleSidebar).w, 3);
+        assert_eq!(t(ChromeKind::ToggleSidebar).x, t(ChromeKind::Menu).x + 4);
+        assert_eq!(t(ChromeKind::Cm).x, t(ChromeKind::ToggleSidebar).x + 4);
+        for k in [ChromeKind::Help, ChromeKind::Refresh, ChromeKind::ModPicker] {
+            assert!(!targets.iter().any(|t| t.kind == k), "{k:?} off bar");
+            assert!(menu_items(&cfg, &app, &snap, &layout)
+                .iter().any(|(_, _, mk, e)| *mk == k && *e), "{k:?} in menu");
+        }
     }
 
     #[test]
@@ -17897,10 +18014,20 @@ mod tests {
             assert_eq!(mode_pill(label, Some("t2")), format!("{label} t2"));
         }
         assert_eq!(mode_pill("Sidebar", None), "Sidebar");
-        // #398 pane pill: machine only, no Pane word/name.
+        // Pane pill: 1-cell host dot only, no host name.
         let demo = hc::demo_snapshot("demo");
-        assert_eq!(pane_pill_label(&demo, 0, false), "local");
-        assert_eq!(pane_pill_label(&demo, 0, true), "unavailable");
+        assert_eq!(
+            pane_pill_label(&demo, 0, false, config::IconSet::Unicode),
+            "\u{25cf}"
+        );
+        assert_eq!(
+            pane_pill_label(&demo, 0, false, config::IconSet::Ascii),
+            "*"
+        );
+        assert_eq!(
+            pane_pill_label(&demo, 0, true, config::IconSet::Unicode),
+            "unavailable"
+        );
         // 60-col budget: longest narrow pill + hints + count
         // still fit the 56-cell segment budget whole.
         let segs = fit_status_segments(
@@ -20661,13 +20788,13 @@ mod tests {
         assert!(lines[29].starts_with("Sidebar"), "status bar: {}", lines[29]);
         assert!(lines[29].contains("j/k"), "{}", lines[29]); // short hints at 100 with chrome icons (#301)
         assert!(lines[29].contains("│3 terms"), "{}", lines[29]);
-        // Focused: pill flips to machine-only (#398);
+        // Focused: pill flips to host dot only;
         // the input line itself is the last row inside the
         // output pane (#58), not in the status bar.
         let app = App { selected: 0, focus_pane: FocusPane::Pane, input: "ls".into(), input_cursor: 2, split: None, ..Default::default() };
         let text = draw_text(&cfg, &app);
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines[29].starts_with("local"), "{text}");
+        assert!(lines[29].starts_with("\u{25cf} "), "{text}");
         // #90: demo PANE hints say echo/not sent, not send.
         assert!(lines[29].contains("Enter echo (demo)"), "{}", lines[29]); // short form at 100 with chrome icons (#301)
         assert!(!lines[29].contains("$ ls"), "input not in status bar: {}", lines[29]);
@@ -20676,7 +20803,7 @@ mod tests {
         // main height. Input directly under the demo output
         // lines, no blank gap (#58).
         assert!(!text.contains("mod:"), "no mod pane by default:\n{text}");
-        assert!(lines[1].contains("t1 claude \u{25cf} working \u{00b7} demo"), "terminal title row 1: {}", lines[1]);
+        assert!(lines[1].contains("claude \u{25cf} working \u{00b7} demo") && lines[1].contains("t1"), "terminal title row 1: {}", lines[1]);
         // #90: demo title + prompt are labelled no-shell/echo.
         assert!(!lines[1].contains("typing here"), "no hint phrase in title: {}", lines[1]);
         assert!(lines[19].contains("not sent anywhere"), "last output: {}", lines[19]);
@@ -20733,7 +20860,7 @@ mod tests {
             "main pane full width, borderless left edge (#314): {}",
             text.lines().nth(1).unwrap()
         );
-        assert!(text.contains("t1 claude"), "{text}");
+        assert!(text.contains("claude") && text.contains("t1"), "{text}");
     }
 
     #[test]
@@ -21308,7 +21435,7 @@ mod tests {
         let text = (0..buf.area.height).map(|y| (0..buf.area.width)
             .map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect::<Vec<_>>().join("\n");
-        assert!(text.contains("t1 claude"), "first pane:\n{text}");
+        assert!(text.contains("claude") && text.contains("t1"), "first pane:\n{text}");
         assert!(!text.contains("click to select"), "no hint phrases in titles:\n{text}");
         assert!(!text.contains("typing here"), "no hint phrases in titles:\n{text}");
         assert!(!text.contains("type command"), "no placeholder:\n{text}");
@@ -22150,7 +22277,7 @@ mod tests {
             }
             let all = lines.join("\n");
             assert!(!all.contains("[working]") && !all.contains("[blocked]"), "{width}:\n{all}");
-            assert!(all.contains("t1 claude"), "{width} name visible:\n{all}");
+            assert!(all.contains("claude"), "{width} name visible:\n{all}");
             // Expanded machine/space rows: no count (audit 6).
             assert!(
                 all.contains("\u{25be} local") && !all.contains("local (3)"),
@@ -22161,7 +22288,7 @@ mod tests {
                 "{width} no actions row:\n{all}"
             );
             // Title ellipsized inside its budget, border intact.
-            assert!(lines[1].contains("t1 claude ● working · demo"), "{width} title: {}", lines[1]);
+            assert!(lines[1].contains("claude ● working · demo") && lines[1].contains("t1"), "{width} title: {}", lines[1]);
             // #314: far-left/far-right outer edges borderless
             // (top/bottom lines flush), internal divider intact.
             assert!(lines[1].trim_end().ends_with('×'), "{width} close flush right: {}", lines[1]);
@@ -22182,13 +22309,8 @@ mod tests {
             let status = lines.last().unwrap();
             assert!(status.starts_with("Sidebar t1"), "{width}: {status}");
             // Status chrome icons (#301) before CM slot.
-            if width >= 80 {
-                assert!(status.contains("\u{2261}?r\u{25c6}\u{25c0} CM"),
-                    "{width} status icons: {status}");
-            } else {
-                assert!(status.contains("\u{2261}? CM"),
-                    "{width} compact status icons: {status}");
-            }
+            assert!(status.contains(" \u{2261}   \u{25c0}  CM"),
+                "{width} status touch icons: {status}");
             assert!(status.contains("│3 terms"), "{width}: {status}");
             if width < 100 {
                 assert!(status.contains("^B?"), "{width} short hints: {status}");
@@ -22206,7 +22328,7 @@ mod tests {
         let lines = frame(&ascii, 80);
         let all = lines.join("\n");
         assert!(lines[0].contains("o demo"), "ascii marker: {}", lines[0]);
-        assert!(all.contains("t1 claude * working · demo"), "ascii title:\n{all}");
+        assert!(all.contains("claude * working · demo") && all.contains("t1"), "ascii title:\n{all}");
         assert!(all.contains("* claude"), "ascii sidebar:\n{all}");
         assert!(!all.contains('●') && !all.contains('○'), "no unicode symbols:\n{all}");
         // Geometry identical across icon sets (hue/shape only).
