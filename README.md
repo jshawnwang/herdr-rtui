@@ -430,6 +430,10 @@ directory (labelled process-cwd fallback; demo fixture in
 `--demo`), paths guarded to the workdir/config homes, reads
 capped at 64 KiB — see `mods/files-diff/`. Compat
 `readTextFile` resolves through the same guard.
+`herdr.home()` returns the user's home directory (upstream
+shape; `"/"` when none is known) — the real value in live,
+demo, `--check` and `--snapshot` alike, since it is pure
+information with no side effect.
 `herdr.hc(method, params, {timeoutMs})` is a typed,
 allowlisted async binding — `terminal.run` / `terminal.wait`
 / `terminal.read` / `terminal.list` only, per-method timeout

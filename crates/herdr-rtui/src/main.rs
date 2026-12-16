@@ -767,6 +767,7 @@ fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
         herdr_cm_config: llm_config_path()
             .to_string_lossy()
             .into_owned(),
+        home: config::user_home().to_string_lossy().into_owned(),
         // #152: configured prefix + host help sections, so mods
         // (example-help) render the same truth as the overlay
         // instead of hard-coding Ctrl+B / a key list. Bindings

@@ -413,7 +413,10 @@ snapshot 解析；pane/space/tab 合成），`spaces()` 是一個
 （有標示的 process-cwd fallback；`--demo` 時 demo fixture），
 路徑被守衛在 workdir/config homes 內，讀取上限 64 KiB——
 見 `mods/files-diff/`。相容 `readTextFile` 透過同一守衛
-解析。`herdr.hc(method, params, {timeoutMs})` 是型別化、
+解析。`herdr.home()` 回傳使用者的 home 目錄（upstream
+形狀；無從得知時為 `"/"`）——live、demo、`--check`、
+`--snapshot` 都回真值，因為它只是資訊、沒有副作用。
+`herdr.hc(method, params, {timeoutMs})` 是型別化、
 allowlist 的非同步 binding——只允許 `terminal.run` /
 `terminal.wait` / `terminal.read` / `terminal.list`，有
 per-method timeout 上限與 256 KiB 結果上限，由有界的
