@@ -88,7 +88,8 @@ issue URL，不必載入 mod），以及 37 個內建 mods（36 個可執行 + c
 `example-progress` / `example-input` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
 （yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。Mod 文字欄位是真的：
-`InputState`/`Input` 可打字，明確聚焦（點擊或 opt-in
+`InputState`/`Input`（單行）與 `TextareaState`/`Textarea`
+（多行，Enter 換行、Ctrl+Enter 送出）可打字，明確聚焦（點擊或 opt-in
 `autofocus`、Tab 切換、Esc 回到 pane、prefix 永不被困住），
 handler 形狀與 herdr-app 相同（`change`/`submit`/`focus`/`blur`，
 值用 `state.value()` 讀），dock mod 與 overlay 都能用——
