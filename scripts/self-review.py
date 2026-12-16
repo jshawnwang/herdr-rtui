@@ -183,7 +183,8 @@ def check_demo_labelled(binary, outdir):
         'id="ts-join"', "ephemeral:true", "onTailscale:tsOnEvent",
         "tsVm?.tailscale?.logout()", "tsState=null",
         "wisp.invalid", "login needed", "failed ·",
-        "UNVERIFIED until tested",
+        "UNVERIFIED until tested", 'id="ts-auth-url"',
+        "could not reach the Tailscale control plane",
     ) if n not in try_html]
     if "localStorage.setItem('kw.tailscale'" in try_html or \
             "indexedDB" in try_html.split("ts-join")[1].split("</fieldset>")[0].replace(
