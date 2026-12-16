@@ -78,9 +78,9 @@ everywhere, plus the status word where there is room;
 `"icons": "ascii"` for fonts without the shapes),
 mouse-clickable chrome symbols in accent colour, no brackets
 (tab `+`/`×`, pane-header top-right `▤` stack view, `|` split beside,
-`-` split below, `↗` maximize, `×` close — splits act on the clicked pane —
-status-bar `≡` menu / `?` help / `r` refresh / `◆` mod picker /
-`◀` sidebar, CM opens the menu; a mod can set its own status-bar
+-` split below, `↗` maximize, `×` close, tiny short pane-id first at the header's left-top (`t1 claude ●`, click copies full `host·pane-id`) — splits act on the clicked pane —
+status-bar only `≡` menu / `◀` sidebar as 3-cell touch targets
+(help/refresh/mod picker live in the `≡` menu, keyboard unchanged), CM opens the menu; a mod can set its own status-bar
 badge icon with `setBadge(text)` (semantic colour, click focuses
 the mod, hover names mod + hotkey); hover names the action +
 shortcut, quit is menu-only, `"click_bar": "compact"|"off"` or
@@ -777,8 +777,8 @@ not silently dropped. See `config.example.json` /
 The layout is Zellij-style by default: a top tab bar (`>_` glyph
 brand, rounded active tab `╭ main ╮` — the wordmark shows only
 with no tabs), a compact bottom mode/help status bar
-(machine-only pane pill / `Sidebar`/`Mod` Focus pill, key hints, `│3 terms` count,
-adjacent `≡?r◆◀` chrome icons; space is expensive, the freed
+(1-cell host-colour dot pane pill / `Sidebar`/`Mod` Focus pill, key hints, `│3 terms` count,
+`≡`/`◀` 3-cell touch chrome icons; space is expensive, the freed
 cells go to the detail segment), and one
 connected pane frame — adjacent panes share a single border
 line with tee junctions (`├┤┬┴┼`), rounded corners
@@ -911,7 +911,7 @@ close the split pane, else the tab — never the mod dock
 (`prefix+m` → None closes that; the terminal keeps running) — live mode spawns a
 shell via `hc run --bg`, selects and focuses it, splits keep
 the previous terminal visible (click either pane to select;
-split tree with no pane limit (herdr-app layout model: same-axis splits reuse the parent, other-axis splits nest) — tab label shows `·Np` (e.g. `main·4p`), `prefix+hjkl`/click focus any pane, `Ctrl+B x` closes the focused pane and collapses its parent, nothing is ever silently evicted (a split that cannot render at 8x4 cells per pane is refused before spawning); selecting a terminal outside the tree shows it alone so typing target is always visible, status pill names it in every state (machine-only pane pill, `Sidebar t1` / `Locked t2`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place; stack is on by default in every tab (`"stack_default": false` opts out; one pane shows no title row, `prefix+c` adds a pane after the expanded one, expanded+focused, and toggling off puts it split below its origin); `prefix+Shift+s` toggles stack over the same tree per tab (session-only, restart returns to the default) — collapsed title rows (`▸` + status icon/color/word + name) on top in tree order, selected pane expanded full-width below, its top border its title row (`▾`, named once), click a title or `prefix+j/k` to cycle (wrap), `prefix+h/l` stays region focus, pill reads `Stack <target>`, title list caps at half height with an honest `+N more` row, split/close while stacked join/expand in place, down to one pane stack stays on (no title row), toggle off restores the exact split and weights, `stack_toggle` in keys.json remaps/disables it, `prefix+s` stays legacy settings; also in the `≡` menu and as the pane-header `▤` icon); demo
+split tree with no pane limit (herdr-app layout model: same-axis splits reuse the parent, other-axis splits nest) — tab label shows `·Np` (e.g. `main·4p`), `prefix+hjkl`/click focus any pane, `Ctrl+B x` closes the focused pane and collapses its parent, nothing is ever silently evicted (a split that cannot render at 8x4 cells per pane is refused before spawning); selecting a terminal outside the tree shows it alone so typing target is always visible, status pill names it in every state (host-colour dot in pane focus, `Sidebar t1` / `Locked t2`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place; stack is on by default in every tab (`"stack_default": false` opts out; one pane shows no title row, `prefix+c` adds a pane after the expanded one, expanded+focused, and toggling off puts it split below its origin); `prefix+Shift+s` toggles stack over the same tree per tab (session-only, restart returns to the default) — collapsed title rows (`▸` + status icon/color/word + name) on top in tree order, selected pane expanded full-width below, its top border its title row (`▾`, named once), click a title or `prefix+j/k` to cycle (wrap), `prefix+h/l` stays region focus, pill reads `Stack <target>`, title list caps at half height with an honest `+N more` row, split/close while stacked join/expand in place, down to one pane stack stays on (no title row), toggle off restores the exact split and weights, `stack_toggle` in keys.json remaps/disables it, `prefix+s` stays legacy settings; also in the `≡` menu and as the pane-header `▤` icon); demo
 mode adds a labelled demo pane. The new-pane keys and
 `prefix+?` are also built in, so they work with the default
 mod — precedence is user keys.json > core prefix table >

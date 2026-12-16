@@ -317,7 +317,7 @@ def check_demo_labelled(binary, outdir):
                          "--no-config", "--no-sidebar"])
     (outdir / "snapshot-no-sidebar.txt").write_text(hidden)
     if rc == 0 and "spaces" not in hidden and "machines" not in hidden \
-            and "t1 claude" in hidden:
+            and "claude" in hidden and "t1" in hidden:
         report("PASS", "frame/sidebar-hidden",
                "--no-sidebar frame has no sidebar, terminal full width")
     else:
@@ -437,15 +437,15 @@ def check_frame_nonsense(snap, label):
                f"border glyph on outer edge: {edge_bad[:2]}")
     # M1 clickable chrome (refs #301/#351): pane-header
     # stack + split beside/below + maximize + close flush
-    # right, tab +, status menu/help/refresh/mod/sidebar
-    # before CM, no bracket buttons in host chrome.
+    # right, tab +, status only menu/sidebar touch targets
+    # before CM (refs #446), no bracket buttons.
     title_row = lines[1] if len(lines) > 1 else ""
     status_row = lines[-1] if lines else ""
     chrome_ok = (
         title_row.rstrip().endswith("\u25a4\u2500|\u2500-\u2500\u2197\u2500\u00d7")
         and "\u00d7\u256e" in (lines[0] if lines else "")
         and " + " in (lines[0] if lines else "")
-        and "\u2261?r\u25c6\u25c0 CM" in status_row
+        and " \u2261   \u25c0  CM" in status_row
         and "[ Report" not in snap and "[report]" not in snap
     )
     if chrome_ok:
@@ -471,7 +471,7 @@ def check_no_mod_default(snap, label):
     starts at the top border row with its title."""
     lines = snap.splitlines()
     top = lines[1] if len(lines) > 1 else ""
-    if "mod:" not in snap and "t1 claude" in top:
+    if "mod:" not in snap and "claude" in top and "t1" in top:
         report("PASS", f"frame/no-mod-default[{label}]",
                "sidebar + terminal full height, no mod pane")
     else:
@@ -597,8 +597,8 @@ MOD_MARKERS = {
     "example-input": ["input", "click field", "filter\u2026", "message\u2026", "[ Focus filter ]"],
     "example-toggle": ["toggle", "state: OFF", "[ ] notifications"],
     # Badge slot in the status bar, left of the ≡ cluster
-    # (refs #355): "○ ≡" proves icon + position.
-    "example-badge": ["badge — status-bar icon", "badge: ○", "[ Cycle badge ]", "○ ≡"],
+    # (refs #355): "○  ≡   ◀  CM" proves icon + position.
+    "example-badge": ["badge — status-bar icon", "badge: ○", "[ Cycle badge ]", "○  ≡   ◀  CM"],
     "example-progress": ["progress", "0%", "[ Pause ]", "[ Reset ]"],
     "example-flowchart": ["[ Prompt", "Blocked?", "release pipeline"],
     "example-help": ["Move / focus", "Prefix: Ctrl+B, then", "this help (toggle)"],
