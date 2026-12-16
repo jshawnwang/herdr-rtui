@@ -1289,7 +1289,7 @@ Herdr-app-style mods run within honest limits: fluent chains
 `cx.spawn`/`timer`/`sleep`, `cx.close()`/`cx.quit()` in click handlers,
 gpui-base components approximated,
 pixel→cell style mapping (~8 px/cell, hex colors on cells, semibold =
-bold). Unknown/GPU-only methods (hover, rounded, shadow, absolute,
+bold). Unknown/GPU-only methods (hover, shadow, absolute,
 mouse-move/key/scroll handlers) are no-ops — degrade, never crash.
 `agents()`/`spaces()`/`panes()` are synthesized from the terminal
 snapshot (`spaces()` groups machine+space like the sidebar:
@@ -1340,6 +1340,12 @@ async (any context, max 16 pending) and failures surface as
 status/toast — never fake success. Unsupported/unknown
 commands toast honestly. `herdr.commands()` lists the
 supported subset; `run("refresh")` is an rtui extension.
+Visual approximations: `.rounded*()` draws ╭╮╰╯ border corners
+(per-corner variants; borderless cards unchanged, no invented
+border; flush-shared corners stay frame junctions;
+heavy/double host styles keep their glyphs),
+`.opacity(x)` blends fg toward bg/backdrop with a dim fallback
+and multiplies down the subtree.
 
 Tested against the real thing: all 24 mods shipped in herdr-app's
 `defaults/mods/` load and snapshot in rtui — see
