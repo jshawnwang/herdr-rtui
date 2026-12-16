@@ -5,6 +5,9 @@
 ### Fixed
 - macOS release test: debug-scan socket path shortened under SUN_LEN.
 
+### Changed
+- Which-key hint default delay 300 ms -> 800 ms trial (refs #382): the hint felt too direct at 300 ms and duplicates `prefix+?` help, so the default pause is longer while the feature stays default-on; explicit `which_key_delay_ms` (0..=5000) and `which_key: false` are unchanged, keys are never delayed, and the event loop now wakes at the hint deadline instead of up to ~250 ms late.
+
 ## 0.2.10 — 2026-12-16
 
 ### Added
