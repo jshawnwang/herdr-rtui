@@ -6628,6 +6628,100 @@ fn status_symbol(kind: StatusKind, icons: config::IconSet) -> &'static str {
     }
 }
 
+/// One-icon motion (energy, refs #450): motion lives in
+/// the existing status cell — zero extra space, one icon
+/// per sidebar line still. Working spins, blocked
+/// (needs-you) pulses, machine/space fold markers pulse
+/// only when something inside is blocked, idle/done/
+/// error/unknown stay still. Phase 0 is the resting
+/// frame: `--snapshot` and tests always draw it, so
+/// snapshots stay deterministic. The live loop advances
+/// the phase at `MOTION_FRAME` (8 fps, modest) only
+/// while a working/blocked pane exists and motion is on;
+/// otherwise no motion wake is scheduled (pause).
+static MOTION_PHASE: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+const MOTION_FRAME: Duration = Duration::from_millis(125);
+
+fn set_motion_phase(phase: u64) {
+    MOTION_PHASE.store(phase, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn motion_phase() -> u64 {
+    MOTION_PHASE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// True while motion should run: enabled and some pane
+/// is working or blocked. Idle-only = paused.
+fn motion_active(snap: &hc::Snapshot, cfg: &config::Config) -> bool {
+    cfg.motion
+        && snap.terminals.iter().any(|t| {
+            matches!(
+                status_kind(t.status.as_deref()),
+                Some(StatusKind::Working | StatusKind::Blocked)
+            )
+        })
+}
+
+/// Event-loop wake for the next motion frame, only
+/// while motion is active (pause when nothing active).
+fn motion_wake(snap: &hc::Snapshot, cfg: &config::Config) -> Option<Duration> {
+    motion_active(snap, cfg).then_some(MOTION_FRAME)
+}
+
+/// Spinner glyph for a phase (phase 0 = resting `●`/`*`
+/// via `status_symbol`; phases 1.. cycle in the same
+/// cell). Braille unicode, `-\|/` ascii.
+fn spinner_symbol(icons: config::IconSet, phase: u64) -> &'static str {
+    const UNICODE: [&str; 10] = [
+        "\u{280b}", "\u{2819}", "\u{2839}", "\u{2838}", "\u{283c}",
+        "\u{2834}", "\u{2826}", "\u{2827}", "\u{2807}", "\u{280f}",
+    ];
+    const ASCII: [&str; 4] = ["-", "\\", "|", "/"];
+    let i = phase.saturating_sub(1) as usize;
+    match icons {
+        config::IconSet::Unicode => UNICODE[i % UNICODE.len()],
+        config::IconSet::Ascii => ASCII[i % ASCII.len()],
+    }
+}
+
+/// Symbol for a kind at a motion phase: only Working
+/// spins; every other kind keeps its resting shape
+/// (blocked pulses by style, never shape — `!` stays
+/// unmistakable). Motion off or phase 0 = resting.
+fn motion_symbol(
+    kind: StatusKind,
+    cfg: &config::Config,
+    phase: u64,
+) -> &'static str {
+    if cfg.motion && phase > 0 && kind == StatusKind::Working {
+        spinner_symbol(cfg.icons, phase)
+    } else {
+        status_symbol(kind, cfg.icons)
+    }
+}
+
+/// Pulse dim half-cycle: even phases past resting.
+/// Blocked icon/marker/strip alternate bold <-> dim at
+/// 4 Hz (two 125 ms frames per half-cycle pair).
+fn pulse_dim(cfg: &config::Config, phase: u64) -> bool {
+    cfg.motion && phase > 0 && phase % 2 == 0
+}
+
+/// Apply the needs-you pulse to a style when `active`
+/// (blocked pane/marker/strip) and this is a dim
+/// half-cycle; otherwise the style is untouched.
+fn pulse_style(style: Style, cfg: &config::Config, active: bool) -> Style {
+    if active && pulse_dim(cfg, motion_phase()) {
+        let mut style = style;
+        style.add_modifier.remove(Modifier::BOLD);
+        style.add_modifier.insert(Modifier::DIM);
+        style
+    } else {
+        style
+    }
+}
+
 /// Vivid semantic symbol colors (dark/light variants): the
 /// bundled accents are muted blue-grey, so live/working use a
 /// success green to read alive against dim idle/demo. None =
@@ -6669,7 +6763,13 @@ fn status_style(kind: StatusKind, cfg: &config::Config) -> Style {
 }
 
 fn status_span(kind: StatusKind, cfg: &config::Config) -> Span<'static> {
-    Span::styled(status_symbol(kind, cfg.icons), status_style(kind, cfg))
+    let phase = motion_phase();
+    let style = pulse_style(
+        status_style(kind, cfg),
+        cfg,
+        kind == StatusKind::Blocked,
+    );
+    Span::styled(motion_symbol(kind, cfg, phase), style)
 }
 
 /// Plain status word paired with the icon+color wherever
@@ -7287,6 +7387,9 @@ fn machine_row_line(
     if let Some(bg) = style.bg {
         marker_style = marker_style.bg(bg);
     }
+    // Energy (#450): marker pulses only when a pane
+    // inside needs you; working/idle markers stay still.
+    let marker_style = pulse_style(marker_style, cfg, needs_you);
     let name_style = if style.bg.is_some() {
         style
     } else if node.state == MachineState::Unreachable {
@@ -7340,6 +7443,11 @@ fn space_row_line(
         Some(kind @ (StatusKind::Blocked | StatusKind::Working)) => status_style(kind, cfg),
         _ => name_style,
     };
+    let marker_style = pulse_style(
+        marker_style,
+        cfg,
+        sp.status.as_deref() == Some("blocked"),
+    );
     let budget = width.saturating_sub(4);
     Line::from(vec![
         Span::styled("  ", name_style),
@@ -11265,9 +11373,13 @@ fn draw(
                 break;
             }
             let style = if *needs_you {
-                status_style(StatusKind::Blocked, cfg)
-                    .bg(chrome)
-                    .add_modifier(Modifier::BOLD)
+                pulse_style(
+                    status_style(StatusKind::Blocked, cfg)
+                        .bg(chrome)
+                        .add_modifier(Modifier::BOLD),
+                    cfg,
+                    true,
+                )
             } else {
                 Style::default().fg(color(&cfg.palette.foreground)).bg(chrome)
             };
@@ -11421,6 +11533,8 @@ fn snapshot(args: &Args) -> Result<(), String> {
         env_dim("LINES", 30, 10, 100),
     );
     let mut terminal = Terminal::new(backend).map_err(|e| e.to_string())?;
+    // Deterministic snapshot (#450): resting motion frame.
+    set_motion_phase(0);
     let mut hitboxes = Vec::new();
     terminal
         .draw(|f| { let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, events_label(&snap, None), &args.cfg, None, &layout, &mut overlays, None); })
@@ -11829,6 +11943,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     )> = None;
     let mut feed_state: Option<String> = None;
     let mut tick: u64 = 0;
+    // Energy motion clock (#450): phase from elapsed
+    // time so redraw rate (attach 30 fps, timers) never
+    // changes animation speed.
+    let motion_start = std::time::Instant::now();
     // Mouse text selection (drag to select, copy on release).
     let mut selection: Option<Selection> = None;
     // Mouse/keyboard pane resize (issue #22): live layout
@@ -12879,6 +12997,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     }
                 }
             }
+            set_motion_phase(if motion_active(&snap, &args.cfg) {
+                (motion_start.elapsed().as_millis() as u64
+                    / MOTION_FRAME.as_millis() as u64)
+                    + 1
+            } else {
+                0
+            });
             terminal
                 .draw(|f| {
                     last_wrap = draw(
@@ -12929,6 +13054,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         .is_some()
                         .then_some(Duration::from_millis(33)),
                 )
+                // Energy motion (#450): 8 fps wake only
+                // while working/blocked; paused otherwise.
+                .chain(motion_wake(&snap, &args.cfg))
                 .min()
                 .map(|d| d.clamp(Duration::from_millis(5), Duration::from_millis(250)))
                 .unwrap_or(Duration::from_millis(250));
@@ -22052,6 +22180,82 @@ mod tests {
             }
             assert_eq!(status_color_hex(StatusKind::Idle, light), None);
         }
+    }
+
+    #[test]
+    fn energy_motion_spinner_pulse_and_pause() {
+        // refs #450: one-icon motion, resting phase 0,
+        // motion-off still, pause when nothing active.
+        let cfg = config::Config::default();
+        assert!(cfg.motion, "motion on by default");
+        // Phase 0 = resting deterministic snapshot frame.
+        assert_eq!(motion_symbol(StatusKind::Working, &cfg, 0), "\u{25cf}");
+        assert_eq!(motion_symbol(StatusKind::Blocked, &cfg, 0), "!");
+        // Working spins in the same cell, cycles.
+        let frames: Vec<_> = (1..=10)
+            .map(|ph| motion_symbol(StatusKind::Working, &cfg, ph))
+            .collect();
+        assert_eq!(frames[0], "\u{280b}");
+        assert!(frames.iter().all(|f| display_width(f) == 1));
+        assert_eq!(
+            motion_symbol(StatusKind::Working, &cfg, 11),
+            frames[0],
+            "spinner cycles"
+        );
+        // Blocked/idle/done/error never change shape.
+        for kind in [
+            StatusKind::Blocked,
+            StatusKind::Idle,
+            StatusKind::Done,
+            StatusKind::Error,
+            StatusKind::Live,
+        ] {
+            for ph in 0..12 {
+                assert_eq!(
+                    motion_symbol(kind, &cfg, ph),
+                    status_symbol(kind, cfg.icons),
+                    "{kind:?} phase {ph}"
+                );
+            }
+        }
+        // Ascii spinner.
+        let mut ascii = cfg.clone();
+        ascii.icons = config::IconSet::Ascii;
+        assert_eq!(motion_symbol(StatusKind::Working, &ascii, 1), "-");
+        assert_eq!(motion_symbol(StatusKind::Working, &ascii, 2), "\\");
+        assert_eq!(motion_symbol(StatusKind::Working, &ascii, 5), "-");
+        // Pulse: dim on even phases past resting only.
+        assert!(!pulse_dim(&cfg, 0));
+        assert!(!pulse_dim(&cfg, 1));
+        assert!(pulse_dim(&cfg, 2));
+        assert!(!pulse_dim(&cfg, 3));
+        // Motion off: still symbol, no pulse, no wake.
+        let mut off = cfg.clone();
+        off.motion = false;
+        assert_eq!(motion_symbol(StatusKind::Working, &off, 3), "\u{25cf}");
+        assert!(!pulse_dim(&off, 2));
+        // Active only with working/blocked; idle pauses.
+        let mut snap = hc::demo_snapshot("demo");
+        assert!(motion_active(&snap, &cfg));
+        assert_eq!(motion_wake(&snap, &cfg), Some(MOTION_FRAME));
+        assert_eq!(motion_wake(&snap, &off), None);
+        for t in &mut snap.terminals {
+            t.status = Some("idle".into());
+        }
+        assert!(!motion_active(&snap, &cfg));
+        assert_eq!(motion_wake(&snap, &cfg), None, "paused idle");
+        snap.terminals[0].status = Some("blocked".into());
+        assert!(motion_active(&snap, &cfg));
+        // status_span follows phase; restore resting after.
+        set_motion_phase(1);
+        assert_eq!(status_span(StatusKind::Working, &cfg).content, "\u{280b}");
+        set_motion_phase(2);
+        let blocked = status_span(StatusKind::Blocked, &cfg);
+        assert_eq!(blocked.content, "!");
+        assert!(blocked.style.add_modifier.contains(Modifier::DIM));
+        assert!(!blocked.style.add_modifier.contains(Modifier::BOLD));
+        set_motion_phase(0);
+        assert_eq!(status_span(StatusKind::Working, &cfg).content, "\u{25cf}");
     }
 
     #[test]

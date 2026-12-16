@@ -47,7 +47,7 @@
 //! `sidebar_width`, `border_style`, `padding`, `show_tab_bar`,
 //! `show_status_bar`, `show_sidebar`, `auto_launch_hc`,
 //! `hc_path`, `icons`, `click_bar`, `space_color`,
-//! `space_fold`, `stack_default`,
+//! `space_fold`, `stack_default`, `motion`,
 //! `space_colors`, `hotkeys`
 //! enable/disable/remap). Unknown keys
 //! are ignored and reported, never fatal; malformed files are
@@ -1546,6 +1546,11 @@ pub struct Config {
     /// per-tab `prefix+Shift+s` toggle is session-only and
     /// restart returns to this default.
     pub stack_default: bool,
+    /// One-icon motion (rtui extension, refs #450):
+    /// working spinner + blocked pulse in the existing
+    /// status cell. Default true; `"motion": false`
+    /// keeps every icon still.
+    pub motion: bool,
     /// Delay before which-key shows, ms (rtui extension).
     pub which_key_delay_ms: u64,
     /// Auto-launch hc on TUI startup when no socket answers
@@ -1641,6 +1646,7 @@ impl Default for Config {
             space_colors: BTreeMap::new(),
             which_key: true,
             stack_default: true,
+            motion: true,
             which_key_delay_ms: 800,
             auto_launch_hc: true,
             hc_path: None,
@@ -1788,7 +1794,7 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
 const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
-    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "which_key_delay_ms", "main_split", "mod_sizes",
+    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "which_key_delay_ms", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "overlay_windows", "pinned_tabs",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
@@ -3290,6 +3296,13 @@ impl Config {
                     "stack_default must be a boolean; falling back to true".into()),
             }
         }
+        if let Some(v) = settings.get("motion") {
+            match v.as_bool() {
+                Some(b) => self.motion = b,
+                None => self.report.errors.push(
+                    "motion must be a boolean; falling back to true".into()),
+            }
+        }
         if let Some(v) = settings.get("which_key_delay_ms") {
             match v.as_u64().filter(|d| *d <= 5000) {
                 Some(d) => self.which_key_delay_ms = d,
@@ -4092,7 +4105,7 @@ impl Config {
             self.layout_name.as_deref().unwrap_or("-")
         );
         let _ = writeln!(out, 
-            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} click_bar {} space_fold {} stack_default {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
+            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} click_bar {} space_fold {} stack_default {} motion {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
             self.border_style.name(),
             self.padding,
             self.show_tab_bar,
@@ -4102,6 +4115,7 @@ impl Config {
             self.click_bar.name(),
             self.space_fold.name(),
             self.stack_default,
+            self.motion,
             if self.space_color { "auto" } else { "off" },
             self.sidebar_width,
             self.main_split,
@@ -4445,6 +4459,28 @@ mod tests {
             "{:?}",
             cfg.report.errors
         );
+    }
+
+    #[test]
+    #[test]
+    fn motion_config_default_off_and_fallback() {
+        // refs #450
+        assert!(Config::default().motion);
+        let rtui = tmp("motion-rtui");
+        write(&rtui.join("settings.json"), r#"{"motion":false}"#);
+        let cfg = Config::load(&Overrides {
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        });
+        assert!(!cfg.motion);
+        assert!(!cfg.report.unknown.contains(&"motion".to_string()));
+        write(&rtui.join("settings.json"), r#"{"motion":"off"}"#);
+        let cfg = Config::load(&Overrides {
+            rtui_home: Some(rtui),
+            ..Default::default()
+        });
+        assert!(cfg.motion, "non-boolean falls back to true");
+        assert!(cfg.report.errors.iter().any(|e| e.contains("motion")));
     }
 
     #[test]

@@ -72,7 +72,9 @@ changelog 檢視器、每個 space 的識別色（依名稱決定、固定不變
 `"space_color": "off"` 可關閉）、精簡的彩色狀態符號（`●` live/working、`!` blocked、
 `○` idle/demo、`✓` done、`×` error、`?` unknown——到處都是
 icon + color，有空間時再加上狀態文字；字型缺字形時可用
-`"icons": "ascii"`）、
+"icons": "ascii"`；同一格的一圖示動態——working 旋轉、blocked
+`!` 與其 machine/space marker 脈動、idle 靜止、只在 active 時 8 fps，
+`"motion": false` 可關閉）、
 accent 顏色的滑鼠可點 chrome 符號、無括號（分頁 `+`/`×`、
 pane 標題右上 `▤` stack view、`|` 向右分割、`-` 向下分割、`↗` 最大化、`×` 關閉、標題左上第一個是小小的短 pane-id（`t1 claude ●`，點擊複製完整 `host·pane-id`）
 ——分割作用在被點的 pane——狀態列只有 `≡` 選單 / `◀` 側邊欄
