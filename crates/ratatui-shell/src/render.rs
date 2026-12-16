@@ -398,32 +398,56 @@ pub fn action_at<'a>(hitboxes: &'a [Hitbox], x: u16, y: u16) -> Option<&'a str> 
 
 /// Parse a `#rgb` / `#rrggbb` / `#rrggbbaa` color (alpha ignored).
 fn hex_color(s: &str) -> Option<Color> {
+    hex_rgb(s).map(|(r, g, b)| Color::Rgb(r, g, b))
+}
+
+fn hex_rgb(s: &str) -> Option<(u8, u8, u8)> {
     let h = s.strip_prefix('#')?;
     let v = u32::from_str_radix(h, 16).ok()?;
     match h.len() {
-        3 => Some(Color::Rgb(
+        3 => Some((
             ((v >> 8) & 0xf) as u8 * 17,
             ((v >> 4) & 0xf) as u8 * 17,
             (v & 0xf) as u8 * 17,
         )),
-        6 | 8 => Some(Color::Rgb(
-            (v >> 16) as u8,
-            (v >> 8) as u8,
-            v as u8,
-        )),
+        6 | 8 => Some(((v >> 16) as u8, (v >> 8) as u8, v as u8)),
         _ => None,
     }
 }
 
+/// `fg` at opacity `o` over `bg`: bg + (fg - bg) * o.
+fn blend(bg: (u8, u8, u8), fg: (u8, u8, u8), o: f32) -> Color {
+    let m = |b: u8, f: u8| (f32::from(b) + (f32::from(f) - f32::from(b)) * o).round() as u8;
+    Color::Rgb(m(bg.0, fg.0), m(bg.1, fg.1), m(bg.2, fg.2))
+}
+
 /// Cell style from a node's compat style fields (`#rrggbb` fg/bg,
 /// bold/dim/italic/underline). Unparseable colors are ignored.
-fn node_style(node: &UiNode) -> Style {
+/// Cell style with effective (subtree-multiplied) opacity.
+/// D2 blend: fg toward the node's bg, else toward the dark
+/// backdrop; bg toward the backdrop. D1 fallback: no hex fg
+/// to blend -> DIM. Approximated: light-theme backdrop and
+/// named colors cannot blend exactly in cells.
+fn node_style_opacity(node: &UiNode, effective: f32) -> Style {
+    let o = effective.clamp(0.0, 1.0);
     let mut style = Style::default();
-    if let Some(c) = node.fg.as_deref().and_then(hex_color) {
-        style = style.fg(c);
-    }
-    if let Some(c) = node.bg.as_deref().and_then(hex_color) {
-        style = style.bg(c);
+    let fg = node.fg.as_deref().and_then(hex_rgb);
+    let bg = node.bg.as_deref().and_then(hex_rgb);
+    if o < 1.0 {
+        match fg {
+            Some(f) => style = style.fg(blend(bg.unwrap_or((0, 0, 0)), f, o)),
+            None => style = style.add_modifier(Modifier::DIM),
+        }
+        if let Some(b) = bg {
+            style = style.bg(blend((0, 0, 0), b, o));
+        }
+    } else {
+        if let Some((r, g, b)) = fg {
+            style = style.fg(Color::Rgb(r, g, b));
+        }
+        if let Some((r, g, b)) = bg {
+            style = style.bg(Color::Rgb(r, g, b));
+        }
     }
     if node.bold {
         style = style.add_modifier(Modifier::BOLD);
@@ -1010,7 +1034,7 @@ pub fn render_styled(
     hitboxes: &mut Vec<Hitbox>,
     pane: &PaneStyle,
 ) {
-    render_node(frame, area, node, hitboxes, pane, Flush::default(), area, Borders::NONE, 0);
+    render_node(frame, area, node, hitboxes, pane, Flush::default(), area, Borders::NONE, 0, 1.0);
     merge_border_junctions(frame.buffer_mut(), area);
 }
 
@@ -1055,7 +1079,7 @@ pub fn render_styled_in_frame_edges(
         right: frame_borders.contains(Borders::RIGHT),
     };
     let outer_missing = (Borders::LEFT | Borders::RIGHT) - frame_borders;
-    render_node(frame, inner, node, hitboxes, pane, flush, frame_area, outer_missing, 0);
+    render_node(frame, inner, node, hitboxes, pane, flush, frame_area, outer_missing, 0, 1.0);
     merge_border_junctions(frame.buffer_mut(), frame_area);
 }
 
@@ -1076,6 +1100,34 @@ fn node_borders(rect: Rect, limit: Rect, outer_missing: Borders) -> Borders {
     borders
 }
 
+/// `.rounded*` corner glyphs on an already-drawn bordered
+/// rect: corners in the mask get ╭╮╰╯, corners out of it get
+/// square ┌┐└┘ (so `.rounded_t()` / `.rounded_none()` visibly
+/// square the rest even under a rounded host style). Only
+/// light border families swap; heavy/double/none host styles
+/// and borderless nodes keep their glyphs (A1).
+fn apply_rounded(frame: &mut Frame, rect: Rect, borders: Borders, node: &UiNode, pane: &PaneStyle) {
+    let Some(mask) = node.rounded_corners else { return };
+    if pane.ascii || !matches!(pane.border, BorderStyle::Plain | BorderStyle::Rounded) {
+        return;
+    }
+    if rect.width < 2 || rect.height < 2 {
+        return;
+    }
+    let corners = [
+        (1u8, Borders::TOP | Borders::LEFT, rect.x, rect.y, '╭', '┌'),
+        (2, Borders::TOP | Borders::RIGHT, rect.x + rect.width - 1, rect.y, '╮', '┐'),
+        (4, Borders::BOTTOM | Borders::LEFT, rect.x, rect.y + rect.height - 1, '╰', '└'),
+        (8, Borders::BOTTOM | Borders::RIGHT, rect.x + rect.width - 1, rect.y + rect.height - 1, '╯', '┘'),
+    ];
+    let buf = frame.buffer_mut();
+    for (bit, sides, x, y, round, square) in corners {
+        if borders.contains(sides) {
+            buf[(x, y)].set_symbol(if mask & bit != 0 { round } else { square }.encode_utf8(&mut [0u8; 4]));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_node(
     frame: &mut Frame,
@@ -1087,7 +1139,9 @@ fn render_node(
     limit: Rect,
     outer_missing: Borders,
     depth: usize,
+    opacity: f32,
 ) {
+    let opacity = (opacity * node.opacity.unwrap_or(1.0)).clamp(0.0, 1.0);
     // Defence in depth (#82): trees are validated at entry,
     // but a programmatically built deep tree must not
     // stack-overflow render either.
@@ -1102,17 +1156,20 @@ fn render_node(
         return;
     }
     match node.kind.as_str() {
-        "v_flex" => flex(frame, area, node, Direction::Vertical, hitboxes, pane, flush, limit, outer_missing, depth),
-        "h_flex" => flex(frame, area, node, Direction::Horizontal, hitboxes, pane, flush, limit, outer_missing, depth),
+        "v_flex" => flex(frame, area, node, Direction::Vertical, hitboxes, pane, flush, limit, outer_missing, depth, opacity),
+        "h_flex" => flex(frame, area, node, Direction::Horizontal, hitboxes, pane, flush, limit, outer_missing, depth, opacity),
         "div" => {
             let (inner, child_flush) = if node.title.is_some() || node.padding > 0 {
                 let bordered = is_bordered(node, pane);
                 let rect = if bordered { expand_flush(area, flush, limit) } else { area };
                 let block = pane
                     .block_edges(node.title.as_deref().unwrap_or_default(), node.focused, node_borders(rect, limit, outer_missing))
-                    .style(node_style(node));
+                    .style(node_style_opacity(node, opacity));
                 let inner = block.inner(rect);
                 frame.render_widget(block, rect);
+                if bordered {
+                    apply_rounded(frame, rect, node_borders(rect, limit, outer_missing), node, pane);
+                }
                 // Tight: horizontal padding only, 0 vertical.
                 // A mod's explicit padding and the host padding
                 // combine as a minimum, not a sum.
@@ -1137,18 +1194,18 @@ fn render_node(
             } else {
                 if node.bg.is_some() {
                     frame.render_widget(
-                        Block::default().style(node_style(node)),
+                        Block::default().style(node_style_opacity(node, opacity)),
                         area,
                     );
                 }
                 (area, flush)
             };
-            flex(frame, inner, node, Direction::Vertical, hitboxes, pane, child_flush, limit, outer_missing, depth);
+            flex(frame, inner, node, Direction::Vertical, hitboxes, pane, child_flush, limit, outer_missing, depth, opacity);
         }
         "text" | "paragraph" | "svg" => {
             frame.render_widget(
                 Paragraph::new(node.text.clone().unwrap_or_default())
-                    .style(node_style(node))
+                    .style(node_style_opacity(node, opacity))
                     .wrap(Wrap { trim: false }),
                 area,
             );
@@ -1168,7 +1225,7 @@ fn render_node(
             }
             frame.render_widget(
                 Paragraph::new(label)
-                    .style(node_style(node).add_modifier(Modifier::BOLD)),
+                    .style(node_style_opacity(node, opacity).add_modifier(Modifier::BOLD)),
                 area,
             );
         }
@@ -1181,13 +1238,16 @@ fn render_node(
             } else {
                 node.items.clone()
             };
-            let list = List::new(items).style(node_style(node));
+            let list = List::new(items).style(node_style_opacity(node, opacity));
             match &node.title {
                 Some(t) => {
                     let rect = if is_bordered(node, pane) { expand_flush(area, flush, limit) } else { area };
                     let block = pane.block_edges(t, node.focused, node_borders(rect, limit, outer_missing));
                     let inner = pane.inner_area(&block, rect);
                     frame.render_widget(block, rect);
+                    if is_bordered(node, pane) {
+                        apply_rounded(frame, rect, node_borders(rect, limit, outer_missing), node, pane);
+                    }
                     frame.render_widget(list, inner);
                 }
                 None => frame.render_widget(list, area),
@@ -1203,13 +1263,16 @@ fn render_node(
             let header = Row::new(node.rows[0].clone())
                 .style(Style::default().add_modifier(Modifier::BOLD));
             let body: Vec<Row> = node.rows[1..].iter().map(|r| Row::new(r.clone())).collect();
-            let table = Table::new(body, widths).header(header);
+            let table = Table::new(body, widths).header(header).style(node_style_opacity(node, opacity));
             match &node.title {
                 Some(t) => {
                     let rect = if is_bordered(node, pane) { expand_flush(area, flush, limit) } else { area };
                     let block = pane.block_edges(t, node.focused, node_borders(rect, limit, outer_missing));
                     let inner = pane.inner_area(&block, rect);
                     frame.render_widget(block, rect);
+                    if is_bordered(node, pane) {
+                        apply_rounded(frame, rect, node_borders(rect, limit, outer_missing), node, pane);
+                    }
                     frame.render_widget(table, inner);
                 }
                 None => frame.render_widget(table, area),
@@ -1228,6 +1291,9 @@ fn render_node(
             let block = pane.block_edges(&title, node.focused, node_borders(rect, limit, outer_missing));
             let inner = pane.inner_area(&block, rect);
             frame.render_widget(block, rect);
+            if is_bordered(node, pane) {
+                apply_rounded(frame, rect, node_borders(rect, limit, outer_missing), node, pane);
+            }
             // Click target (#68): host focuses its terminal
             // pane when a mod pty_pane is clicked.
             hitboxes.push(Hitbox { rect, action: crate::PTY_PANE_ACTION.to_string() });
@@ -1257,7 +1323,7 @@ fn render_node(
                     .iter()
                     .map(|l| l.chars().take(inner.width as usize).collect())
                     .collect();
-            frame.render_widget(Paragraph::new(visible.join("\n")), inner);
+            frame.render_widget(Paragraph::new(visible.join("\n")).style(node_style_opacity(node, opacity)), inner);
         }
         "input" => render_input(frame, area, node, hitboxes, pane),
         "textarea" => render_textarea(frame, area, node, hitboxes, pane),
@@ -1271,6 +1337,9 @@ fn render_node(
                     let block = pane.block_edges(t, node.focused, node_borders(rect, limit, outer_missing));
                     let inner = pane.inner_area(&block, rect);
                     frame.render_widget(block, rect);
+                    if is_bordered(node, pane) {
+                        apply_rounded(frame, rect, node_borders(rect, limit, outer_missing), node, pane);
+                    }
                     render_canvas(frame, inner, node);
                 }
                 None => render_canvas(frame, area, node),
@@ -1436,12 +1505,13 @@ fn flex(
     limit: Rect,
     outer_missing: Borders,
     depth: usize,
+    opacity: f32,
 ) {
     if node.children.is_empty() {
         if let Some(t) = &node.text {
             frame.render_widget(
                 Paragraph::new(t.clone())
-                    .style(node_style(node))
+                    .style(node_style_opacity(node, opacity))
                     .wrap(Wrap { trim: false }),
                 area,
             );
@@ -1545,7 +1615,7 @@ fn flex(
         }
         chunk.width = chunk.width.min(area.x + area.width - chunk.x);
         chunk.height = chunk.height.min(area.y + area.height - chunk.y);
-        render_node(frame, chunk, child, hitboxes, pane, child_flush, limit, outer_missing, depth + 1);
+        render_node(frame, chunk, child, hitboxes, pane, child_flush, limit, outer_missing, depth + 1, opacity);
     }
 }
 
@@ -1607,6 +1677,52 @@ mod tests {
         assert_eq!(action_at(&hitboxes, 0, 0), None);
         assert_eq!(action_at(&[], 0, 0), None);
     }
+
+    #[test]
+    fn rounded_corners_and_opacity_approximations() {
+        // Plain host style: .rounded_t() rounds top corners
+        // only, bottom stays square; rounded_none squares all
+        // even under rounded host.
+        let mut card = div(vec![text("card")]).title("t");
+        card.rounded_corners = Some(3);
+        let pane = PaneStyle { border: BorderStyle::Plain, ..Default::default() };
+        let mut term = Terminal::new(TestBackend::new(20, 5)).unwrap();
+        let mut hb = Vec::new();
+        term.draw(|f| render_styled(f, f.area(), &card, &mut hb, &pane)).unwrap();
+        let buf = buffer_text(&term);
+        assert!(buf.starts_with('╭'), "{buf}");
+        assert!(buf.lines().next().unwrap().ends_with('╮'), "{buf}");
+        assert!(buf.contains('└') && buf.contains('┘'), "{buf}");
+
+        let mut square = div(vec![text("card")]).title("t");
+        square.rounded_corners = Some(0);
+        let mut term = Terminal::new(TestBackend::new(20, 5)).unwrap();
+        term.draw(|f| render(f, f.area(), &square)).unwrap();
+        let buf = buffer_text(&term);
+        assert!(buf.starts_with('┌') && buf.contains('┘'), "{buf}");
+        assert!(!buf.contains('╭'), "{buf}");
+
+        // Opacity: white fg at 0.5 over black bg blends;
+        // subtree multiplies (0.5 * 0.5 = 0.25 -> gray 64);
+        // unknown fg falls back to DIM.
+        let mut faded = text("faded");
+        faded.fg = Some("#ffffff".into());
+        faded.bg = Some("#000000".into());
+        faded.opacity = Some(0.5);
+        let mut parent = div(vec![faded]);
+        parent.opacity = Some(0.5);
+        let mut term = Terminal::new(TestBackend::new(20, 3)).unwrap();
+        term.draw(|f| render(f, f.area(), &parent)).unwrap();
+        let cell = &term.backend().buffer()[(0, 0)];
+        assert_eq!(cell.fg, Color::Rgb(64, 64, 64), "0.25 blend");
+        let mut plain = text("plain");
+        plain.opacity = Some(0.5);
+        let mut term = Terminal::new(TestBackend::new(20, 3)).unwrap();
+        term.draw(|f| render(f, f.area(), &plain)).unwrap();
+        assert!(term.backend().buffer()[(0, 0)]
+            .modifier.contains(Modifier::DIM), "dim fallback");
+    }
+
     fn buffer_text(term: &Terminal<TestBackend>) -> String {
         let buf = term.backend().buffer();
         let mut out = String::new();

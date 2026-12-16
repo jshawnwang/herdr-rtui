@@ -456,6 +456,10 @@ async (any context, max 16 pending) and failures surface as
 status/toast — never fake success. Unsupported/unknown
 commands toast honestly. `herdr.commands()` lists the
 supported subset; `run("refresh")` is an rtui extension.
+Visual approximations: `.rounded*()` draws ╭╮╰╯ border corners
+(per-corner variants; borderless cards unchanged, no invented
+border; flush-shared corners stay frame junctions), `.opacity(x)` blends fg toward bg/backdrop with a dim
+fallback and multiplies down the subtree.
 Mods are trusted code, not sandboxed — same as upstream.
 `herdr.worktree(action, params, {timeoutMs})` is the same
 shape for worker worktrees — `create` / `list` / `remove` /
