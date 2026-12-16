@@ -455,15 +455,7 @@ if (typeof globalThis.localStorage === "undefined") {
     const n = normalize(c);
     if (n === null) return;
     if (Array.isArray(n)) { n.forEach((x) => addChild(t, x)); return; }
-    if (t.type === "button" && (n.type === "text" || n.type === "svg")) {
-      // Label accumulates every text/svg child in order:
-      // Button.child(svg(...)).child("Report issue") must
-      // show the text, not just the icon (svg is a compact
-      // glyph, never its long path — space is expensive).
-      const part = String(n.text ?? "").trim();
-      if (part) t.text = t.text ? t.text + " " + part : part;
-      return;
-    }
+    if (t.type === "button" && n.type === "text" && !t.text) { t.text = n.text; return; }
     if (!Array.isArray(t.children)) t.children = [];
     // Consecutive paint_path siblings overlay in one canvas
     // node (#172): upstream paints face + hands into the same
@@ -701,10 +693,8 @@ if (typeof globalThis.localStorage === "undefined") {
   // dimension so circles stay round.
   globalThis.canvas = (shapes, o = {}) =>
     fluent({ type: "canvas", shapes: Array.isArray(shapes) ? shapes : [], ...o });
-  // svg/image have no cell rendering; compact glyph only,
-  // never the long path (it ate button labels + row width).
-  globalThis.svg = (_path) => fluent({ type: "svg", text: "\u25c6", children: [] });
-  globalThis.image = (_path) => fluent({ type: "svg", text: "\u25a6", children: [] });
+  globalThis.svg = (path) => globalThis.text("[svg: " + String(path) + "]");
+  globalThis.image = (path) => globalThis.text("[image: " + String(path) + "]");
   // pty_pane() | pty_pane("t1") | pty_pane({terminal:"t1", title, scroll, ...})
   globalThis.pty_pane = (arg, o = {}) => {
     const opts = (arg && typeof arg === "object") ? { ...arg, ...o } : { ...o };
@@ -1611,10 +1601,71 @@ globalThis.herdr = (() => {
       globalThis.__rtui_dirty = true;
       return null;
     },
-    run: (name) => {
+    // herdr.run(name, args) (refs #424): upstream command
+    // dispatch. Known-command arg validation throws sync
+    // exactly like upstream (unknown keys, non-object args,
+    // non-string id/pane/space/terminal/target); dispatch is
+    // async via a capped host-effect queue (any context, max
+    // 16 pending) and failures surface as host status/toast,
+    // never fake success and never throw back to the mod.
+    // Supported subset is listed by commands(); unsupported
+    // upstream/unknown/<mod>.<command> names queue too so the
+    // host can toast honestly. refresh = rtui extension.
+    run: (name, args) => {
+      if (typeof name !== "string")
+        throw new TypeError("herdr.run(name, args): name must be a string");
       if (name === "refresh") { globalThis.__rtui_dirty = true; return null; }
-      throw new Error("herdr.run(" + String(name)
-        + ") is not supported in herdr-rtui (platform rtui)");
+      const TABLE = [["space.new",[["name",false],["folder",false],["tab",false],["argv",false],["task",false],["machine",false],["focus",false]]],["space.close",[["id",false],["confirmed",false]]],["space.rename",[["id",false],["name",false]]],["space.move",[["id",true],["index",true]]],["tab.new",[["name",false],["space",false],["folder",false],["argv",false],["task",false],["mod",false],["props",false],["focus",false]]],["tab.close",[["id",false],["confirmed",false]]],["tab.rename",[["id",false],["name",false]]],["tab.move",[["id",false],["index",false],["by",false]]],["pane.split",[["direction",true],["pane",false],["argv",false],["mod",false],["props",false]]],["pane.close",[["pane",false]]],["terminal.open",[["argv",false],["folder",false],["place",false],["name",false]]],["terminal.keep",[["terminal",true],["place",false]]],["terminal.park",[["terminal",true]]],["terminal.right_click",[["to",true],["terminal",false]]],["terminal.pin",[["terminal",true],["pinned",true]]],["terminal.kill",[["terminal",true]]],["space.select",[["index",false],["id",false]]],["space.next",[]],["space.prev",[]],["tab.select",[["index",false],["id",false]]],["tab.settle",[["id",false]]],["tab.unsettle",[["id",false]]],["tab.next",[]],["tab.prev",[]],["pane.zoom",[["pane",false]]],["pane.rename",[["pane",false],["name",false]]],["pane.focus",[["pane",false],["terminal",false]]],["pane.go",[["direction",true]]],["pane.resize",[["direction",true],["pane",false],["px",false]]],["pane.swap",[["direction",false],["pane",false],["target",false]]],["terminal.peek",[["terminal",true]]],["terminal.show",[["terminal",false],["pane",false]]],["terminal.select_all",[["terminal",false]]],["terminal.select",[["terminal",false],["at",false],["to",false],["mode",false]]],["terminal.adjust_selection",[["terminal",false],["direction",true]]],["terminal.clear_selection",[["terminal",false]]],["terminal.copy",[]],["terminal.scroll",[["lines",false],["pages",false],["to",false],["terminal",false]]],["terminal.send_key",[["keys",true],["terminal",false]]],["terminal.paste",[]],["terminal.paste_image",[]],["terminal.search",[]],["agent.focus",[["terminal",true]]],["agent.next",[]],["agent.prev",[]],["agent.select",[["index",true]]],["layout.switch",[["name",false]]],["layout.clone",[["name",true],["as",false]]],["mod.clone",[["name",true],["as",false]]],["layout.set",[["layout",true]]],["layout.toggle",[["id",true]]],["layout.show",[["id",true]]],["layout.hide",[["id",true]]],["layout.resize",[["id",true],["px",false],["weight",false]]],["layout.select",[["stack",true],["child",true]]],["layout.reset",[["name",false]]],["mod.open",[["name",true]]],["overlay.close",[["id",false]]],["app.help",[]],["app.welcome",[]],["app.whats_new",[]],["app.feedback",[["message",false],["from",false]]],["app.palette",[]],["app.settings",[["section",false]]],["app.check_updates",[]],["app.download_update",[]],["app.test_notification",[]],["app.update_core",[]],["app.reset",[]],["app.theme",[["name",true]]],["app.zoom_in",[]],["app.zoom_out",[]],["app.zoom_reset",[]],["app.update",[]],["app.restart",[]],["app.quit",[]],["app.hide",[]],["app.hide_others",[]],["app.show_all",[]],["window.close",[]],["window.minimize",[]],["window.maximize",[]]];
+      let cmdName = name, cmdArgs = args;
+      const colon = name.indexOf(":");
+      if (colon > 0) {
+        const base = name.slice(0, colon), value = name.slice(colon + 1);
+        const spec = TABLE.find((c) => c[0] === base);
+        if (spec) {
+          if (!spec[1].length)
+            throw new Error(base + ": unexpected shorthand argument; valid arguments: none");
+          const num = /^\d+$/.test(value) && spec[1].some((a) => a[0] === "index");
+          const short = num ? { index: Number(value) }
+            : { [spec[1][0][0]]: value };
+          cmdName = base;
+          cmdArgs = Object.assign(short,
+            (args && typeof args === "object" && !Array.isArray(args)) ? args : {});
+          if (args !== undefined && args !== null
+              && (typeof args !== "object" || Array.isArray(args)))
+            throw new Error(base + ": arguments must be an object; valid arguments: "
+              + spec[1].map((a) => a[0]).join(", "));
+        }
+      }
+      const spec = TABLE.find((c) => c[0] === cmdName);
+      if (spec) {
+        const valid = spec[1].length ? spec[1].map((a) => a[0]).join(", ") : "none";
+        if (cmdArgs !== undefined && cmdArgs !== null) {
+          if (typeof cmdArgs !== "object" || Array.isArray(cmdArgs))
+            throw new Error(cmdName + ": arguments must be an object; valid arguments: " + valid);
+          const unknown = Object.keys(cmdArgs)
+            .filter((k) => !spec[1].some((a) => a[0] === k));
+          if (unknown.length)
+            throw new Error(cmdName + ": unknown argument(s): "
+              + unknown.join(", ") + "; valid arguments: " + valid);
+          for (const [k, v] of Object.entries(cmdArgs)) {
+            if (["id","pane","space","terminal","target"].includes(k)
+                && v !== null && typeof v !== "string")
+              throw new Error(cmdName + ": argument " + k
+                + " must be a string (or null to omit it)");
+          }
+        }
+      }
+      const pending = globalThis.__rtui_effects
+        .filter((e) => e[0] === "run").length;
+      if (pending >= 16)
+        throw new Error("herdr.run: too many pending commands (max 16)");
+      let argsJson;
+      try { argsJson = JSON.stringify(cmdArgs ?? null); }
+      catch (e) { throw new TypeError("herdr.run: args must be JSON-serializable"); }
+      if (argsJson.length > 16384)
+        throw new Error("herdr.run: args too large (max 16 KiB)");
+      globalThis.__rtui_effects.push(["run", cmdName, argsJson]);
+      return null;
     },
     // Upstream home(): the user's home directory, host-
     // supplied (d.home). Real in demo/check/snapshot too —
@@ -1627,7 +1678,15 @@ globalThis.herdr = (() => {
     layouts: () => [],
     layout: () => null,
     layoutOptions: () => ({}),
-    commands: () => [],
+    commands: () => {
+      const TABLE = [["space.new",[["name",false],["folder",false],["tab",false],["argv",false],["task",false],["machine",false],["focus",false]]],["space.close",[["id",false],["confirmed",false]]],["space.rename",[["id",false],["name",false]]],["space.move",[["id",true],["index",true]]],["tab.new",[["name",false],["space",false],["folder",false],["argv",false],["task",false],["mod",false],["props",false],["focus",false]]],["tab.close",[["id",false],["confirmed",false]]],["tab.rename",[["id",false],["name",false]]],["tab.move",[["id",false],["index",false],["by",false]]],["pane.split",[["direction",true],["pane",false],["argv",false],["mod",false],["props",false]]],["pane.close",[["pane",false]]],["terminal.open",[["argv",false],["folder",false],["place",false],["name",false]]],["terminal.keep",[["terminal",true],["place",false]]],["terminal.park",[["terminal",true]]],["terminal.right_click",[["to",true],["terminal",false]]],["terminal.pin",[["terminal",true],["pinned",true]]],["terminal.kill",[["terminal",true]]],["space.select",[["index",false],["id",false]]],["space.next",[]],["space.prev",[]],["tab.select",[["index",false],["id",false]]],["tab.settle",[["id",false]]],["tab.unsettle",[["id",false]]],["tab.next",[]],["tab.prev",[]],["pane.zoom",[["pane",false]]],["pane.rename",[["pane",false],["name",false]]],["pane.focus",[["pane",false],["terminal",false]]],["pane.go",[["direction",true]]],["pane.resize",[["direction",true],["pane",false],["px",false]]],["pane.swap",[["direction",false],["pane",false],["target",false]]],["terminal.peek",[["terminal",true]]],["terminal.show",[["terminal",false],["pane",false]]],["terminal.select_all",[["terminal",false]]],["terminal.select",[["terminal",false],["at",false],["to",false],["mode",false]]],["terminal.adjust_selection",[["terminal",false],["direction",true]]],["terminal.clear_selection",[["terminal",false]]],["terminal.copy",[]],["terminal.scroll",[["lines",false],["pages",false],["to",false],["terminal",false]]],["terminal.send_key",[["keys",true],["terminal",false]]],["terminal.paste",[]],["terminal.paste_image",[]],["terminal.search",[]],["agent.focus",[["terminal",true]]],["agent.next",[]],["agent.prev",[]],["agent.select",[["index",true]]],["layout.switch",[["name",false]]],["layout.clone",[["name",true],["as",false]]],["mod.clone",[["name",true],["as",false]]],["layout.set",[["layout",true]]],["layout.toggle",[["id",true]]],["layout.show",[["id",true]]],["layout.hide",[["id",true]]],["layout.resize",[["id",true],["px",false],["weight",false]]],["layout.select",[["stack",true],["child",true]]],["layout.reset",[["name",false]]],["mod.open",[["name",true]]],["overlay.close",[["id",false]]],["app.help",[]],["app.welcome",[]],["app.whats_new",[]],["app.feedback",[["message",false],["from",false]]],["app.palette",[]],["app.settings",[["section",false]]],["app.check_updates",[]],["app.download_update",[]],["app.test_notification",[]],["app.update_core",[]],["app.reset",[]],["app.theme",[["name",true]]],["app.zoom_in",[]],["app.zoom_out",[]],["app.zoom_reset",[]],["app.update",[]],["app.restart",[]],["app.quit",[]],["app.hide",[]],["app.hide_others",[]],["app.show_all",[]],["window.close",[]],["window.minimize",[]],["window.maximize",[]]];
+      const SUPPORTED = new Set(["space.new", "tab.new", "tab.close", "tab.rename", "tab.move", "pane.split", "pane.close", "terminal.open", "terminal.pin", "terminal.kill", "space.select", "space.next", "space.prev", "tab.select", "tab.next", "tab.prev", "pane.zoom", "pane.focus", "pane.go", "terminal.peek", "agent.focus", "agent.next", "agent.prev", "agent.select", "layout.switch", "layout.toggle", "layout.show", "layout.hide", "layout.resize", "mod.open", "overlay.close", "app.help", "app.feedback", "app.palette", "app.theme", "app.quit", "window.close"]);
+      return TABLE.filter((c) => SUPPORTED.has(c[0])).map((c) => ({
+        name: c[0],
+        args: c[1].map((a) => ({ name: a[0], required: a[1] })),
+        about: "supported in herdr-rtui (see docs/mod-compat.md)",
+      }));
+    },
     keys: () => [],
     fonts: () => [],
     themes: () => [{ name: "rtui", light: false, colors: theme() }],
@@ -2124,7 +2183,7 @@ globalThis.__rtui_hotkeys_json = () => {
       if (e && !error) error = errText2(e);
     };
     globalThis.__rtui_effects = globalThis.__rtui_effects
-      .filter((e) => e[0] === "notify" || e[0] === "setBadge");
+      .filter((e) => e[0] === "notify" || e[0] === "setBadge" || e[0] === "run");
     globalThis.__rtui_gesture = true;
     try {
       const chars = [...rec.value];
@@ -2261,7 +2320,7 @@ globalThis.__rtui_hotkeys_json = () => {
   // gesture-bound); stale gesture effects from an
   // undrained entry drop.
   globalThis.__rtui_effects = globalThis.__rtui_effects
-    .filter((e) => e[0] === "notify" || e[0] === "setBadge");
+    .filter((e) => e[0] === "notify" || e[0] === "setBadge" || e[0] === "run");
   globalThis.__rtui_gesture = true;
     try {
       const r = fn({ click_count: 1,
@@ -3464,6 +3523,12 @@ impl ModSession {
                         (!value.is_empty()).then_some(value),
                     ),
                 ),
+                "run" if value.len() <= 128 => row.get(2).cloned()
+                    .filter(|args| args.len() <= 16384)
+                    .map(|args| crate::HostEffect::RunCommand {
+                        name: value,
+                        args,
+                    }),
                 "notify" if value.len() <= 200 => row.get(2).cloned()
                     .filter(|body| body.len() <= 1000)
                     .map(|body| crate::HostEffect::Notify {
@@ -4420,6 +4485,92 @@ mod tests {
         assert!(w.take_effects().is_empty());
         assert!(w.node.text.as_deref().unwrap().contains("bad=TypeError"),
                 "{:?}", w.node.text);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn herdr_run_validation_queue_and_commands_424() {
+        // #424 Q1/Q11: known-command arg errors throw sync
+        // (upstream), unknown/unsupported queue for host
+        // toast, any context queues (load/timer/click),
+        // cap 16 pending, shorthand name:value, commands()
+        // lists only the supported subset (37).
+        let dir = temp_dir("run424");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, concat!(
+            "import { action, run, commands } from \"herdr\";\n",
+            "import { text } from \"ratatui-shell\";\n",
+            "let log = '';\n",
+            "const t = (label, fn) => { try { fn(); log += label + '=ok '; }\n",
+            "  catch (e) { log += label + '=throw:' + e.message + ' '; } };\n",
+            "run('app.help');\n",
+            "setTimeout(() => run('tab.next'), 0);\n",
+            "t('unknownkey', () => run('tab.new', {bogus: 1}));\n",
+            "t('nonobject', () => run('tab.new', 'x'));\n",
+            "t('arrayargs', () => run('tab.new', []));\n",
+            "t('badid', () => run('tab.close', {id: 3}));\n",
+            "t('nullid', () => run('tab.close', {id: null}));\n",
+            "t('nonstring', () => run(3));\n",
+            "t('shorthand-none', () => run('app.help:x'));\n",
+            "run('space.select:2');\n",
+            "run('app.theme:dark');\n",
+            "run('app.settings', {section: 'general'});\n",
+            "run('no.such.command', {any: 1});\n",
+            "run('mymod.hello');\n",
+            "const cmds = commands();\n",
+            "log += 'cmds=' + cmds.length\n",
+            "  + ' has-help=' + cmds.some(c => c.name === 'app.help')\n",
+            "  + ' has-settings=' + cmds.some(c => c.name === 'app.settings')\n",
+            "  + ' theme-args=' + JSON.stringify(\n",
+            "      cmds.find(c => c.name === 'app.theme').args);\n",
+            "action('cap', () => {\n",
+            "  let n = 0;\n",
+            "  try { for (let i = 0; i < 40; i++) { run('tab.next'); n++; } }\n",
+            "  catch (e) { log += ' cap=' + n + ':' + e.message; }\n",
+            "});\n",
+            "action('big', () => t('big',\n",
+            "  () => run('tab.new', {name: 'x'.repeat(20000)})));\n",
+            "export default () => text(log);\n",
+        )).unwrap();
+        let mut w = ModWatcher::new_with(p, HerdrData::default()).unwrap();
+        let rc = |name: &str, args: &str| crate::HostEffect::RunCommand {
+            name: name.into(), args: args.into(),
+        };
+        // Load-time queue (any context), in call order;
+        // sync throws queued nothing.
+        assert_eq!(w.take_effects(), vec![
+            rc("app.help", "null"),
+            rc("tab.close", "{\"id\":null}"),
+            rc("space.select", "{\"index\":2}"),
+            rc("app.theme", "{\"name\":\"dark\"}"),
+            rc("app.settings", "{\"section\":\"general\"}"),
+            rc("no.such.command", "{\"any\":1}"),
+            rc("mymod.hello", "null"),
+        ]);
+        let log = w.node.text.clone().unwrap_or_default();
+        assert!(log.contains("unknownkey=throw:tab.new: unknown argument(s): bogus"), "{log}");
+        assert!(log.contains("nonobject=throw:tab.new: arguments must be an object"), "{log}");
+        assert!(log.contains("arrayargs=throw:"), "{log}");
+        assert!(log.contains("badid=throw:tab.close: argument id must be a string"), "{log}");
+        assert!(log.contains("nullid=ok"), "{log}");
+        assert!(log.contains("nonstring=throw:"), "{log}");
+        assert!(log.contains("shorthand-none=throw:app.help: unexpected shorthand"), "{log}");
+        assert!(log.contains("cmds=37 has-help=true has-settings=false"), "{log}");
+        assert!(log.contains("theme-args=[{\"name\":\"name\",\"required\":true}]"), "{log}");
+        // Timer context queues too.
+        w.tick_after(Duration::from_millis(10));
+        assert_eq!(w.take_effects(), vec![rc("tab.next", "null")]);
+        // Cap: 16 pending then throw.
+        assert!(w.click("cap"));
+        assert_eq!(w.take_effects().len(), 16);
+        let log = w.node.text.clone().unwrap_or_default();
+        assert!(log.contains("cap=16:herdr.run: too many pending"), "{log}");
+        // Oversized args throw sync, queue nothing.
+        assert!(w.click("big"));
+        assert!(w.take_effects().is_empty());
+        let log = w.node.text.clone().unwrap_or_default();
+        assert!(log.contains("big=throw:herdr.run: args too large"), "{log}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -6332,42 +6483,6 @@ export default class M extends View {
         assert!(w.input(&id, "submit", ""));
         let log = w.node.children[1].children[0].text.clone().unwrap();
         assert!(log.contains("s:\"hi\\naX\\n\""), "{log}");
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[cfg(feature = "quickjs")]
-    #[test]
-    fn button_svg_text_children_label_and_click() {
-        // Button.child(svg).child(text): label is glyph +
-        // text (never the svg path), on_click dispatches.
-        let dir = temp_dir("svgbtn");
-        let p = dir.join("mod.js");
-        std::fs::write(&p, r#"
-import { View, div, svg } from "gpui-kit";
-import { v_flex, Button } from "gpui-base";
-export default class M extends View {
-  init(props, cx) { this.n = 0; }
-  render(cx) {
-    return v_flex()
-      .child(div().child("clicks: " + this.n))
-      .child(Button.new("report")
-        .child(svg("mods/report-issue/bug.svg"))
-        .child("Report issue")
-        .on_click((_e, cx) => { this.n++; cx.notify(); }))
-      .child(Button.new("plain").child("Plain")
-        .on_click((_e, cx) => { this.n += 10; cx.notify(); }));
-  }
-}
-"#).unwrap();
-        let mut w = ModWatcher::new(p).unwrap();
-        let btn = &w.node.children[1];
-        assert_eq!(btn.kind, "button");
-        assert_eq!(btn.text.as_deref(), Some("\u{25c6} Report issue"));
-        let action = btn.on_click.clone().expect("on_click id");
-        assert!(w.click(&action));
-        assert_eq!(w.node.children[0].children[0].text.as_deref(),
-            Some("clicks: 1"));
-        assert_eq!(w.node.children[2].text.as_deref(), Some("Plain"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

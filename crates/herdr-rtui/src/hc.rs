@@ -2012,6 +2012,91 @@ pub fn spawn_terminal_on(
     }
 }
 
+/// Spawn a terminal for `herdr.run` space.new/tab.new/
+/// terminal.open/pane.split (refs #424): `hc run --bg`
+/// with optional name/cwd/machine/labels and argv (shell
+/// when argv empty, local only). Task, when present, rides
+/// as the final argv entry (template first-message shape).
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_terminal_cmd(
+    hc_path: Option<&Path>,
+    core: Option<&str>,
+    socket_override: Option<&Path>,
+    session_override: Option<&str>,
+    name: &str,
+    machine: Option<&str>,
+    cwd: Option<&str>,
+    argv: &[String],
+    labels: &[(&str, &str)],
+) -> Result<(), String> {
+    if let Some(machine) = machine {
+        if !valid_machine_name(machine) {
+            return Err(format!("machine name {machine:?} rejected"));
+        }
+    }
+    if argv.len() > 64 || argv.iter().any(|a| a.len() > 4096) {
+        return Err("argv must have at most 64 entries up to 4096 chars".into());
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (hc_path, core, socket_override, session_override, name, machine, cwd, argv, labels);
+        Err("no verified hc transport on this platform".into())
+    }
+    #[cfg(unix)]
+    {
+        let binary = find_hc_binary(hc_path, core)
+            .ok_or_else(|| "no hc binary found".to_string())?;
+        let mut args: Vec<String> = vec![
+            "run".into(), "--bg".into(), "--name".into(), name.into(),
+        ];
+        if let Some(m) = machine {
+            args.extend(["--on".into(), m.into()]);
+        }
+        if let Some(c) = cwd {
+            args.extend(["--cwd".into(), c.into()]);
+        }
+        for (k, v) in labels {
+            args.extend(["--label".into(), format!("{k}={v}")]);
+        }
+        if argv.is_empty() {
+            if machine.is_none() {
+                args.push(launch_shell(&|v| std::env::var(v).ok()));
+            }
+        } else {
+            args.push("--".into());
+            args.extend(argv.iter().cloned());
+        }
+        run_hc_command(&binary, &args, socket_override, session_override, AUTO_LAUNCH_WAIT)
+    }
+}
+
+/// `terminal.kill` for herdr.run (refs #424): hc CLI kill.
+pub fn kill_terminal(
+    hc_path: Option<&Path>,
+    core: Option<&str>,
+    socket_override: Option<&Path>,
+    session_override: Option<&str>,
+    terminal: &str,
+) -> Result<(), String> {
+    #[cfg(not(unix))]
+    {
+        let _ = (hc_path, core, socket_override, session_override, terminal);
+        Err("no verified hc transport on this platform".into())
+    }
+    #[cfg(unix)]
+    {
+        let binary = find_hc_binary(hc_path, core)
+            .ok_or_else(|| "no hc binary found".to_string())?;
+        run_hc_command(
+            &binary,
+            &["kill".into(), terminal.into()],
+            socket_override,
+            session_override,
+            AUTO_LAUNCH_WAIT,
+        )
+    }
+}
+
 /// Why invite/exec are not sent (#71): the method names
 /// `machine.exec` and `network.invite.create/list/cancel`
 /// are verified in the schema method list (README), but

@@ -3439,6 +3439,9 @@ fn execute_effects(
             ratatui_shell::HostEffect::SetBadge(_) => {
                 msgs.push("badge effect outside TUI loop (dropped)".into());
             }
+            ratatui_shell::HostEffect::RunCommand { name, .. } => {
+                msgs.push(format!("{name} failed: run outside TUI loop (dropped)"));
+            }
         }
     }
     (
@@ -11984,6 +11987,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 None => app.badge = None,
                             }
                         }
+                        ratatui_shell::HostEffect::RunCommand { name, args } => {
+                            pending_actions.push_back(
+                                config::Action::RunCommand(name, args));
+                        }
                         other => plain.push(other),
                     }
                 }
@@ -14353,6 +14360,525 @@ report_issue_effects(&args, &snap),
                                             last_action = Some(msg);
                                         }
                                     }
+                                }
+                                config::Action::RunCommand(cmd, args_json) => {
+                                    // herdr.run dispatch (refs #424):
+                                    // upstream semantics — failures
+                                    // are status/toast, never fake.
+                                    let v: serde_json::Value =
+                                        serde_json::from_str(&args_json)
+                                            .unwrap_or(serde_json::Value::Null);
+                                    let obj = v.as_object();
+                                    let get_s = |k: &str| -> Option<String> {
+                                        obj.and_then(|o| o.get(k))
+                                            .and_then(|x| x.as_str())
+                                            .map(str::to_string)
+                                            .filter(|s| !s.trim().is_empty())
+                                    };
+                                    let get_i = |k: &str| -> Option<i64> {
+                                        obj.and_then(|o| o.get(k))
+                                            .and_then(|x| x.as_i64())
+                                    };
+                                    let get_b = |k: &str| -> Option<bool> {
+                                        obj.and_then(|o| o.get(k))
+                                            .and_then(|x| x.as_bool())
+                                    };
+                                    let has = |k: &str| -> bool {
+                                        obj.is_some_and(|o| {
+                                            o.get(k).is_some_and(|x| !x.is_null())
+                                        })
+                                    };
+                                    let fail = |cmd: &str, why: String| -> String {
+                                        format!("{cmd} failed: {why}")
+                                    };
+                                    // Resolve terminal by address,
+                                    // label, or 1-based index string.
+                                    let resolve_term = |snap: &hc::Snapshot,
+                                                        id: &str|
+                                     -> Option<usize> {
+                                        snap.terminals
+                                            .iter()
+                                            .position(|t| t.address == id)
+                                            .or_else(|| {
+                                                snap.terminals.iter().position(|t| {
+                                                    t.label == id
+                                                        || t.label
+                                                            .split_whitespace()
+                                                            .any(|w| w == id)
+                                                })
+                                            })
+                                            .or_else(|| {
+                                                id.parse::<usize>()
+                                                    .ok()
+                                                    .filter(|i| {
+                                                        *i >= 1
+                                                            && *i <= snap.terminals.len()
+                                                    })
+                                                    .map(|i| i - 1)
+                                            })
+                                    };
+                                    let mut msg: Option<String> = None;
+                                    match cmd.as_str() {
+                                        "app.help" => {
+                                            pending_actions.push_back(config::Action::Help);
+                                        }
+                                        "window.close" | "app.quit" => quit = true,
+                                        "app.palette" => {
+                                            pending_actions.push_back(config::Action::Menu);
+                                        }
+                                        "app.feedback" => {
+                                            if has("message") || has("from") {
+                                                msg = Some(fail(&cmd, "message/from draft args unsupported in herdr-rtui; opening report issue".into()));
+                                            }
+                                            pending_actions.push_back(config::Action::ReportIssue);
+                                        }
+                                        "app.theme" => {
+                                            match get_s("name") {
+                                                None => msg = Some(fail(&cmd, "app.theme needs name".into())),
+                                                Some(n) => match args.cfg.apply_theme(&n) {
+                                                    Ok(()) => msg = Some(format!("theme: {n}")),
+                                                    Err(e) => msg = Some(fail(&cmd, e)),
+                                                },
+                                            }
+                                        }
+                                        "layout.switch" => {
+                                            pending_actions.push_back(
+                                                config::Action::LayoutSwitch(get_s("name")));
+                                        }
+                                        "layout.toggle" | "layout.show" | "layout.hide" => {
+                                            match get_s("id") {
+                                                Some(id) if id.starts_with("sidebar") => {
+                                                    let want = match cmd.as_str() {
+                                                        "layout.show" => Some(true),
+                                                        "layout.hide" => Some(false),
+                                                        _ => None,
+                                                    };
+                                                    match want {
+                                                        Some(w) if args.cfg.sidebar_visible == w => {
+                                                            msg = Some(format!("sidebar already {}", if w { "shown" } else { "hidden" }));
+                                                        }
+                                                        _ => pending_actions.push_back(config::Action::ToggleSidebar),
+                                                    }
+                                                }
+                                                Some(id) => msg = Some(fail(&cmd, format!("layout node {id:?} unsupported in herdr-rtui (sidebar only)"))),
+                                                None => msg = Some(fail(&cmd, format!("{cmd} needs id"))),
+                                            }
+                                        }
+                                        "layout.resize" => {
+                                            match get_s("id") {
+                                                Some(id) if id.starts_with("sidebar") => {
+                                                    if has("weight") {
+                                                        msg = Some(fail(&cmd, "weight unsupported; use px".into()));
+                                                    } else if let Some(px) = get_i("px") {
+                                                        // px -> cells approx 8px/cell.
+                                                        let cells = ((px + 4) / 8).clamp(16, 60) as u16;
+                                                        args.cfg.sidebar_width = cells;
+                                                        args.cfg.sidebar_visible = true;
+                                                        msg = Some(format!("sidebar width {cells} cells (approx from {px}px)"));
+                                                    } else {
+                                                        msg = Some(fail(&cmd, "layout.resize needs px".into()));
+                                                    }
+                                                }
+                                                Some(id) => msg = Some(fail(&cmd, format!("layout node {id:?} unsupported (sidebar only)"))),
+                                                None => msg = Some(fail(&cmd, "layout.resize needs id".into())),
+                                            }
+                                        }
+                                        "space.next" => pending_actions.push_back(config::Action::SpaceNext),
+                                        "space.prev" => pending_actions.push_back(config::Action::SpacePrev),
+                                        "tab.next" => pending_actions.push_back(config::Action::TabNext),
+                                        "tab.prev" => pending_actions.push_back(config::Action::TabPrev),
+                                        "agent.next" => pending_actions.push_back(config::Action::SelectNext),
+                                        "agent.prev" => pending_actions.push_back(config::Action::SelectPrev),
+                                        "agent.select" => match get_i("index") {
+                                            Some(i) if i >= 1 => pending_actions
+                                                .push_back(config::Action::SelectIndex((i - 1) as usize)),
+                                            _ => msg = Some(fail(&cmd, "agent.select needs index >= 1".into())),
+                                        },
+                                        "space.select" => {
+                                            if let Some(i) = get_i("index") {
+                                                if i >= 1 {
+                                                    pending_actions.push_back(config::Action::SpaceSelect((i - 1) as usize));
+                                                } else {
+                                                    msg = Some(fail(&cmd, "index must be >= 1".into()));
+                                                }
+                                            } else if let Some(id) = get_s("id") {
+                                                let spaces: Vec<SpaceId> = {
+                                                    let mut seen: Vec<SpaceId> = Vec::new();
+                                                    for t in &snap.terminals {
+                                                        let sid = terminal_space_id(&snap, t);
+                                                        if !seen.contains(&sid) { seen.push(sid); }
+                                                    }
+                                                    seen
+                                                };
+                                                let found = spaces.iter().find(|s| {
+                                                    s.key() == id || s.name == id
+                                                }).cloned();
+                                                match found {
+                                                    Some(sid) => {
+                                                        if app.select_space(&snap, &sid).is_some() {
+                                                            refresh_output(&mut snap, app.selected);
+                                                            msg = Some(format!("space: {}", sid.label()));
+                                                        } else {
+                                                            msg = Some(fail(&cmd, format!("space {id:?} has no selectable terminal")));
+                                                        }
+                                                    }
+                                                    None => msg = Some(fail(&cmd, format!("unknown space {id:?}"))),
+                                                }
+                                            } else {
+                                                msg = Some(fail(&cmd, "space.select needs index or id".into()));
+                                            }
+                                        }
+                                        "tab.select" => {
+                                            if let Some(i) = get_i("index") {
+                                                if i >= 1 {
+                                                    pending_actions.push_back(config::Action::TabSelect((i - 1) as usize));
+                                                } else {
+                                                    msg = Some(fail(&cmd, "index must be >= 1".into()));
+                                                }
+                                            } else if let Some(id) = get_s("id") {
+                                                // Synthesized tab id = terminal
+                                                // index+1 (loader tabs()).
+                                                match resolve_term(&snap, &id) {
+                                                    Some(idx) => {
+                                                        app.selected = idx;
+                                                        app.focus_pane = FocusPane::Pane;
+                                                        refresh_output(&mut snap, app.selected);
+                                                        msg = Some(format!("tab: {}", snap.terminals[idx].label));
+                                                    }
+                                                    None => msg = Some(fail(&cmd, format!("unknown tab {id:?}"))),
+                                                }
+                                            } else {
+                                                msg = Some(fail(&cmd, "tab.select needs index or id".into()));
+                                            }
+                                        }
+                                        "pane.focus" | "agent.focus" | "terminal.peek" => {
+                                            let id = get_s("terminal").or_else(|| get_s("pane"));
+                                            match id {
+                                                None if cmd == "pane.focus" => {
+                                                    pending_actions.push_back(config::Action::Focus);
+                                                }
+                                                None => msg = Some(fail(&cmd, format!("{cmd} needs terminal"))),
+                                                Some(id) => match resolve_term(&snap, &id) {
+                                                    Some(idx) => {
+                                                        app.selected = idx;
+                                                        app.force_leave_pin_tab(&snap);
+                                                        app.focus_pane = FocusPane::Pane;
+                                                        refresh_output(&mut snap, app.selected);
+                                                        msg = Some(format!(
+                                                            "{}: {} (approx: focus, no peek overlay)",
+                                                            cmd, snap.terminals[idx].label));
+                                                    }
+                                                    None => msg = Some(fail(&cmd, format!("unknown terminal {id:?}"))),
+                                                },
+                                            }
+                                        }
+                                        "pane.go" => match get_s("direction").as_deref() {
+                                            Some("left") => pending_actions.push_back(config::Action::FocusLeft),
+                                            Some("down") => pending_actions.push_back(config::Action::FocusDown),
+                                            Some("up") => pending_actions.push_back(config::Action::FocusUp),
+                                            Some("right") => pending_actions.push_back(config::Action::FocusRight),
+                                            _ => msg = Some(fail(&cmd, "pane.go needs direction left|down|up|right".into())),
+                                        },
+                                        "pane.zoom" => {
+                                            match get_s("pane") {
+                                                None => pending_actions.push_back(config::Action::ZoomToggle),
+                                                Some(id) => match resolve_term(&snap, &id) {
+                                                    Some(idx) if idx == app.selected => {
+                                                        pending_actions.push_back(config::Action::ZoomToggle);
+                                                    }
+                                                    Some(_) => msg = Some(fail(&cmd, "pane.zoom pane arg must be the selected pane in herdr-rtui".into())),
+                                                    None => msg = Some(fail(&cmd, format!("unknown pane {id:?}"))),
+                                                },
+                                            }
+                                        }
+                                        "tab.close" | "pane.close" => {
+                                            if has("id") || has("pane") {
+                                                let id = get_s("id").or_else(|| get_s("pane")).unwrap_or_default();
+                                                match resolve_term(&snap, &id) {
+                                                    Some(idx) => {
+                                                        app.selected = idx;
+                                                        pending_actions.push_back(config::Action::CloseTab);
+                                                        msg = Some("close: view only, terminal keeps running (approx)".into());
+                                                    }
+                                                    None => msg = Some(fail(&cmd, format!("unknown id {id:?}"))),
+                                                }
+                                            } else {
+                                                pending_actions.push_back(config::Action::CloseTab);
+                                                msg = Some("close: view only, terminal keeps running (approx)".into());
+                                            }
+                                        }
+                                        "tab.rename" => {
+                                            match get_s("name") {
+                                                None => msg = Some(fail(&cmd, "tab.rename without name prompts upstream; no prompt in herdr-rtui — pass name".into())),
+                                                Some(n) => {
+                                                    let idx = match get_s("id") {
+                                                        Some(id) => id.parse::<usize>().ok()
+                                                            .filter(|i| *i >= 1 && *i <= app.tabs.len())
+                                                            .map(|i| i - 1),
+                                                        None => Some(app.active_tab),
+                                                    };
+                                                    match idx {
+                                                        Some(i) => {
+                                                            app.tabs[i].name = n.clone();
+                                                            msg = Some(format!("tab renamed: {n} (local)"));
+                                                        }
+                                                        None => msg = Some(fail(&cmd, "unknown tab id".into())),
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        "tab.move" => {
+                                            let cur = app.active_tab;
+                                            let target = if let Some(i) = get_i("index") {
+                                                if i >= 1 { Some((i - 1) as usize) } else { None }
+                                            } else if let Some(by) = get_i("by") {
+                                                let n = app.tabs.len() as i64;
+                                                if n > 0 {
+                                                    Some(((cur as i64 + by).rem_euclid(n)) as usize)
+                                                } else { None }
+                                            } else { None };
+                                            match target {
+                                                Some(t) if t < app.tabs.len() => {
+                                                    let tab = app.tabs.remove(cur);
+                                                    app.tabs.insert(t, tab);
+                                                    app.active_tab = t;
+                                                    app.reorder_tabs();
+                                                    msg = Some(format!("tab moved: {}", app.tab_label()));
+                                                }
+                                                _ => msg = Some(fail(&cmd, "tab.move needs index>=1 or by, within range".into())),
+                                            }
+                                        }
+                                        "terminal.pin" => {
+                                            match (get_s("terminal"), get_b("pinned")) {
+                                                (Some(id), Some(pinned)) => match resolve_term(&snap, &id) {
+                                                    Some(idx) => {
+                                                        app.selected = idx;
+                                                        let is_pinned = app.tabs.iter().any(|t| {
+                                                            t.pin.as_ref().is_some_and(|p| {
+                                                                p.address == snap.terminals[idx].address
+                                                            })
+                                                        });
+                                                        if is_pinned == pinned {
+                                                            msg = Some(format!("terminal.pin: already {} (local pin approx)",
+                                                                if pinned { "pinned" } else { "unpinned" }));
+                                                        } else {
+                                                            let m = app.toggle_pin(&snap);
+                                                            let _ = args.cfg.persist_pinned_tabs(&app.pinned_tabs());
+                                                            msg = Some(format!("{m} (local pin approx)"));
+                                                        }
+                                                    }
+                                                    None => msg = Some(fail(&cmd, format!("unknown terminal {id:?}"))),
+                                                },
+                                                _ => msg = Some(fail(&cmd, "terminal.pin needs terminal + pinned".into())),
+                                            }
+                                        }
+                                        "terminal.kill" => {
+                                            match get_s("terminal") {
+                                                None => msg = Some(fail(&cmd, "terminal.kill needs terminal".into())),
+                                                Some(id) => {
+                                                    let addr = resolve_term(&snap, &id)
+                                                        .map(|i| snap.terminals[i].address.clone())
+                                                        .unwrap_or(id);
+                                                    if !snap.live {
+                                                        msg = Some(fail(&cmd, "demo: no live hc, nothing killed".into()));
+                                                    } else {
+                                                        match hc::kill_terminal(
+                                                            args.cfg.hc_path.as_deref(),
+                                                            args.cfg.core.as_deref(),
+                                                            args.cfg.socket.as_deref(),
+                                                            args.cfg.session.as_deref(),
+                                                            &addr,
+                                                        ) {
+                                                            Ok(()) => {
+                                                                refresh_all!();
+                                                                msg = Some(format!("terminal killed: {addr}"));
+                                                            }
+                                                            Err(e) => msg = Some(fail(&cmd, e)),
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        "mod.open" => {
+                                            match get_s("name") {
+                                                None => msg = Some(fail(&cmd, "mod.open needs name".into())),
+                                                Some(n) => {
+                                                    // Open-only (Q3): overlay spec
+                                                    // like openOverlay{mod}.
+                                                    let spec = serde_json::json!({"mod": n}).to_string();
+                                                    let oid = format!("run-mod-{n}");
+                                                    match overlays.open_from_spec(
+                                                        oid, &spec,
+                                                        &herdr_data(&snap, &app, &args),
+                                                        &args.cfg,
+                                                    ) {
+                                                        Ok(m) => msg = Some(m),
+                                                        Err(e) => msg = Some(fail(&cmd, e)),
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        "overlay.close" => {
+                                            match get_s("id") {
+                                                Some(id) => {
+                                                    if overlays.close(&id).is_some() {
+                                                        msg = Some(format!("overlay closed: {id}"));
+                                                    } else {
+                                                        msg = Some(fail(&cmd, format!("unknown overlay {id:?}")));
+                                                    }
+                                                }
+                                                None => match overlays.esc_close() {
+                                                    Some(m) => msg = Some(m),
+                                                    None => msg = Some(fail(&cmd, "no overlay open".into())),
+                                                },
+                                            }
+                                        }
+                                        "space.new" | "tab.new" | "terminal.open" | "pane.split" => {
+                                            // Spawn family (approx model).
+                                            let unsupported_args: Vec<&str> = ["mod", "props", "space"]
+                                                .into_iter().filter(|k| has(k)).collect();
+                                            if !unsupported_args.is_empty() {
+                                                msg = Some(fail(&cmd, format!(
+                                                    "unsupported arg(s) {} in herdr-rtui",
+                                                    unsupported_args.join(", "))));
+                                            } else if has("task") && !has("argv") {
+                                                msg = Some(fail(&cmd, "task without argv unsupported".into()));
+                                            } else {
+                                                let direction = get_s("direction");
+                                                let place = get_s("place");
+                                                let split_dir = if cmd == "pane.split" {
+                                                    match direction.as_deref() {
+                                                        Some("right") => Some(SplitDir::Vertical),
+                                                        Some("down") => Some(SplitDir::Horizontal),
+                                                        _ => None,
+                                                    }
+                                                } else if cmd == "terminal.open" {
+                                                    match place.as_deref() {
+                                                        None | Some("tab") => None,
+                                                        Some("right") => Some(SplitDir::Vertical),
+                                                        Some("down") => Some(SplitDir::Horizontal),
+                                                        Some(_) => None,
+                                                    }
+                                                } else { None };
+                                                let bad_place = (cmd == "pane.split" && split_dir.is_none())
+                                                    || (cmd == "terminal.open" && place.is_some()
+                                                        && !matches!(place.as_deref(), Some("tab" | "right" | "down")));
+                                                if bad_place {
+                                                    msg = Some(fail(&cmd, "needs direction/place right|down (tab for terminal.open)".into()));
+                                                } else if has("pane") && get_s("pane")
+                                                    .and_then(|id| resolve_term(&snap, &id))
+                                                    .is_none() {
+                                                    msg = Some(fail(&cmd, "unknown pane".into()));
+                                                } else {
+                                                    if let Some(id) = get_s("pane") {
+                                                        if let Some(idx) = resolve_term(&snap, &id) {
+                                                            app.selected = idx;
+                                                        }
+                                                    }
+                                                    let focus = get_b("focus").unwrap_or(true);
+                                                    let prev_address = app.selected_address(&snap);
+                                                    let argv: Vec<String> = obj
+                                                        .and_then(|o| o.get("argv"))
+                                                        .and_then(|a| a.as_array())
+                                                        .map(|a| a.iter()
+                                                            .filter_map(|x| x.as_str().map(str::to_string))
+                                                            .collect())
+                                                        .unwrap_or_default();
+                                                    let argv_bad = has("argv") && (argv.is_empty()
+                                                        || obj.and_then(|o| o.get("argv"))
+                                                            .and_then(|a| a.as_array())
+                                                            .is_some_and(|a| a.len() != argv.len()));
+                                                    if argv_bad {
+                                                        msg = Some(fail(&cmd, "argv must be a non-empty string array".into()));
+                                                    } else {
+                                                        let mut argv = argv;
+                                                        if let Some(task) = get_s("task") {
+                                                            argv.push(task);
+                                                        }
+                                                        let name = get_s("name")
+                                                            .or_else(|| get_s("tab"))
+                                                            .unwrap_or_else(|| unique_terminal_name(&snap));
+                                                        let machine = get_s("machine")
+                                                            .filter(|m| !m.is_empty() && m != "local");
+                                                        let folder = get_s("folder");
+                                                        let labels: Vec<(&str, &str)> = Vec::new();
+                                                        let idx = if snap.live {
+                                                            let before: Vec<String> = snap.terminals.iter()
+                                                                .map(|t| t.address.clone()).collect();
+                                                            match hc::spawn_terminal_cmd(
+                                                                args.cfg.hc_path.as_deref(),
+                                                                args.cfg.core.as_deref(),
+                                                                args.cfg.socket.as_deref(),
+                                                                args.cfg.session.as_deref(),
+                                                                &name,
+                                                                machine.as_deref(),
+                                                                folder.as_deref(),
+                                                                &argv,
+                                                                &labels,
+                                                            ) {
+                                                                Ok(()) => {
+                                                                    let mut found = None;
+                                                                    for attempt in 0..20 {
+                                                                        refresh_all!();
+                                                                        found = snap.terminals.iter().position(|t| {
+                                                                            !before.contains(&t.address)
+                                                                                || t.label.split_whitespace().any(|w| w == name)
+                                                                        });
+                                                                        if found.is_some() || attempt == 19 { break; }
+                                                                        std::thread::sleep(Duration::from_millis(100));
+                                                                    }
+                                                                    found
+                                                                }
+                                                                Err(e) => {
+                                                                    msg = Some(fail(&cmd, e));
+                                                                    None
+                                                                }
+                                                            }
+                                                        } else {
+                                                            Some(demo_new_terminal(&mut snap))
+                                                        };
+                                                        if let Some(idx) = idx {
+                                                            if cmd == "tab.new" || cmd == "space.new"
+                                                                || (cmd == "terminal.open" && split_dir.is_none()) {
+                                                                app.new_tab(&name, &snap);
+                                                                app.split = None;
+                                                            }
+                                                            if let (Some(d), Some(prev)) = (split_dir, &prev_address) {
+                                                                let new_addr = snap.terminals[idx].address.clone();
+                                                                if new_addr != *prev {
+                                                                    match &mut app.split {
+                                                                        Some(tree) => { tree.split(prev, d, &new_addr); }
+                                                                        None => app.split = Some(PaneTree::pair(prev, d, &new_addr)),
+                                                                    }
+                                                                    app.zoom = None;
+                                                                }
+                                                            }
+                                                            if focus {
+                                                                app.selected = idx;
+                                                                app.focus_pane = FocusPane::Pane;
+                                                            }
+                                                            refresh_output(&mut snap, app.selected);
+                                                            refresh_split_output(&mut snap, &app);
+                                                            msg = Some(format!(
+                                                                "{cmd}: {} (approx{})",
+                                                                snap.terminals[idx].label,
+                                                                if snap.live { "" } else { ", demo" }));
+                                                        } else if msg.is_none() {
+                                                            msg = Some(format!("{cmd}: spawned {name}, not listed yet — press r"));
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        _ => {
+                                            msg = Some(fail(&cmd,
+                                                "unsupported in herdr-rtui (see docs/mod-compat.md)".into()));
+                                        }
+                                    }
+                                    if let Some(m) = msg {
+                                        last_action = Some(m);
+                                    }
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::Unsupported(name) => {
                                     last_action =

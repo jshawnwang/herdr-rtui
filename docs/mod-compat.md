@@ -10,7 +10,7 @@ Classes: **same** = upstream shape/behaviour; **approximated** = works with docu
 
 | same | approximated | unsupported | untested |
 |---|---|---|---|
-| 4 | 85 | 74 | 117 |
+| 4 | 86 | 73 | 117 |
 
 ### `buffer`
 
@@ -262,7 +262,7 @@ Classes: **same** = upstream shape/behaviour; **approximated** = works with docu
 | `appHome` (function) | approximated | 1 | stub: always "" (shape mismatch; mods expanding paths break) |
 | `checking` (function) | same | 3 | true during --check, false otherwise |
 | `closeOverlay` (function) | same | 18 | closes overlay by id |
-| `commands` (function) | approximated |  | stub: always [] |
+| `commands` (function) | approximated |  | lists supported run subset with args (refs #424); about text generic |
 | `exec` (function) | approximated | 11 | argv-only real env {code,stdout,stderr}+truncated, 8MiB/stream, 30s/600s; options.on rejected, demo/snapshot/check reject |
 | `feedbackAttachImages` (function) | unsupported |  | absent from herdr module |
 | `feedbackClearImages` (function) | unsupported |  | absent from herdr module |
@@ -291,7 +291,7 @@ Classes: **same** = upstream shape/behaviour; **approximated** = works with docu
 | `presentUpdateNotes` (function) | unsupported |  | absent from herdr module |
 | `props` (function) | approximated | 25 | overlay props + overlay id; {} for strip mod |
 | `readTextFile` (function) | approximated | 4 | guarded read under workdir/config roots, 64KiB cap vs upstream 1MiB; options.on ignored/rejected path |
-| `run` (function) | unsupported | 32 | only run("refresh") works; app commands throw (top shipped-mod usage) |
+| `run` (function) | approximated | 32 | 37/82 upstream commands mapped (same/approx per docs/mod-compat.md run table, refs #424); known arg validation sync throw, dispatch async toast on failure; unsupported/unknown honest toast; refresh is rtui extension |
 | `sendFeedback` (function) | unsupported |  | absent from herdr module |
 | `setAgentOrder` (function) | approximated | 2 | no-op stub; sidebar order host-owned |
 | `setBadge` (function) | approximated |  | status-bar slot, 4-cell cap, semantic colour; not dock icon |
@@ -562,7 +562,6 @@ Unused by shipped mods (3403): `activate_window`:untested, `active_index`:unsupp
 | 360 | `.tooltip()` | unsupported | 36 |
 | 360 | `.absolute()` | unsupported | 36 |
 | 332 | `.text_color()` | approximated | 332 |
-| 320 | `herdr.run` | unsupported | 32 |
 | 231 | `.bg()` | approximated | 231 |
 | 205 | `.flex_none()` | approximated | 205 |
 | 179 | `.items_center()` | approximated | 179 |
@@ -584,6 +583,18 @@ Unused by shipped mods (3403): `activate_window`:untested, `active_index`:unsupp
 | 72 | `.focus()` | untested | 24 |
 | 66 | `.button()` | untested | 22 |
 | 66 | `.border_color()` | approximated | 66 |
+| 63 | `.on()` | untested | 21 |
+
+## herdr.run commands (refs #424)
+
+Upstream semantics: known-command arg validation throws synchronously; dispatch is async and failures surface as status/toast, never fake success. `commands()` lists the supported subset. `refresh` is a herdr-rtui extension.
+
+| class | commands |
+|---|---|
+| same | `layout.switch`, `app.help`, `window.close` |
+| approximated | `space.new` (spawn; space = label/cwd grouping), `tab.new`, `tab.close`/`pane.close` (view-close, terminal keeps running), `tab.rename` (local), `tab.move`, `pane.split`, `terminal.open`, `terminal.pin` (local pin), `terminal.kill`, `space.select/next/prev`, `tab.select/next/prev`, `pane.zoom`, `pane.focus`, `pane.go`, `terminal.peek` (focus), `agent.focus/next/prev/select`, `layout.toggle/show/hide/resize` (sidebar only), `mod.open` (open-only), `overlay.close`, `app.feedback`, `app.palette` (menu), `app.theme` (preset or themes/<name>.json), `app.quit` |
+| unsupported (honest toast) | `app.settings`, `layout.select/set/clone/reset`, `space.move/close/rename`, `pane.rename/resize/swap`, `tab.settle/unsettle`, `window.minimize/maximize`, `app.welcome/whats_new/check_updates/download_update/test_notification/update_core/reset/zoom_in/zoom_out/zoom_reset/update/restart/hide/hide_others/show_all`, `terminal.keep/park/right_click/show/select_all/select/adjust_selection/clear_selection/copy/scroll/send_key/paste/paste_image/search`, `mod.clone`, `<mod>.<command>`, unknown names |
+
 
 ## Golden shipped mods (unmodified in rtui)
 

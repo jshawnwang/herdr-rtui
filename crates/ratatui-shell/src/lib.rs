@@ -910,6 +910,13 @@ pub enum HostEffect {
     /// clears it. The host sanitizes + caps the text
     /// (control chars stripped, <= 4 cells) before display.
     SetBadge(Option<String>),
+    /// `herdr.run(name, args)` (refs #424): upstream command
+    /// dispatch. JS validates known-command args synchronously
+    /// (upstream semantics); the host executes async and
+    /// surfaces failures as status/toast, never fake success.
+    /// `args` is a JSON object string. Any-context, queue-capped
+    /// in JS (max 16 pending run effects).
+    RunCommand { name: String, args: String },
 }
 
 /// An async host request a mod queued (`herdr.hc(...)` /

@@ -1333,6 +1333,14 @@ only (not any-press), and Esc is not delivered into a window
 mod (no keystroke path into JS yet) — it falls through to
 normal handling and never closes the window.
 
+`herdr.run(name, args)` dispatches upstream commands
+(37 of 82 mapped; table in docs/mod-compat.md): known-command
+arg validation throws synchronously like upstream, dispatch is
+async (any context, max 16 pending) and failures surface as
+status/toast — never fake success. Unsupported/unknown
+commands toast honestly. `herdr.commands()` lists the
+supported subset; `run("refresh")` is an rtui extension.
+
 Tested against the real thing: all 24 mods shipped in herdr-app's
 `defaults/mods/` load and snapshot in rtui — see
 [docs/mod-compat.md](mod-compat.md) (generated inventory +
@@ -1353,7 +1361,7 @@ suggested replacement where one exists:
 - **Converted** — rewritten (gpui imports → `"ratatui-shell"`)
 - **Approximated** — pixel→cell styles, synthesized agents/spaces, …
 - **Not supported** — no rtui equivalent (`.rounded()`, `.hover()`,
-  `run()`, …)
+  …)
 
 Nothing is silently dropped: unsupported chain links are removed and
 unsupported statements commented out, both marked `TODO(convert-mod)`,
