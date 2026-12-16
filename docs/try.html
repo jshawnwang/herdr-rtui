@@ -78,7 +78,7 @@ const terms=[['t1','claude','working'],['t2','codex','blocked'],['t3','shell','i
 function pad(s,n){s=String(s);return s.length>=n?s.slice(0,n):s+' '.repeat(n-s.length)}
 function frame(){
  if(quit)return 'herdr-rtui demo exited.\n\nPress Restart demo to run again.';
- const L=[];L.push(pad(' herdr-rtui  \u256d 1 main \u256e',W-24)+'[ Report issue ] \u25cb demo');
+ const L=[];L.push(pad('>_ \u256d 1 main \u256e',W-24)+'[ Report issue ] \u25cb demo');
  const sw=22,mw=W-sw-1;
  const side=['\u256d machines \u00b7 demo '+'\u2500'.repeat(sw-18)+'\u252c',
  '\u2502'+pad('\u25be local (3)',sw-2)+'\u2502',
@@ -100,7 +100,7 @@ function frame(){
  mod.push('\u2500'.repeat(mw-1)+'\u256f');
  for(let i=0;i<27;i++)L.push(pad(side[i]||'',sw)+pad(mod[i]||'',mw));
  const mode=prefix?'Prefix\u2026':focus==='sidebar'?'Sidebar':focus==='mod'?'Mod':'Pane';
- L.push(pad(mode+' '+terms[sel][0]+'  Enter echo (demo only) \u00b7 Ctrl+B Tab focus \u00b7 Ctrl+B ? help',76)+'\u2502 3 terminals');
+ L.push(pad(mode+' '+terms[sel][0]+' Enter echo (demo only)\u00b7Ctrl+B Tab focus\u00b7Ctrl+B ? help',76)+'\u25023 terms');
  return L.join('\n');
 }
 function draw(){document.getElementById('frame').textContent=frame();
