@@ -283,8 +283,9 @@ fn apply_prop(
         "opacity" => {
             node.opacity = Some((number(arg)? as f32).clamp(0.0, 1.0));
         }
+        "cursor_pointer" => node.cursor_pointer = true,
         "text_size" | "size" | "truncate" | "items_center"
-        | "cursor_pointer" | "hover" => {
+        | "hover" => {
             warnings.push(format!(
                 "semantic adapter: {name} has no cell equivalent; approximated"
             ));
