@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.10 — 2026-12-16
+
 ### Added
 - Mod status-bar badge (refs #355): `herdr.setBadge(text)` is wired to a real status-bar slot left of the `≡ ? r ◆ ◀` cluster (was a no-op stub) — upstream last-call-wins + `null`/`""` clears, owner tracked so closing/switching/erroring the owning mod clears it while another mod closing does not, semantic colour for known glyphs (`!`/`⇅` amber, `×` red, `●`/`✓` green, `○` dim, accent pill otherwise; upstream signature kept pure, no colour argument), click opens/focuses the owning mod (dock focused, overlay raised), hover names mod + badge + its registered hotkey, `≡` menu row as keyboard route. Cap 4 display cells width-aware (CJK/emoji 2, truncation documented), control chars/newlines stripped, bad types throw `TypeError`; `"icons": "ascii"` maps known glyphs, arbitrary text passes through. `click_bar` compact keeps the badge (detail text yields, chrome/CM never shift); `off` keeps it visible, not clickable. New `example-badge` mod (click or `prefix+.` cycles ○ -> ● -> ! -> cleared); mods 35 -> 36. Docs EN/繁中 parity (README pair + user guide); convert-mod reports `setBadge` Approximated with the slot semantics. Herdr-app GUI badge behaviour is upstream's, unverified here.
 - Try page Tailscale spike (refs #338): opt-in ephemeral tailnet join via unkernel SDK's built-in JS Tailscale client (DERP relay, interactive login link, keys memory-only, disconnect logs out, non-tailnet backend deliberately unreachable, failure visible); default launch unchanged with networking off. UNVERIFIED: real-tailnet join + peer hc :7420 end-to-end, DERP latency, phone browser.
