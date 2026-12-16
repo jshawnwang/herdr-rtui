@@ -55,8 +55,8 @@ archive) or a repo checkout (`cargo run -p herdr-rtui -- ...`).
 | #18 | Zellij-style borders + tight padding | [Configuration](#configuration) | `herdr-rtui --demo --border-style rounded --padding 0` |
 | #19 | Termux (Android arm64) | [Termux](#termux-android) | in Termux: `sh scripts/install-termux.sh` |
 
-Current release: **v0.2.9** (`herdr-rtui --version`). 36 mods ship in
-`mods/` (35 runnable + the converter fixture); each is
+Current release: **v0.2.9** (`herdr-rtui --version`). 37 mods ship in
+`mods/` (36 runnable + the converter fixture); each is
 snapshotted in CI, previewed in the gallery, and labelled
 for herdr-app support there and in `mods/README.md`.
 
@@ -937,9 +937,9 @@ submitted lines echo into it.
 
 A mod is a real ES module default-exporting a tree — or a render
 function for async/stateful mods. Start from the examples:
-[`mods/README.md`](../mods/README.md) indexes 36 mods (35 runnable
+[`mods/README.md`](../mods/README.md) indexes 37 mods (36 runnable
 plus the converter fixture)
-(button, toggle, badge, progress, counter, clock, paint clock, canvas, agents dashboard, monitor, help, theme, layout, flowchart,
+(button, toggle, input, badge, progress, counter, clock, paint clock, canvas, agents dashboard, monitor, help, theme, layout, flowchart,
 imports, async, compat, legacy hotkeys, …). Each row is
 labelled **herdr-app: yes\*** (gpui-kit/gpui-base style,
 code-compatible and installable in herdr-app by renaming
@@ -1171,6 +1171,44 @@ from `"herdr"`; host actions: `quit`, `refresh`, `select_next`,
 `split_vertical`, `split_horizontal`, `new_terminal` — any other
 name is a mod
 action (reported in the status bar if the mod registered no handler).
+
+Text fields in mods (`InputState` / `Input`, refs #413):
+click a field to focus it — opening a mod never steals
+typing from the pane. While a field has keyboard, Tab /
+Shift+Tab cycle fields in render order, Esc returns
+keyboard to the pane (value kept, no submit), and the
+prefix chord always works. Autofocus is opt-in only:
+`InputState.new({ placeholder: "filter…", autofocus: true })`
+or `state.focus()` on a user-triggered open. Focused shows
+an accent edge + real cursor and `Esc pane·Enter submit`
+in the status hint slot; unfocused is dim with a dim
+placeholder and no cursor. Handlers keep the herdr-app
+shape: `state.on("change", (payload, cx) => …)` fires on
+every edit with `state.value()` already current;
+`state.on("submit", (payload, cx) => …)` fires on Enter
+(`payload.secondary`/`payload.shift`, both false for a
+plain terminal Enter) and stays focused (the mod decides
+clear/blur); `focus`/`blur` events fire on transitions;
+`set_value(v)` moves the cursor to the end and does not
+fire `change`. Editing matches the pane input line:
+printable incl. CJK wide chars, Backspace/Delete,
+Left/Right, Home/End, Ctrl+A/E/U/K/W; bracketed paste
+folds newlines to spaces. Fields in an overlay/dialog
+type the same way: click or autofocus to focus, Esc
+blurs first and a second Esc closes the overlay.
+Start from `mods/example-input/` — written the herdr-app
+way, unmodified. Divergences from herdr-app, all additive
+or cell-shaped: `autofocus: true` option and
+`payload.value` are rtui extensions (upstream ignores /
+never sets them); `set_masked(true)` renders bullets;
+`set_step`/`set_min`/`set_max`/`set_loading` and the token
+methods are accepted but not rendered (no number-input or
+token content in cells); `paste_other` never fires (no
+clipboard image); unknown event names throw, like
+upstream. Limits: Textarea is still a single-line alias
+(multiline is slice 2), no mouse text selection / undo /
+autocomplete. Android IME/composer and herdr-app GUI are
+UNVERIFIED.
 
 Files + diff, in-app: `--mod mods/files-diff/mod.js` browses
 the selected terminal's working directory — click a file or

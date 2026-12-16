@@ -598,7 +598,8 @@ if (typeof globalThis.localStorage === "undefined") {
         if (METHODS[prop] && !["type","text","title","gap","padding",
             "weight","items","rows","lines","scroll","focused",
             "terminal","on_click","fg","bg","bold","dim","italic",
-            "underline","id","shapes","height"].includes(prop))
+            "underline","id","shapes","height","input_id",
+            "placeholder","cursor"].includes(prop))
           return (...args) => { METHODS[prop](t, ...args); return p; };
         if (prop in t) return t[prop];
         if (prop === "then") return undefined;
@@ -807,9 +808,8 @@ if (typeof globalThis.localStorage === "undefined") {
   };
   // gpui-base stateful components used by shipped herdr-app
   // mods (changes/files/help/picker/prompt/spaces/tabs/...).
-  // Cell approximations: an Input renders its value/placeholder
-  // as text (typing goes through the host pane, not the mod);
-  // Editor renders its text; scroll handles are inert.
+  // Input is real (#413, below); Editor renders its text;
+  // scroll handles are inert.
   // State objects: unknown methods (set_auto_grow, on, ...)
   // degrade to no-ops instead of "not a function" (gallery mods).
   const stateProxy = (obj) => new Proxy(obj, {
@@ -820,28 +820,158 @@ if (typeof globalThis.localStorage === "undefined") {
     },
   });
   globalThis.__rtui_state_proxy = stateProxy;
+  // Real single-line Input (#413, design A): explicit focus,
+  // opt-in autofocus. State lives in this registry keyed by
+  // id; Input.new(state) renders an `input` node carrying
+  // value/cursor/focused, the host routes keys to the focused
+  // id via __rtui_input, and change/submit handlers fire
+  // here with value() already current. Opening a mod never
+  // steals typing: nothing is focused unless the mod asked
+  // (autofocus / focus()) or the user clicked the field.
+  globalThis.__rtui_inputs = new Map();
+  globalThis.__rtui_input_seq = 0;
+  const inputClean = (v) => String(v ?? "")
+    .replace(/\r\n|\r|\n|\t/g, " ")
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .slice(0, 16384);
+  // herdr-app handler shape (vendor herdr-shell
+  // dispatch_input_event): handler(payload, cx); payload is
+  // {} for change/focus/blur and {secondary, shift} for
+  // submit; the value is read via state.value(), already
+  // current. Additive: payload.value carries the same value
+  // for rtui-first mods; upstream mods ignore the field.
+  const inputFire = (rec, ev) => {
+    const payload = ev === "submit"
+      ? { secondary: false, shift: false, value: rec.value }
+      : { value: rec.value };
+    let error = null;
+    for (const fn of rec.handlers[ev] || []) {
+      try {
+        const r = fn(payload, globalThis.__rtui_cx);
+        if (r && typeof r.catch === "function")
+          r.catch(() => { globalThis.__rtui_dirty = true; });
+      } catch (e) { if (!error) error = e; }
+    }
+    return error;
+  };
+  globalThis.__rtui_input_fire = inputFire;
+  const inputFocus = (rec, on) => {
+    let changed = false;
+    if (on) {
+      for (const other of globalThis.__rtui_inputs.values())
+        if (other !== rec && other.focused) {
+          other.focused = false; changed = true;
+          inputFire(other, "blur");
+        }
+    }
+    if (rec.focused !== on) {
+      rec.focused = on; changed = true;
+      inputFire(rec, on ? "focus" : "blur");
+    }
+    if (changed) globalThis.__rtui_dirty = true;
+    return changed;
+  };
+  globalThis.__rtui_input_focus = inputFocus;
   globalThis.InputState = {
     new: (opts = {}) => {
-      let value = String(opts.value ?? "");
-      const handlers = {};
-      return stateProxy({
+      const rec = {
+        id: "input-" + (++globalThis.__rtui_input_seq),
+        value: inputClean(opts.value ?? ""),
+        cursor: 0,
         placeholder: String(opts.placeholder ?? ""),
-        value: () => value,
-        set_value: (v) => { value = String(v ?? ""); },
-        on: (ev, fn) => { handlers[ev] = fn; },
-        focus: () => {}, blur: () => {},
-        set_selected_range: () => {},
-        release: () => false,
-        __rtui_handlers: handlers,
+        handlers: { change: [], submit: [], focus: [],
+                    blur: [], paste_other: [] },
+        focused: false,
+        masked: false,
+      };
+      rec.cursor = [...rec.value].length;
+      globalThis.__rtui_inputs.set(rec.id, rec);
+      if (opts.autofocus) inputFocus(rec, true);
+      return stateProxy({
+        placeholder: rec.placeholder,
+        value: () => rec.value,
+        set_value: (v) => {
+          rec.value = inputClean(v);
+          rec.cursor = [...rec.value].length;
+          globalThis.__rtui_dirty = true;
+        },
+        on: (ev, fn) => {
+          // Upstream event names; unknown throws, like
+          // herdr-app. paste_other never fires in cells
+          // (no clipboard image); subscribing is accepted.
+          if (!Object.hasOwn(rec.handlers, ev))
+            throw new TypeError("unknown input event `" + ev +
+              "`; expected one of: change, submit, focus, blur, paste_other");
+          if (typeof fn === "function") rec.handlers[ev].push(fn);
+          return true;
+        },
+        focus: () => inputFocus(rec, true),
+        blur: () => inputFocus(rec, false),
+        // Upstream InputState surface beyond value/on/focus:
+        // masked renders bullets; step/min/max/loading are
+        // NumberInput/spinner state with no cell meaning
+        // (accepted, stored, not rendered); token methods
+        // degrade to plain text (no token content in cells).
+        set_masked: (m) => {
+          rec.masked = Boolean(m);
+          globalThis.__rtui_dirty = true;
+        },
+        set_step: (v) => { rec.step = v; },
+        set_min: (v) => { rec.min = v; },
+        set_max: (v) => { rec.max = v; },
+        set_loading: (v) => { rec.loading = Boolean(v); },
+        content: () => rec.value,
+        tokens: () => [],
+        replace: (t) => {
+          const chars = [...rec.value];
+          const clean = [...inputClean(t)];
+          chars.splice(rec.cursor, 0, ...clean);
+          rec.value = chars.slice(0, 16384).join("");
+          rec.cursor += clean.length;
+          globalThis.__rtui_dirty = true;
+          inputFire(rec, "change");
+        },
+        replace_with_token: () => {},
+        replace_range_with_token: () => {},
+        selected_range: () => [rec.cursor, rec.cursor],
+        set_selected_range: (range) => {
+          const end = Array.isArray(range) ? range[1] : range;
+          if (Number.isFinite(end))
+            rec.cursor = Math.max(0,
+              Math.min(end, [...rec.value].length));
+          globalThis.__rtui_dirty = true;
+        },
+        release: () => {
+          inputFocus(rec, false);
+          globalThis.__rtui_inputs.delete(rec.id);
+          globalThis.__rtui_dirty = true;
+          return true;
+        },
+        __rtui_input_id: rec.id,
+        __rtui_handlers: rec.handlers,
       });
     },
   };
   globalThis.Input = {
     new: (state) => {
-      const v = state && typeof state.value === "function" ? state.value() : "";
-      const node = globalThis.paragraph(v || (state && state.placeholder) || "");
-      if (!v) node.dim = true;
-      return node;
+      const rec = state && state.__rtui_input_id
+        ? globalThis.__rtui_inputs.get(state.__rtui_input_id) : null;
+      if (!rec) {
+        const v = state && typeof state.value === "function" ? state.value() : "";
+        const node = globalThis.paragraph(v || (state && state.placeholder) || "");
+        if (!v) node.dim = true;
+        return node;
+      }
+      return fluent({
+        type: "input",
+        text: rec.masked
+          ? "\u2022".repeat([...rec.value].length) : rec.value,
+        placeholder: rec.placeholder,
+        input_id: rec.id,
+        cursor: rec.cursor,
+        focused: rec.focused,
+        children: [],
+      });
     },
   };
   globalThis.EditorState = {
@@ -1886,6 +2016,92 @@ globalThis.__rtui_hotkeys_json = () => {
       return JSON.stringify({ tree: json, kind: "static" });
     } catch (e) {
       return JSON.stringify({ error: "mod: JS error: " + errText(e) });
+    }
+  };
+  // Host key/click routing into a mod Input (#413). Ops:
+  // focus|blur|insert(text)|paste(text)|backspace|delete|
+  // left|right|home|end|kill_line|kill_to_end|delete_word|
+  // submit. Editing matches the pane input line (Ctrl+A/E/
+  // U/K/W). change fires per value edit with value()
+  // already current; submit stays focused, the mod decides
+  // clear/blur. Paste folds newlines to spaces, capped.
+  globalThis.__rtui_input = (id, op, text) => {
+    const rec = globalThis.__rtui_inputs
+      ? globalThis.__rtui_inputs.get(id) : null;
+    if (!rec) return JSON.stringify({ handled: false });
+    const errText2 = (e) => String(e) + ((e && e.stack) ? "\n" + e.stack : "");
+    let error = null;
+    const fire = (ev) => {
+      const e = globalThis.__rtui_input_fire(rec, ev);
+      if (e && !error) error = errText2(e);
+    };
+    globalThis.__rtui_effects = globalThis.__rtui_effects
+      .filter((e) => e[0] === "notify" || e[0] === "setBadge");
+    globalThis.__rtui_gesture = true;
+    try {
+      const chars = [...rec.value];
+      rec.cursor = Math.max(0, Math.min(rec.cursor, chars.length));
+      let edited = false;
+      const setChars = (next, cursor) => {
+        rec.value = next.join("");
+        rec.cursor = Math.max(0, Math.min(cursor, next.length));
+        edited = true;
+      };
+      switch (op) {
+        case "focus": globalThis.__rtui_input_focus(rec, true); break;
+        case "blur": globalThis.__rtui_input_focus(rec, false); break;
+        case "insert":
+        case "paste": {
+          const clean = [...String(text ?? "")
+            .replace(/\r\n|\r|\n|\t/g, " ")
+            .replace(/[\u0000-\u001f\u007f]/g, "")]
+            .slice(0, 16384);
+          if (clean.length) {
+            chars.splice(rec.cursor, 0, ...clean);
+            setChars(chars.slice(0, 16384), rec.cursor + clean.length);
+          }
+          break;
+        }
+        case "backspace":
+          if (rec.cursor > 0) {
+            chars.splice(rec.cursor - 1, 1);
+            setChars(chars, rec.cursor - 1);
+          }
+          break;
+        case "delete":
+          if (rec.cursor < chars.length) {
+            chars.splice(rec.cursor, 1);
+            setChars(chars, rec.cursor);
+          }
+          break;
+        case "left": rec.cursor = Math.max(0, rec.cursor - 1); break;
+        case "right":
+          rec.cursor = Math.min(chars.length, rec.cursor + 1); break;
+        case "home": rec.cursor = 0; break;
+        case "end": rec.cursor = chars.length; break;
+        case "kill_line": if (chars.length) setChars([], 0); break;
+        case "kill_to_end":
+          if (rec.cursor < chars.length)
+            setChars(chars.slice(0, rec.cursor), rec.cursor);
+          break;
+        case "delete_word": {
+          let start = rec.cursor;
+          while (start > 0 && /\s/.test(chars[start - 1])) start--;
+          while (start > 0 && !/\s/.test(chars[start - 1])) start--;
+          if (start < rec.cursor)
+            setChars(chars.slice(0, start).concat(chars.slice(rec.cursor)), start);
+          break;
+        }
+        case "submit": fire("submit"); break;
+        default: return JSON.stringify({ handled: false });
+      }
+      if (edited) fire("change");
+      globalThis.__rtui_dirty = true;
+      return JSON.stringify({ handled: true, error });
+    } catch (e) {
+      return JSON.stringify({ handled: true, error: errText2(e) });
+    } finally {
+      globalThis.__rtui_gesture = false;
     }
   };
   // Dispatch a compat on_click handler by its generated id.
@@ -2946,6 +3162,37 @@ impl ModSession {
     /// Dispatch a compat `on_click` handler (generated
     /// `compat-click-N` id). Returns (handled, new tree, error).
     fn click(&mut self, action: &str) -> (bool, Option<UiNode>, Option<String>) {
+        let arg = serde_json::to_string(action).unwrap_or_else(|_| "\"\"".into());
+        self.dispatch_envelope(&format!("globalThis.__rtui_click({arg})"), "click")
+    }
+
+    /// Dispatch one mod `input` event (#413: focus/blur/edit/
+    /// submit/paste into an `InputState` by id). Same envelope
+    /// and recovery as a click: typing is a user gesture, so
+    /// handler effects (close/quit/notify) drain the same way.
+    fn input(
+        &mut self,
+        id: &str,
+        op: &str,
+        text: &str,
+    ) -> (bool, Option<UiNode>, Option<String>) {
+        let arg = |v: &str| serde_json::to_string(v).unwrap_or_else(|_| "\"\"".into());
+        self.dispatch_envelope(
+            &format!(
+                "globalThis.__rtui_input({}, {}, {})",
+                arg(id),
+                arg(op),
+                arg(text)
+            ),
+            "input",
+        )
+    }
+
+    fn dispatch_envelope(
+        &mut self,
+        script: &str,
+        label: &str,
+    ) -> (bool, Option<UiNode>, Option<String>) {
         if let Some(e) = &self.poisoned {
             return (false, None, Some(e.clone()));
         }
@@ -2956,9 +3203,8 @@ impl ModSession {
             error: Option<String>,
         }
         self.begin_entry(TICK_BUDGET);
-        let arg = serde_json::to_string(action).unwrap_or_else(|_| "\"\"".into());
         let mut script_error: Option<String> = None;
-        let json = match self.eval_string(&format!("globalThis.__rtui_click({arg})")) {
+        let json = match self.eval_string(script) {
             Ok(j) => j,
             Err(e) => {
                 if self.script_timeout.get() {
@@ -2976,7 +3222,7 @@ impl ModSession {
         };
         let env: ClickEnvelope = match serde_json::from_str(&json) {
             Ok(e) => e,
-            Err(e) => return (false, None, Some(format!("mod: click: {e}"))),
+            Err(e) => return (false, None, Some(format!("mod: {label}: {e}"))),
         };
         if !env.handled {
             return (false, None, None);
@@ -3506,6 +3752,33 @@ impl ModWatcher {
             }
         }
         let _ = action;
+        false
+    }
+
+    /// Dispatch one mod `input` event (#413) into the
+    /// `InputState` with this id: op is focus|blur|insert|
+    /// paste|backspace|delete|left|right|home|end|kill_line|
+    /// kill_to_end|delete_word|submit, `text` carries
+    /// insert/paste payload. Returns true if the state exists
+    /// (tree updated in place). Semantic-adapter and
+    /// no-QuickJS mods have no input states: false.
+    pub fn input(&mut self, id: &str, op: &str, text: &str) -> bool {
+        if self.semantic.is_some() {
+            return false;
+        }
+        #[cfg(feature = "quickjs")]
+        if let Some(session) = &mut self.session {
+            let (handled, node, error) = session.input(id, op, text);
+            if handled {
+                self.kind = session.kind;
+                if let Some(node) = node {
+                    self.node = node;
+                }
+                self.last_error = error;
+                return true;
+            }
+        }
+        let _ = (id, op, text);
         false
     }
 
@@ -5673,9 +5946,81 @@ mod tests {
             let mut v = Vec::new(); walk(&n, &mut v); v
         };
         assert!(texts.iter().any(|t| t == "pins=1"), "{texts:?}");
-        assert!(texts.iter().any(|t| t == "filter"), "{texts:?}");
+        assert_eq!(n.children[1].kind, "input");
+        assert_eq!(n.children[1].placeholder.as_deref(), Some("filter"));
+        assert!(!n.children[1].focused, "focus()+blur() ends blurred");
         assert!(texts.iter().any(|t| t == "code"), "{texts:?}");
         assert!(texts.iter().any(|t| t == "row0"), "{texts:?}");
+    }
+
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn mod_input_focus_edit_change_submit() {
+        // #413 design A: no focus on open, click-focus op,
+        // typing edits + change, Enter submit stays focused,
+        // set_value fires no change, paste folds newlines.
+        let dir = temp_dir("input413");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, r#"
+import { View, div } from "gpui-kit";
+import { v_flex, Input, InputState } from "gpui-base";
+export default class M extends View {
+  init(props, cx) {
+    this.q = InputState.new({ placeholder: "filter…" });
+    this.n = InputState.new({ placeholder: "name", autofocus: false });
+    this.log = [];
+    this.q.on("change", (e, cx) => { this.log.push("c:" + e.value + ":" + this.q.value()); cx.notify(); });
+    this.q.on("submit", (e, cx) => { this.log.push("s:" + e.secondary + "/" + e.shift + ":" + this.q.value()); cx.notify(); });
+    this.q.on("focus", (_e, cx) => { this.log.push("f"); cx.notify(); });
+    this.q.on("blur", (_e, cx) => { this.log.push("b"); cx.notify(); });
+    this.n.on("submit", (_e, cx) => { this.log.push("n:" + this.n.value()); this.n.set_value(""); cx.notify(); });
+  }
+  render(cx) {
+    return v_flex()
+      .child(Input.new(this.q))
+      .child(Input.new(this.n))
+      .child(div().child("log=" + this.log.join("|")));
+  }
+}
+"#).unwrap();
+        let mut w = ModWatcher::new_with(p, HerdrData::default()).unwrap();
+        let ids = w.node.input_ids();
+        assert_eq!(ids.len(), 2, "render order ids: {ids:?}");
+        assert_eq!(w.node.focused_input_id(), None, "open never steals typing");
+        let (q, n) = (ids[0].clone(), ids[1].clone());
+        assert!(w.input(&q, "focus", ""));
+        assert_eq!(w.node.focused_input_id().as_deref(), Some(q.as_str()));
+        for ch in ["h", "i", "\u{4e2d}"] {
+            assert!(w.input(&q, "insert", ch));
+        }
+        assert_eq!(w.node.children[0].text.as_deref(), Some("hi\u{4e2d}"));
+        assert_eq!(w.node.children[0].cursor, Some(3));
+        assert!(w.input(&q, "left", ""));
+        assert!(w.input(&q, "backspace", ""));
+        assert_eq!(w.node.children[0].text.as_deref(), Some("h\u{4e2d}"));
+        assert!(w.input(&q, "paste", "a\nb\tc"));
+        assert_eq!(w.node.children[0].text.as_deref(), Some("ha b c\u{4e2d}"));
+        assert!(w.input(&q, "submit", ""));
+        assert_eq!(w.node.focused_input_id().as_deref(), Some(q.as_str()),
+            "submit stays focused");
+        assert!(w.input(&n, "focus", ""));
+        assert_eq!(w.node.focused_input_id().as_deref(), Some(n.as_str()));
+        assert!(!w.node.children[0].focused);
+        assert!(w.input(&n, "insert", "x"));
+        assert!(w.input(&n, "submit", ""));
+        assert_eq!(w.node.children[1].text.as_deref(), Some(""));
+        assert!(w.input(&n, "blur", ""));
+        assert_eq!(w.node.focused_input_id(), None);
+        let log = w.node.children[2].children[0].text.clone().unwrap();
+        assert!(log.contains("c:h:h"), "{log}");
+        assert!(log.contains("s:false/false:ha b c\u{4e2d}"),
+            "submit payload flags + value() current: {log}");
+        assert!(log.starts_with("log=f|"), "focus event first: {log}");
+        assert!(log.contains("|b|"), "blur event on switch: {log}");
+        assert!(log.contains("n:x"), "{log}");
+        assert!(!w.input("input-999", "focus", ""), "unknown id no-op");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[cfg(feature = "quickjs")]

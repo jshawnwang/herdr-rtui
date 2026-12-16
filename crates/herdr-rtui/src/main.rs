@@ -8149,6 +8149,66 @@ fn prefix_short_label(prefix: &config::Chord) -> String {
     prefix_label(prefix)
 }
 
+
+/// Mod `input` key mapping (#413): one key -> one
+/// `ModWatcher::input` op, matching the pane input line
+/// (Ctrl+A/E/U/K/W). Esc (blur to pane) and Tab/Shift+Tab
+/// (cycle fields) are host-handled, not ops. `None` =
+/// swallow the key: while a field has keyboard, plain
+/// typing is the field's, never sidebar/mod plain keys.
+fn mod_input_op(
+    key: &crossterm::event::KeyEvent,
+) -> Option<(&'static str, String)> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = key.modifiers.contains(KeyModifiers::ALT);
+    let op = |name: &'static str| Some((name, String::new()));
+    match key.code {
+        KeyCode::Enter => op("submit"),
+        KeyCode::Backspace => op("backspace"),
+        KeyCode::Delete => op("delete"),
+        KeyCode::Left => op("left"),
+        KeyCode::Right => op("right"),
+        KeyCode::Home => op("home"),
+        KeyCode::End => op("end"),
+        KeyCode::Char(c) if ctrl && !alt => match c.to_ascii_lowercase() {
+            'a' => op("home"),
+            'e' => op("end"),
+            'u' => op("kill_line"),
+            'k' => op("kill_to_end"),
+            'w' => op("delete_word"),
+            _ => None,
+        },
+        KeyCode::Char(c)
+            if !key.modifiers.intersects(
+                KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER,
+            ) =>
+        {
+            Some(("insert", c.to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// Next/prev mod `input` field id in render order (#413),
+/// wrapping. `None` when the mod renders no fields.
+fn mod_input_cycle(
+    node: &ratatui_shell::UiNode,
+    current: &str,
+    forward: bool,
+) -> Option<String> {
+    let ids = node.input_ids();
+    if ids.is_empty() {
+        return None;
+    }
+    let pos = ids.iter().position(|id| id == current).unwrap_or(0);
+    let next = if forward {
+        (pos + 1) % ids.len()
+    } else {
+        (pos + ids.len() - 1) % ids.len()
+    };
+    Some(ids[next].clone())
+}
+
 /// Status hint when `prefix+x`/`prefix+shift+x` can close
 /// nothing (last tab, no split). Semantics are unchanged —
 /// x closes the split pane, else the tab, never the mod
@@ -9718,6 +9778,12 @@ fn draw(
         draw_tab_bar(f, geo.tab_bar, snap, cfg, app, layout);
     }
     let pane_area = geo.pane_area;
+    // Mod Input (#413): a focused field in the shown dock
+    // mod owns the cursor + status hint while region focus
+    // is Mod (Esc/click-away/prefix+Tab hand it back).
+    let mod_input_focused = layout.mod_shown()
+        && app.focus_pane == FocusPane::Mod
+        && watcher.node.focused_input_id().is_some();
     let cols = [geo.sidebar, geo.main];
     let bordered = cfg.border_style.border_type().is_some();
     let mod_area = geo.main;
@@ -9827,6 +9893,7 @@ fn draw(
         },
         unfocused: color(&cfg.palette.border),
         padding: cfg.padding,
+        ascii: cfg.icons == config::IconSet::Ascii,
     };
     // Scroll indicator (refs #311): only the direction(s)
     // the wheel can still move, e.g. `machines \u{2193}` at
@@ -10220,7 +10287,7 @@ fn draw(
                         color(&cfg.palette.foreground),
                         color(&cfg.palette.background),
                     );
-                    if app.focused() {
+                    if app.focused() && !mod_input_focused {
                         if let Some((cx, cy)) = grid.cursor(inner) {
                             f.set_cursor_position((cx, cy));
                         }
@@ -10273,7 +10340,9 @@ fn draw(
             f.render_widget(Paragraph::new(lines), output_rows);
             if let Some(row) = input_row {
                 if let Some((cx, cy)) = draw_input_row(f, row, app, cfg, &prompt) {
-                    f.set_cursor_position((cx, cy));
+                    if !mod_input_focused {
+                        f.set_cursor_position((cx, cy));
+                    }
                 }
             }
         }
@@ -10343,7 +10412,9 @@ fn draw(
                 "demo$ ".to_string()
             };
             if let Some((cx, cy)) = draw_input_row(f, row, app, cfg, &prompt) {
-                f.set_cursor_position((cx, cy));
+                if !mod_input_focused {
+                    f.set_cursor_position((cx, cy));
+                }
             }
         }
     }
@@ -10489,7 +10560,23 @@ fn draw(
                 .map(|t| t.address.as_str()),
         };
         let pane_pill = pane_pill_label(snap, app.selected, pin_down.is_some());
-        let (mode, hints): (String, String) = if app.zoom.is_some() {
+        let (mode, hints): (String, String) = if overlays.top_input().is_some()
+            && !app.locked
+            && !app.prefix_pending
+            && app.picker.is_none()
+            && app.help.is_none()
+            && app.menu.is_none()
+        {
+            (mode_pill("Overlay", target), " Esc blur\u{b7}Enter submit".into())
+        } else if mod_input_focused
+            && !app.locked
+            && !app.prefix_pending
+            && app.picker.is_none()
+            && app.help.is_none()
+            && overlays.top_modal().is_none()
+        {
+            (mode_pill("Mod", target), " Esc pane\u{b7}Enter submit".into())
+        } else if app.zoom.is_some() {
             (mode_pill("Zoom", target), format!(" {pretty} z back"))
         } else if stack_active(app, snap)
             && !app.locked
@@ -12068,6 +12155,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             }};
         }
         ensure_feed!();
+        // Mod Input (#413): last focused field id, so an
+        // opt-in autofocus / focus() transition moves region
+        // focus to the mod once — and prefix+Tab away is not
+        // immediately stolen back.
+        let mut prev_mod_input: Option<String> = None;
         loop {
             // #104: at the loop top, make the live input draft belong to
         // the selected terminal before anything is drawn or handled.
@@ -12079,6 +12171,17 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         // re-open, but does not run).
         if layout.mod_dock != ModDock::Hidden {
             watcher.poll();
+        }
+        {
+            let cur = if layout.mod_shown() {
+                watcher.node.focused_input_id()
+            } else {
+                None
+            };
+            if cur.is_some() && cur != prev_mod_input {
+                app.focus_pane = FocusPane::Mod;
+            }
+            prev_mod_input = cur;
         }
             // Overlay sessions tick beside the dock mod
             // (#192); queued self-close/open effects drain
@@ -12772,6 +12875,92 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 continue;
                             }
                         }
+                        // Overlay Input field (#413): a focused
+                        // field in the top overlay owns plain
+                        // typing, like the dock. Esc blurs
+                        // first (next Esc closes the modal);
+                        // Tab cycles its fields; the prefix
+                        // chord is never trapped.
+                        if !app.locked
+                            && !app.prefix_pending
+                            && app.help.is_none()
+                            && app.picker.is_none()
+                            && app.menu.is_none()
+                            && chord_for_key(&key).as_ref()
+                                != Some(&args.cfg.prefix)
+                        {
+                            if let Some((oid, fid)) =
+                                overlays.top_input()
+                            {
+                                match key.code {
+                                    KeyCode::Esc => {
+                                        if let Some(w) =
+                                            overlays.watcher_mut(&oid)
+                                        {
+                                            w.input(&fid, "blur", "");
+                                        }
+                                        last_action =
+                                            Some("unfocus".into());
+                                    }
+                                    KeyCode::Tab
+                                    | KeyCode::BackTab => {
+                                        let next = overlays
+                                            .watcher_mut(&oid)
+                                            .and_then(|w| {
+                                                mod_input_cycle(
+                                                    &w.node,
+                                                    &fid,
+                                                    key.code
+                                                        == KeyCode::Tab,
+                                                )
+                                            });
+                                        if let Some(next) = next {
+                                            if let Some(w) = overlays
+                                                .watcher_mut(&oid)
+                                            {
+                                                w.input(
+                                                    &next, "focus", "",
+                                                );
+                                            }
+                                        }
+                                    }
+                                    _ => {
+                                        if let Some((op, text)) =
+                                            mod_input_op(&key)
+                                        {
+                                            if let Some(w) = overlays
+                                                .watcher_mut(&oid)
+                                            {
+                                                w.input(&fid, op, &text);
+                                            }
+                                            let effects: Vec<(
+                                                Option<String>,
+                                                ratatui_shell::HostEffect,
+                                            )> = overlays
+                                                .watcher_mut(&oid)
+                                                .map(|w| {
+                                                    w.take_effects()
+                                                })
+                                                .unwrap_or_default()
+                                                .into_iter()
+                                                .map(|e| {
+                                                    (Some(oid.clone()), e)
+                                                })
+                                                .collect();
+                                            let (msg, quit_effect) =
+                                                handle_effects!(effects);
+                                            if quit_effect {
+                                                break;
+                                            }
+                                            if let Some(msg) = msg {
+                                                last_action = Some(msg);
+                                            }
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                        }
                         // Mod dialog/popup is modal (#192):
                         // Esc closes the top one. Windows are
                         // non-modal: Esc falls through to
@@ -12931,7 +13120,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         // only ctrl fallthrough allowed.
                         if action.is_none() && !consumed {
                             if let Some(chord) = chord_for_key(&key) {
-                                let draft_chord = app.focused()
+                                let draft_chord = (app.focused()
+                                    || (layout.mod_shown()
+                                        && app.focus_pane == FocusPane::Mod
+                                        && watcher.node.focused_input_id().is_some()))
                                     && chord.ctrl
                                     && !chord.alt
                                     && !chord.cmd
@@ -14059,6 +14251,51 @@ report_issue_effects(&args, &snap),
                         } else if app.prefix_pending || consumed {
                             // Swallow the prefix key itself and
                             // any key a binding consumed.
+                        } else if layout.mod_shown()
+                            && app.focus_pane == FocusPane::Mod
+                            && watcher.node.focused_input_id().is_some()
+                        {
+                            // Mod Input (#413, design A): a
+                            // focused field owns plain typing.
+                            // Prefix already dispatched above,
+                            // so Ctrl+B is never trapped. Esc
+                            // returns keyboard to the pane
+                            // (value kept); Tab/Shift+Tab cycle
+                            // fields in render order.
+                            let id = watcher.node.focused_input_id().unwrap();
+                            match key.code {
+                                KeyCode::Esc => {
+                                    watcher.input(&id, "blur", "");
+                                    app.focus_pane = FocusPane::Pane;
+                                    last_action = Some("unfocus".into());
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                KeyCode::Tab | KeyCode::BackTab => {
+                                    if let Some(next) = mod_input_cycle(
+                                        &watcher.node,
+                                        &id,
+                                        key.code == KeyCode::Tab,
+                                    ) {
+                                        watcher.input(&next, "focus", "");
+                                    }
+                                }
+                                _ => {
+                                    if let Some((op, text)) = mod_input_op(&key) {
+                                        watcher.input(&id, op, &text);
+                                        let (msg, quit_effect) = handle_effects!(
+                                            watcher
+                                                .take_effects()
+                                                .into_iter()
+                                                .map(|e| (None::<String>, e))
+                                                .collect::<Vec<_>>()
+                                        );
+                                        quit = quit_effect;
+                                        if let Some(msg) = msg {
+                                            last_action = Some(msg);
+                                        }
+                                    }
+                                }
+                            }
                         } else if attach_focused {
                             // Raw keys (#287): every unbound key
                             // is the program's — vim hjkl/i/Esc/
@@ -14551,6 +14788,9 @@ report_issue_effects(&args, &snap),
                                 _ => {}
                             }
                         }
+                        if quit {
+                            break;
+                        }
                     }
                     // Help overlay (#152): click closes it,
                     // wheel scrolls; nothing reaches the panes.
@@ -14839,6 +15079,23 @@ report_issue_effects(&args, &snap),
                             persist_kept!();
                         }
                         MouseEventKind::Down(MouseButton::Left) => {
+                            // Pressing anywhere but a mod
+                            // input field blurs it (#413):
+                            // explicit focus, typing follows
+                            // the click.
+                            if let Some(id) = watcher.node.focused_input_id() {
+                                let on_field = ratatui_shell::action_at(
+                                    &hitboxes, mouse.column, mouse.row,
+                                )
+                                .is_some_and(|a| {
+                                    a.starts_with(
+                                        ratatui_shell::INPUT_FOCUS_ACTION_PREFIX,
+                                    )
+                                });
+                                if !on_field {
+                                    watcher.input(&id, "blur", "");
+                                }
+                            }
                             // Separator grab wins over click /
                             // text-select: drag-resize instead.
                             let frame = last_frame
@@ -15075,7 +15332,17 @@ report_issue_effects(&args, &snap),
                             if let Some((id, action)) =
                                 overlays.take_pending_click()
                             {
-                                last_action = Some(action.clone());
+                                // Field-focus clicks are not
+                                // status feedback: the internal
+                                // action id must never show,
+                                // and it would hide the hint.
+                                if action.starts_with(
+                                    ratatui_shell::INPUT_FOCUS_ACTION_PREFIX,
+                                ) {
+                                    last_action = None;
+                                } else {
+                                    last_action = Some(action.clone());
+                                }
                                 match action.as_str() {
                                     "quit" => break,
                                     // Close button: quit the
@@ -15108,7 +15375,17 @@ report_issue_effects(&args, &snap),
                                         if let Some(w) =
                                             overlays.watcher_mut(&id)
                                         {
-                                            w.click(&action);
+                                            // Field click focuses
+                                            // it (#413), not a
+                                            // JS click handler.
+                                            match action.strip_prefix(
+                                                ratatui_shell::INPUT_FOCUS_ACTION_PREFIX,
+                                            ) {
+                                                Some(fid) => {
+                                                    w.input(fid, "focus", "");
+                                                }
+                                                None => { w.click(&action); }
+                                            }
                                         }
                                         let effects: Vec<(
                                             Option<String>,
@@ -15244,6 +15521,20 @@ report_issue_effects(&args, &snap),
                                     {
                                         if action == ratatui_shell::PTY_PANE_ACTION {
                                             // Focus handled above.
+                                        } else if let Some(id) = action
+                                            .strip_prefix(
+                                                ratatui_shell::INPUT_FOCUS_ACTION_PREFIX,
+                                            )
+                                            .map(str::to_string)
+                                        {
+                                            // Click a mod field
+                                            // (#413): focus it, mod
+                                            // owns typing until
+                                            // Esc / click elsewhere.
+                                            app.focus_pane = FocusPane::Mod;
+                                            last_action = None;
+                                            watcher.input(&id, "focus", "");
+                                            watcher.set_data(herdr_data(&snap, &app, &args));
                                         } else {
                                         last_action = Some(action.clone());
                                         match action.as_str() {
@@ -15360,7 +15651,7 @@ report_issue_effects(&args, &snap),
                         _ => {}
                     },
                     // Paste never lands under the help overlay.
-                    Event::Paste(_) if app.help.is_some() || app.picker.is_some() || app.menu.is_some() || app.locked || overlays.top_modal().is_some() => {}
+                    Event::Paste(_) if app.help.is_some() || app.picker.is_some() || app.menu.is_some() || app.locked || (overlays.top_modal().is_some() && overlays.top_input().is_none()) => {}
                     Event::Paste(text) => {
                         // Bracketed paste (#84): text, never
                         // keys — no submit/focus/selection
@@ -15369,7 +15660,53 @@ report_issue_effects(&args, &snap),
                         selection = None;
                         app.prefix_pending = false;
                                     app.prefix_since = None;
-                        if app.focused() && attach_state.is_some() {
+                        if let Some((oid, fid)) = overlays.top_input() {
+                            // Paste into the focused overlay
+                            // field (#413), same folding.
+                            if let Some(w) = overlays.watcher_mut(&oid) {
+                                w.input(&fid, "paste", &text);
+                            }
+                            let effects: Vec<(
+                                Option<String>,
+                                ratatui_shell::HostEffect,
+                            )> = overlays
+                                .watcher_mut(&oid)
+                                .map(|w| w.take_effects())
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|e| (Some(oid.clone()), e))
+                                .collect();
+                            let (msg, quit_effect) =
+                                handle_effects!(effects);
+                            if quit_effect {
+                                break;
+                            }
+                            last_action = msg;
+                        } else if layout.mod_shown()
+                            && app.focus_pane == FocusPane::Mod
+                            && watcher.node.focused_input_id().is_some()
+                        {
+                            // Bracketed paste into the focused
+                            // mod field (#413): newlines fold
+                            // to spaces in JS, never submit.
+                            let id = watcher.node.focused_input_id().unwrap();
+                            watcher.input(&id, "paste", &text);
+                            let (msg, quit_effect) = handle_effects!(
+                                watcher
+                                    .take_effects()
+                                    .into_iter()
+                                    .map(|e| (None::<String>, e))
+                                    .collect::<Vec<_>>()
+                            );
+                            if quit_effect {
+                                break;
+                            }
+                            // No "pasted N chars" feedback:
+                            // the field itself shows it, and
+                            // feedback would truncate the
+                            // Esc/Enter hint mid-phrase.
+                            last_action = msg;
+                        } else if app.focused() && attach_state.is_some() {
                             // Attached: paste is program input,
                             // bracketed when it asked (#287).
                             let n = text.chars().count();
@@ -20198,6 +20535,34 @@ mod tests {
         assert!(frame.contains("herdr ●"), "current marked: {frame}");
         assert!(frame.contains("Shift+S default"), "{frame}");
         assert!(frame.contains("Overlay"), "status pill: {frame}");
+    }
+
+
+    #[test]
+    fn mod_input_keys_and_cycle() {
+        // #413: pane-line editing chords, plain typing is
+        // insert, unknown chords swallow; Tab cycle wraps
+        // in render order.
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let op = |c, m| mod_input_op(&KeyEvent::new(c, m));
+        assert_eq!(op(KeyCode::Char('x'), KeyModifiers::NONE),
+            Some(("insert", "x".into())));
+        assert_eq!(op(KeyCode::Char('\u{4e2d}'), KeyModifiers::NONE),
+            Some(("insert", "\u{4e2d}".into())));
+        assert_eq!(op(KeyCode::Enter, KeyModifiers::NONE).unwrap().0, "submit");
+        assert_eq!(op(KeyCode::Char('a'), KeyModifiers::CONTROL).unwrap().0, "home");
+        assert_eq!(op(KeyCode::Char('u'), KeyModifiers::CONTROL).unwrap().0, "kill_line");
+        assert_eq!(op(KeyCode::Char('w'), KeyModifiers::CONTROL).unwrap().0, "delete_word");
+        assert_eq!(op(KeyCode::Char('q'), KeyModifiers::CONTROL), None);
+        assert_eq!(op(KeyCode::Char('q'), KeyModifiers::ALT), None);
+        assert_eq!(op(KeyCode::Up, KeyModifiers::NONE), None);
+        let node = ratatui_shell::v_flex(vec![
+            ratatui_shell::input("input-1", ""),
+            ratatui_shell::input("input-2", ""),
+        ]);
+        assert_eq!(mod_input_cycle(&node, "input-1", true).as_deref(), Some("input-2"));
+        assert_eq!(mod_input_cycle(&node, "input-2", true).as_deref(), Some("input-1"));
+        assert_eq!(mod_input_cycle(&node, "input-1", false).as_deref(), Some("input-2"));
     }
 
     #[test]

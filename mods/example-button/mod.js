@@ -4,8 +4,7 @@
 // (gpui-kit/gpui-base + theme()), so the same file installs
 // in herdr-app (rename mod.js to main.js) and runs here in
 // cells. Click the button; the count and label change.
-// No keyboard path: rtui does not deliver keystrokes into
-// JS mods yet, so this example is click-only, honestly.
+// This example is click-only; for typing see example-input.
 // Run: cargo run -p herdr-rtui -- --mod mods/example-button/mod.js
 import { View, div } from "gpui-kit";
 import { v_flex, Button } from "gpui-base";
