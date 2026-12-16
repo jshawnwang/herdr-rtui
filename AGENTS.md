@@ -39,6 +39,16 @@ Do not start editing until 1–3 are true. Do not claim done until 4–8 are.
 Merge rule: **squash merge, CI green, PR references the issue**
 (`refs #N` in title or body). One PR = one commit on `main`.
 
+Parallel topics: main Muse checks conflict risk before dispatching
+an implementation (-I) chat (files/hotspots vs active branches/PRs)
+and decides hold vs go. Implementation and testing never wait —
+parallel -I work is fine even on overlapping files — but merges go
+through a serial merge queue owned by main: one merge at a time,
+next in queue rebases onto the new `main`, re-runs its gate/CI, then
+merges. Every -I rebases onto latest `main` before opening its PR;
+a rebase conflict in R-reviewed code goes back to R for re-check
+before push.
+
 ## Working with the human
 
 The owner (jshawnwang) works with agents in the browser, logged in.
