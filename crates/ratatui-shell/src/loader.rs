@@ -486,7 +486,19 @@ if (typeof globalThis.localStorage === "undefined") {
   const METHODS = {
     child: (t, c) => addChild(t, c),
     children: (t, cs) => { for (const c of cs || []) addChild(t, c); },
-    when: (t, cond, fn) => { if (cond && typeof fn === "function") fn(fluent(t)); },
+    when: (t, cond, fn) => {
+      if (!cond || typeof fn !== "function") return;
+      const el = fluent(t);
+      const r = fn(el);
+      // Upstream form returns the element itself (already
+      // mutated through el); real mods also return the
+      // children to add — an array, one element, or text
+      // (.when(cond, () => [div()...])). Honor that return
+      // instead of dropping it (empty bordered boxes);
+      // returning el/t must not nest the node in itself.
+      if (r !== undefined && r !== null && r !== false
+          && r !== el && r !== t) addChild(t, r);
+    },
     content: (t, c) => addChild(t, c),
     header: (t, c) => addChild(t, c),
     footer: (t, c) => addChild(t, c),
@@ -6323,6 +6335,46 @@ mod tests {
         assert_eq!(row.children[0].weight, 3, "flex_1 -> weight");
         assert!(row.children[1].dim, "text_size 11 -> dim");
         assert_eq!(n.children[2].children[0].text.as_deref(), Some("shown"));
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn when_branch_return_value_children_render() {
+        // Real-mod form: .when(cond, () => [...children])
+        // returns the children instead of mutating el. The
+        // return must be added, not dropped (bordered boxes
+        // rendered empty); el-form must not self-nest, and
+        // a false condition must not call the branch.
+        let n = parse_mod_source(
+            "import { div } from \"gpui-kit\";\n\
+             import { v_flex } from \"gpui-base\";\n\
+             let calls = 0;\n\
+             export default v_flex()\n\
+               .when(true, () => [div().border().child(\"array-text\")])\n\
+               .when(true, () => div().child(\"single-text\"))\n\
+               .when(true, () => \"bare-text\")\n\
+               .child(div().border()\n\
+                 .when(true, () => [div().child(\"nested-text\")]))\n\
+               .when(true, (el) => el.child(div().child(\"el-text\")))\n\
+               .when(false, () => { calls++; return [div().child(\"hidden\")]; })\n\
+               .child(div().child(\"calls=\" + calls));",
+        )
+        .unwrap();
+        let texts: Vec<String> = {
+            fn walk(n: &UiNode, out: &mut Vec<String>) {
+                if let Some(t) = &n.text { out.push(t.clone()); }
+                for c in &n.children { walk(c, out); }
+            }
+            let mut v = Vec::new(); walk(&n, &mut v); v
+        };
+        for want in ["array-text", "single-text", "bare-text",
+                     "nested-text", "el-text", "calls=0"] {
+            assert!(texts.iter().any(|t| t == want), "{want} in {texts:?}");
+        }
+        assert!(!texts.iter().any(|t| t == "hidden"), "{texts:?}");
+        // Exactly the 6 added children: el-form added one,
+        // no self-nesting duplicate.
+        assert_eq!(n.children.len(), 6, "{texts:?}");
     }
 
 
