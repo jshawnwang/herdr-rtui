@@ -376,7 +376,7 @@ Classes: **same** = upstream shape/behaviour; **approximated** = works with docu
 
 | same | approximated | unsupported | untested |
 |---|---|---|---|
-| 11 | 1455 | 160 | 1944 |
+| 11 | 1457 | 158 | 1944 |
 
 | item | class | shipped-mod usage | owners |
 |---|---|---|---|
@@ -398,7 +398,7 @@ Classes: **same** = upstream shape/behaviour; **approximated** = works with docu
 | `.on_click()` | same | 110 | gpui-kit.NativeElement |
 | `.flex_1()` | approximated | 99 | gpui-kit.NativeElement |
 | `.w()` | approximated | 93 | gpui-kit.NativeElement |
-| `.hover()` | unsupported | 84 | gpui-kit.NativeElement |
+| `.hover()` | approximated | 84 | gpui-kit.NativeElement |
 | `.border_color()` | approximated | 66 | gpui-kit.NativeElement |
 | `.children()` | same | 61 | gpui-kit.NativeElement |
 | `.justify_center()` | approximated | 61 | gpui-kit.NativeElement |
@@ -406,7 +406,7 @@ Classes: **same** = upstream shape/behaviour; **approximated** = works with docu
 | `.stop_propagation()` | approximated | 61 | gpui-kit.Context |
 | `.p()` | approximated | 59 | gpui-kit.NativeElement |
 | `.replace()` | untested | 57 | gpui-base.EditorState, gpui-base.InputState, gpui-base.TextareaState |
-| `.cursor_pointer()` | unsupported | 54 | gpui-kit.NativeElement |
+| `.cursor_pointer()` | approximated | 54 | gpui-kit.NativeElement |
 | `.truncate()` | approximated | 53 | gpui-kit.NativeElement |
 | `.size_full()` | approximated | 49 | gpui-kit.NativeElement |
 | `.flex()` | approximated | 45 | gpui-kit.NativeElement |
@@ -554,8 +554,6 @@ Unused by shipped mods (3403): `activate_window`:untested, `active_index`:unsupp
 
 | score | item | class | shipped-mod usage |
 |---|---|---|---|
-| 840 | `.hover()` | unsupported | 84 |
-| 540 | `.cursor_pointer()` | unsupported | 54 |
 | 420 | `.on_mouse_down()` | unsupported | 42 |
 | 400 | `.relative()` | unsupported | 40 |
 | 360 | `.tooltip()` | unsupported | 36 |
@@ -577,6 +575,7 @@ Unused by shipped mods (3403): `activate_window`:untested, `active_index`:unsupp
 | 100 | `.on_mouse_up()` | unsupported | 10 |
 | 99 | `.flex_1()` | approximated | 99 |
 | 93 | `.w()` | approximated | 93 |
+| 84 | `.hover()` | approximated | 84 |
 | 80 | `.on_size_change()` | unsupported | 8 |
 | 72 | `.top()` | untested | 24 |
 | 72 | `.focus()` | untested | 24 |
@@ -584,6 +583,7 @@ Unused by shipped mods (3403): `activate_window`:untested, `active_index`:unsupp
 | 66 | `.border_color()` | approximated | 66 |
 | 63 | `.on()` | untested | 21 |
 | 63 | `.left()` | untested | 21 |
+| 61 | `.stop_propagation()` | approximated | 61 |
 
 ## herdr.run commands (refs #424)
 
