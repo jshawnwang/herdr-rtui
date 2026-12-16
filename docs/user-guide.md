@@ -876,7 +876,7 @@ select **tab**, `c` new **tab**, `x` close split pane else
 tab (#97 real tabs; also built in without this mod),
 `h`/`j`/`k`/`l` unfocus/next/prev/focus, `tab`/`shift+tab`
 select next/previous terminal, `b` toggle sidebar, `?` help,
-`shift+r` reload config, `i` report issue, `shift+x` close
+`shift+r` reload config, `shift+x` close
 split pane else tab,
 `v` split vertical, `-` split horizontal
 (#78; keys.json/mod bindings win, `hotkeys: false` disables).
@@ -1320,8 +1320,8 @@ nothing is sent automatically — you review and paste it yourself.
 In-app, by default — no mod to load: the tab bar always shows
 a **Report issue** button (`report` below 100 columns;
 whatever mod is open, or none),
-the `herdr` dashboard mod has the same button, and `prefix+i` (`ctrl+b`, then `i`) is a
-built-in binding. All three copy the prefilled issue URL
+the `herdr` dashboard mod has the same button. Both copy
+the prefilled issue URL
 (diagnostics included) and open it in your browser; review,
 add what happened, and submit it yourself. For the fuller
 guide page, `herdr-rtui --mod mods/report-issue/mod.js` (or
