@@ -1601,7 +1601,15 @@ pub(crate) fn convert(src: &str, input_name: &str) -> Conversion {
                 line_no,
                 "text placeholder in cells",
             );
-        } else if ["Button", "TextView", "Input", "InputState",
+        } else if ["Input", "InputState"].contains(&method) {
+            report.add(
+                Category::Approximated,
+                method,
+                line_no,
+                "real single-line field in cells (#413): click-focus, \
+                 Tab cycle, Esc to pane, change/submit; dock + overlay",
+            );
+        } else if ["Button", "TextView",
                    "Editor", "EditorState", "ScrollHandle",
                    "Scrollbar", "v_virtual_list",
                    "Popup", "HoverCard", "Popover",
