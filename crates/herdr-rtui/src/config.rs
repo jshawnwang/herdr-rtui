@@ -1695,6 +1695,19 @@ fn home_dir_from(get: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     PathBuf::default()
 }
 
+/// The user's home directory for mods (`herdr.home()`,
+/// upstream herdr.d.ts): $HOME / %USERPROFILE% (Termux
+/// $PREFIX derivation included), "/" when none is known —
+/// the same fallback upstream herdr-app uses, never "".
+pub fn user_home() -> PathBuf {
+    let home = home_dir_from(&|k| std::env::var(k).ok());
+    if home.as_os_str().is_empty() {
+        PathBuf::from("/")
+    } else {
+        home
+    }
+}
+
 fn config_base_from(get: &dyn Fn(&str) -> Option<String>) -> PathBuf {
     if let Some(p) = env_path_from(get, "XDG_CONFIG_HOME") {
         return p;
