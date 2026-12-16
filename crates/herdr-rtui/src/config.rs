@@ -47,7 +47,7 @@
 //! `sidebar_width`, `border_style`, `padding`, `show_tab_bar`,
 //! `show_status_bar`, `show_sidebar`, `auto_launch_hc`,
 //! `hc_path`, `icons`, `click_bar`, `space_color`,
-//! `space_fold`,
+//! `space_fold`, `stack_default`,
 //! `space_colors`, `hotkeys`
 //! enable/disable/remap). Unknown keys
 //! are ignored and reported, never fatal; malformed files are
@@ -232,9 +232,20 @@ pub enum Action {
     /// New terminal pane: spawn a shell terminal, select +
     /// focus it in the current tab (full terminal pane).
     NewTerminal,
-    /// New tab (legacy `prefix+c`, #97): spawn a shell
-    /// terminal in a new switchable tab and focus it.
+    /// New tab (#97): spawn a shell terminal in a new
+    /// switchable tab and focus it. Menu `+` / `≡` menu and
+    /// mod `tab.new` land here — always a real tab, even
+    /// while stacked (refs #427).
     NewTab,
+    /// `prefix+c` (refs #427): context key — stack on adds
+    /// a pane in the same tab (expanded+focused, after the
+    /// expanded pane), stack off opens a new tab (which
+    /// starts stacked). Only the key is context-dependent.
+    NewTabOrStackPane,
+    /// New pane in stack (refs #427): always a pane in the
+    /// same tab, expanded+focused after the expanded pane;
+    /// turns stack on if it was off. `≡` menu mouse path.
+    NewStackPane,
     /// Cycle tabs (legacy `prefix+n` / `prefix+p`, #97).
     TabNext,
     TabPrev,
@@ -415,6 +426,8 @@ impl Action {
             Action::LayoutSwitch(Some(n)) => format!("layout_switch:{n}"),
             Action::NewTerminal => "new_terminal".into(),
             Action::NewTab => "new_tab".into(),
+            Action::NewTabOrStackPane => "new_tab_or_stack_pane".into(),
+            Action::NewStackPane => "new_stack_pane".into(),
             Action::TabNext => "tab_next".into(),
             Action::TabPrev => "tab_prev".into(),
             Action::TabSelect(i) => format!("tab_select:{}", i + 1),
@@ -484,7 +497,11 @@ pub fn action_for_command(cmd: &str) -> Action {
             Some(_) => Action::Unsupported(cmd.into()),
         },
         "new_terminal" | "pane.new" | "terminal.new" => Action::NewTerminal,
+        // `tab.new` is always a real tab (refs #427): the
+        // context-dependent route is only the prefix+c key.
         "new_tab" | "tab.new" => Action::NewTab,
+        "new_tab_or_stack_pane" => Action::NewTabOrStackPane,
+        "new_stack_pane" | "pane.stack_new" => Action::NewStackPane,
         "tab_next" | "tab.next" => Action::TabNext,
         "tab_prev" | "tab.prev" => Action::TabPrev,
         "tab_select" | "tab.select" => arg
@@ -699,7 +716,10 @@ pub fn builtin_prefix_action(
         // prefix+q still wins (consulted before this), and
         // hotkeys off / remap / disable turn it off above.
         "q" if !chord.shift => Some(Action::Quit),
-        "c" if !chord.shift => Some(Action::NewTab),
+        // #427: prefix+c is context-dependent (stack on =
+        // pane in same tab, off = new tab); menu/mod
+        // `tab.new` stays a real tab via Action::NewTab.
+        "c" if !chord.shift => Some(Action::NewTabOrStackPane),
         // Hide/show the left sidebar (spaces/machines) with
         // the default mod too, not only legacy-hotkeys:
         // Ctrl+B b (prefix is ctrl+b by default).
@@ -1521,6 +1541,11 @@ pub struct Config {
     pub space_fold: SpaceFold,
     /// Which-key menu after prefix pause (rtui extension).
     pub which_key: bool,
+    /// Stack mode default for tabs at launch / new tabs
+    /// (rtui extension, refs #427). Default true; the
+    /// per-tab `prefix+Shift+s` toggle is session-only and
+    /// restart returns to this default.
+    pub stack_default: bool,
     /// Delay before which-key shows, ms (rtui extension).
     pub which_key_delay_ms: u64,
     /// Auto-launch hc on TUI startup when no socket answers
@@ -1615,6 +1640,7 @@ impl Default for Config {
             space_color: true,
             space_colors: BTreeMap::new(),
             which_key: true,
+            stack_default: true,
             which_key_delay_ms: 800,
             auto_launch_hc: true,
             hc_path: None,
@@ -1762,7 +1788,7 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
 const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
-    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "which_key_delay_ms", "main_split", "mod_sizes",
+    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "which_key_delay_ms", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "overlay_windows", "pinned_tabs",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
@@ -3257,6 +3283,13 @@ impl Config {
                     "which_key must be a boolean; falling back to true".into()),
             }
         }
+        if let Some(v) = settings.get("stack_default") {
+            match v.as_bool() {
+                Some(b) => self.stack_default = b,
+                None => self.report.errors.push(
+                    "stack_default must be a boolean; falling back to true".into()),
+            }
+        }
         if let Some(v) = settings.get("which_key_delay_ms") {
             match v.as_u64().filter(|d| *d <= 5000) {
                 Some(d) => self.which_key_delay_ms = d,
@@ -4059,7 +4092,7 @@ impl Config {
             self.layout_name.as_deref().unwrap_or("-")
         );
         let _ = writeln!(out, 
-            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} click_bar {} space_fold {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
+            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} click_bar {} space_fold {} stack_default {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
             self.border_style.name(),
             self.padding,
             self.show_tab_bar,
@@ -4068,6 +4101,7 @@ impl Config {
             self.icons.name(),
             self.click_bar.name(),
             self.space_fold.name(),
+            self.stack_default,
             if self.space_color { "auto" } else { "off" },
             self.sidebar_width,
             self.main_split,
@@ -4480,6 +4514,33 @@ mod tests {
         let cfg = Config::load(&over);
         assert_eq!(cfg.space_fold, SpaceFold::Manual);
         assert!(cfg.report.errors.iter().any(|e| e.contains("space_fold")));
+    }
+
+    #[test]
+    fn stack_default_config_opt_out_and_fallback() {
+        // #427: stack on by default, settings opt-out.
+        assert!(Config::default().stack_default);
+        let app = tmp("stackdefault-app");
+        let rtui = tmp("stackdefault-rtui");
+        write(&rtui.join("settings.json"), r#"{"stack_default":false}"#);
+        let over = Overrides {
+            app_home: Some(app.clone()),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        };
+        let cfg = Config::load(&over);
+        assert!(!cfg.stack_default);
+        assert!(!cfg.report.unknown.contains(&"stack_default".to_string()));
+        assert!(cfg.report_text().contains("stack_default false"));
+        // Invalid: reported, falls back to true.
+        write(&rtui.join("settings.json"), r#"{"stack_default":"off"}"#);
+        let cfg = Config::load(&over);
+        assert!(cfg.stack_default);
+        assert!(
+            cfg.report.errors.iter().any(|e| e.contains("stack_default")),
+            "{:?}",
+            cfg.report.errors
+        );
     }
 
     #[test]
@@ -5167,7 +5228,18 @@ mod tests {
     fn new_pane_actions_and_builtin_prefix() {
         // #78: action names + built-in prefix fallback.
         assert_eq!(action_for_command("new_terminal"), Action::NewTerminal);
+        // #427: mod `tab.new` is always a real tab; only
+        // the prefix+c key is context-dependent.
         assert_eq!(action_for_command("tab.new"), Action::NewTab);
+        assert_eq!(action_for_command("new_tab"), Action::NewTab);
+        assert_eq!(
+            action_for_command("new_tab_or_stack_pane"),
+            Action::NewTabOrStackPane
+        );
+        assert_eq!(
+            action_for_command("new_stack_pane"),
+            Action::NewStackPane
+        );
         assert_eq!(action_for_command("tab.next"), Action::TabNext);
         assert_eq!(action_for_command("tab_select:2"), Action::TabSelect(1));
         assert_eq!(action_for_command("pane.close"), Action::CloseTab);
@@ -5175,7 +5247,7 @@ mod tests {
         assert_eq!(action_for_command("pane.split_horizontal"), Action::SplitHorizontal);
         let none = std::collections::BTreeMap::new();
         for (spec, want) in [
-            ("prefix+c", Action::NewTab),
+            ("prefix+c", Action::NewTabOrStackPane),
             ("prefix+n", Action::TabNext),
             ("prefix+p", Action::TabPrev),
             ("prefix+2", Action::TabSelect(1)),
