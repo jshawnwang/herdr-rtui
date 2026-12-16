@@ -593,7 +593,7 @@ MOD_MARKERS = {
     "layout-report-issue": ["[ Report issue ]", "[ Copy diagnostics ]"],
     "layout-terminals": ["all of them", "selected terminal"],
     "legacy-hotkeys": ["prefix+q", "prefix+n", "no rtui equivalent"],
-    "report-issue": ["[ Report issue ]", "prefix+i"],
+    "report-issue": ["[ Report issue ]", "CLI: herdr-rtui --report-issue"],
 }
 
 
