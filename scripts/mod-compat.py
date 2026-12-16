@@ -1,0 +1,450 @@
+#!/usr/bin/env python3
+"""Mod compat inventory: upstream .d.ts surface vs rtui bindings.
+
+Subcommands:
+  update --upstream <herdr-app checkout>   refresh compat/upstream.json
+                                            (pinned commit, exports,
+                                            members, shipped-mod usage)
+  generate                                  write docs/mod-compat.md +
+                                            docs/mod-compat.zh-TW.md
+  check                                     CI gate: every upstream
+                                            export/member classified,
+                                            docs fresh, loader bindings
+                                            match classification claims
+  golden --upstream <checkout> --bin <herdr-rtui> [--hc <herdr-core>]
+                                            run shipped upstream mods
+                                            unmodified (check/snapshot,
+                                            real hc when --hc given),
+                                            write compat/golden.json
+
+Classification lives in compat/classification.json (hand-reviewed):
+  exports: {"<module>.<name>": {"class": ..., "note": ...}}
+  methods: {"<name>": "<class>"}   (fluent/interface member names)
+Classes: same / approximated / unsupported / untested.
+A new upstream export or method with no classification fails `check`.
+Only names/kinds are snapshotted from upstream (Apache-2.0); no
+upstream source is vendored.
+"""
+import argparse, collections, json, os, re, subprocess, sys, tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+COMPAT = os.path.join(ROOT, "compat")
+UPSTREAM_JSON = os.path.join(COMPAT, "upstream.json")
+CLASS_JSON = os.path.join(COMPAT, "classification.json")
+GOLDEN_JSON = os.path.join(COMPAT, "golden.json")
+CLASSES = ("same", "approximated", "unsupported", "untested")
+SEVERITY = {"unsupported": 10, "untested": 3, "approximated": 1, "same": 0}
+# JS builtin names whose call sites cannot be told apart from fluent
+# methods by mining; excluded from priority (still classified).
+BUILTIN_METHODS = {"map","filter","forEach","find","findIndex","some",
+  "every","reduce","slice","splice","join","split","trim","replace",
+  "replaceAll","includes","indexOf","startsWith","endsWith","toString",
+  "push","pop","shift","unshift","sort","reverse","keys","values",
+  "entries","then","catch","finally","test","match","get","set","has",
+  "delete","add","clear","log","warn","error","stringify","parse"}
+
+# ---------- upstream parsing ----------
+
+def module_blocks(text):
+    """Yield (module, body) for `declare module "x" { ... }`."""
+    for m in re.finditer(r'declare module "([^"]+)" \{', text):
+        i, depth, j = m.end(), 1, m.end()
+        while depth and j < len(text):
+            depth += (text[j] == "{") - (text[j] == "}")
+            j += 1
+        yield m.group(1), text[i:j - 1]
+
+EXPORT_RE = re.compile(
+    r"^(\s*)export (?:declare )?(?:abstract )?"
+    r"(function|interface|type|class|const|enum|namespace) (\w+)", re.M)
+MEMBER_RE = re.compile(r"^(\s+)(?:readonly )?(\w+)\s*[<?:(]")
+
+def parse_dts(module, text, member_indent):
+    """Exports + interface/class members (by indent, generated .d.ts
+    is uniformly formatted). Returns (exports, members)."""
+    exports, members, owner = [], [], None
+    for line in text.splitlines():
+        m = EXPORT_RE.match(line)
+        if m and len(m.group(1)) < member_indent:
+            kind, name = m.group(2), m.group(3)
+            exports.append({"module": module, "name": name, "kind": kind})
+            owner = name if kind in ("interface", "class") else None
+            continue
+        mm = MEMBER_RE.match(line)
+        if mm and len(mm.group(1)) == member_indent and owner:
+            members.append({"module": module, "owner": owner,
+                            "name": mm.group(2)})
+    return exports, members
+
+def parse_upstream(checkout):
+    exports, members = [], []
+    herdr = open(os.path.join(checkout, "api/herdr.d.ts")).read()
+    e, m = parse_dts("herdr", herdr, 2)
+    exports += e; members += m
+    kit = open(os.path.join(checkout, "api/gpui-kit.d.ts")).read()
+    for module, body in module_blocks(kit):
+        e, m = parse_dts(module, body, 4)
+        exports += e; members += m
+    # de-dupe (overloads / re-exports), keep first kind
+    seen, ex = set(), []
+    for e in exports:
+        k = (e["module"], e["name"])
+        if k not in seen:
+            seen.add(k); ex.append(e)
+    seen, me = set(), []
+    for m in members:
+        k = (m["module"], m["owner"], m["name"])
+        if k not in seen:
+            seen.add(k); me.append(m)
+    return ex, me
+
+def mine_usage(checkout):
+    """Call-site counts in shipped upstream mods (defaults/mods)."""
+    mods_dir = os.path.join(checkout, "defaults/mods")
+    imports, methods, mod_files = collections.Counter(), collections.Counter(), {}
+    for name in sorted(os.listdir(mods_dir)):
+        d = os.path.join(mods_dir, name)
+        if not os.path.isdir(d):
+            continue
+        files = [f for f in sorted(os.listdir(d)) if f.endswith(".js")]
+        mod_files[name] = files
+        for f in files:
+            src = open(os.path.join(d, f), errors="replace").read()
+            for imp in re.finditer(
+                    r'import\s*\{([^}]+)\}\s*from\s*"(herdr|gpui-kit|gpui-base|gpui|gpui-shell)"', src):
+                for part in imp.group(1).split(","):
+                    part = part.strip().split(" as ")[0].strip()
+                    if part:
+                        imports[f"{imp.group(2)}.{part}"] += 1
+            for call in re.finditer(r"\.(\w+)\s*\(", src):
+                methods[call.group(1)] += 1
+    return {"imports": dict(imports.most_common()),
+            "methods": dict(methods.most_common()),
+            "mods": mod_files}
+
+def cmd_update(args):
+    commit = subprocess.run(["git", "-C", args.upstream, "rev-parse", "HEAD"],
+                            capture_output=True, text=True).stdout.strip()
+    exports, members = parse_upstream(args.upstream)
+    data = {
+        "upstream": "herdrdev/herdr-app",
+        "commit": commit,
+        "license": "Apache-2.0 (names/kinds only; no source vendored)",
+        "exports": exports,
+        "members": [f"{m['module']}|{m['owner']}|{m['name']}"
+                    for m in members],
+        "usage": mine_usage(args.upstream),
+    }
+    os.makedirs(COMPAT, exist_ok=True)
+    with open(UPSTREAM_JSON, "w") as f:
+        json.dump(data, f, indent=1, sort_keys=False)
+        f.write("\n")
+    print(f"upstream {commit[:12]}: {len(exports)} exports, "
+          f"{len(members)} members, {len(data['usage']['mods'])} shipped mods")
+
+# ---------- rtui bindings ----------
+
+def loader_bindings():
+    src = open(os.path.join(
+        ROOT, "crates/ratatui-shell/src/loader.rs")).read()
+    def section(name):
+        m = re.search(r"const %s: &str = r#*\"(.*?)\n\"#;" % name, src, re.S)
+        return m.group(1) if m else ""
+    herdr_mod = re.findall(r"^export const (\w+)", section("HERDR_MODULE"), re.M)
+    builders = re.findall(r"^export const (\w+)", section("BUILDERS_MODULE"), re.M)
+    return {"herdr_module": sorted(set(herdr_mod)),
+            "builders_module": sorted(set(builders))}
+
+# ---------- classification / docs ----------
+
+def load_all():
+    up = json.load(open(UPSTREAM_JSON))
+    cls = json.load(open(CLASS_JSON))
+    golden = json.load(open(GOLDEN_JSON)) if os.path.exists(GOLDEN_JSON) else None
+    return up, cls, golden
+
+def classified(up, cls):
+    """Return (rows, errors). Row: item + class + note + usage."""
+    errors, rows = [], []
+    usage_i, usage_m = up["usage"]["imports"], up["usage"]["methods"]
+    for e in up["exports"]:
+        key = f"{e['module']}.{e['name']}"
+        c = cls["exports"].get(key)
+        if not c:
+            errors.append(f"unclassified export {key} ({e['kind']})")
+            continue
+        if c["class"] not in CLASSES:
+            errors.append(f"bad class for {key}: {c['class']}")
+        rows.append({**e, "key": key, "class": c["class"],
+                     "note": c.get("note", ""),
+                     "usage": usage_i.get(key, 0)})
+    known = {f"{e['module']}.{e['name']}" for e in up["exports"]}
+    for key in cls["exports"]:
+        if key not in known:
+            errors.append(f"stale classification for removed export {key}")
+    method_rows = {}
+    for raw in up["members"]:
+        module, owner, name = raw.split("|")
+        m = {"module": module, "owner": owner, "name": name}
+        c = cls["methods"].get(m["name"])
+        if not c:
+            errors.append(f"unclassified method {m['module']}.{m['owner']}.{m['name']}")
+            continue
+        r = method_rows.setdefault(m["name"], {
+            "name": m["name"], "class": c, "owners": set(),
+            "usage": usage_m.get(m["name"], 0)})
+        r["owners"].add(f"{m['module']}.{m['owner']}")
+    for name in cls["methods"]:
+        if name not in method_rows:
+            errors.append(f"stale classification for removed method {name}")
+    return rows, sorted(method_rows.values(), key=lambda r: r["name"]), errors
+
+def counts(rows):
+    c = collections.Counter(r["class"] for r in rows)
+    return {k: c.get(k, 0) for k in CLASSES}
+
+def priority(rows, methods):
+    items = [(r["usage"] * SEVERITY[r["class"]], r["key"], r["class"], r["usage"])
+             for r in rows if r["class"] != "same" and r["usage"]]
+    items += [(r["usage"] * SEVERITY[r["class"]], f".{r['name']}()",
+               r["class"], r["usage"])
+              for r in methods if r["class"] != "same" and r["usage"]
+              and r["name"] not in BUILTIN_METHODS]
+    return sorted(items, reverse=True)
+
+L = {
+ "en": dict(title="Mod compat inventory", gen="Generated by `scripts/mod-compat.py generate` — do not hand-edit. Classification is hand-reviewed in `compat/classification.json`; a new upstream export/method without a classification fails CI (`scripts/mod-compat.py check`).",
+   upstream="Upstream", exports="Exports", methods="Interface/fluent methods (by name)",
+   usage="shipped-mod usage", priority="Priority gaps (usage × severity)",
+   golden="Golden shipped mods (unmodified in rtui)", item="item", cls="class",
+   note="note", score="score", mod="mod", check="--check", snap="--snapshot",
+   real="real hc", same="same", approximated="approximated",
+   unsupported="unsupported", untested="untested",
+   classes="Classes: **same** = upstream shape/behaviour; **approximated** = works with documented cell/shape differences (incl. honest stubs); **unsupported** = throws/rejects/absent; **untested** = present or type-only, not yet verified against upstream.",
+   golden_note="Run with `scripts/mod-compat.py golden --upstream <herdr-app checkout> --bin <herdr-rtui> [--hc <herdr-core>]`. Check/snapshot use demo data; real-hc column is a live PTY run when recorded. herdr-app GUI is UNVERIFIED unless stated."),
+ "zh": dict(title="Mod 相容性清單", gen="由 `scripts/mod-compat.py generate` 產生 — 請勿手改。分類在 `compat/classification.json` 人工審核；upstream 新增 export/method 未分類會讓 CI 失敗（`scripts/mod-compat.py check`）。",
+   upstream="Upstream", exports="Exports", methods="Interface/fluent methods（依名稱）",
+   usage="shipped-mod 使用次數", priority="優先缺口（使用次數 × 嚴重度）",
+   golden="Golden shipped mods（未修改直接在 rtui 跑）", item="項目", cls="分類",
+   note="說明", score="分數", mod="mod", check="--check", snap="--snapshot",
+   real="real hc", same="same（相同）", approximated="approximated（近似）",
+   unsupported="unsupported（不支援）", untested="untested（未驗證）",
+   classes="分類：**same** = 與 upstream 形狀/行為相同；**approximated** = 可用但有文件化的 cell/形狀差異（含誠實 stub）；**unsupported** = throw/reject/不存在；**untested** = 存在或僅型別，尚未對 upstream 驗證。",
+   golden_note="以 `scripts/mod-compat.py golden --upstream <herdr-app checkout> --bin <herdr-rtui> [--hc <herdr-core>]` 執行。Check/snapshot 用 demo 資料；real-hc 欄為有記錄時的 live PTY 執行。herdr-app GUI 未註明即為 UNVERIFIED。"),
+}
+
+def render(lang, up, rows, methods, golden):
+    t = L[lang]
+    out = [f"# {t['title']}", "", t["gen"], "",
+           f"{t['upstream']}: `{up['upstream']}` @ `{up['commit'][:12]}` "
+           f"({up['license']}).", "", t["classes"], ""]
+    ec, mc = counts(rows), counts(methods)
+    out += [f"## {t['exports']} ({len(rows)})", "",
+            "| " + " | ".join(t[c] for c in CLASSES) + " |",
+            "|" + "---|" * 4,
+            "| " + " | ".join(str(ec[c]) for c in CLASSES) + " |", ""]
+    by_mod = collections.defaultdict(list)
+    for r in rows:
+        by_mod[r["module"]].append(r)
+    for module in sorted(by_mod):
+        out += [f"### `{module}`", "",
+                f"| {t['item']} | {t['cls']} | {t['usage']} | {t['note']} |",
+                "|---|---|---|---|"]
+        for r in sorted(by_mod[module], key=lambda r: r["name"]):
+            note = r["note"].replace("|", "\\|")
+            out.append(f"| `{r['name']}` ({r['kind']}) | {r['class']} | "
+                       f"{r['usage'] or ''} | {note} |")
+        out.append("")
+    out += [f"## {t['methods']} ({len(methods)})", "",
+            "| " + " | ".join(t[c] for c in CLASSES) + " |",
+            "|" + "---|" * 4,
+            "| " + " | ".join(str(mc[c]) for c in CLASSES) + " |", ""]
+    used = [r for r in methods if r["usage"]]
+    out += [f"| {t['item']} | {t['cls']} | {t['usage']} | owners |",
+            "|---|---|---|---|"]
+    for r in sorted(used, key=lambda r: -r["usage"]):
+        owners = ", ".join(sorted(r["owners"])[:3])
+        out.append(f"| `.{r['name']}()` | {r['class']} | {r['usage']} | {owners} |")
+    unused = [r for r in methods if not r["usage"]]
+    out += ["", f"Unused by shipped mods ({len(unused)}): " +
+            ", ".join(f"`{r['name']}`:{r['class']}" for r in unused), ""]
+    out += [f"## {t['priority']}", "",
+            f"| {t['score']} | {t['item']} | {t['cls']} | {t['usage']} |",
+            "|---|---|---|---|"]
+    for score, key, cls_, usage in priority(rows, methods)[:30]:
+        out.append(f"| {score} | `{key}` | {cls_} | {usage} |")
+    out.append("")
+    if golden:
+        out += [f"## {t['golden']}", "", t["golden_note"], "",
+                f"Binary: `{golden['binary']}`; upstream @ "
+                f"`{golden['upstream_commit'][:12]}`; real hc: "
+                f"{golden.get('real_hc') or 'not run'}.", "",
+                f"| {t['mod']} | {t['check']} | {t['snap']} | {t['real']} |",
+                "|---|---|---|---|"]
+        for name in sorted(golden["mods"]):
+            g = golden["mods"][name]
+            out.append(f"| {name} | {g['check']} | {g['snapshot']} | "
+                       f"{g.get('real_hc', '')} |")
+        out.append("")
+    return "\n".join(out) + "\n"
+
+def cmd_generate(_args):
+    up, cls, golden = load_all()
+    rows, methods, errors = classified(up, cls)
+    if errors:
+        print("\n".join(errors[:50])); return 1
+    for lang, path in (("en", "docs/mod-compat.md"),
+                       ("zh", "docs/mod-compat.zh-TW.md")):
+        with open(os.path.join(ROOT, path), "w") as f:
+            f.write(render(lang, up, rows, methods, golden))
+        print("wrote", path)
+    return 0
+
+def cmd_check(_args):
+    up, cls, golden = load_all()
+    rows, methods, errors = classified(up, cls)
+    # loader claims: herdr exports classified same/approximated must
+    # exist in the "herdr" module; unsupported must not claim same.
+    bindings = loader_bindings()
+    for r in rows:
+        if r["module"] == "herdr" and r["kind"] == "function":
+            present = r["name"] in bindings["herdr_module"]
+            if r["class"] in ("same", "approximated") and not present:
+                errors.append(f"{r['key']} classified {r['class']} but "
+                              "absent from loader HERDR_MODULE")
+            if r["class"] == "unsupported" and present:
+                pass  # explicit throwing stub is fine
+    for lang, path in (("en", "docs/mod-compat.md"),
+                       ("zh", "docs/mod-compat.zh-TW.md")):
+        want = render(lang, up, rows, methods, golden)
+        have = open(os.path.join(ROOT, path)).read() \
+            if os.path.exists(os.path.join(ROOT, path)) else ""
+        if have != want:
+            errors.append(f"{path} stale; run scripts/mod-compat.py generate")
+    if errors:
+        print("mod-compat check FAILED:")
+        print("\n".join(errors[:80]))
+        return 1
+    print(f"mod-compat check ok: {len(rows)} exports {counts(rows)}, "
+          f"{len(methods)} methods {counts(methods)}")
+    return 0
+
+# ---------- golden ----------
+
+def run_one(bin_path, mod_js, mode, env, timeout=30):
+    cmd = [bin_path, mode, "--no-config", "--mod", mod_js]
+    if mode in ("--check", "--snapshot"):
+        cmd.insert(2, "--demo")
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True,
+                           env=env, timeout=timeout)
+        tail = (p.stdout + p.stderr).strip().splitlines()
+        return f"rc{p.returncode}" + (f": {tail[-1][:100]}" if p.returncode and tail else "")
+    except subprocess.TimeoutExpired:
+        return "timeout"
+
+def cmd_golden(args):
+    commit = subprocess.run(["git", "-C", args.upstream, "rev-parse", "HEAD"],
+                            capture_output=True, text=True).stdout.strip()
+    version = subprocess.run([args.bin, "--version"], capture_output=True,
+                             text=True).stdout.strip()
+    mods_dir = os.path.join(args.upstream, "defaults/mods")
+    results = {}
+    with tempfile.TemporaryDirectory() as home:
+        env = dict(os.environ, HOME=home,
+                   XDG_CONFIG_HOME=os.path.join(home, "config"),
+                   XDG_STATE_HOME=os.path.join(home, "state"),
+                   XDG_RUNTIME_DIR=os.path.join(home, "run"))
+        os.makedirs(env["XDG_RUNTIME_DIR"], exist_ok=True)
+        for name in sorted(os.listdir(mods_dir)):
+            main = os.path.join(mods_dir, name, "main.js")
+            if not os.path.exists(main):
+                continue
+            results[name] = {
+                "check": run_one(args.bin, main, "--check", env),
+                "snapshot": run_one(args.bin, main, "--snapshot", env),
+            }
+            print(name, results[name])
+    data = {"binary": version, "upstream_commit": commit,
+            "real_hc": None, "mods": results}
+    if args.hc:
+        data["real_hc"] = golden_real_hc(args, results)
+    with open(GOLDEN_JSON, "w") as f:
+        json.dump(data, f, indent=1); f.write("\n")
+    print("wrote compat/golden.json")
+    return cmd_generate(args)
+
+def golden_real_hc(args, results):
+    """Live PTY run per mod against isolated real hc; records whether
+    the TUI stayed up with the mod pane (no crash) for ~3s each."""
+    import pty, select, time, fcntl, termios, struct
+    root = tempfile.mkdtemp(prefix="golden-hc-")
+    for d in ("home", "config", "state", "run", "bin"):
+        os.makedirs(os.path.join(root, d))
+    for n in ("herdr-core", "hc"):
+        os.symlink(os.path.abspath(args.hc), os.path.join(root, "bin", n))
+    env = dict(os.environ, HOME=f"{root}/home",
+               XDG_CONFIG_HOME=f"{root}/config",
+               XDG_STATE_HOME=f"{root}/state",
+               XDG_RUNTIME_DIR=f"{root}/run", HC_SESSION="golden",
+               PATH=f"{root}/bin:" + os.environ["PATH"],
+               TERM="xterm-256color")
+    env.pop("HC_SOCKET", None)
+    subprocess.run([args.hc, "run", "--bg", "--name", "shell", "sh"],
+                   env=env, capture_output=True, timeout=30)
+    mods_dir = os.path.join(args.upstream, "defaults/mods")
+    for name in sorted(results):
+        main = os.path.join(mods_dir, name, "main.js")
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ,
+                    struct.pack("HHHH", 40, 140, 0, 0))
+        p = subprocess.Popen([args.bin, "--mod", main], env=env,
+                             stdin=slave, stdout=slave, stderr=slave,
+                             close_fds=True)
+        os.close(slave)
+        buf, start = b"", time.time()
+        while time.time() - start < 3:
+            r, _, _ = select.select([master], [], [], 0.3)
+            if r:
+                try:
+                    data = os.read(master, 65536)
+                except OSError:
+                    break
+                if not data:
+                    break
+                buf += data
+            if p.poll() is not None:
+                break
+        alive = p.poll() is None
+        live = b"hc live" in buf or b"live" in buf.lower()
+        results[name]["real_hc"] = (
+            "alive+live" if alive and live else
+            "alive" if alive else f"exited rc{p.returncode}")
+        print(name, results[name]["real_hc"])
+        if alive:
+            try:
+                os.write(master, b"\x02q"); p.wait(timeout=5)
+            except Exception:
+                p.kill()
+        os.close(master)
+    subprocess.run([args.hc, "server", "stop"], env=env,
+                   capture_output=True, timeout=15)
+    return f"isolated session, {len(results)} mods, 3s PTY each"
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    u = sub.add_parser("update"); u.add_argument("--upstream", required=True)
+    sub.add_parser("generate")
+    sub.add_parser("check")
+    g = sub.add_parser("golden")
+    g.add_argument("--upstream", required=True)
+    g.add_argument("--bin", required=True)
+    g.add_argument("--hc")
+    args = ap.parse_args()
+    fn = {"update": cmd_update, "generate": cmd_generate,
+          "check": cmd_check, "golden": cmd_golden}[args.cmd]
+    sys.exit(fn(args) or 0)
+
+if __name__ == "__main__":
+    main()

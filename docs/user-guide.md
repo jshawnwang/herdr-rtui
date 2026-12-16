@@ -1335,6 +1335,8 @@ normal handling and never closes the window.
 
 Tested against the real thing: all 24 mods shipped in herdr-app's
 `defaults/mods/` load and snapshot in rtui — see
+[docs/mod-compat.md](mod-compat.md) (generated inventory +
+golden shipped mods); the 2026-12-11 matrix is historical in
 [docs/compat-test-report.md](compat-test-report.md).
 
 ## convert-mod: auditing a herdr-app mod

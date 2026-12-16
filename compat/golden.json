@@ -1,0 +1,127 @@
+{
+ "binary": "herdr-rtui 0.2.10",
+ "upstream_commit": "3b155aa71d8945d8fc3c5fbeb2be9ac711ce7885",
+ "real_hc": "isolated session, 24 mods, 3s PTY each",
+ "mods": {
+  "agents": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "changes": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "confirm": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "files": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "help": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "machine-add": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "menu": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "new-menu": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "pane": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "peek": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "picker": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "prompt": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "sheet-pane": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "sheet-side": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "sheet-tabs": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "spaces": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "tabs": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "terminals-bar": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "terminals-pane": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "toast": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "win98": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "workspace-chrome": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "workspace-status": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  },
+  "worktree": {
+   "check": "rc0",
+   "snapshot": "rc0",
+   "real_hc": "alive+live"
+  }
+ }
+}

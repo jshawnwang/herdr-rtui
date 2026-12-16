@@ -528,6 +528,8 @@ Tested against the real thing: all 24 mods shipped in
 herdr-app's `defaults/mods/` load and snapshot in rtui, and
 their converted outputs load too — matrix, top unsupported
 APIs, and gallery/layout notes in
+[docs/mod-compat.md](docs/mod-compat.md) (generated inventory +
+golden shipped mods); the 2026-12-11 matrix is historical in
 [docs/compat-test-report.md](docs/compat-test-report.md).
 
 ### Async mods
