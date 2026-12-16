@@ -4214,8 +4214,8 @@ use std::io::{BufReader, Write};
         use std::io::BufRead as _;
         use std::os::unix::fs::PermissionsExt;
         use std::os::unix::net::UnixListener;
-        let root = std::env::temp_dir()
-            .join(format!("rtui-debug-other-{}", std::process::id()));
+        // Short /tmp path: macOS temp_dir + state path exceeds SUN_LEN (104).
+        let root = std::path::PathBuf::from(format!("/tmp/rtui-dbg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let state = root.join("state/herdr-core/other");
         std::fs::create_dir_all(&state).unwrap();
