@@ -504,7 +504,9 @@ runtime 對它們是 no-op。試 `mods/example-convert/input.js`
 用真東西測過：herdr-app `defaults/mods/` 隨附的全部 24 個
 mods 都能在 rtui 載入並 snapshot，轉換後輸出也能載入——
 矩陣、主要不支援 APIs 與畫廊／版面說明在
-[docs/compat-test-report.md](docs/compat-test-report.md)。
+[docs/mod-compat.zh-TW.md](docs/mod-compat.zh-TW.md)（產生的清單 +
+golden shipped mods）；2026-12-11 矩陣為歷史紀錄，見
+[docs/compat-test-report.md](docs/compat-test-report.md)（英文）。
 
 ### Async mods
 
