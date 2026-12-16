@@ -271,6 +271,8 @@ const APPROX_METHODS: &[(&str, &str)] = &[
     ("disabled", "dim when disabled"),
     ("accessibility_label", "ignored; no a11y tree in cells"),
     ("role", "ignored; no a11y tree in cells"),
+    ("rounded", "╭╮╰╯ border corners; borderless unchanged"),
+    ("opacity", "fg blend toward bg/backdrop, dim fallback"),
 ];
 /// Methods with no cell equivalent. Removed/commented in output.
 const UNSUPPORTED_METHODS: &[(&str, &str)] = &[
@@ -286,7 +288,6 @@ const UNSUPPORTED_METHODS: &[(&str, &str)] = &[
     ("on_hover", "no hover events in cells"),
     ("tooltip", "no tooltips in cells; put text inline"),
     ("cursor_pointer", "terminal cursor is not styled"),
-    ("rounded", "square cells; no corner radius"),
     ("shadow", "no shadows in cells"),
     ("shadow_sm", "no shadows in cells"),
     ("shadow_md", "no shadows in cells"),
@@ -294,7 +295,6 @@ const UNSUPPORTED_METHODS: &[(&str, &str)] = &[
     ("absolute", "no absolute positioning; use flex layout"),
     ("relative", "no relative positioning; use flex layout"),
     ("inset_0", "no absolute positioning; use flex layout"),
-    ("opacity", "no opacity in cells; use dim"),
     ("track_focus", "host owns focus"),
     ("tab_index", "host owns focus order"),
 ];
@@ -909,6 +909,9 @@ fn approx_note(method: &str) -> Option<&'static str> {
     if let Some((_, note)) = APPROX_METHODS.iter().find(|(n, _)| *n == method) {
         return Some(note);
     }
+    if method.starts_with("rounded_") {
+        return Some("╭╮╰╯ border corners; borderless unchanged");
+    }
     // Tailwind-suffix forms: gap_2, p_4, px_6, w_full, text_lg...
     if let Some((base, suffix)) = method.rsplit_once('_') {
         if APPROX_METHODS.iter().any(|(n, _)| *n == base)
@@ -926,7 +929,7 @@ fn unsupported_note(method: &str) -> Option<&'static str> {
     if let Some((_, note)) = UNSUPPORTED_METHODS.iter().find(|(n, _)| *n == method) {
         return Some(note);
     }
-    for prefix in ["rounded", "shadow", "cursor_", "inset", "z_"] {
+    for prefix in ["shadow", "cursor_", "inset", "z_"] {
         if method.starts_with(prefix) {
             return Some("no cell equivalent; removed");
         }
@@ -2032,7 +2035,7 @@ export default class M extends View {\n\
         assert!(r.count(Category::Supported) > 0, "{}", r.render_text("f"));
         assert!(r.count(Category::Converted) >= 2, "gpui imports");
         assert!(r.count(Category::Approximated) > 0, "styles/agents");
-        assert!(r.count(Category::NotSupported) >= 3, "hover/rounded/cursor");
+        assert!(r.count(Category::NotSupported) >= 2, "hover/cursor");
         let text = r.render_text("fixture.js");
         for heading in ["Supported", "Converted", "Approximated", "Not supported"] {
             assert!(text.contains(heading), "{text}");
@@ -2050,7 +2053,8 @@ export default class M extends View {\n\
         assert!(!conv.output.contains("gpui-kit"), "{}", conv.output);
         assert!(conv.output.contains("TODO(convert-mod)"), "{}", conv.output);
         // Unsupported statements commented, not silently dropped.
-        assert!(conv.output.contains("TODO(convert-mod): .rounded()"), "{}", conv.output);
+        assert!(conv.output.contains(".rounded(6)"), "rounded kept approximated: {}", conv.output);
+        assert!(conv.output.contains("TODO(convert-mod): .hover()"), "{}", conv.output);
         // exec is Approximated since #353: the call survives
         // conversion unmarked (live TUI runs it; demo rejects).
         assert!(conv.output.contains("await exec(\"ls\", []);"), "{}", conv.output);
@@ -2149,7 +2153,8 @@ export default class M extends View {\n\
         assert!(conv.output.contains(".on_click(() => {}).child(\"Esc\");"),
             "{}", conv.output);
         // Removed code is preserved inside the TODO comment.
-        assert!(conv.output.contains("TODO(convert-mod): .rounded() removed (not supported): .rounded(5)"),
+        assert!(conv.output.contains(".rounded(5)"), "rounded kept: {}", conv.output);
+        assert!(conv.output.contains("TODO(convert-mod): .hover()"),
             "{}", conv.output);
         assert!(conv.output.contains("(void 0 /* TODO(convert-mod): run()"),
             "{}", conv.output);
@@ -2222,11 +2227,10 @@ export default class M extends View {\n\
         assert!(conv.output.contains("tail .hover()"), "{}", conv.output);
         assert!(conv.output.contains("/\"\\.hover\\(\\)/"), "{}", conv.output);
         // Code inside ${} is converted.
-        assert!(conv.output.contains("TODO(convert-mod): .rounded()"),
-            "{}", conv.output);
+        assert!(conv.output.contains(".rounded(6)"), "{}", conv.output);
         assert!(conv.output.contains(".child(\"in expr\")"), "{}", conv.output);
-        // Only the real .rounded() is unsupported.
-        assert_eq!(conv.report.count(Category::NotSupported), 1,
+        // .rounded() is approximated now; nothing unsupported.
+        assert_eq!(conv.report.count(Category::NotSupported), 0,
             "{}", conv.report.render_text("lex.js"));
     }
 
