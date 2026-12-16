@@ -87,8 +87,8 @@ shortcut, quit is menu-only, `"click_bar": "compact"|"off"` or
 `--click-bar` trims/removes them, compact is automatic under
 80 columns), a default **Report issue** button in the tab bar
 (`report` below 100 columns; plus
-`Ctrl+B i` and `--report-issue` diagnostics + prefilled issue
-URL, no mod to load), and 36 bundled mods (35 runnable + the converter fixture; start
+`--report-issue` diagnostics + prefilled issue URL, no mod
+to load), and 36 bundled mods (35 runnable + the converter fixture; start
 from the tiny `example-button` / `example-toggle` /
 `example-progress`), each snapshotted in CI, previewed in the
 gallery, and labelled there and in `mods/README.md` for

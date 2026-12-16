@@ -9,6 +9,9 @@
 - Which-key hint default delay 300 ms -> 800 ms trial (refs #382): the hint felt too direct at 300 ms and duplicates `prefix+?` help, so the default pause is longer while the feature stays default-on; explicit `which_key_delay_ms` (0..=5000) and `which_key: false` are unchanged, keys are never delayed, and the event loop now wakes at the hint deadline instead of up to ~250 ms late.
 - Compact status bar + glyph brand (refs #385): the tab bar brand is glyph-only `>_ ` (3 cells) while tabs exist — the `>_ herdr-rtui` wordmark shows only in the no-tab state — and the status bar drops its padding (pill background separates, `·`/`│` carry no spaces, count reads `│3 terms`, reloads read `↻0` / ascii `reload:0`, chrome icons adjacent `≡?r◆◀ CM` with one gap before CM). No config toggle: compact replaces the default, freed cells (9/16/16 at 60/80/100 cols in preview measurement, plus 10 from the brand) go to the detail segment and tabs. Draw, tab click regions, icon reserve and badge layout share `brand_width`/`status_icon_span` so nothing slides under.
 
+### Removed
+- Default `prefix+i` (`Ctrl+B i`) report-issue hotkey (refs #386): the always-visible **[ Report issue ]** tab-bar button, the menu item, and `--report-issue` already cover it, and a single common letter after the prefix was easy to hit by accident. The `report_issue` host action stays, so anyone who wants the key can bind it themselves in `keys.json` / hotkey remap.
+
 ## 0.2.10 — 2026-12-16
 
 ### Added
