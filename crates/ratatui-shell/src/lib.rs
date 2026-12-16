@@ -126,6 +126,13 @@ pub struct UiNode {
     /// `input` node: cursor position in chars (not bytes/cells).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<usize>,
+    /// `textarea` node: fixed visible rows (auto-grow already
+    /// resolved in JS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_rows: Option<u16>,
+    /// `textarea` node: soft-wrap long lines (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soft_wrap: Option<bool>,
 }
 
 /// One shape in a `canvas` node (rtui extension, not a GPUI API;
@@ -469,6 +476,8 @@ impl UiNode {
             input_id: None,
             placeholder: None,
             cursor: None,
+            input_rows: None,
+            soft_wrap: None,
         }
     }
     fn container(kind: &str, children: Vec<UiNode>) -> Self {
@@ -498,6 +507,8 @@ impl UiNode {
             input_id: None,
             placeholder: None,
             cursor: None,
+            input_rows: None,
+            soft_wrap: None,
         }
     }
     pub fn title(mut self, t: impl Into<String>) -> Self {
@@ -544,7 +555,7 @@ impl UiNode {
         let mut out = Vec::new();
         let mut stack = vec![self];
         while let Some(node) = stack.pop() {
-            if node.kind == "input" {
+            if node.kind == "input" || node.kind == "textarea" {
                 if let Some(id) = &node.input_id {
                     if !out.contains(id) {
                         out.push(id.clone());
@@ -560,10 +571,25 @@ impl UiNode {
     pub fn focused_input_id(&self) -> Option<String> {
         let mut stack = vec![self];
         while let Some(node) = stack.pop() {
-            if node.kind == "input" && node.focused {
+            if (node.kind == "input" || node.kind == "textarea") && node.focused {
                 if let Some(id) = &node.input_id {
                     return Some(id.clone());
                 }
+            }
+            stack.extend(node.children.iter().rev());
+        }
+        None
+    }
+
+    /// Kind (`input`/`textarea`) of the focused field, if any.
+    pub fn focused_input_kind(&self) -> Option<&str> {
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            if (node.kind == "input" || node.kind == "textarea")
+                && node.focused
+                && node.input_id.is_some()
+            {
+                return Some(&node.kind);
             }
             stack.extend(node.children.iter().rev());
         }

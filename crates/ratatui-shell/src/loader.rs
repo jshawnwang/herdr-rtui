@@ -834,6 +834,15 @@ if (typeof globalThis.localStorage === "undefined") {
     .replace(/\r\n|\r|\n|\t/g, " ")
     .replace(/[\u0000-\u001f\u007f]/g, "")
     .slice(0, 16384);
+  // Textarea keeps newlines (paste too); tabs fold to two
+  // spaces so cursor cells stay 1:1 with chars.
+  const textareaClean = (v) => String(v ?? "")
+    .replace(/\r\n|\r/g, "\n")
+    .replace(/\t/g, "  ")
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "")
+    .slice(0, 16384);
+  const cleanFor = (rec, v) =>
+    rec.multiline ? textareaClean(v) : inputClean(v);
   // herdr-app handler shape (vendor herdr-shell
   // dispatch_input_event): handler(payload, cx); payload is
   // {} for change/focus/blur and {secondary, shift} for
@@ -872,11 +881,20 @@ if (typeof globalThis.localStorage === "undefined") {
     return changed;
   };
   globalThis.__rtui_input_focus = inputFocus;
-  globalThis.InputState = {
-    new: (opts = {}) => {
+  // One factory for Input + Textarea: same registry (focus
+  // is exclusive across both), same upstream handler shape.
+  // Textarea adds rows/soft-wrap/auto-grow (upstream
+  // set_rows/set_soft_wrap/set_auto_grow) and multiline
+  // editing in __rtui_input.
+  const makeTextState = (multiline) => (opts = {}) => {
       const rec = {
         id: "input-" + (++globalThis.__rtui_input_seq),
-        value: inputClean(opts.value ?? ""),
+        multiline,
+        rows: Math.max(1, Math.min(20,
+          Number(opts.rows) || 4)),
+        soft_wrap: true,
+        auto_grow: null,
+        value: "",
         cursor: 0,
         placeholder: String(opts.placeholder ?? ""),
         handlers: { change: [], submit: [], focus: [],
@@ -884,14 +902,15 @@ if (typeof globalThis.localStorage === "undefined") {
         focused: false,
         masked: false,
       };
+      rec.value = cleanFor(rec, opts.value ?? "");
       rec.cursor = [...rec.value].length;
       globalThis.__rtui_inputs.set(rec.id, rec);
       if (opts.autofocus) inputFocus(rec, true);
-      return stateProxy({
+      const api = {
         placeholder: rec.placeholder,
         value: () => rec.value,
         set_value: (v) => {
-          rec.value = inputClean(v);
+          rec.value = cleanFor(rec, v);
           rec.cursor = [...rec.value].length;
           globalThis.__rtui_dirty = true;
         },
@@ -924,7 +943,7 @@ if (typeof globalThis.localStorage === "undefined") {
         tokens: () => [],
         replace: (t) => {
           const chars = [...rec.value];
-          const clean = [...inputClean(t)];
+          const clean = [...cleanFor(rec, t)];
           chars.splice(rec.cursor, 0, ...clean);
           rec.value = chars.slice(0, 16384).join("");
           rec.cursor += clean.length;
@@ -949,9 +968,29 @@ if (typeof globalThis.localStorage === "undefined") {
         },
         __rtui_input_id: rec.id,
         __rtui_handlers: rec.handlers,
+      };
+      if (multiline) Object.assign(api, {
+        set_rows: (rows) => {
+          rec.rows = Math.max(1, Math.min(20,
+            Number(rows) || rec.rows));
+          globalThis.__rtui_dirty = true;
+        },
+        set_soft_wrap: (wrap) => {
+          rec.soft_wrap = Boolean(wrap);
+          globalThis.__rtui_dirty = true;
+        },
+        set_auto_grow: (min_rows, max_rows) => {
+          rec.auto_grow = [
+            Math.max(1, Number(min_rows) || 1),
+            Math.max(1, Math.min(20, Number(max_rows) || 20)),
+          ];
+          globalThis.__rtui_dirty = true;
+        },
       });
-    },
+      return stateProxy(api);
   };
+  globalThis.InputState = { new: makeTextState(false) };
+  globalThis.TextareaState = { new: makeTextState(true) };
   globalThis.Input = {
     new: (state) => {
       const rec = state && state.__rtui_input_id
@@ -962,14 +1001,23 @@ if (typeof globalThis.localStorage === "undefined") {
         if (!v) node.dim = true;
         return node;
       }
+      const lines = rec.value.split("\n").length;
+      const rows = rec.multiline
+        ? (rec.auto_grow
+            ? Math.max(rec.auto_grow[0],
+                Math.min(rec.auto_grow[1], lines))
+            : rec.rows)
+        : 1;
       return fluent({
-        type: "input",
-        text: rec.masked
+        type: rec.multiline ? "textarea" : "input",
+        text: rec.masked && !rec.multiline
           ? "\u2022".repeat([...rec.value].length) : rec.value,
         placeholder: rec.placeholder,
         input_id: rec.id,
         cursor: rec.cursor,
         focused: rec.focused,
+        input_rows: rows,
+        soft_wrap: rec.soft_wrap,
         children: [],
       });
     },
@@ -1013,7 +1061,6 @@ if (typeof globalThis.localStorage === "undefined") {
   globalThis.Popup = overlay;
   globalThis.HoverCard = overlay;
   globalThis.Popover = overlay;
-  globalThis.TextareaState = globalThis.InputState;
   globalThis.Textarea = globalThis.Input;
   globalThis.VirtualListScrollHandle = globalThis.ScrollHandle;
   globalThis.SliderState = {
@@ -2052,9 +2099,12 @@ globalThis.__rtui_hotkeys_json = () => {
         case "blur": globalThis.__rtui_input_focus(rec, false); break;
         case "insert":
         case "paste": {
-          const clean = [...String(text ?? "")
-            .replace(/\r\n|\r|\n|\t/g, " ")
-            .replace(/[\u0000-\u001f\u007f]/g, "")]
+          const clean = [...(rec.multiline
+            ? String(text ?? "").replace(/\r\n|\r/g, "\n")
+                .replace(/\t/g, "  ")
+                .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "")
+            : String(text ?? "").replace(/\r\n|\r|\n|\t/g, " ")
+                .replace(/[\u0000-\u001f\u007f]/g, ""))]
             .slice(0, 16384);
           if (clean.length) {
             chars.splice(rec.cursor, 0, ...clean);
@@ -2077,13 +2127,69 @@ globalThis.__rtui_hotkeys_json = () => {
         case "left": rec.cursor = Math.max(0, rec.cursor - 1); break;
         case "right":
           rec.cursor = Math.min(chars.length, rec.cursor + 1); break;
-        case "home": rec.cursor = 0; break;
-        case "end": rec.cursor = chars.length; break;
-        case "kill_line": if (chars.length) setChars([], 0); break;
-        case "kill_to_end":
-          if (rec.cursor < chars.length)
-            setChars(chars.slice(0, rec.cursor), rec.cursor);
+        case "newline":
+          if (rec.multiline) {
+            chars.splice(rec.cursor, 0, "\n");
+            setChars(chars.slice(0, 16384), rec.cursor + 1);
+          }
           break;
+        case "up":
+        case "down": {
+          if (!rec.multiline) break;
+          // Logical-line movement, same column (soft-wrap
+          // visual rows are render-only; documented).
+          const before = chars.slice(0, rec.cursor);
+          const lineStart = before.lastIndexOf("\n") + 1;
+          const col = rec.cursor - lineStart;
+          if (op === "up") {
+            if (lineStart === 0) { rec.cursor = 0; break; }
+            const prevEnd = lineStart - 1;
+            const prevStart =
+              chars.slice(0, prevEnd).lastIndexOf("\n") + 1;
+            rec.cursor = Math.min(prevStart + col, prevEnd);
+          } else {
+            const nl = chars.indexOf("\n", rec.cursor);
+            if (nl < 0) { rec.cursor = chars.length; break; }
+            const nextStart = nl + 1;
+            let nextEnd = chars.indexOf("\n", nextStart);
+            if (nextEnd < 0) nextEnd = chars.length;
+            rec.cursor = Math.min(nextStart + col, nextEnd);
+          }
+          break;
+        }
+        case "home":
+          rec.cursor = rec.multiline
+            ? chars.slice(0, rec.cursor).lastIndexOf("\n") + 1
+            : 0;
+          break;
+        case "end": {
+          if (!rec.multiline) { rec.cursor = chars.length; break; }
+          const nl = chars.indexOf("\n", rec.cursor);
+          rec.cursor = nl < 0 ? chars.length : nl;
+          break;
+        }
+        case "kill_line": {
+          if (!rec.multiline) {
+            if (chars.length) setChars([], 0);
+            break;
+          }
+          const start =
+            chars.slice(0, rec.cursor).lastIndexOf("\n") + 1;
+          if (start < rec.cursor)
+            setChars(chars.slice(0, start)
+              .concat(chars.slice(rec.cursor)), start);
+          break;
+        }
+        case "kill_to_end": {
+          const end = rec.multiline
+            ? (() => { const nl = chars.indexOf("\n", rec.cursor);
+                       return nl < 0 ? chars.length : nl; })()
+            : chars.length;
+          if (rec.cursor < end)
+            setChars(chars.slice(0, rec.cursor)
+              .concat(chars.slice(end)), rec.cursor);
+          break;
+        }
         case "delete_word": {
           let start = rec.cursor;
           while (start > 0 && /\s/.test(chars[start - 1])) start--;
@@ -6020,6 +6126,60 @@ export default class M extends View {
         assert!(log.contains("|b|"), "blur event on switch: {log}");
         assert!(log.contains("n:x"), "{log}");
         assert!(!w.input("input-999", "focus", ""), "unknown id no-op");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn mod_textarea_multiline_edit_submit() {
+        // Slice 2: Enter newline op, paste keeps newlines,
+        // up/down logical lines, line home/end/kill, submit
+        // payload, rows/auto-grow node fields.
+        let dir = temp_dir("textarea");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, r#"
+import { View, div } from "gpui-kit";
+import { v_flex, Textarea, TextareaState } from "gpui-base";
+export default class M extends View {
+  init(props, cx) {
+    this.t = TextareaState.new({ placeholder: "msg", rows: 3 });
+    this.log = [];
+    this.t.on("change", (_e, cx) => { this.log.push("c"); cx.notify(); });
+    this.t.on("submit", (e, cx) => { this.log.push("s:" + JSON.stringify(this.t.value())); cx.notify(); });
+  }
+  render(cx) {
+    return v_flex()
+      .child(Textarea.new(this.t))
+      .child(div().child("log=" + this.log.join("|")));
+  }
+}
+"#).unwrap();
+        let mut w = ModWatcher::new(p).unwrap();
+        let field = &w.node.children[0];
+        assert_eq!(field.kind, "textarea");
+        assert_eq!(field.input_rows, Some(3));
+        assert_eq!(field.placeholder.as_deref(), Some("msg"));
+        assert!(!field.focused, "no focus steal on open");
+        let id = field.input_id.clone().unwrap();
+        assert!(w.input(&id, "focus", ""));
+        for c in ["h", "i"] { assert!(w.input(&id, "insert", c)); }
+        assert!(w.input(&id, "newline", ""));
+        assert!(w.input(&id, "paste", "a\r\nb\tc"));
+        assert_eq!(w.node.children[0].text.as_deref(),
+            Some("hi\na\nb  c"));
+        // Cursor at end; up keeps column on previous line.
+        assert!(w.input(&id, "up", ""));
+        assert!(w.input(&id, "insert", "X"));
+        assert_eq!(w.node.children[0].text.as_deref(),
+            Some("hi\naX\nb  c"));
+        assert!(w.input(&id, "down", ""));
+        assert!(w.input(&id, "home", ""));
+        assert!(w.input(&id, "kill_to_end", ""));
+        assert_eq!(w.node.children[0].text.as_deref(),
+            Some("hi\naX\n"));
+        assert!(w.input(&id, "submit", ""));
+        let log = w.node.children[1].children[0].text.clone().unwrap();
+        assert!(log.contains("s:\"hi\\naX\\n\""), "{log}");
         std::fs::remove_dir_all(&dir).ok();
     }
 

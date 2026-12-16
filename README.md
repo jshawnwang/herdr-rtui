@@ -93,7 +93,9 @@ from the tiny `example-button` / `example-toggle` /
 gallery, and labelled there and in `mods/README.md` for
 herdr-app support (yes = code-compatible, GUI unverified;
 partial = herdr-cm only; no = rtui-only). Mod text fields
-are real: `InputState`/`Input` type with explicit focus
+are real: `InputState`/`Input` (single-line) and
+`TextareaState`/`Textarea` (multiline, Enter = newline,
+Ctrl+Enter submits) type with explicit focus
 (click or opt-in `autofocus`, Tab cycles, Esc back to the
 pane, prefix never trapped), herdr-app handler shape
 (`change`/`submit`/`focus`/`blur`, value via

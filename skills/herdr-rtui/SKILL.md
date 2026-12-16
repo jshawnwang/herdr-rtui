@@ -186,12 +186,14 @@ export default v_flex([text(source()), table([["terminal","detail"],
   in herdr-app), or no (rtui-only:
   ratatui-shell / rtui host bindings). Smallest starts:
   `example-button`, `example-toggle`, `example-progress`,
-  `example-input` (real `InputState` typing, herdr-app
-  handler shape `on("change"/"submit"/"focus"/"blur",
-  (payload, cx))` + `state.value()`; click-focus, Tab
-  cycle, Esc to pane, overlay fields type too; additive
-  rtui extensions: `autofocus` opt, `payload.value`;
-  refs #413). Verify any mod
+  `example-input` (real `InputState` + `TextareaState`
+  typing — Textarea Enter=newline, Ctrl+Enter/Alt+Enter
+  submit, rows/soft-wrap/auto-grow, paste keeps newlines;
+  herdr-app handler shape `on("change"/"submit"/"focus"/
+  "blur", (payload, cx))` + `state.value()`; click-focus,
+  Tab cycle, Esc to pane, overlay fields type too;
+  additive rtui extensions: `autofocus` opt,
+  `payload.value`; refs #413). Verify any mod
   with `herdr-rtui --check --demo --no-config --mod <path>`.
 
 ## herdr-app compat + convert-mod

@@ -1609,11 +1609,18 @@ pub(crate) fn convert(src: &str, input_name: &str) -> Conversion {
                 "real single-line field in cells (#413): click-focus, \
                  Tab cycle, Esc to pane, change/submit; dock + overlay",
             );
+        } else if ["Textarea", "TextareaState"].contains(&method) {
+            report.add(
+                Category::Approximated,
+                method,
+                line_no,
+                "real multiline field in cells: Enter newline, \
+                 Ctrl+Enter submit, rows/soft-wrap; dock + overlay",
+            );
         } else if ["Button", "TextView",
                    "Editor", "EditorState", "ScrollHandle",
                    "Scrollbar", "v_virtual_list",
                    "Popup", "HoverCard", "Popover",
-                   "Textarea", "TextareaState",
                    "VirtualListScrollHandle", "Slider",
                    "SliderState", "SliderTrack", "SliderThumb",
                    "SliderIndicator", "Select", "NumberInput"]
