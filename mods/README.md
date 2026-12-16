@@ -2,7 +2,7 @@
 
 Small, runnable mods showing one idea each, plus six layout
 presets (`layout-*`, paired with `layouts/<name>.json`).
-36 mods in all (35 runnable + the `example-convert` fixture).
+37 mods in all (36 runnable + the `example-convert` fixture).
 
 The **herdr-app** column says whether the mod, as written,
 also installs in herdr-app (copy the directory to
@@ -61,7 +61,8 @@ Edit a mod file while herdr-rtui runs and it hot-reloads.
 | [example-layout](example-layout/mod.js) | Layout: flex weights, columns, titled panels, table + lists | no (rtui-only) | `--mod mods/example-layout/mod.js` |
 | [example-flowchart](example-flowchart/mod.js) | Flowchart in cells: decision diamond, needs-you loop, live `agents()` counts, clickable nodes + detail, release pipeline | no (rtui-only) | `--mod mods/example-flowchart/mod.js` |
 | [example-counter](example-counter/mod.js) | `View` class click counter: `.on_click`, `cx.notify()` | yes\* | `--mod mods/example-counter/mod.js` |
-| [example-button](example-button/mod.js) | The smallest clickable mod: one `Button`, `.on_click`, `cx.notify()` (click-only; no keystrokes into JS yet) | yes\* | `--mod mods/example-button/mod.js` |
+| [example-button](example-button/mod.js) | The smallest clickable mod: one `Button`, `.on_click`, `cx.notify()` (click-only; for typing see `example-input`) | yes\* | `--mod mods/example-button/mod.js` |
+| [example-input](example-input/mod.js) | Real single-line text fields: `InputState`/`Input`, click-to-focus (opening never steals pane typing), Tab/Shift+Tab cycle, Esc back to pane, `change` per edit, `submit` on Enter — upstream herdr-app shape only (`(payload, cx)` handlers, `state.value()`; no rtui `autofocus`/`payload.value` extensions used) | yes\* | `--mod mods/example-input/mod.js` |
 | [example-toggle](example-toggle/mod.js) | On/off switch from a `Button`: boolean state, label + color follow it | yes\* | `--mod mods/example-toggle/mod.js` |
 | [example-badge](example-badge/mod.js) | Status-bar badge: `setBadge(text)` cycles ○ -> ● -> ! -> cleared via click or `prefix+.` hotkey; clicking the badge focuses the mod, hover names mod + badge + hotkey (refs #355) | no (rtui-only) | `--mod mods/example-badge/mod.js` |
 | [example-progress](example-progress/mod.js) | Timer-driven progress bar: `setInterval` + `cx.notify()`, Pause/Reset buttons | yes\* | `--mod mods/example-progress/mod.js` |
