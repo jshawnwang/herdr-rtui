@@ -350,7 +350,9 @@ def check_frame_nonsense(snap, label):
     # the bar, and the old fake terminals/mods/layouts
     # labels must be gone. (herdr-app has tabs; we must too.)
     bar = lines[0] if lines else ""
-    if re.search(r"╭ 1 \S+×╮ \+", bar) and "layouts" not in bar:
+    # Variant 2 (#409): main unnumbered anchored right
+    # beside the marker, pins numbered left, + after them.
+    if re.search(r"╭ (?:\d+ )?\S+×╮", bar) and " + " in bar and "layouts" not in bar:
         report("PASS", f"frame/real-tabs[{label}]",
                "numbered switchable tab in bar, no label tabs")
     else:
@@ -426,7 +428,8 @@ def check_frame_nonsense(snap, label):
     status_row = lines[-1] if lines else ""
     chrome_ok = (
         title_row.rstrip().endswith("\u25a4\u2500|\u2500-\u2500\u2197\u2500\u00d7")
-        and "\u00d7\u256e +" in (lines[0] if lines else "")
+        and "\u00d7\u256e" in (lines[0] if lines else "")
+        and " + " in (lines[0] if lines else "")
         and "\u2261?r\u25c6\u25c0 CM" in status_row
         and "[ Report" not in snap and "[report]" not in snap
     )

@@ -573,8 +573,8 @@ hc 沒有列出 machine 時會合成 local machine，
 同名 space 在兩台 machine 上是兩個 space。點擊 `▾`/`▸` 標記
 （或在 Sidebar focus 按 `h`/`l`）摺疊／展開 machine 或
 space——其列隱藏、數量仍顯示、裡面有 pane 需要你時標記變
-琥珀色——點擊名稱選取／切換，再點目前的則摺疊它。`m` 選取
-machine，`f` 把其他 machine 摺疊來聚焦它。滑鼠滾輪在側邊欄
+琥珀色——點擊名稱選取／切換，再點目前的則摺疊它。`m` 切換 machine（`j`/`k` 選它的 pane、`Enter` 聚焦；
+`Alt+Shift+1..9` 直接切），`f` 把其他 machine 摺疊來聚焦它。滑鼠滾輪在側邊欄
 上可捲動過長的清單（標題顯示 `↑`/`↓`）；settings.json 的
 `"space_fold": "accordion"` 只保持目前 space 展開（預設
 `"manual"`；摺疊狀態只限本次 session，不保存）。
@@ -706,13 +706,22 @@ interior；邊框只屬於內部 divider，divider 仍是 resize handle）、
 `"show_status_bar": false`（或 `--no-tab-bar` /
 `--no-status-bar`）隱藏 bars。
 
-**釘選分頁（tab = pin）。** `prefix+Shift+p` 或 `≡` 選單
-可把選取的 pane 釘成自己的分頁：聚焦時標籤為
-`machine·name` 加 identity 填色，未聚焦時縮成首字母
-（`l·c`，hover 顯示全名），與其他未聚焦分頁一樣 dim；
-pane 需要你時改用狀態色（blocked 琥珀、
-error/unavailable 紅），永遠不用 active 填色。選取其他
-pane 時高亮會跟著移到該 pane 的分頁，unavailable 的釘選也一樣。釘選保存在
+**釘選分頁（tab = pin）。** 釘選在左、接著其他分頁；
+main 錨定最右、緊貼 live/demo 圓球左邊，不顯示 `main`
+標籤也沒有編號——跟釘選一樣讀 host·pane。編號是顯示的
+釘選／其他分頁順序（`prefix+digit` / `Alt+1..9` 切換，
+釘選是 1、2、…；`prefix+n`/`p` 循環，pin == tab）。
+每個分頁用其 host 的群組色填色。聚焦時（active 分頁 +
+選取 pane + Pane focus）顯示全名 `host·pane×`；其他時候
+摺成編號+host 首字母+pane 首字母、無空格無 `×`
+（`1lc`、`2bb`；main 摺成 `lc`），host 填色轉淡、hover
+顯示全名；pane 需要你時文字改狀態色（blocked 琥珀、
+error/unavailable 紅）。`prefix+Shift+p`、`≡` 選單、或
+目前 pane 標題列的 `⚑` 可把選取的 pane 釘成自己的分頁。選取其他 pane 時高亮會跟著移到該 pane
+的分頁，unavailable 的釘選也一樣。`Alt+Shift+1..9` 切換
+machine（側邊欄順序；有些 terminal/WM 會吃掉它——側邊欄
+`m` 是 fallback），接著 `j`/`k`/↑/↓ 循環該 machine 的
+pane、`Enter` 聚焦。釘選保存在
 `settings.json` 的 `pinned_tabs`（rtui extension），重啟後
 還原成分頁，跨 machine 也一樣。取消釘選 = 關閉分頁
 （在該分頁按 `prefix+Shift+p` 或分頁 `×`）；terminal 繼續

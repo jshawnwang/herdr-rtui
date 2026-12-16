@@ -38,8 +38,11 @@ beyond that. Separate 1:1 threads, each with its own context.
   (never put everything into one implementation chat), builds
   independently, does not pass its own work, and hands evidence
   to R. R reviews against the spec/checklist with a real run and
-  does not write I's code. Human review in R is the close gate
-  (this refines `ready-to-review`). A separate Reviewer chat
+  does not write I's code. Design/mock previews are R's
+  job: R explores options with the human one by one and
+  picks; I receives only the picked design to build/ship
+  for real (no preview variants in I). Human review in R
+  is the close gate (this refines `ready-to-review`). A separate Reviewer chat
   remains an option for risky core work, not the default.
   See "Review in R: handoff + dev re-check".
 - **Lifecycle:** a topic's chats end when the topic does. Before

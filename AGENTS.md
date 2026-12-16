@@ -23,7 +23,12 @@ Do not start editing until 1–3 are true. Do not claim done until 4–8 are.
 7. **Human closes.** Issue gets how/why + `ready-to-review`; a human
    verifies and closes. Never self-close, never close by commit message
    alone.
-8. **Review pass in R (UI-visible changes).** Topic flow R → I → R:
+8. **Review pass in R (UI-visible changes).** Design/mock
+   previews belong to the request/review side: options are
+   explored and picked there, one at a time; implementation
+   receives only the picked design to build and ship for
+   real (see `docs/Agents/MUSE.md`, topic flow).
+   Topic flow R → I → R:
    before push, the request chat R runs the exact pre-merge artifact
    (path + SHA-256 handoff) real hc-live and gives a pass/block
    verdict; blockers mean no push unless the human overrides. After
