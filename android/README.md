@@ -157,12 +157,12 @@ gradle -p android assembleDebug
 - herdr-core (`hc`): Apache-2.0, shipped unmodified as a separate
   binary (`libhc.so`), never linked into herdr-rtui. Pinned
   fork-built linux-aarch64 tarball from jshawnwang/herdr-core
-  immutable `dev-b4f5f94ba740` prerelease at fork commit
-  `b4f5f94ba740ffd35bf935d871f369b70bfb60fc` (base `hc 0.1.23`,
+  immutable `dev-2c85df82fdd1` prerelease at fork commit
+  `2c85df82fdd1f14863383ad11fca5f3a5f7dd2ca` (base `hc 0.1.23`,
   tarball sha256
-  `7a5fae9ffc2b495b9ea1d7f49c05bc82c79eb19658adbf315ae506e50f24b8bd`,
+  `957714cd31a3a17ee0a18eb2cce3af03fcef1c49de49cf6c4b75be7cf42594c4`,
   binary sha256
-  `3b5e81961d3db7373afc00f65132530467ebe11ba85709a2cbcf66e7200bfbae`)
+  `97976fa5a207827f8a456f398863d808bf406700c25857c9f6c3e0b9637412a2`)
   fetched by `android/scripts/fetch-hc.sh`; its `LICENSE` +
   `THIRD-PARTY-NOTICES` ship in the APK assets under `herdr-core/`
   and in the standalone artifact.
