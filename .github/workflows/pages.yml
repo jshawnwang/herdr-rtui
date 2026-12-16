@@ -72,10 +72,10 @@ jobs:
           # pinned by fork commit + sha256, fail closed. Keep the pin in
           # sync with android/scripts/fetch-hc.sh: same binary in
           # the APK, Termux artifact, and this try page.
-          hc_fork_commit="652029e7ed0f69814caaf29e9b078569a24c4c07"
-          hc_sha="10492d6f6f805c024507b6d62297153f79b0f857f8cc2ec1f133101ee7481232"
+          hc_fork_commit="b4f5f94ba740ffd35bf935d871f369b70bfb60fc"
+          hc_sha="7a5fae9ffc2b495b9ea1d7f49c05bc82c79eb19658adbf315ae506e50f24b8bd"
           echo "fork hc commit $hc_fork_commit"
-          curl -fsSL "https://github.com/jshawnwang/herdr-core/releases/download/dev-652029e7ed0f/herdr-core-linux-aarch64.tar.gz" -o _site/try/herdr-core-linux-aarch64.tar.gz
+          curl -fsSL "https://github.com/jshawnwang/herdr-core/releases/download/dev-b4f5f94ba740/herdr-core-linux-aarch64.tar.gz" -o _site/try/herdr-core-linux-aarch64.tar.gz
           echo "$hc_sha  _site/try/herdr-core-linux-aarch64.tar.gz" | sha256sum -c -
           # Alpine/Debian distro images for the try-page picker (#205).
           # Same-origin so the browser can Range-read them lazily
