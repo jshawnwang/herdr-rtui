@@ -174,29 +174,37 @@ const tsJoin=document.getElementById('ts-join'),tsPeer=document.getElementById('
   tsStatus=document.getElementById('ts-status'),tsAuth=document.getElementById('ts-auth'),
   tsDisconnect=document.getElementById('ts-disconnect'),
   tsAuthUrl=document.getElementById('ts-auth-url');
-let tsState=null,tsVm=null,tsPeerEntered='';
+let tsState=null,tsVm=null,tsPeerEntered='',tsAuthWaitSince=0,tsAuthWaitTimer=null;
 function tsShow(text){tsStatus.textContent='tailscale: '+text;}
 function tsOnEvent(e){
   if(e.type==='state'){tsState=e.state;return;} // memory only, never persisted
   if(e.type==='authurl'){
     if(/^https:\/\//.test(e.url)){tsAuth.href=e.url;tsAuth.style.display='';
       tsAuthUrl.value=e.url;tsAuthUrl.style.display='';
-      tsShow('login needed — open the login link in a new tab (or copy the URL below; do not navigate this tab away) · 需要登入，勿離開此頁');}
+      tsShow('login needed — open the login link in another browser/device (or copy the URL below; do not navigate this tab away) · 需要登入，請用其他瀏覽器/裝置開啟，勿離開此頁');}
     else tsShow('failed · 失敗: login link was not https, ignored');
     return;}
   if(e.type==='status'){const st=e.status;
-    if(st.state==='running'){tsAuth.style.display='none';tsAuthUrl.style.display='none';tsAuthUrl.value='';
+    if(st.state==='running'){tsAuthWaitSince=0;clearTimeout(tsAuthWaitTimer);tsAuth.style.display='none';tsAuthUrl.style.display='none';tsAuthUrl.value='';
       tsShow('live · 已連線 '+(st.addresses?.[0]||'')+(st.name?' ('+st.name+')':'')
         +' — in the shell: nc '+(tsPeerEntered||'<peer>')+' 7420');}
     else if(st.state==='needs-login'||st.state==='needs-machine-auth')
       tsShow(st.state+' — open the login link · 需要登入');
+    else if(st.error&&/410|auth path/i.test(st.error)){
+      // Transient after approval in another browser: auth path is
+      // gone because login completed; SDK recovers to live. Show
+      // waiting, honest failure only if still stuck after 120s.
+      if(!tsAuthWaitSince){tsAuthWaitSince=Date.now();
+        tsAuthWaitTimer=setTimeout(()=>{if(tsAuthWaitSince)
+          tsShow('failed · 失敗: still waiting after approval (auth path gone, no live node in 120s) — reload to retry · 核准後逾時，請重新整理');},120000);}
+      tsShow('connecting · 連線中… approval seen, waiting for live node · 已核准，等待連線');}
     else if(st.error)tsShow('failed · 失敗: '+st.error
         +(/failed to fetch/i.test(st.error)
           ?' — this browser could not reach the Tailscale control plane (network/proxy blocked?); try your device browser · 此瀏覽器連不到 Tailscale control plane，改用裝置瀏覽器':''));
     else tsShow(st.state+' · 連線中…');}}
 tsDisconnect.onclick=async()=>{tsDisconnect.disabled=true;
   try{await tsVm?.tailscale?.logout();}catch(e){}
-  tsState=null;tsVm=null;tsAuth.style.display='none';tsAuthUrl.style.display='none';tsAuthUrl.value='';
+  tsState=null;tsVm=null;tsAuthWaitSince=0;clearTimeout(tsAuthWaitTimer);tsAuth.style.display='none';tsAuthUrl.style.display='none';tsAuthUrl.value='';
   tsDisconnect.style.display='none';tsDisconnect.disabled=false;
   tsShow('off (logged out, keys dropped) — reload the page to rejoin · 已登出，重新整理頁面才能再加入');};
 tsAuthUrl.onclick=()=>tsAuthUrl.select();
@@ -301,10 +309,13 @@ btn.onclick=async()=>{
         if(bootState==='booting'){
           tail=(tail+(typeof chunk==='string'?chunk:dec.decode(chunk,{stream:true}))).slice(-512);
           if(tail.includes('Shell ready (')){bootState='ready';
+            document.getElementById('chrome-status').textContent='shell ready \u00b7 unkernel \u00b7 hc live';
             status.textContent='REAL hc + '+distro.label+' shell prompt ('+(tryVersion||'dev build')+') — click terminal, type herdr-rtui to enter (echo hello; ls first if you like).';}
           else if(tail.includes('HC FAILED')){bootState='failed';
+            document.getElementById('chrome-status').textContent='debug shell \u00b7 unkernel \u00b7 hc failed';
             status.textContent='⚠ hc failed to start on '+distro.label+' — debug shell below, not REAL hc. Reload to retry.';}}}
-      status.textContent='shell exited — reload to run again.';})();
+      status.textContent='shell exited — reload to run again.';
+      document.getElementById('chrome-status').textContent='shell exited \u00b7 unkernel';})();
     status.textContent='booting '+distro.label+' shell ('+(tryVersion||'dev build')+') — waiting for boot check (Shell ready = hc live)…';
   }catch(e){status.textContent='⚠ '+e.message;btn.disabled=false;distroRadios.forEach(r=>r.disabled=false);
     tsJoin.disabled=false;tsPeer.disabled=false;
