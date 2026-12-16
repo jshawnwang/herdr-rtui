@@ -438,6 +438,9 @@ upstream 一樣。
 呈現——絕不假裝成功。不支援/未知指令誠實 toast。
 `herdr.commands()` 列出支援子集；`run("refresh")` 是
 rtui 擴充。
+視覺近似：`.rounded*()` 畫 ╭╮╰╯ 邊框圓角（per-corner
+變體；無邊框卡片不變、不發明邊框），`.opacity(x)` 將 fg
+朝 bg/背景 blend、未知顏色用 dim fallback，並向下乘到子樹。
 `herdr.worktree(action, params, {timeoutMs})` 是同形狀的
 worker worktree binding——只允許 `create` / `list` /
 `remove` / `collect`，repo 由 host 從選取終端機的 cwd
