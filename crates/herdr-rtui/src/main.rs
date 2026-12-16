@@ -1602,6 +1602,10 @@ struct App {
     /// spaces. None = no explicit switch yet (the shown
     /// space is the selected terminal's).
     active_space: Option<SpaceId>,
+    /// Last selected terminal address seen by
+    /// `sync_active_space` (refs #402): a selection
+    /// change moves the shown space with it.
+    seen_selected: Option<String>,
     /// Folded sidebar spaces by machine+space (refs
     /// #311/#349): terminal rows hidden, count stays on
     /// the space row. Session-only, never persisted —
@@ -1681,6 +1685,7 @@ impl Default for App {
             machine_focus: false,
             folded_machines: Default::default(),
             active_space: None,
+            seen_selected: None,
             folded_spaces: Default::default(),
             space_fold: config::SpaceFold::Manual,
             sidebar_scroll: None,
@@ -1899,6 +1904,44 @@ impl App {
                 .get(self.selected)
                 .map(|t| terminal_space_id(snap, t))
         })
+    }
+    /// Shown space follows the pane (refs #402):
+    /// `active_space` is set by space switch/click and
+    /// was never updated when the user then selected a
+    /// pane in another space (sidebar j/k/click, Alt
+    /// jump, tab switch), so tab fill, divider glow and
+    /// the sidebar active row kept the old space's
+    /// identity colour — read as the old pin staying
+    /// highlighted after switching to a non-pin pane.
+    /// A selection *change* moves active_space to the
+    /// new pane's space; selecting an empty space does
+    /// not change the selection, so it stays shown.
+    /// Unavailable pin: selection is only the fallback
+    /// index, shown space stays the pin's.
+    fn sync_active_space(&mut self, snap: &hc::Snapshot) {
+        let cur = snap
+            .terminals
+            .get(self.selected)
+            .map(|t| t.address.clone());
+        if cur == self.seen_selected {
+            return;
+        }
+        if self.pin_unavailable(snap).is_some() {
+            // Keep seen stale: when the pin returns,
+            // the fallback selection is re-evaluated.
+            return;
+        }
+        let first = self.seen_selected.is_none();
+        self.seen_selected = cur;
+        if first {
+            return;
+        }
+        if let Some(t) = snap.terminals.get(self.selected) {
+            let id = terminal_space_id(snap, t);
+            if self.active_space.as_ref().is_some_and(|a| a != &id) {
+                self.active_space = Some(id);
+            }
+        }
     }
     /// Is this sidebar space folded (terminal rows hidden)?
     fn is_folded(&self, id: &SpaceId) -> bool {
@@ -11671,6 +11714,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             // #104: at the loop top, make the live input draft belong to
         // the selected terminal before anything is drawn or handled.
         app.sync_pin_tab_selection(&snap);
+        app.sync_active_space(&snap);
         app.sync_input_draft(&snap);
         // Turned-off mod is truly off: no timers/hot-reload
         // until re-opened (watcher stays loaded for instant
@@ -11892,6 +11936,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         // another terminal; re-sync so its draft is what is drawn
         // and what Enter would submit.
         app.sync_pin_tab_selection(&snap);
+        app.sync_active_space(&snap);
         app.sync_input_draft(&snap);
         while let Ok(msg) = send_rx.try_recv() {
                 last_action = Some(msg);
@@ -16988,6 +17033,44 @@ mod tests {
         assert!(
             !targets.iter().any(|t| matches!(t.kind, ChromeKind::PinPane(_))),
             "pin is key/menu only"
+        );
+        // Space switch first (sets active_space=alpha),
+        // then pin, then select beta pane: shown space
+        // and main fill must follow to beta, not keep
+        // the old pin space identity (refs #402 reopen).
+        let mut app4 = App::default();
+        app4.sync_active_space(&snap);
+        assert_eq!(
+            app4.select_space(&snap, &SpaceId::new("local", "alpha")),
+            Some(SpaceId::new("local", "alpha"))
+        );
+        app4.sync_active_space(&snap);
+        app4.toggle_pin(&snap);
+        assert_eq!(app4.active_tab, 1);
+        app4.selected = 1;
+        assert!(app4.sync_pin_tab_selection(&snap));
+        app4.sync_active_space(&snap);
+        assert_eq!(app4.active_tab, 0);
+        assert_eq!(
+            app4.shown_space(&snap),
+            Some(SpaceId::new("local", "beta")),
+            "shown space follows pane, not old pin space"
+        );
+        let buf = draw_buf(&app4);
+        let top = row0(&buf);
+        let main_x = top[..top.find("main").unwrap()].chars().count() as u16;
+        let beta_fill = color(
+            &space_color_hex_id(&SpaceId::new("local", "beta"), &cfg).unwrap(),
+        );
+        assert_eq!(buf[(main_x, 0)].bg, beta_fill, "main fill is beta identity");
+        // Empty space stays shown (selection unchanged).
+        let mut app5 = App::default();
+        app5.sync_active_space(&snap);
+        app5.active_space = Some(SpaceId::new("local", "empty"));
+        app5.sync_active_space(&snap);
+        assert_eq!(
+            app5.shown_space(&snap),
+            Some(SpaceId::new("local", "empty"))
         );
         // Unavailable pin: fallback selection is not a switch.
         let gone = hc::Snapshot { terminals: vec![snap.terminals[1].clone()], ..snap.clone() };
