@@ -557,6 +557,8 @@ impl OverlayStack {
             unfocused: hex_color(&cfg.palette.border),
             padding: 0,
             ascii: cfg.icons == crate::config::IconSet::Ascii,
+            pointer: Some(self.last_pointer),
+            hover_bg: hex_color(&cfg.palette.selection),
         };
         // Rects first (immutable pass), then draw mutably.
         let rects: Vec<Rect> = self.overlays.iter().map(|o| self.rect_for(o, area)).collect();
@@ -667,6 +669,10 @@ impl OverlayStack {
         }
         self.press = Some((id, x, y));
         OverlayMouse::Consumed
+    }
+
+    pub fn mouse_move(&mut self, x: u16, y: u16) {
+        self.last_pointer = (x, y);
     }
 
     pub fn mouse_drag(&mut self, x: u16, y: u16) -> OverlayMouse {
