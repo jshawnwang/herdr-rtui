@@ -1551,6 +1551,8 @@ fn switch_mod(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChromeKind {
     NewTab,
+    /// Menu-only: new pane in stack on this pane (#427).
+    NewStackPane(usize),
     CloseTab(usize),
     SplitBeside(usize),
     SplitBelow(usize),
@@ -1704,11 +1706,17 @@ struct App {
     prefix_since: Option<std::time::Instant>,
     /// Zoomed surface (view state, never persisted layout).
     zoom: Option<FocusPane>,
-    /// Stack view for the active tab (refs #351): the
-    /// tab's split tree shown as title rows + one expanded
-    /// pane. View state only, session-only; saved/loaded
-    /// with the tab like `split`.
+    /// Stack mode for the active tab (refs #351/#427):
+    /// the tab's split tree shown as title rows + one
+    /// expanded pane; with one pane it only decides what
+    /// `prefix+c` does (pane here vs new tab) and draws no
+    /// title row. View state only, session-only;
+    /// saved/loaded with the tab like `split`.
     stack: bool,
+    /// Config default for stack at launch / new tabs
+    /// (settings `stack_default`, refs #427). Per-tab
+    /// toggles never write back here; restart re-reads it.
+    stack_default: bool,
     locked: bool,
 }
 
@@ -1745,6 +1753,7 @@ impl Default for App {
             prefix_since: None,
             zoom: None,
             stack: false,
+            stack_default: true,
             locked: false,
         }
     }
@@ -2333,6 +2342,18 @@ impl App {
         self.input_owner = current;
     }
 
+    /// Take the stack default from cfg at startup
+    /// (refs #427): every restored tab starts at the
+    /// default; later per-tab toggles are session-only.
+    /// Config reload updates only the default for new
+    /// tabs (see ReloadConfig), never a live tab's flag.
+    fn apply_stack_cfg(&mut self, cfg: &config::Config) {
+        self.stack_default = cfg.stack_default;
+        self.stack = cfg.stack_default;
+        for tab in &mut self.tabs {
+            tab.stack = cfg.stack_default;
+        }
+    }
     fn save_tab(&mut self, snap: &hc::Snapshot) {
         let addr = self.selected_address(snap);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
@@ -2397,11 +2418,15 @@ impl App {
         };
         self.switch_tab(idx, snap)
     }
-    /// Open a new tab (prefix+c after its terminal spawned)
-    /// and make it active with a clean input/split.
+    /// Open a new tab (menu/mod `tab.new`, or prefix+c
+    /// with stack off, after its terminal spawned) and
+    /// make it active with a clean input/split. The new
+    /// tab starts at the stack default (refs #427).
     fn new_tab(&mut self, name: &str, snap: &hc::Snapshot) {
         self.save_tab(snap);
-        self.tabs.push(TabState::new(name));
+        let mut tab = TabState::new(name);
+        tab.stack = self.stack_default;
+        self.tabs.push(tab);
         // A fresh tab starts with no drafts (#104); the previous tab's
         // drafts were stashed by `save_tab` above.
         self.input_drafts.clear();
@@ -2410,7 +2435,7 @@ impl App {
         self.input.clear();
         self.input_cursor = 0;
         self.split = None;
-        self.stack = false;
+        self.stack = self.stack_default;
         self.focus_pane = FocusPane::Pane;
         self.reorder_tabs();
     }
@@ -4216,20 +4241,16 @@ fn stack_layout(
     })
 }
 
-/// Toggle stack view (refs #351), returning status
-/// feedback. Defined edges: while zoomed, the toggle
-/// lands in stack (zoom off, stack on); a single pane is
-/// an honest no-op naming why; selection outside the tree
-/// names the route back instead of stacking a tree the
-/// typing target is not in.
+/// Toggle stack mode for this tab (refs #351/#427),
+/// returning status feedback. Defined edges: while
+/// zoomed, the toggle lands in stack (zoom off, stack
+/// on); a single pane flips the flag only (no title row
+/// either way — it decides what `prefix+c` does next);
+/// selection outside a 2+ tree names the route back
+/// instead of stacking a tree the typing target is not in.
 fn toggle_stack(app: &mut App, snap: &hc::Snapshot, prefix: &str) -> String {
     let count = app.split.as_ref().map_or(1, |t| t.pane_count());
-    if count < 2 {
-        return format!(
-            "stack needs 2+ panes \u{2014} split first ({prefix} v / {prefix} -), nothing changed"
-        );
-    }
-    if stack_indices(app, snap).is_none() {
+    if count >= 2 && stack_indices(app, snap).is_none() {
         return format!(
             "stack: select a split pane first (click / {prefix} hjkl) \u{2014} selection is outside this tab's {count}-pane tree"
         );
@@ -4243,13 +4264,45 @@ fn toggle_stack(app: &mut App, snap: &hc::Snapshot, prefix: &str) -> String {
     }
     app.stack = !app.stack;
     app.focus_pane = FocusPane::Pane;
-    if app.stack {
-        format!(
+    match (app.stack, count >= 2) {
+        (true, true) => format!(
             "stack view \u{2014} {prefix} j/k cycle, click a title, {prefix} Shift+s split view"
-        )
-    } else {
-        "split view \u{2014} exact split restored".into()
+        ),
+        (true, false) => format!(
+            "stack on \u{2014} {prefix} c adds a pane here, {prefix} Shift+s off"
+        ),
+        (false, true) => "split view \u{2014} exact split restored".into(),
+        (false, false) => format!(
+            "stack off \u{2014} {prefix} c new tab, {prefix} Shift+s on"
+        ),
     }
+}
+
+/// Spawn routing for the new-tab/new-pane actions
+/// (refs #427): `(stack_pane, is_new_tab)`. Only the
+/// `prefix+c` key (`NewTabOrStackPane`) is context-
+/// dependent; menu/mod `NewTab` is always a real tab and
+/// `NewStackPane` is always a pane in the same tab.
+fn stack_pane_route(action: &config::Action, stack_on: bool) -> (bool, bool) {
+    let stack_pane = *action == config::Action::NewStackPane
+        || (*action == config::Action::NewTabOrStackPane && stack_on);
+    let is_new_tab = !stack_pane
+        && matches!(
+            action,
+            config::Action::NewTab | config::Action::NewTabOrStackPane
+        );
+    (stack_pane, is_new_tab)
+}
+
+/// herdr.run spawn family (refs #424 + #427): does this
+/// command open a real new tab? `tab.new`/`space.new` and
+/// `terminal.open` without a split place always do — even
+/// while the current tab is stacked; only the `prefix+c`
+/// key is context-dependent. `pane.split` and split-placed
+/// `terminal.open` stay in the current tab's split tree
+/// (rendered as stack rows while stacked).
+fn run_spawn_opens_new_tab(cmd: &str, split: bool) -> bool {
+    matches!(cmd, "tab.new" | "space.new") || (cmd == "terminal.open" && !split)
 }
 
 /// Cycle the expanded pane within the stack (refs #351),
@@ -4900,6 +4953,7 @@ fn check(args: &Args) -> Result<(), String> {
     let mut app = App::default();
     app.restore_pins(&args.cfg);
     app.apply_space_fold_cfg(&args.cfg, &snap);
+    app.apply_stack_cfg(&args.cfg);
     refresh_output(&mut snap, app.selected);
     let mod_path = args.mod_path();
     let mut watcher = args.watcher(herdr_data(&snap, &app, &args), true)?;
@@ -7785,7 +7839,7 @@ fn tab_bar_right_len(snap: &hc::Snapshot, cfg: &config::Config) -> usize {
 
 /// Zellij-style top tab bar (#97 real tabs): brand, rounded
 /// accent active tab, dim inactive tabs — click a tab or
-/// prefix+n/p/1..9 to switch, prefix+c new tab, prefix+x
+/// prefix+n/p/1..9 to switch, `+` new tab, prefix+x
 /// close. Live/demo marker at the right.
 /// Blend a colour toward another (host fill muted for
 /// folded tabs so focused full fill still wins).
@@ -8476,6 +8530,7 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
     let ascii = cfg.icons == config::IconSet::Ascii;
     match kind {
         ChromeKind::NewTab => "+",
+        ChromeKind::NewStackPane(_) => "+",
         ChromeKind::CloseTab(_)
         | ChromeKind::ClosePane(_)
         | ChromeKind::CloseMod => {
@@ -8595,17 +8650,29 @@ fn chrome_targets(
         let plus_x = left_last.map_or(brand_width(!app.tabs.is_empty()) as u16, |(_, x1, _)| x1 + 1);
         if let Some((mx0, _, _)) = regions.iter().find(|(_, _, i)| is_main_tab(app, *i)) {
             if plus_x + 1 < *mx0 {
-                push!(ChromeKind::NewTab, plus_x, geo.tab_bar.y, "new tab", format!("{prefix} c"), true);
+                // #427: `+` is always a real tab; prefix+c
+                // only means that while stack is off.
+                let hint = if app.stack {
+                    "menu: new tab".to_string()
+                } else {
+                    format!("{prefix} c")
+                };
+                push!(ChromeKind::NewTab, plus_x, geo.tab_bar.y, "new tab", hint, true);
             }
         } else if let Some((_, x1, _)) = regions.last() {
             let x = x1 + 1;
             if (x as usize) < frame.width.saturating_sub(right_len as u16) as usize {
+                let hint = if app.stack {
+                    "menu: new tab".to_string()
+                } else {
+                    format!("{prefix} c")
+                };
                 push!(
                     ChromeKind::NewTab,
                     x,
                     geo.tab_bar.y,
                     "new tab",
-                    format!("{prefix} c"),
+                    hint,
                     true,
                 );
             }
@@ -8682,14 +8749,14 @@ fn chrome_targets(
                 );
                 x = x.saturating_sub(2);
             }
-            // Stack toggle (refs #351), left of the splits:
-            // acts on this pane (stacks with it expanded, or
-            // back to split view). Dim only when there is
-            // nothing to stack, with the honest reason.
-            let stackable = app
-                .split
-                .as_ref()
-                .is_some_and(|t| t.pane_count() >= 2 && t.contains(&address));
+            // Stack toggle (refs #351/#427), left of the
+            // splits: acts on this pane. Single pane flips
+            // the flag (decides prefix+c, no title row);
+            // dim only when this pane is outside the tab's
+            // 2+ tree, with the honest reason.
+            let outside_tree = app.split.as_ref().is_some_and(|t| {
+                t.pane_count() >= 2 && !t.contains(&address)
+            });
             push!(
                 ChromeKind::StackPane(idx),
                 x,
@@ -8699,12 +8766,12 @@ fn chrome_targets(
                 } else {
                     "stack view"
                 },
-                if stackable {
-                    format!("{prefix} Shift+s")
+                if outside_tree {
+                    "select a split pane first".into()
                 } else {
-                    "stack needs 2+ panes \u{2014} split first".into()
+                    format!("{prefix} Shift+s")
                 },
-                stackable,
+                !outside_tree,
             );
             // Flag only current/focused pane.
             if idx == app.selected
@@ -8886,8 +8953,37 @@ fn menu_items(
     let (below_hint, below_ok) = split_hint(SplitDir::Horizontal, "-");
     let close_pane_ok = app.split.as_ref().is_some_and(|t| t.contains(&address))
         || app.tabs.len() > 1;
+    // #427: new tab is always a real tab (hint names
+    // prefix+c only while stack is off, when the key
+    // means that); new pane in stack is the mouse path
+    // for prefix+c while stacked.
+    let in_tree_or_single = app
+        .split
+        .as_ref()
+        .is_none_or(|t| t.contains(&address));
     let mut items = vec![
-        ("new tab".into(), format!("{prefix} c"), ChromeKind::NewTab, true),
+        (
+            "new tab".into(),
+            if app.stack {
+                "menu".into()
+            } else {
+                format!("{prefix} c")
+            },
+            ChromeKind::NewTab,
+            true,
+        ),
+        (
+            "new pane in stack".into(),
+            if !app.stack {
+                format!("stack off \u{2014} {prefix} Shift+s")
+            } else if !in_tree_or_single {
+                "select a split pane first".into()
+            } else {
+                format!("{prefix} c")
+            },
+            ChromeKind::NewStackPane(sel),
+            app.stack && in_tree_or_single,
+        ),
         ("split beside".into(), beside_hint, ChromeKind::SplitBeside(sel), beside_ok),
         ("split below".into(), below_hint, ChromeKind::SplitBelow(sel), below_ok),
         (
@@ -8903,17 +8999,15 @@ fn menu_items(
                 "stack view".into()
             },
             if app.split.as_ref().is_some_and(|t| {
-                t.pane_count() >= 2 && t.contains(&address)
+                t.pane_count() >= 2 && !t.contains(&address)
             }) {
-                format!("{prefix} Shift+s")
-            } else if app.split.as_ref().is_some_and(|t| t.pane_count() >= 2) {
                 "select a split pane first".into()
             } else {
-                "stack needs 2+ panes".into()
+                format!("{prefix} Shift+s")
             },
             ChromeKind::StackPane(sel),
-            app.split.as_ref().is_some_and(|t| {
-                t.pane_count() >= 2 && t.contains(&address)
+            !app.split.as_ref().is_some_and(|t| {
+                t.pane_count() >= 2 && !t.contains(&address)
             }),
         ),
         (
@@ -8973,7 +9067,7 @@ fn menu_items(
     // too narrow / click_bar=off for a clickable slot.
     if let Some(badge) = &app.badge {
         items.insert(
-            8,
+            9,
             (
                 format!("open {} (badge {})", badge.mod_name,
                         badge_display(&badge.text, cfg.icons)),
@@ -9531,9 +9625,14 @@ fn help_sections(
                 ]),
                 g(
                     "c / x",
-                    "new tab / close split pane, else tab",
+                    "stack: new pane here; off: new tab / close pane, else tab",
                     &[
-                        e("prefix+c", "c", "new tab", "new_tab"),
+                        e(
+                            "prefix+c",
+                            "c",
+                            "new pane in stack / new tab (stack off)",
+                            "new_tab_or_stack_pane",
+                        ),
                         e("prefix+x", "x", "close split pane, else tab", "close_tab"),
                     ],
                 ),
@@ -9562,11 +9661,11 @@ fn help_sections(
                 ]),
                 g(
                     "Shift+s",
-                    "stack view over split tree (toggle; j/k cycle, click title)",
+                    "stack on/off (default on; j/k cycle, click title)",
                     &[e(
                         "prefix+shift+s",
                         "Shift+s",
-                        "stack view toggle",
+                        "stack toggle",
                         "stack_toggle",
                     )],
                 ),
@@ -11133,6 +11232,7 @@ fn snapshot(args: &Args) -> Result<(), String> {
     let mut app = App::default();
     app.restore_pins(&args.cfg);
     app.apply_space_fold_cfg(&args.cfg, &snap);
+    app.apply_stack_cfg(&args.cfg);
     let layout = args.initial_layout();
     app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown());
     refresh_output(&mut snap, app.selected);
@@ -11505,6 +11605,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     app.restore_pins(&args.cfg);
     app.clamp(snap.terminals.len());
     app.apply_space_fold_cfg(&args.cfg, &snap);
+    app.apply_stack_cfg(&args.cfg);
     let mut layout = args.initial_layout();
     app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown());
     refresh_output(&mut snap, app.selected);
@@ -12066,6 +12167,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 match kind {
                     ChromeKind::NewTab => {
                         pending_actions.push_back(config::Action::NewTab)
+                    }
+                    ChromeKind::NewStackPane(i) => {
+                        app.selected = i;
+                        app.sidebar_scroll = None;
+                        app.focus_pane = FocusPane::Pane;
+                        pending_actions
+                            .push_back(config::Action::NewStackPane);
                     }
                     ChromeKind::CloseTab(i) => {
                         if app.switch_tab(i, &snap) {
@@ -13953,6 +14061,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     args.cfg =
                                         config::Config::load(&args.overrides);
                                     app.apply_space_fold_cfg(&args.cfg, &snap);
+                                    // Reload moves only the
+                                    // default for new tabs
+                                    // (refs #427); live tabs
+                                    // keep their session flag.
+                                    app.stack_default =
+                                        args.cfg.stack_default;
                                     last_action = Some(format!(
                                         "config reloaded (theme {})",
                                         args.cfg.palette.name
@@ -13990,7 +14104,7 @@ report_issue_effects(&args, &snap),
                                         last_action = Some(app.tab_label());
                                     } else {
                                         last_action = Some(format!(
-                                            "{} (prefix+c new tab)",
+                                            "{} (menu: new tab)",
                                             app.tab_label()
                                         ));
                                     }
@@ -14034,22 +14148,16 @@ report_issue_effects(&args, &snap),
                                             }
                                         }
                                         app.focus_pane = FocusPane::Pane;
-                                        // Down to one pane
-                                        // auto-exits stack
-                                        // (refs #351), said
-                                        // out loud.
-                                        let stack_off = app.stack
-                                            && app.split.is_none();
-                                        if stack_off {
-                                            app.stack = false;
-                                        }
+                                        // Down to one pane keeps
+                                        // the stack flag (refs
+                                        // #427): no title row,
+                                        // prefix+c adds a pane
+                                        // here again.
                                         refresh_output(&mut snap, app.selected);
                                         refresh_split_output(&mut snap, &app);
                                         last_action = Some(format!(
                                             "pane closed (terminal still running){} \u{2014} {}",
-                                            if stack_off {
-                                                " \u{00b7} stack off (one pane)"
-                                            } else if app.stack {
+                                            if app.stack {
                                                 " \u{00b7} stacked"
                                             } else {
                                                 ""
@@ -14084,6 +14192,8 @@ report_issue_effects(&args, &snap),
                                 }
                                 config::Action::NewTerminal
                                 | config::Action::NewTab
+                                | config::Action::NewTabOrStackPane
+                                | config::Action::NewStackPane
                                 | config::Action::SplitVertical
                                 | config::Action::SplitHorizontal => {
                                     // #78 new panes: spawn a shell
@@ -14098,6 +14208,23 @@ report_issue_effects(&args, &snap),
                                     // spawning only when it
                                     // cannot render honestly
                                     // (see split_refusal).
+                                    // #427 routing: only the
+                                    // prefix+c key is context-
+                                    // dependent. Stack on (or
+                                    // the menu's new-pane-in-
+                                    // stack) splits below the
+                                    // expanded pane — tree
+                                    // order puts the new pane
+                                    // right after it, expanded
+                                    // + focused, and toggle-off
+                                    // shows it below its origin.
+                                    // Menu/mod NewTab is always
+                                    // a real tab.
+                                    let (stack_pane, is_new_tab) =
+                                        stack_pane_route(&action, app.stack);
+                                    if stack_pane {
+                                        app.stack = true;
+                                    }
                                     let dir = match action {
                                         config::Action::SplitVertical => {
                                             Some(SplitDir::Vertical)
@@ -14105,12 +14232,13 @@ report_issue_effects(&args, &snap),
                                         config::Action::SplitHorizontal => {
                                             Some(SplitDir::Horizontal)
                                         }
+                                        _ if stack_pane => {
+                                            Some(SplitDir::Horizontal)
+                                        }
                                         _ => None,
                                     };
                                     let prev_address =
                                         app.selected_address(&snap);
-                                    let is_new_tab =
-                                        action == config::Action::NewTab;
                                     let refusal = match (dir, &prev_address) {
                                         (Some(d), Some(prev)) => {
                                             let frame = last_frame
@@ -14208,12 +14336,25 @@ report_issue_effects(&args, &snap),
                                             .collect();
                                         let name =
                                             unique_terminal_name(&snap);
+                                        // #427: a stack pane
+                                        // inherits the origin
+                                        // pane's cwd (hc run
+                                        // --cwd); other spawns
+                                        // keep hc's default.
+                                        let origin_cwd = if stack_pane {
+                                            snap.terminals
+                                                .get(app.selected)
+                                                .and_then(|t| t.cwd.clone())
+                                        } else {
+                                            None
+                                        };
                                         match hc::spawn_terminal(
                                             args.cfg.hc_path.as_deref(),
                                             args.cfg.core.as_deref(),
                                             args.cfg.socket.as_deref(),
                                             args.cfg.session.as_deref(),
                                             &name,
+                                            origin_cwd.as_deref(),
                                         ) {
                                             Ok(()) => {
                                                 let mut found = None;
@@ -14244,7 +14385,13 @@ report_issue_effects(&args, &snap),
                                                             &mut app,
                                                             &snap,
                                                             idx,
-                                                            if is_new_tab { "new tab" } else { "new terminal" },
+                                                            if is_new_tab {
+                                                                "new tab"
+                                                            } else if stack_pane {
+                                                                "new pane in stack"
+                                                            } else {
+                                                                "new terminal"
+                                                            },
                                                         ));
                                                         refresh_output(
                                                             &mut snap,
@@ -14273,7 +14420,13 @@ report_issue_effects(&args, &snap),
                                             &mut app,
                                             &snap,
                                             idx,
-                                            if is_new_tab { "new demo tab" } else { "new demo terminal" },
+                                            if is_new_tab {
+                                                "new demo tab"
+                                            } else if stack_pane {
+                                                "new demo pane in stack"
+                                            } else {
+                                                "new demo terminal"
+                                            },
                                         ));
                                     }
                                     watcher.set_data(herdr_data(
@@ -14849,8 +15002,7 @@ report_issue_effects(&args, &snap),
                                                             Some(demo_new_terminal(&mut snap))
                                                         };
                                                         if let Some(idx) = idx {
-                                                            if cmd == "tab.new" || cmd == "space.new"
-                                                                || (cmd == "terminal.open" && split_dir.is_none()) {
+                                                            if run_spawn_opens_new_tab(&cmd, split_dir.is_some()) {
                                                                 app.new_tab(&name, &snap);
                                                                 app.split = None;
                                                             }
@@ -17284,14 +17436,18 @@ mod tests {
             hc_missing: false,
             stale: false,
         };
-        // Single pane: honest no-op naming why.
+        // Single pane (#427): toggle flips the flag only,
+        // naming what prefix+c does next; no title row.
         let mut single = App {
             selected: 0,
             focus_pane: FocusPane::Pane,
             ..Default::default()
         };
         let msg = toggle_stack(&mut single, &snap, "Ctrl+B");
-        assert!(!single.stack && msg.contains("2+ panes"), "{msg}");
+        assert!(single.stack && msg.contains("stack on"), "{msg}");
+        let msg = toggle_stack(&mut single, &snap, "Ctrl+B");
+        assert!(!single.stack && msg.contains("stack off"), "{msg}");
+        toggle_stack(&mut single, &snap, "Ctrl+B");
 
         // Three panes, unequal weights: toggle on/off must
         // restore the exact tree and rects.
@@ -17468,11 +17624,15 @@ mod tests {
             .iter()
             .find(|t| matches!(t.kind, ChromeKind::StackPane(_)))
             .expect("stack icon on single pane");
-        assert!(!st.enabled && st.hint.contains("2+ panes"), "{st:?}");
+        assert!(st.enabled && st.hint.contains("Shift+s"), "{st:?}");
         // Help names the chord + action.
         let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
         assert!(
-            help.contains("Shift+s") && help.contains("stack view"),
+            help.contains("Shift+s") && help.contains("stack on/off"),
+            "{help}"
+        );
+        assert!(
+            help.contains("stack: new pane here; off: new tab"),
             "{help}"
         );
 
@@ -17538,6 +17698,126 @@ mod tests {
                 "right outer edge borderless: {row:?}"
             );
         }
+    }
+    #[test]
+    fn stack_default_on_prefix_c_427() {
+        let snap = hc::Snapshot {
+            source: "hc connected (test)".into(),
+            live: true,
+            terminals: (1..=4)
+                .map(|i| {
+                    let mut e = entry(&format!("t{i} shell"), &format!("t{i}"));
+                    e.status = Some("idle".into());
+                    e
+                })
+                .collect(),
+            machines: Vec::new(),
+            socket: None,
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        };
+        let cfg = config::Config::default();
+        assert!(cfg.stack_default, "stack on by default");
+        // Launch: default on, 1 pane = no title row/layout.
+        let mut app = App {
+            selected: 0,
+            focus_pane: FocusPane::Pane,
+            ..Default::default()
+        };
+        app.apply_stack_cfg(&cfg);
+        assert!(app.stack);
+        let output = ratatui::layout::Rect::new(0, 0, 100, 24);
+        assert!(
+            stack_layout(&app, &snap, output).is_none(),
+            "1 pane while stack on: no title row"
+        );
+        // Routing: only prefix+c is context-dependent.
+        use config::Action as A;
+        assert_eq!(stack_pane_route(&A::NewTabOrStackPane, true), (true, false));
+        assert_eq!(stack_pane_route(&A::NewTabOrStackPane, false), (false, true));
+        assert_eq!(stack_pane_route(&A::NewTab, true), (false, true), "menu/mod tab.new always a tab");
+        assert_eq!(stack_pane_route(&A::NewStackPane, false), (true, false));
+        assert_eq!(config::action_for_command("tab.new"), A::NewTab);
+        // herdr.run (#424) dispatch: tab.new is a real tab
+        // even while stacked — it never goes through the
+        // prefix+c routing above.
+        assert!(run_spawn_opens_new_tab("tab.new", false));
+        assert!(run_spawn_opens_new_tab("space.new", false));
+        assert!(run_spawn_opens_new_tab("terminal.open", false));
+        assert!(!run_spawn_opens_new_tab("terminal.open", true));
+        assert!(!run_spawn_opens_new_tab("pane.split", true));
+        // Toggle off is per-tab; new tab starts stacked.
+        toggle_stack(&mut app, &snap, "Ctrl+B");
+        assert!(!app.stack);
+        app.new_tab("shell", &snap);
+        assert!(app.stack, "new tab starts stacked");
+        // Main anchors right, so indices move; switch to
+        // whichever tab is not active.
+        let other = 1 - app.active_tab;
+        assert!(app.switch_tab(other, &snap));
+        assert!(!app.stack, "toggle-off kept on its tab");
+        assert!(app.switch_tab(1 - other, &snap));
+        assert!(app.stack, "other tab still default on");
+        // Opt-out: launch + new tabs unstacked.
+        let off_cfg = config::Config {
+            stack_default: false,
+            ..Default::default()
+        };
+        let mut app = App::default();
+        app.apply_stack_cfg(&off_cfg);
+        assert!(!app.stack);
+        app.new_tab("shell", &snap);
+        assert!(!app.stack, "opt-out new tab unstacked");
+        // Insertion: new pane after expanded in stack
+        // order; toggle-off geometry puts it below origin.
+        let mut tree = PaneTree::leaf("t1");
+        tree.split("t1", SplitDir::Vertical, "t2");
+        tree.split("t2", SplitDir::Horizontal, "t4");
+        assert_eq!(tree.terminals(), vec!["t1", "t2", "t4"]);
+        let rects: std::collections::BTreeMap<String, ratatui::layout::Rect> =
+            tree.rects(output, true).into_iter().collect();
+        assert!(
+            rects["t4"].y > rects["t2"].y && rects["t4"].x == rects["t2"].x,
+            "new pane split below origin: {rects:?}"
+        );
+        let mut app = App {
+            selected: 3,
+            focus_pane: FocusPane::Pane,
+            split: Some(tree),
+            stack: true,
+            ..Default::default()
+        };
+        let stack = stack_layout(&app, &snap, output).unwrap();
+        assert_eq!(stack.expanded.0, 3, "new pane expanded");
+        assert_eq!(
+            stack.titles.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            vec![0, 1],
+            "previous panes collapsed in stack order"
+        );
+        // Menu: stacked offers both, honestly hinted;
+        // stack off disables new-pane-in-stack.
+        let layout = LayoutState::from_cfg(&cfg);
+        let items = menu_items(&cfg, &app, &snap, &layout);
+        let row = |label: &str| {
+            items
+                .iter()
+                .find(|(l, _, _, _)| l == label)
+                .unwrap_or_else(|| panic!("menu row {label}: {items:?}"))
+                .clone()
+        };
+        assert!(row("new tab").3 && row("new tab").1 == "menu");
+        assert!(row("new pane in stack").3);
+        assert!(row("new pane in stack").1.contains(" c"));
+        app.stack = false;
+        let items = menu_items(&cfg, &app, &snap, &layout);
+        let off_row = items
+            .iter()
+            .find(|(l, _, _, _)| l == "new pane in stack")
+            .unwrap();
+        assert!(!off_row.3 && off_row.1.contains("stack off"), "{off_row:?}");
+        let tab_row = items.iter().find(|(l, _, _, _)| l == "new tab").unwrap();
+        assert!(tab_row.3 && tab_row.1.contains(" c"), "{tab_row:?}");
     }
     #[test]
     fn compact_status_and_glyph_brand() {
@@ -22066,7 +22346,8 @@ fn main() {
         app.focus_pane = FocusPane::Pane;
         app.input = "echo main".into();
         app.input_cursor = 9;
-        // prefix+c: demo terminal in a new tab.
+        // New tab (menu/mod, or prefix+c stack-off):
+        // demo terminal in a new tab.
         let idx = demo_new_terminal(&mut snap);
         app.new_tab("shell4", &snap);
         app.selected = idx;

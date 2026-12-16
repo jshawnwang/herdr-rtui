@@ -12,11 +12,13 @@
 //   prefix+x close pane, prefix+shift+x close tab,
 //   prefix+z zoom, prefix+b toggle sidebar, prefix+? help,
 //   prefix+s settings, prefix+r resize mode,
-//   prefix+shift+r reload config, prefix+c new tab,
+//   prefix+shift+r reload config, prefix+c new tab
+//   (rtui #427: stack on = new pane in same tab),
 //   prefix+w workspace picker, prefix+g session navigator.
 //
 // Only bindings with an rtui equivalent are registered below.
-// Tabs (#97) are real: prefix+c new tab (spawns shell),
+// Tabs (#97/#427) are real: prefix+c new pane in stack
+// (stack off: new tab; menu/tab.new always a real tab),
 // prefix+n/p cycle, prefix+1..9 select, prefix+x close
 // split pane else tab (terminal keeps running), click a
 // tab to switch. Splits (#78): prefix+v beside,
@@ -45,7 +47,7 @@ const CORE_KEYS = [
   ["prefix+1..9", "tab_select"], ["prefix+h/j/k/l", "spatial focus"],
   ["prefix+tab/shift+tab", "cycle focus"], ["prefix+b", "toggle_sidebar"],
   ["prefix+?", "help"], ["prefix+shift+r", "reload_config"],
-  ["prefix+c", "new_tab"],
+  ["prefix+c", "new_tab_or_stack_pane"],
   ["prefix+x/shift+x", "close_tab (split else tab, not mod)"],
   ["prefix+v", "split_vertical"],
   ["prefix+minus", "split_horizontal"], ["prefix+g", "locked_toggle"],

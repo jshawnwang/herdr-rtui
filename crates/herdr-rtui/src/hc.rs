@@ -1919,15 +1919,26 @@ fn launch_shell(get: &dyn Fn(&str) -> Option<String>) -> String {
 /// Command construction, pure for tests:
 /// `hc run --bg --name shell <shell>`.
 fn launch_args(shell: &str) -> Vec<String> {
-    new_terminal_args("shell", shell)
+    new_terminal_args("shell", shell, None)
 }
 
-/// `hc run --bg --name <name> <shell>` (#78 new pane).
-fn new_terminal_args(name: &str, shell: &str) -> Vec<String> {
-    ["run", "--bg", "--name", name, shell]
+/// `hc run --bg --name <name> [--cwd <cwd>] <shell>`
+/// (#78 new pane; #427 stack pane inherits the origin
+/// pane's cwd). A non-absolute or control-char cwd is
+/// dropped, never passed through.
+fn new_terminal_args(name: &str, shell: &str, cwd: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = ["run", "--bg", "--name", name]
         .iter()
         .map(|s| s.to_string())
-        .collect()
+        .collect();
+    if let Some(cwd) = cwd.filter(|c| {
+        Path::new(c).is_absolute() && !c.chars().any(|ch| ch.is_control())
+    }) {
+        args.push("--cwd".into());
+        args.push(cwd.to_string());
+    }
+    args.push(shell.to_string());
+    args
 }
 
 /// Machine names ride an argv (`hc run --on <machine>`), so
@@ -1963,8 +1974,17 @@ pub fn spawn_terminal(
     socket_override: Option<&Path>,
     session_override: Option<&str>,
     name: &str,
+    cwd: Option<&str>,
 ) -> Result<(), String> {
-    spawn_terminal_on(hc_path, core, socket_override, session_override, name, None)
+    spawn_terminal_cwd(
+        hc_path,
+        core,
+        socket_override,
+        session_override,
+        name,
+        None,
+        cwd,
+    )
 }
 
 /// Spawn a shell terminal, optionally on a selected machine
@@ -1976,6 +1996,26 @@ pub fn spawn_terminal_on(
     session_override: Option<&str>,
     name: &str,
     machine: Option<&str>,
+) -> Result<(), String> {
+    spawn_terminal_cwd(
+        hc_path,
+        core,
+        socket_override,
+        session_override,
+        name,
+        machine,
+        None,
+    )
+}
+
+fn spawn_terminal_cwd(
+    hc_path: Option<&Path>,
+    core: Option<&str>,
+    socket_override: Option<&Path>,
+    session_override: Option<&str>,
+    name: &str,
+    machine: Option<&str>,
+    cwd: Option<&str>,
 ) -> Result<(), String> {
     if let Some(machine) = machine {
         if !valid_machine_name(machine) {
@@ -1999,7 +2039,7 @@ pub fn spawn_terminal_on(
             Some(machine) => new_terminal_on_args(name, machine),
             None => {
                 let shell = launch_shell(&|v| std::env::var(v).ok());
-                new_terminal_args(name, &shell)
+                new_terminal_args(name, &shell, cwd)
             }
         };
         run_hc_command(
@@ -3188,6 +3228,20 @@ mod tests {
         );
         // Rejected before any hc binary lookup/spawn.
         assert!(spawn_terminal_on(None, None, None, None, "shell2", Some("-rf")).is_err());
+        // #427: stack pane inherits origin cwd via --cwd;
+        // relative/control cwd is dropped, never passed.
+        assert_eq!(
+            new_terminal_args("shell2", "/bin/bash", Some("/tmp/project")),
+            vec!["run", "--bg", "--name", "shell2", "--cwd", "/tmp/project", "/bin/bash"]
+        );
+        assert_eq!(
+            new_terminal_args("shell2", "/bin/bash", Some("relative")),
+            vec!["run", "--bg", "--name", "shell2", "/bin/bash"]
+        );
+        assert_eq!(
+            new_terminal_args("shell2", "/bin/bash", None),
+            vec!["run", "--bg", "--name", "shell2", "/bin/bash"]
+        );
     }
 
     /// Mock hc socket: answers terminal.read / terminal.send and

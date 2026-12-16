@@ -155,7 +155,9 @@ export default v_flex([text(source()), table([["terminal","detail"],
   `hotkey(key, action)` from `"herdr"`. Host actions: `quit`,
   `refresh`, `select_next`, `select_prev`, `select_index:<n>`,
   `focus`, `unfocus`, `toggle_sidebar`, `help`, `reload_config`,
-  `report_issue`, `new_tab`, `tab_next`, `tab_prev`,
+  `report_issue`, `new_tab` (always a real tab),
+  `new_tab_or_stack_pane` (prefix+c context key), `new_stack_pane`,
+  `tab_next`, `tab_prev`,
   `tab_select:<n>`, `close_tab`, `split_vertical`,
   `split_horizontal`, `new_terminal`.
   Any other name is a mod action: register it with
