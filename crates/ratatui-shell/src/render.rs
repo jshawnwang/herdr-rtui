@@ -735,6 +735,166 @@ fn render_input(
     frame.render_widget(Paragraph::new(TextLine::from(spans)), row);
 }
 
+/// Multiline field (slice 2): fixed rows, soft wrap, scroll
+/// follows cursor, edge column like `input`. Up/Down move by
+/// logical line (JS); visual wrap rows are render-only.
+fn render_textarea(
+    frame: &mut Frame,
+    area: Rect,
+    node: &UiNode,
+    hitboxes: &mut Vec<Hitbox>,
+    pane: &PaneStyle,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    if let Some(id) = node.input_id.as_deref().filter(|i| !i.is_empty()) {
+        hitboxes.push(Hitbox {
+            rect: area,
+            action: format!("{}{id}", crate::INPUT_FOCUS_ACTION_PREFIX),
+        });
+    }
+    let edge = if pane.ascii { "|" } else { "\u{258e}" };
+    let edge_style = if node.focused {
+        Style::default().fg(pane.accent).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(pane.unfocused).add_modifier(Modifier::DIM)
+    };
+    let dim = Style::default().add_modifier(Modifier::DIM);
+    let avail = (area.width as usize).saturating_sub(1).max(1);
+    let value = node.text.clone().unwrap_or_default();
+    let chars: Vec<char> = value.chars().collect();
+    let cursor = node.cursor.unwrap_or(chars.len()).min(chars.len());
+    let soft = node.soft_wrap.unwrap_or(true);
+    // Visual rows: (text, cursor column in cells if on row).
+    let mut rows: Vec<(String, Option<usize>)> = Vec::new();
+    if value.is_empty() {
+        rows.push((String::new(), Some(0)));
+    } else {
+        let mut idx = 0usize; // global char index
+        for line in value.split('\n') {
+            let line_chars: Vec<char> = line.chars().collect();
+            let mut start = 0usize;
+            loop {
+                let mut used = 0usize;
+                let mut end = start;
+                while end < line_chars.len() {
+                    let w = char_width(line_chars[end]);
+                    if used + w > avail {
+                        break;
+                    }
+                    used += w;
+                    end += 1;
+                }
+                let seg: String = line_chars[start..end].iter().collect();
+                let seg_start = idx + start;
+                let seg_end = idx + end;
+                let at_line_end = end == line_chars.len();
+                let cur = if cursor >= seg_start
+                    && (cursor < seg_end
+                        || (cursor == seg_end && at_line_end))
+                {
+                    Some(
+                        line_chars[start..cursor - idx]
+                            .iter()
+                            .map(|c| char_width(*c))
+                            .sum(),
+                    )
+                } else {
+                    None
+                };
+                rows.push((seg, cur));
+                if at_line_end || !soft {
+                    break;
+                }
+                start = end.max(start + 1);
+            }
+            idx += line_chars.len() + 1;
+        }
+    }
+    let height = area.height as usize;
+    let cursor_row = rows
+        .iter()
+        .position(|(_, c)| c.is_some())
+        .unwrap_or(0);
+    let offset = if node.focused && cursor_row >= height {
+        cursor_row + 1 - height
+    } else {
+        0
+    };
+    for r in 0..height {
+        let y = area.y + r as u16;
+        let mut spans = vec![Span::styled(edge, edge_style)];
+        if let Some((text, cur)) = rows.get(offset + r) {
+            if value.is_empty() {
+                let placeholder =
+                    node.placeholder.clone().unwrap_or_default();
+                if node.focused {
+                    spans.push(Span::styled(
+                        " ",
+                        Style::default().add_modifier(Modifier::REVERSED),
+                    ));
+                    frame.set_cursor_position((area.x + 1, y));
+                    let shown: String = placeholder
+                        .chars()
+                        .take(avail.saturating_sub(1))
+                        .collect();
+                    if !shown.is_empty() {
+                        spans.push(Span::styled(shown, dim));
+                    }
+                } else {
+                    let shown: String =
+                        placeholder.chars().take(avail).collect();
+                    if !shown.is_empty() {
+                        spans.push(Span::styled(shown, dim));
+                    }
+                }
+            } else if node.focused {
+                if let Some(col) = cur {
+                    let (before, rest) = split_cells(text, *col);
+                    if !before.is_empty() {
+                        spans.push(Span::raw(before));
+                    }
+                    let mut rest_chars = rest.chars();
+                    let cursor_char = rest_chars.next().unwrap_or(' ');
+                    spans.push(Span::styled(
+                        cursor_char.to_string(),
+                        Style::default().add_modifier(Modifier::REVERSED),
+                    ));
+                    frame.set_cursor_position((
+                        area.x + 1 + (*col).min(avail - 1) as u16,
+                        y,
+                    ));
+                    let after: String = rest_chars.collect();
+                    if !after.is_empty() {
+                        spans.push(Span::raw(after));
+                    }
+                } else {
+                    spans.push(Span::raw(text.clone()));
+                }
+            } else {
+                spans.push(Span::styled(text.clone(), dim));
+            }
+        }
+        frame.render_widget(
+            Paragraph::new(TextLine::from(spans)),
+            Rect { height: 1, y, ..area },
+        );
+    }
+}
+
+/// Split `text` at cell column `col` (wide chars count 2).
+fn split_cells(text: &str, col: usize) -> (String, String) {
+    let mut used = 0usize;
+    for (i, c) in text.char_indices() {
+        if used >= col {
+            return (text[..i].to_string(), text[i..].to_string());
+        }
+        used += char_width(c);
+    }
+    (text.to_string(), String::new())
+}
+
 fn render_canvas(frame: &mut Frame, area: Rect, node: &UiNode) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -1098,6 +1258,7 @@ fn render_node(
             frame.render_widget(Paragraph::new(visible.join("\n")), inner);
         }
         "input" => render_input(frame, area, node, hitboxes, pane),
+        "textarea" => render_textarea(frame, area, node, hitboxes, pane),
         "canvas" => {
             // Braille shape list (see CanvasShape): captured
             // PathBuilder paths (#172) and the canvas() builder
@@ -1149,6 +1310,7 @@ fn desired_height(node: &UiNode, width: u16, depth: usize) -> u16 {
     match node.kind.as_str() {
         "text" | "paragraph" => wrapped_lines(node.text.as_deref().unwrap_or_default(), width),
         "button" | "input" => 1,
+        "textarea" => node.input_rows.unwrap_or(4).clamp(1, 20),
         "list" => {
             let n = if node.items.is_empty() { node.children.len() } else { node.items.len() };
             (n as u16).saturating_add(if node.title.is_some() { 2 } else { 0 }).max(1)
@@ -1541,6 +1703,34 @@ mod tests {
             .unwrap();
         let buf = buffer_text(&term);
         assert!(buf.lines().next().unwrap().chars().count() <= 20, "{buf}");
+    }
+
+    #[test]
+    fn textarea_rows_wrap_scroll_cursor() {
+        // Slice 2: fixed rows, soft wrap, scroll follows
+        // cursor to last line, edge per row, hitbox whole.
+        let pane = PaneStyle::default();
+        let mut node = input("input-9", "one\ntwo three four\nlast");
+        node.kind = "textarea".into();
+        node.input_rows = Some(2);
+        node.cursor = Some(19);
+        node.focused = true;
+        let mut hitboxes = Vec::new();
+        let mut term = Terminal::new(TestBackend::new(12, 2)).unwrap();
+        term.draw(|f| render_styled(f, f.area(), &node, &mut hitboxes, &pane))
+            .unwrap();
+        let buf = buffer_text(&term);
+        assert!(buf.contains("last"), "scroll to cursor: {buf}");
+        assert!(!buf.contains("one"), "head scrolled off: {buf}");
+        assert_eq!(hitboxes.len(), 1);
+        assert_eq!(hitboxes[0].rect.height, 2);
+        // Unfocused: head shown, dim, no cursor.
+        node.focused = false;
+        let mut term = Terminal::new(TestBackend::new(12, 2)).unwrap();
+        term.draw(|f| render_styled(f, f.area(), &node, &mut Vec::new(), &pane))
+            .unwrap();
+        let buf = buffer_text(&term);
+        assert!(buf.contains("one"), "{buf}");
     }
 
     #[test]
