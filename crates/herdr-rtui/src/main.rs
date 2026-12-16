@@ -5685,10 +5685,10 @@ fn pane_geometry_strips(
     }
 }
 
-/// Which separator (if any) is under (x, y)? One cell of
-/// tolerance either side of the shared border line, so the
-/// border is easy to grab; presses elsewhere keep their old
-/// meaning (click / text select).
+/// Which separator (if any) is under (x, y)? The shared
+/// border line plus one cell of tolerance on the outside
+/// (terminal side) only — never into the dock/sidebar
+/// interior, where mod content sits flush to the border.
 /// Zoom geometry: focused surface fills frame, tab bar hidden,
 /// one status line kept. Pure view state — layout untouched,
 /// restore is exact by construction.
@@ -5716,23 +5716,34 @@ fn zoomed_geometry_strips(area: ratatui::layout::Rect, cfg: &config::Config,
 }
 
 fn resize_hit(geo: &Geometry, cfg: &config::Config, x: u16, y: u16) -> Option<ResizeKind> {
-    let near = |a: u16, b: u16| a.abs_diff(b) <= 1;
+    // Tolerance extends only OUTSIDE the dock/sidebar
+    // interior: the first inner column/row holds mod
+    // content (a docked Button label starts there), and a
+    // symmetric +-1 grab ate those clicks as resize drags.
     let in_pane_y = y >= geo.pane_area.y && y < geo.pane_area.y + geo.pane_area.height;
     let in_main_x = x >= geo.main.x && x < geo.main.x + geo.main.width;
     match geo.dock {
-        ModDock::Right if near(x, geo.main.x) && in_pane_y => {
-            return Some(ResizeKind::Split);
-        }
-        ModDock::Left
-            if near(x, geo.main.x + geo.main.width.saturating_sub(1)) && in_pane_y =>
+        ModDock::Right
+            if (x == geo.main.x || x + 1 == geo.main.x) && in_pane_y =>
         {
             return Some(ResizeKind::Split);
         }
-        ModDock::Bottom if near(y, geo.main.y) && in_main_x => {
+        ModDock::Left
+            if (x == geo.main.x + geo.main.width.saturating_sub(1)
+                || x == geo.main.x + geo.main.width)
+                && in_pane_y =>
+        {
+            return Some(ResizeKind::Split);
+        }
+        ModDock::Bottom
+            if (y == geo.main.y || y + 1 == geo.main.y) && in_main_x =>
+        {
             return Some(ResizeKind::Split);
         }
         ModDock::Top
-            if near(y, geo.main.y + geo.main.height.saturating_sub(1)) && in_main_x =>
+            if (y == geo.main.y + geo.main.height.saturating_sub(1)
+                || y == geo.main.y + geo.main.height)
+                && in_main_x =>
         {
             return Some(ResizeKind::Split);
         }
@@ -5740,7 +5751,7 @@ fn resize_hit(geo: &Geometry, cfg: &config::Config, x: u16, y: u16) -> Option<Re
     }
     if cfg.sidebar_visible && geo.sidebar.width > 0 {
         let sep = geo.sidebar.x + geo.sidebar.width - 1;
-        if near(x, sep) && in_pane_y {
+        if (x == sep || x == sep + 1) && in_pane_y {
             return Some(ResizeKind::Sidebar);
         }
     }
@@ -15809,7 +15820,17 @@ report_issue_effects(&args, &snap),
                             let shift_press = mouse
                                 .modifiers
                                 .contains(KeyModifiers::SHIFT);
-                            match if shift_press {
+                            // A mod hitbox (button/input) wins
+                            // over the separator grab: content
+                            // flush to the dock border stays
+                            // clickable, resize keeps the
+                            // border line itself.
+                            match if shift_press
+                                || ratatui_shell::action_at(
+                                    &hitboxes, mouse.column, mouse.row,
+                                )
+                                .is_some()
+                            {
                                 None
                             } else {
                                 resize_hit(&geo, &args.cfg, mouse.column, mouse.row)
@@ -20546,11 +20567,34 @@ mod tests {
         let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
         let layout = LayoutState { sidebar_width: 28, mod_dock: ModDock::Hidden, mod_size: 0, mod_name: None };
         let geo = pane_geometry(frame, &cfg, &layout);
-        // Shared sidebar/terminal border is column 27; +-1 grabs it.
-        for x in [26, 27, 28] {
+        // Shared sidebar/terminal border is column 27; the
+        // border + one outside cell grab it, the sidebar
+        // interior (26) stays clickable content.
+        for x in [27, 28] {
             assert_eq!(resize_hit(&geo, &cfg, x, 10), Some(ResizeKind::Sidebar), "x={x}");
         }
+        assert_eq!(resize_hit(&geo, &cfg, 26, 10), None, "sidebar interior: click");
         assert_eq!(resize_hit(&geo, &cfg, 25, 10), None, "outside tolerance: select/click");
+        // Docked mod: first inner column/row is content (a
+        // Button label starts there), never a resize grab.
+        for (dock, size) in [(ModDock::Right, 32), (ModDock::Bottom, 12), (ModDock::Left, 32), (ModDock::Top, 12)] {
+            let layout = LayoutState { sidebar_width: 28, mod_dock: dock, mod_size: size, mod_name: Some("m".into()) };
+            let geo = pane_geometry(frame, &cfg, &layout);
+            let (ix, iy) = match dock {
+                ModDock::Right => (geo.main.x + 1, geo.main.y + 5),
+                ModDock::Left => (geo.main.x + geo.main.width - 2, geo.main.y + 5),
+                ModDock::Bottom => (geo.main.x + 5, geo.main.y + 1),
+                _ => (geo.main.x + 5, geo.main.y + geo.main.height - 2),
+            };
+            assert_eq!(resize_hit(&geo, &cfg, ix, iy), None, "{dock:?} interior click");
+            let (bx, by) = match dock {
+                ModDock::Right => (geo.main.x, geo.main.y + 5),
+                ModDock::Left => (geo.main.x + geo.main.width - 1, geo.main.y + 5),
+                ModDock::Bottom => (geo.main.x + 5, geo.main.y),
+                _ => (geo.main.x + 5, geo.main.y + geo.main.height - 1),
+            };
+            assert_eq!(resize_hit(&geo, &cfg, bx, by), Some(ResizeKind::Split), "{dock:?} border grabs");
+        }
         assert_eq!(resize_hit(&geo, &cfg, 60, 10), None);
         assert_eq!(resize_hit(&geo, &cfg, 27, 0), None, "tab bar row is not a separator");
         assert_eq!(resize_hit(&geo, &cfg, 27, 29), None, "status bar row neither");
@@ -20749,9 +20793,11 @@ mod tests {
         let frame = ratatui::layout::Rect::new(0, 0, 120, 40);
         let mut layout = dock_layout(ModDock::Right, 32);
         let geo = pane_geometry(frame, &cfg, &layout);
-        for x in [geo.main.x - 1, geo.main.x, geo.main.x + 1] {
+        for x in [geo.main.x - 1, geo.main.x] {
             assert_eq!(resize_hit(&geo, &cfg, x, 10), Some(ResizeKind::Split), "x={x}");
         }
+        // First inner column is mod content, not a grab.
+        assert_eq!(resize_hit(&geo, &cfg, geo.main.x + 1, 10), None);
         assert_eq!(resize_hit(&geo, &cfg, geo.main.x + 5, 10), None);
         // Drag left grows the dock, right shrinks it.
         let drag = start_resize_drag(&geo, ResizeKind::Split, geo.main.x, 10);
