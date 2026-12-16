@@ -1,10 +1,10 @@
 #!/bin/sh
 # Fetch the pinned fork-built herdr-core (hc) linux-aarch64 static
 # binary for Android (refs #309). Source is our maintained fork
-# jshawnwang/herdr-core (rolling `dev` prerelease), not an official
-# upstream release, so fork patches are what ships. The dev tag
-# moves: the pinned fork commit + sha256 below are the identity,
-# and bumping them is a deliberate change.
+# jshawnwang/herdr-core (immutable `dev-<short12>` prerelease),
+# not an official upstream release, so fork patches are what ships.
+# The pinned fork commit + sha256 below are the identity, and
+# bumping them is a deliberate change.
 #
 # One binary, two homes: in the APK it ships as jniLibs libhc.so
 # (extracted to nativeLibraryDir, exec-allowed under W^X); the same
@@ -22,11 +22,11 @@
 set -eu
 
 HC_VERSION="0.1.23"
-HC_FORK_COMMIT="c4b9202c88680ed788b0cb050a1e7e5cea9c2813"
+HC_FORK_COMMIT="652029e7ed0f69814caaf29e9b078569a24c4c07"
 HC_TARGET="linux-aarch64"
-HC_TARBALL_SHA256="1a7466a8272b6ddbbeb0b4ff699f5ec268f25c6b011d0c8dc648e9c0841430b2"
-HC_BINARY_SHA256="179cb6d9dce8d16b524409ccb8a2e6a934e70f449334fdfeaa6738cd2249bca9"
-HC_URL="https://github.com/jshawnwang/herdr-core/releases/download/dev-c4b9202c8868/herdr-core-${HC_TARGET}.tar.gz"
+HC_TARBALL_SHA256="10492d6f6f805c024507b6d62297153f79b0f857f8cc2ec1f133101ee7481232"
+HC_BINARY_SHA256="4a338ccb9df4c3a8131759a263d48769dff2f0323228e4cd8108eb432e0df1a9"
+HC_URL="https://github.com/jshawnwang/herdr-core/releases/download/dev-652029e7ed0f/herdr-core-${HC_TARGET}.tar.gz"
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 jni_dir=${1:-"$repo_root/android/app/src/main/jniLibs/arm64-v8a"}
@@ -60,7 +60,7 @@ binary="$work_dir/unpacked/herdr-core"
 [ -f "$binary" ] || { echo "error: herdr-core missing in tarball" >&2; exit 1; }
 check_sha256 "$HC_BINARY_SHA256" "$binary"
 # The tarball's own VERSION.txt must name the pinned fork commit,
-# so a moved dev tag can never silently swap the build.
+# so a swapped asset can never silently change the build.
 grep -q "^fork commit $HC_FORK_COMMIT$" "$work_dir/unpacked/VERSION.txt" || {
     echo "error: tarball VERSION.txt does not name fork commit $HC_FORK_COMMIT" >&2
     cat "$work_dir/unpacked/VERSION.txt" >&2
