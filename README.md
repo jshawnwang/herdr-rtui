@@ -434,12 +434,21 @@ capped at 64 KiB — see `mods/files-diff/`. Compat
 shape; `"/"` when none is known) — the real value in live,
 demo, `--check` and `--snapshot` alike, since it is pure
 information with no side effect.
-`herdr.hc(method, params, {timeoutMs})` is a typed,
-allowlisted async binding — `terminal.run` / `terminal.wait`
-/ `terminal.read` / `terminal.list` only, per-method timeout
-caps, 256 KiB result cap, executed off-thread by a bounded
-dispatcher; it rejects clearly in demo/`--check`/`--snapshot`
-and for any other method (unverified methods are not sent).
+`herdr.hc(args[])` is the upstream form: it execs the
+discovered hc binary exactly like herdr-app — cwd = home,
+30 s, 8 MiB per stream (excess dropped), nonzero exit
+resolves as `code` in `{code, stdout, stderr}`, rejects
+only when hc cannot start or times out; every command/flag
+passes through (`machine ls`, `network status`, `label`,
+`--on`, …). `--check` runs it for real like upstream
+(`herdr.checking()` is true there); demo/`--snapshot`
+reject clearly. The typed form
+`herdr.hc(method, params, {timeoutMs})` stays as an rtui
+extension — allowlisted `terminal.run` / `terminal.wait` /
+`terminal.read` / `terminal.list` only, per-method timeout
+caps, 256 KiB result cap, bounded dispatcher; it rejects
+in demo/`--check`/`--snapshot` and for any other method.
+Mods are trusted code, not sandboxed — same as upstream.
 `herdr.worktree(action, params, {timeoutMs})` is the same
 shape for worker worktrees — `create` / `list` / `remove` /
 `collect` only, repo host-derived from the selected

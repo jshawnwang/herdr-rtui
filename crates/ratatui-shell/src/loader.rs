@@ -1529,7 +1529,7 @@ globalThis.herdr = (() => {
       markdown: String(d.report_markdown ?? ""),
       url: String(d.report_url ?? ""),
     }),
-    checking: () => false,
+    checking: () => !!d.checking,
     // Per-instance props (#192): openOverlay spec props plus
     // overlay=<id> for overlay mods; {} for the strip mod.
     // Deep copy, like helpSections(), so a mod cannot mutate
@@ -1747,17 +1747,45 @@ globalThis.herdr = (() => {
         },
       }));
     },
-    // Typed hc binding: allowlisted methods only
-    // (terminal.run/wait/read/list), validated again
-    // host-side with per-method timeout + result caps.
-    // Generic run stays denied (#119); exec is its own
-    // upstream-shaped binding above (#353). Unverified
-    // methods (#71: machine.exec, network.invite.*,
-    // terminal.run --on) stay rejected, never invented.
-    // opts.timeoutMs is a host-side cap request, not sent
-    // to hc. Demo/check/snapshot reject clearly.
+    // hc, two shapes. Upstream argv form hc(args[]):
+    // execs the discovered hc binary exactly like
+    // herdr-app (cwd=home, 30 s, 8 MiB/stream truncated
+    // silently, nonzero resolves as code, rejects only
+    // spawn failure/timeout; --check runs it for real,
+    // checking() tells the mod). Every command/flag
+    // passes through (machine ls, network status,
+    // label, --on, ...). Non-string entries are dropped
+    // and a non-array means no args, matching upstream
+    // strings(); rtui bounds argv count/length like
+    // exec. Demo/snapshot reject (no upstream
+    // equivalent; fake data must not claim real).
+    // Typed hc(method, params) below is the rtui
+    // extension: allowlisted terminal.run/wait/read/list
+    // only, per-method timeout + 256 KiB caps,
+    // demo/check/snapshot reject. Trusted mods, not a
+    // sandbox — same model as upstream and exec.
     hc: (method, params, opts) => {
-      const m = String(method ?? "");
+      if (typeof method !== "string") {
+        const argv = (Array.isArray(method) ? method : [])
+          .filter((a) => typeof a === "string");
+        if (argv.length > 256
+            || argv.some((a) => a.length > 16384
+                || a.includes("\0")))
+          return Promise.reject(new TypeError(
+            "herdr.hc(args): args must be up to 256 strings, "
+            + "each up to 16384 chars"));
+        if (!globalThis.__rtui_host_requests)
+          return Promise.reject(new Error(
+            "herdr.hc is not available in snapshot "
+            + "(no host request dispatcher); run the TUI "
+            + "with live hc or --check"));
+        if (d.demo || (!d.live && !d.checking))
+          return Promise.reject(new Error(
+            "herdr.hc is not available in demo (no live hc)"));
+        return globalThis.__rtui_host_request("hc",
+          JSON.stringify({ argv }));
+      }
+      const m = method;
       const allowed = ["terminal.run", "terminal.wait",
         "terminal.read", "terminal.list"];
       if (!allowed.includes(m))
@@ -4651,6 +4679,96 @@ mod tests {
             "{:?}", w.node.text
         );
         assert!(w.take_requests().is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn hc_argv_form_queues_pure_b_and_gates_demo_snapshot() {
+        // Pure B (#417): hc(["machine","ls"]) queues argv
+        // untouched; non-strings drop (upstream strings());
+        // empty/non-array means no args; demo rejects,
+        // snapshot (no dispatcher) rejects, --check
+        // (checking, not live) queues for real execution.
+        let dir = temp_dir("hc-argv");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, concat!(
+            "import { hc, checking, action } from \"herdr\";\n",
+            "import { text } from \"ratatui-shell\";\n",
+            "let log = 'checking=' + checking();\n",
+            "action(\"go\", async () => {\n",
+            "  try {\n",
+            "    const r = await hc([\"machine\", \"ls\", 3, \"--json\"]);\n",
+            "    log = 'code=' + r.code + ' out=' + r.stdout.trim();\n",
+            "  } catch (e) { log = 'err=' + e.message; }\n",
+            "});\n",
+            "action(\"empty\", async () => {\n",
+            "  const r = await hc();\n",
+            "  log = 'empty=' + r.code;\n",
+            "});\n",
+            "export default () => text(log);\n",
+        )).unwrap();
+        let live = HerdrData {
+            live: true,
+            source: "hc connected (test)".into(),
+            ..Default::default()
+        };
+        let mut w =
+            ModWatcher::new_with_host_requests(p.clone(), live.clone()).unwrap();
+        assert_eq!(w.node.text.as_deref(), Some("checking=false"));
+        assert!(w.click("go"));
+        let reqs = w.take_requests();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert_eq!(reqs[0].op, "hc");
+        assert_eq!(
+            reqs[0].params,
+            "{\"argv\":[\"machine\",\"ls\",\"--json\"]}"
+        );
+        assert!(w.deliver(
+            reqs[0].id,
+            Ok("{\"code\":0,\"stdout\":\"[]\\n\",\"stderr\":\"\"}".into()),
+        ));
+        assert_eq!(w.node.text.as_deref(), Some("code=0 out=[]"));
+        assert!(w.click("empty"));
+        let reqs = w.take_requests();
+        assert_eq!(reqs[0].params, "{\"argv\":[]}");
+        // Snapshot shape: no dispatcher rejects clearly.
+        let mut w = ModWatcher::new_with(p.clone(), live).unwrap();
+        assert!(w.click("go"));
+        w.tick_after(Duration::from_millis(10));
+        assert!(
+            w.node.text.as_deref().unwrap()
+                .contains("not available in snapshot"),
+            "{:?}", w.node.text
+        );
+        // Demo rejects; check (checking, not live) queues.
+        let demo = HerdrData {
+            live: false,
+            demo: true,
+            checking: true,
+            source: "demo data (test)".into(),
+            ..Default::default()
+        };
+        let mut w =
+            ModWatcher::new_with_host_requests(p.clone(), demo).unwrap();
+        assert!(w.click("go"));
+        w.tick_after(Duration::from_millis(10));
+        assert!(
+            w.node.text.as_deref().unwrap()
+                .contains("not available in demo"),
+            "{:?}", w.node.text
+        );
+        assert!(w.take_requests().is_empty());
+        let check = HerdrData {
+            live: false,
+            checking: true,
+            source: "hc connected (test)".into(),
+            ..Default::default()
+        };
+        let mut w = ModWatcher::new_with_host_requests(p, check).unwrap();
+        assert_eq!(w.node.text.as_deref(), Some("checking=true"));
+        assert!(w.click("go"));
+        assert_eq!(w.take_requests().len(), 1);
         std::fs::remove_dir_all(&dir).ok();
     }
 

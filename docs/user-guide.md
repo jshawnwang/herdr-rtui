@@ -969,7 +969,7 @@ Host modules:
 - `"herdr"` — `terminals()`, `machines()`, `source()`, `live()`,
   `selected()`, `focused()`, `changelog()`, `action(name, fn)`,
   `workdir()`, `files(dir?)`, `readFile(path)`, `gitStatus()`,
-  `gitDiff(path?)`, `hc(method, params, {timeoutMs})`,
+  `gitDiff(path?)`, `hc(args[])` / `hc(method, params, {timeoutMs})`,
   `worktree(action, params, {timeoutMs})`,
   `llmComplete(params, {timeoutMs})`,
   `exec(command, args?, {cwd?, on?, timeout?})`,
@@ -996,8 +996,26 @@ Host modules:
   programs is the separate `exec()` binding below, and there
   is still no write binding. Compat
   `readTextFile(path)` resolves through the same guard;
-  `watchFolder` remains unsupported. `hc()` is a typed,
-  allowlisted async binding: only `terminal.run`
+  `watchFolder` remains unsupported. `hc(args[])` is the
+  upstream form (pure B): it execs the discovered hc
+  binary exactly like herdr-app — cwd = user home, 30 s
+  limit, stdin closed, environment inherited (plus
+  `HC_SOCKET` for the exact core rtui is connected to,
+  and the binary's folder prepended to PATH), 8 MiB per
+  stream with excess drained and dropped, nonzero exit
+  resolves as `code` in `{code, stdout, stderr}` (signal
+  death is `-1`), and it rejects only on spawn failure
+  (`cannot run hc: …`) or timeout (child killed, never
+  its process group). Every command/flag passes through
+  untouched (`machine ls`, `network status`, `label`,
+  `--on`, …); non-string entries drop and a non-array
+  means no args, matching upstream `strings()`. rtui
+  bounds argv to 256 entries / 16 KiB each. `--check`
+  runs it for real like upstream (`checking()` is true
+  there, bounded to 64 calls); demo and `--snapshot`
+  reject clearly. Mods are trusted code, not a sandbox.
+  The typed form `hc(method, params, {timeoutMs})` is an
+  rtui extension, allowlisted async: only `terminal.run`
   (`{argv}` xor `{line}`, optional `cwd`/`env`/`labels`/
   `parent`), `terminal.wait` (`{terminal}`), `terminal.read`
   (`{terminal, lines?}` ≤1000), and `terminal.list` (`{}`)
@@ -1011,8 +1029,9 @@ Host modules:
   `timeoutMs` may ask for less, more is clamped) and a
   256 KiB serialized-result cap (oversize rejects, never
   silently truncates). In demo, `--check`, and `--snapshot`
-  there is no dispatcher, so `hc()` rejects with that reason
-  instead of hanging — render an idle state synchronously.
+  the typed form rejects instead of hanging — render an
+  idle state synchronously. (The argv form above is the
+  exception in `--check`: it runs for real.)
   Deliveries for a hot-reloaded/switched/closed session are
   dropped. Generic `run` stays denied.
   `exec(command, args?, {cwd?, on?, timeout?})` is the

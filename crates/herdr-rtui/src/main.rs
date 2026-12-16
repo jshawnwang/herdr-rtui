@@ -411,9 +411,10 @@ impl Args {
         LayoutState::docked(&self.cfg, &name, &manifest)
     }
 
-    /// `host_requests`: true only in the TUI, where the
-    /// dispatcher drains `herdr.hc` requests; --check /
-    /// --snapshot pass false so the binding rejects clearly.
+    /// `host_requests`: true in the TUI (dispatcher drains
+    /// `herdr.hc`) and in --check (upstream check loads the
+    /// mod for real; `hc(args)` runs, see drain_check_hc);
+    /// --snapshot passes false so bindings reject clearly.
     fn watcher(
         &self,
         data: HerdrData,
@@ -768,6 +769,8 @@ fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
             .to_string_lossy()
             .into_owned(),
         home: config::user_home().to_string_lossy().into_owned(),
+        checking: args.check,
+        demo: args.demo,
         // #152: configured prefix + host help sections, so mods
         // (example-help) render the same truth as the overlay
         // instead of hard-coding Ctrl+B / a key list. Bindings
@@ -3473,6 +3476,13 @@ struct HostRequestJob {
     /// herdr-cm config path (host-derived): llmComplete
     /// reads providers/budgets + api_key_env refs from it.
     llm_config_path: PathBuf,
+    /// Discovered hc binary for the upstream argv form
+    /// `hc(args[])` (pure B, refs #417): the same binary
+    /// rtui discovery resolved, never mod-supplied.
+    hc_binary: Option<PathBuf>,
+    /// True for `--check` jobs: upstream check loads the
+    /// mod for real, `hc(args)` included.
+    checking: bool,
 }
 
 /// Worktree root for `herdr.worktree`: settings
@@ -3579,6 +3589,7 @@ impl HostRequestDispatcher {
         workdir: Option<PathBuf>,
         worktree_root: PathBuf,
         llm_config_path: PathBuf,
+        hc_binary: Option<PathBuf>,
     ) -> Result<(), HostRequestDone> {
         if self.outstanding >= HOST_REQUEST_MAX_OUTSTANDING {
             return Err(HostRequestDone {
@@ -3598,6 +3609,8 @@ impl HostRequestDispatcher {
             workdir,
             worktree_root,
             llm_config_path,
+            hc_binary,
+            checking: false,
         };
         let id = job.request.id;
         match self.job_tx.send(job) {
@@ -3894,6 +3907,57 @@ fn execute_host_request(job: &HostRequestJob) -> Result<String, String> {
             "herdr.{}: unknown host request op",
             job.request.op
         ));
+    }
+    // Upstream argv form (pure B, refs #417): exec the
+    // discovered hc binary like herdr-app; every
+    // command/flag passes through. Live TUI or --check
+    // (upstream check runs real); demo/snapshot never
+    // reach here (JS gate + no dispatcher there).
+    let argv_form = serde_json::from_str::<serde_json::Value>(
+        &job.request.params,
+    )
+    .ok()
+    .and_then(|v| v.get("argv").cloned());
+    if let Some(argv) = argv_form {
+        if !job.live && !job.checking {
+            return Err(
+                "herdr.hc is not available in demo (no live hc)".into(),
+            );
+        }
+        let items = argv.as_array().ok_or(
+            "herdr.hc(args): args must be an array of strings",
+        )?;
+        if items.len() > 256 {
+            return Err(
+                "herdr.hc(args): args over 256 entries".into(),
+            );
+        }
+        let mut args = Vec::new();
+        for item in items {
+            // Upstream strings() drops non-strings; the JS
+            // binding already did, host repeats it.
+            if let Some(s) = item.as_str() {
+                if s.len() > 16_384 || s.contains('\0') {
+                    return Err(
+                        "herdr.hc(args): arg over 16384 chars or contains NUL"
+                            .into(),
+                    );
+                }
+                args.push(s.to_string());
+            }
+        }
+        let program = job.hc_binary.as_ref().ok_or(
+            "cannot run hc: no hc binary found (checked hc_path, $HC_BIN, core setting, PATH + usual install dirs, beside herdr-rtui, login-shell PATH) — install hc or set hc_path/core; herdr-rtui --debug shows the trace",
+        )?;
+        let result = ratatui_shell::exec::execute_hc(
+            program,
+            &args,
+            &config::user_home(),
+            job.socket.as_deref(),
+        )?;
+        // No 256 KiB typed cap: upstream 8 MiB/stream
+        // already bounded it inside execute_hc.
+        return Ok(result.to_string());
     }
     let (method, params, timeout_ms) =
         validate_hc_request(&job.request.params)?;
@@ -4775,6 +4839,59 @@ fn debug_cmd(args: &Args) -> Result<(), String> {
     }
 }
 
+/// --check host requests (refs #417): upstream check
+/// loads the mod for real, so queued `hc(args)` calls
+/// execute the discovered hc binary here and settle,
+/// bounded (64 calls; each already 30 s-capped) so a
+/// mod cannot loop check forever. Other ops keep their
+/// check rejection (typed hc / exec / worktree /
+/// llmComplete stay side-effect free in rtui check —
+/// exec running real in check is a known remaining
+/// divergence). Returns how many hc(args) ran.
+fn drain_check_hc(
+    watcher: &mut ModWatcher,
+    args: &Args,
+    snap: &hc::Snapshot,
+) -> usize {
+    let hc_binary =
+        hc::find_hc_binary(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref());
+    let mut ran = 0usize;
+    for _ in 0..64 {
+        let reqs = watcher.take_requests();
+        if reqs.is_empty() {
+            break;
+        }
+        for req in reqs {
+            let is_argv = req.op == "hc"
+                && serde_json::from_str::<serde_json::Value>(&req.params)
+                    .ok()
+                    .is_some_and(|v| v.get("argv").is_some());
+            let result = if is_argv {
+                ran += 1;
+                execute_host_request(&HostRequestJob {
+                    target: RequestTarget::Dock { generation: 1 },
+                    request: req.clone(),
+                    socket: snap.socket.clone(),
+                    live: snap.live,
+                    workdir: None,
+                    worktree_root: worktree_root(&args.cfg),
+                    llm_config_path: llm_config_path(),
+                    hc_binary: hc_binary.clone(),
+                    checking: true,
+                })
+            } else {
+                Err(format!(
+                    "herdr.{} is not available in demo/snapshot/check (no host request dispatcher); run the TUI with live hc",
+                    req.op
+                ))
+            };
+            watcher.deliver(req.id, result);
+        }
+        watcher.tick_after(std::time::Duration::from_millis(1));
+    }
+    ran
+}
+
 fn check(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
@@ -4782,7 +4899,8 @@ fn check(args: &Args) -> Result<(), String> {
     app.apply_space_fold_cfg(&args.cfg, &snap);
     refresh_output(&mut snap, app.selected);
     let mod_path = args.mod_path();
-    let watcher = args.watcher(herdr_data(&snap, &app, &args), false)?;
+    let mut watcher = args.watcher(herdr_data(&snap, &app, &args), true)?;
+    let check_hc_ran = drain_check_hc(&mut watcher, args, &snap);
     use std::fmt::Write as _;
     let mut out = String::new();
     let _ = writeln!(out, "herdr-rtui {VERSION} --check");
@@ -4790,6 +4908,12 @@ fn check(args: &Args) -> Result<(), String> {
     let (hotkeys, notes) = args.cfg.resolve_mod_hotkeys(&watcher.hotkeys);
     out.push_str(&args.cfg.effective_key_table(&hotkeys, &notes));
     let _ = writeln!(out, "hc: {}", snap.source);
+    if check_hc_ran > 0 {
+        let _ = writeln!(
+            out,
+            "mod hc(args) in --check: {check_hc_ran} ran for real (upstream check semantics; herdr.checking() was true)"
+        );
+    }
     // #192: overlay declaration of the resolved mod + kept
     // windows are reported, never silently ignored.
     match args.explicit_overlay() {
@@ -11473,6 +11597,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     let mut attach_failed: Option<(String, String)> = None;
     // Async host requests (herdr.hc) + notify rate limiting.
     let mut host_requests = HostRequestDispatcher::new();
+    // Discovered once: config is fixed for the process,
+    // and discovery probes candidates with --version.
+    let hc_binary =
+        hc::find_hc_binary(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref());
     let mut notify_limiter = NotifyLimiter::default();
     // terminal.read poll results (#74): reads run off-thread
     // (2 s deadline) so a busy agent TUI cannot freeze the
@@ -12255,6 +12383,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         data.workdir.clone().map(PathBuf::from),
                         worktree_root(&args.cfg),
                         llm_config_path(),
+                        hc_binary.clone(),
                     ) {
                         rejected.push(done);
                     }
@@ -12272,6 +12401,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         data.workdir.clone().map(PathBuf::from),
                         worktree_root(&args.cfg),
                         llm_config_path(),
+                        hc_binary.clone(),
                     ) {
                         rejected.push(done);
                     }
@@ -17185,6 +17315,8 @@ mod tests {
             workdir: None,
             worktree_root: PathBuf::new(),
             llm_config_path: PathBuf::new(),
+            hc_binary: None,
+            checking: false,
         };
         assert!(execute_host_request(&job)
             .unwrap_err()
@@ -17202,6 +17334,8 @@ mod tests {
             workdir: None,
             worktree_root: PathBuf::new(),
             llm_config_path: PathBuf::new(),
+            hc_binary: None,
+            checking: false,
         };
         assert!(execute_host_request(&wt_job)
             .unwrap_err()
@@ -17346,6 +17480,7 @@ mod tests {
                 None,
                 PathBuf::new(),
                 PathBuf::new(),
+                None,
             )
             .map_err(|_| "submit rejected")
             .unwrap();

@@ -320,7 +320,7 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("checking", Category::Supported, "always false"),
     ("run", Category::NotSupported, "app commands do not exist in rtui; use on_click actions refresh/quit"),
     ("exec", Category::Approximated, "upstream shape: argv only, real env, {code,stdout,stderr} + truncated flag, 8 MiB/stream cap, timeout 30s default/600s cap, max 4 concurrent; options.on rejected (#71), demo/snapshot/check reject (#353)"),
-    ("hc", Category::Approximated, "typed allowlist only: terminal.run/wait/read/list, per-method timeout + 256 KiB result caps, rejects in demo/snapshot; other methods rejected"),
+    ("hc", Category::Supported, "argv form execs discovered hc like upstream (30s, 8MiB/stream, check runs real; demo/snapshot reject); typed form is an rtui extension"),
     ("worktree", Category::Approximated, "typed create/list/remove/collect only; repo host-derived from selected terminal cwd, path/branch from job/worker slugs, per-action timeout + 256 KiB result caps, rejects in demo/snapshot"),
     ("llmComplete", Category::Approximated, "typed configured provider/model only (OpenAI-compatible/Anthropic/mock), keys host-side via api_key_env, budgets + allowlist, structured value + usage/cost, rejects in demo/snapshot; no generic fetch, non-streaming (#222)"),
     ("readTextFile", Category::Approximated, "guarded read under workdir/config roots, 64 KiB cap, promise of text"),

@@ -407,6 +407,125 @@ fn run(req: &Request, cwd: &Path, cap: usize) -> Result<Value, String> {
     }))
 }
 
+/// Upstream `herdr.hc(args[])` (refs #417, pure B): exec
+/// the discovered hc binary exactly like herdr-app
+/// `src/mods.rs` `run_blocking("hc", …)` — cwd = user
+/// home, 30 s limit, stdin closed, environment inherited,
+/// 8 MiB per stream with excess drained and dropped
+/// (silently truncated, no extra field), nonzero exit
+/// resolves as `code` (signal death is -1 upstream),
+/// rejects only on spawn failure ("cannot run hc: …")
+/// or timeout ("hc took longer than 30 s and was
+/// stopped", child killed — never its process group:
+/// terminals hc started belong to the core). Every
+/// command/flag passes through untouched.
+///
+/// rtui host plumbing, documented divergence: `program`
+/// is the binary rtui's own discovery resolved
+/// (hc_path/$HC_BIN/core/PATH/…; upstream core_bin::path
+/// + PATH prepend, mirrored here by prepending the
+/// binary's folder to the child's PATH), and when rtui
+/// is connected to a known socket the child gets
+/// `HC_SOCKET` for that exact core (upstream inherits
+/// the environment only; rtui may be on a non-default
+/// session/socket the environment does not name).
+pub fn execute_hc(
+    program: &Path,
+    args: &[String],
+    home: &Path,
+    socket: Option<&Path>,
+) -> Result<Value, String> {
+    execute_hc_with_limit(
+        program,
+        args,
+        home,
+        socket,
+        Duration::from_millis(TIMEOUT_DEFAULT_MS),
+    )
+}
+
+fn execute_hc_with_limit(
+    program: &Path,
+    args: &[String],
+    home: &Path,
+    socket: Option<&Path>,
+    limit: Duration,
+) -> Result<Value, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args)
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(socket) = socket {
+        cmd.env("HC_SOCKET", socket);
+    }
+    if let Some(dir) = program.parent().filter(|d| d.is_absolute()) {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs = vec![dir.to_path_buf()];
+        dirs.extend(std::env::split_paths(&path));
+        if let Ok(joined) = std::env::join_paths(dirs) {
+            cmd.env("PATH", joined);
+        }
+    }
+    // Upstream detached_command: own session on Unix so a
+    // captured command cannot stop the host's process
+    // group (e.g. /dev/tty opens).
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is async-signal-safe, child only.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("cannot run hc: {e}"))?;
+    let out_reader = drain(
+        child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>),
+        OUTPUT_CAP,
+    );
+    let err_reader = drain(
+        child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>),
+        OUTPUT_CAP,
+    );
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_reader.join();
+                let _ = err_reader.join();
+                return Err(format!(
+                    "hc took longer than {} s and was stopped",
+                    limit.as_secs_f64()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.to_string());
+            }
+        }
+    };
+    let (out, _) = out_reader.join().unwrap_or_default();
+    let (err, _) = err_reader.join().unwrap_or_default();
+    Ok(json!({
+        "code": status.code().unwrap_or(-1),
+        "stdout": String::from_utf8_lossy(&out),
+        "stderr": String::from_utf8_lossy(&err),
+    }))
+}
+
 /// Execute one `herdr.exec` host request. Demo rejects
 /// clearly and never spawns; nothing is faked.
 pub fn execute(params_json: &str, ctx: &ExecContext) -> Result<Value, String> {
@@ -756,5 +875,67 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(r["code"], 128 + 15);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hc_argv_pure_b_semantics() {
+        // Pure B (#417): cwd=home, HC_SOCKET for the exact
+        // core, nonzero resolves, exact ExecResult shape
+        // (no truncated field), signal death is -1.
+        let home = std::env::temp_dir();
+        let r = execute_hc(
+            Path::new("sh"),
+            &["-c".into(), "pwd; echo sock=$HC_SOCKET; echo err >&2; exit 3".into()],
+            &home,
+            Some(Path::new("/tmp/core.sock")),
+        )
+        .unwrap();
+        assert_eq!(r["code"], 3);
+        assert!(r["stdout"].as_str().unwrap().contains("sock=/tmp/core.sock"), "{r}");
+        assert_eq!(r["stderr"], "err\n");
+        assert!(r.get("truncated").is_none(), "{r}");
+        let r = execute_hc(
+            Path::new("sh"),
+            &["-c".into(), "kill -TERM $$".into()],
+            &home,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r["code"], -1);
+        // Spawn failure + timeout reject, upstream wording.
+        let e = execute_hc(
+            Path::new("herdr-rtui-no-such-hc-417"),
+            &[],
+            &home,
+            None,
+        )
+        .unwrap_err();
+        assert!(e.starts_with("cannot run hc: "), "{e}");
+        let e = execute_hc_with_limit(
+            Path::new("sh"),
+            &["-c".into(), "sleep 5".into()],
+            &home,
+            None,
+            Duration::from_millis(50),
+        )
+        .unwrap_err();
+        assert!(e.contains("took longer than"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hc_argv_output_truncates_silently_at_8mib() {
+        let home = std::env::temp_dir();
+        let r = execute_hc(
+            Path::new("sh"),
+            &["-c".into(), "head -c 9000000 /dev/zero | tr '\\0' x".into()],
+            &home,
+            None,
+        )
+        .unwrap();
+        assert_eq!(r["code"], 0);
+        assert_eq!(r["stdout"].as_str().unwrap().len(), OUTPUT_CAP);
+        assert!(r.get("truncated").is_none());
     }
 }

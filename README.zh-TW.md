@@ -416,12 +416,21 @@ snapshot 解析；pane/space/tab 合成），`spaces()` 是一個
 解析。`herdr.home()` 回傳使用者的 home 目錄（upstream
 形狀；無從得知時為 `"/"`）——live、demo、`--check`、
 `--snapshot` 都回真值，因為它只是資訊、沒有副作用。
-`herdr.hc(method, params, {timeoutMs})` 是型別化、
-allowlist 的非同步 binding——只允許 `terminal.run` /
+`herdr.hc(args[])` 是 upstream 形狀：跟 herdr-app 一樣
+直接 exec 找到的 hc binary——cwd = home、30 秒、每串流
+8 MiB（超過丟棄）、非零 exit 以 `code` resolve 在
+`{code, stdout, stderr}` 裡，只在 hc 無法啟動或逾時才
+reject；所有指令/flag 都透傳（`machine ls`、
+`network status`、`label`、`--on`…）。`--check` 跟
+upstream 一樣真的執行（那時 `herdr.checking()` 為 true）；
+demo/`--snapshot` 清楚拒絕。型別化形式
+`herdr.hc(method, params, {timeoutMs})` 保留為 rtui
+extension——allowlist 只允許 `terminal.run` /
 `terminal.wait` / `terminal.read` / `terminal.list`，有
-per-method timeout 上限與 256 KiB 結果上限，由有界的
-dispatcher 在背景執行；demo/`--check`/`--snapshot` 與其他
-method 都會清楚拒絕（未驗證的 method 不會送出）。
+per-method timeout 上限、256 KiB 結果上限與有界
+dispatcher；demo/`--check`/`--snapshot` 與其他 method
+清楚拒絕。Mod 是 trusted code、不是 sandbox——跟
+upstream 一樣。
 `herdr.worktree(action, params, {timeoutMs})` 是同形狀的
 worker worktree binding——只允許 `create` / `list` /
 `remove` / `collect`，repo 由 host 從選取終端機的 cwd
