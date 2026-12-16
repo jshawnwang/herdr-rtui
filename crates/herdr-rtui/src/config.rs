@@ -219,6 +219,9 @@ pub enum Action {
     /// view-only stack over the tab's existing split tree.
     /// `prefix+s` stays legacy settings, never claimed here.
     StackToggle,
+    /// Pin/unpin selected pane as a pinned tab
+    /// (slice 2, prefix+shift+p; tab = pin).
+    PinToggle,
     /// Force full redraw/repaint (prefix+ctrl+r).
     Redraw,
     /// Switch layout (#194, core `prefix+shift+l`, upstream
@@ -404,6 +407,7 @@ impl Action {
             Action::Menu => "menu".into(),
             Action::ZoomToggle => "zoom_toggle".into(),
             Action::StackToggle => "stack_toggle".into(),
+            Action::PinToggle => "pin_toggle".into(),
             Action::Redraw => "redraw".into(),
             Action::LayoutSwitch(None) => "layout_switch".into(),
             Action::LayoutSwitch(Some(n)) => format!("layout_switch:{n}"),
@@ -465,6 +469,7 @@ pub fn action_for_command(cmd: &str) -> Action {
         "menu" | "app.menu" => Action::Menu,
         "zoom_toggle" | "zoom.toggle" => Action::ZoomToggle,
         "stack_toggle" | "stack.toggle" => Action::StackToggle,
+        "pin_toggle" | "pin.toggle" => Action::PinToggle,
         "redraw" => Action::Redraw,
         // Upstream `layout.switch` (#194): no arg cycles,
         // `:name` / `{args:{name}}` switches to that layout.
@@ -618,7 +623,7 @@ pub const CORE_PREFIX_SPECS: &[&str] = &[
     "prefix+9", "prefix+x", "prefix+shift+x", "prefix+v",
     "prefix+-", "prefix+shift+r", "prefix+m",
     "prefix+shift+l", "prefix+z", "prefix+shift+s",
-    "prefix+r", "prefix+ctrl+r",
+    "prefix+r", "prefix+ctrl+r", "prefix+shift+p",
     "prefix+=",
 ];
 
@@ -711,6 +716,9 @@ pub fn builtin_prefix_action(
         // existing split tree; prefix+s (unshifted) stays
         // legacy settings and is never claimed here.
         "s" if chord.shift => Some(Action::StackToggle),
+        // Pin slice 2: prefix+P pins/unpins the
+        // selected pane as a tab (prefix+p stays prev tab).
+        "p" if chord.shift => Some(Action::PinToggle),
         // #194: prefix+L switches layout (upstream
         // ctrl-shift-l -> layout.switch; plain Ctrl+L stays
         // with the program). Shift is the marker in both;
@@ -1322,6 +1330,21 @@ pub struct KeptWindow {
     pub y: u16,
 }
 
+/// A pinned tab (slice 2, tab = pin): one pane
+/// pinned into its own tab, persisted in settings.json
+/// `pinned_tabs` (rtui extension) so it survives restart.
+/// Identity is machine+space+address; `name` is the
+/// display name captured at pin time so an unavailable
+/// pin (machine offline / pane gone) still names itself
+/// honestly instead of vanishing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedTab {
+    pub machine: String,
+    pub space: String,
+    pub address: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ModInfo {
     pub name: String,
@@ -1561,6 +1584,9 @@ pub struct Config {
     /// Kept overlay windows from settings `overlay_windows`
     /// (#192); reopened at TUI startup.
     pub overlay_windows: Vec<KeptWindow>,
+    /// Pinned tabs from settings `pinned_tabs` (slice 2,
+    /// rtui extension); restored as tabs at startup.
+    pub pinned_tabs: Vec<PinnedTab>,
     pub report: Report,
 }
 
@@ -1570,7 +1596,7 @@ impl Default for Config {
             app_home: PathBuf::new(),
             rtui_home: PathBuf::new(),
             palette: Palette::default(),
-            sidebar_width: 22,
+            sidebar_width: 17,
             sidebar_visible: true,
             main_split: 0,
             main_split_explicit: false,
@@ -1608,6 +1634,7 @@ impl Default for Config {
             hotkey_remap: BTreeMap::new(),
             mods: Vec::new(),
             overlay_windows: Vec::new(),
+            pinned_tabs: Vec::new(),
             report: Report::default(),
         }
     }
@@ -1720,7 +1747,7 @@ const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
     "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "which_key_delay_ms", "main_split", "mod_sizes",
-    "layout_version", "start_focus", "start_locked", "overlay_windows",
+    "layout_version", "start_focus", "start_locked", "overlay_windows", "pinned_tabs",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
 const RECOGNIZED_KEYS: &[&str] = &[
@@ -3091,6 +3118,34 @@ impl Config {
                     .push("overlay_windows must be an array; ignored".into()),
             }
         }
+        // Pinned tabs (slice 2): [{machine,space,
+        // address,name}]; address+name required, machine
+        // defaults local, space defaults main. Bad entries
+        // reported + skipped, never fatal, never dropped
+        // silently at runtime (unavailable pins stay).
+        if let Some(v) = settings.get("pinned_tabs") {
+            match v.as_array() {
+                Some(rows) => {
+                    for row in rows {
+                        let pin = (|| {
+                            Some(PinnedTab {
+                                machine: row.get("machine").and_then(|x| x.as_str()).filter(|x| !x.trim().is_empty()).unwrap_or("local").to_string(),
+                                space: row.get("space").and_then(|x| x.as_str()).filter(|x| !x.trim().is_empty()).unwrap_or("main").to_string(),
+                                address: row.get("address")?.as_str().filter(|x| !x.trim().is_empty())?.to_string(),
+                                name: row.get("name")?.as_str().filter(|x| !x.trim().is_empty())?.to_string(),
+                            })
+                        })();
+                        match pin {
+                            Some(k) => self.pinned_tabs.push(k),
+                            None => self.report.errors.push(
+                                "pinned_tabs entry must be {machine,space,address,name}; skipped".into(),
+                            ),
+                        }
+                    }
+                }
+                None => self.report.errors.push("pinned_tabs must be an array; ignored".into()),
+            }
+        }
         self.session = settings.get("session").and_then(|v| v.as_str()).map(str::to_string);
         self.socket = settings.get("socket").and_then(|v| v.as_str()).map(PathBuf::from);
         if let Some(b) = settings.get("border_style").and_then(|v| v.as_str()) {
@@ -3793,6 +3848,16 @@ impl Config {
         self.persist_settings(&[("overlay_windows", Value::Array(rows))])
     }
 
+    /// Persist pinned tabs (slice 2) into
+    /// settings `pinned_tabs`, preserving every other key.
+    pub fn persist_pinned_tabs(&self, pins: &[PinnedTab]) -> Result<PathBuf, String> {
+        let rows: Vec<Value> = pins.iter().map(|p| serde_json::json!({
+            "machine": p.machine, "space": p.space,
+            "address": p.address, "name": p.name,
+        })).collect();
+        self.persist_settings(&[("pinned_tabs", Value::Array(rows))])
+    }
+
     /// Merge keys into the settings JSON object at
     /// `persist_path`, preserving unrelated keys; a missing
     /// file is created, a non-object file is an error (never
@@ -4245,7 +4310,7 @@ mod tests {
     fn padding_config_cli_and_default() {
         // Tight default: 0 padding, narrower sidebar.
         assert_eq!(Config::default().padding, 0);
-        assert_eq!(Config::default().sidebar_width, 22);
+        assert_eq!(Config::default().sidebar_width, 17);
         assert_eq!(Config::default().main_split, 0, "no mod pane by default (#195)");
         let app = tmp("pad-app");
         let rtui = tmp("pad-rtui");
@@ -4764,7 +4829,7 @@ mod tests {
         assert_eq!(cfg.main_split, 100, "legacy value clamped for reporting");
         write(&rtui.join("settings.json"), r#"{"sidebar_width":"wide"}"#);
         let cfg = Config::load(&over);
-        assert_eq!(cfg.sidebar_width, 22, "wrong type keeps default");
+        assert_eq!(cfg.sidebar_width, 17, "wrong type keeps default");
         assert!(
             cfg.report.errors.iter().any(|e| e.contains("sidebar_width")),
             "{:?}",

@@ -113,7 +113,7 @@ it by manifest place/size), legacy `main_split` (reported ignored
 in --check since #195, never reinterpreted), `layout_version`
 (written by resize persistence, currently 3),
 `auto_launch_hc` (default true; CLI `--no-auto-launch`), `hc_path`.
-`sidebar_width` clamps 16-60 (default 22). Adjacent panes share border lines with tee
+`sidebar_width` clamps 16-60 (default 17). Adjacent panes share border lines with tee
 junctions (`├┤┬┴┼`) when gap/padding are 0.
 Config style follows herdr-app: snake_case settings keys, colors
 token map, scoped keys.json, themes/layouts/mods dirs; `layout`,

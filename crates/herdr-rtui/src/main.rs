@@ -1084,6 +1084,10 @@ struct TabState {
     /// only, session-only, follows the tab's split tree.
     stack: bool,
     focus_pane: FocusPane,
+    /// Pinned-tab identity (slice 2, tab = pin):
+    /// Some = this tab IS the pin for that pane. Closing
+    /// the tab unpins; the terminal keeps running.
+    pin: Option<config::PinnedTab>,
 }
 
 impl TabState {
@@ -1098,7 +1102,42 @@ impl TabState {
             split: None,
             stack: false,
             focus_pane: FocusPane::Sidebar,
+            pin: None,
         }
+    }
+    /// A pinned tab for `pin` (slice 2): label
+    /// `⚑ machine·name` (one icon max; ascii renders `*`
+    /// in the tab bar), selected address = the pane.
+    fn pinned(pin: config::PinnedTab) -> Self {
+        let mut tab = TabState::new(&pin_label(&pin));
+        tab.selected_address = Some(pin.address.clone());
+        tab.pin = Some(pin);
+        tab
+    }
+}
+
+/// Pinned tabs are always on (slice 2, tab = pin):
+/// restore, pin key/click, ⚑ tab labels. No config
+/// gate — an empty `pinned_tabs` is the off state, and
+/// unpinning every pin returns to the plain tab bar.
+
+/// `⚑ machine·name` — the pinned tab label (one icon).
+fn pin_label(pin: &config::PinnedTab) -> String {
+    format!("\u{2691} {}\u{b7}{}", pin.machine, pin.name)
+}
+
+/// Identity + display name for pinning terminal `t`.
+fn pin_of(snap: &hc::Snapshot, t: &hc::Entry) -> config::PinnedTab {
+    let id = terminal_space_id(snap, t);
+    config::PinnedTab {
+        machine: id.machine,
+        space: id.name,
+        address: t.address.clone(),
+        name: terminal_row_text(t, 24)
+            .split_whitespace()
+            .next()
+            .unwrap_or("pane")
+            .to_string(),
     }
 }
 
@@ -1477,6 +1516,8 @@ enum ChromeKind {
     ZoomPane(usize),
     /// Stack view toggle on this pane (refs #351).
     StackPane(usize),
+    /// Pin/unpin this pane as a pinned tab (slice 2).
+    PinPane(usize),
     ClosePane(usize),
     ToggleSidebar,
     ModPicker,
@@ -1669,6 +1710,13 @@ impl App {
         self.selected = self.selected.saturating_sub(1);
     }
     fn selected_address(&self, snap: &hc::Snapshot) -> Option<String> {
+        // Pinned pane unavailable: no typing target.
+        // Selection index may still point at another
+        // terminal (sidebar), but attach/draft/keys must
+        // never silently go to that fallback.
+        if self.pin_unavailable(snap).is_some() {
+            return None;
+        }
         snap.terminals
             .get(self.selected)
             .map(|t| t.address.clone())
@@ -2150,7 +2198,13 @@ impl App {
     fn save_tab(&mut self, snap: &hc::Snapshot) {
         let addr = self.selected_address(snap);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            tab.selected_address = addr;
+            // A pinned tab keeps its pane address even
+            // while unavailable (selected_address is None
+            // then — no typing target, not no identity).
+            tab.selected_address = match &tab.pin {
+                Some(pin) => Some(pin.address.clone()),
+                None => addr,
+            };
             tab.input = self.input.clone();
             tab.input_cursor = self.input_cursor;
         tab.input_drafts = self.input_drafts.clone();
@@ -2226,6 +2280,68 @@ impl App {
         self.active_tab = self.active_tab.min(self.tabs.len() - 1);
         self.load_tab(snap);
         true
+    }
+    /// All pinned tabs, in tab order (for persistence).
+    fn pinned_tabs(&self) -> Vec<config::PinnedTab> {
+        self.tabs.iter().filter_map(|t| t.pin.clone()).collect()
+    }
+    /// Restore persisted pins as tabs after `main`
+    /// (slice 2). Active tab stays main; a pin
+    /// whose pane is gone still gets its tab
+    /// (unavailable state), never silently dropped.
+    fn restore_pins(&mut self, cfg: &config::Config) {
+        for pin in &cfg.pinned_tabs {
+            if !self.tabs.iter().any(|t| {
+                t.pin.as_ref().is_some_and(|p| p.address == pin.address)
+            }) {
+                self.tabs.push(TabState::pinned(pin.clone()));
+            }
+        }
+    }
+    /// Active tab's pin when its pane is absent from the
+    /// snapshot (machine offline / pane gone): the tab
+    /// stays, honestly unavailable, and reconnects by
+    /// address when the pane returns.
+    fn pin_unavailable(&self, snap: &hc::Snapshot) -> Option<config::PinnedTab> {
+        let pin = self.tabs.get(self.active_tab)?.pin.clone()?;
+        (!snap.terminals.iter().any(|t| t.address == pin.address)).then_some(pin)
+    }
+    /// Pin/unpin toggle (prefix+Shift+p / ⚑ click).
+    /// On a pinned tab: unpin = close the tab (terminal
+    /// keeps running; last tab converts back to main).
+    /// Else pin the selected pane into a new tab and
+    /// switch to it; already-pinned switches to its tab.
+    fn toggle_pin(&mut self, snap: &hc::Snapshot) -> String {
+        if self.tabs[self.active_tab].pin.is_some() {
+            let label = self.tabs[self.active_tab].name.clone();
+            if self.tabs.len() > 1 {
+                self.close_tab(snap);
+            } else {
+                self.tabs[0].pin = None;
+                self.tabs[0].name = "main".into();
+            }
+            return format!("unpinned {label} (terminal still running)");
+        }
+        let Some(t) = snap.terminals.get(self.selected) else {
+            return "pin: no pane selected".into();
+        };
+        if t.address.is_empty() {
+            return "pin: pane has no address".into();
+        }
+        if let Some(i) = self.tabs.iter().position(|tab| {
+            tab.pin.as_ref().is_some_and(|p| p.address == t.address)
+        }) {
+            self.switch_tab(i, snap);
+            return format!("already pinned \u{2014} {}", self.tabs[i].name);
+        }
+        let pin = pin_of(snap, t);
+        let label = pin_label(&pin);
+        self.save_tab(snap);
+        self.tabs.push(TabState::pinned(pin));
+        self.active_tab = self.tabs.len() - 1;
+        self.load_tab(snap);
+        self.focus_pane = FocusPane::Pane;
+        format!("pinned {label}")
     }
     fn tab_label(&self) -> String {
         // Follows the panes: a split tab names its pane
@@ -4417,6 +4533,7 @@ fn debug_cmd(args: &Args) -> Result<(), String> {
 fn check(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
+    app.restore_pins(&args.cfg);
     app.apply_space_fold_cfg(&args.cfg, &snap);
     refresh_output(&mut snap, app.selected);
     let mod_path = args.mod_path();
@@ -6101,6 +6218,26 @@ fn status_word(kind: StatusKind) -> &'static str {
     }
 }
 
+/// Sidebar word policy (space audit 5): only working /
+/// blocked (needs-you) keep their word in the sidebar;
+/// live/idle/done/error/unknown/demo are icon+color only
+/// there. Pane title and status bar keep the word.
+fn sidebar_word_allowed(kind: StatusKind) -> bool {
+    matches!(kind, StatusKind::Working | StatusKind::Blocked)
+}
+
+/// Machine/space count label (space audit 6): `(n)` only
+/// when folded — expanded rows already list their panes,
+/// so the count is redundant; folded rows keep it because
+/// the panes are hidden.
+fn count_label(name: &str, count: usize, folded: bool) -> String {
+    if folded {
+        format!("{name} ({count})")
+    } else {
+        name.to_string()
+    }
+}
+
 /// herdr-cm (CodeMode) bottom-status indicator: a fixed
 /// 3-cell slot (`CM` + one status symbol) at the right edge
 /// of the status bar, always reserved so on/off never shifts
@@ -6472,6 +6609,14 @@ fn dispatch_program_keys(
     keys: Vec<String>,
     tx: &std::sync::mpsc::Sender<String>,
 ) -> String {
+    if let Some(pin) = app.pin_unavailable(snap) {
+        return format!(
+            "\u{2691} {}\u{b7}{} unavailable \u{2014} {} not delivered",
+            pin.machine,
+            pin.name,
+            keys.join("+")
+        );
+    }
     if !snap.live {
         return format!("{} not delivered (demo)", keys.join("+"));
     }
@@ -6558,10 +6703,12 @@ fn sidebar_status_line(
     if let Some(bg) = style.bg {
         sym.style = sym.style.bg(bg);
     }
-    // Icon+color+word where the word fits whole (#314);
-    // otherwise icon+color only, name ellipsized as before.
+    // Icon+color+word where the word fits whole (#314)
+    // and the kind earns a sidebar word (working/blocked
+    // only); otherwise icon+color only, name ellipsized.
     let word = status_word(kind);
-    let show_word = display_width(rest) + 1 + display_width(word) <= budget;
+    let show_word = sidebar_word_allowed(kind)
+        && display_width(rest) + 1 + display_width(word) <= budget;
     let mut spans = vec![
         Span::styled(prefix.to_string(), style),
         sym,
@@ -6638,7 +6785,7 @@ fn fold_marker(folded: bool, cfg: &config::Config) -> &'static str {
     }
 }
 
-/// `▾ label (count)` — one icon (the fold marker), color
+/// `▾ label` / folded `▸ label (count)` — one icon (the fold marker), color
 /// does the rest (refs #349): marker + name in the
 /// machine's deterministic identity color; unreachable
 /// goes dim with a red marker honestly; a needs-you pane
@@ -6681,7 +6828,7 @@ fn machine_row_line(
     let mut spans = vec![
         Span::styled(fold_marker(folded, cfg), marker_style),
         Span::styled(
-            ellipsize(&format!("{} ({})", node.label, node.terminals), budget),
+            ellipsize(&count_label(&node.label, node.terminals, folded), budget),
             name_style,
         ),
     ];
@@ -6697,7 +6844,7 @@ fn machine_row_line(
     Line::from(spans)
 }
 
-/// `  ▾ name (count)` — one icon (the fold marker),
+/// `  ▾ name` / folded `  ▸ name (count)` — one icon (the fold marker),
 /// indented under its machine (refs #349). Name in the
 /// space's identity color (machine+space keyed), active
 /// bold; marker takes the aggregate status color when
@@ -6728,7 +6875,7 @@ fn space_row_line(
         Span::styled("  ", name_style),
         Span::styled(fold_marker(folded, cfg), marker_style),
         Span::styled(
-            ellipsize(&format!("{} ({})", sp.name, sp.terminals), budget),
+            ellipsize(&count_label(&sp.name, sp.terminals, folded), budget),
             name_style,
         ),
     ])
@@ -7033,19 +7180,58 @@ fn draw_tab_bar(
             spans.push(Span::styled(" ".repeat(gap), Style::default().bg(chrome)));
             used += gap;
         }
-        let label = &labels[*i];
+        let label_owned;
+        let label = if cfg.icons == config::IconSet::Ascii {
+            label_owned = labels[*i].replace('\u{2691}', "*");
+            &label_owned
+        } else {
+            &labels[*i]
+        };
+        // Pinned tab (slice 2): label tinted by its
+        // space/machine identity; the ⚑ itself takes
+        // status color when the pane needs you (blocked
+        // amber, static — pulse is 1b energy),
+        // red when unavailable, identity otherwise.
+        let pin = app.tabs[*i].pin.clone();
+        let pin_tint = pin.as_ref().and_then(|p| {
+            space_color_hex_id(&SpaceId::new(&p.machine, &p.space), cfg)
+                .map(|hex| color(&hex))
+        });
+        let pin_flag_style = pin.as_ref().map(|p| {
+            match snap.terminals.iter().find(|t| t.address == p.address) {
+                None => status_style(StatusKind::Error, cfg),
+                Some(t) => match status_kind(t.status.as_deref()) {
+                    Some(k @ (StatusKind::Blocked | StatusKind::Error)) => {
+                        status_style(k, cfg)
+                    }
+                    _ => Style::default()
+                        .fg(pin_tint.unwrap_or(accent))
+                        .add_modifier(Modifier::BOLD),
+                },
+            }
+        });
         if *i == app.active_tab {
             // Rounded caps + fill in the space identity color.
             let inner: String = label.chars().skip(1).take(label.chars().count() - 2).collect();
             spans.push(Span::styled("\u{256d}", Style::default().fg(space).bg(chrome)));
+            let fill = pin_tint.unwrap_or(space);
             spans.push(Span::styled(
                 inner,
                 Style::default()
-                    .fg(fg_on(space))
-                    .bg(space)
+                    .fg(fg_on(fill))
+                    .bg(fill)
                     .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled("\u{256e}", Style::default().fg(space).bg(chrome)));
+        } else if let (Some(tint), Some(flag)) = (pin_tint, pin_flag_style) {
+            // Inactive pin: ⚑ in flag style, rest identity.
+            let mut chars = label.chars();
+            let head: String = chars.by_ref().take_while(|c| *c != '\u{2691}' && *c != '*').collect();
+            let rest: String = chars.collect();
+            let flag_glyph = if cfg.icons == config::IconSet::Ascii { "*" } else { "\u{2691}" };
+            spans.push(Span::styled(head, dim));
+            spans.push(Span::styled(flag_glyph.to_string(), flag.bg(chrome)));
+            spans.push(Span::styled(rest, Style::default().fg(tint).bg(chrome)));
         } else {
             spans.push(Span::styled(label.clone(), dim));
         }
@@ -7575,6 +7761,9 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         ChromeKind::StackPane(_) => {
             if ascii { "S" } else { "\u{25a4}" }
         }
+        ChromeKind::PinPane(_) => {
+            if ascii { "*" } else { "\u{2691}" }
+        }
         ChromeKind::ToggleSidebar => match (ascii, sidebar_visible) {
             (true, true) => "<",
             (true, false) => ">",
@@ -7774,6 +7963,23 @@ fn chrome_targets(
                 },
                 stackable,
             );
+            // Pin toggle (slice 2), left of stack:
+            // ⚑ pins this pane into its own tab; on the
+            // pinned tab it unpins.
+            {
+                let pinned_here = app.tabs[app.active_tab]
+                    .pin
+                    .as_ref()
+                    .is_some_and(|p| p.address == address);
+                push!(
+                    ChromeKind::PinPane(idx),
+                    x.saturating_sub(2),
+                    y,
+                    if pinned_here { "unpin pane" } else { "pin pane as tab" },
+                    format!("{prefix} Shift+p"),
+                    true,
+                );
+            }
         }
     }
     // Mod pane header top-right: picker + close mod.
@@ -7966,6 +8172,16 @@ fn menu_items(
             app.split.as_ref().is_some_and(|t| {
                 t.pane_count() >= 2 && t.contains(&address)
             }),
+        ),
+        (
+            if app.tabs[app.active_tab].pin.is_some() {
+                "unpin pane".into()
+            } else {
+                "pin pane as tab".into()
+            },
+            format!("{prefix} Shift+p"),
+            ChromeKind::PinPane(sel),
+            true,
         ),
         (
             "close pane".into(),
@@ -8188,6 +8404,61 @@ fn reload_label(reloads: u64, icons: config::IconSet) -> String {
     match icons {
         config::IconSet::Unicode => format!("\u{21bb}{reloads}"),
         config::IconSet::Ascii => format!("reload:{reloads}"),
+    }
+}
+
+/// Status detail segment. Normal earns no cells (space is
+/// expensive): live hc connected + socket path, `events:
+/// live`, and `↻0` are the expected state, so none of them
+/// show. Only what needs attention stays — last-action
+/// feedback, demo reason + remedy, mod error/warning,
+/// events connecting/reconnecting, reloads once > 0, timers.
+/// `--check` still prints the full source incl. socket.
+#[allow(clippy::too_many_arguments)]
+fn status_detail(
+    live: bool,
+    hc_missing: bool,
+    source: &str,
+    events_label: &str,
+    reloads: u64,
+    icons: config::IconSet,
+    last_action: Option<&str>,
+    mod_note: Option<String>,
+    timers: usize,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    // Last action leads: feedback for the key just pressed,
+    // ahead of standing explanations, so truncation eats
+    // the explanation before the feedback.
+    if let Some(action) = last_action {
+        parts.push(action.to_string());
+    }
+    if hc_missing {
+        parts.push("demo, no shell: install hc / set hc_path".into());
+    }
+    if let Some(note) = mod_note {
+        parts.push(note);
+    }
+    // Demo source below already says demo + reason;
+    // `events: demo` would restate it.
+    if events_label != "events: live" && events_label != "events: demo" {
+        parts.push(events_label.to_string());
+    }
+    if reloads > 0 {
+        parts.push(reload_label(reloads, icons));
+    }
+    if !live {
+        // Full demo source, incl. reason — never a bare
+        // unexplained "demo data".
+        parts.push(source.to_string());
+    }
+    if timers > 0 {
+        parts.push(format!("timers {timers}"));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("\u{2502}{}", parts.join("\u{00b7}"))
     }
 }
 
@@ -8517,6 +8788,16 @@ fn help_sections(
                         "Shift+s",
                         "stack view toggle",
                         "stack_toggle",
+                    )],
+                ),
+                g(
+                    "Shift+p",
+                    "pin/unpin pane as tab (⚑ machine·name)",
+                    &[e(
+                        "prefix+shift+p",
+                        "Shift+p",
+                        "pin toggle",
+                        "pin_toggle",
                     )],
                 ),
                 g("r / Ctrl+r", "refresh now / force redraw", &[
@@ -8978,7 +9259,7 @@ fn draw(
     // the wheel can still move, e.g. `machines \u{2193}` at
     // the top of an overflowing list, `machines \u{2191}\u{2193}`
     // mid-list; ascii `^`/`v`. Short enough for the
-    // 22-cell sidebar title.
+    // 17-cell sidebar title.
     let scroll_hint = if all_sidebar_rows.len() > sidebar_height && sidebar_height > 0 {
         let up = sidebar_start > 0;
         let down = sidebar_start + sidebar_height < all_sidebar_rows.len();
@@ -8994,15 +9275,20 @@ fn draw(
     } else {
         ""
     };
+    // At the 17-cell default the spaced demo title would
+    // fill the top border and eat the tee junction; the
+    // compact form keeps `─\u{252c}` visible.
     let sidebar_title = if snap.live {
         format!("machines{scroll_hint}")
-    } else {
+    } else if cols[0].width >= 20 {
         format!("machines \u{00b7} demo{scroll_hint}")
+    } else {
+        format!("machines\u{00b7}demo{scroll_hint}")
     };
     let sidebar_block = pane
         .block_edges(
             // Focus is the status pill + border accent; the
-            // title stays short enough for the 22-cell sidebar.
+            // title stays short enough for the 17-cell sidebar.
             &sidebar_title,
             app.focus_pane == FocusPane::Sidebar,
             sidebar_borders,
@@ -9177,6 +9463,11 @@ fn draw(
                     .into_iter()
                     .map(|(idx, rect)| (rect, Some(idx)))
                     .collect(),
+                // Unavailable pin: no fallback terminal
+                // in the pane — title names the ⚑ pin.
+                None if app.pin_unavailable(snap).is_some() => {
+                    vec![(output_area, None)]
+                }
                 None => vec![(
                     output_area,
                     snap.terminals.get(app.selected).map(|_| app.selected),
@@ -9211,7 +9502,15 @@ fn draw(
             } else {
                 String::new()
             };
-            let label = term.map_or("terminal", |t| t.label.as_str());
+            let pin_down_label;
+            let label = match (term, app.pin_unavailable(snap)) {
+                (None, Some(pin)) => {
+                    pin_down_label =
+                        format!("{} \u{2014} unavailable", pin_label(&pin));
+                    pin_down_label.as_str()
+                }
+                _ => term.map_or("terminal", |t| t.label.as_str()),
+            };
             // Icon+color+word where label + word fit whole
             // (#314); tight split panes keep icon+color only.
             let word_w = kind.map_or(0, |k| 1 + display_width(status_word(k)));
@@ -9405,6 +9704,54 @@ fn draw(
                 }
             }
         }
+        // Pinned tab, pane gone (slice 2): honest
+        // unavailable state over the output area — never
+        // another terminal's output, never dropped. It
+        // reconnects by address when the pane returns;
+        // unpin = close tab / prefix+Shift+p.
+        if let Some(pin) = app.pin_unavailable(&snap) {
+            let area = output_area;
+            if area.width >= 20 && area.height >= 5 {
+                let inner = ratatui::layout::Rect {
+                    x: area.x + 2,
+                    y: area.y + 2,
+                    width: area.width.saturating_sub(4),
+                    height: area.height.saturating_sub(3),
+                };
+                let lines = vec![
+                    Line::from(Span::styled(
+                        format!("\u{2691} {}\u{b7}{} \u{2014} unavailable", pin.machine, pin.name),
+                        status_style(StatusKind::Error, cfg),
+                    )),
+                    Line::from(Span::styled(
+                        ellipsize(
+                            &format!("pane {} on {} not in snapshot (machine offline or pane gone)", pin.address, pin.machine),
+                            inner.width as usize,
+                        ),
+                        dim_style,
+                    )),
+                    Line::from(Span::styled(
+                        "pin kept \u{2014} reconnects when it returns; unpin: close tab / prefix+Shift+p",
+                        dim_style,
+                    )),
+                ];
+                f.render_widget(
+                    ratatui::widgets::Clear,
+                    ratatui::layout::Rect {
+                        x: area.x + 1,
+                        y: area.y + 1,
+                        width: area.width.saturating_sub(1),
+                        height: area.height.saturating_sub(1),
+                    },
+                );
+                f.render_widget(
+                    Paragraph::new(lines).style(
+                        Style::default().bg(color(&cfg.palette.background)),
+                    ),
+                    inner,
+                );
+            }
+        }
     } else if app.focused() {
         // No split output pane: input still lives inside the
         // main pane's last interior row, not the status bar.
@@ -9485,6 +9832,7 @@ fn draw(
                         | ChromeKind::SplitBelow(_)
                         | ChromeKind::ZoomPane(_)
                         | ChromeKind::StackPane(_)
+                        | ChromeKind::PinPane(_)
                         | ChromeKind::ClosePane(_)
                         | ChromeKind::CloseMod
                         | ChromeKind::ModPicker
@@ -9510,10 +9858,20 @@ fn draw(
             < if cfg.click_bar == config::ClickBar::Full { 110 } else { 100 };
         // Typing target named persistently in the pill, not
         // only in transient "sent to …" feedback.
-        let target = snap
-            .terminals
-            .get(app.selected)
-            .map(|t| t.address.as_str());
+        // Unavailable pin: pill names the ⚑ pin, never
+        // the fallback terminal selection points at.
+        let pin_down = app.pin_unavailable(snap);
+        let target_owned;
+        let target = match &pin_down {
+            Some(_) => {
+                target_owned = "\u{2691} unavailable".to_string();
+                Some(target_owned.as_str())
+            }
+            None => snap
+                .terminals
+                .get(app.selected)
+                .map(|t| t.address.as_str()),
+        };
         let (mode, hints): (String, String) = if app.zoom.is_some() {
             (mode_pill("Zoom", target), format!(" {pretty} z back"))
         } else if stack_active(app, snap)
@@ -9631,43 +9989,27 @@ fn draw(
             Some(t) => format!(" {}\u{00b7}{}", t.label, t.hint),
             None => hints,
         };
-        let timers = if layout.mod_shown() && watcher.timer_count() > 0 {
-            format!("·timers {}", watcher.timer_count())
-        } else {
-            String::new()
-        };
-        // Full source, incl. demo reason + remedy — never a
-        // bare unexplained "demo data".
-        let source = snap.source.as_str();
-        // Last action leads the detail: it is the feedback
-        // for the key just pressed, ahead of the standing
-        // demo/source explanation, so truncation eats the
-        // explanation before the feedback.
         // Compact detail: │ and · carry no padding spaces;
-        // the freed cells go to the detail itself.
-        let detail = format!(
-            "│{}{}{}{}·{}·{}{}",
-            last_action.map(|a| format!("{a}·")).unwrap_or_default(),
-            if snap.hc_missing {
-                "demo, no shell: install hc / set hc_path·"
-            } else {
-                ""
-            },
+        // normal connected state earns no cells at all
+        // (see status_detail).
+        let detail = status_detail(
+            snap.live,
+            snap.hc_missing,
+            &snap.source,
+            events_label,
+            watcher.reloads,
+            cfg.icons,
+            last_action,
             watcher
                 .last_error
                 .as_ref()
-                .map(|e| format!("mod error: {e}·"))
-                .unwrap_or_else(|| {
-                    watcher
-                        .adapter_warnings
-                        .first()
-                        .map(|w| format!("{w}·"))
-                        .unwrap_or_default()
-                }),
-            events_label,
-            reload_label(watcher.reloads, cfg.icons),
-            source,
-            timers,
+                .map(|e| format!("mod error: {e}"))
+                .or_else(|| watcher.adapter_warnings.first().cloned()),
+            if layout.mod_shown() {
+                watcher.timer_count()
+            } else {
+                0
+            },
         );
         let count = format!(
             "│{} term{}",
@@ -9871,6 +10213,7 @@ fn draw(
 fn snapshot(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
+    app.restore_pins(&args.cfg);
     app.apply_space_fold_cfg(&args.cfg, &snap);
     let layout = args.initial_layout();
     app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown());
@@ -10241,6 +10584,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         return Ok(());
     }
     let mut app = App::default();
+    app.restore_pins(&args.cfg);
     app.clamp(snap.terminals.len());
     app.apply_space_fold_cfg(&args.cfg, &snap);
     let mut layout = args.initial_layout();
@@ -10825,6 +11169,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         app.focus_pane = FocusPane::Pane;
                         pending_actions
                             .push_back(config::Action::StackToggle);
+                    }
+                    ChromeKind::PinPane(i) => {
+                        app.selected = i;
+                        app.sidebar_scroll = None;
+                        app.focus_pane = FocusPane::Pane;
+                        pending_actions
+                            .push_back(config::Action::PinToggle);
                     }
                     ChromeKind::ClosePane(i) => {
                         app.selected = i;
@@ -12298,6 +12649,19 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     refresh_split_output(&mut snap, &app);
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
+                                config::Action::PinToggle => {
+                                    // Pin slice 2: pin/unpin
+                                    // selected pane as a tab,
+                                    // persist pins to settings.
+                                    let msg = app.toggle_pin(&snap);
+                                    last_action = Some(match args.cfg.persist_pinned_tabs(&app.pinned_tabs()) {
+                                        Ok(_) => msg,
+                                        Err(e) => format!("{msg} (not saved: {e})"),
+                                    });
+                                    refresh_output(&mut snap, app.selected);
+                                    refresh_split_output(&mut snap, &app);
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
                                 config::Action::Menu => {
                                     // ≡ menu (refs #301):
                                     // prefix+= toggles it,
@@ -12352,6 +12716,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                 .into(),
                                         );
                                     }
+                                    let _ = args.cfg.persist_pinned_tabs(&app.pinned_tabs());
                                     watcher.set_data(herdr_data(
                                         &snap, &app, &args,
                                     ));
@@ -12650,6 +13015,7 @@ report_issue_effects(&args, &snap),
                                             &prefix_label(&args.cfg.prefix),
                                         ));
                                     }
+                                    let _ = args.cfg.persist_pinned_tabs(&app.pinned_tabs());
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::NewTerminal
@@ -12881,7 +13247,15 @@ report_issue_effects(&args, &snap),
                                             }
                                         }
                                         D::Submit => {
-                                            if let Some(line) = app.submit() {
+                                            if let Some(pin) = app.pin_unavailable(&snap) {
+                                                // Keep the draft;
+                                                // never send it to
+                                                // the fallback pane.
+                                                last_action = Some(format!(
+                                                    "\u{2691} {}\u{b7}{} unavailable \u{2014} draft kept, not sent",
+                                                    pin.machine, pin.name
+                                                ));
+                                            } else if let Some(line) = app.submit() {
                                                 if snap.live {
                                                     if let (Some(socket), Some(address)) = (
                                                         snap.socket.clone(),
@@ -12988,7 +13362,12 @@ report_issue_effects(&args, &snap),
                                     }
                                 }
                                 KeyCode::Enter => {
-                                    if let Some(line) = app.submit() {
+                                    if let Some(pin) = app.pin_unavailable(&snap) {
+                                        last_action = Some(format!(
+                                            "\u{2691} {}\u{b7}{} unavailable \u{2014} draft kept, not sent",
+                                            pin.machine, pin.name
+                                        ));
+                                    } else if let Some(line) = app.submit() {
                                         if line.is_empty() && snap.live {
                                             // Bare Enter = keys
                                             // enter, not empty
@@ -13611,6 +13990,7 @@ report_issue_effects(&args, &snap),
                                 | ChromeKind::SplitBelow(i)
                                 | ChromeKind::ZoomPane(i)
                                 | ChromeKind::StackPane(i)
+                                | ChromeKind::PinPane(i)
                                 | ChromeKind::ClosePane(i) = target.kind
                                 {
                                     app.selected = i;
@@ -14666,8 +15046,13 @@ mod tests {
         assert!(status.contains("* =?rM< CM"),
                 "ascii badge: {status}");
         assert!(!status.contains('●'), "ascii no unicode badge");
-        assert!(status.contains("reload:0") && !status.contains('\u{21bb}'),
-                "ascii reload fallback: {status}");
+        // Normal state earns no cells: no reload:0, and
+        // demo source stays (reason) without events: demo.
+        assert!(!status.contains("reload:0") && !status.contains('\u{21bb}'),
+                "ascii reload 0 hidden: {status}");
+        assert!(status.contains("demo data (--demo)")
+                    && !status.contains("events: demo"),
+                "demo reason kept, events restatement dropped: {status}");
     }
 
     #[test]
@@ -15315,6 +15700,31 @@ mod tests {
         // Reload label: unicode glyph, ascii word.
         assert_eq!(reload_label(0, config::IconSet::Unicode), "\u{21bb}0");
         assert_eq!(reload_label(2, config::IconSet::Ascii), "reload:2");
+        // Detail: connected/live/↻0 normal = no segment at
+        // all (no socket path in the bar); abnormal states
+        // stay with their next action.
+        let u = config::IconSet::Unicode;
+        let sock = "hc connected (/run/user/1000/herdr-core/default.sock)";
+        assert_eq!(
+            status_detail(true, false, sock, "events: live", 0, u, None, None, 0),
+            ""
+        );
+        assert_eq!(
+            status_detail(true, false, sock, "events: reconnecting (down)",
+                          2, u, Some("refreshed"), None, 3),
+            "\u{2502}refreshed\u{00b7}events: reconnecting (down)\u{00b7}\u{21bb}2\u{00b7}timers 3"
+        );
+        assert_eq!(
+            status_detail(false, true, "demo data (no hc socket found)",
+                          "events: demo", 0, u, None, None, 0),
+            "\u{2502}demo, no shell: install hc / set hc_path\u{00b7}demo data (no hc socket found)"
+        );
+        assert_eq!(
+            status_detail(false, false, "demo data (--demo)",
+                          "events: demo", 0, u, None,
+                          Some("mod error: boom".into()), 0),
+            "\u{2502}mod error: boom\u{00b7}demo data (--demo)"
+        );
         // Icon span unified: full 6, compact 3, off 0.
         let cfg = config::Config::default();
         assert_eq!(status_icon_span(&cfg, 100), 6);
@@ -16063,6 +16473,129 @@ mod tests {
             space: None,
         read_error: None,
         }
+    }
+
+    #[test]
+    fn pin_tab_toggle_unavailable_restore_persist() {
+        // Slice 2: pin = tab ⚑ machine·name,
+        // unpin = close tab, pane gone = tab stays
+        // unavailable, restore + settings round-trip.
+        let mut a1 = entry("t1 a1", "t1");
+        a1.cwd = Some("/work/alpha".into());
+        a1.status = Some("blocked".into());
+        let mut b1 = entry("box/t9 claude", "box/t9");
+        b1.machine = Some("box".into());
+        b1.space = Some("api".into());
+        let snap = hc::Snapshot {
+            source: "test".into(), live: true,
+            terminals: vec![a1, b1], machines: vec![],
+            socket: None, diagnostic: vec![],
+            hc_missing: false, stale: false,
+        };
+        let mut app = App::default();
+        app.selected = 1;
+        let msg = app.toggle_pin(&snap);
+        assert!(msg.contains("\u{2691} box\u{b7}claude"), "{msg}");
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 1);
+        assert_eq!(app.tabs[1].name, "\u{2691} box\u{b7}claude");
+        assert!(app.pin_unavailable(&snap).is_none());
+        // Pane gone: tab stays, unavailable, not dropped.
+        let gone = hc::Snapshot { terminals: vec![snap.terminals[0].clone()], ..snap.clone() };
+        let un = app.pin_unavailable(&gone).expect("unavailable pin");
+        assert_eq!(un.machine, "box");
+        assert_eq!(app.tabs.len(), 2, "never silently dropped");
+        // Unavailable: no typing target. Selection still
+        // indexes the fallback terminal, but attach /
+        // draft / program keys must not go to it.
+        app.clamp(gone.terminals.len());
+        assert_eq!(gone.terminals[app.selected].address, "t1");
+        assert_eq!(app.selected_address(&gone), None);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let msg = dispatch_program_keys(&gone, &app, vec!["enter".into()], &tx);
+        assert!(
+            msg.contains("\u{2691} box\u{b7}claude unavailable")
+                && msg.contains("not delivered"),
+            "{msg}"
+        );
+        // Saving the tab keeps the pin identity address.
+        app.save_tab(&gone);
+        assert_eq!(app.tabs[1].selected_address.as_deref(), Some("box/t9"));
+        assert_eq!(app.pinned_tabs()[0].address, "box/t9");
+        // Returns: reconnects by address.
+        assert!(app.pin_unavailable(&snap).is_none());
+        // Already pinned from main switches, no duplicate.
+        assert!(app.switch_tab(0, &snap));
+        app.selected = 1;
+        assert!(app.toggle_pin(&snap).contains("already pinned"));
+        assert_eq!(app.tabs.len(), 2);
+        // Unpin = close tab; terminal untouched in snap.
+        assert!(app.toggle_pin(&snap).contains("unpinned"));
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(snap.terminals.len(), 2);
+        // Persistence round-trip through settings file.
+        app.selected = 0;
+        app.toggle_pin(&snap);
+        let dir = std::env::temp_dir().join(format!("herdr-pin-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "{\"sidebar_width\": 24}\n").unwrap();
+        let cfg = config::Config { persist_path: Some(path.clone()), ..Default::default() };
+        cfg.persist_pinned_tabs(&app.pinned_tabs()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"pinned_tabs\"") && text.contains("\"alpha\"") && text.contains("24"), "{text}");
+        // Restore (always on, no gate): pinned tab back.
+        let mut cfg2 = config::Config::default();
+        cfg2.pinned_tabs = app.pinned_tabs();
+        let mut app2 = App::default();
+        app2.restore_pins(&cfg2);
+        assert_eq!(app2.tabs.len(), 2);
+        assert_eq!(app2.tabs[1].name, "\u{2691} local\u{b7}a1");
+        assert_eq!(app2.active_tab, 0, "main stays active");
+        // Chord: prefix+Shift+p, plain prefix+p untouched.
+        let chord = config::parse_chord("prefix+shift+p").unwrap();
+        assert_eq!(
+            config::builtin_prefix_action(&chord, true, &Default::default()),
+            Some(config::Action::PinToggle)
+        );
+        assert_eq!(config::action_for_command("pin.toggle"), config::Action::PinToggle);
+        // Drawn unavailable frame: pill + pane title name
+        // the \u{2691} pin, never the fallback terminal.
+        let mut app3 = App::default();
+        app3.selected = 1;
+        app3.toggle_pin(&snap);
+        app3.focus_pane = FocusPane::Pane;
+        let cfg3 = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg3);
+        let mod_path = std::env::temp_dir()
+            .join(format!("herdr-rtui-pin-test-{}.js", std::process::id()));
+        std::fs::write(&mod_path, r#"export default {"type":"text","text":"x"};"#).unwrap();
+        let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+        let mut term =
+            Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+        let mut hitboxes = Vec::new();
+        term.draw(|f| {
+            draw(
+                f, &gone, &watcher, &mut hitboxes, None, &app3,
+                "events: live", &cfg3, None, &layout,
+                &mut overlay::OverlayStack::default(), None,
+            );
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let rows: Vec<String> = (0..buf.area.height)
+            .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let all = rows.join("\n");
+        assert!(
+            all.contains("\u{2691} box\u{b7}claude \u{2014} unavailable"),
+            "pane title names pin:\n{all}"
+        );
+        let status = rows.last().unwrap();
+        assert!(
+            status.contains("\u{2691} unavailable") && !status.contains("Pane t1"),
+            "pill names pin, not fallback: {status:?}"
+        );
     }
 
     #[test]
@@ -17736,7 +18269,7 @@ mod tests {
         };
         let text = draw_text(&cfg, &App::default());
         assert!(
-            text.contains("Sidebar") && text.contains("machines \u{00b7} demo"),
+            text.contains("Sidebar") && text.contains("machines\u{00b7}demo"),
             "{text}"
         );
         assert!(!text.contains('┬') && !text.contains('├'), "{text}");
@@ -17750,7 +18283,7 @@ mod tests {
         };
         let text = draw_text(&cfg, &App::default());
         assert!(
-            !text.contains("machines \u{00b7} demo"),
+            !text.contains("machines\u{00b7}demo"),
             "sidebar hidden:\n{text}"
         );
         assert!(!text.contains("machines"), "sidebar hidden:\n{text}");
@@ -18866,6 +19399,45 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_word_and_count_policy() {
+        // Space audit 5: sidebar word only working/blocked.
+        for kind in [
+            StatusKind::Live,
+            StatusKind::Idle,
+            StatusKind::Done,
+            StatusKind::Error,
+            StatusKind::Unknown,
+            StatusKind::Demo,
+        ] {
+            assert!(!sidebar_word_allowed(kind), "{kind:?}");
+        }
+        assert!(sidebar_word_allowed(StatusKind::Working));
+        assert!(sidebar_word_allowed(StatusKind::Blocked));
+        // Drawn sidebar rows: live/idle icon+color only,
+        // short working/blocked names keep the word whole.
+        let cfg = config::Config::default();
+        let text = |line: &Line| {
+            line.spans.iter().map(|sp| sp.content.as_ref()).collect::<String>()
+        };
+        let row = |kind, name| {
+            text(&sidebar_status_line("    ", Some(kind), name, 16, Style::default(), &cfg))
+        };
+        assert_eq!(row(StatusKind::Live, "a1"), "    \u{25cf} a1");
+        assert_eq!(row(StatusKind::Idle, "a1"), "    \u{25cb} a1");
+        assert_eq!(row(StatusKind::Working, "a1"), "    \u{25cf} a1 working");
+        assert_eq!(row(StatusKind::Blocked, "a1"), "    ! a1 blocked");
+        // Long name: word does not fit whole at 17-wide
+        // sidebar, icon+color still pop (known tradeoff).
+        assert_eq!(row(StatusKind::Blocked, "claude"), "    ! claude");
+        // Space audit 6: count only when folded.
+        assert_eq!(count_label("alpha", 2, false), "alpha");
+        assert_eq!(count_label("alpha", 2, true), "alpha (2)");
+        assert_eq!(count_label("local", 0, true), "local (0)");
+        // Default sidebar width 17 (22 -> 17, item 5).
+        assert_eq!(cfg.sidebar_width, 17);
+    }
+
+    #[test]
     fn machine_rows_state_count_and_budget() {
         // refs #349: one icon per line (fold marker),
         // identity color on marker+name, unreachable
@@ -18886,7 +19458,7 @@ mod tests {
         };
         let box_node = node("box", "box", MachineState::Connected, 2);
         let line = machine_row_line(&box_node, false, 20, style, &cfg);
-        assert_eq!(text(&line), "\u{25be} box (2)");
+        assert_eq!(text(&line), "\u{25be} box");
         assert_eq!(
             line.spans[0].style.fg, line.spans[1].style.fg,
             "marker + name share identity color"
@@ -18921,7 +19493,7 @@ mod tests {
             status: Some("blocked".into()),
         };
         let line = space_row_line(&sp, false, true, 20, &cfg);
-        assert_eq!(text(&line), "  \u{25be} api (1)");
+        assert_eq!(text(&line), "  \u{25be} api");
         assert_eq!(
             line.spans[1].style.fg,
             status_style(StatusKind::Blocked, &cfg).fg
@@ -18981,7 +19553,7 @@ mod tests {
         assert_eq!(remote.label, "build-box");
         assert_eq!(remote.state, MachineState::Unreachable);
         let line = machine_row_line(remote, false, 20, style, &cfg);
-        assert_eq!(text(&line), "\u{25be} build-box (0)");
+        assert_eq!(text(&line), "\u{25be} build-box");
         assert_eq!(line.spans[1].style.fg, Some(color(&cfg.palette.dim)));
         assert!(!text(&line).contains("core-"));
     }
@@ -19038,8 +19610,9 @@ mod tests {
             let all = lines.join("\n");
             assert!(!all.contains("[working]") && !all.contains("[blocked]"), "{width}:\n{all}");
             assert!(all.contains("t1 claude"), "{width} name visible:\n{all}");
+            // Expanded machine/space rows: no count (audit 6).
             assert!(
-                all.contains("\u{25be} local (3)"),
+                all.contains("\u{25be} local") && !all.contains("local (3)"),
                 "{width} machine row:\n{all}"
             );
             assert!(
@@ -19058,9 +19631,12 @@ mod tests {
                 assert!(!"│╮╯┤".contains(last), "{width} right edge: {line}");
             }
             assert!(lines[2].contains('│'), "{width} divider: {}", lines[2]);
-            // Sidebar icon+color+word where it fits.
-            assert!(all.contains("● claude working"), "{width} sidebar:\n{all}");
-            assert!(all.contains("! codex blocked"), "{width} sidebar:\n{all}");
+            // Sidebar at default 17: icon+color, word only
+            // where it fits whole for working/blocked —
+            // claude/codex names leave no room (audit 5).
+            assert!(all.contains("● claude"), "{width} sidebar:\n{all}");
+            assert!(all.contains("! codex"), "{width} sidebar:\n{all}");
+            assert!(!all.contains("○ shell idle"), "{width} sidebar:\n{all}");
             // Status: pill + short hints + count fit whole.
             let status = lines.last().unwrap();
             assert!(status.starts_with("Sidebar t1"), "{width}: {status}");
@@ -19089,7 +19665,7 @@ mod tests {
         let all = lines.join("\n");
         assert!(lines[0].contains("o demo"), "ascii marker: {}", lines[0]);
         assert!(all.contains("t1 claude * working · demo"), "ascii title:\n{all}");
-        assert!(all.contains("* claude working"), "ascii sidebar:\n{all}");
+        assert!(all.contains("* claude"), "ascii sidebar:\n{all}");
         assert!(!all.contains('●') && !all.contains('○'), "no unicode symbols:\n{all}");
         // Geometry identical across icon sets (hue/shape only).
         let uni = frame(&cfg, 80);
@@ -19160,9 +19736,12 @@ mod tests {
         };
         // Hierarchy rows (refs #349): local machine
         // (row 2), herdr-rtui space (row 3), scratch (row 6).
-        assert!(row_text(&buf, 2).contains("\u{25be} local (3)"), "{}", row_text(&buf, 2));
-        assert!(row_text(&buf, 3).contains("herdr-rtui (2)"), "{}", row_text(&buf, 3));
-        assert!(row_text(&buf, 6).contains("scratch (1)"), "{}", row_text(&buf, 6));
+        assert!(row_text(&buf, 2).contains("\u{25be} local"), "{}", row_text(&buf, 2));
+        assert!(row_text(&buf, 3).contains("herdr-rtui"), "{}", row_text(&buf, 3));
+        assert!(row_text(&buf, 6).contains("scratch"), "{}", row_text(&buf, 6));
+        // Expanded rows carry no count (audit 6).
+        assert!(!row_text(&buf, 2).contains("(3)"), "{}", row_text(&buf, 2));
+        assert!(!row_text(&buf, 3).contains("(2)"), "{}", row_text(&buf, 3));
         let fg_at = |buf: &ratatui::buffer::Buffer, y: u16, needle: &str| {
             let row = row_text(buf, y);
             let x = row.find(needle).unwrap() as u16;

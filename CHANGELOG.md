@@ -2,14 +2,17 @@
 
 ## Unreleased
 
-### Changed
-- Web download space: latest stable v0.2.10 EN/繁中, dev stamp example rolls to 0.2.11.
+### Added
+- Pinned tabs, tab = pin (refs #394): `prefix+Shift+p` / pane-header `⚑` / `≡` menu pins the selected pane into its own tab labelled `⚑ machine·name` (one icon, ascii `*`), tinted by machine/space identity with the `⚑` taking status colour when the pane needs you (blocked amber, error/unavailable red); always on, no preview gate or config toggle (empty `pinned_tabs` is the off state). Pins persist in `settings.json` `pinned_tabs` (rtui extension) and restore as tabs at startup across machines; unpin = close tab, terminal keeps running. Machine offline / pane gone: tab stays with `⚑ machine·name — unavailable` title and `⚑ unavailable` pill, typing is not delivered to any fallback pane (attach/draft/program keys blocked, draft kept), reconnects by address on return, never silently dropped. Deliberate divergence from herdr-app (tab = pin), documented in `docs/upstream-alignment.md`; docs EN/繁中 parity (README pair + user guide). UNVERIFIED: live cross-machine attach (no second machine run yet).
 
 ### Fixed
 - Android APK in formal releases: tag push (v*) builds release APK and uploads herdr-rtui-android.apk + sha256 to that GitHub release (v0.2.10 had none: android workflow only published to dev prerelease).
 - macOS release test: debug-scan socket path shortened under SUN_LEN.
 
 ### Changed
+- Download page: 'Download latest stable' points at v0.2.10 (EN/繁中, refs #380).
+- Narrower sidebar, folded-only counts (refs #396): sidebar pane rows keep the status word only for working/blocked (needs-you); live/idle/done/error/unknown/demo are icon+color only in the sidebar (pane title/status bar keep the word). Default `sidebar_width` 22 -> 17 (exactly the dropped ` live` cells; a saved `sidebar_width` still wins — resize or remove it for the new default, clamp stays 16–60). Machine/space `(n)` counts show only when folded (`▸ alpha (2)`); expanded rows list their panes, so the count was redundant. Known tradeoff at 17: the working/blocked word fits whole only for names up to 2 cells, so `! claude` shows icon+amber without the word. Docs EN/繁中 parity.
+- Status bar detail drops normal state (refs #388): hc connected + socket path, `events: live`, and reload `↻0` no longer show (connected is normal, earns no cells; `--check` still prints full source incl. socket). Demo reason + remedy, events connecting/reconnecting, mod error/warning, reloads above 0, timers, and last-action feedback stay.
 - Which-key hint default delay 300 ms -> 800 ms trial (refs #382): the hint felt too direct at 300 ms and duplicates `prefix+?` help, so the default pause is longer while the feature stays default-on; explicit `which_key_delay_ms` (0..=5000) and `which_key: false` are unchanged, keys are never delayed, and the event loop now wakes at the hint deadline instead of up to ~250 ms late.
 - Compact status bar + glyph brand (refs #385): the tab bar brand is glyph-only `>_ ` (3 cells) while tabs exist — the `>_ herdr-rtui` wordmark shows only in the no-tab state — and the status bar drops its padding (pill background separates, `·`/`│` carry no spaces, count reads `│3 terms`, reloads read `↻0` / ascii `reload:0`, chrome icons adjacent `≡?r◆◀ CM` with one gap before CM). No config toggle: compact replaces the default, freed cells (9/16/16 at 60/80/100 cols in preview measurement, plus 10 from the brand) go to the detail segment and tabs. Draw, tab click regions, icon reserve and badge layout share `brand_width`/`status_icon_span` so nothing slides under.
 

@@ -230,7 +230,7 @@ herdr-rtui --demo
 ```
 
 手機小螢幕：在 `~/.config/herdr-rtui/settings.json` 設定
-`"sidebar_width": 18`（或更低）與 `"border_style": "none"`
+`"sidebar_width": 16`（預設 17）與 `"border_style": "none"`
 可以多一點空間。觸控、OSC 52 複製、透過 SSH 連到 `hc`，
 請看使用者指南的 Termux 章節。
 
@@ -563,9 +563,14 @@ paste 防護吞掉送出 Enter、文字堆在同一行時的救援；
 Ctrl+C 中斷程式，有選取時複製優先）、
 Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。滑鼠點擊聚焦 pane；
 點擊側邊欄選取。側邊欄是階層結構——machine -> spaces -> 所有
-pane（`▾ local (5)` / `  ▾ herdr-rtui (2)` /
-`    ● claude`），每行一個圖示，顏色負責 machine/space
-身分與彙總狀態；hc 沒有列出 machine 時會合成 local machine，
+pane（`▾ local` / `  ▾ herdr-rtui` / `    ● claude`；
+摺疊列保留數量，如 `▸ alpha (2)`），每行一個圖示，顏色負責
+machine/space
+身分與彙總狀態。側邊欄 pane 列只為 working/blocked 保留狀態
+文字——live/idle/done/error/unknown 在側邊欄只有圖示+顏色
+（pane 標題／狀態列仍有文字）——側邊欄預設寬 17 格（原 22；
+已保存的 `sidebar_width` 仍優先，調整或移除它才用新預設）；
+hc 沒有列出 machine 時會合成 local machine，
 同名 space 在兩台 machine 上是兩個 space。點擊 `▾`/`▸` 標記
 （或在 Sidebar focus 按 `h`/`l`）摺疊／展開 machine 或
 space——其列隱藏、數量仍顯示、裡面有 pane 需要你時標記變
@@ -694,8 +699,24 @@ interior；邊框只屬於內部 divider，divider 仍是 resize handle）、
 聚焦 pane 的邊框 accent 色加粗、未聚焦 panes dim。
 用 `settings.json` 的 `"show_tab_bar": false` /
 `"show_status_bar": false`（或 `--no-tab-bar` /
-`--no-status-bar`）隱藏 bars。它可由使用者設定、不是
-寫死的：在 `settings.json` 設定
+`--no-status-bar`）隱藏 bars。
+
+**釘選分頁（tab = pin）。** `prefix+Shift+p`、pane 標題的
+`⚑` 圖示或 `≡` 選單，可把選取的 pane 釘成自己的分頁，
+標籤為 `⚑ machine·name`（ascii 為 `*`），以其
+machine/space identity 上色；pane 需要你時 `⚑` 改用狀態色
+（blocked 琥珀、error/unavailable 紅）。釘選保存在
+`settings.json` 的 `pinned_tabs`（rtui extension），重啟後
+還原成分頁，跨 machine 也一樣。取消釘選 = 關閉分頁
+（在該分頁按 `prefix+Shift+p` 或分頁 `×`）；terminal 繼續
+執行——kill pane 是另一件事。若 machine 離線或 pane 不在，
+釘選分頁會保留並誠實顯示 `⚑ machine·name — unavailable`
+（pill 顯示 `⚑ unavailable`，輸入不會送到任何 fallback
+pane，draft 保留），pane 回來時依 address 重新連上；
+永不默默丟棄。這是與 herdr-app 的刻意分歧：這裡分頁可以
+是 pin。keys.json 的 `pin_toggle` 可 remap/disable。
+
+它可由使用者設定、不是寫死的：在 `settings.json` 設定
 `"border_style": "rounded" | "plain" | "heavy" | "double" | "none"`
 或傳 `--border-style <style>`（無效值在 `--check` 報告並
 fallback 到 rounded）。邊框顏色來自 theme `colors`：
