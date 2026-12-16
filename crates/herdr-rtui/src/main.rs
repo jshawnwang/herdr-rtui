@@ -6218,6 +6218,26 @@ fn status_word(kind: StatusKind) -> &'static str {
     }
 }
 
+/// Sidebar word policy (space audit 5): only working /
+/// blocked (needs-you) keep their word in the sidebar;
+/// live/idle/done/error/unknown/demo are icon+color only
+/// there. Pane title and status bar keep the word.
+fn sidebar_word_allowed(kind: StatusKind) -> bool {
+    matches!(kind, StatusKind::Working | StatusKind::Blocked)
+}
+
+/// Machine/space count label (space audit 6): `(n)` only
+/// when folded — expanded rows already list their panes,
+/// so the count is redundant; folded rows keep it because
+/// the panes are hidden.
+fn count_label(name: &str, count: usize, folded: bool) -> String {
+    if folded {
+        format!("{name} ({count})")
+    } else {
+        name.to_string()
+    }
+}
+
 /// herdr-cm (CodeMode) bottom-status indicator: a fixed
 /// 3-cell slot (`CM` + one status symbol) at the right edge
 /// of the status bar, always reserved so on/off never shifts
@@ -6683,10 +6703,12 @@ fn sidebar_status_line(
     if let Some(bg) = style.bg {
         sym.style = sym.style.bg(bg);
     }
-    // Icon+color+word where the word fits whole (#314);
-    // otherwise icon+color only, name ellipsized as before.
+    // Icon+color+word where the word fits whole (#314)
+    // and the kind earns a sidebar word (working/blocked
+    // only); otherwise icon+color only, name ellipsized.
     let word = status_word(kind);
-    let show_word = display_width(rest) + 1 + display_width(word) <= budget;
+    let show_word = sidebar_word_allowed(kind)
+        && display_width(rest) + 1 + display_width(word) <= budget;
     let mut spans = vec![
         Span::styled(prefix.to_string(), style),
         sym,
@@ -6763,7 +6785,7 @@ fn fold_marker(folded: bool, cfg: &config::Config) -> &'static str {
     }
 }
 
-/// `▾ label (count)` — one icon (the fold marker), color
+/// `▾ label` / folded `▸ label (count)` — one icon (the fold marker), color
 /// does the rest (refs #349): marker + name in the
 /// machine's deterministic identity color; unreachable
 /// goes dim with a red marker honestly; a needs-you pane
@@ -6806,7 +6828,7 @@ fn machine_row_line(
     let mut spans = vec![
         Span::styled(fold_marker(folded, cfg), marker_style),
         Span::styled(
-            ellipsize(&format!("{} ({})", node.label, node.terminals), budget),
+            ellipsize(&count_label(&node.label, node.terminals, folded), budget),
             name_style,
         ),
     ];
@@ -6822,7 +6844,7 @@ fn machine_row_line(
     Line::from(spans)
 }
 
-/// `  ▾ name (count)` — one icon (the fold marker),
+/// `  ▾ name` / folded `  ▸ name (count)` — one icon (the fold marker),
 /// indented under its machine (refs #349). Name in the
 /// space's identity color (machine+space keyed), active
 /// bold; marker takes the aggregate status color when
@@ -6853,7 +6875,7 @@ fn space_row_line(
         Span::styled("  ", name_style),
         Span::styled(fold_marker(folded, cfg), marker_style),
         Span::styled(
-            ellipsize(&format!("{} ({})", sp.name, sp.terminals), budget),
+            ellipsize(&count_label(&sp.name, sp.terminals, folded), budget),
             name_style,
         ),
     ])
@@ -9237,7 +9259,7 @@ fn draw(
     // the wheel can still move, e.g. `machines \u{2193}` at
     // the top of an overflowing list, `machines \u{2191}\u{2193}`
     // mid-list; ascii `^`/`v`. Short enough for the
-    // 22-cell sidebar title.
+    // 17-cell sidebar title.
     let scroll_hint = if all_sidebar_rows.len() > sidebar_height && sidebar_height > 0 {
         let up = sidebar_start > 0;
         let down = sidebar_start + sidebar_height < all_sidebar_rows.len();
@@ -9253,15 +9275,20 @@ fn draw(
     } else {
         ""
     };
+    // At the 17-cell default the spaced demo title would
+    // fill the top border and eat the tee junction; the
+    // compact form keeps `─\u{252c}` visible.
     let sidebar_title = if snap.live {
         format!("machines{scroll_hint}")
-    } else {
+    } else if cols[0].width >= 20 {
         format!("machines \u{00b7} demo{scroll_hint}")
+    } else {
+        format!("machines\u{00b7}demo{scroll_hint}")
     };
     let sidebar_block = pane
         .block_edges(
             // Focus is the status pill + border accent; the
-            // title stays short enough for the 22-cell sidebar.
+            // title stays short enough for the 17-cell sidebar.
             &sidebar_title,
             app.focus_pane == FocusPane::Sidebar,
             sidebar_borders,
@@ -18242,7 +18269,7 @@ mod tests {
         };
         let text = draw_text(&cfg, &App::default());
         assert!(
-            text.contains("Sidebar") && text.contains("machines \u{00b7} demo"),
+            text.contains("Sidebar") && text.contains("machines\u{00b7}demo"),
             "{text}"
         );
         assert!(!text.contains('┬') && !text.contains('├'), "{text}");
@@ -18256,7 +18283,7 @@ mod tests {
         };
         let text = draw_text(&cfg, &App::default());
         assert!(
-            !text.contains("machines \u{00b7} demo"),
+            !text.contains("machines\u{00b7}demo"),
             "sidebar hidden:\n{text}"
         );
         assert!(!text.contains("machines"), "sidebar hidden:\n{text}");
@@ -19372,6 +19399,45 @@ mod tests {
     }
 
     #[test]
+    fn sidebar_word_and_count_policy() {
+        // Space audit 5: sidebar word only working/blocked.
+        for kind in [
+            StatusKind::Live,
+            StatusKind::Idle,
+            StatusKind::Done,
+            StatusKind::Error,
+            StatusKind::Unknown,
+            StatusKind::Demo,
+        ] {
+            assert!(!sidebar_word_allowed(kind), "{kind:?}");
+        }
+        assert!(sidebar_word_allowed(StatusKind::Working));
+        assert!(sidebar_word_allowed(StatusKind::Blocked));
+        // Drawn sidebar rows: live/idle icon+color only,
+        // short working/blocked names keep the word whole.
+        let cfg = config::Config::default();
+        let text = |line: &Line| {
+            line.spans.iter().map(|sp| sp.content.as_ref()).collect::<String>()
+        };
+        let row = |kind, name| {
+            text(&sidebar_status_line("    ", Some(kind), name, 16, Style::default(), &cfg))
+        };
+        assert_eq!(row(StatusKind::Live, "a1"), "    \u{25cf} a1");
+        assert_eq!(row(StatusKind::Idle, "a1"), "    \u{25cb} a1");
+        assert_eq!(row(StatusKind::Working, "a1"), "    \u{25cf} a1 working");
+        assert_eq!(row(StatusKind::Blocked, "a1"), "    ! a1 blocked");
+        // Long name: word does not fit whole at 17-wide
+        // sidebar, icon+color still pop (known tradeoff).
+        assert_eq!(row(StatusKind::Blocked, "claude"), "    ! claude");
+        // Space audit 6: count only when folded.
+        assert_eq!(count_label("alpha", 2, false), "alpha");
+        assert_eq!(count_label("alpha", 2, true), "alpha (2)");
+        assert_eq!(count_label("local", 0, true), "local (0)");
+        // Default sidebar width 17 (22 -> 17, item 5).
+        assert_eq!(cfg.sidebar_width, 17);
+    }
+
+    #[test]
     fn machine_rows_state_count_and_budget() {
         // refs #349: one icon per line (fold marker),
         // identity color on marker+name, unreachable
@@ -19392,7 +19458,7 @@ mod tests {
         };
         let box_node = node("box", "box", MachineState::Connected, 2);
         let line = machine_row_line(&box_node, false, 20, style, &cfg);
-        assert_eq!(text(&line), "\u{25be} box (2)");
+        assert_eq!(text(&line), "\u{25be} box");
         assert_eq!(
             line.spans[0].style.fg, line.spans[1].style.fg,
             "marker + name share identity color"
@@ -19427,7 +19493,7 @@ mod tests {
             status: Some("blocked".into()),
         };
         let line = space_row_line(&sp, false, true, 20, &cfg);
-        assert_eq!(text(&line), "  \u{25be} api (1)");
+        assert_eq!(text(&line), "  \u{25be} api");
         assert_eq!(
             line.spans[1].style.fg,
             status_style(StatusKind::Blocked, &cfg).fg
@@ -19487,7 +19553,7 @@ mod tests {
         assert_eq!(remote.label, "build-box");
         assert_eq!(remote.state, MachineState::Unreachable);
         let line = machine_row_line(remote, false, 20, style, &cfg);
-        assert_eq!(text(&line), "\u{25be} build-box (0)");
+        assert_eq!(text(&line), "\u{25be} build-box");
         assert_eq!(line.spans[1].style.fg, Some(color(&cfg.palette.dim)));
         assert!(!text(&line).contains("core-"));
     }
@@ -19544,8 +19610,9 @@ mod tests {
             let all = lines.join("\n");
             assert!(!all.contains("[working]") && !all.contains("[blocked]"), "{width}:\n{all}");
             assert!(all.contains("t1 claude"), "{width} name visible:\n{all}");
+            // Expanded machine/space rows: no count (audit 6).
             assert!(
-                all.contains("\u{25be} local (3)"),
+                all.contains("\u{25be} local") && !all.contains("local (3)"),
                 "{width} machine row:\n{all}"
             );
             assert!(
@@ -19564,9 +19631,12 @@ mod tests {
                 assert!(!"│╮╯┤".contains(last), "{width} right edge: {line}");
             }
             assert!(lines[2].contains('│'), "{width} divider: {}", lines[2]);
-            // Sidebar icon+color+word where it fits.
-            assert!(all.contains("● claude working"), "{width} sidebar:\n{all}");
-            assert!(all.contains("! codex blocked"), "{width} sidebar:\n{all}");
+            // Sidebar at default 17: icon+color, word only
+            // where it fits whole for working/blocked —
+            // claude/codex names leave no room (audit 5).
+            assert!(all.contains("● claude"), "{width} sidebar:\n{all}");
+            assert!(all.contains("! codex"), "{width} sidebar:\n{all}");
+            assert!(!all.contains("○ shell idle"), "{width} sidebar:\n{all}");
             // Status: pill + short hints + count fit whole.
             let status = lines.last().unwrap();
             assert!(status.starts_with("Sidebar t1"), "{width}: {status}");
@@ -19595,7 +19665,7 @@ mod tests {
         let all = lines.join("\n");
         assert!(lines[0].contains("o demo"), "ascii marker: {}", lines[0]);
         assert!(all.contains("t1 claude * working · demo"), "ascii title:\n{all}");
-        assert!(all.contains("* claude working"), "ascii sidebar:\n{all}");
+        assert!(all.contains("* claude"), "ascii sidebar:\n{all}");
         assert!(!all.contains('●') && !all.contains('○'), "no unicode symbols:\n{all}");
         // Geometry identical across icon sets (hue/shape only).
         let uni = frame(&cfg, 80);
@@ -19666,9 +19736,12 @@ mod tests {
         };
         // Hierarchy rows (refs #349): local machine
         // (row 2), herdr-rtui space (row 3), scratch (row 6).
-        assert!(row_text(&buf, 2).contains("\u{25be} local (3)"), "{}", row_text(&buf, 2));
-        assert!(row_text(&buf, 3).contains("herdr-rtui (2)"), "{}", row_text(&buf, 3));
-        assert!(row_text(&buf, 6).contains("scratch (1)"), "{}", row_text(&buf, 6));
+        assert!(row_text(&buf, 2).contains("\u{25be} local"), "{}", row_text(&buf, 2));
+        assert!(row_text(&buf, 3).contains("herdr-rtui"), "{}", row_text(&buf, 3));
+        assert!(row_text(&buf, 6).contains("scratch"), "{}", row_text(&buf, 6));
+        // Expanded rows carry no count (audit 6).
+        assert!(!row_text(&buf, 2).contains("(3)"), "{}", row_text(&buf, 2));
+        assert!(!row_text(&buf, 3).contains("(2)"), "{}", row_text(&buf, 3));
         let fg_at = |buf: &ratatui::buffer::Buffer, y: u16, needle: &str| {
             let row = row_text(buf, y);
             let x = row.find(needle).unwrap() as u16;
