@@ -1145,7 +1145,7 @@ fn render_node(
             };
             flex(frame, inner, node, Direction::Vertical, hitboxes, pane, child_flush, limit, outer_missing, depth);
         }
-        "text" | "paragraph" => {
+        "text" | "paragraph" | "svg" => {
             frame.render_widget(
                 Paragraph::new(node.text.clone().unwrap_or_default())
                     .style(node_style(node))
@@ -1156,7 +1156,9 @@ fn render_node(
         "button" => {
             let label = format!("[ {} ]", node.text.clone().unwrap_or_default());
             if let Some(action) = node.on_click.as_deref().filter(|a| !a.is_empty()) {
-                let width = (label.chars().count() as u16).min(area.width);
+                // Whole button row is the click zone, not just
+                // the label cells.
+                let width = area.width;
                 if width > 0 && area.height > 0 {
                     hitboxes.push(Hitbox {
                         rect: Rect { x: area.x, y: area.y, width, height: 1 },
@@ -1309,7 +1311,7 @@ fn desired_height(node: &UiNode, width: u16, depth: usize) -> u16 {
     let border = if node.title.is_some() || node.padding > 0 { 2 } else { 0 };
     match node.kind.as_str() {
         "text" | "paragraph" => wrapped_lines(node.text.as_deref().unwrap_or_default(), width),
-        "button" | "input" => 1,
+        "button" | "input" | "svg" => 1,
         "textarea" => node.input_rows.unwrap_or(4).clamp(1, 20),
         "list" => {
             let n = if node.items.is_empty() { node.children.len() } else { node.items.len() };
