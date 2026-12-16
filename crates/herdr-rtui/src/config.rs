@@ -1591,7 +1591,7 @@ impl Default for Config {
             space_color: true,
             space_colors: BTreeMap::new(),
             which_key: true,
-            which_key_delay_ms: 300,
+            which_key_delay_ms: 800,
             auto_launch_hc: true,
             hc_path: None,
             core: None,
@@ -3178,7 +3178,7 @@ impl Config {
             match v.as_u64().filter(|d| *d <= 5000) {
                 Some(d) => self.which_key_delay_ms = d,
                 None => self.report.errors.push(
-                    "which_key_delay_ms must be a number 0..=5000; falling back to 300".into()),
+                    "which_key_delay_ms must be a number 0..=5000; falling back to 800".into()),
             }
         }
         if let Some(v) = settings.get("space_color") {

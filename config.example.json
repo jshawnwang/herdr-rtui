@@ -26,7 +26,7 @@
   "space_colors": {},
   "space_fold": "manual",
   "which_key": true,
-  "which_key_delay_ms": 300,
+  "which_key_delay_ms": 800,
   "show_sidebar": true,
   "show_status_bar": true,
   "show_tab_bar": true,
