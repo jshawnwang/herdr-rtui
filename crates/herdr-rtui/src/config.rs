@@ -271,6 +271,8 @@ pub enum Action {
     /// `send:` binding mapped to a draft-editor action;
     /// attached Pane delivers the original key raw instead.
     Draft(DraftAction),
+    /// `herdr.run(name, args)` dispatch (refs #424).
+    RunCommand(String, String),
     /// Named action with no rtui equivalent (reported, no-op).
     Unsupported(String),
 }
@@ -427,6 +429,7 @@ impl Action {
             Action::Mod(s) => s.clone(),
             Action::Disabled => "disabled".into(),
             Action::Draft(d) => d.name(),
+            Action::RunCommand(n, _) => format!("run:{n}"),
             Action::Unsupported(s) => format!("unsupported:{s}"),
         }
     }
@@ -2841,6 +2844,23 @@ impl Config {
                     "invalid space_color {value:?} (auto|off); falling back to auto"
                 ));
             }
+        }
+    }
+
+    /// `app.theme {name}` (refs #424): preset or
+    /// themes/<name>.json; Err when neither exists.
+    pub fn apply_theme(&mut self, name: &str) -> Result<(), String> {
+        if !valid_mod_name(name) {
+            return Err(format!("theme name {name:?} rejected"));
+        }
+        let before = self.palette.name.clone();
+        let errs = self.report.errors.len();
+        self.set_theme(name, None);
+        if self.palette.name == name {
+            Ok(())
+        } else {
+            let _ = before;
+            Err(self.report.errors[errs..].join("; "))
         }
     }
 
