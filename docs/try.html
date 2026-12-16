@@ -25,7 +25,7 @@ main{max-width:980px;width:100%;margin:auto;padding:1.2rem 1rem}h1{font-size:1.6
 button{background:var(--card);color:var(--green);border:1px solid var(--green);border-radius:8px;padding:.5rem 1rem;cursor:pointer;font:inherit}
 fieldset{border:1px solid var(--border);border-radius:12px;margin:1rem 0;padding:.75rem 1rem}legend{color:var(--muted);padding:0 .4rem}
 fieldset label{display:block;margin:.35rem 0;cursor:pointer}fieldset input{accent-color:var(--green)}
-fieldset input[type=text]{background:var(--term);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:.25rem .5rem;font:inherit}
+fieldset input[type=text],fieldset input[type=password]{background:var(--term);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:.25rem .5rem;font:inherit}
 .accent{color:var(--green)}.cyan{color:var(--cyan)}
 #real-term{background:var(--term)!important}
 </style></head><body><header class="topbar"><a class="brand" href="index.html"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</a><span class="spacer"></span><a class="nav" href="index.html#try">← spaces</a><button id="theme-btn" type="button" aria-label="toggle dark/light theme">☀ light</button></header><main>
@@ -58,12 +58,19 @@ here); BusyBox/Alpine/Debian images under their own licenses.</p>
 <fieldset id="tailscale-picker"><legend>Tailscale (experimental spike, refs #338) · 實驗性</legend>
 <label><input type="checkbox" id="ts-join"> <b>Join my tailnet</b> as an ephemeral node when launching · 啟動時以 ephemeral node 加入我的 tailnet</label>
 <p class="muted">Off by default; networking is off unless you tick this. Login is
-interactive (a link appears below — no auth key in the page or URL), node keys
-stay in page memory only (never localStorage/IndexedDB) and Disconnect logs
-the node out. Traffic is relayed over DERP; non-tailnet traffic goes to a
-deliberately unreachable backend, so it fails instead of using a proxy.
-Real-tailnet use is UNVERIFIED until tested with a peer hc listener on
-TCP 7420. 預設關閉；金鑰只留在頁面記憶體，斷線即登出。</p>
+interactive (a link appears below) unless you paste an optional auth key —
+the key stays in page memory only, is cleared from the field the moment
+you launch, and is never put in the URL, storage, or logs. Node keys
+also stay in page memory only (never localStorage/IndexedDB) and
+Disconnect logs the node out. Traffic is relayed over DERP; non-tailnet
+traffic goes to a deliberately unreachable backend, so it fails instead
+of using a proxy. Auth-key join is UNVERIFIED until tested
+with a real key. 預設關閉；登入連結或選填 auth key，金鑰只留在頁面
+記憶體、啟動即清除，斷線即登出。</p>
+<label>Auth key (optional; empty = interactive login) · Auth key（選填，空白 = 連結登入）
+<input type="password" id="ts-authkey" placeholder="tskey-auth-…" autocomplete="off" spellcheck="false"></label>
+<p class="muted">Use a <b>reusable + ephemeral</b> key with short expiry, and revoke
+it after testing. 用 reusable + ephemeral、短效期的 key，測完撤銷。</p>
 <label>Peer hc host (MagicDNS name or 100.x, optional) · 對端主機
 <input type="text" id="ts-peer" placeholder="my-machine" autocomplete="off" spellcheck="false"></label>
 <p><span id="ts-status" class="muted">tailscale: off · 關閉</span>
@@ -171,6 +178,7 @@ const chosenDistro=()=>DISTROS[distroRadios.find(r=>r.checked)?.value]||DISTROS.
 // in this closure only — never localStorage/IndexedDB — and dropped
 // on disconnect. Failure is shown with its reason, never demo.
 const tsJoin=document.getElementById('ts-join'),tsPeer=document.getElementById('ts-peer'),
+  tsAuthKey=document.getElementById('ts-authkey'),
   tsStatus=document.getElementById('ts-status'),tsAuth=document.getElementById('ts-auth'),
   tsDisconnect=document.getElementById('ts-disconnect'),
   tsAuthUrl=document.getElementById('ts-auth-url');
@@ -202,6 +210,8 @@ async function tsWhoisServe(conn){
     const wr=conn.writable.getWriter();await wr.write(out);await wr.close();
   }catch(e){try{conn.close();}catch(_){}}}
 function tsShow(text){tsStatus.textContent='tailscale: '+text;}
+// An auth key must never echo back in status/error text.
+const tsScrub=t=>String(t).replace(/tskey-[A-Za-z0-9_-]+/g,'[redacted]');
 function tsOnEvent(e){
   if(e.type==='state'){tsState=e.state;return;} // memory only, never persisted
   if(e.type==='authurl'){
@@ -225,7 +235,7 @@ function tsOnEvent(e){
         tsAuthWaitTimer=setTimeout(()=>{if(tsAuthWaitSince)
           tsShow('failed · 失敗: still waiting after approval (auth path gone, no live node in 120s) — reload to retry · 核准後逾時，請重新整理');},120000);}
       tsShow('connecting · 連線中… approval seen, waiting for live node · 已核准，等待連線');}
-    else if(st.error)tsShow('failed · 失敗: '+st.error
+    else if(st.error)tsShow('failed · 失敗: '+tsScrub(st.error)
         +(/failed to fetch/i.test(st.error)
           ?' — this browser could not reach the Tailscale control plane (network/proxy blocked?); try your device browser · 此瀏覽器連不到 Tailscale control plane，改用裝置瀏覽器':''));
     else tsShow(st.state+' · 連線中…');}}
@@ -256,8 +266,11 @@ function tarFiles(buf){ // minimal ustar reader: name -> Uint8Array
 btn.onclick=async()=>{
   const distro=chosenDistro();
   const joinTs=tsJoin.checked,peer=joinTs?tsPeerName():'';tsPeerEntered=peer;
+  // Auth key: read once, clear the field immediately, memory only.
+  // Empty = interactive login link, unchanged. Never URL/storage/log.
+  const authKey=joinTs?tsAuthKey.value.trim():'';tsAuthKey.value='';
   btn.disabled=true;distroRadios.forEach(r=>r.disabled=true);
-  tsJoin.disabled=true;tsPeer.disabled=true;
+  tsJoin.disabled=true;tsPeer.disabled=true;tsAuthKey.disabled=true;
   if(joinTs)tsShow('connecting · 連線中… (ephemeral node, DERP relay)');
   try{
     if(!window.WebAssembly||!('Suspending' in WebAssembly))throw new Error('JSPI unsupported in this browser — use Chrome/Edge 137+, Firefox 153+ or Safari 27+, or the instant demo above.');
@@ -300,7 +313,8 @@ btn.onclick=async()=>{
       // non-tailnet traffic fails visibly instead of via a proxy.
       ...(joinTs?{net:{kind:'net',
         backend:{kind:'wisp',servers:['wss://wisp.invalid/']},
-        tailscale:{ephemeral:true,hostname:'herdr-rtui-try'}},
+        tailscale:{ephemeral:true,hostname:'herdr-rtui-try',
+          ...(authKey?{authKey}:{})}},
         onTailscale:tsOnEvent}:{}),
       mounts:{'/work':{'herdr-rtui':bin,'hc':hc,mods,
       'hello.txt':'hello from real shell\nTry: ls, cat hello.txt, echo real\n',
@@ -346,9 +360,9 @@ btn.onclick=async()=>{
       status.textContent='shell exited — reload to run again.';
       document.getElementById('chrome-status').textContent='shell exited \u00b7 unkernel';})();
     status.textContent='booting '+distro.label+' shell ('+(tryVersion||'dev build')+') — waiting for boot check (Shell ready = hc live)…';
-  }catch(e){status.textContent='⚠ '+e.message;btn.disabled=false;distroRadios.forEach(r=>r.disabled=false);
-    tsJoin.disabled=false;tsPeer.disabled=false;
-    if(joinTs)tsShow('failed · 失敗: '+e.message);}
+  }catch(e){status.textContent='⚠ '+tsScrub(e.message);btn.disabled=false;distroRadios.forEach(r=>r.disabled=false);
+    tsJoin.disabled=false;tsPeer.disabled=false;tsAuthKey.disabled=false;
+    if(joinTs)tsShow('failed · 失敗: '+tsScrub(e.message));}
 };
 </script><script>
 (function(){var b=document.getElementById('theme-btn');
