@@ -651,9 +651,18 @@ sidebar scrolls the list when it is too long (title shows
 `↑`/`↓`); `"space_fold": "accordion"` in settings.json keeps
 only the active space expanded (default `"manual"`; fold
 state is session-only, never saved).
+Alt direction keys switch by layer: `Alt+↓`/`Alt+↑` cycle
+the stacked pane, `Alt+→`/`Alt+←` cycle tabs (pins to main),
+`Alt+PgDn`/`Alt+PgUp` cycle spaces across machines (status
+names `machine·space`). Nothing to switch — stack off or
+1 pane, 1 tab, 1 space — and the chord reaches the program
+untouched, so shell word-jump and friends keep working.
+All eight are remappable/disable-able actions in keys.json
+(`stack.next/prev`, `tab.next/prev`, `space.next/prev`,
+`blocked.next/prev`).
 When a pane is blocked (needs you), a strip above the
-status bar names it (`! 1 needs you: codex — Alt+↓ next`);
-`Alt+↓`/`Alt+↑` cycle blocked panes (only intercepted while
+status bar names it (`! 1 needs you: codex — Alt+Shift+↓ next ↑ prev · click`);
+`Alt+Shift+↓`/`Alt+Shift+↑` cycle blocked panes (only intercepted while
 someone is blocked, otherwise the chord reaches the
 program), clicking the strip jumps to the next one, and the
 pane shrinks by that row only while the strip shows. Empty

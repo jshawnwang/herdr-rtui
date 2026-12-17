@@ -1,9 +1,9 @@
 {
   "global": {
-    "alt-down": "agent.next",
+    "ctrl-alt-down": "agent.next",
     "alt-j": "pane.go:down",
     "alt-k": "pane.go:up",
-    "alt-up": "agent.prev",
+    "ctrl-alt-up": "agent.prev",
     "ctrl-?": "app.help",
     "ctrl-shift-b": "layout.toggle:sidebar",
     "ctrl-shift-l": "layout.switch"
