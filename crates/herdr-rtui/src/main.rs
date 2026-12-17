@@ -8152,6 +8152,39 @@ enum AltOutcome {
     NothingToSwitch,
 }
 
+/// Why an Alt direction chord has nothing to switch to,
+/// named in the pass-through status hint so a silent
+/// pass-through is never indistinguishable from a
+/// broken chord (refs #452 follow-up).
+fn alt_pass_reason(dir: AltDir, app: &App, snap: &hc::Snapshot) -> &'static str {
+    match dir {
+        AltDir::StackNext | AltDir::StackPrev => {
+            if !app.stack {
+                "stack off"
+            } else if app.zoom.is_some() {
+                "zoomed"
+            } else {
+                "1 pane"
+            }
+        }
+        AltDir::TabNext | AltDir::TabPrev => "1 tab",
+        AltDir::SpaceNext | AltDir::SpacePrev => "1 space",
+        AltDir::BlockedNext | AltDir::BlockedPrev => "no blocked pane",
+    }
+}
+
+fn alt_pass_hint(
+    dir: AltDir,
+    key: &crossterm::event::KeyEvent,
+    app: &App,
+    snap: &hc::Snapshot,
+) -> String {
+    let label = chord_for_key(key)
+        .map(|c| chord_label(&c))
+        .unwrap_or_default();
+    format!("{label} \u{2192} program ({})", alt_pass_reason(dir, app, snap))
+}
+
 fn alt_direction_outcome(
     dir: AltDir,
     app: &App,
@@ -15782,15 +15815,23 @@ report_issue_effects(&args, &snap),
                                             handle.send(bytes);
                                         }
                                     }
+                                    last_action =
+                                        Some(alt_pass_hint(dir, &key, &app, &snap));
                                 }
                                 AltOutcome::PassToProgram => {
                                     if let Some(name) = hc_key_name(&key) {
-                                        last_action = Some(dispatch_program_keys(
+                                        let msg = dispatch_program_keys(
                                             &snap,
                                             &app,
                                             vec![name],
                                             &send_tx,
-                                        ));
+                                        );
+                                        let hint = alt_pass_hint(dir, &key, &app, &snap);
+                                        last_action = Some(if msg.contains("not delivered") {
+                                            format!("{hint} \u{b7} {msg}")
+                                        } else {
+                                            hint
+                                        });
                                     }
                                 }
                                 AltOutcome::NothingToSwitch => {
@@ -15798,7 +15839,8 @@ report_issue_effects(&args, &snap),
                                         .map(|c| chord_label(&c))
                                         .unwrap_or_default();
                                     last_action = Some(format!(
-                                        "{label}: nothing to switch here (Pane focus sends it to the program)"
+                                        "{label}: {} (Pane focus sends it to the program)",
+                                        alt_pass_reason(dir, &app, &snap)
                                     ));
                                 }
                             }
@@ -23273,6 +23315,23 @@ mod tests {
             ..snap.clone()
         };
         assert_eq!(alt_direction_outcome(AltDir::BlockedNext, &app, &calm), AltOutcome::PassToProgram);
+        // Pass-through hint names chord + reason, never
+        // silent (refs #452 follow-up).
+        let key = |code, mods| crossterm::event::KeyEvent::new(code, mods);
+        assert_eq!(
+            alt_pass_hint(AltDir::BlockedNext, &key(KeyCode::Down, KeyModifiers::ALT | KeyModifiers::SHIFT), &app, &calm),
+            "Alt+Shift+\u{2193} \u{2192} program (no blocked pane)"
+        );
+        assert_eq!(
+            alt_pass_hint(AltDir::SpaceNext, &key(KeyCode::PageDown, KeyModifiers::ALT), &app, &one),
+            "Alt+PgDn \u{2192} program (1 space)"
+        );
+        assert_eq!(alt_pass_reason(AltDir::TabNext, &app, &snap), "1 tab");
+        let mut off = App { stack: false, ..Default::default() };
+        assert_eq!(alt_pass_reason(AltDir::StackNext, &off, &snap), "stack off");
+        off.stack = true;
+        off.zoom = Some(FocusPane::Pane);
+        assert_eq!(alt_pass_reason(AltDir::StackNext, &off, &snap), "zoomed");
         assert!(apply_direction_action(&config::Action::BlockedNext, &mut app, &calm).is_none());
     }
 

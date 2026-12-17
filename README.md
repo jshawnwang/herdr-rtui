@@ -656,7 +656,8 @@ the stacked pane, `Alt+→`/`Alt+←` cycle tabs (pins to main),
 `Alt+PgDn`/`Alt+PgUp` cycle spaces across machines (status
 names `machine·space`). Nothing to switch — stack off or
 1 pane, 1 tab, 1 space — and the chord reaches the program
-untouched, so shell word-jump and friends keep working.
+untouched, so shell word-jump and friends keep working
+(status names it, e.g. `Alt+PgDn → program (1 space)`).
 All eight are remappable/disable-able actions in keys.json
 (`stack.next/prev`, `tab.next/prev`, `space.next/prev`,
 `blocked.next/prev`).
