@@ -618,7 +618,8 @@ Alt 方向鍵依層級切換：`Alt+↓`/`Alt+↑` 循環 stacked pane、
 `Alt+PgDn`/`Alt+PgUp` 跨 machine 循環 space（狀態列標明
 `machine·space`）。沒有可切換的對象——stack 關閉或只有
 1 個 pane、1 個 tab、1 個 space——按鍵原樣送到程式，
-shell 的 word-jump 等功能照常。八個都是 keys.json 可
+shell 的 word-jump 等功能照常（狀態列會標明，如
+`Alt+PgDn → program (1 space)`）。八個都是 keys.json 可
 remap/disable 的 action（`stack.next/prev`、`tab.next/prev`、
 `space.next/prev`、`blocked.next/prev`）。
 當 pane 被 blocked（需要你）時，狀態列上方會出現一列指出它
