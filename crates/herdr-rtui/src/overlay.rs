@@ -559,6 +559,7 @@ impl OverlayStack {
             ascii: cfg.icons == crate::config::IconSet::Ascii,
             pointer: Some(self.last_pointer),
             hover_bg: hex_color(&cfg.palette.selection),
+            cell_px: ratatui_shell::FALLBACK_CELL_PX,
         };
         // Rects first (immutable pass), then draw mutably.
         let rects: Vec<Rect> = self.overlays.iter().map(|o| self.rect_for(o, area)).collect();
@@ -605,6 +606,7 @@ impl OverlayStack {
                 inner
             };
             o.hitboxes.clear();
+            o.watcher.refresh_asset_states();
             ratatui_shell::render_styled(f, inner, &o.watcher.node, &mut o.hitboxes, &pane);
         }
     }
@@ -786,7 +788,16 @@ pub fn measure(node: &UiNode) -> (u16, u16) {
             let t = node.text.as_deref().unwrap_or("");
             (text_w(t), t.lines().count().max(1) as u16)
         }
-        "button" => (text_w(node.text.as_deref().unwrap_or("")) + 4, 1),
+        "button" => (
+            text_w(&node.button_label()) + 4,
+            node.children
+                .iter()
+                .filter(|c| c.is_image())
+                .map(|c| c.image_cells(ratatui_shell::FALLBACK_CELL_PX).1)
+                .max()
+                .unwrap_or(1),
+        ),
+        "svg" | "image" => node.image_cells(ratatui_shell::FALLBACK_CELL_PX),
         "list" => (
             node.items.iter().map(|i| text_w(i)).max().unwrap_or(0),
             node.items.len().max(1) as u16,

@@ -11139,6 +11139,7 @@ fn draw(
         ascii: cfg.icons == config::IconSet::Ascii,
         pointer: app.pointer,
         hover_bg: color(&cfg.palette.selection),
+        cell_px: ratatui_shell::FALLBACK_CELL_PX,
     };
     // Scroll indicator (refs #311): only the direction(s)
     // the wheel can still move, e.g. `machines \u{2193}` at
@@ -12360,6 +12361,7 @@ fn snapshot(args: &Args) -> Result<(), String> {
     let mut terminal = Terminal::new(backend).map_err(|e| e.to_string())?;
     // Deterministic snapshot (#450): resting motion frame.
     set_motion_phase(0);
+    watcher.refresh_asset_states();
     let mut hitboxes = Vec::new();
     terminal
         .draw(|f| { let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, events_label(&snap, None), &args.cfg, None, &layout, &mut overlays, None); })
@@ -13953,6 +13955,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             } else {
                 0
             });
+            watcher.refresh_asset_states();
             if !pending_uploads.is_empty() {
                 let _ = terminal.backend_mut().write_all(&pending_uploads);
                 let _ = terminal.backend_mut().flush();
