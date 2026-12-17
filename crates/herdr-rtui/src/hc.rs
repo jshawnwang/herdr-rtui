@@ -2117,11 +2117,50 @@ pub fn label_terminals(
     }
 }
 
+/// Spawn argv construction, pure for tests. A machine
+/// spawn is `hc run --bg --name <name> --on <machine>
+/// [--cwd <cwd>] [--label k=v]...` with NO program argv
+/// when argv is empty, so that machine's own shell starts
+/// — the local $SHELL path must never ride to another
+/// machine. Local with empty argv appends the local shell.
+/// Explicit argv always rides after `--`, local or remote.
+fn spawn_cmd_args(
+    name: &str,
+    machine: Option<&str>,
+    cwd: Option<&str>,
+    argv: &[String],
+    labels: &[(&str, &str)],
+    shell: &str,
+) -> Vec<String> {
+    let mut args: Vec<String> = vec![
+        "run".into(), "--bg".into(), "--name".into(), name.into(),
+    ];
+    if let Some(m) = machine {
+        args.extend(["--on".into(), m.into()]);
+    }
+    if let Some(c) = cwd {
+        args.extend(["--cwd".into(), c.into()]);
+    }
+    for (k, v) in labels {
+        args.extend(["--label".into(), format!("{k}={v}")]);
+    }
+    if argv.is_empty() {
+        if machine.is_none() {
+            args.push(shell.to_string());
+        }
+    } else {
+        args.push("--".into());
+        args.extend(argv.iter().cloned());
+    }
+    args
+}
+
 /// Spawn a terminal for `herdr.run` space.new/tab.new/
-/// terminal.open/pane.split (refs #424): `hc run --bg`
-/// with optional name/cwd/machine/labels and argv (shell
-/// when argv empty, local only). Task, when present, rides
-/// as the final argv entry (template first-message shape).
+/// terminal.open/pane.split (refs #424) and the pane-add
+/// paths: `hc run --bg` with optional name/cwd/machine/
+/// labels and argv (shell when argv empty, local only).
+/// Task, when present, rides as the final argv entry
+/// (template first-message shape).
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_terminal_cmd(
     hc_path: Option<&Path>,
@@ -2163,26 +2202,8 @@ pub fn spawn_terminal_cmd(
     {
         let binary = find_hc_binary(hc_path, core)
             .ok_or_else(|| "no hc binary found".to_string())?;
-        let mut args: Vec<String> = vec![
-            "run".into(), "--bg".into(), "--name".into(), name.into(),
-        ];
-        if let Some(m) = machine {
-            args.extend(["--on".into(), m.into()]);
-        }
-        if let Some(c) = cwd {
-            args.extend(["--cwd".into(), c.into()]);
-        }
-        for (k, v) in labels {
-            args.extend(["--label".into(), format!("{k}={v}")]);
-        }
-        if argv.is_empty() {
-            if machine.is_none() {
-                args.push(launch_shell(&|v| std::env::var(v).ok()));
-            }
-        } else {
-            args.push("--".into());
-            args.extend(argv.iter().cloned());
-        }
+        let shell = launch_shell(&|v| std::env::var(v).ok());
+        let args = spawn_cmd_args(name, machine, cwd, argv, labels, &shell);
         run_hc_command(&binary, &args, socket_override, session_override, AUTO_LAUNCH_WAIT)
     }
 }
@@ -3340,6 +3361,45 @@ mod tests {
         assert_eq!(
             new_terminal_args("shell2", "/bin/bash", None),
             vec!["run", "--bg", "--name", "shell2", "/bin/bash"]
+        );
+        // Cross-machine spawn: --on + inherited cwd + space
+        // labels, and NO local shell argv (the remote
+        // machine's own shell starts).
+        assert_eq!(
+            spawn_cmd_args(
+                "shell2",
+                Some("box"),
+                Some("/srv/proj"),
+                &[],
+                &[(SPACE_ID_LABEL, "inst1"), (SPACE_NAME_LABEL, "proj")],
+                "/bin/bash",
+            ),
+            vec![
+                "run", "--bg", "--name", "shell2", "--on", "box",
+                "--cwd", "/srv/proj",
+                "--label", "rtui.space.id=inst1",
+                "--label", "rtui.space.name=proj",
+            ]
+        );
+        // Local spawn unchanged: local shell appended.
+        assert_eq!(
+            spawn_cmd_args("shell2", None, Some("/tmp/proj"), &[], &[], "/bin/bash"),
+            vec!["run", "--bg", "--name", "shell2", "--cwd", "/tmp/proj", "/bin/bash"]
+        );
+        // Explicit argv rides after -- on a machine too.
+        assert_eq!(
+            spawn_cmd_args(
+                "shell2",
+                Some("box"),
+                None,
+                &["vim".to_string(), "x.rs".to_string()],
+                &[],
+                "/bin/bash",
+            ),
+            vec![
+                "run", "--bg", "--name", "shell2", "--on", "box",
+                "--", "vim", "x.rs",
+            ]
         );
     }
 

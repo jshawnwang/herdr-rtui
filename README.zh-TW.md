@@ -643,7 +643,14 @@ Enter/Esc 保留它。同一個 workdir 可以有多個 space，允許
 `space_new` / `space_rename` 可在 keys.json 改鍵／停用；
 tab 循環預設只有 `Alt+←`/`→`（`prefix+p` 已釋放，
 `tab.next`/`tab.prev` 仍可綁定）。
-跨 machine 建立 space 尚未實機驗證（UNVERIFIED）。
+從跨 machine 的 pane 建立新 pane 會留在該 machine：
+`prefix+c`、split、新 tab、選單、`prefix+n`、側邊欄
+machine 列 Enter，以及 `herdr.run` spawn 路徑都繼承來源
+pane 的 machine（`hc run --on <machine>`，帶其 cwd 與
+space labels；用該 machine 自己的 shell，絕不默默 fallback
+到本機，失敗時狀態會指出 machine）。已用兩個真實 hc core
+驗證（refs #461）；真實第二台實體 machine / ssh / Tailscale
+路徑尚未驗證（UNVERIFIED）。
 當 pane 被 blocked（需要你）時，狀態列上方會出現一列指出它
 （`! 1 needs you: codex — Ctrl+j next · click`）；
 `Ctrl+j` 跳到下一個 blocked pane（只在有人 blocked

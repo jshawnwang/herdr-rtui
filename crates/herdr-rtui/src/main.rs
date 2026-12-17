@@ -6067,20 +6067,57 @@ struct MachineInfo {
     local: bool,
 }
 
-/// Raw machine name a terminal record carries: its
-/// `machine` field, else the `machine/` address prefix.
-/// None = local/unknown (refs #349).
+/// Raw machine name a terminal record carries. The
+/// `machine/` address prefix wins: it is the name hc
+/// routes by (`hc run --on <machine>`, `hc label
+/// machine/tN`), while a record `machine`/`host` field
+/// may carry a hostname that `--on` would not accept.
+/// The field is the fallback for address-less records
+/// (demo panes). None = local/unknown (refs #349).
 fn terminal_machine_raw(t: &hc::Entry) -> Option<String> {
-    if let Some(m) = &t.machine {
-        if !m.trim().is_empty() {
-            return Some(m.trim().to_string());
+    if let Some((prefix, rest)) = t.address.split_once('/') {
+        if !prefix.is_empty() && !rest.is_empty() {
+            return Some(prefix.to_string());
         }
     }
-    let (prefix, rest) = t.address.split_once('/')?;
-    if prefix.is_empty() || rest.is_empty() {
-        None
-    } else {
-        Some(prefix.to_string())
+    t.machine
+        .as_ref()
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+}
+
+/// Machine a create path should spawn on, from the origin
+/// pane: None = local, Some(name) = `hc run --on <name>`.
+/// Every pane-add path (refs #461; prefix+c / splits / new tab / menu
+/// / prefix+n / herdr.run) resolves through here so a
+/// remote origin can never silently spawn locally.
+fn origin_spawn_machine(snap: &hc::Snapshot, origin: Option<&hc::Entry>) -> Option<String> {
+    origin
+        .map(|t| terminal_machine_id(snap, t))
+        .filter(|m| m != "local")
+}
+
+/// `herdr.run` spawn machine: an explicit `machine` arg
+/// wins (`"local"` means local, never inherit); absent,
+/// inherit the origin pane's machine — the same
+/// inheritance the folder/cwd already had, so
+/// pane.split/tab.new/terminal.open/space.new from a
+/// remote pane land on that machine.
+fn run_spawn_machine(explicit: Option<&str>, origin_machine: Option<&str>) -> Option<String> {
+    match explicit.map(str::trim) {
+        Some("local") => None,
+        Some(m) if !m.is_empty() => Some(m.to_string()),
+        _ => origin_machine.map(str::to_string),
+    }
+}
+
+/// Spawn failure status naming the machine it was aimed
+/// at, so a remote failure never reads like a local one
+/// (and never hides a local fallback — there is none).
+fn spawn_failed(what: &str, machine: Option<&str>, err: &str) -> String {
+    match machine {
+        Some(m) => format!("{what} on {m} failed: {err}"),
+        None => format!("{what} failed: {err}"),
     }
 }
 
@@ -15563,12 +15600,14 @@ report_issue_effects(&args, &snap),
                                                 std::path::Path::new(c).is_absolute()
                                                     && !c.chars().any(|ch| ch.is_control())
                                             });
-                                        let machine_id = origin
-                                            .as_ref()
-                                            .map(|t| terminal_machine_id(&snap, t))
+                                        // New space from a remote
+                                        // pane spawns on that
+                                        // machine, never locally.
+                                        let machine =
+                                            origin_spawn_machine(&snap, origin.as_ref());
+                                        let machine_id = machine
+                                            .clone()
                                             .unwrap_or_else(|| "local".into());
-                                        let machine = (machine_id != "local")
-                                            .then(|| machine_id.clone());
                                         let instance = new_space_instance_id(&snap);
                                         // No recorded cwd: default
                                         // to the current space name
@@ -15618,8 +15657,10 @@ report_issue_effects(&args, &snap),
                                                     found
                                                 }
                                                 Err(e) => {
-                                                    last_action = Some(format!(
-                                                        "new space failed: {e}"
+                                                    last_action = Some(spawn_failed(
+                                                        "new space",
+                                                        machine.as_deref(),
+                                                        &e,
                                                     ));
                                                     None
                                                 }
@@ -15659,7 +15700,10 @@ report_issue_effects(&args, &snap),
                                         } else if last_action.is_none()
                                             || !last_action
                                                 .as_deref()
-                                                .is_some_and(|m| m.starts_with("new space failed"))
+                                                .is_some_and(|m| {
+                                                    m.starts_with("new space")
+                                                        && m.contains("failed")
+                                                })
                                         {
                                             last_action = Some(format!(
                                                 "new space {space_name} spawned, not listed yet \u{2014} press r"
@@ -15836,10 +15880,12 @@ report_issue_effects(&args, &snap),
                                                 std::path::Path::new(c).is_absolute()
                                                     && !c.chars().any(|ch| ch.is_control())
                                             });
-                                        let origin_machine = origin
-                                            .as_ref()
-                                            .map(|t| terminal_machine_id(&snap, t))
-                                            .filter(|m| m != "local");
+                                        // Cross-machine origin:
+                                        // spawn on its machine
+                                        // (--on), never locally
+                                        // with a remote cwd.
+                                        let origin_machine =
+                                            origin_spawn_machine(&snap, origin.as_ref());
                                         let (space_instance, space_name, adopt) =
                                             match &origin {
                                                 Some(t) => inherit_space_identity(&snap, t),
@@ -15849,28 +15895,35 @@ report_issue_effects(&args, &snap),
                                                     Vec::new(),
                                                 ),
                                             };
-                                        let adopt_result = apply_space_labels(
+                                        // Adoption labelling
+                                        // (hc label machine/tN
+                                        // for a remote legacy
+                                        // space) must not block
+                                        // the pane the user
+                                        // asked for: spawn
+                                        // anyway, name the label
+                                        // failure in status.
+                                        let adopt_err = apply_space_labels(
                                             &args.cfg,
                                             &mut snap,
                                             &adopt,
                                             &space_instance,
                                             &space_name,
-                                        );
-                                        match adopt_result.and_then(|()| {
-                                            hc::spawn_terminal(
-                                                args.cfg.hc_path.as_deref(),
-                                                args.cfg.core.as_deref(),
-                                                args.cfg.socket.as_deref(),
-                                                args.cfg.session.as_deref(),
-                                                &name,
-                                                origin_machine.as_deref(),
-                                                origin_cwd.as_deref(),
-                                                &[
-                                                    (hc::SPACE_ID_LABEL, &space_instance),
-                                                    (hc::SPACE_NAME_LABEL, &space_name),
-                                                ],
-                                            )
-                                        }) {
+                                        )
+                                        .err();
+                                        match hc::spawn_terminal(
+                                            args.cfg.hc_path.as_deref(),
+                                            args.cfg.core.as_deref(),
+                                            args.cfg.socket.as_deref(),
+                                            args.cfg.session.as_deref(),
+                                            &name,
+                                            origin_machine.as_deref(),
+                                            origin_cwd.as_deref(),
+                                            &[
+                                                (hc::SPACE_ID_LABEL, &space_instance),
+                                                (hc::SPACE_NAME_LABEL, &space_name),
+                                            ],
+                                        ) {
                                             Ok(()) => {
                                                 let mut found = None;
                                                 for attempt in 0..20 {
@@ -15896,7 +15949,7 @@ report_issue_effects(&args, &snap),
                                                 }
                                                 match found {
                                                     Some(idx) => {
-                                                        last_action = Some(finish(
+                                                        let mut msg = finish(
                                                             &mut app,
                                                             &snap,
                                                             idx,
@@ -15907,7 +15960,13 @@ report_issue_effects(&args, &snap),
                                                             } else {
                                                                 "new terminal"
                                                             },
-                                                        ));
+                                                        );
+                                                        if let Some(e) = &adopt_err {
+                                                            msg = format!(
+                                                                "{msg} \u{b7} space label failed: {e}"
+                                                            );
+                                                        }
+                                                        last_action = Some(msg);
                                                         refresh_output(
                                                             &mut snap,
                                                             app.selected,
@@ -15918,14 +15977,26 @@ report_issue_effects(&args, &snap),
                                                     }
                                                     None => {
                                                         last_action = Some(format!(
-                                                            "new terminal {name} spawned, not listed yet \u{2014} press r"
+                                                            "new terminal {name}{} spawned, not listed yet \u{2014} press r{}",
+                                                            origin_machine
+                                                                .as_deref()
+                                                                .map(|m| format!(" on {m}"))
+                                                                .unwrap_or_default(),
+                                                            adopt_err
+                                                                .as_deref()
+                                                                .map(|e| format!(
+                                                                    " \u{b7} space label failed: {e}"
+                                                                ))
+                                                                .unwrap_or_default(),
                                                         ));
                                                     }
                                                 }
                                             }
                                             Err(e) => {
-                                                last_action = Some(format!(
-                                                    "new terminal failed: {e}"
+                                                last_action = Some(spawn_failed(
+                                                    "new terminal",
+                                                    origin_machine.as_deref(),
+                                                    &e,
                                                 ));
                                             }
                                         }
@@ -15954,10 +16025,8 @@ report_issue_effects(&args, &snap),
                                         );
                                         let demo_cwd =
                                             origin.as_ref().and_then(|t| t.cwd.clone());
-                                        let demo_machine = origin
-                                            .as_ref()
-                                            .map(|t| terminal_machine_id(&snap, t))
-                                            .filter(|m| m != "local");
+                                        let demo_machine =
+                                            origin_spawn_machine(&snap, origin.as_ref());
                                         let idx = demo_new_terminal_in(
                                             &mut snap,
                                             demo_cwd,
@@ -16517,20 +16586,50 @@ report_issue_effects(&args, &snap),
                                                         let name = get_s("name")
                                                             .or_else(|| get_s("tab"))
                                                             .unwrap_or_else(|| unique_terminal_name(&snap));
-                                                        let machine = get_s("machine")
-                                                            .filter(|m| !m.is_empty() && m != "local");
                                                         // #459: space.new
                                                         // is a new instance
                                                         // at folder/origin
                                                         // path; the rest
                                                         // inherit the
                                                         // origin space.
+                                                        // No explicit
+                                                        // machine: inherit
+                                                        // the origin
+                                                        // pane's machine
+                                                        // too, so a split
+                                                        // from a remote
+                                                        // pane lands there
+                                                        // (explicit
+                                                        // "local" opts out).
                                                         let origin = snap.terminals
                                                             .get(app.selected).cloned();
+                                                        let origin_machine =
+                                                            origin_spawn_machine(&snap, origin.as_ref());
+                                                        let machine = run_spawn_machine(
+                                                            get_s("machine").as_deref(),
+                                                            origin_machine.as_deref(),
+                                                        );
+                                                        // Inherit the
+                                                        // origin cwd only
+                                                        // when spawning
+                                                        // on its machine;
+                                                        // a remote path
+                                                        // passed locally
+                                                        // (or to another
+                                                        // machine) is a
+                                                        // spawn failure.
                                                         let folder = get_s("folder").or_else(|| {
-                                                            origin.as_ref()
-                                                                .and_then(|t| t.cwd.clone())
-                                                                .filter(|c| std::path::Path::new(c).is_absolute())
+                                                            (machine == origin_machine).then(|| {
+                                                                origin.as_ref()
+                                                                    .and_then(|t| t.cwd.clone())
+                                                                    .filter(|c| {
+                                                                        std::path::Path::new(c)
+                                                                            .is_absolute()
+                                                                            && !c.chars().any(|ch| {
+                                                                                ch.is_control()
+                                                                            })
+                                                                    })
+                                                            }).flatten()
                                                         });
                                                         let (space_instance, space_name, adopt) =
                                                             if cmd == "space.new" {
@@ -16549,10 +16648,16 @@ report_issue_effects(&args, &snap),
                                                                     ),
                                                                 }
                                                             };
-                                                        let _ = apply_space_labels(
+                                                        // Adoption label
+                                                        // failure never
+                                                        // blocks the spawn
+                                                        // and never stays
+                                                        // silent.
+                                                        let adopt_err = apply_space_labels(
                                                             &args.cfg, &mut snap, &adopt,
                                                             &space_instance, &space_name,
-                                                        );
+                                                        )
+                                                        .err();
                                                         let labels: Vec<(&str, &str)> = vec![
                                                             (hc::SPACE_ID_LABEL, &space_instance),
                                                             (hc::SPACE_NAME_LABEL, &space_name),
@@ -16585,7 +16690,14 @@ report_issue_effects(&args, &snap),
                                                                     found
                                                                 }
                                                                 Err(e) => {
-                                                                    msg = Some(fail(&cmd, e));
+                                                                    msg = Some(fail(
+                                                                        &cmd,
+                                                                        spawn_failed(
+                                                                            "spawn",
+                                                                            machine.as_deref(),
+                                                                            &e,
+                                                                        ),
+                                                                    ));
                                                                     None
                                                                 }
                                                             }
@@ -16620,11 +16732,28 @@ report_issue_effects(&args, &snap),
                                                             refresh_output(&mut snap, app.selected);
                                                             refresh_split_output(&mut snap, &app);
                                                             msg = Some(format!(
-                                                                "{cmd}: {} (approx{})",
+                                                                "{cmd}: {} (approx{}{})",
                                                                 snap.terminals[idx].label,
-                                                                if snap.live { "" } else { ", demo" }));
+                                                                if snap.live { "" } else { ", demo" },
+                                                                adopt_err
+                                                                    .as_deref()
+                                                                    .map(|e| format!(
+                                                                        "; space label failed: {e}"
+                                                                    ))
+                                                                    .unwrap_or_default()));
                                                         } else if msg.is_none() {
-                                                            msg = Some(format!("{cmd}: spawned {name}, not listed yet — press r"));
+                                                            msg = Some(format!(
+                                                                "{cmd}: spawned {name}{}, not listed yet — press r{}",
+                                                                machine
+                                                                    .as_deref()
+                                                                    .map(|m| format!(" on {m}"))
+                                                                    .unwrap_or_default(),
+                                                                adopt_err
+                                                                    .as_deref()
+                                                                    .map(|e| format!(
+                                                                        "; space label failed: {e}"
+                                                                    ))
+                                                                    .unwrap_or_default()));
                                                         }
                                                     }
                                                 }
@@ -17281,10 +17410,33 @@ report_issue_effects(&args, &snap),
                                                 on,
                                             ) {
                                                 Ok(()) => {
-                                                    refresh_all!();
-                                                    match snap.terminals.iter().position(|t| {
-                                                        !before.contains(&t.address)
-                                                    }) {
+                                                    // Remote spawn may
+                                                    // take a beat to
+                                                    // list; poll like
+                                                    // the other create
+                                                    // paths instead of
+                                                    // one refresh.
+                                                    let mut found = None;
+                                                    for attempt in 0..20 {
+                                                        refresh_all!();
+                                                        found = snap
+                                                            .terminals
+                                                            .iter()
+                                                            .position(|t| {
+                                                                !before.contains(
+                                                                    &t.address,
+                                                                )
+                                                            });
+                                                        if found.is_some()
+                                                            || attempt == 19
+                                                        {
+                                                            break;
+                                                        }
+                                                        std::thread::sleep(
+                                                            Duration::from_millis(100),
+                                                        );
+                                                    }
+                                                    match found {
                                                         Some(idx) => {
                                                             app.selected = idx;
                                                             app.focus_pane = FocusPane::Pane;
@@ -20439,6 +20591,48 @@ mod tests {
         assert!(hc::valid_space_id(&inst2));
         assert_eq!(name2, "proj");
         assert_eq!(adopt2, vec!["t3".to_string()]);
+    }
+
+    #[test]
+    fn cross_machine_spawn_machine_resolution() {
+        // Remote origin: address prefix is the --on name,
+        // even when a record field carries a hostname.
+        let mut remote = entry("box/t1 seed", "box/t1");
+        remote.machine = Some("some-hostname".into());
+        remote.cwd = Some("/srv/proj".into());
+        let local = entry("t1 shell", "t1");
+        let mut demo = entry("shell2 (demo)", "demo-shell2");
+        demo.machine = Some("box".into());
+        let mut snap = hc::demo_snapshot("test");
+        snap.terminals = vec![local, remote, demo];
+        snap.machines = Vec::new();
+        assert_eq!(
+            origin_spawn_machine(&snap, Some(&snap.terminals[1])).as_deref(),
+            Some("box")
+        );
+        assert_eq!(origin_spawn_machine(&snap, Some(&snap.terminals[0])), None);
+        // Demo pane keeps its labelled machine (never sent).
+        assert_eq!(
+            origin_spawn_machine(&snap, Some(&snap.terminals[2])).as_deref(),
+            Some("box")
+        );
+        assert_eq!(origin_spawn_machine(&snap, None), None);
+        // herdr.run: explicit wins, "local" opts out of
+        // inheritance, absent inherits the origin machine.
+        assert_eq!(run_spawn_machine(Some("other"), Some("box")).as_deref(), Some("other"));
+        assert_eq!(run_spawn_machine(Some("local"), Some("box")), None);
+        assert_eq!(run_spawn_machine(None, Some("box")).as_deref(), Some("box"));
+        assert_eq!(run_spawn_machine(Some(""), Some("box")).as_deref(), Some("box"));
+        assert_eq!(run_spawn_machine(None, None), None);
+        // Failure status names the machine.
+        assert_eq!(
+            spawn_failed("new terminal", Some("box"), "boom"),
+            "new terminal on box failed: boom"
+        );
+        assert_eq!(
+            spawn_failed("new terminal", None, "boom"),
+            "new terminal failed: boom"
+        );
     }
 
     #[test]
