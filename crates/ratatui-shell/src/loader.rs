@@ -1828,6 +1828,40 @@ globalThis.herdr = (() => {
       }
       return null;
     },
+    // X window capture (refs #468, rtui-only): gesture-bound
+    // like openOverlay, and stricter in effect — the host
+    // is the sole emitter of the Rio capture sequence, so
+    // only a real click/hotkey/key in a mod can start one.
+    // Timer/render/load calls throw. windowId: number or
+    // decimal/0x string, nonzero 32-bit XID.
+    xWindowCapture: (spec) => {
+      if (!spec || typeof spec !== "object" || Array.isArray(spec))
+        throw new TypeError("herdr.xWindowCapture({windowId}): argument must be an object");
+      const raw = spec.windowId;
+      let id = null;
+      if (typeof raw === "number" && Number.isInteger(raw))
+        id = raw;
+      else if (typeof raw === "string" && /^0[xX][0-9a-fA-F]+$/.test(raw.trim()))
+        id = parseInt(raw.trim(), 16);
+      else if (typeof raw === "string" && /^\d+$/.test(raw.trim()))
+        id = parseInt(raw.trim(), 10);
+      if (id === null || id <= 0 || id > 4294967295)
+        throw new TypeError("herdr.xWindowCapture({windowId}): windowId must be a nonzero 32-bit X window id (number, decimal, or 0x string)");
+      if (!globalThis.__rtui_gesture)
+        throw new Error("herdr.xWindowCapture is gesture-bound in herdr-rtui (#468): call it from a click/hotkey/key handler, not a timer/render/load");
+      if (gestureEffects() >= 4)
+        throw new Error("herdr.xWindowCapture: too many host effects in one gesture (max 4)");
+      globalThis.__rtui_effects.push(["xWindowCapture", String(id)]);
+      return null;
+    },
+    xWindowStop: () => {
+      if (!globalThis.__rtui_gesture)
+        throw new Error("herdr.xWindowStop is gesture-bound in herdr-rtui (#468): call it from a click/hotkey/key handler, not a timer/render/load");
+      if (gestureEffects() >= 4)
+        throw new Error("herdr.xWindowStop: too many host effects in one gesture (max 4)");
+      globalThis.__rtui_effects.push(["xWindowStop", ""]);
+      return null;
+    },
     workdir: () => hostCall("workdir"),
     files: (dir) => hostCall("files", dir),
     readFile: (path) => hostCall("readFile", path),
@@ -2495,6 +2529,8 @@ export const knownAgents = (...a) => h().knownAgents(...a);
 export const pickFolder = (...a) => h().pickFolder(...a);
 export const pickFiles = (...a) => h().pickFiles(...a);
 export const openOverlay = (...a) => h().openOverlay(...a);
+export const xWindowCapture = (...a) => h().xWindowCapture(...a);
+export const xWindowStop = (...a) => h().xWindowStop(...a);
 export const notify = (...a) => h().notify(...a);
 export const handoverState = (...a) => h().handoverState(...a);
 export const nextCommand = (...a) => h().nextCommand(...a);
@@ -3592,6 +3628,15 @@ impl ModSession {
                     crate::HostEffect::OpenOverlay { id: value, spec }
                 }),
                 "closeOverlay" => Some(crate::HostEffect::CloseOverlay(value)),
+                // XID re-validated host-side (refs #468):
+                // decimal, nonzero, 32-bit. Anything else
+                // drops, never reaches the capture emitter.
+                "xWindowCapture"
+                    if value.parse::<u32>().is_ok_and(|id| id != 0) =>
+                    Some(crate::HostEffect::XWindowCapture {
+                        window_id: value,
+                    }),
+                "xWindowStop" => Some(crate::HostEffect::XWindowStop),
                 "handoverState"
                     if ["running", "waiting", "idle", "error"]
                         .contains(&value.as_str()) =>
@@ -4726,6 +4771,51 @@ mod tests {
             w.take_effects(),
             vec![crate::HostEffect::CloseOverlay("overlay-9".into())]
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn xwindow_capture_gesture_bound_468() {
+        // #468: capture start/stop queue only inside a
+        // gesture (click/key handler); load/timer/render
+        // throw; windowId validated (number/decimal/0x).
+        let dir = temp_dir("xwindow468");
+        let p = dir.join("mod.js");
+        std::fs::write(&p, concat!(
+            "import { action, xWindowCapture, xWindowStop } from \"herdr\";\n",
+            "import { text } from \"ratatui-shell\";\n",
+            "let log = '';\n",
+            "try { xWindowCapture({windowId: 42}); log += 'load-queued '; }\n",
+            "catch (e) { log += 'load-threw '; }\n",
+            "setTimeout(() => { try { xWindowCapture({windowId: 42}); }\n",
+            "  catch (e) { log += 'timer-threw '; } }, 0);\n",
+            "action('key:enter', () => xWindowCapture({windowId: '0x2a'}));\n",
+            "action('stop', () => xWindowStop());\n",
+            "action('bad', () => {\n",
+            "  for (const v of [0, -1, 4294967296, 'x', null]) {\n",
+            "    try { xWindowCapture({windowId: v}); log += 'bad-queued '; }\n",
+            "    catch (e) { log += 'bad-threw '; } } });\n",
+            "export default () => {\n",
+            "  try { xWindowStop(); } catch (e) { log += 'render-threw '; }\n",
+            "  return text(log); };\n",
+        )).unwrap();
+        let mut w = ModWatcher::new_with(p, HerdrData::default()).unwrap();
+        assert!(w.take_effects().is_empty(), "load queues nothing");
+        w.tick_after(Duration::from_millis(10));
+        assert!(w.take_effects().is_empty(), "timer queues nothing");
+        assert!(w.click("key:enter"));
+        assert_eq!(w.take_effects(), vec![
+            crate::HostEffect::XWindowCapture { window_id: "42".into() },
+        ]);
+        assert!(w.click("stop"));
+        assert_eq!(w.take_effects(), vec![crate::HostEffect::XWindowStop]);
+        assert!(w.click("bad"));
+        assert!(w.take_effects().is_empty());
+        let log = w.node.text.clone().unwrap_or_default();
+        assert!(log.contains("load-threw"), "{log}");
+        assert!(log.contains("timer-threw"), "{log}");
+        assert!(!log.contains("bad-queued"), "{log}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
