@@ -2,7 +2,7 @@
 //! Unknown node types render as a visible placeholder, never a panic:
 //! a mod written for herdr-app should degrade, not crash the client.
 
-use crate::{CanvasShape, UiNode, DEFAULT_CANVAS_HEIGHT};
+use crate::{CanvasShape, UiNode, DEFAULT_CANVAS_HEIGHT, FALLBACK_CELL_PX};
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::Marker;
@@ -81,6 +81,10 @@ pub struct PaneStyle {
     pub pointer: Option<(u16, u16)>,
     /// Host hover highlight bg (C2 cursor_pointer affordance).
     pub hover_bg: Color,
+    /// Outer cell size in px for svg/image reservation
+    /// (refs #465); fallback 10x20 until the host probe
+    /// answers. Reservation only — rasterize is the host's.
+    pub cell_px: (u16, u16),
 }
 
 impl Default for PaneStyle {
@@ -93,6 +97,7 @@ impl Default for PaneStyle {
             ascii: false,
             pointer: None,
             hover_bg: Color::Rgb(0x26, 0x32, 0x4d),
+            cell_px: FALLBACK_CELL_PX,
         }
     }
 }
@@ -1187,6 +1192,57 @@ fn apply_rounded(frame: &mut Frame, rect: Rect, borders: Borders, node: &UiNode,
     }
 }
 
+/// Glyph fallback for an svg/image node inside its reserved
+/// rect (refs #465): glyph at the top-left, reserved rows kept
+/// blank so layout matches the live-pixel rendering. A missing
+/// asset says so (`◆ chart.svg`) on the first row, extending
+/// past the reserved cols when the filename needs the room —
+/// never a silent blank. Returns the reserved rect.
+fn paint_image_fallback(
+    frame: &mut Frame,
+    area: Rect,
+    node: &UiNode,
+    pane: &PaneStyle,
+    style: Style,
+) -> Rect {
+    let (cols, rows) = node.image_cells(pane.cell_px);
+    let reserved = Rect {
+        x: area.x,
+        y: area.y,
+        width: cols.min(area.width),
+        height: rows.min(area.height),
+    };
+    if reserved.width == 0 || reserved.height == 0 {
+        return reserved;
+    }
+    let buf = frame.buffer_mut();
+    for y in reserved.y..reserved.y + reserved.height {
+        for x in reserved.x..reserved.x + reserved.width {
+            buf[(x, y)].set_symbol(" ").set_style(style);
+        }
+    }
+    let glyph = node.image_glyph(pane.ascii);
+    if node.asset_missing {
+        let name = node
+            .src
+            .as_deref()
+            .and_then(|s| s.rsplit('/').next())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("(no src)");
+        let label = format!("{glyph} {name}");
+        buf.set_stringn(area.x, area.y, &label, area.width as usize, style);
+    } else {
+        buf.set_stringn(
+            reserved.x,
+            reserved.y,
+            glyph,
+            reserved.width as usize,
+            style,
+        );
+    }
+    reserved
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_node(
     frame: &mut Frame,
@@ -1204,10 +1260,16 @@ fn render_node(
     let opacity = (opacity * node.opacity.unwrap_or(1.0)).clamp(0.0, 1.0);
     if let Some((px, py)) = pane.pointer {
         let rect = if node.kind == "button" {
-            Rect { height: 1, ..area }
-        } else { area };
-        if px >= rect.x && px < rect.x + rect.width
-            && py >= rect.y && py < rect.y + rect.height {
+            Rect {
+                height: desired_height(node, area.width, depth, pane.cell_px)
+                    .min(area.height)
+                    .max(1),
+                ..area
+            }
+        } else {
+            area
+        };
+        if px >= rect.x && px < rect.x + rect.width && py >= rect.y && py < rect.y + rect.height {
             if let Some(style) = hover_style(node, pane, opacity) {
                 paints.push(HoverPaint { rect, style, depth });
             }
@@ -1273,7 +1335,7 @@ fn render_node(
             };
             flex(frame, inner, node, Direction::Vertical, hitboxes, pane, child_flush, limit, outer_missing, depth, opacity, paints);
         }
-        "text" | "paragraph" | "svg" => {
+        "text" | "paragraph" => {
             frame.render_widget(
                 Paragraph::new(node.text.clone().unwrap_or_default())
                     .style(node_style_opacity(node, opacity))
@@ -1281,24 +1343,73 @@ fn render_node(
                 area,
             );
         }
+        "svg" | "image" => {
+            // Reserved rect + glyph fallback (refs #465); the
+            // host paints real pixels over this rect when the
+            // outer terminal supports kitty graphics.
+            paint_image_fallback(frame, area, node, pane, node_style_opacity(node, opacity));
+        }
         "button" => {
-            let label = format!("[ {} ]", node.text.clone().unwrap_or_default());
+            let style = node_style_opacity(node, opacity).add_modifier(Modifier::BOLD);
+            let rows = desired_height(node, area.width, depth, pane.cell_px)
+                .min(area.height)
+                .max(1);
             if let Some(action) = node.on_click.as_deref().filter(|a| !a.is_empty()) {
-                // Whole button row is the click zone, not just
-                // the label cells.
-                let width = area.width;
-                if width > 0 && area.height > 0 {
+                // Whole button row(s) are the click zone, not
+                // just the label cells (#429).
+                if area.width > 0 && area.height > 0 {
                     hitboxes.push(Hitbox {
-                        rect: Rect { x: area.x, y: area.y, width, height: 1 },
+                        rect: Rect {
+                            x: area.x,
+                            y: area.y,
+                            width: area.width,
+                            height: rows,
+                        },
                         action: action.to_string(),
                     });
                 }
             }
-            frame.render_widget(
-                Paragraph::new(label)
-                    .style(node_style_opacity(node, opacity).add_modifier(Modifier::BOLD)),
-                area,
-            );
+            // Compose in child order: "[ <image cells> Label ]".
+            // Text-only buttons render exactly as before.
+            let mut x = area.x;
+            let right = area.x + area.width;
+            let put = |frame: &mut Frame, x: &mut u16, text: &str| {
+                if *x < right {
+                    let w = (right - *x) as usize;
+                    let (next, _) = frame.buffer_mut().set_stringn(*x, area.y, text, w, style);
+                    *x = next.min(right);
+                }
+            };
+            put(frame, &mut x, "[ ");
+            let mut first = true;
+            let own = crate::text(node.text.clone().unwrap_or_default());
+            let mut parts: Vec<&UiNode> = Vec::new();
+            if node.children.is_empty()
+                || node.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+            {
+                parts.push(&own);
+            }
+            parts.extend(node.children.iter());
+            for part in parts {
+                if !first {
+                    put(frame, &mut x, " ");
+                }
+                first = false;
+                if part.is_image() {
+                    let sub = Rect {
+                        x,
+                        y: area.y,
+                        width: right.saturating_sub(x),
+                        height: rows,
+                    };
+                    let reserved = paint_image_fallback(frame, sub, part, pane, style);
+                    x = x.saturating_add(reserved.width.max(1)).min(right);
+                } else {
+                    let t = part.text.clone().unwrap_or_default();
+                    put(frame, &mut x, t.trim());
+                }
+            }
+            put(frame, &mut x, " ]");
         }
         "list" => {
             let items: Vec<String> = if node.items.is_empty() {
@@ -1444,14 +1555,25 @@ fn wrapped_lines(text: &str, width: u16) -> u16 {
 /// allocation starts here so example mods look like their
 /// description instead of equal blank bands with the actual
 /// table/clock/theme rows squeezed out.
-fn desired_height(node: &UiNode, width: u16, depth: usize) -> u16 {
+fn desired_height(node: &UiNode, width: u16, depth: usize, cell_px: (u16, u16)) -> u16 {
     if depth > crate::MAX_TREE_DEPTH {
         return 1;
     }
     let border = if node.title.is_some() || node.padding > 0 { 2 } else { 0 };
     match node.kind.as_str() {
         "text" | "paragraph" => wrapped_lines(node.text.as_deref().unwrap_or_default(), width),
-        "button" | "input" | "svg" => 1,
+        "input" => 1,
+        // svg/image reserve their capped rows in live and
+        // fallback rendering alike (refs #465).
+        "svg" | "image" => node.image_cells(cell_px).1,
+        // A button with an image child reserves the image rows.
+        "button" => node
+            .children
+            .iter()
+            .filter(|c| c.is_image())
+            .map(|c| c.image_cells(cell_px).1)
+            .max()
+            .unwrap_or(1),
         "textarea" => node.input_rows.unwrap_or(4).clamp(1, 20),
         "list" => {
             let n = if node.items.is_empty() { node.children.len() } else { node.items.len() };
@@ -1472,7 +1594,7 @@ fn desired_height(node: &UiNode, width: u16, depth: usize) -> u16 {
                 .iter()
                 .map(|c| {
                     let cw = ((width as u32 * c.weight.max(1) as u32) / total_w).max(4) as u16;
-                    desired_height(c, cw, depth + 1)
+                    desired_height(c, cw, depth + 1, cell_px)
                 })
                 .max()
                 .unwrap_or(1)
@@ -1491,7 +1613,7 @@ fn desired_height(node: &UiNode, width: u16, depth: usize) -> u16 {
             let sum: u32 = node
                 .children
                 .iter()
-                .map(|c| desired_height(c, inner_w, depth + 1) as u32)
+                .map(|c| desired_height(c, inner_w, depth + 1, cell_px) as u32)
                 .sum();
             let gaps = node.gap as u32 * node.children.len().saturating_sub(1) as u32;
             (sum + gaps).min(u16::MAX as u32) as u16 + border
@@ -1505,14 +1627,14 @@ fn desired_height(node: &UiNode, width: u16, depth: usize) -> u16 {
 /// = "this grows"), shrink proportionally on overflow. With
 /// no weighted child the leftover stays blank at the bottom
 /// instead of inflating every 1-line row into a blank band.
-fn vertical_sizes(node: &UiNode, area: Rect, gap: u16) -> Vec<u16> {
+fn vertical_sizes(node: &UiNode, area: Rect, gap: u16, cell_px: (u16, u16)) -> Vec<u16> {
     let n = node.children.len();
     let gaps = gap.saturating_mul(n.saturating_sub(1) as u16);
     let avail = area.height.saturating_sub(gaps);
     let mut sizes: Vec<u16> = node
         .children
         .iter()
-        .map(|c| desired_height(c, area.width, 0).min(avail.max(1)))
+        .map(|c| desired_height(c, area.width, 0, cell_px).min(avail.max(1)))
         .collect();
     let total: u32 = sizes.iter().map(|s| *s as u32).sum();
     if total < avail as u32 {
@@ -1607,7 +1729,7 @@ fn flex(
         let want: u32 = node
             .children
             .iter()
-            .map(|c| desired_height(c, area.width, 0) as u32)
+            .map(|c| desired_height(c, area.width, 0, pane.cell_px) as u32)
             .sum::<u32>()
             + gap_eff as u32 * (node.children.len() - 1) as u32;
         if want > area.height as u32 {
@@ -1615,7 +1737,7 @@ fn flex(
         }
     }
     let chunks: Vec<Rect> = if dir == Direction::Vertical {
-        let sizes = vertical_sizes(node, area, gap_eff);
+        let sizes = vertical_sizes(node, area, gap_eff, pane.cell_px);
         let mut y = area.y;
         sizes
             .iter()
@@ -1694,7 +1816,7 @@ fn flex(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{button, canvas, div, h_flex, input, list, pty_pane, table, text, v_flex, CanvasShape};
+    use crate::{button, canvas, div, h_flex, image, input, list, pty_pane, svg, table, text, v_flex, CanvasShape};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
@@ -2357,33 +2479,136 @@ mod tests {
         let max_y = cells.iter().map(|c| c.1).max().unwrap();
         let w_dots = i32::from(max_x - min_x + 1) * 2;
         let h_dots = i32::from(max_y - min_y + 1) * 4;
-        assert!((w_dots - h_dots).abs() <= 4,
-                "square in dots: {w_dots} vs {h_dots}\n{}", buffer_text(&term));
-        assert!(min_x > 10, "letterboxed/centered, not stretched: min_x={min_x}");
+        assert!(
+            (w_dots - h_dots).abs() <= 4,
+            "square in dots: {w_dots} vs {h_dots}\n{}",
+            buffer_text(&term)
+        );
+        assert!(
+            min_x > 10,
+            "letterboxed/centered, not stretched: min_x={min_x}"
+        );
     }
 
     #[test]
     fn canvas_caps_and_finite_coords_validated() {
         use crate::{MAX_CANVAS_HEIGHT, MAX_CANVAS_POINTS, MAX_CANVAS_SHAPES};
-        let many = canvas(vec![CanvasShape::points(vec![[0.5, 0.5]]); MAX_CANVAS_SHAPES + 1]);
+        let many = canvas(vec![
+            CanvasShape::points(vec![[0.5, 0.5]]);
+            MAX_CANVAS_SHAPES + 1
+        ]);
         assert!(many.validate().unwrap_err().contains("shapes"), "shape cap");
-        let pts = canvas(vec![CanvasShape::points(vec![[0.5, 0.5]; MAX_CANVAS_POINTS + 1])]);
+        let pts = canvas(vec![CanvasShape::points(vec![
+            [0.5, 0.5];
+            MAX_CANVAS_POINTS + 1
+        ])]);
         assert!(pts.validate().unwrap_err().contains("points"), "points cap");
         let nan = canvas(vec![CanvasShape::circle(f64::NAN, 0.5, 0.4)]);
         let pts_path = canvas(vec![CanvasShape::path(
-            vec![[0.0, 0.0]; MAX_CANVAS_POINTS + 1], 100.0, 100.0)]);
-        assert!(pts_path.validate().unwrap_err().contains("points"), "points cap");
+            vec![[0.0, 0.0]; MAX_CANVAS_POINTS + 1],
+            100.0,
+            100.0,
+        )]);
+        assert!(
+            pts_path.validate().unwrap_err().contains("points"),
+            "points cap"
+        );
         let nan_path = canvas(vec![CanvasShape::path(vec![[f64::NAN, 0.0]], 100.0, 100.0)]);
-        assert!(nan_path.validate().unwrap_err().contains("not finite"), "path NaN rejected");
-        assert!(nan.validate().unwrap_err().contains("not finite"), "NaN rejected");
+        assert!(
+            nan_path.validate().unwrap_err().contains("not finite"),
+            "path NaN rejected"
+        );
+        assert!(
+            nan.validate().unwrap_err().contains("not finite"),
+            "NaN rejected"
+        );
         let inf = canvas(vec![CanvasShape::line(0.0, 0.0, f64::INFINITY, 1.0)]);
-        assert!(inf.validate().unwrap_err().contains("not finite"), "inf rejected");
+        assert!(
+            inf.validate().unwrap_err().contains("not finite"),
+            "inf rejected"
+        );
         let tall = canvas(vec![]).height(MAX_CANVAS_HEIGHT + 1);
-        assert!(tall.validate().unwrap_err().contains("height"), "height cap");
+        assert!(
+            tall.validate().unwrap_err().contains("height"),
+            "height cap"
+        );
         // Out-of-range but finite is fine (clamped at render).
-        assert!(canvas(vec![CanvasShape::line(-1.0, 0.0, 2.0, 1.0)]).validate().is_ok());
+        assert!(canvas(vec![CanvasShape::line(-1.0, 0.0, 2.0, 1.0)])
+            .validate()
+            .is_ok());
         let mut neg = CanvasShape::path(vec![[0.0, 0.0]], 100.0, 100.0);
         neg.width = Some(-1.0);
-        assert!(canvas(vec![neg]).validate().is_err(), "negative width rejected");
+        assert!(
+            canvas(vec![neg]).validate().is_err(),
+            "negative width rejected"
+        );
+    }
+
+    #[test]
+    fn image_reserves_capped_rows_with_glyph_fallback() {
+        // #465 slice 2: 288x108 chart reserves 29x6 cells
+        // (10x20 fallback cell, caps 32x6); glyph top-left,
+        // following content below the reservation, no jump
+        // between live and fallback layout.
+        let mut chart = image("chart.svg");
+        chart.px_w = Some(288);
+        chart.px_h = Some(108);
+        assert_eq!(chart.image_cells((10, 20)), (29, 6));
+        let mut huge = image("big.png");
+        huge.px_w = Some(4000);
+        huge.px_h = Some(4000);
+        assert_eq!(huge.image_cells((10, 20)), (32, 6), "caps");
+        let icon = svg("bug.svg");
+        assert_eq!(icon.image_cells((10, 20)), (2, 1), "18px icon default");
+        let tree = v_flex(vec![chart, text("below")]);
+        let mut term = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        let out = buffer_text(&term);
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines[0].starts_with("\u{25a6}"), "glyph first row: {out}");
+        assert!(
+            lines[6].starts_with("below"),
+            "below after 6 reserved rows: {out}"
+        );
+    }
+
+    #[test]
+    fn missing_image_names_file_in_reserved_rows() {
+        let mut chart = image("assets/chart.svg");
+        chart.px_w = Some(288);
+        chart.px_h = Some(108);
+        chart.asset_missing = true;
+        let tree = v_flex(vec![chart, text("below")]);
+        for width in [60u16, 80, 100] {
+            let mut term = Terminal::new(TestBackend::new(width, 10)).unwrap();
+            term.draw(|f| render(f, f.area(), &tree)).unwrap();
+            let out = buffer_text(&term);
+            assert!(out.contains("\u{25a6} chart.svg"), "w{width}: {out}");
+            assert!(
+                out.lines().nth(6).is_some_and(|l| l.starts_with("below")),
+                "w{width} reservation: {out}"
+            );
+        }
+    }
+
+    #[test]
+    fn button_image_child_label_and_click_unchanged() {
+        // #429 fallback shape preserved: [ ◆ Report issue ],
+        // whole row clickable, svg path never in the label.
+        let mut btn = button("");
+        btn.children = vec![svg("mods/report-issue/bug.svg"), text("Report issue")];
+        let btn = btn.on_click("report");
+        let tree = v_flex(vec![btn]);
+        let mut term = Terminal::new(TestBackend::new(60, 4)).unwrap();
+        let mut hitboxes = Vec::new();
+        term.draw(|f| {
+            let area = f.area();
+            render_with_hitboxes(f, area, &tree, &mut hitboxes);
+        })
+        .unwrap();
+        let out = buffer_text(&term);
+        assert!(out.contains("[ \u{25c6}  Report issue ]"), "{out}");
+        assert!(!out.contains("bug.svg"), "path never shown: {out}");
+        assert_eq!(action_at(&hitboxes, 40, 0), Some("report"), "whole row");
     }
 }
