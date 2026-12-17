@@ -253,8 +253,9 @@ pub enum Action {
     /// default `Alt+Down` / `Alt+Up` while stacked).
     StackNext,
     StackPrev,
-    /// Jump to next/prev blocked (needs-you) pane
-    /// (refs #452, default `Alt+Shift+Down` / `Alt+Shift+Up`).
+    /// Jump to next/prev blocked (needs-you) pane.
+    /// No Alt default (refs #452 follow-up): Ctrl+j
+    /// next + strip click; remappable in keys.json.
     BlockedNext,
     BlockedPrev,
     /// Select tab by 0-based index (legacy `prefix+1..9`).
@@ -277,6 +278,11 @@ pub enum Action {
     /// active space, terminals filter to it.
     SpaceNext,
     SpacePrev,
+    /// Cycle machines (refs #452 follow-up, default
+    /// `Alt+Shift+Right` / `Alt+Shift+Left`): land on
+    /// that machine's first space, focus in the pane.
+    MachineNext,
+    MachinePrev,
     /// Select space by 0-based index (`space.select:<n>`).
     SpaceSelect(usize),
     /// Mod-registered named action (`herdr.action(name, fn)`),
@@ -450,6 +456,8 @@ impl Action {
             Action::SplitHorizontal => "split_horizontal".into(),
             Action::SpaceNext => "space_next".into(),
             Action::SpacePrev => "space_prev".into(),
+            Action::MachineNext => "machine_next".into(),
+            Action::MachinePrev => "machine_prev".into(),
             Action::SpaceSelect(i) => format!("space_select:{}", i + 1),
             Action::Mod(s) => s.clone(),
             Action::Disabled => "disabled".into(),
@@ -540,6 +548,8 @@ pub fn action_for_command(cmd: &str) -> Action {
         "agent.prev" => Action::SelectPrev,
         "space_next" | "space.next" => Action::SpaceNext,
         "space_prev" | "space.prev" => Action::SpacePrev,
+        "machine_next" | "machine.next" => Action::MachineNext,
+        "machine_prev" | "machine.prev" => Action::MachinePrev,
         "space_select" | "space.select" => arg
             .and_then(|a| a.parse::<usize>().ok())
             .filter(|i| *i >= 1)
@@ -4089,10 +4099,10 @@ impl Config {
             ("alt-up", Action::StackPrev),
             ("alt-right", Action::TabNext),
             ("alt-left", Action::TabPrev),
-            ("alt-pagedown", Action::SpaceNext),
-            ("alt-pageup", Action::SpacePrev),
-            ("alt-shift-down", Action::BlockedNext),
-            ("alt-shift-up", Action::BlockedPrev),
+            ("alt-shift-down", Action::SpaceNext),
+            ("alt-shift-up", Action::SpacePrev),
+            ("alt-shift-right", Action::MachineNext),
+            ("alt-shift-left", Action::MachinePrev),
         ] {
             let chord = parse_chord(spec).unwrap();
             let row = if let Some(u) = self.lookup_binding_any(&chord) {

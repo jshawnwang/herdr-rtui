@@ -2183,11 +2183,38 @@ impl App {
         self.select_space(snap, id)?;
         Some((count, false))
     }
-    /// `s` / space.next|prev: cycle spaces in hierarchy
-    /// order (wraps across machines).
-    fn cycle_space(&mut self, snap: &hc::Snapshot, forward: bool) -> Option<SpaceId> {
+    /// Current machine id: shown space's machine, else
+    /// the selected terminal's, else local.
+    fn current_machine(&self, snap: &hc::Snapshot) -> String {
+        self.shown_space(snap)
+            .map(|id| id.machine)
+            .unwrap_or_else(|| "local".into())
+    }
+    /// Spaces of one machine, sidebar order.
+    fn spaces_in_machine(&self, snap: &hc::Snapshot, machine: &str) -> Vec<SpaceInfo> {
+        self.spaces(snap)
+            .into_iter()
+            .filter(|sp| sp.id.machine == machine)
+            .collect()
+    }
+    /// Machines that have at least one space (a terminal
+    /// to land on), sidebar hierarchy order. Empty
+    /// machines stay reachable via Alt+Shift+1..9 / m.
+    fn machines_with_spaces(&self, snap: &hc::Snapshot) -> Vec<String> {
         let spaces = self.spaces(snap);
-        if spaces.is_empty() {
+        machine_nodes(snap)
+            .into_iter()
+            .map(|n| n.id)
+            .filter(|id| spaces.iter().any(|sp| &sp.id.machine == id))
+            .collect()
+    }
+    /// `s` / space.next|prev (refs #452 follow-up):
+    /// cycle spaces within the current machine only,
+    /// wrap. Machine change is its own chord/action.
+    fn cycle_space(&mut self, snap: &hc::Snapshot, forward: bool) -> Option<SpaceId> {
+        let machine = self.current_machine(snap);
+        let spaces = self.spaces_in_machine(snap, &machine);
+        if spaces.len() < 2 {
             return None;
         }
         let cur = self
@@ -2200,6 +2227,28 @@ impl App {
         };
         let id = spaces[idx].id.clone();
         self.select_space(snap, &id)
+    }
+    /// machine.next|prev (refs #452 follow-up): cycle
+    /// machines with spaces in hierarchy order, wrap,
+    /// land on that machine's first space.
+    fn cycle_machine_direction(
+        &mut self,
+        snap: &hc::Snapshot,
+        forward: bool,
+    ) -> Option<SpaceId> {
+        let machines = self.machines_with_spaces(snap);
+        if machines.len() < 2 {
+            return None;
+        }
+        let cur_machine = self.current_machine(snap);
+        let cur = machines.iter().position(|m| m == &cur_machine);
+        let idx = match (cur, forward) {
+            (Some(i), true) => (i + 1) % machines.len(),
+            (Some(i), false) => (i + machines.len() - 1) % machines.len(),
+            (None, _) => 0,
+        };
+        let first = self.spaces_in_machine(snap, &machines[idx]).first()?.id.clone();
+        self.select_space(snap, &first)
     }
     /// Esc in the sidebar (#151): clear machine focus
     /// (unfold all machines) and the active space, never
@@ -7839,55 +7888,6 @@ fn chord_label(chord: &config::Chord) -> String {
     s
 }
 
-/// Effective chord label for an action whose built-in
-/// default is `default_spec` (refs #452): the default
-/// label while it still works, the user's/mod's other
-/// chord for the action when the default is shadowed or
-/// disabled, None when no chord runs it. Hints must
-/// never claim a chord the user configured away.
-fn effective_action_chord_label(
-    cfg: &config::Config,
-    mod_bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
-    action: &config::Action,
-    default_spec: &str,
-) -> Option<String> {
-    let default_chord = config::parse_chord(default_spec).ok()?;
-    let shadowed = match cfg.lookup_binding_any(&default_chord) {
-        Some(b) if &b.action == action => return Some(chord_label(&default_chord)),
-        Some(_) => true,
-        None => match mod_bindings.get(&default_chord) {
-            Some(a) if a == action => return Some(chord_label(&default_chord)),
-            Some(_) => true,
-            None => false,
-        },
-    };
-    if !shadowed {
-        return Some(chord_label(&default_chord));
-    }
-    // Default shadowed/disabled: name another chord bound
-    // to the action, global scope first (it always applies).
-    for scope in [
-        config::KeyScope::Global,
-        config::KeyScope::Terminal,
-        config::KeyScope::Prefix,
-    ] {
-        if let Some(b) = cfg
-            .key_bindings
-            .iter()
-            .find(|b| b.scope == scope && &b.action == action)
-        {
-            return Some(chord_label(&b.chord));
-        }
-    }
-    if let Some(b) = cfg.key_bindings.iter().find(|b| &b.action == action) {
-        return Some(chord_label(&b.chord));
-    }
-    mod_bindings
-        .iter()
-        .find(|(_, a)| *a == action)
-        .map(|(c, _)| chord_label(c))
-}
-
 /// Needs-you strip text: only built when someone is blocked.
 #[cfg(test)]
 fn needs_you_strip(snap: &hc::Snapshot, cfg: &config::Config) -> Option<String> {
@@ -7918,31 +7918,36 @@ fn needs_you_strip_mod(
         })
         .collect();
     // `!` matches the sidebar blocked icon in both icon
-    // sets (one icon, no new glyph to learn). The hint
-    // names the effective blocked chords (refs #452):
-    // compact default form fits 60 cols with a short name;
-    // remapped/disabled chords are named honestly or
-    // dropped, click always works.
-    let next = effective_action_chord_label(
-        cfg,
-        mod_bindings,
-        &config::Action::BlockedNext,
-        "alt-shift-down",
-    );
-    let prev = effective_action_chord_label(
-        cfg,
-        mod_bindings,
-        &config::Action::BlockedPrev,
-        "alt-shift-up",
-    );
-    let hint = match (next.as_deref(), prev.as_deref()) {
-        (Some("Alt+Shift+\u{2193}"), Some("Alt+Shift+\u{2191}")) => {
-            "Alt+Shift+\u{2193} next \u{2191} prev \u{b7} click".to_string()
-        }
-        (Some(n), Some(p)) => format!("{n} next \u{b7} {p} prev \u{b7} click"),
-        (Some(n), None) => format!("{n} next \u{b7} click"),
-        (None, Some(p)) => format!("{p} prev \u{b7} click"),
-        (None, None) => "click next".to_string(),
+    // sets (one icon, no new glyph to learn). Blocked
+    // jump is Ctrl+j next + click (refs #452 follow-up;
+    // no Alt chord). A user/mod chord bound to
+    // blocked.next is named too; Ctrl+j shadowed or
+    // disabled in keys.json is never claimed.
+    let ctrl_j_shadowed = match cfg.lookup_binding_any(
+        &config::parse_chord("ctrl-j").unwrap(),
+    ) {
+        Some(b) => b.action != config::Action::BlockedNext,
+        None => mod_bindings
+            .get(&config::parse_chord("ctrl-j").unwrap())
+            .is_some_and(|a| *a != config::Action::BlockedNext),
+    };
+    let user_next = cfg
+        .key_bindings
+        .iter()
+        .find(|b| b.action == config::Action::BlockedNext)
+        .map(|b| chord_label(&b.chord))
+        .or_else(|| {
+            mod_bindings
+                .iter()
+                .find(|(_, a)| **a == config::Action::BlockedNext)
+                .map(|(c, _)| chord_label(c))
+        })
+        .filter(|l| l != "Ctrl+j");
+    let hint = match (ctrl_j_shadowed, user_next) {
+        (false, None) => "Ctrl+j next \u{b7} click".to_string(),
+        (false, Some(u)) => format!("Ctrl+j/{u} next \u{b7} click"),
+        (true, Some(u)) => format!("{u} next \u{b7} click"),
+        (true, None) => "click next".to_string(),
     };
     Some(format!(
         "! {} need{} you: {} \u{2014} {hint}",
@@ -8018,7 +8023,7 @@ fn strip_lines_mod(
 
 /// True when (x, y) is on the needs-you strip row: click
 /// jumps to the next blocked pane (mouse parity for
-/// Alt+Shift+Down). Independent of click_bar: the strip is
+/// Ctrl+j). Independent of click_bar: the strip is
 /// content, not chrome symbols.
 fn needs_you_strip_at(geo: &Geometry, snap: &hc::Snapshot, x: u16, y: u16) -> bool {
     geo.strips.height > 0
@@ -8035,6 +8040,16 @@ fn needs_you_strip_at(geo: &Geometry, snap: &hc::Snapshot, x: u16, y: u16) -> bo
 /// Alt+1..9 (no shift): switch tab by displayed
 /// number; pins left, other tabs, main unnumbered
 /// anchored right beside the live/demo marker.
+/// Alt+PgUp/PgDn: not built in (refs #452 follow-up) —
+/// the program's chord, delivered as-is from Pane focus.
+fn alt_page(key: &crossterm::event::KeyEvent) -> bool {
+    key.modifiers == KeyModifiers::ALT
+        && matches!(
+            key.code,
+            crossterm::event::KeyCode::PageUp | crossterm::event::KeyCode::PageDown
+        )
+}
+
 fn alt_digit(key: &crossterm::event::KeyEvent) -> Option<usize> {
     if !key.modifiers.contains(KeyModifiers::ALT)
         || key.modifiers.contains(KeyModifiers::SHIFT) {
@@ -8082,10 +8097,13 @@ fn blocked_jump(snap: &hc::Snapshot, selected: usize, dir: i32) -> Option<usize>
 }
 
 /// Built-in Alt direction chords (refs #452): one scheme
-/// per layer — Up/Down stacked pane, Left/Right tab,
-/// PageUp/PageDown space+machine, Shift+Up/Down blocked
-/// jump. Exact modifier matching: Alt-only and Alt+Shift
-/// are distinct; Ctrl/Super/Meta combos are never stolen.
+/// per layer — Alt+Up/Down stacked pane, Alt+Left/Right
+/// tab, Alt+Shift+Up/Down space (within machine),
+/// Alt+Shift+Left/Right machine. Alt+PgUp/PgDn removed
+/// (some terminals send only ESC for it); blocked jump
+/// is Ctrl+j + strip click. Exact modifier matching:
+/// Alt-only and Alt+Shift are distinct; Ctrl/Super/Meta
+/// combos are never stolen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AltDir {
     StackNext,
@@ -8094,8 +8112,8 @@ enum AltDir {
     TabPrev,
     SpaceNext,
     SpacePrev,
-    BlockedNext,
-    BlockedPrev,
+    MachineNext,
+    MachinePrev,
 }
 
 fn alt_direction(key: &crossterm::event::KeyEvent) -> Option<AltDir> {
@@ -8107,10 +8125,10 @@ fn alt_direction(key: &crossterm::event::KeyEvent) -> Option<AltDir> {
         (KeyCode::Up, true, _) => AltDir::StackPrev,
         (KeyCode::Right, true, _) => AltDir::TabNext,
         (KeyCode::Left, true, _) => AltDir::TabPrev,
-        (KeyCode::PageDown, true, _) => AltDir::SpaceNext,
-        (KeyCode::PageUp, true, _) => AltDir::SpacePrev,
-        (KeyCode::Down, _, true) => AltDir::BlockedNext,
-        (KeyCode::Up, _, true) => AltDir::BlockedPrev,
+        (KeyCode::Down, _, true) => AltDir::SpaceNext,
+        (KeyCode::Up, _, true) => AltDir::SpacePrev,
+        (KeyCode::Right, _, true) => AltDir::MachineNext,
+        (KeyCode::Left, _, true) => AltDir::MachinePrev,
         _ => return None,
     })
 }
@@ -8123,21 +8141,25 @@ fn alt_direction_action(dir: AltDir) -> config::Action {
         AltDir::TabPrev => config::Action::TabPrev,
         AltDir::SpaceNext => config::Action::SpaceNext,
         AltDir::SpacePrev => config::Action::SpacePrev,
-        AltDir::BlockedNext => config::Action::BlockedNext,
-        AltDir::BlockedPrev => config::Action::BlockedPrev,
+        AltDir::MachineNext => config::Action::MachineNext,
+        AltDir::MachinePrev => config::Action::MachinePrev,
     }
 }
 
 /// Is there anything for this chord to switch to? When
 /// not, the chord passes to the program untouched
-/// (stack off / 1 pane, 1 tab, 1 space, nobody blocked)
+/// (stack off / 1 pane, 1 tab, 1 space, 1 machine)
 /// instead of being stolen for a no-op (refs #452).
 fn alt_direction_can_switch(dir: AltDir, app: &App, snap: &hc::Snapshot) -> bool {
     match dir {
         AltDir::StackNext | AltDir::StackPrev => stack_active(app, snap),
         AltDir::TabNext | AltDir::TabPrev => app.tabs.len() >= 2,
-        AltDir::SpaceNext | AltDir::SpacePrev => app.spaces(snap).len() >= 2,
-        AltDir::BlockedNext | AltDir::BlockedPrev => !blocked_indices(snap).is_empty(),
+        AltDir::SpaceNext | AltDir::SpacePrev => {
+            app.spaces_in_machine(snap, &app.current_machine(snap)).len() >= 2
+        }
+        AltDir::MachineNext | AltDir::MachinePrev => {
+            app.machines_with_spaces(snap).len() >= 2
+        }
     }
 }
 
@@ -8156,7 +8178,7 @@ enum AltOutcome {
 /// named in the pass-through status hint so a silent
 /// pass-through is never indistinguishable from a
 /// broken chord (refs #452 follow-up).
-fn alt_pass_reason(dir: AltDir, app: &App, snap: &hc::Snapshot) -> &'static str {
+fn alt_pass_reason(dir: AltDir, app: &App, _snap: &hc::Snapshot) -> &'static str {
     match dir {
         AltDir::StackNext | AltDir::StackPrev => {
             if !app.stack {
@@ -8169,7 +8191,7 @@ fn alt_pass_reason(dir: AltDir, app: &App, snap: &hc::Snapshot) -> &'static str 
         }
         AltDir::TabNext | AltDir::TabPrev => "1 tab",
         AltDir::SpaceNext | AltDir::SpacePrev => "1 space",
-        AltDir::BlockedNext | AltDir::BlockedPrev => "no blocked pane",
+        AltDir::MachineNext | AltDir::MachinePrev => "1 machine",
     }
 }
 
@@ -8222,9 +8244,6 @@ fn apply_direction_action(
             Some(app.tab_label())
         }
         config::Action::SpaceNext | config::Action::SpacePrev => {
-            if app.spaces(snap).len() < 2 {
-                return None;
-            }
             let id = app.cycle_space(snap, *action == config::Action::SpaceNext)?;
             // Landing outside a pin tab leaves it, like
             // the blocked jump (refs #452).
@@ -8233,6 +8252,16 @@ fn apply_direction_action(
             app.focus_pane = FocusPane::Pane;
             // Always machine·space: a machine change is
             // never silent.
+            Some(format!("space {}\u{b7}{}", id.machine, id.name))
+        }
+        config::Action::MachineNext | config::Action::MachinePrev => {
+            let id = app.cycle_machine_direction(
+                snap,
+                *action == config::Action::MachineNext,
+            )?;
+            app.force_leave_pin_tab(snap);
+            app.zoom = None;
+            app.focus_pane = FocusPane::Pane;
             Some(format!("space {}\u{b7}{}", id.machine, id.name))
         }
         config::Action::BlockedNext | config::Action::BlockedPrev => {
@@ -10060,20 +10089,25 @@ fn help_sections(
                     ],
                 ),
                 g(
-                    "Alt+PgDn/PgUp",
-                    "space+machine next/prev (1 space: program's)",
+                    "Alt+Shift+Down/Up",
+                    "space next/prev in machine (1 space: program's)",
                     &[
-                        e("alt-pagedown", "Alt+PgDn", "space+machine next (1 space: program's)", "space_next"),
-                        e("alt-pageup", "Alt+PgUp", "space+machine prev (1 space: program's)", "space_prev"),
+                        e("alt-shift-down", "Alt+Shift+Down", "space next in machine (1 space: program's)", "space_next"),
+                        e("alt-shift-up", "Alt+Shift+Up", "space prev in machine (1 space: program's)", "space_prev"),
                     ],
                 ),
                 g(
-                    "Alt+Shift+Down/Up",
-                    "blocked (needs-you) next/prev (none: program's)",
+                    "Alt+Shift+Right/Left",
+                    "machine next/prev (1 machine: program's)",
                     &[
-                        e("alt-shift-down", "Alt+Shift+Down", "blocked next (none: program's)", "blocked_next"),
-                        e("alt-shift-up", "Alt+Shift+Up", "blocked prev (none: program's)", "blocked_prev"),
+                        e("alt-shift-right", "Alt+Shift+Right", "machine next (1 machine: program's)", "machine_next"),
+                        e("alt-shift-left", "Alt+Shift+Left", "machine prev (1 machine: program's)", "machine_prev"),
                     ],
+                ),
+                g(
+                    "Ctrl+j",
+                    "blocked (needs-you) next, only while blocked (else program's)",
+                    &[e("ctrl-j", "Ctrl+j", "blocked next (only while blocked)", "blocked_next")],
                 ),
                 g(
                     "Enter",
@@ -10370,6 +10404,8 @@ fn which_key_entries(
                 | config::Action::SpacePrev
                 | config::Action::BlockedNext
                 | config::Action::BlockedPrev
+                | config::Action::MachineNext
+                | config::Action::MachinePrev
         )
     };
     let mut extra: Vec<[String; 2]> = cfg
@@ -14078,7 +14114,15 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 // below; they are not unbound.
                                 let builtin_alt = alt_direction(&key).is_some()
                                     || alt_digit(&key).is_some()
-                                    || alt_shift_digit(&key).is_some();
+                                    || alt_shift_digit(&key).is_some()
+                                    // Ctrl+j blocked next while
+                                    // blocked; else program's.
+                                    || (chord.ctrl
+                                        && !chord.alt
+                                        && !chord.cmd
+                                        && !chord.shift
+                                        && chord.key == "j")
+                                    || (alt_page(&key) && app.focused());
                                 if (chord.ctrl || chord.alt || chord.cmd)
                                     && !draft_chord
                                     && !exact_ctrl_c
@@ -14211,6 +14255,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 }
                                 config::Action::SpaceNext
                                 | config::Action::SpacePrev
+                                | config::Action::MachineNext
+                                | config::Action::MachinePrev
                                 | config::Action::StackNext
                                 | config::Action::StackPrev
                                 | config::Action::BlockedNext
@@ -14227,7 +14273,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             last_action = Some(match action {
                                                 config::Action::SpaceNext
                                                 | config::Action::SpacePrev => {
-                                                    "space: only one space".into()
+                                                    "space: only one space in machine".into()
+                                                }
+                                                config::Action::MachineNext
+                                                | config::Action::MachinePrev => {
+                                                    "machine: only one machine".into()
                                                 }
                                                 config::Action::StackNext
                                                 | config::Action::StackPrev => {
@@ -15331,6 +15381,8 @@ report_issue_effects(&args, &snap),
                                         "stack.next" => pending_actions.push_back(config::Action::StackNext),
                                         "stack.prev" => pending_actions.push_back(config::Action::StackPrev),
                                         "blocked.next" => pending_actions.push_back(config::Action::BlockedNext),
+                                        "machine.next" => pending_actions.push_back(config::Action::MachineNext),
+                                        "machine.prev" => pending_actions.push_back(config::Action::MachinePrev),
                                         "blocked.prev" => pending_actions.push_back(config::Action::BlockedPrev),
                                         "agent.next" => pending_actions.push_back(config::Action::SelectNext),
                                         "agent.prev" => pending_actions.push_back(config::Action::SelectPrev),
@@ -15746,7 +15798,53 @@ report_issue_effects(&args, &snap),
                             && !app.prefix_pending
                             && overlays.top_modal().is_none()
                             && !mod_input_focused;
-                        if builtin_alt_allowed && alt_digit(&key).is_some()
+                        if builtin_alt_allowed && alt_page(&key) && app.focused() {
+                            // Alt+PgUp/PgDn removed as builtin:
+                            // program's chord, no hint.
+                            if attach_focused {
+                                if let Some((handle, grid)) = &mut attach_state {
+                                    grid.reset_scroll();
+                                    if let Some(bytes) = attach::key_to_bytes(
+                                        &key,
+                                        grid.application_cursor(),
+                                    ) {
+                                        handle.send(bytes);
+                                    }
+                                }
+                            } else if let Some(name) = hc_key_name(&key) {
+                                let msg = dispatch_program_keys(
+                                    &snap,
+                                    &app,
+                                    vec![name],
+                                    &send_tx,
+                                );
+                                if msg.contains("not delivered") {
+                                    last_action = Some(msg);
+                                }
+                            }
+                        } else if builtin_alt_allowed
+                            && key.code == KeyCode::Char('j')
+                            && key.modifiers == KeyModifiers::CONTROL
+                            && !blocked_indices(&snap).is_empty()
+                        {
+                            // Ctrl+j blocked next (refs #452
+                            // follow-up): intercepted only
+                            // while someone is blocked;
+                            // otherwise it is the program's
+                            // (newline). keys.json ctrl-j
+                            // binding/disabled wins above
+                            // via consumed.
+                            if let Some(msg) = apply_direction_action(
+                                &config::Action::BlockedNext,
+                                &mut app,
+                                &snap,
+                            ) {
+                                refresh_output(&mut snap, app.selected);
+                                refresh_split_output(&mut snap, &app);
+                                watcher.set_data(herdr_data(&snap, &app, &args));
+                                last_action = Some(msg);
+                            }
+                        } else if builtin_alt_allowed && alt_digit(&key).is_some()
                         {
                             let idx = alt_digit(&key).unwrap();
                             if tab_index_for_number(&app, idx)
@@ -16092,9 +16190,8 @@ report_issue_effects(&args, &snap),
                                 // it, y copies its id, i
                                 // explains invite honestly.
                                 KeyCode::Char('s') => {
-                                    // #110/#349: cycle spaces in
-                                    // hierarchy order, across
-                                    // machines.
+                                    // #110/#452: cycle spaces
+                                    // within current machine.
                                     if let Some(id) = app.cycle_space(&snap, true) {
                                         refresh_output(&mut snap, app.selected);
                                         last_action = Some(format!(
@@ -16755,7 +16852,7 @@ report_issue_effects(&args, &snap),
                                     if needs_you_strip_at(&geo, &snap, mouse.column, mouse.row) {
                                         // Click strip (#398):
                                         // jump next blocked,
-                                        // mouse parity Alt+Down.
+                                        // mouse parity Ctrl+j.
                                         if let Some(idx) = blocked_jump(&snap, app.selected, 1) {
                                             app.selected = idx;
                                             app.force_leave_pin_tab(&snap);
@@ -21401,7 +21498,7 @@ mod tests {
         // Needs-you strip (#398): demo codex blocked, so one
         // reserved row above the status bar; pane shrinks.
         assert!(lines[28].contains("! 1 needs you: codex"), "strip: {}", lines[28]);
-        assert!(lines[28].contains("Alt+"), "strip hint: {}", lines[28]);
+        assert!(lines[28].contains("Ctrl+j next"), "strip hint: {}", lines[28]);
         assert!(!lines[0].contains("terminals"), "no label tabs: {}", lines[0]);
         assert!(lines[1].contains('┬'), "sidebar/terminal top junction: {}", lines[1]);
         // Borderless bottom edge (#351): no ┴ junction
@@ -21536,7 +21633,7 @@ mod tests {
         let cfg = config::Config::default();
         let strip = needs_you_strip(&snap, &cfg).expect("blocked strip");
         assert!(strip.starts_with("! 1 needs you: codex"), "{strip}");
-        assert!(strip.contains("Alt+Shift+") && strip.contains("click"), "{strip}");
+        assert!(strip.contains("Ctrl+j next") && strip.contains("click"), "{strip}");
         // Geometry: strip reserves a row, pane shrinks,
         // calm reserves nothing.
         let layout = LayoutState::from_cfg(&cfg);
@@ -23159,14 +23256,16 @@ mod tests {
             (KeyCode::Up, KeyModifiers::ALT, Some(AltDir::StackPrev)),
             (KeyCode::Right, KeyModifiers::ALT, Some(AltDir::TabNext)),
             (KeyCode::Left, KeyModifiers::ALT, Some(AltDir::TabPrev)),
-            (KeyCode::PageDown, KeyModifiers::ALT, Some(AltDir::SpaceNext)),
-            (KeyCode::PageUp, KeyModifiers::ALT, Some(AltDir::SpacePrev)),
-            (KeyCode::Down, KeyModifiers::ALT | KeyModifiers::SHIFT, Some(AltDir::BlockedNext)),
-            (KeyCode::Up, KeyModifiers::ALT | KeyModifiers::SHIFT, Some(AltDir::BlockedPrev)),
+            (KeyCode::PageDown, KeyModifiers::ALT, None),
+            (KeyCode::PageUp, KeyModifiers::ALT, None),
+            (KeyCode::Down, KeyModifiers::ALT | KeyModifiers::SHIFT, Some(AltDir::SpaceNext)),
+            (KeyCode::Up, KeyModifiers::ALT | KeyModifiers::SHIFT, Some(AltDir::SpacePrev)),
+            (KeyCode::Right, KeyModifiers::ALT | KeyModifiers::SHIFT, Some(AltDir::MachineNext)),
+            (KeyCode::Left, KeyModifiers::ALT | KeyModifiers::SHIFT, Some(AltDir::MachinePrev)),
             (KeyCode::Down, KeyModifiers::ALT | KeyModifiers::CONTROL, None),
             (KeyCode::Down, KeyModifiers::ALT | KeyModifiers::SUPER, None),
             (KeyCode::Down, KeyModifiers::ALT | KeyModifiers::META, None),
-            (KeyCode::Right, KeyModifiers::ALT | KeyModifiers::SHIFT, None),
+            (KeyCode::Right, KeyModifiers::ALT | KeyModifiers::CONTROL, None),
             (KeyCode::PageDown, KeyModifiers::ALT | KeyModifiers::SHIFT, None),
             (KeyCode::Down, KeyModifiers::NONE, None),
             (KeyCode::PageDown, KeyModifiers::NONE, None),
@@ -23200,6 +23299,8 @@ mod tests {
                 mk("t2 a2", "t2", None, "alpha", "blocked"),
                 mk("box/t3 b1", "box/t3", Some("box"), "api", "idle"),
                 mk("box/t4 b2", "box/t4", Some("box"), "api", "blocked"),
+                mk("t5 a3", "t5", None, "beta", "idle"),
+                mk("box/t6 b3", "box/t6", Some("box"), "web", "idle"),
             ],
             machines: vec![], socket: None, diagnostic: vec![],
             hc_missing: false, stale: false,
@@ -23262,39 +23363,61 @@ mod tests {
         apply_direction_action(&config::Action::TabPrev, &mut app, &snap);
         assert_eq!(app.active_tab, 2, "prev wraps to main");
 
-        // Spaces: hierarchy order across machines, wrap,
+        // Spaces: within current machine only, wrap,
         // unfold, first terminal, machine·space status,
-        // leave pin tab; 1 space passes through.
+        // leave pin tab; 1 space in machine passes even
+        // when another machine has spaces.
         let mut app = App { selected: 0, focus_pane: FocusPane::Sidebar, ..Default::default() };
+        app.folded_spaces.insert(SpaceId::new("local", "beta"));
+        let msg = apply_direction_action(&config::Action::SpaceNext, &mut app, &snap).unwrap();
+        assert_eq!(msg, "space local\u{b7}beta");
+        assert_eq!(app.selected, 4, "first terminal of target space");
+        assert_eq!(app.focus_pane, FocusPane::Pane);
+        assert!(!app.folded_spaces.contains(&SpaceId::new("local", "beta")), "space unfolded");
+        let msg = apply_direction_action(&config::Action::SpaceNext, &mut app, &snap).unwrap();
+        assert_eq!(msg, "space local\u{b7}alpha", "wraps within machine, never box");
+        let msg = apply_direction_action(&config::Action::SpacePrev, &mut app, &snap).unwrap();
+        assert_eq!(msg, "space local\u{b7}beta", "prev wraps within machine");
+        // Machines: hierarchy order, wrap, land first
+        // space of target machine, unfold, focus pane.
         app.folded_machines.insert("box".into());
         app.folded_spaces.insert(SpaceId::new("box", "api"));
-        let msg = apply_direction_action(&config::Action::SpaceNext, &mut app, &snap).unwrap();
-        assert_eq!(msg, "space box\u{b7}api");
-        assert_eq!(app.selected, 2, "first terminal of target space");
+        let msg = apply_direction_action(&config::Action::MachineNext, &mut app, &snap).unwrap();
+        assert_eq!(msg, "space box\u{b7}api", "first space of box");
+        assert_eq!(app.selected, 2);
         assert_eq!(app.focus_pane, FocusPane::Pane);
         assert!(!app.folded_machines.contains("box"), "machine unfolded");
-        assert!(!app.folded_spaces.contains(&SpaceId::new("box", "api")), "space unfolded");
+        assert!(!app.folded_spaces.contains(&SpaceId::new("box", "api")));
+        // Space cycle now stays on box.
         let msg = apply_direction_action(&config::Action::SpaceNext, &mut app, &snap).unwrap();
-        assert_eq!(msg, "space local\u{b7}alpha", "wraps, machine named even local");
-        assert_eq!(app.selected, 0);
-        let msg = apply_direction_action(&config::Action::SpacePrev, &mut app, &snap).unwrap();
-        assert_eq!(msg, "space box\u{b7}api", "prev wraps across machines");
-        // On a pin tab, space landing outside leaves it.
+        assert_eq!(msg, "space box\u{b7}web");
+        let msg = apply_direction_action(&config::Action::MachineNext, &mut app, &snap).unwrap();
+        assert_eq!(msg, "space local\u{b7}alpha", "machine wraps to local first space");
+        let msg = apply_direction_action(&config::Action::MachinePrev, &mut app, &snap).unwrap();
+        assert_eq!(msg, "space box\u{b7}api", "machine prev wraps");
+        // On a pin tab, space/machine landing outside leaves it.
         let mut app = App { selected: 0, focus_pane: FocusPane::Pane, ..Default::default() };
         app.toggle_pin(&snap);
         assert!(app.tabs[app.active_tab].pin.is_some());
         apply_direction_action(&config::Action::SpaceNext, &mut app, &snap);
         assert!(app.tabs[app.active_tab].pin.is_none(), "left pin tab");
-        assert_eq!(app.selected, 2);
+        assert_eq!(app.selected, 4);
+        let one_each = hc::Snapshot {
+            terminals: vec![snap.terminals[0].clone(), snap.terminals[2].clone()],
+            ..snap.clone()
+        };
+        let app = App { selected: 0, focus_pane: FocusPane::Pane, ..Default::default() };
+        assert_eq!(alt_direction_outcome(AltDir::SpaceNext, &app, &one_each), AltOutcome::PassToProgram, "1 space in machine");
+        assert_eq!(alt_direction_outcome(AltDir::MachineNext, &app, &one_each), AltOutcome::Switch, "2 machines");
         let one = hc::Snapshot {
             terminals: vec![snap.terminals[0].clone()], ..snap.clone()
         };
-        let app = App { selected: 0, focus_pane: FocusPane::Pane, ..Default::default() };
-        assert_eq!(alt_direction_outcome(AltDir::SpaceNext, &app, &one), AltOutcome::PassToProgram, "1 space");
+        assert_eq!(alt_direction_outcome(AltDir::MachineNext, &app, &one), AltOutcome::PassToProgram, "1 machine");
         assert!(apply_direction_action(&config::Action::SpaceNext, &mut App::default(), &one).is_none());
+        assert!(apply_direction_action(&config::Action::MachineNext, &mut App::default(), &one).is_none());
 
-        // Blocked: Alt+Shift next/prev wrap, leave pin,
-        // focus pane; nobody blocked passes through.
+        // Blocked action (Ctrl+j / remap): next/prev wrap,
+        // leave pin, focus pane; nobody blocked = None.
         let mut app = App { selected: 0, focus_pane: FocusPane::Sidebar, ..Default::default() };
         let msg = apply_direction_action(&config::Action::BlockedNext, &mut app, &snap).unwrap();
         assert_eq!(app.selected, 1);
@@ -23314,17 +23437,16 @@ mod tests {
             }).collect(),
             ..snap.clone()
         };
-        assert_eq!(alt_direction_outcome(AltDir::BlockedNext, &app, &calm), AltOutcome::PassToProgram);
         // Pass-through hint names chord + reason, never
         // silent (refs #452 follow-up).
         let key = |code, mods| crossterm::event::KeyEvent::new(code, mods);
         assert_eq!(
-            alt_pass_hint(AltDir::BlockedNext, &key(KeyCode::Down, KeyModifiers::ALT | KeyModifiers::SHIFT), &app, &calm),
-            "Alt+Shift+\u{2193} \u{2192} program (no blocked pane)"
+            alt_pass_hint(AltDir::SpaceNext, &key(KeyCode::Down, KeyModifiers::ALT | KeyModifiers::SHIFT), &app, &one),
+            "Alt+Shift+\u{2193} \u{2192} program (1 space)"
         );
         assert_eq!(
-            alt_pass_hint(AltDir::SpaceNext, &key(KeyCode::PageDown, KeyModifiers::ALT), &app, &one),
-            "Alt+PgDn \u{2192} program (1 space)"
+            alt_pass_hint(AltDir::MachineNext, &key(KeyCode::Right, KeyModifiers::ALT | KeyModifiers::SHIFT), &app, &one),
+            "Alt+Shift+\u{2192} \u{2192} program (1 machine)"
         );
         assert_eq!(alt_pass_reason(AltDir::TabNext, &app, &snap), "1 tab");
         let mut off = App { stack: false, ..Default::default() };
@@ -23343,51 +23465,57 @@ mod tests {
             ("stack_prev", config::Action::StackPrev),
             ("blocked.next", config::Action::BlockedNext),
             ("blocked_prev", config::Action::BlockedPrev),
+            ("machine.next", config::Action::MachineNext),
+            ("machine_prev", config::Action::MachinePrev),
+            ("space.next", config::Action::SpaceNext),
         ] {
             assert_eq!(config::action_for_command(cmd), action, "{cmd}");
         }
         assert_eq!(config::Action::StackNext.name(), "stack_next");
         assert_eq!(config::Action::BlockedPrev.name(), "blocked_prev");
+        assert_eq!(config::Action::MachineNext.name(), "machine_next");
         // Chord parsing for defaults.
-        for spec in ["alt-down", "alt-pagedown", "alt-shift-up"] {
+        for spec in ["alt-down", "alt-shift-down", "alt-shift-right", "ctrl-j"] {
             assert!(config::parse_chord(spec).is_ok(), "{spec}");
         }
         let snap = hc::demo_snapshot("demo");
         let cfg = config::Config::default();
-        // Strip: compact default hint fits 60 cols.
+        // Strip: Ctrl+j default hint fits 60 cols.
         let strip = needs_you_strip(&snap, &cfg).expect("blocked strip");
-        assert!(strip.contains("Alt+Shift+\u{2193} next \u{2191} prev"), "{strip}");
+        assert!(strip.contains("Ctrl+j next \u{b7} click"), "{strip}");
+        assert!(!strip.contains("Alt+Shift"), "{strip}");
         assert!(display_width(&strip) <= 60, "{} cols: {strip}", display_width(&strip));
-        // Disabled default: not claimed, click remains.
+        // Ctrl+j disabled in keys.json: not claimed.
         let mut cfg_off = cfg.clone();
+        cfg_off.key_bindings.push(config::KeyBinding {
+            scope: config::KeyScope::Global,
+            chord: config::parse_chord("ctrl-j").unwrap(),
+            action: config::Action::Disabled,
+            raw: String::new(),
+        });
         cfg_off.key_bindings.push(config::KeyBinding {
             scope: config::KeyScope::Global,
             chord: config::parse_chord("alt-shift-down").unwrap(),
             action: config::Action::Disabled,
             raw: String::new(),
         });
-        cfg_off.key_bindings.push(config::KeyBinding {
-            scope: config::KeyScope::Global,
-            chord: config::parse_chord("alt-shift-up").unwrap(),
-            action: config::Action::Disabled,
-            raw: String::new(),
-        });
         let strip = needs_you_strip(&snap, &cfg_off).unwrap();
-        assert!(!strip.contains("Alt+Shift"), "{strip}");
+        assert!(!strip.contains("Ctrl+j"), "{strip}");
         assert!(strip.contains("click next"), "{strip}");
-        // Remapped: hint names the user's chord.
-        let mut cfg_remap = cfg_off.clone();
+        // User chord for blocked.next is named too.
+        let mut cfg_remap = cfg.clone();
         cfg_remap.key_bindings.push(config::KeyBinding {
             scope: config::KeyScope::Global,
-            chord: config::parse_chord("ctrl-j").unwrap(),
+            chord: config::parse_chord("ctrl-alt-down").unwrap(),
             action: config::Action::BlockedNext,
             raw: String::new(),
         });
         let strip = needs_you_strip(&snap, &cfg_remap).unwrap();
-        assert!(strip.contains("Ctrl+j next"), "{strip}");
+        assert!(strip.contains("Ctrl+j"), "{strip}");
+        assert!(strip.contains("click"), "{strip}");
         // Help names all layers; disabled default replaced.
         let help = help_lines(&cfg, &Default::default()).join("\n");
-        for needle in ["Alt+Down/Up", "Alt+Right/Left", "Alt+PgDn/PgUp", "Alt+Shift+Down/Up"] {
+        for needle in ["Alt+Down/Up", "Alt+Right/Left", "Alt+Shift+Down/Up", "Alt+Shift+Right/Left", "Ctrl+j"] {
             assert!(help.contains(needle), "help missing {needle}:\n{help}");
         }
         let help_off = help_lines(&cfg_off, &Default::default()).join("\n");
@@ -23411,7 +23539,9 @@ mod tests {
         // --check effective table lists Alt core + shadow.
         let table = cfg.effective_key_table(&Default::default(), &[]);
         assert!(table.contains("alt-down -> stack_next (core)"), "{table}");
-        assert!(table.contains("alt-shift-down -> blocked_next (core)"), "{table}");
+        assert!(table.contains("alt-shift-down -> space_next (core)"), "{table}");
+        assert!(table.contains("alt-shift-right -> machine_next (core)"), "{table}");
+        assert!(!table.contains("pagedown"), "{table}");
         let table_off = cfg_off.effective_key_table(&Default::default(), &[]);
         assert!(table_off.contains("alt-shift-down -> disabled (user"), "{table_off}");
         // Frames at 60/80/100: strip hint whole, no line
@@ -23456,7 +23586,7 @@ mod tests {
                 }
                 if !help {
                     assert!(
-                        lines.iter().any(|l| l.contains("Alt+Shift+\u{2193} next \u{2191} prev")),
+                        lines.iter().any(|l| l.contains("Ctrl+j next")),
                         "{width} strip hint whole:\n{}",
                         lines.join("\n")
                     );

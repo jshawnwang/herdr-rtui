@@ -615,18 +615,22 @@ space——其列隱藏、數量仍顯示、裡面有 pane 需要你時標記變
 `"manual"`；摺疊狀態只限本次 session，不保存）。
 Alt 方向鍵依層級切換：`Alt+↓`/`Alt+↑` 循環 stacked pane、
 `Alt+→`/`Alt+←` 循環 tab（pin 到 main）、
-`Alt+PgDn`/`Alt+PgUp` 跨 machine 循環 space（狀態列標明
-`machine·space`）。沒有可切換的對象——stack 關閉或只有
-1 個 pane、1 個 tab、1 個 space——按鍵原樣送到程式，
-shell 的 word-jump 等功能照常（狀態列會標明，如
-`Alt+PgDn → program (1 space)`）。八個都是 keys.json 可
+`Alt+Shift+↓`/`Alt+Shift+↑` 在目前 machine 內循環
+space、`Alt+Shift+→`/`Alt+Shift+←` 循環 machine
+（落在它的第一個 space；狀態列標明 `machine·space`）。
+沒有可切換的對象——stack 關閉或只有 1 個 pane、1 個
+tab、machine 內 1 個 space、1 台 machine——按鍵原樣
+送到程式，shell 的 word-jump 等功能照常（狀態列會
+標明，如 `Alt+Shift+↓ → program (1 space)`）。
+`Alt+PgDn`/`Alt+PgUp` 不是內建鍵（有些終端機只送
+ESC），原樣送到程式。八個都是 keys.json 可
 remap/disable 的 action（`stack.next/prev`、`tab.next/prev`、
-`space.next/prev`、`blocked.next/prev`）。
+`space.next/prev`、`machine.next/prev`）；
+`blocked.next/prev` 也可 remap。
 當 pane 被 blocked（需要你）時，狀態列上方會出現一列指出它
-（`! 1 needs you: codex — Alt+Shift+↓ next ↑ prev · click`）；
-`Alt+Shift+↓`/`Alt+Shift+↑` 在
-blocked pane 之間循環（只在有人 blocked 時攔截，否則按鍵照常
-送到程式），點擊該列跳到下一個，pane 只在該列顯示時縮小一列。
+（`! 1 needs you: codex — Ctrl+j next · click`）；
+`Ctrl+j` 跳到下一個 blocked pane（只在有人 blocked
+時攔截，否則照常送到程式），點擊該列跳到下一個，pane 只在該列顯示時縮小一列。
 空的或 unreachable 狀態同樣有一列下一步提示；平靜且正常時不佔
 任何格子。狀態列提示用短式 `^B` prefix（`^B?` = `Ctrl+B ?`）。聚焦的分隔線以 space 身分色粗線（`┃`）發光。
 滑鼠：點擊彩色 chrome 符號（見上）或 mod 按鈕；左拖選取文字時

@@ -653,18 +653,23 @@ only the active space expanded (default `"manual"`; fold
 state is session-only, never saved).
 Alt direction keys switch by layer: `Alt+↓`/`Alt+↑` cycle
 the stacked pane, `Alt+→`/`Alt+←` cycle tabs (pins to main),
-`Alt+PgDn`/`Alt+PgUp` cycle spaces across machines (status
-names `machine·space`). Nothing to switch — stack off or
-1 pane, 1 tab, 1 space — and the chord reaches the program
-untouched, so shell word-jump and friends keep working
-(status names it, e.g. `Alt+PgDn → program (1 space)`).
-All eight are remappable/disable-able actions in keys.json
+`Alt+Shift+↓`/`Alt+Shift+↑` cycle spaces within the
+current machine, `Alt+Shift+→`/`Alt+Shift+←` cycle
+machines (landing on its first space; status names
+`machine·space`). Nothing to switch — stack off or
+1 pane, 1 tab, 1 space in the machine, 1 machine — and
+the chord reaches the program untouched, so shell
+word-jump and friends keep working (status names it,
+e.g. `Alt+Shift+↓ → program (1 space)`). `Alt+PgDn`/
+`Alt+PgUp` are not built in (some terminals send only
+ESC for them) and reach the program as-is. All eight
+are remappable/disable-able actions in keys.json
 (`stack.next/prev`, `tab.next/prev`, `space.next/prev`,
-`blocked.next/prev`).
+`machine.next/prev`); `blocked.next/prev` remap too.
 When a pane is blocked (needs you), a strip above the
-status bar names it (`! 1 needs you: codex — Alt+Shift+↓ next ↑ prev · click`);
-`Alt+Shift+↓`/`Alt+Shift+↑` cycle blocked panes (only intercepted while
-someone is blocked, otherwise the chord reaches the
+status bar names it (`! 1 needs you: codex — Ctrl+j next · click`);
+`Ctrl+j` jumps to the next blocked pane (only intercepted
+while someone is blocked, otherwise it reaches the
 program), clicking the strip jumps to the next one, and the
 pane shrinks by that row only while the strip shows. Empty
 or unreachable states get one next-action line the same
