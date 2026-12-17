@@ -28,6 +28,7 @@
   "stack_default": true,
   "motion": true,
   "debug_overlay": false,
+  "share_host_pointer": false,
   "which_key": true,
   "which_key_delay_ms": 800,
   "show_sidebar": true,

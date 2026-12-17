@@ -29,6 +29,13 @@ vt100 = "0.15"
 # (default-features off: no text/fontdb/system fonts, no
 # raster-image decode). Spike: +1.51 MiB musl stripped.
 resvg = { version = "0.51", default-features = false }
+# Share guest LAN join: TLS 1.3 with invite-pinned cert
+# fingerprint (same rustls already in the lockfile via
+# ratatui-shell deps; aws-lc provider like hc).
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+sha2 = "0.10"
+# Invite QR in the share dialog (unicode half-blocks).
+qrcode = { version = "0.15", default-features = false }
 
 # SO_PEERCRED / getpeereid peer-uid check for the hc socket (#81).
 [target.'cfg(unix)'.dependencies]

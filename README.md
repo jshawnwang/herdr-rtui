@@ -117,6 +117,30 @@ instructions for every feature: the
 [user guide's feature index](docs/user-guide.md#feature-index-by-issue)
 and [feature tour](docs/user-guide.md#feature-tour-step-by-step).
 
+## Sharing a pane (refs #472)
+
+Share one pane with one guest, enforced in hc (fork), not by
+hiding UI: `≡` menu → **share pane** — mode `view|pointer`,
+ttl `15m|1h|8h` (default 1h), route `local|LAN`, guest
+label. The invite + QR are shown once (`c` copies; the invite
+is a secret, send it privately). The pane header shows
+`↗ guest·mode·remaining`; `≡` → **shares (n)** lists live
+shares (`x` revoke — guests cut at once, `e` extend 1h
+before expiry, `p` host-pointer opt-in, default off;
+`"share_host_pointer": true` starts it on). Expired shares
+are dead forever; create a new one.
+
+Join: `≡` → **join shared pane**, paste the invite. LAN
+invites (`hc-share://…`) pin the certificate fingerprint
+from the invite — verified in the TLS handshake before the
+token is sent. The guest sees a banner (`👁 mode · pane ·
+countdown`), the host grid letterboxed, and coloured
+pointer presence (cursor+label, ping on click, drag
+highlight) in pointer mode only; view mode sends nothing.
+Guest typing/paste is never sent to the host program.
+Local invites (`hc-share-local://…`) work on the same
+machine. UNVERIFIED: real second device/LAN, Android guest.
+
 ## Layout
 
 ```
