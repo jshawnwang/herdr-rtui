@@ -170,6 +170,20 @@ pub fn spawn(
 }
 
 #[cfg(unix)]
+fn send_resize(
+    stream: &mut std::os::unix::net::UnixStream,
+    channel: u32,
+    cols: u16,
+    rows: u16,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut payload = Vec::with_capacity(4);
+    payload.extend_from_slice(&cols.to_le_bytes());
+    payload.extend_from_slice(&rows.to_le_bytes());
+    stream.write_all(&encode_frame(channel, KIND_RESIZE, &payload))
+}
+
+#[cfg(unix)]
 fn run_attach(
     socket: &PathBuf,
     address: &str,
@@ -246,6 +260,17 @@ fn run_attach(
     let mut decoder = FrameDecoder::default();
     let mut channel: Option<u32> = None;
     let mut early_data: Vec<Vec<u8>> = Vec::new();
+    // Attach size authority: commands that arrive before the
+    // attach reply assigns a channel are queued, never
+    // dropped. Dropping a Resize here left hc's viewer size
+    // stale (the handle had already recorded the new size, so
+    // the main loop never resent it) and every later keystroke
+    // re-applied the stale size in hc — a pane terminal wider
+    // than the pane interior, clipping redraw/prompt TUIs.
+    // `latest` tracks the newest requested pane interior size
+    // so the reply handler can resend it as the authority.
+    let mut queued: Vec<Cmd> = Vec::new();
+    let mut latest = (cols, rows);
     // Main loop: socket frames -> events (with CREDIT back),
     // commands -> DATA/RESIZE/CLOSE frames.
     loop {
@@ -253,8 +278,8 @@ fn run_attach(
         // behind a busy output stream.
         loop {
             match rx.try_recv() {
-                Ok(Cmd::Data(bytes)) => {
-                    if let Some(ch) = channel {
+                Ok(Cmd::Data(bytes)) => match channel {
+                    Some(ch) => {
                         if stream
                             .write_all(&encode_frame(ch, KIND_DATA, &bytes))
                             .is_err()
@@ -262,13 +287,17 @@ fn run_attach(
                             return "attach write failed".into();
                         }
                     }
-                }
+                    None => queued.push(Cmd::Data(bytes)),
+                },
                 Ok(Cmd::Resize(c, r)) => {
-                    if let Some(ch) = channel {
-                        let mut payload = Vec::with_capacity(4);
-                        payload.extend_from_slice(&c.to_le_bytes());
-                        payload.extend_from_slice(&r.to_le_bytes());
-                        let _ = stream.write_all(&encode_frame(ch, KIND_RESIZE, &payload));
+                    latest = (c, r);
+                    match channel {
+                        Some(ch) => {
+                            if send_resize(&mut stream, ch, c, r).is_err() {
+                                return "attach write failed".into();
+                            }
+                        }
+                        None => queued.push(Cmd::Resize(c, r)),
                     }
                 }
                 Ok(Cmd::Close) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -305,7 +334,33 @@ fn run_attach(
                             .and_then(|r| r.get("channel"))
                             .and_then(|c| c.as_u64())
                         {
-                            channel = Some(c as u32);
+                            let ch = c as u32;
+                            channel = Some(ch);
+                            // Flush queued commands in order,
+                            // then resend the current pane
+                            // interior size as the authority:
+                            // the attach cols may have lost to
+                            // a default/other viewer, and a
+                            // queued Resize must end as hc's
+                            // viewer size, not just pass by.
+                            // Reattach / pane switch back spawns
+                            // a fresh attach, so this also
+                            // re-claims the size then.
+                            for cmd in queued.drain(..) {
+                                let sent = match cmd {
+                                    Cmd::Data(bytes) => {
+                                        stream.write_all(&encode_frame(ch, KIND_DATA, &bytes))
+                                    }
+                                    Cmd::Resize(c, r) => send_resize(&mut stream, ch, c, r),
+                                    Cmd::Close => Ok(()),
+                                };
+                                if sent.is_err() {
+                                    return "attach write failed".into();
+                                }
+                            }
+                            if send_resize(&mut stream, ch, latest.0, latest.1).is_err() {
+                                return "attach write failed".into();
+                            }
                             for data in early_data.drain(..) {
                                 let _ = events
                                     .send(AttachEvent::Data(address.to_string(), data));
@@ -891,9 +946,11 @@ mod tests {
             let reply = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"channel\":3,\"automatic_input\":true}}";
             s.write_all(&encode_frame(0, KIND_DATA, reply.as_bytes())).unwrap();
             s.write_all(&encode_frame(3, KIND_DATA, b"$ ")).unwrap();
-            // expect CREDIT for the paint, then DATA keys, RESIZE, CLOSE
+            // expect the authority RESIZE resend after the
+            // reply, CREDIT for the paint, then DATA keys,
+            // RESIZE, CLOSE
             let mut seen = Vec::new();
-            while seen.len() < 4 {
+            while seen.len() < 5 {
                 let n = s.read(&mut chunk).unwrap();
                 if n == 0 { break; }
                 seen.extend(dec.feed(&chunk[..n]).unwrap());
@@ -916,8 +973,86 @@ mod tests {
         let kinds: Vec<u8> = seen.iter().map(|f| f.1).collect();
         assert!(kinds.contains(&KIND_CREDIT), "credit sent: {kinds:?}");
         assert!(seen.iter().any(|f| f.1 == KIND_DATA && f.2 == b"vim\r".to_vec()), "raw keys sent");
-        assert!(seen.iter().any(|f| f.1 == KIND_RESIZE && f.2 == vec![60, 0, 20, 0]), "resize sent");
+        // Authority resend: the spawn size is resent right
+        // after the attach reply, before any later resize.
+        let resizes: Vec<&Vec<u8>> = seen
+            .iter()
+            .filter(|f| f.1 == KIND_RESIZE)
+            .map(|f| &f.2)
+            .collect();
+        assert_eq!(
+            resizes,
+            vec![&vec![80, 0, 24, 0], &vec![60, 0, 20, 0]],
+            "authority resend then resize: {seen:?}"
+        );
         assert!(kinds.contains(&KIND_CLOSE), "close sent: {kinds:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attach_queues_commands_until_channel_and_resends_latest_size() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+        let dir = std::env::temp_dir().join(format!("hr-attach-queue-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let sock = dir.join("hc.sock");
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let mut buf = Vec::new();
+            let mut byte = [0u8; 1];
+            while !buf.ends_with(b"\n") {
+                s.read_exact(&mut byte).unwrap();
+                buf.push(byte[0]);
+            }
+            s.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"features\":[\"framed\",\"attach\"]}}\n").unwrap();
+            // Read the attach request, then hold the reply so
+            // the client's Data/Resize arrive pre-channel.
+            let mut dec = FrameDecoder::default();
+            let mut frames = Vec::new();
+            let mut chunk = [0u8; 4096];
+            while frames.is_empty() {
+                let n = s.read(&mut chunk).unwrap();
+                frames = dec.feed(&chunk[..n]).unwrap();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let reply = "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"channel\":3,\"automatic_input\":true}}";
+            s.write_all(&encode_frame(0, KIND_DATA, reply.as_bytes())).unwrap();
+            // Queued DATA, queued RESIZE, authority RESIZE,
+            // then CLOSE.
+            let mut seen = Vec::new();
+            while seen.len() < 4 {
+                let n = s.read(&mut chunk).unwrap();
+                if n == 0 { break; }
+                seen.extend(dec.feed(&chunk[..n]).unwrap());
+            }
+            seen
+        });
+        let (tx, _rx) = std::sync::mpsc::channel();
+        // Spawn at a wide size, then immediately shrink and
+        // type before the reply: nothing may be dropped, and
+        // the final size hc sees must be the shrunk one.
+        let mut handle = spawn(sock.clone(), "t1".into(), 101, 17, tx);
+        handle.resize(70, 16);
+        handle.send(b"stty size\r".to_vec());
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        handle.close();
+        let seen = server.join().unwrap();
+        let summary: Vec<(u8, Vec<u8>)> =
+            seen.iter().map(|f| (f.1, f.2.clone())).collect();
+        assert_eq!(
+            summary,
+            vec![
+                (KIND_RESIZE, vec![70, 0, 16, 0]),
+                (KIND_DATA, b"stty size\r".to_vec()),
+                (KIND_RESIZE, vec![70, 0, 16, 0]),
+                (KIND_CLOSE, Vec::new()),
+            ],
+            "queued in order, authority resend last"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
