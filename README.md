@@ -666,6 +666,27 @@ ESC for them) and reach the program as-is. All eight
 are remappable/disable-able actions in keys.json
 (`stack.next/prev`, `tab.next/prev`, `space.next/prev`,
 `machine.next/prev`); `blocked.next/prev` remap too.
+A space is an instance, not a path grouping (refs #459):
+`prefix+n` instantly creates a new space at the current
+pane's recorded path (hc record cwd; a live `cd` inside a
+pane is untracked and never moves it to another space),
+spawns its first pane there, switches to it, and the
+sidebar row inline-renames with the folder name
+pre-selected — typing replaces it, Enter/Esc keeps it.
+The same workdir can hold many spaces, duplicate names
+are allowed (no `·2` suffix), and identity + name persist
+in hc terminal labels (`rtui.space.id` / `rtui.space.name`)
+so they survive restart; `prefix+c` panes inherit the
+space, `prefix+,` or double-clicking the sidebar name
+renames it later, `Alt+Shift+↑`/`↓` cycles instances
+(including same-name ones). Unlabelled legacy terminals
+keep the derived grouping (record space, else cwd folder,
+else `main`); renaming one, or adding a pane to it,
+adopts it into an instance with the same membership.
+`space_new` / `space_rename` remap/disable in keys.json;
+tab cycle is `Alt+←`/`→` only by default (`prefix+p`
+released, `tab.next`/`tab.prev` stay bindable).
+Cross-machine space creation is UNVERIFIED live.
 When a pane is blocked (needs you), a strip above the
 status bar names it (`! 1 needs you: codex — Ctrl+j next · click`);
 `Ctrl+j` jumps to the next blocked pane (only intercepted
@@ -830,7 +851,7 @@ tabs; main anchors most right, just left of the live/demo
 ball, with no `main` label and no number — it reads
 host·pane like a pin. Numbers are the displayed
 pin/other-tab order (`prefix+digit` / `Alt+1..9` switch,
-pins are 1, 2, …; `prefix+n`/`p` cycle, pin == tab).
+pins are 1, 2, …; tab cycle is `Alt+←`/`→`, pin == tab).
 Every tab fills in its host's group colour. Focused
 (active tab + selected pane + Pane focus) a tab reads
 full `host·pane×`; otherwise it folds to
@@ -932,7 +953,7 @@ and `"start_locked": true` (Pane focus only).
 `mods/legacy-hotkeys/` ships the legacy herdr (TUI) defaults
 as a mod — prefix `ctrl+b` (verified against herdrdev/herdr
 master `src/config/model.rs`): `prefix+q` quit (detach),
-`prefix+n/p` next/previous, `prefix+1..9` select,
+`prefix+n` new space at the pane's path, `prefix+,` rename space (tab cycle `Alt+←`/`→`), `prefix+1..9` select,
 `prefix+h/j/k/l` spatial focus, `prefix+tab` /
 `prefix+shift+tab` cycle focus, `Ctrl+g` locked toggle,
 `prefix+esc`/`prefix+enter` unfocus/focus, `prefix+b` toggle sidebar, `prefix+?`

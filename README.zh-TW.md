@@ -627,6 +627,23 @@ ESC），原樣送到程式。八個都是 keys.json 可
 remap/disable 的 action（`stack.next/prev`、`tab.next/prev`、
 `space.next/prev`、`machine.next/prev`）；
 `blocked.next/prev` 也可 remap。
+Space 是 instance，不是路徑分組（refs #459）：
+`prefix+n` 立即在目前 pane 的記錄路徑（hc record cwd；
+pane 內即時 `cd` 不追蹤，也永遠不會把 pane 移到別的
+space）建立新 space、在那裡 spawn 第一個 pane、切換過去，
+側邊欄該列進入 inline 改名、資料夾名預選——打字取代它，
+Enter/Esc 保留它。同一個 workdir 可以有多個 space，允許
+同名（沒有 `·2` 後綴），身分+名稱存在 hc terminal labels
+（`rtui.space.id` / `rtui.space.name`），重啟後仍在；
+`prefix+c` 的 pane 繼承該 space，之後可用 `prefix+,` 或
+雙擊側邊欄名稱改名，`Alt+Shift+↑`/`↓` 循環 instance
+（包括同名的）。沒有 label 的舊 terminal 保持原本推導
+分組（record space，否則 cwd 資料夾，否則 `main`）；改名
+或在其中加 pane 時，會以相同成員收編成 instance。
+`space_new` / `space_rename` 可在 keys.json 改鍵／停用；
+tab 循環預設只有 `Alt+←`/`→`（`prefix+p` 已釋放，
+`tab.next`/`tab.prev` 仍可綁定）。
+跨 machine 建立 space 尚未實機驗證（UNVERIFIED）。
 當 pane 被 blocked（需要你）時，狀態列上方會出現一列指出它
 （`! 1 needs you: codex — Ctrl+j next · click`）；
 `Ctrl+j` 跳到下一個 blocked pane（只在有人 blocked
@@ -771,7 +788,7 @@ interior；邊框只屬於內部 divider，divider 仍是 resize handle）、
 main 錨定最右、緊貼 live/demo 圓球左邊，不顯示 `main`
 標籤也沒有編號——跟釘選一樣讀 host·pane。編號是顯示的
 釘選／其他分頁順序（`prefix+digit` / `Alt+1..9` 切換，
-釘選是 1、2、…；`prefix+n`/`p` 循環，pin == tab）。
+釘選是 1、2、…；tab 循環是 `Alt+←`/`→`，pin == tab）。
 每個分頁用其 host 的群組色填色。聚焦時（active 分頁 +
 選取 pane + Pane focus）顯示全名 `host·pane×`；其他時候
 摺成編號+host 首字母+pane 首字母、無空格無 `×`
@@ -863,7 +880,7 @@ Settings 也接受 `"start_focus": "pane"|"sidebar"` 與
 `mods/legacy-hotkeys/` 以 mod 形式提供舊版 herdr（TUI）
 預設——prefix `ctrl+b`（對照 herdrdev/herdr master
 `src/config/model.rs` 驗證）：`prefix+q` quit（detach）、
-`prefix+n/p` 下一個／上一個、`prefix+1..9` 選取、
+`prefix+n` 在 pane 路徑開新 space、`prefix+,` 改名 space（tab 循環 `Alt+←`/`→`）、`prefix+1..9` 選取、
 `prefix+h/j/k/l` 空間 focus、`prefix+tab`／
 `prefix+shift+tab` 循環 focus、`Ctrl+g` locked 切換、
 `prefix+esc`/`prefix+enter` unfocus/focus、`prefix+b` 切換側邊欄、
