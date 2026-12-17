@@ -37,6 +37,8 @@
 
 mod attach;
 mod config;
+// Pane kitty graphics (refs #456): placeholder renderer.
+mod graphics;
 mod hc;
 mod overlay;
 
@@ -10253,6 +10255,7 @@ fn help_sections(
                 g("Ctrl+A/E/U/K/W", "line editing (also arrows, Home/End)", &[]),
                 g("Tab / Shift-Tab / Esc", "to the program (raw attach; keys fallback)", &[]),
                 g("Locked", "Ctrl+g: only Ctrl+g intercepted, all else reserved", &[]),
+                g("kitty images", "attached pane only; outer terminal needs kitty + unicode placeholders", &[]),
             ],
         ),
         section(
@@ -12358,6 +12361,16 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     let (attach_tx, attach_rx) = std::sync::mpsc::channel::<attach::AttachEvent>();
     let mut attach_state: Option<(attach::AttachHandle, attach::VtGrid)> = None;
     let mut attach_failed: Option<(String, String)> = None;
+    // Pane kitty graphics (refs #456): outer caps probed
+    // once at TUI start; per-attachment store/parser reset
+    // on pane switch, clones deleted from the outer
+    // terminal. Uploads flush before draw, deletes after.
+    let mut outer_caps = graphics::OuterCaps::default();
+    let mut pane_graphics: Option<graphics::Graphics> = None;
+    let mut graphics_parser = graphics::StreamParser::default();
+    let mut graphics_for: Option<String> = None;
+    let mut pending_uploads: Vec<u8> = Vec::new();
+    let mut pending_deletes: Vec<u8> = Vec::new();
     // Async host requests (herdr.hc) + notify rate limiting.
     let mut host_requests = HostRequestDispatcher::new();
     // Discovered once: config is fixed for the process,
@@ -12424,6 +12437,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         .and_then(|s| s.execute(EnableMouseCapture))
         .and_then(|s| s.execute(EnableBracketedPaste))
         .map_err(|e| e.to_string())?;
+    // Probe the outer terminal for kitty graphics before
+    // the first frame (refs #456). Demo never attaches, so
+    // it never probes; `"pane_graphics": false` opts out.
+    // No kitty answer = we never answer the pane program's
+    // query either, and it falls back itself.
+    if args.cfg.pane_graphics && !args.demo {
+        outer_caps = graphics::probe_outer(&mut stdout);
+    }
     let backend = ratatui::backend::CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend).map_err(|e| e.to_string())?;
 
@@ -13359,12 +13380,89 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             // then make the attachment match selection + pane
             // size. Detach on selection change/demo/no pane;
             // resize propagates to hc + grid together.
+            // Graphics state follows the attachment (refs
+            // #456): pane switch/detach deletes our clones
+            // from the outer terminal and starts fresh, so
+            // no image ghosts into another pane. Placeholder
+            // cells live in the old grid, already discarded.
+            {
+                let current = attach_state.as_ref().map(|(h, _)| h.address.clone());
+                if current != graphics_for {
+                    if outer_caps.kitty {
+                        if let Some(g) = &pane_graphics {
+                            for id in g.placed_outer_ids() {
+                                pending_deletes
+                                    .extend(graphics::delete_bytes(id));
+                            }
+                        }
+                    }
+                    pane_graphics = current
+                        .as_ref()
+                        .map(|_| graphics::Graphics::new(outer_caps, true));
+                    graphics_parser = graphics::StreamParser::default();
+                    graphics_for = current;
+                }
+            }
             while let Ok(ev) = attach_rx.try_recv() {
                 match ev {
                     attach::AttachEvent::Data(address, bytes) => {
                         if let Some((handle, grid)) = &mut attach_state {
                             if handle.address == address {
-                                grid.process(&bytes);
+                                for seg in graphics_parser.feed(&bytes) {
+                                    match seg {
+                                        graphics::Segment::Text(t) => {
+                                            grid.process(&t)
+                                        }
+                                        graphics::Segment::Kitty(cmd) => {
+                                            if let Some(g) = &mut pane_graphics {
+                                                for ev in g.handle(
+                                                    cmd, grid.cols, grid.rows,
+                                                ) {
+                                                    match ev {
+                                                        graphics::Event::Reply(r) => {
+                                                            handle.send(r)
+                                                        }
+                                                        graphics::Event::Place(pl) => {
+                                                            // Program-emitted
+                                                            // U=1 prints its
+                                                            // own cells;
+                                                            // documented
+                                                            // unsupported
+                                                            // (refs #456).
+                                                            if !pl.program_virtual {
+                                                                if outer_caps.kitty {
+                                                                    pending_uploads.extend(
+                                                                        graphics::upload_bytes(&pl),
+                                                                    );
+                                                                }
+                                                                let (_, col) =
+                                                                    grid.cursor_pos();
+                                                                let restore =
+                                                                    grid.fg_restore_sgr();
+                                                                let cells =
+                                                                    graphics::placeholder_bytes(
+                                                                        &pl,
+                                                                        col,
+                                                                        grid.cols,
+                                                                        &restore,
+                                                                        !outer_caps.kitty,
+                                                                    );
+                                                                grid.process(&cells);
+                                                            }
+                                                        }
+                                                        graphics::Event::DeleteOuter(id) => {
+                                                            if outer_caps.kitty {
+                                                                pending_deletes.extend(
+                                                                    graphics::delete_bytes(id),
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -13446,6 +13544,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             } else {
                 0
             });
+            if !pending_uploads.is_empty() {
+                let _ = terminal.backend_mut().write_all(&pending_uploads);
+                let _ = terminal.backend_mut().flush();
+                pending_uploads.clear();
+            }
             terminal
                 .draw(|f| {
                     last_wrap = draw(
@@ -13465,6 +13568,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     last_frame = Some(f.buffer_mut().clone());
                 })
                 .map_err(|e| e.to_string())?;
+            if !pending_deletes.is_empty() {
+                let _ = terminal.backend_mut().write_all(&pending_deletes);
+                let _ = terminal.backend_mut().flush();
+                pending_deletes.clear();
+            }
             if kept_dirty {
                 kept_dirty = false;
                 let _ = args
@@ -17460,6 +17568,20 @@ report_issue_effects(&args, &snap),
                     }
                     _ => {}
                 }
+            }
+        }
+        // Delete our outer clones on the way out (refs
+        // #456); placeholder cells die with alt screen.
+        if outer_caps.kitty {
+            let mut out = std::mem::take(&mut pending_deletes);
+            if let Some(g) = &pane_graphics {
+                for id in g.placed_outer_ids() {
+                    out.extend(graphics::delete_bytes(id));
+                }
+            }
+            if !out.is_empty() {
+                let _ = terminal.backend_mut().write_all(&out);
+                let _ = terminal.backend_mut().flush();
             }
         }
         Ok(())
