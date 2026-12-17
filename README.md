@@ -742,6 +742,16 @@ direct transmission only (`t=d`, file/shared-memory
 refused), sixel/iTerm2 not yet, and programs emitting
 their own placeholder placements are unsupported this
 slice. `"pane_graphics": false` in settings opts out.
+Mod `svg(path)` / `image(path)` render as real pixels in
+kitty terminals too: `svg` is a theme-tinted icon mask
+(inherits text color), `image("chart.svg")` keeps source
+colors; layout reserves capped cells (32x6 max) either way,
+so glyph fallback (◆/▦) never jumps. Assets resolve against
+the mod root (`..`/absolute refused, missing file named),
+external SVG references and scripts never load, `<text>`
+labels need text-to-path in v1 (use mod `text()` labels),
+PNG/JPEG `image()` stays glyph for now.
+`"mod_graphics": false` opts out.
 `terminal.read` polling (screen only, about once
 a second) still feeds the sidebar/mod data, the non-selected
 split pane, and the fallback: demo mode, attach refused/

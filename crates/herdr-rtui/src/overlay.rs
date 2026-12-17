@@ -546,7 +546,22 @@ impl OverlayStack {
     /// Draw all overlays in stack order (last = top), over
     /// the panes but under the built-in help/picker. Dialog
     /// dims everything beneath it first.
-    pub fn draw(&mut self, f: &mut Frame, cfg: &Config) {
+    /// (tree, asset root) per overlay, for mod graphics
+    /// preparation (refs #465).
+    pub fn image_trees(&self) -> Vec<(&ratatui_shell::UiNode, std::path::PathBuf)> {
+        self.overlays
+            .iter()
+            .map(|o| (&o.watcher.node, o.watcher.asset_root()))
+            .collect()
+    }
+
+    pub fn draw(
+        &mut self,
+        f: &mut Frame,
+        cfg: &Config,
+        images: &crate::mod_graphics::FrameImages,
+        cell_px: (u16, u16),
+    ) {
         let area = f.area();
         if area.width < 8 || area.height < 4 {
             return;
@@ -559,7 +574,7 @@ impl OverlayStack {
             ascii: cfg.icons == crate::config::IconSet::Ascii,
             pointer: Some(self.last_pointer),
             hover_bg: hex_color(&cfg.palette.selection),
-            cell_px: ratatui_shell::FALLBACK_CELL_PX,
+            cell_px,
         };
         // Rects first (immutable pass), then draw mutably.
         let rects: Vec<Rect> = self.overlays.iter().map(|o| self.rect_for(o, area)).collect();
@@ -607,7 +622,18 @@ impl OverlayStack {
             };
             o.hitboxes.clear();
             o.watcher.refresh_asset_states();
-            ratatui_shell::render_styled(f, inner, &o.watcher.node, &mut o.hitboxes, &pane);
+            let lookup = |node: &ratatui_shell::UiNode, cap: Option<u16>| {
+                node.image_key_capped(cell_px, cap)
+                    .and_then(|k| images.ids.get(&k).copied())
+            };
+            ratatui_shell::render_styled_with_images(
+                f,
+                inner,
+                &o.watcher.node,
+                &mut o.hitboxes,
+                &pane,
+                &lookup,
+            );
         }
     }
 
@@ -788,15 +814,8 @@ pub fn measure(node: &UiNode) -> (u16, u16) {
             let t = node.text.as_deref().unwrap_or("");
             (text_w(t), t.lines().count().max(1) as u16)
         }
-        "button" => (
-            text_w(&node.button_label()) + 4,
-            node.children
-                .iter()
-                .filter(|c| c.is_image())
-                .map(|c| c.image_cells(ratatui_shell::FALLBACK_CELL_PX).1)
-                .max()
-                .unwrap_or(1),
-        ),
+        // Button one row; image child capped (refs #465).
+        "button" => (text_w(&node.button_label()) + 4, 1),
         "svg" | "image" => node.image_cells(ratatui_shell::FALLBACK_CELL_PX),
         "list" => (
             node.items.iter().map(|i| text_w(i)).max().unwrap_or(0),
@@ -1006,7 +1025,7 @@ mod tests {
         let mut term =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30))
                 .unwrap();
-        term.draw(|f| stack.draw(f, &cfg)).unwrap();
+        term.draw(|f| stack.draw(f, &cfg, &crate::mod_graphics::FrameImages::default(), ratatui_shell::FALLBACK_CELL_PX)).unwrap();
         let buf = term.backend().buffer();
         (0..buf.area.height)
             .map(|y| {

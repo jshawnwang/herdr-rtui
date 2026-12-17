@@ -690,6 +690,14 @@ kitty graphics **加** unicode placeholders（有些 kitty
 sixel/iTerm2 尚未支援，程式自己送 placeholder placement
 本 slice 不支援。settings 裡 `"pane_graphics": false`
 可關閉。
+Mod 的 `svg(path)` / `image(path)` 在 kitty 終端機也渲染
+成真像素：`svg` 是繼承文字顏色的 icon mask，
+`image("chart.svg")` 保留原色；版面一律保留上限 cells
+（最多 32x6），glyph fallback（◆/▦）不會跳版。資產以
+mod root 解析（`..`/絕對路徑拒絕、缺檔會顯示檔名），
+外部 SVG 參照與 script 永不載入，`<text>` 標籤 v1 需
+先轉 path（或用 mod `text()` 標籤），PNG/JPEG `image()`
+暫時維持 glyph。`"mod_graphics": false` 可關閉。
 `terminal.read` 輪詢（只讀畫面，約每秒一次）仍供應
 側邊欄／mod 資料、未選取的分割 pane 與 fallback：
 demo 模式、attach 被拒／不可用（狀態列會說明原因）、

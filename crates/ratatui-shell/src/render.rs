@@ -2,7 +2,7 @@
 //! Unknown node types render as a visible placeholder, never a panic:
 //! a mod written for herdr-app should degrade, not crash the client.
 
-use crate::{CanvasShape, UiNode, DEFAULT_CANVAS_HEIGHT, FALLBACK_CELL_PX};
+use crate::{CanvasShape, UiNode, DEFAULT_CANVAS_HEIGHT, DIACRITICS, FALLBACK_CELL_PX};
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::Marker;
@@ -1066,11 +1066,26 @@ fn paint_hovers(frame: &mut Frame, mut paints: Vec<HoverPaint>) {
         let rect = h.rect.intersection(bounds);
         for y in rect.y..rect.y + rect.height {
             for x in rect.x..rect.x + rect.width {
-                buf[(x, y)].set_style(h.style);
+                let cell = &mut buf[(x, y)];
+                if cell.symbol().starts_with('\u{10eeee}') {
+                    // Kitty placeholder: fg encodes the image id
+                    // (refs #465); hover may tint bg only, never fg.
+                    if let Some(bg) = h.style.bg {
+                        cell.set_bg(bg);
+                    }
+                } else {
+                    cell.set_style(h.style);
+                }
             }
         }
     }
 }
+
+/// Host lookup: outer kitty image id for an svg/image node,
+/// or None for glyph fallback (refs #465). The host rasterizes
+/// and uploads before draw; render only paints placeholder
+/// cells (fg = id) inside the reserved rect.
+pub type ImageLookup<'a> = &'a dyn Fn(&UiNode, Option<u16>) -> Option<u32>;
 
 pub fn render(frame: &mut Frame, area: Rect, node: &UiNode) {
     render_with_hitboxes(frame, area, node, &mut Vec::new());
@@ -1094,8 +1109,21 @@ pub fn render_styled(
     hitboxes: &mut Vec<Hitbox>,
     pane: &PaneStyle,
 ) {
+    render_styled_with_images(frame, area, node, hitboxes, pane, &|_, _| None);
+}
+
+/// [`render_styled`] with live mod images (refs #465).
+#[allow(clippy::too_many_arguments)]
+pub fn render_styled_with_images(
+    frame: &mut Frame,
+    area: Rect,
+    node: &UiNode,
+    hitboxes: &mut Vec<Hitbox>,
+    pane: &PaneStyle,
+    images: ImageLookup,
+) {
     let mut paints = Vec::new();
-    render_node(frame, area, node, hitboxes, pane, Flush::default(), area, Borders::NONE, 0, 1.0, &mut paints);
+    render_node(frame, area, node, hitboxes, pane, Flush::default(), area, Borders::NONE, 0, 1.0, &mut paints, images);
     merge_border_junctions(frame.buffer_mut(), area);
     paint_hovers(frame, paints);
 }
@@ -1119,6 +1147,31 @@ pub fn render_styled_in_frame(
     render_styled_in_frame_edges(frame, inner, frame_area, node, hitboxes, pane, Borders::ALL);
 }
 
+/// [`render_styled_in_frame`] with live mod images (refs #465).
+#[allow(clippy::too_many_arguments)]
+pub fn render_styled_in_frame_with_images(
+    frame: &mut Frame,
+    inner: Rect,
+    frame_area: Rect,
+    node: &UiNode,
+    hitboxes: &mut Vec<Hitbox>,
+    pane: &PaneStyle,
+    frame_borders: Borders,
+    images: ImageLookup,
+) {
+    let flush = Flush {
+        top: frame_borders.contains(Borders::TOP),
+        bottom: frame_borders.contains(Borders::BOTTOM),
+        left: frame_borders.contains(Borders::LEFT),
+        right: frame_borders.contains(Borders::RIGHT),
+    };
+    let outer_missing = (Borders::LEFT | Borders::RIGHT) - frame_borders;
+    let mut paints = Vec::new();
+    render_node(frame, inner, node, hitboxes, pane, flush, frame_area, outer_missing, 0, 1.0, &mut paints, images);
+    merge_border_junctions(frame.buffer_mut(), frame_area);
+    paint_hovers(frame, paints);
+}
+
 /// [`render_styled_in_frame`] for a frame that omits some
 /// sides (#314 borderless outer edges): bordered mod panes
 /// share only the frame sides that exist, and a mod pane
@@ -1134,17 +1187,7 @@ pub fn render_styled_in_frame_edges(
     pane: &PaneStyle,
     frame_borders: Borders,
 ) {
-    let flush = Flush {
-        top: frame_borders.contains(Borders::TOP),
-        bottom: frame_borders.contains(Borders::BOTTOM),
-        left: frame_borders.contains(Borders::LEFT),
-        right: frame_borders.contains(Borders::RIGHT),
-    };
-    let outer_missing = (Borders::LEFT | Borders::RIGHT) - frame_borders;
-    let mut paints = Vec::new();
-    render_node(frame, inner, node, hitboxes, pane, flush, frame_area, outer_missing, 0, 1.0, &mut paints);
-    merge_border_junctions(frame.buffer_mut(), frame_area);
-    paint_hovers(frame, paints);
+    render_styled_in_frame_with_images(frame, inner, frame_area, node, hitboxes, pane, frame_borders, &|_, _| None);
 }
 
 /// Border sides for a bordered node at `rect`: all sides,
@@ -1198,14 +1241,61 @@ fn apply_rounded(frame: &mut Frame, rect: Rect, borders: Borders, node: &UiNode,
 /// asset says so (`◆ chart.svg`) on the first row, extending
 /// past the reserved cols when the filename needs the room —
 /// never a silent blank. Returns the reserved rect.
+/// Paint an svg/image node in its reserved rect: kitty
+/// placeholder cells (fg = outer id, row/col diacritics) when
+/// the host uploaded it, glyph fallback otherwise (refs #465).
+/// Placeholder cells ride the ratatui diff, so scroll/overlay/
+/// dock-close clip like text; the host deletes the upload when
+/// the node leaves the tree. Returns the reserved rect.
+fn paint_image(
+    frame: &mut Frame,
+    area: Rect,
+    node: &UiNode,
+    pane: &PaneStyle,
+    style: Style,
+    images: ImageLookup,
+    max_rows: Option<u16>,
+) -> Rect {
+    if let Some(id) = images(node, max_rows) {
+        let (cols, rows) = node.image_cells_capped(pane.cell_px, max_rows);
+        let reserved = Rect {
+            x: area.x,
+            y: area.y,
+            width: cols.min(area.width),
+            height: rows.min(area.height),
+        };
+        if reserved.width == 0 || reserved.height == 0 {
+            return reserved;
+        }
+        let fg = Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8);
+        let buf = frame.buffer_mut();
+        for row in 0..reserved.height {
+            for col in 0..reserved.width {
+                let cell = &mut buf[(reserved.x + col, reserved.y + row)];
+                let mut sym = String::from("\u{10eeee}");
+                sym.push(DIACRITICS[row as usize]);
+                sym.push(DIACRITICS[col as usize]);
+                cell.set_symbol(&sym);
+                cell.set_fg(fg);
+                if let Some(bg) = style.bg {
+                    cell.set_bg(bg);
+                }
+            }
+        }
+        return reserved;
+    }
+    paint_image_fallback(frame, area, node, pane, style, max_rows)
+}
+
 fn paint_image_fallback(
     frame: &mut Frame,
     area: Rect,
     node: &UiNode,
     pane: &PaneStyle,
     style: Style,
+    max_rows: Option<u16>,
 ) -> Rect {
-    let (cols, rows) = node.image_cells(pane.cell_px);
+    let (cols, rows) = node.image_cells_capped(pane.cell_px, max_rows);
     let reserved = Rect {
         x: area.x,
         y: area.y,
@@ -1256,6 +1346,7 @@ fn render_node(
     depth: usize,
     opacity: f32,
     paints: &mut Vec<HoverPaint>,
+    images: ImageLookup,
 ) {
     let opacity = (opacity * node.opacity.unwrap_or(1.0)).clamp(0.0, 1.0);
     if let Some((px, py)) = pane.pointer {
@@ -1289,8 +1380,8 @@ fn render_node(
         return;
     }
     match node.kind.as_str() {
-        "v_flex" => flex(frame, area, node, Direction::Vertical, hitboxes, pane, flush, limit, outer_missing, depth, opacity, paints),
-        "h_flex" => flex(frame, area, node, Direction::Horizontal, hitboxes, pane, flush, limit, outer_missing, depth, opacity, paints),
+        "v_flex" => flex(frame, area, node, Direction::Vertical, hitboxes, pane, flush, limit, outer_missing, depth, opacity, paints, images),
+        "h_flex" => flex(frame, area, node, Direction::Horizontal, hitboxes, pane, flush, limit, outer_missing, depth, opacity, paints, images),
         "div" => {
             let (inner, child_flush) = if node.title.is_some() || node.padding > 0 {
                 let bordered = is_bordered(node, pane);
@@ -1333,7 +1424,7 @@ fn render_node(
                 }
                 (area, flush)
             };
-            flex(frame, inner, node, Direction::Vertical, hitboxes, pane, child_flush, limit, outer_missing, depth, opacity, paints);
+            flex(frame, inner, node, Direction::Vertical, hitboxes, pane, child_flush, limit, outer_missing, depth, opacity, paints, images);
         }
         "text" | "paragraph" => {
             frame.render_widget(
@@ -1347,7 +1438,7 @@ fn render_node(
             // Reserved rect + glyph fallback (refs #465); the
             // host paints real pixels over this rect when the
             // outer terminal supports kitty graphics.
-            paint_image_fallback(frame, area, node, pane, node_style_opacity(node, opacity));
+            paint_image(frame, area, node, pane, node_style_opacity(node, opacity), images, None);
         }
         "button" => {
             let style = node_style_opacity(node, opacity).add_modifier(Modifier::BOLD);
@@ -1402,7 +1493,7 @@ fn render_node(
                         width: right.saturating_sub(x),
                         height: rows,
                     };
-                    let reserved = paint_image_fallback(frame, sub, part, pane, style);
+                    let reserved = paint_image(frame, sub, part, pane, style, images, Some(1));
                     x = x.saturating_add(reserved.width.max(1)).min(right);
                 } else {
                     let t = part.text.clone().unwrap_or_default();
@@ -1566,14 +1657,8 @@ fn desired_height(node: &UiNode, width: u16, depth: usize, cell_px: (u16, u16)) 
         // svg/image reserve their capped rows in live and
         // fallback rendering alike (refs #465).
         "svg" | "image" => node.image_cells(cell_px).1,
-        // A button with an image child reserves the image rows.
-        "button" => node
-            .children
-            .iter()
-            .filter(|c| c.is_image())
-            .map(|c| c.image_cells(cell_px).1)
-            .max()
-            .unwrap_or(1),
+        // Button is one row; image child capped to 1 row.
+        "button" => 1,
         "textarea" => node.input_rows.unwrap_or(4).clamp(1, 20),
         "list" => {
             let n = if node.items.is_empty() { node.children.len() } else { node.items.len() };
@@ -1700,6 +1785,7 @@ fn flex(
     depth: usize,
     opacity: f32,
     paints: &mut Vec<HoverPaint>,
+    images: ImageLookup,
 ) {
     if node.children.is_empty() {
         if let Some(t) = &node.text {
@@ -1809,7 +1895,7 @@ fn flex(
         }
         chunk.width = chunk.width.min(area.x + area.width - chunk.x);
         chunk.height = chunk.height.min(area.y + area.height - chunk.y);
-        render_node(frame, chunk, child, hitboxes, pane, child_flush, limit, outer_missing, depth + 1, opacity, paints);
+        render_node(frame, chunk, child, hitboxes, pane, child_flush, limit, outer_missing, depth + 1, opacity, paints, images);
     }
 }
 
@@ -2570,6 +2656,72 @@ mod tests {
             lines[6].starts_with("below"),
             "below after 6 reserved rows: {out}"
         );
+    }
+
+    #[test]
+    fn live_image_paints_placeholder_cells_fg_is_id() {
+        // #465 slice 3: host lookup hit paints U+10EEEE +
+        // row/col diacritics over the reserved rect, fg = id.
+        let mut chart = image("chart.svg");
+        chart.px_w = Some(288);
+        chart.px_h = Some(108);
+        let tree = v_flex(vec![chart, text("below")]);
+        let mut term = Terminal::new(TestBackend::new(60, 10)).unwrap();
+        let lookup = |_: &UiNode, _: Option<u16>| Some(0x112233u32);
+        term.draw(|f| {
+            let area = f.area();
+            render_styled_with_images(
+                f,
+                area,
+                &tree,
+                &mut Vec::new(),
+                &PaneStyle::default(),
+                &lookup,
+            );
+        })
+        .unwrap();
+        let buf = term.backend().buffer();
+        let c00 = &buf[(0, 0)];
+        assert!(c00.symbol().starts_with('\u{10eeee}'), "{:?}", c00.symbol());
+        assert_eq!(c00.fg, Color::Rgb(0x11, 0x22, 0x33));
+        assert_ne!(buf[(1, 0)].symbol(), buf[(0, 0)].symbol(), "col diacritic");
+        assert_ne!(buf[(0, 1)].symbol(), buf[(0, 0)].symbol(), "row diacritic");
+        assert!(buf[(28, 5)].symbol().starts_with('\u{10eeee}'), "29x6 rect");
+        assert!(!buf[(29, 0)].symbol().starts_with('\u{10eeee}'), "clipped at cols");
+        let out = buffer_text(&term);
+        assert!(out.lines().nth(6).is_some_and(|l| l.starts_with("below")), "{out}");
+    }
+
+    #[test]
+    fn button_image_one_row_at_small_cell_px() {
+        // #465 R blocker: Rio cell_h 16 < fallback 20 made an
+        // 18px icon reserve 2 rows, label on row 2. Button
+        // image caps to 1 row; bracket+label same row.
+        let mut btn = button("");
+        let mut icon = svg("bug.svg");
+        icon.px_w = Some(18);
+        icon.px_h = Some(18);
+        assert_eq!(icon.image_cells((8, 16)), (3, 2), "uncapped");
+        assert_eq!(icon.image_cells_capped((8, 16), Some(1)), (2, 1));
+        btn.children = vec![icon, text("Report issue")];
+        let btn = btn.on_click("report");
+        assert_eq!(desired_height(&btn, 60, 0, (8, 16)), 1);
+        let tree = v_flex(vec![btn, text("below")]);
+        let pane = PaneStyle { cell_px: (8, 16), ..PaneStyle::default() };
+        let mut term = Terminal::new(TestBackend::new(60, 4)).unwrap();
+        let lookup = |_: &UiNode, cap: Option<u16>| {
+            assert_eq!(cap, Some(1));
+            Some(0x112233u32)
+        };
+        term.draw(|f| {
+            let area = f.area();
+            render_styled_with_images(f, area, &tree, &mut Vec::new(), &pane, &lookup);
+        })
+        .unwrap();
+        let out = buffer_text(&term);
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines[0].contains("Report issue"), "label row 0: {out}");
+        assert!(lines[1].starts_with("below"), "below row 1: {out}");
     }
 
     #[test]

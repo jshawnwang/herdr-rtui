@@ -47,7 +47,7 @@
 //! `sidebar_width`, `border_style`, `padding`, `show_tab_bar`,
 //! `show_status_bar`, `show_sidebar`, `auto_launch_hc`,
 //! `hc_path`, `icons`, `click_bar`, `space_color`,
-//! `space_fold`, `stack_default`, `motion`, `pane_graphics`,
+//! `space_fold`, `stack_default`, `motion`, `pane_graphics`, `mod_graphics`,
 //! `space_colors`, `hotkeys`
 //! enable/disable/remap). Unknown keys
 //! are ignored and reported, never fatal; malformed files are
@@ -1601,6 +1601,10 @@ pub struct Config {
     /// never probes the outer terminal and never answers
     /// the kitty query, so programs fall back themselves.
     pub pane_graphics: bool,
+    /// Mod svg()/image() as real pixels in kitty terminals
+    /// (rtui extension, refs #465). Default true;
+    /// `"mod_graphics": false` keeps the glyph fallback.
+    pub mod_graphics: bool,
     /// Delay before which-key shows, ms (rtui extension).
     pub which_key_delay_ms: u64,
     /// Auto-launch hc on TUI startup when no socket answers
@@ -1698,6 +1702,7 @@ impl Default for Config {
             stack_default: true,
             motion: true,
             pane_graphics: true,
+            mod_graphics: true,
             which_key_delay_ms: 800,
             auto_launch_hc: true,
             hc_path: None,
@@ -1845,7 +1850,7 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
 const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
-    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "which_key_delay_ms", "main_split", "mod_sizes",
+    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "which_key_delay_ms", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "overlay_windows", "pinned_tabs",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
@@ -3359,6 +3364,13 @@ impl Config {
                 Some(b) => self.pane_graphics = b,
                 None => self.report.errors.push(
                     "pane_graphics must be a boolean; falling back to true".into()),
+            }
+        }
+        if let Some(v) = settings.get("mod_graphics") {
+            match v.as_bool() {
+                Some(b) => self.mod_graphics = b,
+                None => self.report.errors.push(
+                    "mod_graphics must be a boolean; falling back to true".into()),
             }
         }
         if let Some(v) = settings.get("which_key_delay_ms") {

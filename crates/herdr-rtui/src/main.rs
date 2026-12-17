@@ -39,6 +39,8 @@ mod attach;
 mod config;
 // Pane kitty graphics (refs #456): placeholder renderer.
 mod graphics;
+// Mod svg()/image() rasterize + upload (refs #465).
+mod mod_graphics;
 mod hc;
 mod overlay;
 
@@ -3352,28 +3354,11 @@ fn highlight_selection(buffer: &mut ratatui::buffer::Buffer, sel: &Selection) {
     }
 }
 
-/// Minimal base64 (RFC 4648, padded) — no new dependency for
-/// one OSC 52 payload.
-fn base64_encode(data: &[u8]) -> String {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
-        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
-        out.push(TABLE[(n >> 18) as usize & 63] as char);
-        out.push(TABLE[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 { TABLE[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
-    }
-    out
-}
-
 /// OSC 52 clipboard-set escape. Terminal support varies (some
 /// terminals disable it, tmux needs `set-clipboard on`); the
 /// status bar reports the copy, Shift+drag is the fallback.
 fn osc52_copy(text: &str) -> String {
-    format!("\x1b]52;c;{}\x07", base64_encode(text.as_bytes()))
+    format!("\x1b]52;c;{}\x07", graphics::base64_encode(text.as_bytes()))
 }
 
 /// Copy the selection from the last rendered frame to the
@@ -10993,6 +10978,8 @@ fn draw(
     layout: &LayoutState,
     overlays: &mut overlay::OverlayStack,
     attach_grid: Option<&attach::VtGrid>,
+    images: &mod_graphics::FrameImages,
+    cell_px: (u16, u16),
 ) -> Option<SelectionWrap> {
     // Set when the attached grid paints its pane: the wrap
     // map selection copy needs to tell soft-wrapped rows
@@ -11139,7 +11126,7 @@ fn draw(
         ascii: cfg.icons == config::IconSet::Ascii,
         pointer: app.pointer,
         hover_bg: color(&cfg.palette.selection),
-        cell_px: ratatui_shell::FALLBACK_CELL_PX,
+        cell_px,
     };
     // Scroll indicator (refs #311): only the direction(s)
     // the wheel can still move, e.g. `machines \u{2193}` at
@@ -11218,13 +11205,21 @@ fn draw(
         main_inner = inner;
         f.render_widget(main_block, mod_area);
         if bordered && cfg.padding == 0 {
-            ratatui_shell::render_styled_in_frame_edges(f, inner, mod_area, &watcher.node, hitboxes, &pane, mod_borders);
+            let lookup = |node: &ratatui_shell::UiNode, cap: Option<u16>| {
+                node.image_key_capped(cell_px, cap)
+                    .and_then(|k| images.ids.get(&k).copied())
+            };
+            ratatui_shell::render_styled_in_frame_with_images(f, inner, mod_area, &watcher.node, hitboxes, &pane, mod_borders, &lookup);
         } else {
             let inner = inner.inner(Margin {
                 horizontal: cfg.padding.min(2),
                 vertical: 0,
             });
-            ratatui_shell::render_styled(f, inner, &watcher.node, hitboxes, &pane);
+            let lookup = |node: &ratatui_shell::UiNode, cap: Option<u16>| {
+                node.image_key_capped(cell_px, cap)
+                    .and_then(|k| images.ids.get(&k).copied())
+            };
+            ratatui_shell::render_styled_with_images(f, inner, &watcher.node, hitboxes, &pane, &lookup);
         }
     }
     // Terminal-output pane: the full main area by default,
@@ -12233,7 +12228,7 @@ fn draw(
     }
     // Mod overlays (#192) over the panes; built-in help /
     // picker still draw above them.
-    overlays.draw(f, cfg);
+    overlays.draw(f, cfg, images, cell_px);
     if which_key_visible(app, cfg, std::time::Instant::now()) {
         draw_which_key(f, cfg, app, snap, watcher);
     }
@@ -12364,7 +12359,7 @@ fn snapshot(args: &Args) -> Result<(), String> {
     watcher.refresh_asset_states();
     let mut hitboxes = Vec::new();
     terminal
-        .draw(|f| { let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, events_label(&snap, None), &args.cfg, None, &layout, &mut overlays, None); })
+        .draw(|f| { let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, events_label(&snap, None), &args.cfg, None, &layout, &mut overlays, None, &mod_graphics::FrameImages::default(), ratatui_shell::FALLBACK_CELL_PX); })
         .map_err(|e| e.to_string())?;
     let buffer = terminal.backend().buffer().clone();
     let mut out = String::new();
@@ -12753,6 +12748,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     let mut graphics_for: Option<String> = None;
     let mut pending_uploads: Vec<u8> = Vec::new();
     let mut pending_deletes: Vec<u8> = Vec::new();
+    // Mod svg()/image() pixels (refs #465): raster cache +
+    // live uploads; prepared per frame, deletes after draw.
+    let mut mod_gfx = mod_graphics::ModGraphics::new();
     // Async host requests (herdr.hc) + notify rate limiting.
     let mut host_requests = HostRequestDispatcher::new();
     // Discovered once: config is fixed for the process,
@@ -12824,7 +12822,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     // it never probes; `"pane_graphics": false` opts out.
     // No kitty answer = we never answer the pane program's
     // query either, and it falls back itself.
-    if args.cfg.pane_graphics && !args.demo {
+    if (args.cfg.pane_graphics || args.cfg.mod_graphics) && !args.demo {
         outer_caps = graphics::probe_outer(&mut stdout);
     }
     let backend = ratatui::backend::CrosstermBackend::new(stdout);
@@ -13956,6 +13954,33 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 0
             });
             watcher.refresh_asset_states();
+            // Mod images (refs #465): rasterize/upload before
+            // draw, placeholder cells in the frame, deletes
+            // for departed nodes after. Demo/snapshot/check
+            // never reach here with kitty caps (no probe).
+            let cell_px = outer_caps
+                .cell_px
+                .unwrap_or(ratatui_shell::FALLBACK_CELL_PX);
+            let frame_images = if args.cfg.mod_graphics && outer_caps.kitty && !args.demo {
+                let dock_root = watcher.asset_root();
+                let mut trees: Vec<(&ratatui_shell::UiNode, &std::path::Path)> = Vec::new();
+                if layout.mod_shown() {
+                    trees.push((&watcher.node, dock_root.as_path()));
+                }
+                let overlay_trees = overlays.image_trees();
+                for (node, root) in &overlay_trees {
+                    trees.push((node, root.as_path()));
+                }
+                let tint = match color(&args.cfg.palette.foreground) {
+                    Color::Rgb(r, g, b) => (r, g, b),
+                    _ => (200, 200, 200),
+                };
+                let frame = mod_gfx.prepare(&trees, cell_px, tint);
+                pending_uploads.extend(&frame.uploads);
+                frame
+            } else {
+                mod_graphics::FrameImages::default()
+            };
             if !pending_uploads.is_empty() {
                 let _ = terminal.backend_mut().write_all(&pending_uploads);
                 let _ = terminal.backend_mut().flush();
@@ -13976,10 +14001,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         &layout,
                         &mut overlays,
                         attach_state.as_ref().map(|(_, g)| g),
+                        &frame_images,
+                        cell_px,
                     );
                     last_frame = Some(f.buffer_mut().clone());
                 })
                 .map_err(|e| e.to_string())?;
+            pending_deletes.extend(mod_gfx.take_deletes(&frame_images));
             if !pending_deletes.is_empty() {
                 let _ = terminal.backend_mut().write_all(&pending_deletes);
                 let _ = terminal.backend_mut().flush();
@@ -18512,6 +18540,7 @@ report_issue_effects(&args, &snap),
                     out.extend(graphics::delete_bytes(id));
                 }
             }
+            out.extend(mod_gfx.delete_all());
             if !out.is_empty() {
                 let _ = terminal.backend_mut().write_all(&out);
                 let _ = terminal.backend_mut().flush();
@@ -18920,7 +18949,7 @@ mod tests {
             term.draw(|f| {
                 draw(f, &snap, &watcher, &mut hitboxes, None, &app,
                      "events: demo", cfg, None, &layout,
-                     &mut overlay::OverlayStack::default(), None);
+                     &mut overlay::OverlayStack::default(), None, &mod_graphics::FrameImages::default(), ratatui_shell::FALLBACK_CELL_PX);
             })
             .unwrap();
             let buf = term.backend().buffer();
@@ -19193,6 +19222,8 @@ mod tests {
                     &layout,
                     &mut overlay::OverlayStack::default(),
                     None,
+                    &mod_graphics::FrameImages::default(),
+                    ratatui_shell::FALLBACK_CELL_PX,
                 );
             })
             .unwrap();
@@ -19577,6 +19608,8 @@ mod tests {
                 &layout,
                 &mut overlay::OverlayStack::default(),
                 None,
+                &mod_graphics::FrameImages::default(),
+                ratatui_shell::FALLBACK_CELL_PX,
             );
         })
         .unwrap();
@@ -20001,7 +20034,7 @@ mod tests {
             Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
         let mut hitboxes = Vec::new();
         term.draw(|f| {
-            let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default(), None);
+            let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default(), None, &mod_graphics::FrameImages::default(), ratatui_shell::FALLBACK_CELL_PX);
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -20774,7 +20807,7 @@ mod tests {
             draw(
                 f, &gone, &watcher, &mut hitboxes, None, &app3,
                 "events: live", &cfg3, None, &layout,
-                &mut overlay::OverlayStack::default(), None,
+                &mut overlay::OverlayStack::default(), None, &mod_graphics::FrameImages::default(), ratatui_shell::FALLBACK_CELL_PX,
             );
         })
         .unwrap();
@@ -20826,7 +20859,7 @@ mod tests {
                 draw(
                     f, &snap, &watcher, &mut hitboxes, None, app,
                     "events: live", &cfg, None, &layout,
-                    &mut overlay::OverlayStack::default(), None,
+                    &mut overlay::OverlayStack::default(), None, &mod_graphics::FrameImages::default(), ratatui_shell::FALLBACK_CELL_PX,
                 );
             })
             .unwrap();
@@ -21024,7 +21057,7 @@ mod tests {
         let mut hitboxes = Vec::new();
         term.draw(|f| { draw(f, &snap, &watcher, &mut hitboxes, None, &app,
             "events: live", &cfg, None, &layout,
-            &mut overlay::OverlayStack::default(), None); }).unwrap();
+            &mut overlay::OverlayStack::default(), None, &mod_graphics::FrameImages::default(), ratatui_shell::FALLBACK_CELL_PX); }).unwrap();
         let buf = term.backend().buffer().clone();
         let top: String = (0..100).map(|x| buf[(x, 0)].symbol()).collect();
         let host_x = top[..top.find("1lc").unwrap()].chars().count() as u16 + 1;
@@ -22513,11 +22546,11 @@ mod tests {
     #[test]
     fn osc52_and_base64_encoding() {
         // RFC 4648 test vectors, incl. padding.
-        assert_eq!(base64_encode(b""), "");
-        assert_eq!(base64_encode(b"f"), "Zg==");
-        assert_eq!(base64_encode(b"fo"), "Zm8=");
-        assert_eq!(base64_encode(b"foo"), "Zm9v");
-        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        assert_eq!(graphics::base64_encode(b""), "");
+        assert_eq!(graphics::base64_encode(b"f"), "Zg==");
+        assert_eq!(graphics::base64_encode(b"fo"), "Zm8=");
+        assert_eq!(graphics::base64_encode(b"foo"), "Zm9v");
+        assert_eq!(graphics::base64_encode(b"foobar"), "Zm9vYmFy");
         assert_eq!(osc52_copy("foo"), "\x1b]52;c;Zm9v\x07");
         // Non-ASCII copies as UTF-8 bytes.
         assert_eq!(osc52_copy("é"), "\x1b]52;c;w6k=\x07");
@@ -22603,7 +22636,7 @@ mod tests {
         let mut hitboxes = Vec::new();
         let cfg = config::Config::default();
         term.draw(|f| {
-            let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default(), None);
+            let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default(), None, &mod_graphics::FrameImages::default(), ratatui_shell::FALLBACK_CELL_PX);
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -22664,7 +22697,7 @@ mod tests {
                 Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
             let mut hitboxes = Vec::new();
             term.draw(|f| {
-                let _ = draw(f, &snap, &watcher, &mut hitboxes, None, app, "events: demo", cfg, None, layout, &mut overlay::OverlayStack::default(), None);
+                let _ = draw(f, &snap, &watcher, &mut hitboxes, None, app, "events: demo", cfg, None, layout, &mut overlay::OverlayStack::default(), None, &mod_graphics::FrameImages::default(), ratatui_shell::FALLBACK_CELL_PX);
             })
             .unwrap();
             let buf = term.backend().buffer();
@@ -23358,7 +23391,7 @@ mod tests {
         let mut hitboxes = Vec::new();
         term.draw(|f| { let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app,
             "events: demo", &cfg, None, &layout,
-            &mut overlay::OverlayStack::default(), None); }).unwrap();
+            &mut overlay::OverlayStack::default(), None, &mod_graphics::FrameImages::default(), ratatui_shell::FALLBACK_CELL_PX); }).unwrap();
         let buf = term.backend().buffer();
         let text = (0..buf.area.height).map(|y| (0..buf.area.width)
             .map(|x| buf[(x, y)].symbol()).collect::<String>())
@@ -23613,7 +23646,7 @@ mod tests {
             Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         let mut hitboxes = Vec::new();
         term.draw(|f| {
-            let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default(), None);
+            let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &LayoutState::from_cfg(&cfg), &mut overlay::OverlayStack::default(), None, &mod_graphics::FrameImages::default(), ratatui_shell::FALLBACK_CELL_PX);
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -23751,6 +23784,8 @@ mod tests {
                     &layout,
                     &mut overlay::OverlayStack::default(),
                     None,
+                    &mod_graphics::FrameImages::default(),
+                    ratatui_shell::FALLBACK_CELL_PX,
                 );
             })
             .unwrap();
@@ -23864,6 +23899,8 @@ mod tests {
                         &layout,
                         &mut overlay::OverlayStack::default(),
                         None,
+                        &mod_graphics::FrameImages::default(),
+                        ratatui_shell::FALLBACK_CELL_PX,
                     );
                 })
                 .unwrap();
@@ -24253,7 +24290,7 @@ mod tests {
             let app = App::default();
             let layout = LayoutState::from_cfg(cfg);
             term.draw(|f| {
-                let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", cfg, None, &layout, &mut overlay::OverlayStack::default(), None);
+                let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", cfg, None, &layout, &mut overlay::OverlayStack::default(), None, &mod_graphics::FrameImages::default(), ratatui_shell::FALLBACK_CELL_PX);
             })
             .unwrap();
             let buf = term.backend().buffer();
@@ -24394,7 +24431,7 @@ mod tests {
             let app = App::default();
             let layout = LayoutState::from_cfg(cfg);
             term.draw(|f| {
-                let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", cfg, None, &layout, &mut overlay::OverlayStack::default(), None);
+                let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", cfg, None, &layout, &mut overlay::OverlayStack::default(), None, &mod_graphics::FrameImages::default(), ratatui_shell::FALLBACK_CELL_PX);
             })
             .unwrap();
             term.backend().buffer().clone()
@@ -24761,7 +24798,7 @@ mod tests {
                     Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
                 let mut hitboxes = Vec::new();
                 term.draw(|f| {
-                    let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &layout, &mut overlay::OverlayStack::default(), None);
+                    let _ = draw(f, &snap, &watcher, &mut hitboxes, None, &app, "events: demo", &cfg, None, &layout, &mut overlay::OverlayStack::default(), None, &mod_graphics::FrameImages::default(), ratatui_shell::FALLBACK_CELL_PX);
                 })
                 .unwrap();
                 let buf = term.backend().buffer();
