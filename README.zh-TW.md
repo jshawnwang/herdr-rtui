@@ -613,8 +613,17 @@ space——其列隱藏、數量仍顯示、裡面有 pane 需要你時標記變
 上可捲動過長的清單（標題顯示 `↑`/`↓`）；settings.json 的
 `"space_fold": "accordion"` 只保持目前 space 展開（預設
 `"manual"`；摺疊狀態只限本次 session，不保存）。
+Alt 方向鍵依層級切換：`Alt+↓`/`Alt+↑` 循環 stacked pane、
+`Alt+→`/`Alt+←` 循環 tab（pin 到 main）、
+`Alt+PgDn`/`Alt+PgUp` 跨 machine 循環 space（狀態列標明
+`machine·space`）。沒有可切換的對象——stack 關閉或只有
+1 個 pane、1 個 tab、1 個 space——按鍵原樣送到程式，
+shell 的 word-jump 等功能照常。八個都是 keys.json 可
+remap/disable 的 action（`stack.next/prev`、`tab.next/prev`、
+`space.next/prev`、`blocked.next/prev`）。
 當 pane 被 blocked（需要你）時，狀態列上方會出現一列指出它
-（`! 1 needs you: codex — Alt+↓ next`）；`Alt+↓`/`Alt+↑` 在
+（`! 1 needs you: codex — Alt+Shift+↓ next ↑ prev · click`）；
+`Alt+Shift+↓`/`Alt+Shift+↑` 在
 blocked pane 之間循環（只在有人 blocked 時攔截，否則按鍵照常
 送到程式），點擊該列跳到下一個，pane 只在該列顯示時縮小一列。
 空的或 unreachable 狀態同樣有一列下一步提示；平靜且正常時不佔
