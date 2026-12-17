@@ -215,6 +215,14 @@ DIAGNOSTICS:
                     --no-auto-launch); exit 0 when hc ends
                     up live, 1 when not. Paste the output
                     into a bug report (review paths first)
+  (in TUI)          prefix+Shift+d (or the menu) toggles a
+                    temporary DBG overlay: hc/events state,
+                    socket (~ masked), last event/action,
+                    reloads/timers, measured draws/s +
+                    frame ms, version, term/pane size.
+                    Session-only; "debug_overlay": true in
+                    settings starts it on. Esc/click-outside
+                    closes. Separate from --debug above
   --check           no TTY: config report (applied/recognized/
                     unknown keys, bindings, mods), hc connected
                     vs demo + reason, terminals/machines, mod
@@ -233,7 +241,7 @@ DIAGNOSTICS:
 KEYS: (#163) start in Pane; Pane Tab/Esc belong to the
 program, plain Tab cycles in Sidebar/Mod only, prefix+Tab/
 hjkl/Esc/Enter move focus, Ctrl+g locked toggle, j/k select
-in Sidebar, typing + Enter submits a line, prefix+q quits;
+in Sidebar, typing + Enter submits a line, prefix+q quits, prefix+Shift+d DBG overlay;
 plain q does not. Prefix (default Ctrl+B, must be a
 ctrl/alt/cmd chord) is configurable; essential prefix
 keys always work (hotkeys/remap cannot trap you);
@@ -1587,6 +1595,8 @@ enum ChromeKind {
     /// focuses the owning mod.
     ModBadge,
     ReportIssue,
+    /// Menu-only: DBG overlay toggle (refs #470).
+    DebugOverlay,
     /// Menu-only (refs #301: quit is never a bar symbol).
     Quit,
 }
@@ -1610,6 +1620,48 @@ struct ModBadge {
     owner: BadgeOwner,
     mod_name: String,
     hotkey: Option<String>,
+}
+
+/// DBG overlay state (refs #470): session-only, zero
+/// cells while closed. Counters are measured, never
+/// faked: reconnects count feed drops, last event is
+/// the last `Changed` type + when, frame ms is an EMA
+/// of real `terminal.draw` time, draws/s counts real
+/// draws in the last second (event-driven loop, so an
+/// idle TUI honestly reads low, never a fake 60).
+#[derive(Debug, Default)]
+struct DebugState {
+    open: bool,
+    reconnects: u64,
+    last_event: Option<(String, std::time::Instant)>,
+    frame_ms: Option<f32>,
+    draws: std::collections::VecDeque<std::time::Instant>,
+    /// Last drawn panel rect, for click-outside.
+    rect: std::cell::Cell<Option<ratatui::layout::Rect>>,
+}
+
+impl DebugState {
+    fn note_draw(&mut self, started: std::time::Instant, dur: Duration) {
+        let ms = dur.as_secs_f32() * 1000.0;
+        self.frame_ms = Some(match self.frame_ms {
+            Some(prev) => prev * 0.8 + ms * 0.2,
+            None => ms,
+        });
+        self.draws.push_back(started);
+        while self
+            .draws
+            .front()
+            .is_some_and(|t| started.duration_since(*t) > Duration::from_secs(1))
+        {
+            self.draws.pop_front();
+        }
+    }
+    fn draws_per_sec(&self, now: std::time::Instant) -> usize {
+        self.draws
+            .iter()
+            .filter(|t| now.duration_since(**t) <= Duration::from_secs(1))
+            .count()
+    }
 }
 
 #[derive(Debug)]
@@ -1741,6 +1793,8 @@ struct App {
     /// space within the window starts the rename instead
     /// of toggling the fold back.
     last_space_click: Option<(SpaceId, std::time::Instant)>,
+    /// DBG overlay (refs #470), session-only.
+    debug: DebugState,
 }
 
 impl Default for App {
@@ -1781,6 +1835,7 @@ impl Default for App {
             locked: false,
             space_rename: None,
             last_space_click: None,
+            debug: DebugState::default(),
         }
     }
 }
@@ -9382,6 +9437,7 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         ChromeKind::Help => "?",
         // Coloured letter, not a rare glyph (refs #301).
         ChromeKind::Refresh => "r",
+        ChromeKind::DebugOverlay => "D",
         ChromeKind::Cm
         | ChromeKind::ModBadge
         | ChromeKind::ReportIssue
@@ -9945,6 +10001,16 @@ fn menu_items(
         ),
         ("refresh".into(), format!("{prefix} r"), ChromeKind::Refresh, true),
         ("help".into(), format!("{prefix} ?"), ChromeKind::Help, true),
+        (
+            if app.debug.open {
+                "hide debug overlay".into()
+            } else {
+                "debug overlay".into()
+            },
+            format!("{prefix} Shift+d"),
+            ChromeKind::DebugOverlay,
+            true,
+        ),
         ("report issue".into(), "".into(), ChromeKind::ReportIssue, true),
         ("quit".into(), format!("{prefix} q"), ChromeKind::Quit, true),
     ];
@@ -10611,6 +10677,16 @@ fn help_sections(
                 g("Shift+l", "switch layout (next; session only)", &[
                     e("prefix+shift+l", "Shift+l", "switch layout (next; session only)", "layout_switch"),
                 ]),
+                g(
+                    "Shift+d",
+                    "debug overlay DBG (Esc/click-outside closes)",
+                    &[e(
+                        "prefix+shift+d",
+                        "Shift+d",
+                        "debug overlay toggle",
+                        "debug_overlay",
+                    )],
+                ),
             ],
         ),
         section(
@@ -10720,6 +10796,7 @@ fn help_lines(
 /// (effective bindings) — remapped/disabled keys are honest.
 fn which_key_visible(app: &App, cfg: &config::Config, now: std::time::Instant) -> bool {
     cfg.which_key && app.prefix_pending && app.picker.is_none() && app.help.is_none()
+        && !app.debug.open
         && app.prefix_since.is_some_and(|t| {
             now.duration_since(t) >= Duration::from_millis(cfg.which_key_delay_ms)
         })
@@ -10963,6 +11040,318 @@ fn pane_inner(
         width: area.width.saturating_sub(left + right),
         height: area.height.saturating_sub(top + bottom),
     }
+}
+
+/// Mask the home directory as `~` (refs #470):
+/// screenshot-safe socket paths. Only a whole path
+/// component match masks; `/home/other` under home
+/// `/home/o` never becomes `~ther`.
+fn mask_home(path: &Path, home: Option<&Path>) -> String {
+    if let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) {
+        if let Ok(rest) = path.strip_prefix(home) {
+            if rest.as_os_str().is_empty() {
+                return "~".into();
+            }
+            return format!("~/{}", rest.display());
+        }
+    }
+    path.display().to_string()
+}
+
+/// Middle-ellipsize a socket path to `width` cells,
+/// keeping head + tail (the file name matters most).
+/// The only field allowed to ellipsize (refs #470);
+/// every other field drops whole or wraps.
+fn ellipsize_middle(text: &str, width: usize, ascii: bool) -> String {
+    if display_width(text) <= width {
+        return text.to_string();
+    }
+    let mark = if ascii { "..." } else { "\u{2026}" };
+    if width <= display_width(mark) + 2 {
+        return ellipsize(text, width);
+    }
+    let budget = width - display_width(mark);
+    let head_w = budget / 3;
+    let tail_w = budget - head_w;
+    let mut head = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        if used + char_width(c) > head_w {
+            break;
+        }
+        used += char_width(c);
+        head.push(c);
+    }
+    let mut tail: Vec<char> = Vec::new();
+    let mut used = 0;
+    for c in text.chars().rev() {
+        if used + char_width(c) > tail_w {
+            break;
+        }
+        used += char_width(c);
+        tail.push(c);
+    }
+    tail.reverse();
+    format!("{head}{mark}{}", tail.into_iter().collect::<String>())
+}
+
+/// Panel width by terminal width (refs #470): narrows
+/// at 80/60 cols; low-priority fps/ver rows drop first
+/// (see `debug_rows`), never overflow/truncation.
+fn debug_panel_width(term_width: u16) -> u16 {
+    let want = if term_width >= 100 {
+        38
+    } else if term_width >= 80 {
+        34
+    } else {
+        30
+    };
+    want.min(term_width.saturating_sub(2)).max(20)
+}
+
+fn debug_panel_rect(frame: ratatui::layout::Rect, rows: usize) -> ratatui::layout::Rect {
+    let width = debug_panel_width(frame.width);
+    let height = ((rows + 2) as u16).min(frame.height.saturating_sub(1)).max(3);
+    ratatui::layout::Rect {
+        x: frame.x + frame.width.saturating_sub(width + 1),
+        y: frame.y + 1,
+        width,
+        height,
+    }
+}
+
+/// Fields for the DBG panel, pre-formatted by the
+/// caller from live state (refs #470).
+struct DebugFields {
+    hc: String,
+    sock: String,
+    ev: String,
+    last: String,
+    reloads: u64,
+    timers: usize,
+    act: String,
+    fps: String,
+    ver: String,
+    size: String,
+    size_compact: String,
+}
+
+/// Build DBG rows fitting `inner_w` cells exactly:
+/// fps/ver drop first when narrow, socket
+/// middle-ellipsizes, long act wraps to a
+/// continuation row — no mid-phrase truncation.
+fn debug_rows(f: &DebugFields, inner_w: usize, icons: config::IconSet) -> Vec<String> {
+    let ascii = icons == config::IconSet::Ascii;
+    let sep = if ascii { " | " } else { " \u{b7} " };
+    let label = |name: &str, value: &str| format!(" {name:<5}{value}");
+    // Value budget after " label" (6 cells).
+    let budget = inner_w.saturating_sub(6);
+    let mut rows = vec![
+        label("hc", &f.hc),
+        label("sock", &ellipsize_middle(&f.sock, budget, ascii)),
+        label("ev", &f.ev),
+        label("last", &f.last),
+        if ascii {
+            format!(" reload:{} | timers {}", f.reloads, f.timers)
+        } else {
+            format!(" \u{21bb} {} reloads{sep}\u{23f1} {} timers", f.reloads, f.timers)
+        },
+    ];
+    // act: wrap whole words, continuation indented.
+    let mut line = label("act", "");
+    for word in f.act.split_whitespace() {
+        let cand = if line.trim_end().ends_with("act") || line == "      " {
+            format!("{line}{word}")
+        } else {
+            format!("{line} {word}")
+        };
+        if display_width(&cand) <= inner_w {
+            line = cand;
+        } else {
+            rows.push(line);
+            line = format!("      {word}");
+            if display_width(&line) > inner_w {
+                // One over-long word (a path): middle-
+                // ellipsize like the socket, never jam.
+                line = format!(
+                    "      {}",
+                    ellipsize_middle(word, budget, ascii)
+                );
+            }
+        }
+    }
+    rows.push(line);
+    if inner_w >= 32 {
+        rows.push(label("fps", &f.fps));
+        rows.push(label("ver", &f.ver));
+        rows.push(label("size", &f.size));
+    } else {
+        rows.push(label("size", &f.size_compact));
+    }
+    let _ = sep;
+    rows
+}
+
+fn debug_age(at: std::time::Instant, now: std::time::Instant) -> String {
+    let secs = now.duration_since(at).as_secs();
+    if secs < 60 {
+        format!("{secs}s ago")
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else {
+        format!("{}h ago", secs / 3600)
+    }
+}
+
+/// DBG overlay panel (refs #470), top-right over the
+/// pane. Drawn only while open: normal mode is zero
+/// extra cells, no chip, no status-bar change.
+#[allow(clippy::too_many_arguments)]
+fn draw_debug(
+    f: &mut Frame,
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    watcher: &ModWatcher,
+    events_label: &str,
+    last_action: Option<&str>,
+    layout: &LayoutState,
+) {
+    if !app.debug.open {
+        app.debug.rect.set(None);
+        return;
+    }
+    let area = f.area();
+    if area.width < 24 || area.height < 6 {
+        return;
+    }
+    let ascii = cfg.icons == config::IconSet::Ascii;
+    let sep = if ascii { " | " } else { " \u{b7} " };
+    let now = std::time::Instant::now();
+    let machine = snap
+        .terminals
+        .get(app.selected)
+        .map(|t| terminal_machine_id(snap, t))
+        .unwrap_or_else(|| "local".into());
+    let hc = if snap.live && snap.stale {
+        format!("live{sep}stale feed")
+    } else if snap.live {
+        format!("live{sep}{machine}")
+    } else if snap.hc_missing {
+        format!("no hc{sep}demo")
+    } else {
+        "demo".into()
+    };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let sock = match &snap.socket {
+        Some(p) => mask_home(p, home.as_deref()),
+        None if snap.hc_missing => "none: start hc".into(),
+        None => "none (--demo)".into(),
+    };
+    let ev_state = events_label
+        .strip_prefix("events: ")
+        .unwrap_or(events_label)
+        .split(" (")
+        .next()
+        .unwrap_or("?")
+        .trim_end_matches('\u{2026}');
+    let ev = if display_width(ev_state) > 12 {
+        format!("{ev_state}{sep}recon {}", app.debug.reconnects)
+    } else {
+        format!("{ev_state}{sep}reconnects {}", app.debug.reconnects)
+    };
+    let last = match &app.debug.last_event {
+        Some((kind, at)) => format!("{kind}{sep}{}", debug_age(*at, now)),
+        None => "none yet".into(),
+    };
+    let act = last_action
+        .map(|a| {
+            a.split(" \u{2014} ")
+                .next()
+                .unwrap_or(a)
+                .trim()
+                .to_string()
+        })
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| "none yet".into());
+    let fps = match app.debug.frame_ms {
+        Some(ms) => format!(
+            "{} draws/s{sep}frame {ms:.1}ms",
+            app.debug.draws_per_sec(now)
+        ),
+        None => "no frame yet".into(),
+    };
+    let pane = selected_pane_inner(area, cfg, layout, app, snap);
+    let (pw, ph) = pane.map(|r| (r.width, r.height)).unwrap_or((0, 0));
+    let times = if ascii { "x" } else { "\u{d7}" };
+    let fields = DebugFields {
+        hc,
+        sock,
+        ev,
+        last,
+        reloads: watcher.reloads,
+        timers: watcher.timer_count(),
+        act,
+        fps,
+        ver: VERSION.into(),
+        size: format!(
+            "term {}{times}{}{sep}pane {pw}{times}{ph}",
+            area.width, area.height
+        ),
+        size_compact: format!(
+            "{}{times}{}{sep}pane {pw}{times}{ph}",
+            area.width, area.height
+        ),
+    };
+    let width = debug_panel_width(area.width);
+    let inner_w = width.saturating_sub(2) as usize;
+    let rows = debug_rows(&fields, inner_w, cfg.icons);
+    let rect = debug_panel_rect(area, rows.len());
+    let accent = color(&cfg.palette.accent);
+    let lines: Vec<Line> = rows
+        .iter()
+        .map(|r| {
+            // Label dim, value foreground.
+            let (head, tail) = if r.len() > 6 {
+                r.split_at(6)
+            } else {
+                (r.as_str(), "")
+            };
+            Line::from(vec![
+                Span::styled(
+                    head.to_string(),
+                    Style::default().fg(color(&cfg.palette.dim)),
+                ),
+                Span::styled(
+                    tail.to_string(),
+                    Style::default().fg(color(&cfg.palette.foreground)),
+                ),
+            ])
+        })
+        .collect();
+    let mut block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(accent))
+        .title(" DBG ")
+        .title(Line::from(" Esc ").right_aligned())
+        .title_bottom(format!(
+            " {} Shift+d toggle{}Esc ",
+            prefix_short_label(&cfg.prefix),
+            sep
+        ))
+        .style(
+            Style::default()
+                .fg(color(&cfg.palette.foreground))
+                .bg(color(&cfg.palette.chrome)),
+        );
+    if ascii {
+        block = block.border_type(ratatui::widgets::BorderType::Plain);
+    } else if let Some(bt) = cfg.border_style.border_type() {
+        block = block.border_type(bt);
+    }
+    app.debug.rect.set(Some(rect));
+    f.render_widget(Clear, rect);
+    f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
 fn draw(
@@ -12223,6 +12612,7 @@ fn draw(
     // ≡ menu (refs #301) above panes/bars, below
     // help/picker (mutually exclusive in practice).
     draw_menu(f, cfg, app, snap, layout);
+    draw_debug(f, cfg, app, snap, watcher, events_label, last_action, layout);
     if let Some(sel) = selection.filter(|s| s.is_drag()) {
         highlight_selection(f.buffer_mut(), sel);
     }
@@ -12258,6 +12648,7 @@ fn snapshot(args: &Args) -> Result<(), String> {
     app.restore_pins(&args.cfg);
     app.apply_space_fold_cfg(&args.cfg, &snap);
     app.apply_stack_cfg(&args.cfg);
+    app.debug.open = args.cfg.debug_overlay;
     let layout = args.initial_layout();
     app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown());
     refresh_output(&mut snap, app.selected);
@@ -12634,6 +13025,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     app.clamp(snap.terminals.len());
     app.apply_space_fold_cfg(&args.cfg, &snap);
     app.apply_stack_cfg(&args.cfg);
+    app.debug.open = args.cfg.debug_overlay;
     let mut layout = args.initial_layout();
     app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown());
     refresh_output(&mut snap, app.selected);
@@ -13357,6 +13749,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         app.menu = None;
                         pending_actions.push_back(config::Action::Help);
                     }
+                    ChromeKind::DebugOverlay => {
+                        app.menu = None;
+                        pending_actions
+                            .push_back(config::Action::DebugToggle);
+                    }
                     ChromeKind::Refresh => pending_actions
                         .push_back(config::Action::Refresh),
                     ChromeKind::ReportIssue => pending_actions
@@ -13762,8 +14159,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         snap.stale = false;
                         feed_state = Some("events: live".into());
                     }
-                    hc::LiveEvent::Changed(_) => events_changed = true,
+                    hc::LiveEvent::Changed(kind) => {
+                        app.debug.last_event =
+                            Some((kind, std::time::Instant::now()));
+                        events_changed = true;
+                    }
                     hc::LiveEvent::Disconnected(e) => {
+                        app.debug.reconnects =
+                            app.debug.reconnects.saturating_add(1);
                         snap.stale = true;
                         feed_state =
                             Some(format!("events: reconnecting ({e})"));
@@ -13986,6 +14389,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 let _ = terminal.backend_mut().flush();
                 pending_uploads.clear();
             }
+            let draw_started = std::time::Instant::now();
             terminal
                 .draw(|f| {
                     last_wrap = draw(
@@ -14007,6 +14411,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     last_frame = Some(f.buffer_mut().clone());
                 })
                 .map_err(|e| e.to_string())?;
+            app.debug.note_draw(draw_started, draw_started.elapsed());
             pending_deletes.extend(mod_gfx.take_deletes(&frame_images));
             if !pending_deletes.is_empty() {
                 let _ = terminal.backend_mut().write_all(&pending_deletes);
@@ -14487,6 +14892,67 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 }
                                 continue;
                             }
+                        }
+                        // DBG overlay is modal while open
+                        // (refs #470): keys are captured so
+                        // nothing reaches the pane program;
+                        // Esc closes, the prefix entry +
+                        // the toggle chord (remap honoured)
+                        // closes, every other key is
+                        // swallowed. Closed = zero capture,
+                        // plain typing never stolen.
+                        if app.debug.open
+                            && !(key.code == KeyCode::F(13)
+                                && !pending_actions.is_empty())
+                        {
+                            if app.prefix_pending {
+                                app.prefix_pending = false;
+                                app.prefix_since = None;
+                                if let Some(mut chord) = chord_for_key(&key) {
+                                    chord.prefix = true;
+                                    let (mod_bindings, _) =
+                                        if layout.mod_dock == ModDock::Hidden {
+                                            (std::collections::BTreeMap::new(), Vec::new())
+                                        } else {
+                                            args.cfg.resolve_mod_hotkeys(&watcher.hotkeys)
+                                        };
+                                    let loaded_mod = mod_short_name(&watcher.path);
+                                    let action = args
+                                        .cfg
+                                        .lookup_binding(
+                                            &chord,
+                                            app.focused(),
+                                            Some(loaded_mod.as_str()),
+                                            args.cfg.layout_name.as_deref(),
+                                        )
+                                        .or_else(|| {
+                                            config::builtin_prefix_action(
+                                                &chord,
+                                                args.cfg.hotkeys_enabled,
+                                                &args.cfg.hotkey_remap,
+                                            )
+                                        })
+                                        .or_else(|| mod_bindings.get(&chord).cloned());
+                                    if action == Some(config::Action::DebugToggle) {
+                                        app.debug.open = false;
+                                        last_action =
+                                            Some("debug overlay off".into());
+                                    }
+                                }
+                            } else if chord_for_key(&key).as_ref()
+                                == Some(&args.cfg.prefix)
+                            {
+                                app.prefix_pending = true;
+                                app.prefix_since =
+                                    Some(std::time::Instant::now());
+                            } else if key.code == KeyCode::Esc
+                                && key.modifiers.is_empty()
+                            {
+                                app.debug.open = false;
+                                last_action =
+                                    Some("debug overlay off".into());
+                            }
+                            continue;
                         }
                         // Overlay Input field (#413): a focused
                         // field in the top overlay owns plain
@@ -15148,6 +15614,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     });
                                 }
                                 config::Action::Help => {
+                                    app.debug.open = false;
                                     // #152: toggle the shortcut
                                     // overlay. Built at open time
                                     // so the configured prefix and
@@ -15195,6 +15662,20 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     refresh_split_output(&mut snap, &app);
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
+                                config::Action::DebugToggle => {
+                                    // DBG overlay (refs #470):
+                                    // session-only toggle.
+                                    app.debug.open = !app.debug.open;
+                                    app.menu = None;
+                                    last_action = Some(if app.debug.open {
+                                        format!(
+                                            "debug overlay on \u{2014} Esc / {} Shift+d closes",
+                                            prefix_label(&args.cfg.prefix)
+                                        )
+                                    } else {
+                                        "debug overlay off".into()
+                                    });
+                                }
                                 config::Action::PinToggle => {
                                     // Pin slice 2: pin/unpin
                                     // selected pane as a tab,
@@ -15209,6 +15690,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::Menu => {
+                                    app.debug.open = false;
                                     // ≡ menu (refs #301):
                                     // prefix+= toggles it,
                                     // same as clicking ≡ / CM.
@@ -15268,6 +15750,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     ));
                                 }
                                 config::Action::ModPicker => {
+                                    app.debug.open = false;
                                     if app.picker.is_some() {
                                         app.picker = None;
                                         last_action = Some(
@@ -16301,6 +16784,7 @@ report_issue_effects(&args, &snap),
                                         "tab.next" => pending_actions.push_back(config::Action::TabNext),
                                         "tab.prev" => pending_actions.push_back(config::Action::TabPrev),
                                         "stack.next" => pending_actions.push_back(config::Action::StackNext),
+                                        "debug.toggle" | "debug_overlay" => pending_actions.push_back(config::Action::DebugToggle),
                                         "stack.prev" => pending_actions.push_back(config::Action::StackPrev),
                                         "blocked.next" => pending_actions.push_back(config::Action::BlockedNext),
                                         "machine.next" => pending_actions.push_back(config::Action::MachineNext),
@@ -17729,6 +18213,34 @@ report_issue_effects(&args, &snap),
                             _ => {}
                         }
                     }
+                    // DBG overlay mouse (refs #470):
+                    // click outside closes, click inside
+                    // is consumed; nothing reaches panes.
+                    Event::Mouse(mouse) if app.debug.open => {
+                        if matches!(
+                            mouse.kind,
+                            MouseEventKind::Down(MouseButton::Left)
+                        ) {
+                            let frame = last_frame
+                                .as_ref()
+                                .map(|b| b.area)
+                                .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                            let rect = app
+                                .debug
+                                .rect
+                                .get()
+                                .unwrap_or_else(|| debug_panel_rect(frame, 9));
+                            let inside = mouse.column >= rect.x
+                                && mouse.column < rect.x + rect.width
+                                && mouse.row >= rect.y
+                                && mouse.row < rect.y + rect.height;
+                            if !inside {
+                                app.debug.open = false;
+                                last_action =
+                                    Some("debug overlay off".into());
+                            }
+                        }
+                    }
                     // M1 chrome mouse (refs #301): symbols
                     // win over attach forwarding, separator
                     // resize, and selection — a pane-header
@@ -18442,7 +18954,7 @@ report_issue_effects(&args, &snap),
                         _ => {}
                     },
                     // Paste never lands under the help overlay.
-                    Event::Paste(_) if app.help.is_some() || app.picker.is_some() || app.menu.is_some() || app.locked || (overlays.top_modal().is_some() && overlays.top_input().is_none()) => {}
+                    Event::Paste(_) if app.help.is_some() || app.picker.is_some() || app.menu.is_some() || app.debug.open || app.locked || (overlays.top_modal().is_some() && overlays.top_input().is_none()) => {}
                     Event::Paste(text) => {
                         // Bracketed paste (#84): text, never
                         // keys — no submit/focus/selection
@@ -19763,6 +20275,187 @@ mod tests {
         let tab_row = items.iter().find(|(l, _, _, _)| l == "new tab").unwrap();
         assert!(tab_row.3 && tab_row.1.contains(" c"), "{tab_row:?}");
     }
+    #[test]
+    fn debug_overlay_rows_widths_ascii_and_masking() {
+        // #470: rows fit 60/80/100 inner widths, fps/ver
+        // drop first at 60, ascii has no unicode glyphs,
+        // socket home-masks + middle-ellipsizes.
+        assert_eq!(
+            mask_home(
+                Path::new("/home/u/.local/state/herdr-core/default/default.sock"),
+                Some(Path::new("/home/u"))
+            ),
+            "~/.local/state/herdr-core/default/default.sock"
+        );
+        assert_eq!(
+            mask_home(Path::new("/home/other/x.sock"), Some(Path::new("/home/o"))),
+            "/home/other/x.sock",
+            "component match only"
+        );
+        assert_eq!(mask_home(Path::new("/run/x.sock"), None), "/run/x.sock");
+        let fields = DebugFields {
+            hc: "live \u{b7} local".into(),
+            sock: "~/.local/state/herdr-core/default/default.sock".into(),
+            ev: "live \u{b7} reconnects 0".into(),
+            last: "status \u{b7} 2s ago".into(),
+            reloads: 0,
+            timers: 3,
+            act: "split_vertical".into(),
+            fps: "12 draws/s \u{b7} frame 4.2ms".into(),
+            ver: "0.2.11-pr470".into(),
+            size: "term 100\u{d7}24 \u{b7} pane 80\u{d7}20".into(),
+            size_compact: "60\u{d7}24 \u{b7} pane 40\u{d7}20".into(),
+        };
+        for (term_w, inner) in [(100u16, 36usize), (80, 32), (60, 28)] {
+            assert_eq!(debug_panel_width(term_w) as usize - 2, inner);
+            let rows = debug_rows(&fields, inner, config::IconSet::Unicode);
+            for r in &rows {
+                assert!(
+                    display_width(r) <= inner,
+                    "{term_w}: row overflow {r:?} > {inner}"
+                );
+            }
+            let text = rows.join("\n");
+            assert!(text.contains("hc") && text.contains("live"), "{text}");
+            assert!(text.contains("default.sock"), "sock tail kept: {text}");
+            assert!(!text.contains("/home/"), "home masked: {text}");
+            if term_w >= 80 {
+                assert!(text.contains("\n fps") && text.contains("\n ver"), "{text}");
+            } else {
+                assert!(!text.contains("fps"), "60 drops fps: {text}");
+                assert!(!text.contains("\n ver"), "60 drops ver: {text}");
+                assert!(text.contains("size"), "{text}");
+            }
+        }
+        // Ascii: no unicode separators/glyphs in rows.
+        let ascii_fields = DebugFields {
+            hc: "live | local".into(),
+            ev: "live | reconnects 0".into(),
+            last: "none yet".into(),
+            fps: "12 draws/s | frame 4.2ms".into(),
+            size: "term 100x24 | pane 80x20".into(),
+            size_compact: "60x24 | pane 40x20".into(),
+            ..DebugFields {
+                hc: String::new(),
+                sock: fields.sock.clone(),
+                ev: String::new(),
+                last: String::new(),
+                reloads: 0,
+                timers: 3,
+                act: "split_vertical".into(),
+                fps: String::new(),
+                ver: "0.2.11".into(),
+                size: String::new(),
+                size_compact: String::new(),
+            }
+        };
+        let rows = debug_rows(&ascii_fields, 36, config::IconSet::Ascii);
+        let text = rows.join("\n");
+        assert!(text.is_ascii(), "ascii rows pure ascii: {text}");
+        assert!(text.contains("reload:0") && text.contains("timers 3"), "{text}");
+        // Long act wraps whole words, never truncates.
+        let mut long = DebugFields {
+            act: "debug overlay on and then some more words here".into(),
+            ..fields
+        };
+        long.sock = "none: start hc".into();
+        let rows = debug_rows(&long, 28, config::IconSet::Unicode);
+        assert!(rows.iter().all(|r| display_width(r) <= 28), "{rows:?}");
+        assert!(rows.join(" ").contains("more words") && rows.join(" ").contains("here"), "{rows:?}");
+        // Frame stats: measured EMA + draws in last second.
+        let mut st = DebugState::default();
+        let t0 = std::time::Instant::now();
+        st.note_draw(t0, Duration::from_millis(4));
+        st.note_draw(t0, Duration::from_millis(6));
+        assert!(st.frame_ms.unwrap() > 4.0 && st.frame_ms.unwrap() < 6.0);
+        assert_eq!(st.draws_per_sec(t0), 2);
+        assert_eq!(st.draws_per_sec(t0 + Duration::from_secs(2)), 0);
+    }
+
+    #[test]
+    fn debug_overlay_frame_menu_help() {
+        // #470 drawn frame at 60/80/100: panel present
+        // only while open, zero cells closed; menu row +
+        // help/which-key name the toggle.
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let mod_path = std::env::temp_dir().join(format!(
+            "herdr-rtui-debug-frame-test-{}.js",
+            std::process::id()
+        ));
+        std::fs::write(&mod_path, r#"export default {"type":"text","text":"hi"};"#)
+            .unwrap();
+        let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let frame = |open: bool, width: u16, cfg: &config::Config| -> String {
+            let mut term =
+                Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+            let mut hitboxes = Vec::new();
+            let mut app = App::default();
+            app.debug.open = open;
+            term.draw(|f| {
+                draw(f, &snap, &watcher, &mut hitboxes, Some("split_vertical"),
+                     &app, "events: demo", cfg, None, &layout,
+                     &mut overlay::OverlayStack::default(), None,
+                     &mod_graphics::FrameImages::default(),
+                     ratatui_shell::FALLBACK_CELL_PX);
+            })
+            .unwrap();
+            let buf = term.backend().buffer();
+            (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        for width in [60u16, 80, 100] {
+            let closed = frame(false, width, &cfg);
+            assert!(!closed.contains("DBG"), "{width} closed zero cells");
+            let open = frame(true, width, &cfg);
+            assert!(open.contains("DBG"), "{width} panel: {open}");
+            assert!(open.contains("demo"), "{width} honest demo: {open}");
+            assert!(open.contains("none (--demo)"), "{width} sock: {open}");
+            assert!(open.contains("Esc"), "{width} close hint: {open}");
+            assert!(open.contains("Shift+d"), "{width} toggle hint: {open}");
+            if width >= 80 {
+                assert!(open.contains("draws/s") || open.contains("no frame yet"),
+                        "{width} fps measured: {open}");
+                assert!(open.contains(VERSION), "{width} ver: {open}");
+            } else {
+                assert!(!open.contains("draws/s"), "60 drops fps: {open}");
+            }
+        }
+        // Ascii frame: plain border, no rounded corners in panel.
+        let ascii = config::Config {
+            icons: config::IconSet::Ascii,
+            ..cfg.clone()
+        };
+        let open = frame(true, 100, &ascii);
+        assert!(open.contains("DBG") && open.contains("reload:"),
+                "ascii panel: {open}");
+        // Menu row + help/which-key discoverable.
+        let app = App::default();
+        let items = menu_items(&cfg, &app, &snap, &layout);
+        let row = items
+            .iter()
+            .find(|(_, _, k, _)| *k == ChromeKind::DebugOverlay)
+            .expect("debug menu row");
+        assert_eq!(row.0, "debug overlay");
+        assert!(row.1.contains("Shift+d") && row.3, "{row:?}");
+        let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
+        assert!(help.contains("Shift+d") && help.contains("debug overlay"),
+                "help names toggle");
+        let wk = which_key_entries(&cfg, &std::collections::BTreeMap::new());
+        assert!(wk.iter().any(|r| r[0] == "Shift+d"),
+                "which-key names toggle: {wk:?}");
+        // Panel rect: click-outside geometry is inside frame.
+        let rect = debug_panel_rect(ratatui::layout::Rect::new(0, 0, 60, 24), 8);
+        assert!(rect.x + rect.width <= 60 && rect.y + rect.height <= 24);
+    }
+
     #[test]
     fn compact_status_and_glyph_brand() {
         // Brand: glyph-only while tabs exist (3 cells, tabs

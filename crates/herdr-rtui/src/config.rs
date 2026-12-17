@@ -48,6 +48,7 @@
 //! `show_status_bar`, `show_sidebar`, `auto_launch_hc`,
 //! `hc_path`, `icons`, `click_bar`, `space_color`,
 //! `space_fold`, `stack_default`, `motion`, `pane_graphics`, `mod_graphics`,
+//! `debug_overlay`,
 //! `space_colors`, `hotkeys`
 //! enable/disable/remap). Unknown keys
 //! are ignored and reported, never fatal; malformed files are
@@ -219,6 +220,10 @@ pub enum Action {
     /// view-only stack over the tab's existing split tree.
     /// `prefix+s` stays legacy settings, never claimed here.
     StackToggle,
+    /// Debug overlay toggle (prefix+shift+d, refs #470):
+    /// temporary DBG panel; session-only, separate from
+    /// the `--debug` hc-discovery trace.
+    DebugToggle,
     /// Pin/unpin selected pane as a pinned tab
     /// (slice 2, prefix+shift+p; tab = pin).
     PinToggle,
@@ -444,6 +449,7 @@ impl Action {
             Action::Menu => "menu".into(),
             Action::ZoomToggle => "zoom_toggle".into(),
             Action::StackToggle => "stack_toggle".into(),
+            Action::DebugToggle => "debug_overlay".into(),
             Action::PinToggle => "pin_toggle".into(),
             Action::Redraw => "redraw".into(),
             Action::LayoutSwitch(None) => "layout_switch".into(),
@@ -517,6 +523,7 @@ pub fn action_for_command(cmd: &str) -> Action {
         "menu" | "app.menu" => Action::Menu,
         "zoom_toggle" | "zoom.toggle" => Action::ZoomToggle,
         "stack_toggle" | "stack.toggle" => Action::StackToggle,
+        "debug_overlay" | "debug.toggle" | "debug_overlay.toggle" => Action::DebugToggle,
         "pin_toggle" | "pin.toggle" => Action::PinToggle,
         "redraw" => Action::Redraw,
         // Upstream `layout.switch` (#194): no arg cycles,
@@ -684,7 +691,7 @@ pub const CORE_PREFIX_SPECS: &[&str] = &[
     "prefix+-", "prefix+shift+r", "prefix+m",
     "prefix+shift+l", "prefix+z", "prefix+shift+s",
     "prefix+r", "prefix+ctrl+r", "prefix+shift+p",
-    "prefix+=",
+    "prefix+=", "prefix+shift+d",
 ];
 
 /// Settings remap/disable value for a chord, accepting every
@@ -784,6 +791,9 @@ pub fn builtin_prefix_action(
         // existing split tree; prefix+s (unshifted) stays
         // legacy settings and is never claimed here.
         "s" if chord.shift => Some(Action::StackToggle),
+        // #470: prefix+shift+d toggles the DBG overlay;
+        // plain prefix+d stays unclaimed for the program.
+        "d" if chord.shift => Some(Action::DebugToggle),
         // Pin slice 2: prefix+P pins/unpins the
         // selected pane as a tab (prefix+p released, #459).
         "p" if chord.shift => Some(Action::PinToggle),
@@ -1605,6 +1615,12 @@ pub struct Config {
     /// (rtui extension, refs #465). Default true;
     /// `"mod_graphics": false` keeps the glyph fallback.
     pub mod_graphics: bool,
+    /// Debug overlay starts open (rtui extension, refs
+    /// #470). Default false: session-only toggle
+    /// (`prefix+Shift+d` / menu), zero cells when closed.
+    /// `"debug_overlay": true` starts it on. Separate
+    /// from the `--debug` hc-discovery trace.
+    pub debug_overlay: bool,
     /// Delay before which-key shows, ms (rtui extension).
     pub which_key_delay_ms: u64,
     /// Auto-launch hc on TUI startup when no socket answers
@@ -1703,6 +1719,7 @@ impl Default for Config {
             motion: true,
             pane_graphics: true,
             mod_graphics: true,
+            debug_overlay: false,
             which_key_delay_ms: 800,
             auto_launch_hc: true,
             hc_path: None,
@@ -1850,7 +1867,7 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
 const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
-    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "which_key_delay_ms", "main_split", "mod_sizes",
+    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "debug_overlay", "which_key_delay_ms", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "overlay_windows", "pinned_tabs",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
@@ -3373,6 +3390,13 @@ impl Config {
                     "mod_graphics must be a boolean; falling back to true".into()),
             }
         }
+        if let Some(v) = settings.get("debug_overlay") {
+            match v.as_bool() {
+                Some(b) => self.debug_overlay = b,
+                None => self.report.errors.push(
+                    "debug_overlay must be a boolean; falling back to false".into()),
+            }
+        }
         if let Some(v) = settings.get("which_key_delay_ms") {
             match v.as_u64().filter(|d| *d <= 5000) {
                 Some(d) => self.which_key_delay_ms = d,
@@ -4208,7 +4232,7 @@ impl Config {
             self.layout_name.as_deref().unwrap_or("-")
         );
         let _ = writeln!(out, 
-            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} click_bar {} space_fold {} stack_default {} motion {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
+            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} click_bar {} space_fold {} stack_default {} motion {} debug_overlay {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
             self.border_style.name(),
             self.padding,
             self.show_tab_bar,
@@ -4219,6 +4243,7 @@ impl Config {
             self.space_fold.name(),
             self.stack_default,
             self.motion,
+            self.debug_overlay,
             if self.space_color { "auto" } else { "off" },
             self.sidebar_width,
             self.main_split,
@@ -4621,6 +4646,56 @@ mod tests {
         let cfg = Config::load(&over);
         assert_eq!(cfg.icons, IconSet::Unicode);
         assert!(cfg.report.errors.iter().any(|e| e.contains("icons")));
+    }
+
+    #[test]
+    fn debug_overlay_config_and_chord() {
+        // #470: off by default, settings starts it on,
+        // prefix+shift+d toggles, remap/disable honoured.
+        assert!(!Config::default().debug_overlay);
+        let app = tmp("dbgoverlay-app");
+        let rtui = tmp("dbgoverlay-rtui");
+        write(&rtui.join("settings.json"), r#"{"debug_overlay":true}"#);
+        let over = Overrides {
+            app_home: Some(app.clone()),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        };
+        let cfg = Config::load(&over);
+        assert!(cfg.debug_overlay);
+        assert!(!cfg.report.unknown.contains(&"debug_overlay".to_string()));
+        assert!(cfg.report_text().contains("debug_overlay true"));
+        write(&rtui.join("settings.json"), r#"{"debug_overlay":"on"}"#);
+        let cfg = Config::load(&over);
+        assert!(!cfg.debug_overlay);
+        assert!(cfg.report.errors.iter().any(|e| e.contains("debug_overlay")));
+        // Chord + action names.
+        let none = std::collections::BTreeMap::new();
+        assert_eq!(
+            builtin_prefix_action(&parse_chord("prefix+shift+d").unwrap(), true, &none),
+            Some(Action::DebugToggle)
+        );
+        assert_eq!(
+            builtin_prefix_action(&parse_chord("prefix+d").unwrap(), true, &none),
+            None,
+            "plain prefix+d stays unclaimed"
+        );
+        assert_eq!(Action::DebugToggle.name(), "debug_overlay");
+        assert_eq!(action_for_command("debug_overlay"), Action::DebugToggle);
+        assert_eq!(action_for_command("debug.toggle"), Action::DebugToggle);
+        // Remap away + disable.
+        let mut remap = std::collections::BTreeMap::new();
+        remap.insert("prefix+shift+d".to_string(), "refresh".to_string());
+        assert_eq!(
+            builtin_prefix_action(&parse_chord("prefix+shift+d").unwrap(), true, &remap),
+            Some(Action::Refresh)
+        );
+        remap.insert("prefix+shift+d".to_string(), String::new());
+        assert_eq!(
+            builtin_prefix_action(&parse_chord("prefix+shift+d").unwrap(), true, &remap),
+            None
+        );
+        assert!(CORE_PREFIX_SPECS.contains(&"prefix+shift+d"));
     }
 
     #[test]
