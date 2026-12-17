@@ -43,6 +43,7 @@ mod graphics;
 mod mod_graphics;
 mod hc;
 mod overlay;
+mod sharing;
 
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -228,6 +229,9 @@ DIAGNOSTICS:
                     vs demo + reason, terminals/machines, mod
                     tree; exit 0 ok, 1 error
   --snapshot        no TTY: render one 100x30 frame as plain text
+  --join <invite>   start in guest view of a shared pane
+                    (hc-share://… LAN or hc-share-local://…;
+                    in-app: ≡ menu → join shared pane)
   --report-issue    print markdown diagnostics + a prefilled
                     GitHub issue URL and exit (no terminal
                     contents/secrets; in-app guide:
@@ -305,6 +309,8 @@ struct Args {
     debug: bool,
     snapshot: bool,
     report_issue: bool,
+    /// --join <invite>: start in guest view (refs #472).
+    join_invite: Option<String>,
     install_mod: Option<PathBuf>,
     list_mods: bool,
     force: bool,
@@ -583,6 +589,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         debug: false,
         snapshot: false,
         report_issue: false,
+        join_invite: None,
         install_mod: None,
         list_mods: false,
         force: false,
@@ -622,6 +629,9 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--force" => a.force = true,
             "--dry-run" => a.dry_run = true,
             "--demo" => a.demo = true,
+            "--join" => {
+                a.join_invite = Some(it.next().ok_or("--join needs a share invite")?);
+            }
             "--mod" => {
                 a.mod_path = Some(PathBuf::from(it.next().ok_or("--mod needs a path")?));
             }
@@ -1599,6 +1609,12 @@ enum ChromeKind {
     DebugOverlay,
     /// Menu-only (refs #301: quit is never a bar symbol).
     Quit,
+    /// Share this pane (refs #472).
+    SharePane(usize),
+    /// Join a shared pane by invite (menu row).
+    JoinShare,
+    /// Live shares list/revoke/extend (menu row).
+    SharesList,
 }
 
 /// Which mod session owns the status-bar badge (#355).
@@ -1795,6 +1811,8 @@ struct App {
     last_space_click: Option<(SpaceId, std::time::Instant)>,
     /// DBG overlay (refs #470), session-only.
     debug: DebugState,
+    /// Sharing host/guest UI (refs #472), session-only.
+    sharing: sharing::State,
 }
 
 impl Default for App {
@@ -1836,6 +1854,7 @@ impl Default for App {
             space_rename: None,
             last_space_click: None,
             debug: DebugState::default(),
+            sharing: sharing::State::default(),
         }
     }
 }
@@ -9442,6 +9461,9 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         | ChromeKind::ModBadge
         | ChromeKind::ReportIssue
         | ChromeKind::Quit => "",
+        ChromeKind::SharePane(_) | ChromeKind::JoinShare | ChromeKind::SharesList => {
+            if ascii { "S" } else { "\u{2197}" }
+        }
     }
 }
 
@@ -10011,6 +10033,19 @@ fn menu_items(
             ChromeKind::DebugOverlay,
             true,
         ),
+        (
+            "share pane".into(),
+            if snap.live { "menu".into() } else { "needs live hc".into() },
+            ChromeKind::SharePane(sel),
+            snap.live,
+        ),
+        ("join shared pane".into(), "menu".into(), ChromeKind::JoinShare, true),
+        (
+            format!("shares ({})", app.sharing.shares.len()),
+            "menu".into(),
+            ChromeKind::SharesList,
+            snap.live,
+        ),
         ("report issue".into(), "".into(), ChromeKind::ReportIssue, true),
         ("quit".into(), format!("{prefix} q"), ChromeKind::Quit, true),
     ];
@@ -10093,6 +10128,270 @@ fn stamp_chrome(
             f.buffer_mut()
                 .set_stringn(t.x, t.y, &t.glyph, t.w as usize, style);
         }
+    }
+}
+
+/// Sharing (refs #472): poll host shares + presence, guest
+/// pane text. Called each loop tick; internally cadenced.
+fn sharing_poll(app: &mut App, snap: &hc::Snapshot) {
+    if let Some(guest) = &mut app.sharing.guest {
+        guest.poll(false);
+    }
+    // Host pointer publish (opt-in, refs #472): latest
+    // mouse position, coalesced; core clamps to the grid.
+    if snap.live
+        && app.sharing.host_pointer
+        && app.sharing.guest.is_none()
+        && app.sharing.host_pointer_due()
+    {
+        if let (Some((x, y)), Some(share)) =
+            (app.pointer, app.sharing.shares.first().cloned())
+        {
+            let _ = sharing_rpc(
+                snap,
+                "share.pointer",
+                serde_json::json!({"share": share.id, "kind": "move", "x": x, "y": y}),
+            );
+        }
+    }
+    if !snap.live || !app.sharing.due_poll() {
+        return;
+    }
+    app.sharing.mark_poll();
+    let Some(socket) = snap.socket.clone() else { return };
+    if let Ok(result) = hc::rpc_call(&socket, "share.list", serde_json::json!({}), 800) {
+        if let Some(list) = result.get("shares").and_then(serde_json::Value::as_array) {
+            app.sharing.shares =
+                list.iter().filter_map(sharing::ShareInfo::from_json).collect();
+        }
+    }
+    if let Ok(sub) = hc::rpc_call(&socket, "events.subscribe", serde_json::json!({}), 800) {
+        if let Some(list) = sub.get("presence").and_then(serde_json::Value::as_array) {
+            app.sharing.presence =
+                list.iter().filter_map(sharing::Presence::from_json).collect();
+        }
+    }
+}
+
+fn sharing_rpc(
+    snap: &hc::Snapshot,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let socket = snap
+        .socket
+        .clone()
+        .ok_or("sharing needs live hc — demo has no share endpoint")?;
+    hc::rpc_call(&socket, method, params, 3000)
+}
+
+/// Create the share from the dialog; on success the dialog
+/// becomes the one-time invite + QR view.
+fn sharing_create(app: &mut App, snap: &hc::Snapshot) -> String {
+    let Some(sharing::Dialog::Create { terminal, mode, ttl_secs, lan, label, .. }) =
+        app.sharing.dialog.clone()
+    else {
+        return "share: no dialog".into();
+    };
+    let params = serde_json::json!({
+        "terminal": terminal, "mode": mode, "ttl_seconds": ttl_secs,
+        "label": label, "lan": lan,
+    });
+    match sharing_rpc(snap, "share.create", params) {
+        Ok(result) => {
+            let share = result
+                .get("share")
+                .and_then(sharing::ShareInfo::from_json);
+            let token = result
+                .get("token")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let invite = result
+                .get("invite")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+                .or_else(|| {
+                    share.as_ref().map(|s| {
+                        sharing::local_invite(&s.id, &s.endpoint, &token)
+                    })
+                })
+                .unwrap_or_default();
+            let summary = share
+                .as_ref()
+                .map(|s| {
+                    format!(
+                        "sharing {} · {} · {}",
+                        s.terminal,
+                        s.mode,
+                        sharing::fmt_remaining(s.remaining_ms)
+                    )
+                })
+                .unwrap_or_else(|| "sharing".into());
+            app.sharing.dialog = Some(sharing::Dialog::Created {
+                qr: sharing::qr_lines(&invite),
+                invite,
+                summary: summary.clone(),
+            });
+            app.sharing.mark_poll();
+            summary
+        }
+        Err(e) => {
+            if let Some(sharing::Dialog::Create { error, .. }) = &mut app.sharing.dialog {
+                *error = Some(e.clone());
+            }
+            format!("share failed: {e}")
+        }
+    }
+}
+
+fn sharing_dialog_rect(
+    frame: ratatui::layout::Rect,
+    rows: usize,
+    widest: usize,
+) -> ratatui::layout::Rect {
+    let width = ((widest + 4) as u16)
+        .min(frame.width.saturating_sub(2))
+        .max(20.min(frame.width));
+    let height = ((rows + 2) as u16)
+        .min(frame.height.saturating_sub(2))
+        .max(3);
+    ratatui::layout::Rect {
+        x: frame.x + frame.width.saturating_sub(width) / 2,
+        y: frame.y + frame.height.saturating_sub(height) / 2,
+        width,
+        height,
+    }
+}
+
+/// Share dialog overlay (refs #472): centred, compact,
+/// ellipsized whole at 60 cols, no outer-screen borders
+/// beyond the dialog's own frame.
+fn draw_sharing_dialog(f: &mut Frame, cfg: &config::Config, app: &App) {
+    let Some(dialog) = &app.sharing.dialog else { return };
+    let rows = dialog.rows(&app.sharing);
+    let widest = rows.iter().map(|r| display_width(r)).max().unwrap_or(20);
+    let rect = sharing_dialog_rect(f.area(), rows.len(), widest);
+    if rect.width < 12 || rect.height < 3 {
+        return;
+    }
+    let accent = color(&cfg.palette.accent);
+    let field = match dialog {
+        sharing::Dialog::Create { field, .. } => Some(*field),
+        sharing::Dialog::List { sel, .. } => Some(sel + 1),
+        _ => None,
+    };
+    let lines: Vec<Line> = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let style = if field == Some(i) {
+                Style::default()
+                    .fg(accent)
+                    .bg(color(&cfg.palette.selection))
+                    .add_modifier(Modifier::BOLD)
+            } else if row.starts_with('!') {
+                status_style(StatusKind::Error, cfg)
+            } else {
+                Style::default().fg(color(&cfg.palette.foreground))
+            };
+            Line::from(Span::styled(
+                ellipsize(row, rect.width.saturating_sub(2) as usize),
+                style,
+            ))
+        })
+        .collect();
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(accent))
+        .style(Style::default().bg(color(&cfg.palette.background)))
+        .title(" share ");
+    f.render_widget(Clear, rect);
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// Guest view (refs #472): banner + letterboxed host grid +
+/// presence, over the output area. Typing goes nowhere —
+/// the banner says so; Esc leaves.
+fn draw_guest(f: &mut Frame, cfg: &config::Config, app: &App, area: ratatui::layout::Rect) {
+    let Some(guest) = &app.sharing.guest else { return };
+    if area.width < 10 || area.height < 3 {
+        return;
+    }
+    let ascii = cfg.icons == config::IconSet::Ascii;
+    let bg = Style::default().bg(color(&cfg.palette.background));
+    f.render_widget(Clear, area);
+    let banner = match &guest.error {
+        Some(e) => format!("share ended: {e} · Esc leave"),
+        None => guest.banner(ascii),
+    };
+    f.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            ellipsize(&banner, area.width as usize),
+            Style::default()
+                .fg(color(&cfg.palette.accent))
+                .bg(color(&cfg.palette.selection))
+                .add_modifier(Modifier::BOLD),
+        )))
+        .style(bg),
+        ratatui::layout::Rect { height: 1, ..area },
+    );
+    let body = ratatui::layout::Rect {
+        y: area.y + 1,
+        height: area.height - 1,
+        ..area
+    };
+    let grid = sharing::letterbox(body, guest.cols, guest.rows);
+    let lines: Vec<Line> = guest
+        .lines
+        .iter()
+        .take(grid.height as usize)
+        .map(|l| Line::from(ellipsize(l, grid.width as usize)))
+        .collect();
+    f.render_widget(Paragraph::new(lines).style(bg), grid);
+    stamp_presence(f, &guest.presence, grid);
+}
+
+/// Coloured cursor + label / ping / highlight cells.
+fn stamp_presence(
+    f: &mut Frame,
+    presence: &[sharing::Presence],
+    grid: ratatui::layout::Rect,
+) {
+    for p in presence.iter().filter(|p| p.fresh()) {
+        let style = Style::default()
+            .fg(ratatui::style::Color::Black)
+            .bg(sharing::presence_color(&p.color))
+            .add_modifier(Modifier::BOLD);
+        if p.kind == "highlight" {
+            if let (Some(x2), Some(y2)) = (p.x2, p.y2) {
+                for y in p.y.min(y2)..=p.y.max(y2) {
+                    for x in p.x.min(x2)..=p.x.max(x2) {
+                        stamp_cell(f, grid, x, y, " ", style);
+                    }
+                }
+            }
+        }
+        let glyph = if p.kind == "ping" { "◎" } else { "▸" };
+        stamp_cell(f, grid, p.x, p.y, glyph, style);
+        // Label right of cursor, clipped to the grid.
+        let label: String = p.label.chars().take(8).collect();
+        for (i, ch) in label.chars().enumerate() {
+            stamp_cell(f, grid, p.x + 1 + i as u16, p.y, &ch.to_string(), style);
+        }
+    }
+}
+
+fn stamp_cell(
+    f: &mut Frame,
+    grid: ratatui::layout::Rect,
+    x: u16,
+    y: u16,
+    glyph: &str,
+    style: Style,
+) {
+    if x < grid.width && y < grid.height {
+        f.buffer_mut().set_stringn(grid.x + x, grid.y + y, glyph, 1, style);
     }
 }
 
@@ -11772,6 +12071,11 @@ fn draw(
             } else {
                 String::new()
             };
+            // Sharing state in header (refs #472).
+            let share_suffix = term
+                .and_then(|t| app.sharing.share_for(&t.address))
+                .map(|share| format!(" {}", share.header(cfg.icons == config::IconSet::Ascii)))
+                .unwrap_or_default();
             let pin_down_label;
             let label = match (term, app.pin_unavailable(snap)) {
                 (None, Some(pin)) => {
@@ -11792,7 +12096,8 @@ fn draw(
             let suffix_w = kind.map_or(0, |_| 2)
                 + display_width(demo_suffix)
                 + display_width(&read_suffix)
-                + display_width(&scroll_suffix);
+                + display_width(&scroll_suffix)
+                + display_width(&share_suffix);
             // Reserve the top-right chrome icons (refs
             // #301/#351: stack | - maximize ×, compact drops
             // maximize) so title/status never run under them.
@@ -11892,6 +12197,12 @@ fn draw(
                     status_style(StatusKind::Error, cfg),
                 ));
             }
+            if !share_suffix.is_empty() {
+                title_spans.push(Span::styled(
+                    share_suffix,
+                    Style::default().fg(color(&cfg.palette.accent)).add_modifier(Modifier::BOLD),
+                ));
+            }
             if !scroll_suffix.is_empty() {
                 title_spans.push(Span::styled(
                     scroll_suffix,
@@ -11933,6 +12244,14 @@ fn draw(
                         color(&cfg.palette.foreground),
                         color(&cfg.palette.background),
                     );
+                    // Guest presence over the shared pane (refs #472).
+                    if let Some(t) = term {
+                        let here: Vec<sharing::Presence> = app.sharing.presence.iter()
+                            .filter(|p| p.terminal == t.address).cloned().collect();
+                        if !here.is_empty() {
+                            stamp_presence(f, &here, inner);
+                        }
+                    }
                     if app.focused() && !mod_input_focused {
                         if let Some((cx, cy)) = grid.cursor(inner) {
                             f.set_cursor_position((cx, cy));
@@ -12611,7 +12930,9 @@ fn draw(
     }
     // ≡ menu (refs #301) above panes/bars, below
     // help/picker (mutually exclusive in practice).
+    draw_guest(f, cfg, app, pane_area);
     draw_menu(f, cfg, app, snap, layout);
+    draw_sharing_dialog(f, cfg, app);
     draw_debug(f, cfg, app, snap, watcher, events_label, last_action, layout);
     if let Some(sel) = selection.filter(|s| s.is_drag()) {
         highlight_selection(f.buffer_mut(), sel);
@@ -13026,6 +13347,18 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     app.apply_space_fold_cfg(&args.cfg, &snap);
     app.apply_stack_cfg(&args.cfg);
     app.debug.open = args.cfg.debug_overlay;
+    app.sharing.host_pointer = args.cfg.share_host_pointer;
+    if let Some(invite) = &args.join_invite {
+        match sharing::parse_invite(invite).and_then(|inv| sharing::GuestSession::join(&inv)) {
+            Ok(guest) => app.sharing.guest = Some(guest),
+            Err(e) => {
+                app.sharing.dialog = Some(sharing::Dialog::Join {
+                    invite: invite.clone(),
+                    error: Some(e),
+                });
+            }
+        }
+    }
     let mut layout = args.initial_layout();
     app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown());
     refresh_output(&mut snap, app.selected);
@@ -13761,6 +14094,35 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     ChromeKind::Quit => {
                         pending_actions.push_back(config::Action::Quit)
                     }
+                    ChromeKind::SharePane(i) => {
+                        app.menu = None;
+                        app.selected = i;
+                        if let Some(t) = snap.terminals.get(i) {
+                            app.sharing.dialog =
+                                Some(sharing::Dialog::create(t.address.clone()));
+                            last_action = Some(
+                                "share: j/k field, h/l change, Enter create, Esc cancel".into(),
+                            );
+                        }
+                    }
+                    ChromeKind::JoinShare => {
+                        app.menu = None;
+                        app.sharing.dialog = Some(sharing::Dialog::Join {
+                            invite: String::new(),
+                            error: None,
+                        });
+                        last_action =
+                            Some("join: paste invite, Enter join, Esc cancel".into());
+                    }
+                    ChromeKind::SharesList => {
+                        app.menu = None;
+                        app.sharing.dialog =
+                            Some(sharing::Dialog::List { sel: 0, error: None });
+                        last_action = Some(
+                            "shares: j/k, x revoke, e extend 1h, p host pointer, Esc close"
+                                .into(),
+                        );
+                    }
                     ChromeKind::ModBadge => {
                         app.menu = None;
                         if let Some(badge) = app.badge.clone() {
@@ -14389,6 +14751,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 let _ = terminal.backend_mut().flush();
                 pending_uploads.clear();
             }
+            sharing_poll(&mut app, &snap);
             let draw_started = std::time::Instant::now();
             terminal
                 .draw(|f| {
@@ -14630,6 +14993,250 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 app.focus_pane = FocusPane::Pane;
                             }
                             watcher.set_data(herdr_data(&snap, &app, &args));
+                            continue;
+                        }
+                        // Sharing dialog modal (refs #472).
+                        if app.sharing.dialog.is_some() {
+                            match key.code {
+                                KeyCode::Esc => {
+                                    app.sharing.dialog = None;
+                                    last_action = Some("share dialog closed".into());
+                                }
+                                KeyCode::Enter => match app.sharing.dialog.clone() {
+                                    Some(sharing::Dialog::Create { .. }) => {
+                                        last_action = Some(sharing_create(&mut app, &snap));
+                                    }
+                                    Some(sharing::Dialog::Join { invite, .. }) => {
+                                        match sharing::parse_invite(&invite)
+                                            .and_then(|inv| sharing::GuestSession::join(&inv))
+                                        {
+                                            Ok(guest) => {
+                                                last_action = Some(format!(
+                                                    "joined {} \u{b7} {} \u{b7} Esc leave",
+                                                    guest.terminal, guest.mode
+                                                ));
+                                                app.sharing.guest = Some(guest);
+                                                app.sharing.dialog = None;
+                                            }
+                                            Err(e) => {
+                                                if let Some(sharing::Dialog::Join {
+                                                    error, ..
+                                                }) = &mut app.sharing.dialog
+                                                {
+                                                    *error = Some(e.clone());
+                                                }
+                                                last_action =
+                                                    Some(format!("join failed: {e}"));
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                },
+                                KeyCode::Down | KeyCode::Tab => match &mut app.sharing.dialog {
+                                    Some(sharing::Dialog::Create { field, .. }) => {
+                                        *field = (*field + 1).min(4)
+                                    }
+                                    Some(sharing::Dialog::List { sel, .. }) => {
+                                        *sel = (*sel + 1)
+                                            .min(app.sharing.shares.len().saturating_sub(1))
+                                    }
+                                    _ => {}
+                                },
+                                KeyCode::Up | KeyCode::BackTab => match &mut app.sharing.dialog {
+                                    Some(sharing::Dialog::Create { field, .. }) => {
+                                        *field = field.saturating_sub(1)
+                                    }
+                                    Some(sharing::Dialog::List { sel, .. }) => {
+                                        *sel = sel.saturating_sub(1)
+                                    }
+                                    _ => {}
+                                },
+                                KeyCode::Left | KeyCode::Right => {
+                                    let dir = if key.code == KeyCode::Right { 1i64 } else { -1 };
+                                    if let Some(sharing::Dialog::Create {
+                                        mode, ttl_secs, lan, field, ..
+                                    }) = &mut app.sharing.dialog
+                                    {
+                                        match field {
+                                            1 => {
+                                                *mode = if *mode == "view" {
+                                                    "pointer".into()
+                                                } else {
+                                                    "view".into()
+                                                }
+                                            }
+                                            2 => {
+                                                let opts = [900u64, 3600, 28800];
+                                                let at = opts.iter()
+                                                    .position(|o| o == ttl_secs)
+                                                    .unwrap_or(1) as i64;
+                                                *ttl_secs =
+                                                    opts[(at + dir).clamp(0, 2) as usize];
+                                            }
+                                            3 => *lan = !*lan,
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                                KeyCode::Backspace => match &mut app.sharing.dialog {
+                                    Some(sharing::Dialog::Create { label, field: 4, .. }) => {
+                                        label.pop();
+                                    }
+                                    Some(sharing::Dialog::Join { invite, .. }) => {
+                                        invite.pop();
+                                    }
+                                    _ => {}
+                                },
+                                KeyCode::Char(c)
+                                    if !key.modifiers.contains(KeyModifiers::CONTROL) =>
+                                {
+                                    match app.sharing.dialog.clone() {
+                                        Some(sharing::Dialog::Created { invite, .. })
+                                            if c == 'c' =>
+                                        {
+                                            let backend = terminal.backend_mut();
+                                            let _ = backend
+                                                .write_all(osc52_copy(&invite).as_bytes());
+                                            let _ = backend.flush();
+                                            last_action = Some(
+                                                "invite copied (OSC 52) \u{2014} secret, send privately"
+                                                    .into(),
+                                            );
+                                        }
+                                        Some(sharing::Dialog::List { sel, .. }) => match c {
+                                            'j' => {
+                                                if let Some(sharing::Dialog::List {
+                                                    sel, ..
+                                                }) = &mut app.sharing.dialog
+                                                {
+                                                    *sel = (*sel + 1).min(
+                                                        app.sharing.shares.len()
+                                                            .saturating_sub(1),
+                                                    );
+                                                }
+                                            }
+                                            'k' => {
+                                                if let Some(sharing::Dialog::List {
+                                                    sel, ..
+                                                }) = &mut app.sharing.dialog
+                                                {
+                                                    *sel = sel.saturating_sub(1);
+                                                }
+                                            }
+                                            'p' => {
+                                                app.sharing.host_pointer =
+                                                    !app.sharing.host_pointer;
+                                                if !app.sharing.host_pointer {
+                                                    if let Some(share) =
+                                                        app.sharing.shares.first().cloned()
+                                                    {
+                                                        let _ = sharing_rpc(
+                                                            &snap,
+                                                            "share.pointer",
+                                                            serde_json::json!({"share": share.id, "kind": "clear"}),
+                                                        );
+                                                    }
+                                                }
+                                                last_action = Some(format!(
+                                                    "host pointer {}",
+                                                    if app.sharing.host_pointer {
+                                                        "on \u{2014} guests see your pointer"
+                                                    } else {
+                                                        "off"
+                                                    }
+                                                ));
+                                            }
+                                            'x' | 'e' => {
+                                                if let Some(share) =
+                                                    app.sharing.shares.get(sel).cloned()
+                                                {
+                                                    let (method, params, done) = if c == 'x' {
+                                                        (
+                                                            "share.revoke",
+                                                            serde_json::json!({"id": share.id}),
+                                                            "revoked \u{2014} guests cut",
+                                                        )
+                                                    } else {
+                                                        (
+                                                            "share.extend",
+                                                            serde_json::json!({"id": share.id, "by_seconds": 3600}),
+                                                            "extended 1h",
+                                                        )
+                                                    };
+                                                    last_action = Some(
+                                                        match sharing_rpc(&snap, method, params)
+                                                        {
+                                                            Ok(_) => done.into(),
+                                                            Err(e) => e,
+                                                        },
+                                                    );
+                                                }
+                                            }
+                                            _ => {}
+                                        },
+                                        Some(sharing::Dialog::Create { field: 4, .. }) => {
+                                            if let Some(sharing::Dialog::Create {
+                                                label, ..
+                                            }) = &mut app.sharing.dialog
+                                            {
+                                                if label.chars().count() < 24 {
+                                                    label.push(c);
+                                                }
+                                            }
+                                        }
+                                        Some(sharing::Dialog::Create { .. }) => {
+                                            if let Some(sharing::Dialog::Create {
+                                                field, ..
+                                            }) = &mut app.sharing.dialog
+                                            {
+                                                match c {
+                                                    'j' => *field = (*field + 1).min(4),
+                                                    'k' => *field = field.saturating_sub(1),
+                                                    'h' | 'l' => {}
+                                                    _ => {}
+                                                }
+                                            }
+                                        }
+                                        Some(sharing::Dialog::Join { .. }) => {
+                                            if let Some(sharing::Dialog::Join {
+                                                invite, ..
+                                            }) = &mut app.sharing.dialog
+                                            {
+                                                if invite.len() < 512 {
+                                                    invite.push(c);
+                                                }
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                _ => {}
+                            }
+                            continue;
+                        }
+                        // Guest view (refs #472): Esc leaves;
+                        // typing goes nowhere, said honestly.
+                        if app.sharing.guest.is_some()
+                            && !key.modifiers.intersects(
+                                KeyModifiers::CONTROL | KeyModifiers::ALT,
+                            )
+                        {
+                            match key.code {
+                                KeyCode::Esc => {
+                                    if let Some(guest) = &mut app.sharing.guest {
+                                        guest.pointer("clear", 0, 0, None, None);
+                                    }
+                                    app.sharing.guest = None;
+                                    last_action = Some("left shared pane".into());
+                                }
+                                KeyCode::Char(_) | KeyCode::Enter | KeyCode::Backspace => {
+                                    last_action = Some(
+                                        "guest view is read-only \u{2014} typing is not sent to the host"
+                                            .into(),
+                                    );
+                                }
+                                _ => {}
+                            }
                             continue;
                         }
                         // ≡ menu is modal (refs #301): j/k
@@ -18053,6 +18660,106 @@ report_issue_effects(&args, &snap),
                         app.focus_pane = FocusPane::Pane;
                         watcher.set_data(herdr_data(&snap, &app, &args));
                     }
+                    // Sharing dialog mouse (refs #472):
+                    // click row selects, outside closes.
+                    Event::Mouse(mouse) if app.sharing.dialog.is_some() => {
+                        if matches!(
+                            mouse.kind,
+                            MouseEventKind::Down(MouseButton::Left)
+                        ) {
+                            let frame = last_frame
+                                .as_ref()
+                                .map(|b| b.area)
+                                .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                            let rows = app
+                                .sharing
+                                .dialog
+                                .as_ref()
+                                .map(|d| d.rows(&app.sharing))
+                                .unwrap_or_default();
+                            let widest = rows
+                                .iter()
+                                .map(|r| display_width(r))
+                                .max()
+                                .unwrap_or(20);
+                            let rect = sharing_dialog_rect(frame, rows.len(), widest);
+                            let inside = mouse.column >= rect.x
+                                && mouse.column < rect.x + rect.width
+                                && mouse.row >= rect.y
+                                && mouse.row < rect.y + rect.height;
+                            if !inside {
+                                app.sharing.dialog = None;
+                                last_action =
+                                    Some("share dialog closed".into());
+                            } else {
+                                let row = mouse
+                                    .row
+                                    .saturating_sub(rect.y + 1)
+                                    as usize;
+                                match &mut app.sharing.dialog {
+                                    Some(sharing::Dialog::Create {
+                                        field, ..
+                                    }) if row <= 4 => *field = row,
+                                    Some(sharing::Dialog::List {
+                                        sel, ..
+                                    }) if row >= 1 => {
+                                        *sel = (row - 1).min(
+                                            app.sharing
+                                                .shares
+                                                .len()
+                                                .saturating_sub(1),
+                                        );
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    // Guest pointer (refs #472): move/ping/
+                    // drag-highlight in pointer mode only;
+                    // view mode sends nothing.
+                    Event::Mouse(mouse) if app.sharing.guest.is_some() => {
+                        let frame = last_frame
+                            .as_ref()
+                            .map(|b| b.area)
+                            .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                        if let Some(guest) = &mut app.sharing.guest {
+                            // Guest grid is letterboxed in the
+                            // main area; approximate with the
+                            // frame minus sidebar/banner — the
+                            // core clamps to the pane grid.
+                            let grid = sharing::letterbox(
+                                ratatui::layout::Rect {
+                                    x: frame.x,
+                                    y: frame.y + 1,
+                                    width: frame.width,
+                                    height: frame.height.saturating_sub(1),
+                                },
+                                guest.cols,
+                                guest.rows,
+                            );
+                            let x = mouse.column.saturating_sub(grid.x);
+                            let y = mouse.row.saturating_sub(grid.y);
+                            match mouse.kind {
+                                MouseEventKind::Moved => {
+                                    guest.pointer("move", x, y, None, None)
+                                }
+                                MouseEventKind::Down(MouseButton::Left) => {
+                                    guest.pointer("ping", x, y, None, None)
+                                }
+                                MouseEventKind::Drag(MouseButton::Left) => {
+                                    guest.pointer(
+                                        "highlight",
+                                        x,
+                                        y,
+                                        Some(x.saturating_add(8)),
+                                        Some(y),
+                                    )
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                     // Mod picker (#175/#195): click a row opens/closes
                     // to it, click outside cancels, wheel
                     // moves the selection. Nothing reaches
@@ -18954,6 +19661,18 @@ report_issue_effects(&args, &snap),
                         _ => {}
                     },
                     // Paste never lands under the help overlay.
+                    Event::Paste(text) if app.sharing.dialog.is_some() => {
+                        if let Some(sharing::Dialog::Join { invite, .. }) =
+                            &mut app.sharing.dialog
+                        {
+                            *invite = text.trim().chars().take(512).collect();
+                        }
+                    }
+                    Event::Paste(_) if app.sharing.guest.is_some() => {
+                        last_action = Some(
+                            "guest view is read-only \u{2014} paste is not sent to the host".into(),
+                        );
+                    }
                     Event::Paste(_) if app.help.is_some() || app.picker.is_some() || app.menu.is_some() || app.debug.open || app.locked || (overlays.top_modal().is_some() && overlays.top_input().is_none()) => {}
                     Event::Paste(text) => {
                         // Bracketed paste (#84): text, never
@@ -22694,6 +23413,7 @@ mod tests {
             debug: false,
             snapshot: false,
             report_issue: false,
+            join_invite: None,
             install_mod: None,
             list_mods: false,
             force: false,
@@ -22722,6 +23442,7 @@ mod tests {
             debug: false,
             snapshot: false,
             report_issue: false,
+            join_invite: None,
             install_mod: None,
             list_mods: false,
             force: false,
@@ -22748,6 +23469,7 @@ mod tests {
             debug: false,
             snapshot: false,
             report_issue: false,
+            join_invite: None,
             install_mod: None,
             list_mods: false,
             force: false,
@@ -22793,6 +23515,7 @@ mod tests {
             debug: false,
             snapshot: false,
             report_issue: false,
+            join_invite: None,
             install_mod: None,
             list_mods: false,
             force: false,
@@ -22814,6 +23537,7 @@ mod tests {
                 debug: false,
                 snapshot: false,
                 report_issue: false,
+            join_invite: None,
             install_mod: None,
             list_mods: false,
             force: false,
@@ -22921,6 +23645,7 @@ mod tests {
             debug: false,
             snapshot: false,
             report_issue: true,
+            join_invite: None,
             install_mod: None,
             list_mods: false,
             force: false,

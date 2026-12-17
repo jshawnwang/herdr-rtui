@@ -1621,6 +1621,10 @@ pub struct Config {
     /// `"debug_overlay": true` starts it on. Separate
     /// from the `--debug` hc-discovery trace.
     pub debug_overlay: bool,
+    /// Host pointer publish starts on (refs #472). Default
+    /// false: guests don't see the host pointer until the
+    /// host opts in (shares dialog `p` toggles per session).
+    pub share_host_pointer: bool,
     /// Delay before which-key shows, ms (rtui extension).
     pub which_key_delay_ms: u64,
     /// Auto-launch hc on TUI startup when no socket answers
@@ -1720,6 +1724,7 @@ impl Default for Config {
             pane_graphics: true,
             mod_graphics: true,
             debug_overlay: false,
+            share_host_pointer: false,
             which_key_delay_ms: 800,
             auto_launch_hc: true,
             hc_path: None,
@@ -1867,7 +1872,7 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
 const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
-    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "debug_overlay", "which_key_delay_ms", "main_split", "mod_sizes",
+    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "overlay_windows", "pinned_tabs",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
@@ -3367,6 +3372,13 @@ impl Config {
                 Some(b) => self.stack_default = b,
                 None => self.report.errors.push(
                     "stack_default must be a boolean; falling back to true".into()),
+            }
+        }
+        if let Some(v) = settings.get("share_host_pointer") {
+            match v.as_bool() {
+                Some(b) => self.share_host_pointer = b,
+                None => self.report.errors.push(
+                    "share_host_pointer must be a boolean; falling back to false".into()),
             }
         }
         if let Some(v) = settings.get("motion") {
