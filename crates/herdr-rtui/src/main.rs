@@ -44,6 +44,7 @@ mod mod_graphics;
 mod hc;
 mod overlay;
 mod sharing;
+mod xwindow;
 
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -138,6 +139,11 @@ RUN:
                     herdr-core/hc on PATH + usual install
                     dirs, bundled beside the binary,
                     login-shell PATH — upstream order)
+  --x-window <xid>  show X11 window <xid> (decimal or 0x hex)
+                    live over the selected pane, view-only;
+                    needs Rio capture support (probed at
+                    startup; Rio confirms before first
+                    capture). Test trigger, no picker
   --session <name>  hc session name (else $HC_SESSION, else default)
   --socket <path>   hc socket path (else $HC_SOCKET, else search)
 
@@ -313,6 +319,7 @@ struct Args {
     join_invite: Option<String>,
     install_mod: Option<PathBuf>,
     list_mods: bool,
+    x_window: Option<u32>,
     force: bool,
     dry_run: bool,
     overrides: config::Overrides,
@@ -592,6 +599,7 @@ fn parse_args() -> Result<Option<Args>, String> {
         join_invite: None,
         install_mod: None,
         list_mods: false,
+        x_window: None,
         force: false,
         dry_run: false,
         overrides: config::Overrides::default(),
@@ -631,6 +639,12 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--demo" => a.demo = true,
             "--join" => {
                 a.join_invite = Some(it.next().ok_or("--join needs a share invite")?);
+            }
+            "--x-window" => {
+                let raw = it.next().ok_or("--x-window needs a window id")?;
+                a.x_window = Some(xwindow::parse_xid(&raw).ok_or_else(|| {
+                    format!("--x-window: {raw:?} is not a nonzero X window id (decimal or 0x hex)")
+                })?);
             }
             "--mod" => {
                 a.mod_path = Some(PathBuf::from(it.next().ok_or("--mod needs a path")?));
@@ -3626,6 +3640,12 @@ fn execute_effects(
             }
             ratatui_shell::HostEffect::RunCommand { name, .. } => {
                 msgs.push(format!("{name} failed: run outside TUI loop (dropped)"));
+            }
+            // Capture needs loop state (rect/selection/probe);
+            // the TUI loop intercepts it (refs #468).
+            ratatui_shell::HostEffect::XWindowCapture { .. }
+            | ratatui_shell::HostEffect::XWindowStop => {
+                msgs.push("x-window capture outside TUI loop (dropped)".into());
             }
         }
     }
@@ -13467,7 +13487,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     // once at TUI start; per-attachment store/parser reset
     // on pane switch, clones deleted from the outer
     // terminal. Uploads flush before draw, deletes after.
-    let mut outer_caps = graphics::OuterCaps::default();
+    let mut outer_caps: graphics::OuterCaps;
     let mut pane_graphics: Option<graphics::Graphics> = None;
     let mut graphics_parser = graphics::StreamParser::default();
     let mut graphics_for: Option<String> = None;
@@ -13476,6 +13496,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     // Mod svg()/image() pixels (refs #465): raster cache +
     // live uploads; prepared per frame, deletes after draw.
     let mut mod_gfx = mod_graphics::ModGraphics::new();
+    // X window capture (refs #468): rtui sole emitter,
+    // bytes flushed after draw like graphics deletes.
+    let mut xwin = xwindow::Capture::default();
+    let mut pending_xwin: Vec<u8> = Vec::new();
+    let mut xwin_cli_tried = false;
     // Async host requests (herdr.hc) + notify rate limiting.
     let mut host_requests = HostRequestDispatcher::new();
     // Discovered once: config is fixed for the process,
@@ -13542,13 +13567,22 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         .and_then(|s| s.execute(EnableMouseCapture))
         .and_then(|s| s.execute(EnableBracketedPaste))
         .map_err(|e| e.to_string())?;
-    // Probe the outer terminal for kitty graphics before
-    // the first frame (refs #456). Demo never attaches, so
-    // it never probes; `"pane_graphics": false` opts out.
+    // Probe the outer terminal before the first frame
+    // (refs #456 kitty + #468 Rio capture). Demo probes
+    // too: the outer terminal is real even when pane data
+    // is demo, and capture is a real outer-terminal act.
     // No kitty answer = we never answer the pane program's
     // query either, and it falls back itself.
-    if (args.cfg.pane_graphics || args.cfg.mod_graphics) && !args.demo {
+    {
         outer_caps = graphics::probe_outer(&mut stdout);
+        if args.demo || (!args.cfg.pane_graphics && !args.cfg.mod_graphics) {
+            // Opt-out still honoured for pane graphics;
+            // the probe also carries the Rio capture query
+            // (refs #468), which is a separate capability.
+            outer_caps.kitty = false;
+            outer_caps.placeholder_feature = false;
+            outer_caps.cell_px = None;
+        }
     }
     let backend = ratatui::backend::CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend).map_err(|e| e.to_string())?;
@@ -13897,6 +13931,35 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     });
                                 }
                                 None => app.badge = None,
+                            }
+                        }
+                        ratatui_shell::HostEffect::XWindowCapture { window_id } => {
+                            // Gesture-bound in JS (refs #468);
+                            // here: probe + selection gates,
+                            // honest message, never a fake.
+                            match (
+                                outer_caps.rio_xwindow,
+                                xwindow::parse_xid(&window_id),
+                                app.selected_address(&snap),
+                            ) {
+                                (true, Some(xid), Some(address)) => {
+                                    msgs.push(xwin.start(xid, address));
+                                }
+                                (false, _, _) => msgs.push(
+                                    "x-window: outer terminal did not answer the Rio capture probe — needs Rio with X capture support".into(),
+                                ),
+                                (_, None, _) => msgs.push(format!(
+                                    "x-window: {window_id:?} is not a valid X window id"
+                                )),
+                                (_, _, None) => msgs.push(
+                                    "x-window: no pane selected to show the window over".into(),
+                                ),
+                            }
+                        }
+                        ratatui_shell::HostEffect::XWindowStop => {
+                            if let Some(bytes) = xwin.stop() {
+                                pending_xwin.extend(bytes);
+                                msgs.push("x-window: capture stopped".into());
                             }
                         }
                         ratatui_shell::HostEffect::RunCommand { name, args } => {
@@ -14780,6 +14843,47 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 let _ = terminal.backend_mut().write_all(&pending_deletes);
                 let _ = terminal.backend_mut().flush();
                 pending_deletes.clear();
+            }
+            // X window capture sync (refs #468), after draw
+            // so Rio paints over final cells. CLI trigger
+            // starts once, on the first frame.
+            if !xwin_cli_tried {
+                xwin_cli_tried = true;
+                if let Some(xid) = args.x_window {
+                    last_action = Some(
+                        match (outer_caps.rio_xwindow, app.selected_address(&snap)) {
+                            (true, Some(address)) => xwin.start(xid, address),
+                            (false, _) => "x-window: outer terminal did not answer the Rio capture probe — needs Rio with X capture support".into(),
+                            (_, None) => "x-window: no pane selected to show the window over".into(),
+                        },
+                    );
+                }
+            }
+            if xwin.active() || !pending_xwin.is_empty() {
+                let size = terminal.size().unwrap_or(ratatui::layout::Size {
+                    width: 100,
+                    height: 30,
+                });
+                let frame = ratatui::layout::Rect::new(0, 0, size.width, size.height);
+                let rect = selected_pane_inner(frame, &args.cfg, &layout, &app, &snap)
+                    .map(xwindow::CellRect::from);
+                let modal = app.help.is_some()
+                    || app.picker.is_some()
+                    || app.menu.is_some()
+                    || app.space_rename.is_some()
+                    || overlays.top_modal().is_some();
+                if let Some(bytes) = xwin.sync(
+                    app.selected_address(&snap).as_deref(),
+                    rect,
+                    modal,
+                ) {
+                    pending_xwin.extend(bytes);
+                }
+                if !pending_xwin.is_empty() {
+                    let _ = terminal.backend_mut().write_all(&pending_xwin);
+                    let _ = terminal.backend_mut().flush();
+                    pending_xwin.clear();
+                }
             }
             if kept_dirty {
                 kept_dirty = false;
@@ -18117,6 +18221,55 @@ report_issue_effects(&args, &snap),
                             // built-in Alt chords do not
                             // switch under it, and never fall
                             // through as plain keys.
+                        } else if layout.mod_shown()
+                            && app.focus_pane == FocusPane::Mod
+                            && watcher.node.focused_input_id().is_none()
+                            && overlays.top_modal().is_none()
+                            && !key.modifiers.intersects(
+                                KeyModifiers::CONTROL
+                                    | KeyModifiers::ALT
+                                    | KeyModifiers::SUPER
+                                    | KeyModifiers::META,
+                            )
+                            && matches!(
+                                key.code,
+                                KeyCode::Char('j')
+                                    | KeyCode::Char('k')
+                                    | KeyCode::Up
+                                    | KeyCode::Down
+                                    | KeyCode::Enter
+                                    | KeyCode::Esc
+                            )
+                            && watcher.click(match key.code {
+                                KeyCode::Char('j') => "key:j",
+                                KeyCode::Char('k') => "key:k",
+                                KeyCode::Up => "key:up",
+                                KeyCode::Down => "key:down",
+                                KeyCode::Enter => "key:enter",
+                                _ => "key:esc",
+                            })
+                        {
+                            // Focused-mod keys (refs #468): a
+                            // mod registering action("key:j")
+                            // etc. gets plain j/k/arrows/Enter/
+                            // Esc while its pane is focused and
+                            // no Input owns typing. No handler
+                            // = click() false = existing
+                            // navigation below, unchanged.
+                            // Gesture context: handler effects
+                            // (incl. xWindowCapture) drain here.
+                            let (msg, quit_effect) = handle_effects!(
+                                watcher
+                                    .take_effects()
+                                    .into_iter()
+                                    .map(|e| (None::<String>, e))
+                                    .collect::<Vec<_>>()
+                            );
+                            quit = quit_effect;
+                            if let Some(msg) = msg {
+                                last_action = Some(msg);
+                            }
+                            watcher.set_data(herdr_data(&snap, &app, &args));
                         } else if attach_focused {
                             // Raw keys (#287): every unbound key
                             // is the program's — vim hjkl/i/Esc/
@@ -19761,6 +19914,11 @@ report_issue_effects(&args, &snap),
                     _ => {}
                 }
             }
+        }
+        // Stop X capture on the way out (refs #468).
+        if let Some(bytes) = xwin.stop() {
+            let _ = terminal.backend_mut().write_all(&bytes);
+            let _ = terminal.backend_mut().flush();
         }
         // Delete our outer clones on the way out (refs
         // #456); placeholder cells die with alt screen.
@@ -23416,6 +23574,7 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            x_window: None,
             force: false,
             dry_run: false,
             overrides: config::Overrides::default(),
@@ -23445,6 +23604,7 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            x_window: None,
             force: false,
             dry_run: false,
             overrides: config::Overrides { no_config: true, ..Default::default() },
@@ -23472,6 +23632,7 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            x_window: None,
             force: false,
             dry_run: false,
             overrides: config::Overrides { no_config: true, ..Default::default() },
@@ -23518,6 +23679,7 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            x_window: None,
             force: false,
             dry_run: false,
             overrides: config::Overrides { no_config: true, ..Default::default() },
@@ -23540,6 +23702,7 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            x_window: None,
             force: false,
             dry_run: false,
                 overrides: config::Overrides {
@@ -23648,6 +23811,7 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            x_window: None,
             force: false,
             dry_run: false,
             overrides: config::Overrides { no_config: true, ..Default::default() },

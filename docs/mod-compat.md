@@ -595,6 +595,13 @@ Upstream semantics: known-command arg validation throws synchronously; dispatch 
 | approximated | `space.new` (spawn new space instance, labels rtui.space.id/name), `tab.new`, `tab.close`/`pane.close` (view-close, terminal keeps running), `tab.rename` (local), `tab.move`, `pane.split`, `terminal.open`, `terminal.pin` (local pin), `terminal.kill`, `space.select/next/prev`, `tab.select/next/prev`, `pane.zoom`, `pane.focus`, `pane.go`, `terminal.peek` (focus), `agent.focus/next/prev/select`, `layout.toggle/show/hide/resize` (sidebar only), `mod.open` (open-only), `overlay.close`, `app.feedback`, `app.palette` (menu), `app.theme` (preset or themes/<name>.json), `app.quit` |
 | unsupported (honest toast) | `app.settings`, `layout.select/set/clone/reset`, `space.move/close/rename`, `pane.rename/resize/swap`, `tab.settle/unsettle`, `window.minimize/maximize`, `app.welcome/whats_new/check_updates/download_update/test_notification/update_core/reset/zoom_in/zoom_out/zoom_reset/update/restart/hide/hide_others/show_all`, `terminal.keep/park/right_click/show/select_all/select/adjust_selection/clear_selection/copy/scroll/send_key/paste/paste_image/search`, `mod.clone`, `<mod>.<command>`, unknown names |
 
+## herdr-rtui extensions (no upstream equivalent)
+
+| item | class | note |
+|---|---|---|
+| `xWindowCapture({windowId})` / `xWindowStop()` | rtui-only | gesture-bound X11 window capture over the selected pane via Rio (refs #468); timer/render/load throw; non-Rio outer terminal = honest status, no fake |
+| `action("key:j")` etc. | rtui-only | focused-mod plain keys j/k/arrows/Enter/Esc dispatch to `key:j`/`key:k`/`key:up`/`key:down`/`key:enter`/`key:esc` handlers when no Input is focused (refs #468) |
+
 
 ## Golden shipped mods (unmodified in rtui)
 

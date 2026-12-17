@@ -1025,6 +1025,7 @@ Host modules:
   `llmComplete(params, {timeoutMs})`,
   `exec(command, args?, {cwd?, on?, timeout?})`,
   `notify({title, body})`, `setBadge(text)`,
+  `xWindowCapture({windowId})` / `xWindowStop()` (rtui-only, below),
   plus compat `agents()`, `spaces()`,
   `panes()`, `props()`, `theme()`, `platform()` (`"rtui"`),
   `hotkey(key, action)`. `changelog()` returns the embedded
@@ -1383,6 +1384,26 @@ layout-block overlays (`spec.layout`) throw, drag is title-bar
 only (not any-press), and Esc is not delivered into a window
 mod (no keystroke path into JS yet) — it falls through to
 normal handling and never closes the window.
+
+X window in a pane (refs #468, rtui-only): a mod can show one
+X11 window live over the selected pane interior, view-only,
+when the outer terminal is Rio with capture support (probed
+at startup; other terminals get an honest status message,
+never a fake). `xWindowCapture({windowId})` (number, decimal,
+or `0x` string) and `xWindowStop()` are gesture-bound like
+`openOverlay`: only a click/hotkey/key handler may call them;
+timer/render/load calls throw. herdr-rtui is the sole emitter
+of the capture request — pane programs cannot trigger it
+(their forged sequences are stripped) — and Rio confirms
+before the first capture of a window. The terminal keeps
+running underneath; capture hides under modals and stops on
+pane/tab/space/machine switch or quit. `--x-window <xid>` is
+the same primitive as a CLI test trigger (no picker). A mod
+pane with keyboard focus and no focused Input also receives
+plain `j`/`k`/arrows/Enter/Esc as `action("key:j")` /
+`key:k` / `key:up` / `key:down` / `key:enter` / `key:esc`
+handlers when it registers them; without a handler the keys
+keep their existing navigation meaning.
 
 `herdr.run(name, args)` dispatches upstream commands
 (37 of 82 mapped; table in docs/mod-compat.md): known-command

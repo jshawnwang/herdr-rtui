@@ -2390,7 +2390,7 @@ const REVIEW_MAX_FILES: usize = 512;
 const REVIEW_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const REVIEW_API_TOKENS: &[&str] = &[
     "readFile", "files", "gitDiff", "openUrl", "copyText", "hotkey", "run", "exec", "hc",
-    "notify", "terminal", "timers",
+    "notify", "terminal", "timers", "xWindowCapture",
 ];
 
 /// Walk `root` (a mod directory, or a single entry file)

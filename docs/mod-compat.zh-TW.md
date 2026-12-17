@@ -595,6 +595,13 @@ Upstream 語意：已知指令的參數驗證同步 throw；dispatch 非同步�
 | approximated | `space.new`（spawn 新 space instance，labels rtui.space.id/name）、`tab.new`、`tab.close`/`pane.close`（只關 view，terminal 繼續跑）、`tab.rename`（local）、`tab.move`、`pane.split`、`terminal.open`、`terminal.pin`（local pin）、`terminal.kill`、`space.select/next/prev`、`tab.select/next/prev`、`pane.zoom`、`pane.focus`、`pane.go`、`terminal.peek`（focus）、`agent.focus/next/prev/select`、`layout.toggle/show/hide/resize`（僅 sidebar）、`mod.open`（只開）、`overlay.close`、`app.feedback`、`app.palette`（menu）、`app.theme`（preset 或 themes/<name>.json）、`app.quit` |
 | unsupported（誠實 toast） | `app.settings`、`layout.select/set/clone/reset`、`space.move/close/rename`、`pane.rename/resize/swap`、`tab.settle/unsettle`、`window.minimize/maximize`、`app.welcome/whats_new/check_updates/download_update/test_notification/update_core/reset/zoom_in/zoom_out/zoom_reset/update/restart/hide/hide_others/show_all`、`terminal.keep/park/right_click/show/select_all/select/adjust_selection/clear_selection/copy/scroll/send_key/paste/paste_image/search`、`mod.clone`、`<mod>.<command>`、未知名稱 |
 
+## herdr-rtui 擴充（upstream 無對應）
+
+| 項目 | 分類 | 說明 |
+|---|---|---|
+| `xWindowCapture({windowId})` / `xWindowStop()` | rtui-only | gesture-bound，經 Rio 把 X11 視窗顯示在選取 pane 上（refs #468）；timer/render/load 會 throw；非 Rio 外層 terminal 誠實顯示 status，不假裝 |
+| `action("key:j")` 等 | rtui-only | mod pane focus 且無 Input focus 時，plain j/k/方向鍵/Enter/Esc dispatch 到 `key:j`/`key:k`/`key:up`/`key:down`/`key:enter`/`key:esc` handler（refs #468） |
+
 
 ## Golden shipped mods（未修改直接在 rtui 跑）
 

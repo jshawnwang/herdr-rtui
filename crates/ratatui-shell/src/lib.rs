@@ -1236,6 +1236,19 @@ pub enum HostEffect {
     /// `args` is a JSON object string. Any-context, queue-capped
     /// in JS (max 16 pending run effects).
     RunCommand { name: String, args: String },
+    /// `herdr.xWindowCapture({windowId})` (refs #468,
+    /// rtui-only): show one X11 window over the selected
+    /// pane via the Rio capture protocol. Gesture-bound in
+    /// JS like `openOverlay` — a timer/render/load call
+    /// throws, so capture can only start from a real user
+    /// click/hotkey/key in a mod. The host (herdr-rtui) is
+    /// the sole emitter of the capture sequence; pane
+    /// programs have no path to it. `window_id` is the
+    /// decimal XID string, validated on drain.
+    XWindowCapture { window_id: String },
+    /// `herdr.xWindowStop()` (refs #468): stop the capture
+    /// above. Gesture-bound like the start.
+    XWindowStop,
 }
 
 /// An async host request a mod queued (`herdr.hc(...)` /
