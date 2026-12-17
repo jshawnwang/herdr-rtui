@@ -156,6 +156,130 @@ pub struct UiNode {
     /// host hover highlight (colour marks clickable, #301).
     #[serde(default, skip_serializing_if = "is_false")]
     pub cursor_pointer: bool,
+    /// `svg` / `image` node (refs #465): asset path as authored,
+    /// resolved against the mod root by the host (`..` and
+    /// absolute paths refused, upstream rule). `text` keeps the
+    /// fallback glyph (◆ / ▦) for snapshot / no-kitty rendering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<String>,
+    /// `svg` / `image` node: requested width in px from `.w()` /
+    /// `.size()` (only meaningful on those kinds; other nodes
+    /// keep the flex-weight behaviour of `.w()`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub px_w: Option<u32>,
+    /// `svg` / `image` node: requested height in px from `.h()` /
+    /// `.size()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub px_h: Option<u32>,
+    /// Host-set: the `src` asset does not resolve to a readable
+    /// file under the mod root. Render shows glyph + filename in
+    /// the reserved rect instead of a silent blank (upstream
+    /// reports missing assets too). Never authored by mods.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub asset_missing: bool,
+}
+
+/// Reserved-cell caps for `svg` / `image` nodes (refs #465):
+/// space is expensive, a static chart may not eat the dock.
+pub const MAX_IMAGE_COLS: u16 = 32;
+pub const MAX_IMAGE_ROWS: u16 = 6;
+/// Fallback cell size in px when the outer terminal did not
+/// answer the cell-size probe (same fallback as pane graphics).
+pub const FALLBACK_CELL_PX: (u16, u16) = (10, 20);
+
+impl UiNode {
+    /// Is this an `svg` / `image` asset node?
+    pub fn is_image(&self) -> bool {
+        matches!(self.kind.as_str(), "svg" | "image")
+    }
+
+    /// Cells this image node reserves at `cell_px` (refs #465):
+    /// requested px -> cells, capped 32x6, at least 1x1. One
+    /// dimension given: the other keeps the same px (square-ish
+    /// icon default); neither given: 18x18 icon default until
+    /// the host fills intrinsic size. The reservation is the
+    /// same in live and glyph-fallback rendering, so layout
+    /// never jumps when kitty is absent or the file is missing.
+    pub fn image_cells(&self, cell_px: (u16, u16)) -> (u16, u16) {
+        let (cw, ch) = (cell_px.0.max(1) as u32, cell_px.1.max(1) as u32);
+        let px_w = self.px_w.or(self.px_h).unwrap_or(18).max(1);
+        let px_h = self.px_h.or(self.px_w).unwrap_or(18).max(1);
+        let cols = px_w.div_ceil(cw).clamp(1, MAX_IMAGE_COLS as u32) as u16;
+        let rows = px_h.div_ceil(ch).clamp(1, MAX_IMAGE_ROWS as u32) as u16;
+        (cols, rows)
+    }
+
+    /// Fallback glyph for an image node (◆ svg / ▦ image,
+    /// ASCII escape hatch under `icons: ascii`).
+    pub fn image_glyph(&self, ascii: bool) -> &'static str {
+        match (self.kind.as_str(), ascii) {
+            ("image", false) => "\u{25a6}",
+            ("image", true) => "#",
+            (_, true) => "*",
+            _ => "\u{25c6}",
+        }
+    }
+
+    /// Plain-text label of a button: its own text plus child
+    /// text / image-glyph parts in order (refs #429/#465).
+    /// Render and overlay sizing share this so they cannot drift.
+    pub fn button_label(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(t) = self
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            parts.push(t.to_string());
+        }
+        for c in &self.children {
+            match c.kind.as_str() {
+                "text" | "paragraph" => {
+                    if let Some(t) = c.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                        parts.push(t.to_string());
+                    }
+                }
+                "svg" | "image" => parts.push(c.image_glyph(false).to_string()),
+                _ => {}
+            }
+        }
+        parts.join(" ")
+    }
+}
+
+/// Resolve an authored asset path against the mod root
+/// (refs #465, upstream rule): relative names only, `..` and
+/// absolute paths refused. Returns the path to read, or `None`
+/// when refused. Symlinks are followed by the read itself —
+/// mods are trusted code (exec), same stance as mod loading;
+/// the refusal that matters is a path escaping by spelling.
+pub fn resolve_asset(root: &std::path::Path, src: &str) -> Option<std::path::PathBuf> {
+    let mut resolved = std::path::PathBuf::new();
+    for component in std::path::Path::new(src).components() {
+        match component {
+            std::path::Component::Normal(part) => resolved.push(part),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (!resolved.as_os_str().is_empty()).then(|| root.join(resolved))
+}
+
+/// Walk a tree and set `asset_missing` on every svg/image node
+/// whose `src` does not resolve to a file under `root`
+/// (refs #465). Cheap: one stat per image node; hosts call it
+/// before draw so a file appearing/disappearing updates live.
+pub fn mark_missing_assets(node: &mut UiNode, root: &std::path::Path) {
+    if node.is_image() {
+        node.asset_missing = match node.src.as_deref() {
+            Some(src) => resolve_asset(root, src).is_none_or(|p| !p.is_file()),
+            None => true,
+        };
+    }
+    for child in &mut node.children {
+        mark_missing_assets(child, root);
+    }
 }
 
 /// Style captured from a `.hover(|s| ...)` closure (B1 full
@@ -544,6 +668,10 @@ impl UiNode {
             opacity: None,
             hover: None,
             cursor_pointer: false,
+            src: None,
+            px_w: None,
+            px_h: None,
+            asset_missing: false,
         }
     }
     fn container(kind: &str, children: Vec<UiNode>) -> Self {
@@ -579,6 +707,10 @@ impl UiNode {
             opacity: None,
             hover: None,
             cursor_pointer: false,
+            src: None,
+            px_w: None,
+            px_h: None,
+            asset_missing: false,
         }
     }
     pub fn title(mut self, t: impl Into<String>) -> Self {
@@ -703,7 +835,17 @@ impl UiNode {
                 Ok(())
             };
             check(&node.kind)?;
-            for s in [&node.text, &node.title, &node.on_click, &node.terminal, &node.fg, &node.bg, &node.input_id, &node.placeholder]
+            for s in [
+                &node.text,
+                &node.title,
+                &node.on_click,
+                &node.terminal,
+                &node.fg,
+                &node.bg,
+                &node.input_id,
+                &node.placeholder,
+                &node.src,
+            ]
                 .into_iter()
                 .chain(node.hover.iter().flat_map(|h| [&h.fg, &h.bg]))
                 .into_iter()
@@ -803,6 +945,20 @@ pub fn paragraph(s: impl Into<String>) -> UiNode {
 }
 pub fn button(label: impl Into<String>) -> UiNode {
     UiNode::leaf("button", label)
+}
+/// An `svg(path)` asset node (refs #465): theme-tinted icon
+/// mask upstream; glyph text is the fallback representation.
+pub fn svg(src: impl Into<String>) -> UiNode {
+    let mut n = UiNode::leaf("svg", "\u{25c6}");
+    n.src = Some(src.into());
+    n
+}
+/// An `image(path)` asset node (refs #465): full-color
+/// upstream (SVG/PNG/JPEG); glyph text is the fallback.
+pub fn image(src: impl Into<String>) -> UiNode {
+    let mut n = UiNode::leaf("image", "\u{25a6}");
+    n.src = Some(src.into());
+    n
 }
 /// A single-line mod text field (#413), normally built by the
 /// JS `Input.new(state)` compat layer, not by hand: `id` is
@@ -1281,13 +1437,52 @@ mod open_url_tests {
         assert_eq!(prog, "rundll32.exe");
         assert_eq!(args, ["url.dll,FileProtocolHandler", url]);
         assert_ne!(prog, "cmd");
-        assert_eq!(open_url_command("macos", url, None),
-                   ("open".into(), vec![url.into()]));
-        assert_eq!(open_url_command("linux", url, None),
-                   ("xdg-open".into(), vec![url.into()]));
+        assert_eq!(
+            open_url_command("macos", url, None),
+            ("open".into(), vec![url.into()])
+        );
+        assert_eq!(
+            open_url_command("linux", url, None),
+            ("xdg-open".into(), vec![url.into()])
+        );
         // Test/headless override wins on every OS; empty = unset.
-        assert_eq!(open_url_command("windows", url, Some("/tmp/fake-opener")),
-                   ("/tmp/fake-opener".into(), vec![url.into()]));
+        assert_eq!(
+            open_url_command("windows", url, Some("/tmp/fake-opener")),
+            ("/tmp/fake-opener".into(), vec![url.into()])
+        );
         assert_eq!(open_url_command("windows", url, Some("")).0, "rundll32.exe");
+    }
+
+    #[test]
+    fn image_node_json_compat_and_asset_rules() {
+        use super::*;
+        // Old JSON trees (no src/px fields) still parse.
+        let old: UiNode =
+            serde_json::from_str(r#"{"type":"v_flex","children":[{"type":"text","text":"hi"}]}"#)
+                .unwrap();
+        assert_eq!(old.children[0].src, None);
+        // New fields round-trip; defaults stay out of the JSON.
+        let mut img = image("chart.svg");
+        img.px_w = Some(288);
+        img.px_h = Some(108);
+        let json = serde_json::to_string(&img).unwrap();
+        assert!(json.contains(r#""src":"chart.svg""#), "{json}");
+        assert!(!json.contains("asset_missing"), "{json}");
+        let back: UiNode = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, img);
+        // Asset resolution: relative only, .. / absolute refused.
+        let root = std::path::Path::new("/mods/foo");
+        assert_eq!(
+            resolve_asset(root, "icons/a.svg"),
+            Some(root.join("icons/a.svg"))
+        );
+        assert_eq!(resolve_asset(root, "../secret.svg"), None);
+        assert_eq!(resolve_asset(root, "/etc/passwd"), None);
+        assert_eq!(resolve_asset(root, ""), None);
+        // Missing marking follows the same rule.
+        let mut tree = v_flex(vec![image("nope.svg"), svg("../x.svg")]);
+        mark_missing_assets(&mut tree, root);
+        assert!(tree.children[0].asset_missing);
+        assert!(tree.children[1].asset_missing);
     }
 }

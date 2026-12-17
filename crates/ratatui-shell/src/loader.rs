@@ -455,11 +455,13 @@ if (typeof globalThis.localStorage === "undefined") {
     const n = normalize(c);
     if (n === null) return;
     if (Array.isArray(n)) { n.forEach((x) => addChild(t, x)); return; }
-    if (t.type === "button" && (n.type === "text" || n.type === "svg")) {
-      // Label accumulates every text/svg child in order:
-      // Button.child(svg(...)).child("Report issue") must
-      // show the text, not just the icon (svg is a compact
-      // glyph, never its long path — space is expensive).
+    if (t.type === "button" && n.type === "text"
+        && !(t.children || []).some((c) => c.type === "svg" || c.type === "image")) {
+      // Plain text label accumulates in order (#429):
+      // Button.child("Report issue") shows the text.
+      // Once an svg/image child exists, children are kept as
+      // nodes in order instead (refs #465) so the image can
+      // render in its reserved cells, not merged into the label.
       const part = String(n.text ?? "").trim();
       if (part) t.text = t.text ? t.text + " " + part : part;
       return;
@@ -528,9 +530,21 @@ if (typeof globalThis.localStorage === "undefined") {
     flex_col: (t) => { if (t.type === "div") t.type = "v_flex"; },
     flex_row: (t) => { if (t.type === "div") t.type = "h_flex"; },
     flex: () => {}, flex_wrap: () => {}, flex_nowrap: () => {},
-    w: (t, v) => { t.weight = Math.min(5, Math.max(1, Math.round(px(v) / 80) || 1)); },
-    h: (t, v) => { t.weight = Math.min(5, Math.max(1, Math.round(px(v) / 80) || 1)); },
-    size: (t, v) => { t.weight = Math.min(5, Math.max(1, Math.round(px(v) / 80) || 1)); },
+    // .w/.h/.size on svg/image carry requested px size
+    // (refs #465); every other node keeps flex weight.
+    w: (t, v) => {
+      if (t.type === "svg" || t.type === "image") { const p = Math.round(px(v)); if (p > 0) t.px_w = p; }
+      else t.weight = Math.min(5, Math.max(1, Math.round(px(v) / 80) || 1));
+    },
+    h: (t, v) => {
+      if (t.type === "svg" || t.type === "image") { const p = Math.round(px(v)); if (p > 0) t.px_h = p; }
+      else t.weight = Math.min(5, Math.max(1, Math.round(px(v) / 80) || 1));
+    },
+    size: (t, v) => {
+      if (t.type === "svg" || t.type === "image") {
+        const p = Math.round(px(v)); if (p > 0) { t.px_w = p; t.px_h = p; }
+      } else t.weight = Math.min(5, Math.max(1, Math.round(px(v) / 80) || 1));
+    },
     w_full: (t) => { t.weight = 5; },
     h_full: (t) => { t.weight = 5; },
     size_full: (t) => { t.weight = 5; },
@@ -755,10 +769,14 @@ if (typeof globalThis.localStorage === "undefined") {
   // dimension so circles stay round.
   globalThis.canvas = (shapes, o = {}) =>
     fluent({ type: "canvas", shapes: Array.isArray(shapes) ? shapes : [], ...o });
-  // svg/image have no cell rendering; compact glyph only,
-  // never the long path (it ate button labels + row width).
-  globalThis.svg = (_path) => fluent({ type: "svg", text: "\u25c6", children: [] });
-  globalThis.image = (_path) => fluent({ type: "svg", text: "\u25a6", children: [] });
+  // svg/image carry their asset path (refs #465); text is
+  // the compact fallback glyph only, never the long path
+  // (it ate button labels + row width, #429). svg() is a
+  // theme-tinted icon mask upstream, image() full-color.
+  globalThis.svg = (path) =>
+    fluent({ type: "svg", src: String(path ?? ""), text: "\u25c6", children: [] });
+  globalThis.image = (path) =>
+    fluent({ type: "image", src: String(path ?? ""), text: "\u25a6", children: [] });
   // pty_pane() | pty_pane("t1") | pty_pane({terminal:"t1", title, scroll, ...})
   globalThis.pty_pane = (arg, o = {}) => {
     const opts = (arg && typeof arg === "object") ? { ...arg, ...o } : { ...o };
@@ -3906,6 +3924,23 @@ impl ModWatcher {
         })
     }
 
+    /// Directory svg/image assets resolve against (refs #465):
+    /// the mod entry file's directory (upstream app root).
+    pub fn asset_root(&self) -> PathBuf {
+        self.path
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    /// Refresh `asset_missing` on svg/image nodes from disk
+    /// (refs #465). Hosts call before draw; one stat per image
+    /// node, so a file appearing/disappearing updates live.
+    pub fn refresh_asset_states(&mut self) {
+        let root = self.asset_root();
+        crate::mark_missing_assets(&mut self.node, &root);
+    }
+
     /// Files currently watched for hot reload (mod + imports).
     pub fn watched_files(&self) -> Vec<PathBuf> {
         self.seen.iter().map(|(p, _)| p.clone()).collect()
@@ -6632,17 +6667,54 @@ export default class M extends View {
         .on_click((_e, cx) => { this.n += 10; cx.notify(); }));
   }
 }
-"#).unwrap();
+"#,
+        )
+        .unwrap();
         let mut w = ModWatcher::new(p).unwrap();
         let btn = &w.node.children[1];
         assert_eq!(btn.kind, "button");
-        assert_eq!(btn.text.as_deref(), Some("\u{25c6} Report issue"));
+        // #465: svg child is kept as a node (src carried), text
+        // child kept in order; label composes glyph + text.
+        assert_eq!(btn.children.len(), 2);
+        assert_eq!(btn.children[0].kind, "svg");
+        assert_eq!(
+            btn.children[0].src.as_deref(),
+            Some("mods/report-issue/bug.svg")
+        );
+        assert_eq!(btn.children[1].text.as_deref(), Some("Report issue"));
+        assert_eq!(btn.button_label(), "\u{25c6} Report issue");
         let action = btn.on_click.clone().expect("on_click id");
         assert!(w.click(&action));
-        assert_eq!(w.node.children[0].children[0].text.as_deref(),
-            Some("clicks: 1"));
+        assert_eq!(
+            w.node.children[0].children[0].text.as_deref(),
+            Some("clicks: 1")
+        );
         assert_eq!(w.node.children[2].text.as_deref(), Some("Plain"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn svg_image_carry_src_and_px_size() {
+        // #465: distinct kinds, src carried, .w/.h are px on
+        // image nodes (flex weight elsewhere unchanged).
+        let n = parse_mod_source(
+            "import { div, svg, image } from \"gpui-kit\";\n\
+             export default div()\
+               .child(image(\"chart.svg\").w(288).h(108))\
+               .child(svg(\"bug.svg\").size(18))\
+               .child(div().w(288));",
+        )
+        .unwrap();
+        let chart = &n.children[0];
+        assert_eq!(chart.kind, "image");
+        assert_eq!(chart.src.as_deref(), Some("chart.svg"));
+        assert_eq!((chart.px_w, chart.px_h), (Some(288), Some(108)));
+        assert_eq!(chart.weight, 1, "px size is not flex weight");
+        let icon = &n.children[1];
+        assert_eq!(icon.kind, "svg");
+        assert_eq!((icon.px_w, icon.px_h), (Some(18), Some(18)));
+        assert!(n.children[2].weight > 1, "div .w keeps weight");
     }
 
     #[cfg(feature = "quickjs")]
