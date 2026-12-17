@@ -249,6 +249,14 @@ pub enum Action {
     /// Cycle tabs (legacy `prefix+n` / `prefix+p`, #97).
     TabNext,
     TabPrev,
+    /// Cycle the expanded pane in the stack (refs #452,
+    /// default `Alt+Down` / `Alt+Up` while stacked).
+    StackNext,
+    StackPrev,
+    /// Jump to next/prev blocked (needs-you) pane
+    /// (refs #452, default `Alt+Shift+Down` / `Alt+Shift+Up`).
+    BlockedNext,
+    BlockedPrev,
     /// Select tab by 0-based index (legacy `prefix+1..9`).
     TabSelect(usize),
     /// Close split pane, else tab (legacy `prefix+x`, #97).
@@ -430,6 +438,10 @@ impl Action {
             Action::NewStackPane => "new_stack_pane".into(),
             Action::TabNext => "tab_next".into(),
             Action::TabPrev => "tab_prev".into(),
+            Action::StackNext => "stack_next".into(),
+            Action::StackPrev => "stack_prev".into(),
+            Action::BlockedNext => "blocked_next".into(),
+            Action::BlockedPrev => "blocked_prev".into(),
             Action::TabSelect(i) => format!("tab_select:{}", i + 1),
             Action::CloseTab => "close_tab".into(),
             Action::CloseTabOnly => "close_tab_only".into(),
@@ -504,6 +516,10 @@ pub fn action_for_command(cmd: &str) -> Action {
         "new_stack_pane" | "pane.stack_new" => Action::NewStackPane,
         "tab_next" | "tab.next" => Action::TabNext,
         "tab_prev" | "tab.prev" => Action::TabPrev,
+        "stack_next" | "stack.next" => Action::StackNext,
+        "stack_prev" | "stack.prev" => Action::StackPrev,
+        "blocked_next" | "blocked.next" => Action::BlockedNext,
+        "blocked_prev" | "blocked.prev" => Action::BlockedPrev,
         "tab_select" | "tab.select" => arg
             .and_then(|a| a.parse::<usize>().ok())
             .filter(|i| *i >= 1)
@@ -4062,6 +4078,39 @@ impl Config {
             for n in mod_notes {
                 let _ = writeln!(out, "    shadowed/ignored: {n}");
             }
+        }
+        // Built-in Alt direction defaults (refs #452):
+        // user keys.json and mod bindings dispatch first,
+        // so a binding for one of these chords shadows
+        // the default ("" disables it, consumed).
+        let _ = writeln!(out, "  [Alt direction core — user/mod > core]");
+        for (spec, action) in [
+            ("alt-down", Action::StackNext),
+            ("alt-up", Action::StackPrev),
+            ("alt-right", Action::TabNext),
+            ("alt-left", Action::TabPrev),
+            ("alt-pagedown", Action::SpaceNext),
+            ("alt-pageup", Action::SpacePrev),
+            ("alt-shift-down", Action::BlockedNext),
+            ("alt-shift-up", Action::BlockedPrev),
+        ] {
+            let chord = parse_chord(spec).unwrap();
+            let row = if let Some(u) = self.lookup_binding_any(&chord) {
+                if u.action == Action::Disabled {
+                    format!("{spec} -> disabled (user, {} scope)", u.scope.label())
+                } else {
+                    format!(
+                        "{spec} -> {} (user, {} scope; core shadowed)",
+                        u.action.name(),
+                        u.scope.label()
+                    )
+                }
+            } else if let Some(a) = mod_bindings.get(&chord) {
+                format!("{spec} -> {} (mod; core shadowed)", a.name())
+            } else {
+                format!("{spec} -> {} (core)", action.name())
+            };
+            let _ = writeln!(out, "    {row}");
         }
         let _ = writeln!(out, "  [Locked]");
         let _ = writeln!(

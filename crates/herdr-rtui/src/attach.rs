@@ -766,6 +766,28 @@ mod tests {
             Some(b"\x1b[1;5C".to_vec())
         );
         assert_eq!(key_to_bytes(&key(KeyCode::PageDown, none), false), Some(b"\x1b[6~".to_vec()));
+        // Alt direction pass-through (refs #452): exact
+        // modified bytes, never the plain key.
+        assert_eq!(
+            key_to_bytes(&key(KeyCode::Up, KeyModifiers::ALT), false),
+            Some(b"\x1b[1;3A".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(&key(KeyCode::Left, KeyModifiers::ALT), false),
+            Some(b"\x1b[1;3D".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(&key(KeyCode::Down, KeyModifiers::ALT | KeyModifiers::SHIFT), false),
+            Some(b"\x1b[1;4B".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(&key(KeyCode::PageUp, KeyModifiers::ALT), false),
+            Some(b"\x1b[5;3~".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(&key(KeyCode::PageDown, KeyModifiers::ALT), false),
+            Some(b"\x1b[6;3~".to_vec())
+        );
         assert_eq!(key_to_bytes(&key(KeyCode::Delete, none), false), Some(b"\x1b[3~".to_vec()));
     }
 
