@@ -194,8 +194,13 @@ cargo test
 Real terminals need **herdr-core (`hc`)** — herdr-rtui is a
 frontend of herdr-core. Linux/macOS archives and npm installs
 bundle a pinned herdr-core beside herdr-rtui, so just run it:
-it auto-launches `hc` + a shell. A user-installed
-`hc`/`herdr-core` on `PATH` still wins. No `--demo` — that flag
+it auto-launches `hc` + a shell. On Linux the bundled core is
+our fork ([jshawnwang/herdr-core](https://github.com/jshawnwang/herdr-core),
+pinned per commit), so fork features — pane sharing, Tailscale
+machine routes — work out of the archive; macOS bundles the
+official core (the fork has no macOS build yet), so those
+features need your own fork `hc` there. A user-installed
+`hc`/`herdr-core` on `PATH` still wins over the bundled one. No `--demo` — that flag
 forces fake demo data.
 
 ```sh

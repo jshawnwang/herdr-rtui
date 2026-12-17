@@ -110,6 +110,13 @@ socket 回應時，側邊欄資料是 demo 資料並會如此標示。每個功�
 
 ## 分享一個 pane（refs #472）
 
+Linux archive 內建的 hc 就是我們的 fork
+（[jshawnwang/herdr-core](https://github.com/jshawnwang/herdr-core)，
+per-commit pin），分享與 Tailscale machine route 開箱可用；
+macOS 內建 official core（fork 尚無 macOS build），這些功能
+需要自己裝 fork `hc`。自己裝的 `hc`/`herdr-core` 在 `PATH`
+上永遠優先於內建的。
+
 把一個 pane 分享給一位 guest，由 hc（fork）在伺服器端強制，
 不是只藏 UI：`≡` 選單 → **share pane** — mode
 `view|pointer`、ttl `15m|1h|8h`（預設 1h）、route
@@ -186,8 +193,12 @@ cargo test
 真實終端機需要 **herdr-core（`hc`）**——herdr-rtui 是
 herdr-core 的前端。Linux/macOS 封存檔與 npm 安裝會在
 herdr-rtui 旁附帶固定版本的 herdr-core，直接執行即可自動
-啟動 `hc` + shell；使用者自己裝在 `PATH` 上的
-`hc`/`herdr-core` 仍優先。不要加 `--demo`——那會強制假的
+啟動 `hc` + shell。Linux 附帶的是我們的 fork
+（[jshawnwang/herdr-core](https://github.com/jshawnwang/herdr-core)，
+per-commit pin），pane 分享、Tailscale machine route 開箱
+可用；macOS 附帶 official core（fork 尚無 macOS build），
+這些功能在 macOS 需要自己裝 fork `hc`。使用者自己裝在
+`PATH` 上的 `hc`/`herdr-core` 仍優先於附帶的。不要加 `--demo`——那會強制假的
 demo 資料。
 
 ```sh
