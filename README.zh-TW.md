@@ -108,6 +108,29 @@ socket 回應時，側邊欄資料是 demo 資料並會如此標示。每個功�
 逐步說明：[使用者指南的功能索引](docs/user-guide.md#feature-index-by-issue)
 與[功能導覽](docs/user-guide.md#feature-tour-step-by-step)。
 
+## 分享一個 pane（refs #472）
+
+把一個 pane 分享給一位 guest，由 hc（fork）在伺服器端強制，
+不是只藏 UI：`≡` 選單 → **share pane** — mode
+`view|pointer`、ttl `15m|1h|8h`（預設 1h）、route
+`local|LAN`、guest label。Invite + QR 只顯示一次（`c`
+複製；invite 是 secret，請私下傳）。Pane header 顯示
+`↗ guest·mode·remaining`；`≡` → **shares (n)** 列出 live
+shares（`x` revoke — guest 立即被切斷、`e` 在到期前 extend
+1h、`p` host pointer opt-in，預設關；
+`"share_host_pointer": true` 啟動即開）。到期的 share 永遠
+失效，請重新建立。
+
+Join：`≡` → **join shared pane**，貼上 invite。LAN invite
+（`hc-share://…`）把憑證 fingerprint 釘在 invite 裡 — TLS
+handshake 時先驗證，之後才送 token。Guest 看到 banner
+（`👁 mode · pane · countdown`）、letterbox 的 host grid，
+以及 pointer mode 才有的彩色 pointer presence（cursor+label、
+點擊 ping、拖曳 highlight）；view mode 不送任何東西。
+Guest 打字/貼上永遠不會送進 host 程式。Local invite
+（`hc-share-local://…`）在同一台機器可用。
+UNVERIFIED：真實第二台裝置/LAN、Android guest。
+
 ## 版面結構（Layout）
 
 ```
