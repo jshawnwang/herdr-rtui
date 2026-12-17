@@ -686,7 +686,14 @@ adopts it into an instance with the same membership.
 `space_new` / `space_rename` remap/disable in keys.json;
 tab cycle is `Alt+←`/`→` only by default (`prefix+p`
 released, `tab.next`/`tab.prev` stay bindable).
-Cross-machine space creation is UNVERIFIED live.
+Creating from a cross-machine pane stays on that machine:
+`prefix+c`, splits, new tab, menu, `prefix+n`, sidebar
+machine-row Enter, and `herdr.run` spawn paths inherit the
+origin pane's machine (`hc run --on <machine>`, its cwd and
+space labels; that machine's own shell, never a silent local
+fallback, and failures name the machine). Verified against
+two real hc cores (refs #461); a real second physical
+machine / ssh / Tailscale route is UNVERIFIED.
 When a pane is blocked (needs you), a strip above the
 status bar names it (`! 1 needs you: codex — Ctrl+j next · click`);
 `Ctrl+j` jumps to the next blocked pane (only intercepted
