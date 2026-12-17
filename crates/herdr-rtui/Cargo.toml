@@ -25,6 +25,10 @@ serde_json.workspace = true
 # Revisit when ratatui bumps. Spike verified 0.18.1 grid/
 # cursor semantics; 0.15.2 exposes the same surface used here.
 vt100 = "0.15"
+# Mod svg()/image() rasterize (refs #465): resvg minimal
+# (default-features off: no text/fontdb/system fonts, no
+# raster-image decode). Spike: +1.51 MiB musl stripped.
+resvg = { version = "0.51", default-features = false }
 
 # SO_PEERCRED / getpeereid peer-uid check for the hc socket (#81).
 [target.'cfg(unix)'.dependencies]
