@@ -19,7 +19,8 @@
 // Only bindings with an rtui equivalent are registered below.
 // Tabs (#97/#427) are real: prefix+c new pane in stack
 // (stack off: new tab; menu/tab.new always a real tab),
-// prefix+n/p cycle, prefix+1..9 select, prefix+x close
+// prefix+n new space (#459; tab cycle Alt+Left/Right),
+// prefix+, rename space, prefix+1..9 select, prefix+x close
 // split pane else tab (terminal keeps running), click a
 // tab to switch. Splits (#78): prefix+v beside,
 // prefix+minus below (demo mode
@@ -37,13 +38,14 @@ import { terminals, source } from "herdr";
 import { v_flex, div, paragraph, table } from "ratatui-shell";
 
 // #163: every legacy prefix key is in hr's core prefix
-// table now (q/n/p/1..9/hjkl spatial/tab cycle/b/?/shift+r/
+// table now (q/n/,/1..9/hjkl spatial/tab cycle/b/?/shift+r/
 // c/x/v/-/m/shift+l), and core beats mods — registering them here
 // would only shadow. This mod is now the panel that lists
 // the core table; it binds nothing itself.
 export const hotkeys = {};
 const CORE_KEYS = [
-  ["prefix+q", "quit"], ["prefix+n/p", "tab_next/tab_prev"],
+  ["prefix+q", "quit"], ["prefix+n", "space_new"],
+  ["prefix+,", "space_rename"],
   ["prefix+1..9", "tab_select"], ["prefix+h/j/k/l", "spatial focus"],
   ["prefix+tab/shift+tab", "cycle focus"], ["prefix+b", "toggle_sidebar"],
   ["prefix+?", "help"], ["prefix+shift+r", "reload_config"],

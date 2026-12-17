@@ -5,7 +5,7 @@
 import { terminals, selected, source, live, theme } from "herdr";
 import { v_flex, h_flex, div, text, paragraph, button, pty_pane } from "ratatui-shell";
 
-// #163: prefix+n/p are core tab next/prev; terminal
+// #163: prefix+n new space, prefix+, rename (tab cycle Alt+Left/Right); terminal
 // selection uses unreserved prefix+down/up.
 export const hotkeys = { "prefix+down": "select_next", "prefix+up": "select_prev" };
 
@@ -43,7 +43,7 @@ export default function render() {
   return v_flex([
     text("2 · Terminals — all of them, at a glance", { bold: true, fg: t.accent }),
     paragraph(`${rows.length} terminal(s) · selected ${sel ?? "-"} · ` +
-      (live() ? "hc live" : source()) + " · prefix+n/p or j/k moves",
+      (live() ? "hc live" : source()) + " · j/k moves",
       { fg: t.muted }),
     ...(grid.length ? grid : [paragraph("no terminals yet — start one in hc", { fg: t.muted })]),
     div([pty_pane({ weight: 1 })], { title: " selected terminal ", padding: 0, weight: 5 }),

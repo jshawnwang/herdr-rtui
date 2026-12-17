@@ -592,7 +592,7 @@ Upstream 語意：已知指令的參數驗證同步 throw；dispatch 非同步�
 | 分類 | 指令 |
 |---|---|
 | same | `layout.switch`、`app.help`、`window.close` |
-| approximated | `space.new`（spawn；space = label/cwd 分組）、`tab.new`、`tab.close`/`pane.close`（只關 view，terminal 繼續跑）、`tab.rename`（local）、`tab.move`、`pane.split`、`terminal.open`、`terminal.pin`（local pin）、`terminal.kill`、`space.select/next/prev`、`tab.select/next/prev`、`pane.zoom`、`pane.focus`、`pane.go`、`terminal.peek`（focus）、`agent.focus/next/prev/select`、`layout.toggle/show/hide/resize`（僅 sidebar）、`mod.open`（只開）、`overlay.close`、`app.feedback`、`app.palette`（menu）、`app.theme`（preset 或 themes/<name>.json）、`app.quit` |
+| approximated | `space.new`（spawn 新 space instance，labels rtui.space.id/name）、`tab.new`、`tab.close`/`pane.close`（只關 view，terminal 繼續跑）、`tab.rename`（local）、`tab.move`、`pane.split`、`terminal.open`、`terminal.pin`（local pin）、`terminal.kill`、`space.select/next/prev`、`tab.select/next/prev`、`pane.zoom`、`pane.focus`、`pane.go`、`terminal.peek`（focus）、`agent.focus/next/prev/select`、`layout.toggle/show/hide/resize`（僅 sidebar）、`mod.open`（只開）、`overlay.close`、`app.feedback`、`app.palette`（menu）、`app.theme`（preset 或 themes/<name>.json）、`app.quit` |
 | unsupported（誠實 toast） | `app.settings`、`layout.select/set/clone/reset`、`space.move/close/rename`、`pane.rename/resize/swap`、`tab.settle/unsettle`、`window.minimize/maximize`、`app.welcome/whats_new/check_updates/download_update/test_notification/update_core/reset/zoom_in/zoom_out/zoom_reset/update/restart/hide/hide_others/show_all`、`terminal.keep/park/right_click/show/select_all/select/adjust_selection/clear_selection/copy/scroll/send_key/paste/paste_image/search`、`mod.clone`、`<mod>.<command>`、未知名稱 |
 
 

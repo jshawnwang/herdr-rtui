@@ -31,7 +31,7 @@
 //!
 //! Legacy herdr (herdrdev/herdr, the TUI) verified separately:
 //! `~/.config/herdr/config.toml`, `[keys]` with a tmux-like prefix
-//! (default `ctrl+b`, `prefix+q` detach, `prefix+n/p` tabs,
+//! (default `ctrl+b`, `prefix+q` detach, `prefix+n` new space, `prefix+,` rename space,
 //! `prefix+h/j/k/l` pane focus, `prefix+v`/`prefix+minus` splits,
 //! `prefix+z` zoom, `prefix+b` sidebar, `prefix+?` help,
 //! `prefix+s` settings, `prefix+shift+r` reload config —
@@ -246,9 +246,19 @@ pub enum Action {
     /// same tab, expanded+focused after the expanded pane;
     /// turns stack on if it was off. `≡` menu mouse path.
     NewStackPane,
-    /// Cycle tabs (legacy `prefix+n` / `prefix+p`, #97).
+    /// Cycle tabs (`Alt+Right`/`Alt+Left` default, refs
+    /// #459: default `prefix+n`/`p` tab-cycle removed —
+    /// `prefix+n` is new space, `prefix+p` released;
+    /// `tab.next`/`tab.prev` stay bindable in keys.json).
     TabNext,
     TabPrev,
+    /// New space instance at the current pane's recorded
+    /// path (`prefix+n`, refs #459): spawn its first pane
+    /// there, switch to it, inline-rename the space.
+    SpaceNew,
+    /// Rename the current space inline (`prefix+,`,
+    /// refs #459; also double-click the sidebar name).
+    SpaceRename,
     /// Cycle the expanded pane in the stack (refs #452,
     /// default `Alt+Down` / `Alt+Up` while stacked).
     StackNext,
@@ -444,6 +454,8 @@ impl Action {
             Action::NewStackPane => "new_stack_pane".into(),
             Action::TabNext => "tab_next".into(),
             Action::TabPrev => "tab_prev".into(),
+            Action::SpaceNew => "space_new".into(),
+            Action::SpaceRename => "space_rename".into(),
             Action::StackNext => "stack_next".into(),
             Action::StackPrev => "stack_prev".into(),
             Action::BlockedNext => "blocked_next".into(),
@@ -523,6 +535,8 @@ pub fn action_for_command(cmd: &str) -> Action {
         "new_tab_or_stack_pane" => Action::NewTabOrStackPane,
         "new_stack_pane" | "pane.stack_new" => Action::NewStackPane,
         "tab_next" | "tab.next" => Action::TabNext,
+        "space_new" | "space.new" => Action::SpaceNew,
+        "space_rename" | "space.rename" => Action::SpaceRename,
         "tab_prev" | "tab.prev" => Action::TabPrev,
         "stack_next" | "stack.next" => Action::StackNext,
         "stack_prev" | "stack.prev" => Action::StackPrev,
@@ -663,7 +677,7 @@ pub const CORE_PREFIX_SPECS: &[&str] = &[
     "prefix+q", "prefix+?", "prefix+tab",
     "prefix+shift+tab", "prefix+esc", "prefix+enter",
     "prefix+h", "prefix+j", "prefix+k", "prefix+l",
-    "prefix+b", "prefix+c", "prefix+n", "prefix+p",
+    "prefix+b", "prefix+c", "prefix+n", "prefix+,",
     "prefix+1", "prefix+2", "prefix+3", "prefix+4",
     "prefix+5", "prefix+6", "prefix+7", "prefix+8",
     "prefix+9", "prefix+x", "prefix+shift+x", "prefix+v",
@@ -750,8 +764,13 @@ pub fn builtin_prefix_action(
         // the default mod too, not only legacy-hotkeys:
         // Ctrl+B b (prefix is ctrl+b by default).
         "b" if !chord.shift => Some(Action::ToggleSidebar),
-        "n" if !chord.shift => Some(Action::TabNext),
-        "p" if !chord.shift => Some(Action::TabPrev),
+        // #459: prefix+n creates a new space instance at
+        // the current pane's recorded path (no picker);
+        // tab cycle is Alt+Left/Right only by default and
+        // prefix+p is released. prefix+, renames the
+        // current space inline (tmux rename habit).
+        "n" if !chord.shift => Some(Action::SpaceNew),
+        "," if !chord.shift => Some(Action::SpaceRename),
         "x" => Some(Action::CloseTab),
         // #175: prefix+m opens the mod picker. Plain `m` in
         // the sidebar stays select-machine; only the prefix
@@ -766,7 +785,7 @@ pub fn builtin_prefix_action(
         // legacy settings and is never claimed here.
         "s" if chord.shift => Some(Action::StackToggle),
         // Pin slice 2: prefix+P pins/unpins the
-        // selected pane as a tab (prefix+p stays prev tab).
+        // selected pane as a tab (prefix+p released, #459).
         "p" if chord.shift => Some(Action::PinToggle),
         // #194: prefix+L switches layout (upstream
         // ctrl-shift-l -> layout.switch; plain Ctrl+L stays
@@ -5349,6 +5368,13 @@ mod tests {
             Action::NewStackPane
         );
         assert_eq!(action_for_command("tab.next"), Action::TabNext);
+        // #459: space actions bindable both spellings;
+        // prefix+p released, tab.next/prev stay bindable.
+        assert_eq!(action_for_command("space.new"), Action::SpaceNew);
+        assert_eq!(action_for_command("space_new"), Action::SpaceNew);
+        assert_eq!(action_for_command("space.rename"), Action::SpaceRename);
+        assert_eq!(action_for_command("space_rename"), Action::SpaceRename);
+        assert_eq!(action_for_command("tab.prev"), Action::TabPrev);
         assert_eq!(action_for_command("tab_select:2"), Action::TabSelect(1));
         assert_eq!(action_for_command("pane.close"), Action::CloseTab);
         assert_eq!(action_for_command("split_vertical"), Action::SplitVertical);
@@ -5356,8 +5382,8 @@ mod tests {
         let none = std::collections::BTreeMap::new();
         for (spec, want) in [
             ("prefix+c", Action::NewTabOrStackPane),
-            ("prefix+n", Action::TabNext),
-            ("prefix+p", Action::TabPrev),
+            ("prefix+n", Action::SpaceNew),
+            ("prefix+,", Action::SpaceRename),
             ("prefix+2", Action::TabSelect(1)),
             ("prefix+x", Action::CloseTab),
             ("prefix+v", Action::SplitVertical),
@@ -5384,6 +5410,23 @@ mod tests {
                 builtin_prefix_action(&parse_chord(spec).unwrap(), true, &none),
                 Some(want), "{spec}");
         }
+        // #459: prefix+p is released (no default), and
+        // remap-to-empty disables prefix+n / prefix+,.
+        assert_eq!(
+            builtin_prefix_action(&parse_chord("prefix+p").unwrap(), true, &none),
+            None
+        );
+        let mut remap_space = std::collections::BTreeMap::new();
+        remap_space.insert("prefix+n".to_string(), String::new());
+        remap_space.insert("prefix+,".to_string(), String::new());
+        assert_eq!(
+            builtin_prefix_action(&parse_chord("prefix+n").unwrap(), true, &remap_space),
+            None
+        );
+        assert_eq!(
+            builtin_prefix_action(&parse_chord("prefix+,").unwrap(), true, &remap_space),
+            None
+        );
         // Disabled hotkeys / remap-to-empty turn the built-in off;
         // other chords are not built in.
         assert_eq!(builtin_prefix_action(&parse_chord("prefix+c").unwrap(), false, &none), None);

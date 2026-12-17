@@ -88,6 +88,41 @@ pub struct Entry {
     /// herdr-app grouping — so absence is normal and the UI
     /// groups by cwd folder, then `main`.
     pub space: Option<String>,
+    /// Space instance id (refs #459) from the hc terminal
+    /// label `rtui.space.id`, when present. With the
+    /// `rtui.space.name` label (decoded into `space` above)
+    /// this makes a space an instance: two spaces can share
+    /// a workdir and a name. None = legacy terminal, grouped
+    /// by record space / cwd folder / `main` as before.
+    pub space_id: Option<String>,
+}
+
+/// hc terminal label keys carrying space identity (#459).
+/// Verified hc 0.1.23: `terminal.list` records carry
+/// `labels`, `hc run --label k=v` sets them at spawn, and
+/// `terminal.label` / `hc label <t> k=v` updates them;
+/// values accept spaces and unicode.
+pub const SPACE_ID_LABEL: &str = "rtui.space.id";
+pub const SPACE_NAME_LABEL: &str = "rtui.space.name";
+
+/// A label-carried space instance id is trusted only in a
+/// tight shape (server data is untrusted, #81): 1-64 of
+/// `[A-Za-z0-9._-]`, no leading `-`/`.` (flag/path safety
+/// when it rides an argv again).
+pub fn valid_space_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+/// A space name that may ride a label / sidebar row:
+/// trimmed, 1-64 chars, no control characters.
+pub fn valid_space_name(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty()
+        && name.chars().count() <= 64
+        && !name.chars().any(|c| c.is_control())
 }
 
 #[derive(Debug, Clone)]
@@ -464,11 +499,29 @@ fn entry_from(v: &Value) -> Entry {
                 .filter(|m| !m.is_empty())
         })
         .map(|m| truncate_chars(&m, 128));
-    let space = get(&["space_name", "space", "workspace"])
-        .map(|s| truncate_chars(s.trim(), 128))
-        .filter(|s| !s.is_empty());
+    // Space instance labels (#459) win over the legacy
+    // record fields: the label name is the space's name,
+    // the label id is its identity. An invalid id is
+    // ignored (legacy grouping), never trusted raw.
+    let labels = v.get("labels");
+    let label_get = |k: &str| {
+        labels
+            .and_then(|l| l.get(k))
+            .and_then(Value::as_str)
+            .map(|s| truncate_chars(s.trim(), 128))
+            .filter(|s| !s.is_empty())
+    };
+    let space_id = label_get(SPACE_ID_LABEL).filter(|id| valid_space_id(id));
+    let space = label_get(SPACE_NAME_LABEL)
+        .filter(|n| valid_space_name(n))
+        .or_else(|| {
+            get(&["space_name", "space", "workspace"])
+                .map(|s| truncate_chars(s.trim(), 128))
+                .filter(|s| !s.is_empty())
+        });
     Entry {
         space,
+        space_id,
         label: truncate_chars(&label, 256),
         detail: truncate_chars(&detail, 256),
         address: truncate_chars(&address, 256),
@@ -536,6 +589,7 @@ fn machine_entry_from(v: &Value) -> Entry {
             Some(truncate_chars(&address, 128))
         },
         space: None,
+        space_id: None,
         read_error: None,
     }
 }
@@ -1181,6 +1235,7 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                 status: Some("working".into()),
                 machine: None,
                 space: Some("herdr-rtui".into()),
+                space_id: None,
                 read_error: None,
             },
             Entry {
@@ -1195,6 +1250,7 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                 status: Some("blocked".into()),
                 machine: None,
                 space: Some("herdr-rtui".into()),
+                space_id: None,
                 read_error: None,
             },
             Entry {
@@ -1209,6 +1265,7 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                 status: Some("idle".into()),
                 machine: None,
                 space: Some("scratch".into()),
+                space_id: None,
                 read_error: None,
             },
         ],
@@ -1221,7 +1278,8 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
             status: None,
             machine: None,
             space: None,
-                read_error: None,
+            space_id: None,
+            read_error: None,
         }],
         socket: None,
         diagnostic: vec![reason.to_string()],
@@ -1948,46 +2006,39 @@ pub fn valid_machine_name(name: &str) -> bool {
     valid_session_name(name)
 }
 
-/// `hc run --bg --name <name> --on <machine>` (#71 new
-/// terminal on a selected machine). `--on` is the verified
-/// CLI shape (docs/commands.md list in README: `hc run
-/// --on`, `hc machine ls`); no program argument, so the
-/// *remote* machine's own shell starts — passing the local
-/// $SHELL path to another machine would be wrong. If an old
-/// hc rejects this, its error is surfaced, never faked.
-/// UNVERIFIED live: no remote machine was available here.
-fn new_terminal_on_args(name: &str, machine: &str) -> Vec<String> {
-    ["run", "--bg", "--name", name, "--on", machine]
-        .iter()
-        .map(|s| s.to_string())
-        .collect()
-}
-
 /// Spawn one new shell terminal on the live core (#78:
-/// prefix+c / prefix+v / prefix+-). Same bounded runner as
-/// auto-launch; session/socket overrides ride the env so the
-/// terminal lands on the core rtui is connected to. The
-/// caller re-snapshots and selects the new terminal.
+/// prefix+c / prefix+v / prefix+- / prefix+n). Labels
+/// carry the space instance identity (#459) so the new
+/// pane lands in its space from the first snapshot.
+/// Same bounded runner as auto-launch; session/socket
+/// overrides ride the env so the terminal lands on the
+/// core rtui is connected to. The caller re-snapshots
+/// and selects the new terminal.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_terminal(
     hc_path: Option<&Path>,
     core: Option<&str>,
     socket_override: Option<&Path>,
     session_override: Option<&str>,
     name: &str,
+    machine: Option<&str>,
     cwd: Option<&str>,
+    labels: &[(&str, &str)],
 ) -> Result<(), String> {
-    spawn_terminal_cwd(
+    spawn_terminal_cmd(
         hc_path,
         core,
         socket_override,
         session_override,
         name,
-        None,
+        machine,
         cwd,
+        &[],
+        labels,
     )
 }
 
-/// Spawn a shell terminal, optionally on a selected machine
+/// Spawn a shell terminal on a selected machine
 /// (#71: `hc run --bg --name <name> --on <machine>`).
 pub fn spawn_terminal_on(
     hc_path: Option<&Path>,
@@ -1997,7 +2048,7 @@ pub fn spawn_terminal_on(
     name: &str,
     machine: Option<&str>,
 ) -> Result<(), String> {
-    spawn_terminal_cwd(
+    spawn_terminal(
         hc_path,
         core,
         socket_override,
@@ -2005,50 +2056,64 @@ pub fn spawn_terminal_on(
         name,
         machine,
         None,
+        &[],
     )
 }
 
-fn spawn_terminal_cwd(
+/// Set space labels on existing terminals (refs #459):
+/// `hc label <t> rtui.space.id=.. rtui.space.name=..` per
+/// terminal — the rename / legacy-adoption write path.
+/// Verified hc 0.1.23 (`terminal.label` RPC, same shape).
+/// Stops at the first failure and names it; terminals
+/// already labelled keep the new labels (the caller
+/// re-snapshots and reports honestly).
+pub fn label_terminals(
     hc_path: Option<&Path>,
     core: Option<&str>,
     socket_override: Option<&Path>,
     session_override: Option<&str>,
-    name: &str,
-    machine: Option<&str>,
-    cwd: Option<&str>,
+    addresses: &[String],
+    labels: &[(&str, &str)],
 ) -> Result<(), String> {
-    if let Some(machine) = machine {
-        if !valid_machine_name(machine) {
-            return Err(format!(
-                "machine name {machine:?} rejected (allowed: [A-Za-z0-9][A-Za-z0-9._-]*, max 64)"
-            ));
+    for (k, v) in labels {
+        if !matches!(*k, SPACE_ID_LABEL | SPACE_NAME_LABEL)
+            || v.chars().any(|c| c.is_control())
+            || v.len() > 256
+        {
+            return Err(format!("label {k} rejected"));
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = (hc_path, core, socket_override, session_override, name, machine);
+        let _ = (hc_path, core, socket_override, session_override, addresses);
         Err("no verified hc transport on this platform".into())
     }
     #[cfg(unix)]
     {
-        let binary = find_hc_binary(hc_path, core).ok_or_else(|| {
-            "no hc binary found (checked hc_path, $HC_BIN, core setting, PATH + usual install dirs, beside herdr-rtui, login-shell PATH) — install hc or set hc_path/core; run herdr-rtui --debug for the trace"
-                .to_string()
-        })?;
-        let args = match machine {
-            Some(machine) => new_terminal_on_args(name, machine),
-            None => {
-                let shell = launch_shell(&|v| std::env::var(v).ok());
-                new_terminal_args(name, &shell, cwd)
+        let binary = find_hc_binary(hc_path, core)
+            .ok_or_else(|| "no hc binary found".to_string())?;
+        for address in addresses {
+            if address.is_empty()
+                || address.starts_with('-')
+                || address.chars().any(|c| c.is_control() || c.is_whitespace())
+            {
+                return Err(format!("terminal address {address:?} rejected"));
             }
-        };
-        run_hc_command(
-            &binary,
-            &args,
-            socket_override,
-            session_override,
-            AUTO_LAUNCH_WAIT,
-        )
+            let mut args: Vec<String> =
+                vec!["label".into(), address.clone()];
+            for (k, v) in labels {
+                args.push(format!("{k}={v}"));
+            }
+            run_hc_command(
+                &binary,
+                &args,
+                socket_override,
+                session_override,
+                AUTO_LAUNCH_WAIT,
+            )
+            .map_err(|e| format!("label {address}: {e}"))?;
+        }
+        Ok(())
     }
 }
 
@@ -2072,6 +2137,18 @@ pub fn spawn_terminal_cmd(
     if let Some(machine) = machine {
         if !valid_machine_name(machine) {
             return Err(format!("machine name {machine:?} rejected"));
+        }
+    }
+    if cwd.is_some_and(|c| c.chars().any(|ch| ch.is_control())) {
+        return Err("cwd rejected (control characters)".into());
+    }
+    for (k, v) in labels {
+        if k.is_empty()
+            || !k.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            || v.chars().any(|c| c.is_control())
+            || v.len() > 256
+        {
+            return Err(format!("label {k} rejected"));
         }
     }
     if argv.len() > 64 || argv.iter().any(|a| a.len() > 4096) {
@@ -3076,6 +3153,32 @@ fn debug_hc_from(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn space_labels_decode_and_validate() {
+        // #459: rtui.space.id/name labels win over record
+        // space; invalid id falls back to legacy grouping.
+        let v = serde_json::json!({
+            "address": "t9", "cwd": "/tmp/proj",
+            "space": "legacy",
+            "labels": {"rtui.space.id": "s-abc", "rtui.space.name": "my space"}
+        });
+        let e = entry_from(&v);
+        assert_eq!(e.space_id.as_deref(), Some("s-abc"));
+        assert_eq!(e.space.as_deref(), Some("my space"));
+        let v = serde_json::json!({
+            "address": "t9", "cwd": "/tmp/proj",
+            "labels": {"rtui.space.id": "-bad id!", "rtui.space.name": "x"}
+        });
+        let e = entry_from(&v);
+        assert_eq!(e.space_id, None);
+        assert!(valid_space_id("s1a-2_3.x"));
+        assert!(!valid_space_id(""));
+        assert!(!valid_space_id("-x"));
+        assert!(valid_space_name("空間 name"));
+        assert!(!valid_space_name("  "));
+        assert!(!valid_space_name("a\u{7}b"));
+    }
+
     use super::*;
 
     #[test]
@@ -3222,10 +3325,6 @@ mod tests {
         for bad in ["", "-rf", "--on", "a/b", "a b", "a;rm", "../x"] {
             assert!(!valid_machine_name(bad), "{bad:?}");
         }
-        assert_eq!(
-            new_terminal_on_args("shell2", "box"),
-            vec!["run", "--bg", "--name", "shell2", "--on", "box"]
-        );
         // Rejected before any hc binary lookup/spawn.
         assert!(spawn_terminal_on(None, None, None, None, "shell2", Some("-rf")).is_err());
         // #427: stack pane inherits origin cwd via --cwd;

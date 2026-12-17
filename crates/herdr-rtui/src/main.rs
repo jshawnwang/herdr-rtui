@@ -1555,6 +1555,10 @@ enum ChromeKind {
     NewTab,
     /// Menu-only: new pane in stack on this pane (#427).
     NewStackPane(usize),
+    /// Menu-only: new space instance (#459, prefix+n).
+    NewSpace,
+    /// Menu-only: rename current space (#459, prefix+,).
+    RenameSpace,
     CloseTab(usize),
     SplitBeside(usize),
     SplitBelow(usize),
@@ -1725,6 +1729,16 @@ struct App {
     /// toggles never write back here; restart re-reads it.
     stack_default: bool,
     locked: bool,
+    /// Inline space rename in progress (refs #459).
+    /// While Some, plain typing edits the name and never
+    /// reaches the pane; Esc keeps the old name.
+    space_rename: Option<SpaceRename>,
+    /// Last sidebar space-name click, for double-click
+    /// rename (refs #459). Single click keeps its exact
+    /// switch/fold meaning; a second click on the same
+    /// space within the window starts the rename instead
+    /// of toggling the fold back.
+    last_space_click: Option<(SpaceId, std::time::Instant)>,
 }
 
 impl Default for App {
@@ -1763,6 +1777,8 @@ impl Default for App {
             stack: false,
             stack_default: true,
             locked: false,
+            space_rename: None,
+            last_space_click: None,
         }
     }
 }
@@ -2184,6 +2200,34 @@ impl App {
         }
         self.select_space(snap, id)?;
         Some((count, false))
+    }
+    /// Start inline rename of a space (refs #459): switch
+    /// to it and unfold it + its machine so the row being
+    /// edited is visible, name pre-selected when fresh
+    /// (just created) so typing replaces the default.
+    /// Returns false when the space does not exist.
+    fn start_space_rename(&mut self, snap: &hc::Snapshot, id: &SpaceId, fresh: bool) -> bool {
+        let Some(sp) = self.spaces(snap).into_iter().find(|sp| &sp.id == id) else {
+            return false;
+        };
+        self.select_space(snap, id);
+        self.folded_spaces.remove(id);
+        self.folded_machines.remove(&id.machine);
+        self.space_rename = Some(SpaceRename {
+            id: sp.id,
+            cursor: sp.name.chars().count(),
+            text: sp.name,
+            selected_all: fresh,
+            fresh,
+        });
+        true
+    }
+    /// Rename the shown/current space (prefix+, / menu).
+    fn start_current_space_rename(&mut self, snap: &hc::Snapshot) -> bool {
+        match self.shown_space(snap) {
+            Some(id) => self.start_space_rename(snap, &id, false),
+            None => false,
+        }
     }
     /// Current machine id: shown space's machine, else
     /// the selected terminal's, else local.
@@ -4095,7 +4139,22 @@ fn unique_terminal_name(snap: &hc::Snapshot) -> String {
 
 /// Demo-mode new pane (#78): append a clearly-labelled demo
 /// terminal and return its index. Never sent anywhere.
+#[cfg(test)]
 fn demo_new_terminal(snap: &mut hc::Snapshot) -> usize {
+    demo_new_terminal_in(snap, None, None, None, None)
+}
+
+/// Demo pane in a space instance (refs #459): same
+/// labelled demo terminal, carrying the space identity
+/// the live spawn would label, so demo prefix+n / c /
+/// rename behave like live (never sent anywhere).
+fn demo_new_terminal_in(
+    snap: &mut hc::Snapshot,
+    cwd: Option<String>,
+    machine: Option<String>,
+    space_id: Option<String>,
+    space_name: Option<String>,
+) -> usize {
     let name = unique_terminal_name(snap);
     let address = format!("demo-{name}");
     snap.terminals.push(hc::Entry {
@@ -4107,10 +4166,11 @@ fn demo_new_terminal(snap: &mut hc::Snapshot) -> usize {
             "(new demo pane — prefix+c/v/- in demo mode)".into(),
             "$ ".into(),
         ],
-        cwd: None,
+        cwd,
         status: Some("idle".into()),
-        machine: None,
-        space: None,
+        machine,
+        space: space_name,
+        space_id,
         read_error: None,
     });
     snap.terminals.len() - 1
@@ -5869,10 +5929,11 @@ fn resize_hit(geo: &Geometry, cfg: &config::Config, x: u16, y: u16) -> Option<Re
     None
 }
 
-/// Space a terminal belongs to (#110): its record space,
-/// else its cwd folder name, else `main`. hc has no spaces
-/// RPC (spaces are a herdr-app grouping), so this grouping
-/// is derived honestly from what the record carries.
+/// Space name a terminal belongs to (#110, #459): its
+/// `rtui.space.name` label (decoded into `space`), else
+/// its record space, else its cwd folder name, else
+/// `main`. Unlabelled legacy terminals keep exactly the
+/// old derived grouping.
 fn terminal_space(t: &hc::Entry) -> String {
     if let Some(sp) = &t.space {
         if !sp.trim().is_empty() {
@@ -5891,13 +5952,20 @@ fn terminal_space(t: &hc::Entry) -> String {
     "main".to_string()
 }
 
-/// Machine-qualified space identity (refs #349): the same
-/// space name on two machines is two spaces, so fold /
-/// active / accordion / color keys carry both halves.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// Machine-qualified space identity (refs #349, #459):
+/// the same space name on two machines is two spaces, and
+/// a labelled space is an *instance* — two spaces on one
+/// machine can share a workdir and a name and stay
+/// distinct. Identity is machine + instance id when the
+/// terminals carry one, else machine + derived name
+/// (legacy grouping). The display name is not identity:
+/// renaming a space never changes which space it is, so
+/// fold / active / accordion keys survive a rename.
+#[derive(Debug, Clone)]
 struct SpaceId {
     machine: String,
     name: String,
+    instance: Option<String>,
 }
 
 impl SpaceId {
@@ -5905,12 +5973,29 @@ impl SpaceId {
         SpaceId {
             machine: machine.to_string(),
             name: name.to_string(),
+            instance: None,
         }
+    }
+    fn instance(machine: &str, instance: &str, name: &str) -> Self {
+        SpaceId {
+            machine: machine.to_string(),
+            name: name.to_string(),
+            instance: Some(instance.to_string()),
+        }
+    }
+    /// Identity half: instance id, else derived name.
+    fn identity(&self) -> &str {
+        self.instance.as_deref().unwrap_or(&self.name)
     }
     /// `machine/name` — the mod-facing `active_space` and
     /// the `space_colors` override key form.
     fn key(&self) -> String {
         format!("{}/{}", self.machine, self.name)
+    }
+    /// Colour seed: identity-qualified, so two same-name
+    /// instances still get different identity colours.
+    fn color_key(&self) -> String {
+        format!("{}/{}", self.machine, self.identity())
     }
     /// Human label: bare name on the local machine,
     /// `machine·name` elsewhere so a status message never
@@ -5922,6 +6007,46 @@ impl SpaceId {
             format!("{}\u{00b7}{}", self.machine, self.name)
         }
     }
+}
+
+impl PartialEq for SpaceId {
+    fn eq(&self, other: &Self) -> bool {
+        self.machine == other.machine && self.identity() == other.identity()
+            && self.instance.is_some() == other.instance.is_some()
+    }
+}
+impl Eq for SpaceId {}
+impl PartialOrd for SpaceId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for SpaceId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (&self.machine, self.instance.is_some(), self.identity())
+            .cmp(&(&other.machine, other.instance.is_some(), other.identity()))
+    }
+}
+impl std::hash::Hash for SpaceId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.machine.hash(state);
+        self.instance.is_some().hash(state);
+        self.identity().hash(state);
+    }
+}
+
+/// Inline space rename in progress (refs #459): the
+/// sidebar space row is the editor. `selected_all` is the
+/// just-created state — the default (folder) name is
+/// pre-selected, typing replaces it, Enter/Esc keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SpaceRename {
+    id: SpaceId,
+    text: String,
+    cursor: usize,
+    selected_all: bool,
+    /// Just created by prefix+n (Enter/Esc keeps default).
+    fresh: bool,
 }
 
 /// One machine node in the sidebar hierarchy (refs #349).
@@ -5987,9 +6112,168 @@ fn terminal_machine_id(snap: &hc::Snapshot, t: &hc::Entry) -> String {
 }
 
 fn terminal_space_id(snap: &hc::Snapshot, t: &hc::Entry) -> SpaceId {
-    SpaceId {
-        machine: terminal_machine_id(snap, t),
-        name: terminal_space(t),
+    let machine = terminal_machine_id(snap, t);
+    match &t.space_id {
+        Some(instance) => SpaceId::instance(&machine, instance, &terminal_space(t)),
+        None => SpaceId::new(&machine, &terminal_space(t)),
+    }
+}
+
+/// Fresh space instance id (refs #459): time + pid +
+/// counter, tight charset (`hc::valid_space_id`), checked
+/// against the ids already in the snapshot.
+fn new_space_instance_id(snap: &hc::Snapshot) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let id = format!(
+            "s{:x}-{:x}-{:x}",
+            nanos ^ ((std::process::id() as u64) << 32),
+            n,
+            nanos >> 32
+        );
+        if !snap.terminals.iter().any(|t| t.space_id.as_deref() == Some(&id)) {
+            return id;
+        }
+    }
+}
+
+/// Default space name for a workdir: its folder name,
+/// else `main` (root / no recorded cwd).
+fn space_default_name(cwd: Option<&str>) -> String {
+    cwd.and_then(|c| {
+        std::path::Path::new(c)
+            .file_name()
+            .map(|b| b.to_string_lossy().into_owned())
+            .filter(|b| !b.is_empty() && hc::valid_space_name(b))
+    })
+    .unwrap_or_else(|| "main".to_string())
+}
+
+/// Space identity a spawn from `origin` should inherit
+/// (refs #459): the origin space's instance id + name.
+/// A legacy (unlabelled) space is adopted: a fresh
+/// instance id is minted and returned with the addresses
+/// that must be labelled with it, so the space becomes an
+/// instance without changing its membership or name.
+/// Returns (instance, name, adopt_addresses).
+fn inherit_space_identity(
+    snap: &hc::Snapshot,
+    origin: &hc::Entry,
+) -> (String, String, Vec<String>) {
+    let id = terminal_space_id(snap, origin);
+    match &id.instance {
+        Some(instance) => (instance.clone(), id.name.clone(), Vec::new()),
+        None => {
+            let instance = new_space_instance_id(snap);
+            let adopt = snap
+                .terminals
+                .iter()
+                .filter(|t| terminal_space_id(snap, t) == id)
+                .map(|t| t.address.clone())
+                .filter(|a| !a.is_empty())
+                .collect();
+            (instance, id.name.clone(), adopt)
+        }
+    }
+}
+
+/// Label terminals with a space identity, live or demo
+/// (refs #459). Demo updates the local snapshot only and
+/// says so in the caller's status; live writes hc labels
+/// and the caller re-snapshots. Empty address list is a
+/// no-op success (nothing to adopt).
+fn apply_space_labels(
+    cfg: &config::Config,
+    snap: &mut hc::Snapshot,
+    addresses: &[String],
+    instance: &str,
+    name: &str,
+) -> Result<(), String> {
+    if addresses.is_empty() {
+        return Ok(());
+    }
+    if snap.live {
+        hc::label_terminals(
+            cfg.hc_path.as_deref(),
+            cfg.core.as_deref(),
+            cfg.socket.as_deref(),
+            cfg.session.as_deref(),
+            addresses,
+            &[
+                (hc::SPACE_ID_LABEL, instance),
+                (hc::SPACE_NAME_LABEL, name),
+            ],
+        )
+    } else {
+        for t in snap.terminals.iter_mut() {
+            if addresses.contains(&t.address) {
+                t.space_id = Some(instance.to_string());
+                t.space = Some(name.to_string());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Finish an inline rename (refs #459): validate, label
+/// every terminal in the space with instance + new name
+/// (legacy spaces are adopted into an instance here),
+/// and report honestly. Empty/invalid keeps the old name
+/// and says why. Returns the status message.
+fn commit_space_rename(
+    app: &mut App,
+    snap: &mut hc::Snapshot,
+    cfg: &config::Config,
+) -> Option<String> {
+    let rename = app.space_rename.take()?;
+    let name = rename.text.trim().to_string();
+    if !hc::valid_space_name(&name) {
+        return Some(format!(
+            "space name kept: {} (empty or too long)",
+            rename.id.label()
+        ));
+    }
+    if name == rename.id.name && rename.id.instance.is_some() {
+        return Some(format!("space {}", rename.id.label()));
+    }
+    let instance = rename
+        .id
+        .instance
+        .clone()
+        .unwrap_or_else(|| new_space_instance_id(snap));
+    let addresses: Vec<String> = snap
+        .terminals
+        .iter()
+        .filter(|t| terminal_space_id(snap, t) == rename.id)
+        .map(|t| t.address.clone())
+        .filter(|a| !a.is_empty())
+        .collect();
+    match apply_space_labels(cfg, snap, &addresses, &instance, &name) {
+        Ok(()) => {
+            // Keep the shown space pointing at the renamed
+            // instance even before the next snapshot lands.
+            app.active_space = Some(SpaceId::instance(
+                &rename.id.machine,
+                &instance,
+                &name,
+            ));
+            Some(format!(
+                "space renamed: {}{}",
+                if rename.id.machine == "local" {
+                    name.clone()
+                } else {
+                    format!("{}\u{b7}{name}", rename.id.machine)
+                },
+                if snap.live { "" } else { " (demo)" }
+            ))
+        }
+        Err(e) => Some(format!("rename failed: {e}")),
     }
 }
 
@@ -6416,6 +6700,27 @@ fn sidebar_click(
             let Some(sp) = app.spaces(snap).get(i).cloned() else {
                 return (None, false);
             };
+            // Double-click rename (refs #459): a second
+            // click on the same space within 450 ms starts
+            // the inline rename instead of toggling the
+            // fold back. Single click is unchanged.
+            let now = std::time::Instant::now();
+            let double = app.last_space_click.as_ref().is_some_and(|(id, t)| {
+                id == &sp.id && now.duration_since(*t) <= std::time::Duration::from_millis(450)
+            });
+            app.last_space_click = Some((sp.id.clone(), now));
+            if double && app.space_rename.is_none() {
+                app.last_space_click = None;
+                if app.start_space_rename(snap, &sp.id, false) {
+                    return (
+                        Some(format!(
+                            "rename space {} \u{2014} type, Enter keeps, Esc cancels",
+                            sp.id.label()
+                        )),
+                        true,
+                    );
+                }
+            }
             match app.click_space_name(snap, &sp.id) {
                 Some((count, true)) => (
                     Some(format!(
@@ -7502,12 +7807,18 @@ fn machine_row_line(
 /// space's identity color (machine+space keyed), active
 /// bold; marker takes the aggregate status color when
 /// something inside is blocked/working, else identity.
-fn space_row_line(
+/// Space row, with the inline rename editor when this
+/// space is being renamed (refs #459): the edited text
+/// replaces the name, pre-selected text is reversed, and
+/// a block cursor marks the insertion point. Same row,
+/// same budget — no extra cells for the editor.
+fn space_row_line_rename(
     sp: &SpaceInfo,
     folded: bool,
     active: bool,
     width: usize,
     cfg: &config::Config,
+    rename: Option<&SpaceRename>,
 ) -> Line<'static> {
     let identity = space_color_hex_id(&sp.id, cfg)
         .map(|hex| color(&hex))
@@ -7529,14 +7840,33 @@ fn space_row_line(
         sp.status.as_deref() == Some("blocked"),
     );
     let budget = width.saturating_sub(4);
-    Line::from(vec![
+    let mut spans = vec![
         Span::styled("  ", name_style),
         Span::styled(fold_marker(folded, cfg), marker_style),
-        Span::styled(
+    ];
+    match rename {
+        Some(r) if r.id == sp.id => {
+            // Editor: text + block cursor, ellipsized to
+            // the same budget as the name it replaces.
+            let edit_style = name_style.add_modifier(Modifier::UNDERLINED);
+            if r.selected_all {
+                spans.push(Span::styled(
+                    ellipsize(&r.text, budget),
+                    edit_style.add_modifier(Modifier::REVERSED),
+                ));
+            } else {
+                let before: String = r.text.chars().take(r.cursor).collect();
+                let after: String = r.text.chars().skip(r.cursor).collect();
+                let shown = ellipsize(&format!("{before}\u{2588}{after}"), budget);
+                spans.push(Span::styled(shown, edit_style));
+            }
+        }
+        _ => spans.push(Span::styled(
             ellipsize(&count_label(&sp.name, sp.terminals, folded), budget),
             name_style,
-        ),
-    ])
+        )),
+    }
+    Line::from(spans)
 }
 
 /// Curated per-space identity hues (dark/light variants),
@@ -7603,7 +7933,7 @@ fn space_color_hex_id(id: &SpaceId, cfg: &config::Config) -> Option<String> {
     } else {
         SPACE_HUES_DARK
     };
-    Some(hues[space_hue_index(&id.key())].to_string())
+    Some(hues[space_hue_index(&id.color_key())].to_string())
 }
 
 /// Machine identity color (refs #349): same curated
@@ -8996,7 +9326,8 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
     let ascii = cfg.icons == config::IconSet::Ascii;
     match kind {
         ChromeKind::NewTab => "+",
-        ChromeKind::NewStackPane(_) => "+",
+        ChromeKind::NewStackPane(_) | ChromeKind::NewSpace => "+",
+        ChromeKind::RenameSpace => if ascii { "e" } else { "\u{270e}" },
         ChromeKind::CloseTab(_)
         | ChromeKind::ClosePane(_)
         | ChromeKind::CloseMod => {
@@ -9504,6 +9835,18 @@ fn menu_items(
             },
             ChromeKind::NewStackPane(sel),
             app.stack && in_tree_or_single,
+        ),
+        (
+            "new space".into(),
+            format!("{prefix} n"),
+            ChromeKind::NewSpace,
+            true,
+        ),
+        (
+            "rename space".into(),
+            format!("{prefix} ,"),
+            ChromeKind::RenameSpace,
+            true,
         ),
         ("split beside".into(), beside_hint, ChromeKind::SplitBeside(sel), beside_ok),
         ("split below".into(), below_hint, ChromeKind::SplitBelow(sel), below_ok),
@@ -10197,11 +10540,11 @@ fn help_sections(
                     ],
                 ),
                 g(
-                    "n/p, 1..9",
-                    "next/previous tab, select tab",
+                    "n / , / 1..9",
+                    "new space / rename space / select tab",
                     &[
-                        e("prefix+n", "n", "next tab", "tab_next"),
-                        e("prefix+p", "p", "previous tab", "tab_prev"),
+                        e("prefix+n", "n", "new space at pane path", "space_new"),
+                        e("prefix+,", ",", "rename space", "space_rename"),
                         e("prefix+1", "1..9", "select tab by index", ""),
                     ],
                 ),
@@ -10281,7 +10624,7 @@ fn help_sections(
                 g("wheel in sidebar", "scroll machine/space/pane list", &[]),
                 g(
                     "click machine/space",
-                    "select/switch; click again folds it; marker folds only",
+                    "select/switch; click again folds; double-click space renames; marker folds only",
                     &[],
                 ),
             ],
@@ -10713,7 +11056,7 @@ fn draw(
                 let spaces = app.spaces(snap);
                 let sp = &spaces[i];
                 let active = app.shown_space(snap).as_ref() == Some(&sp.id);
-                space_row_line(sp, app.is_folded(&sp.id), active, sidebar_text_width, cfg)
+                space_row_line_rename(sp, app.is_folded(&sp.id), active, sidebar_text_width, cfg, app.space_rename.as_ref())
             }
             SidebarRow::Empty(indent) => Line::from(Span::styled(
                 ellipsize(
@@ -12465,6 +12808,20 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 // Demo new panes (#78) exist only locally: keep
                 // them across a refresh (demo snapshot regenerates
                 // t1-t3 only).
+                // Demo space identity (#459): labels applied
+                // locally (rename/adopt) survive the demo
+                // snapshot regenerating t1-t3.
+                let demo_space: Vec<(String, Option<String>, Option<String>)> =
+                    if snap.live {
+                        Vec::new()
+                    } else {
+                        snap.terminals
+                            .iter()
+                            .map(|t| {
+                                (t.address.clone(), t.space.clone(), t.space_id.clone())
+                            })
+                            .collect()
+                    };
                 let demo_extra: Vec<hc::Entry> = if snap.live {
                     Vec::new()
                 } else {
@@ -12484,6 +12841,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 });
                 snap = args.snapshot_auto(&mut auto_launch_attempted);
                 if !snap.live {
+                    for (address, space, space_id) in demo_space {
+                        if let Some(t) =
+                            snap.terminals.iter_mut().find(|t| t.address == address)
+                        {
+                            t.space = space;
+                            t.space_id = space_id;
+                        }
+                    }
                     for extra in demo_extra {
                         if !snap.terminals.iter().any(|t| t.address == extra.address) {
                             snap.terminals.push(extra);
@@ -12840,6 +13205,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 match kind {
                     ChromeKind::NewTab => {
                         pending_actions.push_back(config::Action::NewTab)
+                    }
+                    ChromeKind::NewSpace => {
+                        pending_actions.push_back(config::Action::SpaceNew)
+                    }
+                    ChromeKind::RenameSpace => {
+                        pending_actions
+                            .push_back(config::Action::SpaceRename)
                     }
                     ChromeKind::NewStackPane(i) => {
                         app.selected = i;
@@ -13680,6 +14052,111 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     &send_tx,
                                 ));
                             }
+                            continue;
+                        }
+                        // Inline space rename (refs #459):
+                        // while editing, plain typing edits
+                        // the sidebar name and never reaches
+                        // the pane/mod. Enter commits (labels
+                        // written), Esc keeps the old name.
+                        // Locked above still wins; help/
+                        // picker/menu/modal cannot open
+                        // mid-edit because their keys are
+                        // captured here first.
+                        if app.space_rename.is_some() {
+                            let mut commit = false;
+                            let mut cancel = false;
+                            if let Some(r) = &mut app.space_rename {
+                                match key.code {
+                                    KeyCode::Enter => commit = true,
+                                    KeyCode::Esc => cancel = true,
+                                    KeyCode::Backspace => {
+                                        if r.selected_all {
+                                            r.text.clear();
+                                            r.cursor = 0;
+                                            r.selected_all = false;
+                                        } else if r.cursor > 0 {
+                                            let mut chars: Vec<char> =
+                                                r.text.chars().collect();
+                                            chars.remove(r.cursor - 1);
+                                            r.cursor -= 1;
+                                            r.text = chars.into_iter().collect();
+                                        }
+                                    }
+                                    KeyCode::Delete => {
+                                        if r.selected_all {
+                                            r.text.clear();
+                                            r.cursor = 0;
+                                            r.selected_all = false;
+                                        } else {
+                                            let mut chars: Vec<char> =
+                                                r.text.chars().collect();
+                                            if r.cursor < chars.len() {
+                                                chars.remove(r.cursor);
+                                                r.text =
+                                                    chars.into_iter().collect();
+                                            }
+                                        }
+                                    }
+                                    KeyCode::Left => {
+                                        r.selected_all = false;
+                                        r.cursor = r.cursor.saturating_sub(1);
+                                    }
+                                    KeyCode::Right => {
+                                        r.selected_all = false;
+                                        r.cursor = (r.cursor + 1)
+                                            .min(r.text.chars().count());
+                                    }
+                                    KeyCode::Home => {
+                                        r.selected_all = false;
+                                        r.cursor = 0;
+                                    }
+                                    KeyCode::End => {
+                                        r.selected_all = false;
+                                        r.cursor = r.text.chars().count();
+                                    }
+                                    KeyCode::Char(c)
+                                        if !key.modifiers.intersects(
+                                            KeyModifiers::CONTROL
+                                                | KeyModifiers::ALT
+                                                | KeyModifiers::SUPER
+                                                | KeyModifiers::META,
+                                        ) && !c.is_control() =>
+                                    {
+                                        if r.selected_all {
+                                            r.text.clear();
+                                            r.cursor = 0;
+                                            r.selected_all = false;
+                                        }
+                                        if r.text.chars().count() < 64 {
+                                            let mut chars: Vec<char> =
+                                                r.text.chars().collect();
+                                            chars.insert(r.cursor, c);
+                                            r.cursor += 1;
+                                            r.text = chars.into_iter().collect();
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if cancel {
+                                let kept = app
+                                    .space_rename
+                                    .take()
+                                    .map(|r| r.id.label())
+                                    .unwrap_or_default();
+                                last_action =
+                                    Some(format!("space name kept: {kept}"));
+                            } else if commit {
+                                let was_live = snap.live;
+                                last_action =
+                                    commit_space_rename(&mut app, &mut snap, &args.cfg);
+                                if was_live {
+                                    refresh_all!();
+                                }
+                                app.focus_pane = FocusPane::Pane;
+                            }
+                            watcher.set_data(herdr_data(&snap, &app, &args));
                             continue;
                         }
                         // ≡ menu is modal (refs #301): j/k
@@ -15025,6 +15502,172 @@ report_issue_effects(&args, &snap),
                                     let _ = args.cfg.persist_pinned_tabs(&app.pinned_tabs());
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
+                                config::Action::SpaceRename => {
+                                    // prefix+, (refs #459):
+                                    // inline-rename the current
+                                    // space. Modal/mod-Input
+                                    // guards win (locked/help/
+                                    // picker/menu already
+                                    // consumed the key above).
+                                    let mod_input = layout.mod_shown()
+                                        && app.focus_pane == FocusPane::Mod
+                                        && watcher.node.focused_input_id().is_some();
+                                    if mod_input || overlays.top_modal().is_some() {
+                                        last_action = Some(
+                                            "rename space: mod input/modal owns keys".into(),
+                                        );
+                                    } else if app.start_current_space_rename(&snap) {
+                                        last_action = Some(
+                                            "rename space \u{2014} type, Enter keeps, Esc cancels"
+                                                .into(),
+                                        );
+                                    } else {
+                                        last_action = Some("rename space: no space".into());
+                                    }
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                config::Action::SpaceNew => {
+                                    // prefix+n (refs #459):
+                                    // instantly a NEW space
+                                    // instance at the current
+                                    // pane's recorded path (hc
+                                    // record cwd; a live `cd`
+                                    // is untracked — documented
+                                    // limit), first pane spawned
+                                    // there with the instance
+                                    // labels, switch to it in a
+                                    // new tab, focus in pane,
+                                    // sidebar row inline-renames
+                                    // with the folder name
+                                    // pre-selected. No picker.
+                                    let mod_input = layout.mod_shown()
+                                        && app.focus_pane == FocusPane::Mod
+                                        && watcher.node.focused_input_id().is_some();
+                                    if mod_input || overlays.top_modal().is_some() {
+                                        last_action = Some(
+                                            "new space: mod input/modal owns keys".into(),
+                                        );
+                                    } else if app.pin_unavailable(&snap).is_some() {
+                                        last_action = Some(
+                                            "new space: pinned pane unavailable".into(),
+                                        );
+                                    } else {
+                                        let origin = snap
+                                            .terminals
+                                            .get(app.selected)
+                                            .cloned();
+                                        let cwd = origin
+                                            .as_ref()
+                                            .and_then(|t| t.cwd.clone())
+                                            .filter(|c| {
+                                                std::path::Path::new(c).is_absolute()
+                                                    && !c.chars().any(|ch| ch.is_control())
+                                            });
+                                        let machine_id = origin
+                                            .as_ref()
+                                            .map(|t| terminal_machine_id(&snap, t))
+                                            .unwrap_or_else(|| "local".into());
+                                        let machine = (machine_id != "local")
+                                            .then(|| machine_id.clone());
+                                        let instance = new_space_instance_id(&snap);
+                                        // No recorded cwd: default
+                                        // to the current space name
+                                        // (duplicate names allowed).
+                                        let space_name = match &cwd {
+                                            Some(c) => {
+                                                space_default_name(Some(c))
+                                            }
+                                            None => origin
+                                                .as_ref()
+                                                .map(|t| terminal_space(t))
+                                                .unwrap_or_else(|| "main".into()),
+                                        };
+                                        let name = unique_terminal_name(&snap);
+                                        let before: Vec<String> = snap
+                                            .terminals
+                                            .iter()
+                                            .map(|t| t.address.clone())
+                                            .collect();
+                                        let spawned = if snap.live {
+                                            match hc::spawn_terminal(
+                                                args.cfg.hc_path.as_deref(),
+                                                args.cfg.core.as_deref(),
+                                                args.cfg.socket.as_deref(),
+                                                args.cfg.session.as_deref(),
+                                                &name,
+                                                machine.as_deref(),
+                                                cwd.as_deref(),
+                                                &[
+                                                    (hc::SPACE_ID_LABEL, &instance),
+                                                    (hc::SPACE_NAME_LABEL, &space_name),
+                                                ],
+                                            ) {
+                                                Ok(()) => {
+                                                    let mut found = None;
+                                                    for attempt in 0..20 {
+                                                        refresh_all!();
+                                                        found = snap.terminals.iter().position(|t| {
+                                                            !before.contains(&t.address)
+                                                                || t.label.split_whitespace().any(|w| w == name)
+                                                        });
+                                                        if found.is_some() || attempt == 19 {
+                                                            break;
+                                                        }
+                                                        std::thread::sleep(Duration::from_millis(100));
+                                                    }
+                                                    found
+                                                }
+                                                Err(e) => {
+                                                    last_action = Some(format!(
+                                                        "new space failed: {e}"
+                                                    ));
+                                                    None
+                                                }
+                                            }
+                                        } else {
+                                            Some(demo_new_terminal_in(
+                                                &mut snap,
+                                                cwd.clone(),
+                                                machine.clone(),
+                                                Some(instance.clone()),
+                                                Some(space_name.clone()),
+                                            ))
+                                        };
+                                        if let Some(idx) = spawned {
+                                            app.new_tab(&space_name, &snap);
+                                            app.selected = idx;
+                                            app.zoom = None;
+                                            app.focus_pane = FocusPane::Pane;
+                                            let id = SpaceId::instance(
+                                                &machine_id,
+                                                &instance,
+                                                &space_name,
+                                            );
+                                            app.active_space = Some(id.clone());
+                                            // Inline rename, default
+                                            // pre-selected: typing
+                                            // replaces, Enter/Esc
+                                            // keeps the folder name.
+                                            app.start_space_rename(&snap, &id, true);
+                                            app.focus_pane = FocusPane::Pane;
+                                            refresh_output(&mut snap, app.selected);
+                                            last_action = Some(format!(
+                                                "new space {} \u{2014} Enter keeps name{}",
+                                                id.label(),
+                                                if snap.live { "" } else { " (demo)" }
+                                            ));
+                                        } else if last_action.is_none()
+                                            || !last_action
+                                                .as_deref()
+                                                .is_some_and(|m| m.starts_with("new space failed"))
+                                        {
+                                            last_action = Some(format!(
+                                                "new space {space_name} spawned, not listed yet \u{2014} press r"
+                                            ));
+                                        }
+                                    }
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
                                 config::Action::NewTerminal
                                 | config::Action::NewTab
                                 | config::Action::NewTabOrStackPane
@@ -15171,26 +15814,63 @@ report_issue_effects(&args, &snap),
                                             .collect();
                                         let name =
                                             unique_terminal_name(&snap);
-                                        // #427: a stack pane
-                                        // inherits the origin
-                                        // pane's cwd (hc run
-                                        // --cwd); other spawns
-                                        // keep hc's default.
-                                        let origin_cwd = if stack_pane {
-                                            snap.terminals
-                                                .get(app.selected)
-                                                .and_then(|t| t.cwd.clone())
-                                        } else {
-                                            None
-                                        };
-                                        match hc::spawn_terminal(
-                                            args.cfg.hc_path.as_deref(),
-                                            args.cfg.core.as_deref(),
-                                            args.cfg.socket.as_deref(),
-                                            args.cfg.session.as_deref(),
-                                            &name,
-                                            origin_cwd.as_deref(),
-                                        ) {
+                                        // #427/#459: a new pane
+                                        // in this space inherits
+                                        // the origin pane's
+                                        // recorded cwd and space
+                                        // identity (labels), so
+                                        // prefix+c / splits / new
+                                        // tab stay in the space
+                                        // instance. A legacy
+                                        // space is adopted into
+                                        // an instance first
+                                        // (same membership/name).
+                                        let origin = snap
+                                            .terminals
+                                            .get(app.selected)
+                                            .cloned();
+                                        let origin_cwd = origin
+                                            .as_ref()
+                                            .and_then(|t| t.cwd.clone())
+                                            .filter(|c| {
+                                                std::path::Path::new(c).is_absolute()
+                                                    && !c.chars().any(|ch| ch.is_control())
+                                            });
+                                        let origin_machine = origin
+                                            .as_ref()
+                                            .map(|t| terminal_machine_id(&snap, t))
+                                            .filter(|m| m != "local");
+                                        let (space_instance, space_name, adopt) =
+                                            match &origin {
+                                                Some(t) => inherit_space_identity(&snap, t),
+                                                None => (
+                                                    new_space_instance_id(&snap),
+                                                    "main".to_string(),
+                                                    Vec::new(),
+                                                ),
+                                            };
+                                        let adopt_result = apply_space_labels(
+                                            &args.cfg,
+                                            &mut snap,
+                                            &adopt,
+                                            &space_instance,
+                                            &space_name,
+                                        );
+                                        match adopt_result.and_then(|()| {
+                                            hc::spawn_terminal(
+                                                args.cfg.hc_path.as_deref(),
+                                                args.cfg.core.as_deref(),
+                                                args.cfg.socket.as_deref(),
+                                                args.cfg.session.as_deref(),
+                                                &name,
+                                                origin_machine.as_deref(),
+                                                origin_cwd.as_deref(),
+                                                &[
+                                                    (hc::SPACE_ID_LABEL, &space_instance),
+                                                    (hc::SPACE_NAME_LABEL, &space_name),
+                                                ],
+                                            )
+                                        }) {
                                             Ok(()) => {
                                                 let mut found = None;
                                                 for attempt in 0..20 {
@@ -15250,7 +15930,41 @@ report_issue_effects(&args, &snap),
                                             }
                                         }
                                     } else {
-                                        let idx = demo_new_terminal(&mut snap);
+                                        // Demo inherits the
+                                        // space identity too
+                                        // (#459), labelled demo.
+                                        let origin = snap
+                                            .terminals
+                                            .get(app.selected)
+                                            .cloned();
+                                        let (instance, sname, adopt) = match &origin {
+                                            Some(t) => inherit_space_identity(&snap, t),
+                                            None => (
+                                                new_space_instance_id(&snap),
+                                                "main".to_string(),
+                                                Vec::new(),
+                                            ),
+                                        };
+                                        let _ = apply_space_labels(
+                                            &args.cfg,
+                                            &mut snap,
+                                            &adopt,
+                                            &instance,
+                                            &sname,
+                                        );
+                                        let demo_cwd =
+                                            origin.as_ref().and_then(|t| t.cwd.clone());
+                                        let demo_machine = origin
+                                            .as_ref()
+                                            .map(|t| terminal_machine_id(&snap, t))
+                                            .filter(|m| m != "local");
+                                        let idx = demo_new_terminal_in(
+                                            &mut snap,
+                                            demo_cwd,
+                                            demo_machine,
+                                            Some(instance),
+                                            Some(sname),
+                                        );
                                         last_action = Some(finish(
                                             &mut app,
                                             &snap,
@@ -15805,8 +16519,44 @@ report_issue_effects(&args, &snap),
                                                             .unwrap_or_else(|| unique_terminal_name(&snap));
                                                         let machine = get_s("machine")
                                                             .filter(|m| !m.is_empty() && m != "local");
-                                                        let folder = get_s("folder");
-                                                        let labels: Vec<(&str, &str)> = Vec::new();
+                                                        // #459: space.new
+                                                        // is a new instance
+                                                        // at folder/origin
+                                                        // path; the rest
+                                                        // inherit the
+                                                        // origin space.
+                                                        let origin = snap.terminals
+                                                            .get(app.selected).cloned();
+                                                        let folder = get_s("folder").or_else(|| {
+                                                            origin.as_ref()
+                                                                .and_then(|t| t.cwd.clone())
+                                                                .filter(|c| std::path::Path::new(c).is_absolute())
+                                                        });
+                                                        let (space_instance, space_name, adopt) =
+                                                            if cmd == "space.new" {
+                                                                (
+                                                                    new_space_instance_id(&snap),
+                                                                    space_default_name(folder.as_deref()),
+                                                                    Vec::new(),
+                                                                )
+                                                            } else {
+                                                                match &origin {
+                                                                    Some(t) => inherit_space_identity(&snap, t),
+                                                                    None => (
+                                                                        new_space_instance_id(&snap),
+                                                                        "main".to_string(),
+                                                                        Vec::new(),
+                                                                    ),
+                                                                }
+                                                            };
+                                                        let _ = apply_space_labels(
+                                                            &args.cfg, &mut snap, &adopt,
+                                                            &space_instance, &space_name,
+                                                        );
+                                                        let labels: Vec<(&str, &str)> = vec![
+                                                            (hc::SPACE_ID_LABEL, &space_instance),
+                                                            (hc::SPACE_NAME_LABEL, &space_name),
+                                                        ];
                                                         let idx = if snap.live {
                                                             let before: Vec<String> = snap.terminals.iter()
                                                                 .map(|t| t.address.clone()).collect();
@@ -15840,7 +16590,13 @@ report_issue_effects(&args, &snap),
                                                                 }
                                                             }
                                                         } else {
-                                                            Some(demo_new_terminal(&mut snap))
+                                                            Some(demo_new_terminal_in(
+                                                                &mut snap,
+                                                                folder.clone(),
+                                                                machine.clone(),
+                                                                Some(space_instance.clone()),
+                                                                Some(space_name.clone()),
+                                                            ))
                                                         };
                                                         if let Some(idx) = idx {
                                                             if run_spawn_opens_new_tab(&cmd, split_dir.is_some()) {
@@ -16608,6 +17364,28 @@ report_issue_effects(&args, &snap),
                     // Help overlay (#152): click closes it,
                     // wheel scrolls; nothing reaches the panes.
                     Event::Mouse(_) if app.locked => {}
+                    // Click while inline-renaming commits
+                    // the name first (refs #459); the click
+                    // itself is consumed so it cannot also
+                    // switch/fold under the editor.
+                    Event::Mouse(mouse)
+                        if app.space_rename.is_some()
+                            && matches!(
+                                mouse.kind,
+                                crossterm::event::MouseEventKind::Down(
+                                    crossterm::event::MouseButton::Left
+                                )
+                            ) =>
+                    {
+                        let was_live = snap.live;
+                        last_action =
+                            commit_space_rename(&mut app, &mut snap, &args.cfg);
+                        if was_live {
+                            refresh_all!();
+                        }
+                        app.focus_pane = FocusPane::Pane;
+                        watcher.set_data(herdr_data(&snap, &app, &args));
+                    }
                     // Mod picker (#175/#195): click a row opens/closes
                     // to it, click outside cancels, wheel
                     // moves the selection. Nothing reaches
@@ -19611,8 +20389,89 @@ mod tests {
             status: None,
             machine: None,
             space: None,
+        space_id: None,
         read_error: None,
         }
+    }
+
+    #[test]
+    fn space_instances_same_workdir_same_name_distinct() {
+        // #459: two labelled spaces, same cwd + same name,
+        // are two spaces; legacy unlabelled keeps derived
+        // grouping; rename does not change identity.
+        let mut a = entry("t1 a", "t1");
+        a.cwd = Some("/tmp/proj".into());
+        a.space = Some("proj".into());
+        a.space_id = Some("s-aaa".into());
+        let mut b = entry("t2 b", "t2");
+        b.cwd = Some("/tmp/proj".into());
+        b.space = Some("proj".into());
+        b.space_id = Some("s-bbb".into());
+        let mut legacy = entry("t3 c", "t3");
+        legacy.cwd = Some("/tmp/proj".into());
+        let mut snap = hc::demo_snapshot("test");
+        snap.terminals = vec![a, b, legacy];
+        let spaces = spaces_of(&snap);
+        assert_eq!(spaces.len(), 3, "instance x2 + legacy derived");
+        assert!(spaces.iter().all(|sp| sp.name == "proj"));
+        let ids: Vec<&SpaceId> = spaces.iter().map(|sp| &sp.id).collect();
+        assert_ne!(ids[0], ids[1]);
+        // Colour seed differs per instance.
+        assert_ne!(ids[0].color_key(), ids[1].color_key());
+        // Rename keeps identity (fold/active keys survive).
+        let renamed = SpaceId::instance("local", "s-aaa", "other");
+        assert_eq!(&renamed, ids[0]);
+        // Cycle visits both same-name instances.
+        let mut app = App::default();
+        app.selected = 0;
+        let first = app.cycle_space(&snap, true).unwrap();
+        let second = app.cycle_space(&snap, true).unwrap();
+        assert_ne!(first, second);
+        // Inherit: labelled origin keeps instance, no adopt.
+        let (inst, name, adopt) =
+            inherit_space_identity(&snap, &snap.terminals[0]);
+        assert_eq!(inst, "s-aaa");
+        assert_eq!(name, "proj");
+        assert!(adopt.is_empty());
+        // Legacy origin adopts: fresh id, its terminals listed.
+        let (inst2, name2, adopt2) =
+            inherit_space_identity(&snap, &snap.terminals[2]);
+        assert!(hc::valid_space_id(&inst2));
+        assert_eq!(name2, "proj");
+        assert_eq!(adopt2, vec!["t3".to_string()]);
+    }
+
+    #[test]
+    fn space_rename_commit_demo_and_fresh_default() {
+        // #459: demo rename labels locally; fresh rename
+        // with unchanged default is a keep, not a write.
+        let mut snap = hc::demo_snapshot("test");
+        snap.live = false;
+        let mut app = App::default();
+        app.selected = 0;
+        assert!(app.start_current_space_rename(&snap));
+        let r = app.space_rename.as_mut().unwrap();
+        assert_eq!(r.text, "herdr-rtui");
+        r.text = "renamed space".into();
+        let cfg = config::Config::default();
+        let msg = commit_space_rename(&mut app, &mut snap, &cfg).unwrap();
+        assert!(msg.contains("renamed space"), "{msg}");
+        assert!(snap
+            .terminals
+            .iter()
+            .filter(|t| t.space.as_deref() == Some("renamed space"))
+            .count()
+            >= 1);
+        assert!(snap.terminals[0].space_id.is_some());
+        // Empty name keeps old.
+        assert!(app.start_current_space_rename(&snap));
+        app.space_rename.as_mut().unwrap().text = "  ".into();
+        let msg = commit_space_rename(&mut app, &mut snap, &cfg).unwrap();
+        assert!(msg.contains("kept"), "{msg}");
+        // Default name from folder.
+        assert_eq!(space_default_name(Some("/tmp/my proj")), "my proj");
+        assert_eq!(space_default_name(Some("/")), "main");
+        assert_eq!(space_default_name(None), "main");
     }
 
     #[test]
@@ -20358,11 +21217,24 @@ mod tests {
         assert_eq!(app.selected, 0);
         assert!(!refresh);
         assert!(msg.unwrap().contains("folded (2 terminals hidden"), "honest fold message");
-        // Name click again: folded -> unfold + switch.
+        // Name click again (slow click, not double):
+        // folded -> unfold + switch. #459 double-click
+        // rename is asserted below.
+        app.last_space_click = None;
         let (msg, refresh) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(0));
         assert!(!app.is_folded(&SpaceId::new("local", "herdr-rtui")));
         assert!(refresh);
         assert!(msg.unwrap().contains("space herdr-rtui (2 terminals)"));
+        // #459: immediate second click on same space =
+        // double-click rename, not fold toggle.
+        let (msg, _) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(0));
+        assert!(msg.unwrap().contains("rename space"));
+        assert_eq!(
+            app.space_rename.as_ref().map(|r| r.text.as_str()),
+            Some("herdr-rtui")
+        );
+        app.space_rename = None;
+        app.last_space_click = None;
         // Inactive space name click switches + selects.
         sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(1));
         assert_eq!(app.selected, 2);
@@ -21145,6 +22017,7 @@ mod tests {
                 status: None,
                 machine: None,
                 space: None,
+        space_id: None,
         read_error: None,
             }],
             machines: vec![],
@@ -21494,7 +22367,7 @@ mod tests {
             });
         }
         cfg.hotkey_remap.insert("prefix+n".into(), "refresh".into());
-        cfg.hotkey_remap.insert("prefix+p".into(), String::new());
+        cfg.hotkey_remap.insert("prefix+,".into(), String::new());
         let dyn_text = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
         assert!(dyn_text.contains("quit (your global binding)"), "{dyn_text}");
         assert!(!dyn_text.contains("new tab / close"), "{dyn_text}");
@@ -21503,7 +22376,8 @@ mod tests {
             "{dyn_text}"
         );
         assert!(dyn_text.contains("disabled in settings"), "{dyn_text}");
-        assert!(!dyn_text.contains("next/previous tab"), "{dyn_text}");
+        assert!(!dyn_text.contains("new space at pane path"), "{dyn_text}");
+        assert!(!dyn_text.contains("rename space"), "{dyn_text}");
         // Hotkeys off + remapped prefix: prefix rows say so.
         let mut cfg = config::Config::default();
         cfg.prefix = alt.clone();
@@ -23095,7 +23969,7 @@ mod tests {
             terminals: 1,
             status: Some("blocked".into()),
         };
-        let line = space_row_line(&sp, false, true, 20, &cfg);
+        let line = space_row_line_rename(&sp, false, true, 20, &cfg, None);
         assert_eq!(text(&line), "  \u{25be} api");
         assert_eq!(
             line.spans[1].style.fg,
@@ -23149,6 +24023,7 @@ mod tests {
             status: Some("unconnected".into()),
             machine: Some("build-box".into()),
             space: None,
+            space_id: None,
             read_error: None,
         }];
         let nodes = machine_nodes(&snap);
