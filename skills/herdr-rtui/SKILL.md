@@ -14,6 +14,11 @@ description: Run, configure, diagnose, and write mods for herdr-rtui, the Ratatu
   SSH machine where a GPU client is too slow.
 - You need machine-checkable state without a TTY: `--debug`
   (hc discovery trace), `--check`, `--snapshot`.
+- In-TUI diagnostics: `prefix+Shift+d` / menu toggles the
+  DBG overlay (hc/events/socket~/last event/action,
+  reloads/timers, measured draws/s+frame ms, version,
+  sizes); session-only, `"debug_overlay": true` starts
+  it on; separate from `--debug`.
 - Writing/debugging a JS mod, or auditing a herdr-app mod for rtui.
 
 ## Core facts
