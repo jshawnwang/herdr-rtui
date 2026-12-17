@@ -700,7 +700,21 @@ and clicking the status bar cycles focus — a visible route
 out of a full-screen program even when an outer multiplexer
 eats the prefix chord. Attaching claims the terminal grid at
 pane size, so a second viewer of the same terminal shares
-that size. `terminal.read` polling (screen only, about once
+that size. Kitty graphics work in the attached pane (refs
+#456): rtui probes your terminal once at startup and only
+then answers the program's kitty query; images render as
+unicode-placeholder cells, so scroll/resize/split clip
+them like text. Limits, honestly: attached (selected)
+pane only — non-selected splits are polling and show no
+image, and nothing replays from before you attached; your
+terminal needs kitty graphics *with* unicode placeholders
+(some kitty terminals don't advertise placeholders, so a
+kitty terminal without them shows blank reserved rows);
+direct transmission only (`t=d`, file/shared-memory
+refused), sixel/iTerm2 not yet, and programs emitting
+their own placeholder placements are unsupported this
+slice. `"pane_graphics": false` in settings opts out.
+`terminal.read` polling (screen only, about once
 a second) still feeds the sidebar/mod data, the non-selected
 split pane, and the fallback: demo mode, attach refused/
 unavailable (status bar says why), and main-place mod layouts

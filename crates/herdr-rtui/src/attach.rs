@@ -364,6 +364,23 @@ impl VtGrid {
     pub fn process(&mut self, bytes: &[u8]) {
         self.parser.process(bytes);
     }
+    /// Raw cursor (row, col) in grid cells, for pane
+    /// graphics placement (refs #456).
+    pub fn cursor_pos(&self) -> (u16, u16) {
+        self.parser.screen().cursor_position()
+    }
+    /// SGR sequence restoring the program's current fg
+    /// color after placeholder injection (refs #456).
+    /// Attributes (bold etc.) are untouched by injection.
+    pub fn fg_restore_sgr(&self) -> Vec<u8> {
+        match self.parser.screen().fgcolor() {
+            vt100::Color::Default => b"\x1b[39m".to_vec(),
+            vt100::Color::Idx(i) => format!("\x1b[38;5;{i}m").into_bytes(),
+            vt100::Color::Rgb(r, g, b) => {
+                format!("\x1b[38;2;{r};{g};{b}m").into_bytes()
+            }
+        }
+    }
     pub fn set_size(&mut self, cols: u16, rows: u16) {
         let cols = cols.max(1);
         let rows = rows.max(1);

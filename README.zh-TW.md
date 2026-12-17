@@ -654,6 +654,18 @@ remap/disable 的 action（`stack.next/prev`、`tab.next/prev`、
 multiplexer 吃掉 prefix chord，也有看得見的離開
 全螢幕程式路線。Attach 會以 pane 尺寸接管終端機 grid，
 所以同一終端機的第二個檢視者共享該尺寸。
+Attach 的 pane 支援 kitty 圖片（refs #456）：rtui 啟動時
+先探測你的終端機，確認它支援 kitty 才回答程式的 kitty
+query；圖片以 unicode placeholder cells 渲染，捲動／
+resize／分割時像文字一樣裁切。限制誠實版：只有 attach
+（選取中）的 pane——未選取的分割 pane 是輪詢、不顯示
+圖片，attach 之前的圖片不會重播；你的終端機需要
+kitty graphics **加** unicode placeholders（有些 kitty
+終端機不宣告 placeholders，缺它時只顯示保留的空白列）；
+只接受直接傳輸（`t=d`，檔案／shared-memory 會被拒絕），
+sixel/iTerm2 尚未支援，程式自己送 placeholder placement
+本 slice 不支援。settings 裡 `"pane_graphics": false`
+可關閉。
 `terminal.read` 輪詢（只讀畫面，約每秒一次）仍供應
 側邊欄／mod 資料、未選取的分割 pane 與 fallback：
 demo 模式、attach 被拒／不可用（狀態列會說明原因）、
