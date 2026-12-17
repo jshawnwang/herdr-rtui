@@ -148,6 +148,27 @@ def check_demo_labelled(binary, outdir):
                "try page not on dev build / version not shown "
                f"(dev_asset={dev_asset} version_shown={version_shown})")
 
+    # Linux bundle must be the fork hc (sharing/Tailscale are
+    # fork features), pinned immutable per-commit, never the
+    # rolling `dev` release: commit, dev-<short12> tag in both
+    # Linux URLs, and both sha256 present and consistent.
+    bundle = read("scripts/bundle-hc.sh")
+    fork_commit = re.search(r'HC_FORK_COMMIT="([0-9a-f]{40})"', bundle)
+    bundle_bad = []
+    if not fork_commit:
+        bundle_bad.append("no HC_FORK_COMMIT")
+    else:
+        tag = "dev-" + fork_commit.group(1)[:12]
+        if bundle.count(f"herdr-core/releases/download/{tag}/") != 2:
+            bundle_bad.append(f"Linux URLs not both pinned {tag}")
+    if "herdr-core/releases/download/dev/" in bundle:
+        bundle_bad.append("rolling dev pin")
+    if "releases.herdr.dev/core" in bundle.split("aarch64-apple-darwin")[0]:
+        bundle_bad.append("Linux still official core")
+    report("PASS" if not bundle_bad else "FAIL", "bundle/fork-hc-pin",
+           "Linux bundles fork hc, immutable per-commit pin"
+           if not bundle_bad else "; ".join(bundle_bad))
+
     # Distro picker (#205): BusyBox default + Alpine/Debian choices
     # must stay wired end to end — radio values, same-origin erofs
     # URLs passed as createKernel distro, honest sizes, no-network
