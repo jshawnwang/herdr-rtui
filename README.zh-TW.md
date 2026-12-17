@@ -738,6 +738,24 @@ Bursts 合併為每 TUI tick 最多一次 refresh。`foreground`
 （events 帶事實，不是畫面 bytes）；attach 串流仍是那裡的
 下一步。
 
+### Debug overlay（DBG）
+
+`prefix+Shift+d`（或 `≡` 選單的 **debug overlay** 列）
+切換 pane 上方的暫時 DBG 面板：hc 狀態與 machine、socket
+路徑（home 遮罩為 `~`，截圖安全）、events 狀態 + 重連
+次數、最後事件類型 + 經過時間、mod reloads/timers、最後
+action、實測 draws/s + frame ms（event-driven loop，閒置
+時誠實偏低——絕不假裝 60）、version stamp、以及終端機
+與聚焦 pane 的尺寸。只限本次 session，關閉時零 cells
+（沒有 chip、status bar 不變）；settings 設
+`"debug_overlay": true` 可開機即開，keys.json 的
+`debug_overlay` 可 remap/disable 此 chord。開啟時捕捉
+按鍵；Esc、同一個 toggle、或點擊面板外關閉。60 cols 時
+面板變窄，fps/version 列先省略。這與 `--debug`（無 TTY
+的 hc discovery trace）是兩回事。Demo/no-hc 狀態會在
+面板中明說，並給下一步（start hc），不假裝 live
+欄位（refs #470）。
+
 ### 設定：herdr-app 風格（`settings.json`、`keys.json`、themes）
 
 rtui 讀取與 herdr-app 相同的設定檔（2026-12-11 對照

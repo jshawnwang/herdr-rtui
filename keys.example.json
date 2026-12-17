@@ -17,6 +17,7 @@
   },
   "prefix": {
     "down": "select_next",
-    "up": "select_prev"
+    "up": "select_prev",
+    "shift-d": "debug_overlay"
   }
 }

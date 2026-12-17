@@ -796,6 +796,26 @@ socket, not a live core. Terminal *output* still arrives via
 `terminal.read` polling (events carry facts, not screen
 bytes); attach streaming remains the next step there.
 
+### Debug overlay (DBG)
+
+`prefix+Shift+d` (or the `≡` menu **debug overlay** row)
+toggles a temporary DBG panel over the pane: hc state and
+machine, socket path with home masked as `~`
+(screenshot-safe), events state + reconnect count, last
+event type + age, mod reloads/timers, last action,
+measured draws/s + frame ms (event-driven loop, so idle
+honestly reads low — never a fake 60), version stamp, and
+terminal vs focused-pane size. Session-only and zero
+cells while closed (no chip, no status-bar change);
+`"debug_overlay": true` in settings starts it on,
+`debug_overlay` in keys.json remaps/disables the chord.
+While open it captures keys; Esc, the same toggle, or a
+click outside closes it. At 60 cols the panel narrows and
+the fps/version rows drop first. This is separate from
+`--debug`, the no-TTY hc discovery trace. Demo/no-hc
+states say so in the panel, with the next action
+(start hc) instead of fake live fields (refs #470).
+
 ### Config: herdr-app-like (`settings.json`, `keys.json`, themes)
 
 rtui reads the same config files as herdr-app (verified against

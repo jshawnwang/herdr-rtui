@@ -27,6 +27,7 @@
   "space_fold": "manual",
   "stack_default": true,
   "motion": true,
+  "debug_overlay": false,
   "which_key": true,
   "which_key_delay_ms": 800,
   "show_sidebar": true,
