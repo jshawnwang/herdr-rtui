@@ -69,8 +69,16 @@ The `herdr-rtui` package is live on npm. It requires Node.js 18+ and downloads t
 0. **herdr-core (`hc`) is bundled on Linux/macOS** — herdr-rtui
    is a frontend of herdr-core, and Linux/macOS archives and npm
    installs include a pinned herdr-core beside herdr-rtui, so no
-   separate install is needed. A user-installed
-   `hc`/`herdr-core` on `PATH` still wins. On Windows/Termux,
+   separate install is needed. On Linux the bundled core is our
+   fork ([jshawnwang/herdr-core](https://github.com/jshawnwang/herdr-core),
+   immutable per-commit pin, `licenses/herdr-core/VERSION.txt`
+   names the commit), so fork features — pane sharing
+   (`hc share …`), Tailscale machine routes — work out of the
+   archive. macOS bundles the official core (the fork publishes
+   no macOS build yet); fork features there need your own fork
+   `hc`. A user-installed `hc`/`herdr-core` on `PATH` (or
+   `hc_path`/`$HC_BIN`) still wins over the bundled one — that
+   is the override. On Windows/Termux,
    install `hc` manually from <https://herdr.dev/> and put it on
    `PATH`, beside `herdr-rtui`, or in `~/.local/bin`.
 
