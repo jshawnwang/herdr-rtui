@@ -125,6 +125,10 @@ pub struct OuterCaps {
     pub placeholder_feature: bool,
     /// Cell size in pixels from `CSI 16 t`, when answered.
     pub cell_px: Option<(u16, u16)>,
+    /// Rio X-window capture acked the startup probe
+    /// (refs #468). False = not Rio / no support: capture
+    /// requests get an honest message, never a fake.
+    pub rio_xwindow: bool,
 }
 
 /// One parsed kitty command: control keys + base64 payload.
@@ -166,6 +170,11 @@ pub enum Segment {
 #[derive(Default)]
 pub struct StreamParser {
     buf: Vec<u8>,
+    /// Forged Rio capture sequences stripped from the pane
+    /// stream (refs #468): only rtui may emit those, and
+    /// only after a user gesture. Counted so the strip is
+    /// observable, not incidental.
+    pub stripped_xwindow: usize,
 }
 
 impl StreamParser {
@@ -174,12 +183,18 @@ impl StreamParser {
         let mut out = Vec::new();
         loop {
             match find_kitty_apc(&self.buf) {
-                Apc::Complete { start, end } => {
+                Apc::Complete { start, end, forged } => {
                     if start > 0 {
                         out.push(Segment::Text(self.buf[..start].to_vec()));
                     }
-                    let body = &self.buf[start + 3..end - 2];
-                    out.push(Segment::Kitty(parse_command(body)));
+                    if forged {
+                        // Pane-forged Rio capture request:
+                        // drop it whole, never forward.
+                        self.stripped_xwindow += 1;
+                    } else {
+                        let body = &self.buf[start + 3..end - 2];
+                        out.push(Segment::Kitty(parse_command(body)));
+                    }
                     self.buf.drain(..end);
                 }
                 Apc::Partial { start } => {
@@ -215,8 +230,13 @@ impl StreamParser {
 }
 
 enum Apc {
-    /// Complete kitty APC at `start..end` (end past `ESC \`).
-    Complete { start: usize, end: usize },
+    /// Complete kitty (or forged XW) APC at `start..end`
+    /// (end past `ESC \`).
+    Complete {
+        start: usize,
+        end: usize,
+        forged: bool,
+    },
     /// A kitty APC starts at `start` but has no terminator yet.
     Partial { start: usize },
     /// No kitty APC; first `safe` bytes are plain text (the
@@ -242,6 +262,27 @@ fn find_kitty_apc(buf: &[u8]) -> Apc {
         if i + 2 >= buf.len() {
             return Apc::None { safe: i };
         }
+        // Rio capture APC (`ESC _ XW;...`, refs #468) in a
+        // pane stream is forged by definition — only rtui
+        // emits it, to the outer terminal. Strip it whole.
+        // A split `X` / `XW` prefix at the chunk tail is
+        // held, never guessed.
+        let tail = &buf[i + 2..];
+        if tail == b"X" || tail == b"XW" {
+            return Apc::None { safe: i };
+        }
+        if tail.starts_with(b"XW;") {
+            match find_st(buf, i + 5) {
+                Some(end) => {
+                    return Apc::Complete {
+                        start: i,
+                        end,
+                        forged: true,
+                    }
+                }
+                None => return Apc::Partial { start: i },
+            }
+        }
         if buf[i + 2] != b'G' {
             // Other APC: skip to its terminator so a kitty
             // opener inside it is not mistaken for a command.
@@ -252,7 +293,13 @@ fn find_kitty_apc(buf: &[u8]) -> Apc {
             continue;
         }
         match find_st(buf, i + 3) {
-            Some(end) => return Apc::Complete { start: i, end },
+            Some(end) => {
+                return Apc::Complete {
+                    start: i,
+                    end,
+                    forged: false,
+                }
+            }
             None => return Apc::Partial { start: i },
         }
     }
@@ -846,19 +893,27 @@ fn b64_decode_prefix(s: &str, want: usize) -> Option<Vec<u8>> {
 }
 
 /// Probe query bytes: plain kitty query, placeholder feature
-/// query, cell-size query, DA1 terminator. Reply parsing is
-/// [`parse_probe_reply`]; DA1 arriving means every earlier
-/// query has been answered or never will be.
+/// query, cell-size query, Rio X-window query, DA1
+/// terminator. Reply parsing is [`parse_probe_reply`]. DA1
+/// alone does NOT end the probe: Rio answers DA1
+/// synchronously in its VT thread but forwards the XW query
+/// to its frontend event loop, so the ack can land after
+/// DA1. [`probe_outer`] grace-waits for that ack.
 pub const PROBE_ID: u32 = 0xFFFFF1;
 pub const PROBE_FEATURE_ID: u32 = 0xFFFFF2;
 
 pub fn probe_query() -> Vec<u8> {
-    format!(
+    let mut q = format!(
         "\x1b_Gi={PROBE_ID},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\
          \x1b_Ga=q,i={PROBE_FEATURE_ID},e=T,U=1\x1b\\\
-         \x1b[16t\x1b[c"
+         \x1b[16t"
     )
-    .into_bytes()
+    .into_bytes();
+    // Rio X-window capture query (refs #468) before the DA1
+    // terminator, so its ack lands in the same window.
+    q.extend(crate::xwindow::query_bytes());
+    q.extend(b"\x1b[c");
+    q
 }
 
 /// Parse whatever the outer terminal sent back. Unknown or
@@ -886,6 +941,7 @@ pub fn parse_probe_reply(data: &[u8]) -> OuterCaps {
             }
         }
     }
+    caps.rio_xwindow = crate::xwindow::ack_ok(data);
     caps
 }
 
@@ -908,26 +964,60 @@ pub fn probe_done(data: &[u8]) -> bool {
     false
 }
 
+/// Grace after DA1 for Rio's async XW ack (refs #468).
+/// Non-Rio terminals never ack, so this is also the bounded
+/// startup cost there: DA1 normally arrives instantly, so
+/// worst case is ~150 ms once at startup. Rio acking sooner
+/// (ok=1 or ok=0) ends the probe immediately.
+pub const PROBE_ACK_GRACE_MS: u64 = 150;
+/// Hard cap for the whole probe window.
+pub const PROBE_TOTAL_MS: u64 = 400;
+
+/// Pure stop decision: stop when the XW ack has been seen,
+/// or when DA1 arrived at least `PROBE_ACK_GRACE_MS` ago
+/// (`since_da1`), whichever first. No DA1 yet: keep waiting
+/// (the caller's total deadline still bounds it).
+pub fn probe_should_stop(data: &[u8], since_da1: Option<std::time::Duration>) -> bool {
+    if crate::xwindow::ack_seen(data) {
+        return true;
+    }
+    match since_da1 {
+        Some(elapsed) => elapsed >= std::time::Duration::from_millis(PROBE_ACK_GRACE_MS),
+        None => false,
+    }
+}
+
 /// Ask the outer terminal once. Call after raw mode, before
 /// the event loop starts reading stdin, so replies are not
-/// eaten as keystrokes. Bounded: DA1 terminator or timeout.
-/// Bytes typed during the probe window are discarded with
-/// the replies; the window ends at DA1, normally instantly.
+/// eaten as keystrokes. Bounded: XW ack, DA1 + grace, or
+/// total timeout. Bytes typed during the probe window are
+/// discarded with the replies. A final nonblocking drain
+/// swallows any ack bytes already buffered so they can
+/// never leak into the TUI as typed text.
 #[cfg(unix)]
 pub fn probe_outer(out: &mut impl std::io::Write) -> OuterCaps {
     use std::io::Read;
     if out.write_all(&probe_query()).is_err() || out.flush().is_err() {
         return OuterCaps::default();
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(300);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(PROBE_TOTAL_MS);
     let mut data = Vec::new();
     let mut stdin = std::io::stdin().lock();
+    let mut da1_at: Option<std::time::Instant> = None;
     loop {
         let now = std::time::Instant::now();
-        if now >= deadline || probe_done(&data) {
+        if da1_at.is_none() && probe_done(&data) {
+            da1_at = Some(now);
+        }
+        if now >= deadline || probe_should_stop(&data, da1_at.map(|t| now - t)) {
             break;
         }
-        let timeout_ms = (deadline - now).as_millis().min(50) as i32;
+        // Wake at the grace expiry at the latest.
+        let mut wake = deadline;
+        if let Some(t) = da1_at {
+            wake = wake.min(t + std::time::Duration::from_millis(PROBE_ACK_GRACE_MS));
+        }
+        let timeout_ms = (wake - now).as_millis().min(50) as i32;
         let mut pfd = libc::pollfd {
             fd: 0,
             events: libc::POLLIN,
@@ -941,6 +1031,25 @@ pub fn probe_outer(out: &mut impl std::io::Write) -> OuterCaps {
                 Ok(n) => data.extend_from_slice(&chunk[..n]),
                 Err(_) => break,
             }
+        }
+    }
+    // Drain whatever is already buffered (late ack tail)
+    // without waiting: it belongs to the probe, not the TUI.
+    for _ in 0..8 {
+        let mut pfd = libc::pollfd {
+            fd: 0,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut pfd, 1, 0) };
+        if ready <= 0 || pfd.revents & libc::POLLIN == 0 {
+            break;
+        }
+        let mut chunk = [0u8; 1024];
+        match stdin.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => data.extend_from_slice(&chunk[..n]),
+            Err(_) => break,
         }
     }
     parse_probe_reply(&data)
@@ -961,6 +1070,7 @@ mod tests {
             kitty: true,
             placeholder_feature: false,
             cell_px: Some((10, 20)),
+            rio_xwindow: false,
         }
     }
 
@@ -999,6 +1109,47 @@ mod tests {
             "G APC is kitty-shaped"
         );
         assert!(segs[1..].iter().all(|s| matches!(s, Segment::Text(_))));
+    }
+
+    #[test]
+    fn forged_xwindow_apc_stripped_split_and_whole() {
+        let mut p = StreamParser::default();
+        let segs = p.feed(
+            b"hi \x1b_XW;v=1;op=start;xid=42;col=0;row=0;cols=80;rows=24;hidden=0\x1b\\ bye",
+        );
+        assert_eq!(
+            segs,
+            vec![
+                Segment::Text(b"hi ".to_vec()),
+                Segment::Text(b" bye".to_vec())
+            ]
+        );
+        assert_eq!(p.stripped_xwindow, 1);
+        for split in [2usize, 3, 4, 5, 6, 12, 25, 26] {
+            let whole: &[u8] =
+                b"a\x1b_XW;v=1;op=start;xid=1\x1b\\b";
+            let mut p = StreamParser::default();
+            let mut segs = p.feed(&whole[..split]);
+            segs.extend(p.feed(&whole[split..]));
+            let text: Vec<u8> = segs
+                .iter()
+                .filter_map(|s| match s {
+                    Segment::Text(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            assert_eq!(text, b"ab", "split at {split}");
+            assert_eq!(p.stripped_xwindow, 1, "split at {split}");
+        }
+        let mut p = StreamParser::default();
+        let segs =
+            p.feed(b"\x1b_XW;v=1;op=stop;xid=1\x1b\\\x1b_Gi=31,a=q;AAAA\x1b\\");
+        assert_eq!(p.stripped_xwindow, 1);
+        assert!(matches!(segs[0], Segment::Kitty(_)));
+        let caps = parse_probe_reply(b"\x1b_XW;v=1;op=ack;ok=1\x1b\\\x1b[?62c");
+        assert!(caps.rio_xwindow);
+        assert!(!parse_probe_reply(b"\x1b[?62c").rio_xwindow);
     }
 
     #[test]
@@ -1155,6 +1306,44 @@ mod tests {
         let caps = parse_probe_reply(b"\x1b[?62;22c");
         assert!(!caps.kitty && !caps.placeholder_feature);
         assert!(!probe_done(b"\x1b_Gi=1;OK\x1b\\"));
+    }
+
+    #[test]
+    fn probe_waits_for_xwindow_ack_after_da1() {
+        use std::time::Duration;
+        let da1 = b"\x1b[?62;22c";
+        let ack = b"\x1b_XW;v=1;op=ack;ok=1\x1b\\";
+        // DA1 alone, grace not expired: keep waiting (the
+        // Rio async-ack race, refs #468).
+        assert!(!probe_should_stop(da1, Some(Duration::ZERO)));
+        assert!(!probe_should_stop(
+            da1,
+            Some(Duration::from_millis(PROBE_ACK_GRACE_MS - 1))
+        ));
+        // Grace expired, no ack (non-Rio): stop, honest false.
+        assert!(probe_should_stop(
+            da1,
+            Some(Duration::from_millis(PROBE_ACK_GRACE_MS))
+        ));
+        assert!(!parse_probe_reply(da1).rio_xwindow);
+        // Ack after DA1 in the same buffer: stop at once.
+        let mut both = da1.to_vec();
+        both.extend_from_slice(ack);
+        assert!(probe_should_stop(&both, Some(Duration::ZERO)));
+        assert!(parse_probe_reply(&both).rio_xwindow);
+        // Split ack (ok= not yet arrived): not seen, wait.
+        let mut split = da1.to_vec();
+        split.extend_from_slice(b"\x1b_XW;v=1;op=ack;");
+        assert!(!probe_should_stop(&split, Some(Duration::ZERO)));
+        split.extend_from_slice(b"ok=1\x1b\\");
+        assert!(probe_should_stop(&split, Some(Duration::ZERO)));
+        assert!(parse_probe_reply(&split).rio_xwindow);
+        // ok=0 ack also ends the wait, caps stay false.
+        let denied = b"\x1b[?62c\x1b_XW;v=1;op=ack;ok=0;reason=unsupported\x1b\\";
+        assert!(probe_should_stop(denied, Some(Duration::ZERO)));
+        assert!(!parse_probe_reply(denied).rio_xwindow);
+        // No DA1, no ack: total deadline governs.
+        assert!(!probe_should_stop(b"", None));
     }
 
     #[test]
