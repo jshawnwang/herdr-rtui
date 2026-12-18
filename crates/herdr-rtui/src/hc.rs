@@ -2422,7 +2422,15 @@ impl HcCommandOutcome {
 
 /// First lines of captured output, flattened and capped for
 /// one-line status text. Full bounded capture is in --debug.
+///
+/// hc prints piped CLI failures as a JSON error object
+/// (`{"error":{"kind":…,"message":…,"hint":…}}`, refs #485).
+/// That shape is rendered as its human message plus hint;
+/// anything else keeps the verbatim excerpt below.
 fn output_excerpt(text: &str) -> String {
+    if let Some(human) = human_hc_error(text) {
+        return truncate_chars(&human, 300);
+    }
     let mut parts: Vec<&str> = Vec::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
         parts.push(line);
@@ -2431,6 +2439,30 @@ fn output_excerpt(text: &str) -> String {
         }
     }
     truncate_chars(&parts.join(" | "), 300)
+}
+
+/// Human text for hc's JSON CLI error shape, when `text`
+/// is exactly that shape with a non-empty message. The
+/// machine `kind` is dropped; a non-empty `hint` follows
+/// the message. Returns `None` for every other output so
+/// callers fall back to the verbatim excerpt.
+fn human_hc_error(text: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(text.trim()).ok()?;
+    let error = value.get("error")?;
+    let message = error.get("message")?.as_str()?;
+    let message = message.split_whitespace().collect::<Vec<_>>().join(" ");
+    if message.is_empty() {
+        return None;
+    }
+    let hint = error
+        .get("hint")
+        .and_then(Value::as_str)
+        .map(|hint| hint.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|hint| !hint.is_empty());
+    Some(match hint {
+        Some(hint) => format!("{message} | hint: {hint}"),
+        None => message,
+    })
 }
 
 /// Per-stream capture cap. Draining continues past the cap
@@ -5164,6 +5196,40 @@ use std::io::{BufReader, Write};
         assert!(text.contains("--session other"), "{text}");
         drop(server);
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// hc's piped JSON error renders as message + hint,
+    /// never JSON syntax (refs #485); other output is the
+    /// verbatim excerpt it always was.
+    #[test]
+    fn hc_json_error_excerpt_is_human_text() {
+        let with_hint = output_excerpt(
+            r#"{"error":{"kind":"spawn_failed","message":"cannot start folder /missing: No such file or directory (os error 2)","hint":"check the cwd"}}"#,
+        );
+        assert_eq!(
+            with_hint,
+            "cannot start folder /missing: No such file or directory (os error 2) | hint: check the cwd"
+        );
+        assert!(!with_hint.contains("spawn_failed"), "{with_hint}");
+
+        for stderr in [
+            r#"{"error":{"kind":"spawn_failed","message":"cannot start \"/bin/bash\": No such file or directory (os error 2)"}}"#,
+            r#"{"error":{"kind":"spawn_failed","message":"cannot start \"/bin/bash\": No such file or directory (os error 2)","hint":"  "}}"#,
+        ] {
+            assert_eq!(
+                output_excerpt(stderr),
+                "cannot start \"/bin/bash\": No such file or directory (os error 2)"
+            );
+        }
+
+        assert_eq!(
+            output_excerpt("plain failure\nsecond line\n"),
+            "plain failure | second line"
+        );
+        assert_eq!(
+            output_excerpt(r#"{"error":{"kind":"spawn_failed","message":""}}"#),
+            r#"{"error":{"kind":"spawn_failed","message":""}}"#
+        );
     }
 
     /// Captured hc output is bounded and deadlock-safe:
