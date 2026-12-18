@@ -141,6 +141,15 @@ Guest 打字/貼上永遠不會送進 host 程式。Local invite
 （`hc-share-local://…`）在同一台機器可用。
 UNVERIFIED：真實第二台裝置/LAN、Android guest。
 
+疑難排解（refs #483）：分享需要 fork hc。若連到的 hc server
+是舊版/official build，rtui 會在 create/list/revoke/extend
+前先檢查 `hello` features，誠實提示而不是丟
+`unknown method`：在 herdr-rtui 旁執行
+`./herdr-core server restart` 遷移（terminal 由 holder
+保持運行），再用 `./herdr-core share ls` 驗證後重新分享。
+UNVERIFIED：真實機器上 old-official -> fork
+`server restart` 遷移。
+
 ## 版面結構（Layout）
 
 ```
