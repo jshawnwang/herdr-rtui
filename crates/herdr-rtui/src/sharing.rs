@@ -693,6 +693,7 @@ pub enum Dialog {
         invite: String,
         qr: Vec<String>,
         summary: String,
+        scroll: usize,
     },
     List {
         sel: usize,
@@ -702,6 +703,77 @@ pub enum Dialog {
         invite: String,
         error: Option<String>,
     },
+}
+
+/// Hard-wrap text to `width` cells with no loss: joining
+/// the chunks reproduces the input exactly (invite links
+/// have no spaces to break on, and a truncated invite is
+/// useless — refs #480).
+pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if cur.chars().count() >= width {
+            rows.push(std::mem::take(&mut cur));
+        }
+        cur.push(ch);
+    }
+    if !cur.is_empty() || rows.is_empty() {
+        rows.push(cur);
+    }
+    rows
+}
+
+/// Created-dialog rows at a given inner width (refs #480):
+/// QR and the full invite link side by side when the right
+/// column stays readable, otherwise stacked with the link
+/// first so it is visible without scrolling; the QR
+/// follows and the dialog scrolls (j/k/wheel) on short
+/// frames. The link is wrapped, never ellipsized.
+pub fn created_rows(summary: &str, qr: &[String], invite: &str, width: usize) -> Vec<String> {
+    let width = width.max(20);
+    let qr_w = qr.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let right_w = width.saturating_sub(qr_w + 2);
+    if !qr.is_empty() && right_w >= 24 {
+        let mut right = wrap_text(summary, right_w);
+        right.push("invite link".into());
+        right.extend(wrap_text("shown once, secret", right_w));
+        right.push(String::new());
+        right.extend(wrap_text(invite, right_w));
+        right.push(String::new());
+        right.push("c copy · Esc close".into());
+        right.push("j/k scroll".into());
+        let n = qr.len().max(right.len());
+        (0..n)
+            .map(|i| {
+                let q = qr.get(i).map(String::as_str).unwrap_or("");
+                let pad = qr_w - q.chars().count();
+                match right.get(i) {
+                    Some(r) => format!("{q}{}  {r}", " ".repeat(pad)),
+                    None => q.to_string(),
+                }
+            })
+            .collect()
+    } else {
+        let mut rows = vec![
+            summary.to_string(),
+            "invite link (shown once, secret):".into(),
+        ];
+        rows.extend(wrap_text(invite, width));
+        rows.push("c copy invite · j/k scroll · Esc close".into());
+        if !qr.is_empty() {
+            rows.push(String::new());
+            // Narrow frame: crop quiet-zone margins so the
+            // QR itself fits instead of being ellipsized.
+            let qr_w = qr.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+            let skip = qr_w.saturating_sub(width) / 2;
+            rows.extend(qr.iter().map(|l| {
+                l.chars().skip(skip).take(width).collect::<String>()
+            }));
+        }
+        rows
+    }
 }
 
 impl Dialog {
@@ -718,6 +790,9 @@ impl Dialog {
     }
     /// Rows for rendering + click hit-testing.
     pub fn rows(&self, state: &State) -> Vec<String> {
+        self.rows_w(state, 76)
+    }
+    pub fn rows_w(&self, state: &State, width: usize) -> Vec<String> {
         match self {
             Dialog::Create {
                 terminal,
@@ -751,13 +826,8 @@ impl Dialog {
                 invite,
                 qr,
                 summary,
-            } => {
-                let mut rows = vec![summary.clone(), "invite (shown once, secret):".into()];
-                rows.extend(qr.iter().cloned());
-                rows.push(invite.clone());
-                rows.push("c copy invite · Esc close".into());
-                rows
-            }
+                ..
+            } => created_rows(summary, qr, invite, width),
             Dialog::List { error, .. } => {
                 let mut rows = vec!["shares (x revoke · e extend 1h · p host pointer)".into()];
                 if state.shares.is_empty() {
@@ -787,13 +857,13 @@ impl Dialog {
                 let mut rows = vec![
                     "join a shared pane".into(),
                     "paste invite (hc-share://…):".into(),
-                    if invite.is_empty() {
-                        "…".into()
-                    } else {
-                        invite.clone()
-                    },
-                    "Enter join · Esc cancel".into(),
                 ];
+                if invite.is_empty() {
+                    rows.push("…".into());
+                } else {
+                    rows.extend(wrap_text(invite, width.max(20)));
+                }
+                rows.push("Enter join · Esc cancel".into());
                 if let Some(e) = error {
                     rows.push(format!("! {e}"));
                 }
@@ -882,6 +952,37 @@ mod tests {
         );
         assert_eq!(letterbox(area, 200, 40).width, 100);
         assert!(!qr_lines("hc-share://127.0.0.1:1/x?fp=00&token=<redacted>").is_empty());
+    }
+
+    #[test]
+    fn invite_link_wrapped_no_loss_all_widths() {
+        // LAN + local invites, frame widths 60/80/100
+        // (inner 56/76/96): every chunk present in order,
+        // no row wider than the dialog, join == invite.
+        let fp = "07".repeat(32);
+        let invites = [
+            format!("hc-share://192.168.1.20:51234/abc123?fp={fp}&token=<redacted>"),
+            local_invite("abc123", "/run/user/1000/herdr-core/default.share-abc.sock", "tok"),
+        ];
+        for invite in &invites {
+            let qr = qr_lines(invite);
+            for width in [56usize, 76, 96] {
+                let chunks = wrap_text(invite, width);
+                assert_eq!(chunks.concat(), *invite);
+                let rows = created_rows("sharing t1 · pointer · 59m", &qr, invite, width);
+                assert!(rows.iter().all(|r| r.chars().count() <= width), "{width}");
+                // every wrapped chunk appears verbatim
+                let joined = rows.join("\n");
+                let qr_w = qr.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+                let right_w = width.saturating_sub(qr_w + 2);
+                let wrap_w = if right_w >= 24 { right_w } else { width };
+                for chunk in wrap_text(invite, wrap_w) {
+                    assert!(joined.contains(&chunk), "{width} missing chunk");
+                }
+                assert!(joined.contains("shown once") && joined.contains("secret"), "{width}");
+                assert!(joined.contains("c copy"), "{width}");
+            }
+        }
     }
 
     #[test]

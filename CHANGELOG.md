@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Changed
+- Share result dialog shows the full invite link text beside the QR (refs #480): wrapped with no truncation at 60/80/100 cols (stacked link-first when narrow, `j`/`k`/wheel scrolls short frames), shown-once secret warning kept, `c` or click copies the exact invite via OSC 52; local and LAN invites alike. Previously the invite row was ellipsized to the dialog width. Docs EN/繁中 parity. UNVERIFIED: real second device/LAN, Android guest.
 - Linux archives now bundle our fork hc (jshawnwang/herdr-core, immutable per-commit `dev-<short12>` pin + sha256, fail-closed) instead of the official core, so pane sharing and Tailscale machine routes work out of a downloaded dev/release archive with no separate hc install; `licenses/herdr-core/VERSION.txt` names the fork commit. macOS still bundles the official core (fork publishes no macOS build yet) and fork features there need a user-installed fork hc. A user-installed `hc`/`herdr-core` on PATH still wins everywhere. Docs EN/繁中 parity. UNVERIFIED: macOS/Windows runtime, real second device/LAN.
 
 ### Added
