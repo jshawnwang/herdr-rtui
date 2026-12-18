@@ -10268,6 +10268,7 @@ fn sharing_create(app: &mut App, snap: &hc::Snapshot) -> String {
                 qr: sharing::qr_lines(&invite),
                 invite,
                 summary: summary.clone(),
+                scroll: 0,
             });
             app.sharing.mark_poll();
             summary
@@ -10303,11 +10304,33 @@ fn sharing_dialog_rect(
 /// Share dialog overlay (refs #472): centred, compact,
 /// ellipsized whole at 60 cols, no outer-screen borders
 /// beyond the dialog's own frame.
+/// Dialog rect + rows for a frame (refs #480): the
+/// created dialog takes the width it needs (QR + wrapped
+/// invite link side by side), capped by the frame; other
+/// dialogs stay compact around their widest row.
+fn sharing_dialog_layout(
+    frame: ratatui::layout::Rect,
+    dialog: &sharing::Dialog,
+    state: &sharing::State,
+) -> (ratatui::layout::Rect, Vec<String>) {
+    let width = match dialog {
+        sharing::Dialog::Created { .. } => frame.width.saturating_sub(2).min(100),
+        _ => {
+            let rows = dialog.rows(state);
+            let widest = rows.iter().map(|r| display_width(r)).max().unwrap_or(20);
+            ((widest + 4) as u16)
+                .min(frame.width.saturating_sub(2))
+                .max(20.min(frame.width))
+        }
+    };
+    let rows = dialog.rows_w(state, width.saturating_sub(2) as usize);
+    let rect = sharing_dialog_rect(frame, rows.len(), width.saturating_sub(4) as usize);
+    (rect, rows)
+}
+
 fn draw_sharing_dialog(f: &mut Frame, cfg: &config::Config, app: &App) {
     let Some(dialog) = &app.sharing.dialog else { return };
-    let rows = dialog.rows(&app.sharing);
-    let widest = rows.iter().map(|r| display_width(r)).max().unwrap_or(20);
-    let rect = sharing_dialog_rect(f.area(), rows.len(), widest);
+    let (rect, rows) = sharing_dialog_layout(f.area(), dialog, &app.sharing);
     if rect.width < 12 || rect.height < 3 {
         return;
     }
@@ -10317,11 +10340,18 @@ fn draw_sharing_dialog(f: &mut Frame, cfg: &config::Config, app: &App) {
         sharing::Dialog::List { sel, .. } => Some(sel + 1),
         _ => None,
     };
+    let scroll = match dialog {
+        sharing::Dialog::Created { scroll, .. } => (*scroll)
+            .min(rows.len().saturating_sub(rect.height.saturating_sub(2) as usize)),
+        _ => 0,
+    };
     let lines: Vec<Line> = rows
         .iter()
+        .skip(scroll)
+        .take(rect.height.saturating_sub(2) as usize)
         .enumerate()
         .map(|(i, row)| {
-            let style = if field == Some(i) {
+            let style = if field == Some(i + scroll) {
                 Style::default()
                     .fg(accent)
                     .bg(color(&cfg.palette.selection))
@@ -15202,6 +15232,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         *sel = (*sel + 1)
                                             .min(app.sharing.shares.len().saturating_sub(1))
                                     }
+                                    Some(sharing::Dialog::Created { scroll, .. }) => {
+                                        *scroll = scroll.saturating_add(1)
+                                    }
                                     _ => {}
                                 },
                                 KeyCode::Up | KeyCode::BackTab => match &mut app.sharing.dialog {
@@ -15210,6 +15243,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     }
                                     Some(sharing::Dialog::List { sel, .. }) => {
                                         *sel = sel.saturating_sub(1)
+                                    }
+                                    Some(sharing::Dialog::Created { scroll, .. }) => {
+                                        *scroll = scroll.saturating_sub(1)
                                     }
                                     _ => {}
                                 },
@@ -15264,6 +15300,20 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                 "invite copied (OSC 52) \u{2014} secret, send privately"
                                                     .into(),
                                             );
+                                        }
+                                        Some(sharing::Dialog::Created { .. })
+                                            if c == 'j' || c == 'k' =>
+                                        {
+                                            if let Some(sharing::Dialog::Created {
+                                                scroll, ..
+                                            }) = &mut app.sharing.dialog
+                                            {
+                                                *scroll = if c == 'j' {
+                                                    scroll.saturating_add(1)
+                                                } else {
+                                                    scroll.saturating_sub(1)
+                                                };
+                                            }
                                         }
                                         Some(sharing::Dialog::List { sel, .. }) => match c {
                                             'j' => {
@@ -18876,24 +18926,31 @@ report_issue_effects(&args, &snap),
                     Event::Mouse(mouse) if app.sharing.dialog.is_some() => {
                         if matches!(
                             mouse.kind,
+                            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
+                        ) {
+                            if let Some(sharing::Dialog::Created { scroll, .. }) =
+                                &mut app.sharing.dialog
+                            {
+                                *scroll = if mouse.kind == MouseEventKind::ScrollDown {
+                                    scroll.saturating_add(3)
+                                } else {
+                                    scroll.saturating_sub(3)
+                                };
+                            }
+                        } else if matches!(
+                            mouse.kind,
                             MouseEventKind::Down(MouseButton::Left)
                         ) {
                             let frame = last_frame
                                 .as_ref()
                                 .map(|b| b.area)
                                 .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                            let rows = app
+                            let rect = app
                                 .sharing
                                 .dialog
                                 .as_ref()
-                                .map(|d| d.rows(&app.sharing))
-                                .unwrap_or_default();
-                            let widest = rows
-                                .iter()
-                                .map(|r| display_width(r))
-                                .max()
-                                .unwrap_or(20);
-                            let rect = sharing_dialog_rect(frame, rows.len(), widest);
+                                .map(|d| sharing_dialog_layout(frame, d, &app.sharing).0)
+                                .unwrap_or(frame);
                             let inside = mouse.column >= rect.x
                                 && mouse.column < rect.x + rect.width
                                 && mouse.row >= rect.y
@@ -18908,6 +18965,17 @@ report_issue_effects(&args, &snap),
                                     .saturating_sub(rect.y + 1)
                                     as usize;
                                 match &mut app.sharing.dialog {
+                                    Some(sharing::Dialog::Created { invite, .. }) => {
+                                        let invite = invite.clone();
+                                        let backend = terminal.backend_mut();
+                                        let _ = backend
+                                            .write_all(osc52_copy(&invite).as_bytes());
+                                        let _ = backend.flush();
+                                        last_action = Some(
+                                            "invite copied (OSC 52) \u{2014} secret, send privately"
+                                                .into(),
+                                        );
+                                    }
                                     Some(sharing::Dialog::Create {
                                         field, ..
                                     }) if row <= 4 => *field = row,
