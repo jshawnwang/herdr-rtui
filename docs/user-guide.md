@@ -975,6 +975,16 @@ Guest typing/paste is never sent to the host program.
 Local invites (`hc-share-local://…`) work on the same
 machine. UNVERIFIED: real second device/LAN, Android guest.
 
+Troubleshooting (refs #483): sharing needs the fork hc. If
+the connected hc server is an old/official build, rtui
+checks `hello` features before create/list/revoke/extend
+and says so honestly instead of `unknown method`:
+migrate with `./herdr-core server restart` beside
+herdr-rtui (terminals keep running via holder), then
+verify `./herdr-core share ls` and share again.
+UNVERIFIED: old-official -> fork `server restart`
+migration on a real machine.
+
 ## The PTY pane
 
 `pty_pane()` in a mod shows the sidebar-selected terminal's output;

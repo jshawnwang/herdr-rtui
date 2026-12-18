@@ -1,4 +1,4 @@
-//! Sharing UI state + guest transport (refs #472, slice 2b).
+//! Sharing UI state + guest transport (refs #472 slice 2b; preflight refs #483).
 //!
 //! Host side talks to the local hc over the existing plain
 //! RPC socket (`share.create/list/revoke/extend/pointer`).
@@ -168,6 +168,45 @@ pub fn letterbox(area: ratatui::layout::Rect, cols: u16, rows: u16) -> ratatui::
         y: area.y + (area.height - h) / 2,
         width: w,
         height: h,
+    }
+}
+
+
+// ---- preflight: connected hc must speak sharing ------------
+
+/// Honest next action when the connected hc server is an
+/// old/official build without sharing (refs #483): never
+/// surface the raw `unknown method` from `share.*`.
+pub const NO_SHARING_MSG: &str = "connected hc lacks sharing (old/official server) \u{2014} migrate: run `./herdr-core server restart` beside herdr-rtui (terminals keep running via holder), then verify `./herdr-core share ls` and share again";
+
+/// `hello` advertises fork features; sharing needs `share`
+/// (pointer presence additionally `share-pointer`).
+pub fn hello_has_sharing(hello: &Value) -> bool {
+    hello
+        .get("features")
+        .and_then(Value::as_array)
+        .is_some_and(|f| f.iter().any(|x| x.as_str() == Some("share")))
+}
+
+pub fn preflight_error(hello: &Value) -> Option<String> {
+    (!hello_has_sharing(hello)).then(|| NO_SHARING_MSG.to_string())
+}
+
+fn is_unknown_method(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    e.contains("unknown method")
+        || e.contains("method not found")
+        || e.contains("no such method")
+        || e.contains("-32601")
+}
+
+/// Fallback mapping (server swapped under us): a `share.*`
+/// unknown-method error becomes the honest migrate message.
+pub fn map_share_error(method: &str, err: String) -> String {
+    if method.starts_with("share.") && is_unknown_method(&err) {
+        NO_SHARING_MSG.to_string()
+    } else {
+        err
     }
 }
 
@@ -525,6 +564,9 @@ impl GuestSession {
         };
         let mut conn = connect_guest(invite)?;
         let hello = conn.call("hello", json!({"share_token": token, "framed": false}))?;
+        if let Some(e) = preflight_error(&hello) {
+            return Err(e);
+        }
         let grant = hello
             .get("share")
             .ok_or("endpoint did not report a share grant — wrong invite?")?;
@@ -669,10 +711,15 @@ impl GuestSession {
             return;
         }
         self.last_pointer = Instant::now();
-        let _ = self.conn.call(
+        if let Err(e) = self.conn.call(
             "share.pointer",
             json!({"kind": kind, "x": x, "y": y, "x2": x2, "y2": y2}),
-        );
+        ) {
+            let mapped = map_share_error("share.pointer", e);
+            if mapped == NO_SHARING_MSG {
+                self.error = Some(mapped);
+            }
+        }
     }
 }
 
@@ -818,7 +865,7 @@ impl Dialog {
                     "Enter create · Esc cancel".into(),
                 ];
                 if let Some(e) = error {
-                    rows.push(format!("! {e}"));
+                    rows.extend(wrap_text(&format!("! {e}"), width.max(20)));
                 }
                 rows
             }
@@ -848,8 +895,14 @@ impl Dialog {
                     "host pointer {} (p toggles; off = guests don't see you)",
                     if state.host_pointer { "on" } else { "off" }
                 ));
+                if state.no_sharing {
+                    rows.extend(wrap_text(
+                        &format!("! {NO_SHARING_MSG}"),
+                        width.max(20),
+                    ));
+                }
                 if let Some(e) = error {
-                    rows.push(format!("! {e}"));
+                    rows.extend(wrap_text(&format!("! {e}"), width.max(20)));
                 }
                 rows
             }
@@ -865,7 +918,7 @@ impl Dialog {
                 }
                 rows.push("Enter join · Esc cancel".into());
                 if let Some(e) = error {
-                    rows.push(format!("! {e}"));
+                    rows.extend(wrap_text(&format!("! {e}"), width.max(20)));
                 }
                 rows
             }
@@ -881,6 +934,8 @@ pub struct State {
     pub guest: Option<GuestSession>,
     /// Host pointer publish opt-in (default off).
     pub host_pointer: bool,
+    /// Connected hc lacks sharing (refs #483 preflight).
+    pub no_sharing: bool,
     last_poll: Option<Instant>,
     last_host_pointer: Option<Instant>,
 }
@@ -983,6 +1038,38 @@ mod tests {
                 assert!(joined.contains("c copy"), "{width}");
             }
         }
+    }
+
+    #[test]
+    fn preflight_old_hc_honest_message() {
+        // Old/official hello: no share feature.
+        let old = json!({"features": ["framed", "attach", "events"]});
+        assert!(!hello_has_sharing(&old));
+        let e = preflight_error(&old).unwrap();
+        assert!(e.contains("./herdr-core server restart"), "{e}");
+        assert!(e.contains("./herdr-core share ls"), "{e}");
+        assert!(!e.contains("unknown method"), "{e}");
+        let fork = json!({"features": ["share", "share-pointer"]});
+        assert!(hello_has_sharing(&fork));
+        assert!(preflight_error(&fork).is_none());
+        assert!(preflight_error(&json!({})).is_some());
+        // Fallback: share.* unknown method maps, others pass.
+        assert_eq!(
+            map_share_error("share.create", "share.create: unknown method".into()),
+            NO_SHARING_MSG
+        );
+        assert_eq!(
+            map_share_error("share.list", "method not found (-32601)".into()),
+            NO_SHARING_MSG
+        );
+        assert_eq!(
+            map_share_error("share.create", "share.create: denied".into()),
+            "share.create: denied"
+        );
+        assert_eq!(
+            map_share_error("terminal.list", "unknown method".into()),
+            "unknown method"
+        );
     }
 
     #[test]
