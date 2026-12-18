@@ -10426,6 +10426,7 @@ fn sharing_poll(app: &mut App, snap: &hc::Snapshot) {
     // mouse position, coalesced; core clamps to the grid.
     if snap.live
         && app.sharing.host_pointer
+        && !app.sharing.no_sharing
         && app.sharing.guest.is_none()
         && app.sharing.host_pointer_due()
     {
@@ -10444,10 +10445,22 @@ fn sharing_poll(app: &mut App, snap: &hc::Snapshot) {
     }
     app.sharing.mark_poll();
     let Some(socket) = snap.socket.clone() else { return };
-    if let Ok(result) = hc::rpc_call(&socket, "share.list", serde_json::json!({}), 800) {
-        if let Some(list) = result.get("shares").and_then(serde_json::Value::as_array) {
-            app.sharing.shares =
-                list.iter().filter_map(sharing::ShareInfo::from_json).collect();
+    match hc::rpc_call(&socket, "share.list", serde_json::json!({}), 800) {
+        Ok(result) => {
+            app.sharing.no_sharing = false;
+            if let Some(list) = result.get("shares").and_then(serde_json::Value::as_array) {
+                app.sharing.shares =
+                    list.iter().filter_map(sharing::ShareInfo::from_json).collect();
+            }
+        }
+        Err(e) => {
+            // Old/official hc (refs #483): remember, so the
+            // shares list + create dialog say how to migrate
+            // instead of raw unknown method.
+            if sharing::map_share_error("share.list", e) == sharing::NO_SHARING_MSG {
+                app.sharing.no_sharing = true;
+                app.sharing.shares.clear();
+            }
         }
     }
     if let Ok(sub) = hc::rpc_call(&socket, "events.subscribe", serde_json::json!({}), 800) {
@@ -10468,6 +10481,38 @@ fn sharing_rpc(
         .clone()
         .ok_or("sharing needs live hc — demo has no share endpoint")?;
     hc::rpc_call(&socket, method, params, 3000)
+        .map_err(|e| sharing::map_share_error(method, e))
+}
+
+/// Preflight (refs #483): `hello` features must advertise
+/// `share` before create/revoke/extend; an old/official hc
+/// gets the honest migrate message, never unknown method.
+fn sharing_rpc_checked(
+    snap: &hc::Snapshot,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let socket = snap
+        .socket
+        .clone()
+        .ok_or("sharing needs live hc \u{2014} demo has no share endpoint")?;
+    match hc::rpc_call(&socket, "hello", serde_json::json!({}), 3000) {
+        Ok(hello) => {
+            if let Some(e) = sharing::preflight_error(&hello) {
+                return Err(e);
+            }
+        }
+        Err(e) => {
+            // Old hc may not know hello either; that is the
+            // same migrate case. Other errors fall through
+            // to the real call for its honest error.
+            let mapped = sharing::map_share_error("share.create", e);
+            if mapped == sharing::NO_SHARING_MSG {
+                return Err(mapped);
+            }
+        }
+    }
+    sharing_rpc(snap, method, params)
 }
 
 /// Create the share from the dialog; on success the dialog
@@ -10491,7 +10536,7 @@ fn sharing_create(app: &mut App, snap: &hc::Snapshot) -> String {
         "terminal": terminal, "mode": mode, "ttl_seconds": ttl_secs,
         "label": label, "lan": lan,
     });
-    match sharing_rpc(snap, "share.create", params) {
+    match sharing_rpc_checked(snap, "share.create", params) {
         Ok(result) => {
             let share = result.get("share").and_then(sharing::ShareInfo::from_json);
             let token = result
@@ -15815,7 +15860,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                         )
                                                     };
                                                     last_action = Some(
-                                                        match sharing_rpc(&snap, method, params)
+                                                        match sharing_rpc_checked(&snap, method, params)
                                                         {
                                                             Ok(_) => done.into(),
                                                             Err(e) => e,
