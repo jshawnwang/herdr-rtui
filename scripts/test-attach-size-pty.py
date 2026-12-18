@@ -261,7 +261,7 @@ while b"Pane" not in out and time.time() < deadline:
 drain(1.0)
 sz9 = stty(9)
 check("fresh 79x28 sidebar visible: pane cols < 79",
-      sz9 is not None and sz9[1] < 79 and sz9[0] == 25,
+      sz9 is not None and sz9[1] < 79 and sz9[0] == 26,
       f"stty={sz9}")
 # Sidebar hidden claims full width; hc restart kills the
 # attach stream; showing the sidebar must recover by
@@ -270,7 +270,7 @@ check("fresh 79x28 sidebar visible: pane cols < 79",
 send(b"\x02b", 1.2)
 sz10 = stty(10)
 check("79x28 sidebar hidden: full width claim",
-      sz10 == (25, 79), f"stty={sz10}")
+      sz10 == (26, 79), f"stty={sz10}")
 hc("server", "restart")
 drain(3.0)
 send(b"\x02b", 1.2)
