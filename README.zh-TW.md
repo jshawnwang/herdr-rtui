@@ -81,7 +81,13 @@ pane 標題右上 `▤` stack view、`|` 向右分割、`-` 向下分割、`↗`
 3-cell touch targets（說明/重新整理/mod 選擇器在 `≡` 選單裡，鍵盤不變），CM 開啟選單；
 mod 可用 `setBadge(text)` 設定自己的狀態列 badge 圖示
 （語意顏色、點擊聚焦該 mod、hover 顯示 mod 名稱 + 快捷鍵）；
-hover 顯示動作 + 快捷鍵，quit 只在選單裡，
+chrome 圖示平時轉淡、hover 時 X-style——鮮明顏色（關閉 `×` 只在
+hover 時變紅）、光暈延伸到 padding 格、較粗字形（`×`→`✕`、
+`|`→`┃`、`-`→`━`、`+`→`✚`、`≡`→`☰`）、按下更亮、停用轉淡並說明原因
+——hover 時 lift+ring、點擊一次 ripple ring（分段呈現、無彈跳；`"motion": false` 靜止），停留一下後圖示旁浮出 tooltip，以約 3 倍大小顯示圖示 +
+`label · shortcut`（kitty 終端機走 mod-graphics 路徑顯示真實像素，
+其他終端機退回較粗字形 + 光暈、只 overlay、版面不移位；tooltip
+出現前由狀態列提示、出現後接手、永不同時顯示），quit 只在選單裡，
 `"click_bar": "compact"|"off"` 或 `--click-bar` 可精簡／移除，
 80 欄以下自動 compact；report issue 在 `≡` 選單裡，
 另有 `--report-issue` 診斷資訊 + 預填好的
