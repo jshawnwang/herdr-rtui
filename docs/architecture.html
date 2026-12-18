@@ -28,7 +28,7 @@ footer{color:var(--muted);margin-top:3rem;font-size:.9rem}
 </style>
 </head>
 <body>
-<header class="topbar"><a class="brand" href="index.html"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</a><span class="spacer"></span><a class="nav" href="architecture.zh-TW.html">繁體中文</a><a class="nav" href="index.html#story">← spaces</a><button id="theme-btn" type="button">☀ light</button></header>
+<header class="topbar"><a class="brand" href="index.html"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</a><span class="spacer"></span><a class="nav" href="principles.html">principles</a><a class="nav" href="architecture.zh-TW.html">繁體中文</a><a class="nav" href="index.html#story">← spaces</a><button id="theme-btn" type="button">☀ light</button></header>
 <main>
 <h1>architecture — a proposal</h1>
 <p class="warn">Proposal, not shipped upstream. Not accepted, not posted yet. Today reality is labelled as today.</p>
@@ -85,6 +85,8 @@ footer{color:var(--muted);margin-top:3rem;font-size:.9rem}
 <p>Today herdr-rtui vendors herdr-shell, pinned, with patches <code>0001–0006</code> (headless seams and friends). A <code>ratatui-shell</code> adapter (<code>snapshot_to_ui_node</code>) prototypes the materialize step. Unsupported surface is a loud error, never a silent blank.</p>
 <h2>Risks, honestly</h2>
 <p>Who owns the trait — upstream or us? The pixel→cell contract: GUI geometry must degrade to character cells without lying. Canvas / PathBuilder: free-form paint has no exact cell equivalent; capability flags must say so, and mods must cope.</p>
+<h2>Design principles</h2>
+<p>Why the model looks like this — layout, keyboard, UI, and honesty rules, each labelled shipped, picked, or UNVERIFIED: <a href="principles.html">design principles</a>.</p>
 <footer>herdr-rtui · <a href="index.html">home</a> · <a href="https://github.com/jshawnwang/herdr-rtui">⭐ star on GitHub</a></footer>
 </main>
 <footer class="statusbar">web chrome · not hc live · proposal</footer>
