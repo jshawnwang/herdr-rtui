@@ -109,7 +109,7 @@ Not replacing your shell — borrowing the attitude:
 
 - **Shipped, picked, and UNVERIFIED are labelled plainly** — on this page and everywhere else. A design direction is never written as if it already works.
 - **Match upstream at the boundary, diverge in the model.** Config, mod API, and herdr-core stay compatible so mods and habits carry over; what space and tab mean is our way. Where a model cannot map upstream, it degrades honestly instead of faking it.
-- **The stack is public and labelled.** Rio fork, herdr-core fork, and herdr-rtui — what each layer does, and what is shipped versus planning: [tech architecture](architecture.html#stack).
+- **The stack is public and labelled.** Riora TUI — Rio fork, herdr-core fork, and herdr-rtui — what each layer does, and what is shipped versus planning: [tech architecture](architecture.html#stack).
 - **Real over demo.** Claims are verified in a real run against real herdr-core; demo data is labelled demo and never upgrades a claim.
 
 <!-- footer -->

@@ -54,8 +54,8 @@ footer{color:var(--muted);margin-top:3rem;font-size:.9rem}
  desktop     thin layer,      unkernel,
              same binary      same binary</pre>
 <p>One binary everywhere: desktop TUI, Android thin layer around it, and the web try page running it in unkernel. Mods are QuickJS on the vendored herdr-shell; the adapter turns shell snapshots into ratatui cells, unsupported surface is a loud error.</p>
-<h2 id="stack">Tech architecture: the public stack</h2>
-<p>Three public layers, each a fork or a client with its own job. Labels say what is shipped and what is still planning.</p>
+<h2 id="stack">Tech architecture: Riora TUI</h2>
+<p><strong>Riora TUI</strong> (ree-OH-rah — Rio + Ratatui sound) is the name of the whole public stack: three layers, each a fork or a client with its own job. Labels say what is shipped and what is still planning.</p>
 <pre>Rio fork (terminal)
   GPU-less CPU rendering
   kitty / sixel / iTerm2 images
