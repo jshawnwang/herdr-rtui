@@ -1812,6 +1812,13 @@ struct App {
     /// across icons never flickers it. None after a click
     /// on the icon (tooltip dismissed until re-hover).
     hover_since: Option<(ChromeKind, std::time::Instant)>,
+    /// When the pointer left the hovered icon + its
+    /// tooltip box (refs #486): hover/tooltip survive a
+    /// short grace so a 1-cell drift (or a trip onto the
+    /// box and back) never kills them; re-entering the
+    /// same icon inside the grace restores the tooltip
+    /// with no new dwell. None while on the icon/box.
+    hover_left_at: Option<std::time::Instant>,
     /// Click ripple (refs #486 A+C): one expanding ring
     /// from the clicked icon cell, ~350 ms, then gone.
     /// Stored by cell so it survives the action removing
@@ -1891,6 +1898,7 @@ impl Default for App {
             machine_switch: None,
             hover_chrome: None,
             hover_since: None,
+            hover_left_at: None,
             chrome_ripple: None,
             pointer: None,
             pressed_chrome: None,
@@ -1939,6 +1947,66 @@ impl App {
             self.hover_chrome = kind;
             self.hover_since =
                 kind.map(|k| (k, std::time::Instant::now()));
+        }
+        if kind.is_some() {
+            self.hover_left_at = None;
+        }
+    }
+    /// Pointer-move hover tracking (refs #486): `kind`
+    /// is the icon whose hover zone / tooltip box the
+    /// pointer is on, None anywhere else. Leaving the
+    /// icon+box starts the grace instead of clearing
+    /// instantly; moving around outside never extends
+    /// it. A click-dismissed hover (hover_since None)
+    /// gets no grace: leaving clears it, so returning
+    /// is a fresh re-hover with its own dwell, exactly
+    /// as before. Switching to a different icon is
+    /// immediate with its own dwell (sweeping across
+    /// icons still never shows a tooltip).
+    fn hover_pointer(
+        &mut self,
+        kind: Option<ChromeKind>,
+        now: std::time::Instant,
+    ) {
+        match kind {
+            Some(k) if self.hover_chrome == Some(k) => {
+                // Back on the same icon/box inside the
+                // grace: hover_since is untouched, so a
+                // shown tooltip is simply still shown.
+                self.hover_left_at = None;
+            }
+            Some(k) => {
+                self.hover_chrome = Some(k);
+                self.hover_since = Some((k, now));
+                self.hover_left_at = None;
+            }
+            None => {
+                if self.hover_chrome.is_some()
+                    && self.hover_since.is_some()
+                {
+                    if self.hover_left_at.is_none() {
+                        self.hover_left_at = Some(now);
+                    }
+                } else {
+                    self.hover_chrome = None;
+                    self.hover_since = None;
+                    self.hover_left_at = None;
+                }
+            }
+        }
+    }
+    /// Clear a hover whose grace ran out (refs #486).
+    /// Called each loop turn before draw, so the
+    /// tooltip goes ~300 ms after leaving even when
+    /// the pointer then stops moving.
+    fn expire_hover_grace(&mut self, now: std::time::Instant) {
+        if self.hover_left_at.is_some_and(|left| {
+            now.duration_since(left)
+                >= Duration::from_millis(HOVER_GRACE_MS)
+        }) {
+            self.hover_chrome = None;
+            self.hover_since = None;
+            self.hover_left_at = None;
         }
     }
     fn selected_address(&self, snap: &hc::Snapshot) -> Option<String> {
@@ -10413,6 +10481,60 @@ fn chrome_at(
         .find(|t| y == t.y && x >= t.x && x < t.x + t.w)
 }
 
+/// Hover-only chrome target (refs #486): a 1-cell icon
+/// also hovers from the cells around it (one cell each
+/// side, one row above/below), so a 1-cell drift never
+/// drops the hover/tooltip. Click/press stays exactly
+/// `chrome_at` — the gap cell between two icons 2 cells
+/// apart can hover but can never mis-click either.
+/// Wider targets (pin tab, pane-id, status touch slots,
+/// badge) already have their width: exact only, so a
+/// tab-wide hover never spills over the pane. Nearest
+/// icon wins; an exact-distance tie (the shared gap
+/// cell) keeps the currently hovered icon, else the
+/// left/top one — deterministic either way, and a sweep
+/// across icons still restarts the dwell per icon.
+fn chrome_hover_at(
+    frame: ratatui::layout::Rect,
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+    x: u16,
+    y: u16,
+) -> Option<ChromeTarget> {
+    let mut best: Option<(u16, bool, ChromeTarget)> = None;
+    for t in chrome_targets(frame, cfg, app, snap, layout) {
+        let dx = if x < t.x {
+            t.x - x
+        } else if x >= t.x + t.w {
+            x - (t.x + t.w - 1)
+        } else {
+            0
+        };
+        let dy = y.abs_diff(t.y);
+        if dx > 1 || dy > 1 || (t.w > 1 && (dx > 0 || dy > 0)) {
+            continue;
+        }
+        let dist = dx + dy;
+        let current = app.hover_chrome == Some(t.kind);
+        let better = match &best {
+            None => true,
+            Some((bd, bc, bt)) => {
+                dist < *bd
+                    || (dist == *bd
+                        && ((current && !bc)
+                            || (current == *bc
+                                && (t.y, t.x) < (bt.y, bt.x))))
+            }
+        };
+        if better {
+            best = Some((dist, current, t));
+        }
+    }
+    best.map(|(_, _, t)| t)
+}
+
 /// Status-bar icon cluster span (refs #446): two 3-cell
 /// touch targets (\u{2261} + sidebar toggle) + gap between
 /// + gap before the CM slot = 8, in full and compact
@@ -10728,6 +10850,9 @@ fn chrome_halo(kind: ChromeKind, cfg: &config::Config) -> Color {
 /// straight to the lifted state, no ripple.
 const HOVER_LIFT_MS: u64 = 120;
 const RIPPLE_MS: u64 = 350;
+/// Grace after leaving icon+tooltip box before the
+/// hover/tooltip clear (refs #486).
+const HOVER_GRACE_MS: u64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HoverPhase {
@@ -10784,6 +10909,16 @@ fn hover_wake_in(
     now: std::time::Instant,
 ) -> Option<Duration> {
     let mut wakes: Vec<Duration> = Vec::new();
+    // Grace expiry is stability, not animation: wake
+    // for it even with motion off.
+    if let Some(left) = app.hover_left_at {
+        let due = left + Duration::from_millis(HOVER_GRACE_MS);
+        if let Some(d) = due.checked_duration_since(now) {
+            if !d.is_zero() {
+                wakes.push(d);
+            }
+        }
+    }
     if cfg.motion {
         if let Some((_, since)) = app.hover_since {
             for ms in [HOVER_LIFT_MS, HOVER_TOOLTIP_DELAY_MS] {
@@ -10992,6 +11127,14 @@ fn hover_tooltip_target(
     {
         return None;
     }
+    // Grace ran out: no tooltip even before the loop
+    // turn that clears the hover state.
+    if app.hover_left_at.is_some_and(|left| {
+        now.duration_since(left)
+            >= Duration::from_millis(HOVER_GRACE_MS)
+    }) {
+        return None;
+    }
     let kind = app.hover_chrome?;
     let (since_kind, since) = app.hover_since?;
     if since_kind != kind
@@ -11041,11 +11184,53 @@ fn hover_tooltip_rect(
 }
 
 fn hover_tooltip_text(target: &ChromeTarget) -> String {
-    if target.hint.is_empty() {
+    // Tooltip text only (refs #486): a trailing
+    // parenthetical in the hint (`^B x (terminal keeps
+    // running)`) duplicates what the status hint / menu
+    // already say where it fits, and it made the box
+    // ~2x wider than the label needs. The hint itself
+    // is unchanged, so the status bar still shows the
+    // long form until the tooltip takes over. Honest
+    // disabled reasons carry no parenthetical and stay.
+    let hint = match target.hint.rsplit_once(" (") {
+        Some((head, tail)) if tail.ends_with(')') => head,
+        _ => &target.hint,
+    };
+    if hint.is_empty() {
         target.label.clone()
     } else {
-        format!("{} \u{b7} {}", target.label, target.hint)
+        format!("{} \u{b7} {}", target.label, hint)
     }
+}
+
+/// The icon whose shown tooltip box covers (x, y), if
+/// any (refs #486): the box is hoverable, bridging
+/// icon -> box so drifting down onto it keeps the
+/// tooltip. Only while the tooltip is actually due
+/// (dwell passed, grace not run out, no modal/menu/
+/// help/picker/debug/press suppressing it) — before
+/// that there is no box to hover or click through.
+fn hover_tooltip_box_at(
+    frame: ratatui::layout::Rect,
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+    x: u16,
+    y: u16,
+    now: std::time::Instant,
+    modal_open: bool,
+) -> Option<ChromeKind> {
+    let target = hover_tooltip_target(
+        frame, cfg, app, snap, layout, now, modal_open,
+    )?;
+    let text = hover_tooltip_text(&target);
+    let rect = hover_tooltip_rect(frame, &target, &text)?;
+    (x >= rect.x
+        && x < rect.x + rect.width
+        && y >= rect.y
+        && y < rect.y + rect.height)
+        .then_some(target.kind)
 }
 
 /// Icon shown in the tooltip when the target glyph is
@@ -11153,8 +11338,10 @@ fn hover_tooltip_svg(name: &str) -> String {
 /// `image_id` is Some (kitty placeholder cells uploaded
 /// by mod_graphics, #465/#456 paths); otherwise the
 /// honest fallback: heavier glyph + halo in the same
-/// box, never claimed as x3. Overlay only, never steals
-/// typing/mouse (hit-testing never sees it).
+/// box, never claimed as x3. Overlay only, never
+/// steals typing; the box itself is hoverable and
+/// swallows clicks (refs #486, hover_tooltip_box_at)
+/// so nothing clicks through it to the pane/program.
 fn draw_hover_tooltip(
     f: &mut Frame,
     cfg: &config::Config,
@@ -13792,7 +13979,13 @@ fn draw(
             .filter(|t| {
                 // Merged icons sit in the tab row and were
                 // already stamped on chrome bg (refs #487).
-                t.y != geo.tab_bar.y
+                // Only when actually merged: in zoom there
+                // is no tab bar (tab_bar.y == 0) and the
+                // pane header is row 0, so a bare y check
+                // hid the max-view icons while their
+                // hover/tooltip still worked (refs #486).
+                !(merged_top_row(&geo, cfg, app, snap)
+                    && t.y == geo.tab_bar.y)
                     && matches!(
                         t.kind,
                         ChromeKind::SplitBeside(_)
@@ -14917,6 +15110,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     // cross-pane copy extraction.
     let mut selection_interiors: Option<Vec<ratatui::layout::Rect>> = None;
     let mut last_frame: Option<ratatui::buffer::Buffer> = None;
+    // Button pressed on the hover tooltip box (refs
+    // #486): its drag/release are swallowed wherever
+    // they land, so a click that starts on the box can
+    // never click through to the pane/program.
+    let mut tooltip_pressed: Option<MouseButton> = None;
 
     // Terminal setup (#84): guard armed before the first
     // mode change, so a failure after raw mode / alternate
@@ -16378,6 +16576,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             } else {
                 mod_graphics::FrameImages::default()
             };
+            // Hover grace expiry (refs #486) before any
+            // tooltip image/draw this turn.
+            app.expire_hover_grace(std::time::Instant::now());
             // x3 hover tooltip image (refs #486): real
             // pixels only on a kitty terminal with
             // mod_graphics on, unicode icons, enabled
@@ -20792,6 +20993,80 @@ report_issue_effects(&args, &snap),
                             }
                         }
                     }
+                    // Hover tooltip box mouse (refs #486):
+                    // the shown box is hoverable (bridge
+                    // icon -> box) and swallows its own
+                    // clicks/wheel so nothing clicks
+                    // through to the pane/program under
+                    // it; typing is never touched. A
+                    // press that started on the box owns
+                    // its drag/release wherever they land.
+                    // Drag/release that started elsewhere
+                    // (selection/resize crossing the box)
+                    // pass through untouched. Shift stays
+                    // the selection escape, as for chrome.
+                    Event::Mouse(mouse)
+                        if overlays.top_modal().is_none()
+                            && !mouse
+                                .modifiers
+                                .contains(KeyModifiers::SHIFT)
+                            && (match mouse.kind {
+                                MouseEventKind::Drag(b)
+                                | MouseEventKind::Up(b) => {
+                                    tooltip_pressed == Some(b)
+                                }
+                                _ => hover_tooltip_box_at(
+                                    last_frame
+                                        .as_ref()
+                                        .map(|b| b.area)
+                                        .unwrap_or(
+                                            ratatui::layout::Rect::new(
+                                                0, 0, 100, 30,
+                                            ),
+                                        ),
+                                    &args.cfg,
+                                    &app,
+                                    &snap,
+                                    &layout,
+                                    mouse.column,
+                                    mouse.row,
+                                    std::time::Instant::now(),
+                                    false,
+                                )
+                                .is_some(),
+                            }) =>
+                    {
+                        app.pointer =
+                            Some((mouse.column, mouse.row));
+                        match mouse.kind {
+                            MouseEventKind::Moved => {
+                                if let Some(kind) =
+                                    app.hover_chrome
+                                {
+                                    app.hover_pointer(
+                                        Some(kind),
+                                        std::time::Instant::now(),
+                                    );
+                                }
+                            }
+                            MouseEventKind::Down(b) => {
+                                tooltip_pressed = Some(b);
+                                selection = None;
+                            }
+                            MouseEventKind::Up(b) => {
+                                if tooltip_pressed == Some(b) {
+                                    tooltip_pressed = None;
+                                    // Click on the box
+                                    // dismisses the tooltip
+                                    // until re-hover, like
+                                    // clicking the icon.
+                                    app.hover_since = None;
+                                    app.hover_left_at = None;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     // M1 chrome mouse (refs #301): symbols
                     // win over attach forwarding, separator
                     // resize, and selection — a pane-header
@@ -20835,7 +21110,10 @@ report_issue_effects(&args, &snap),
                         .unwrap();
                         match mouse.kind {
                             MouseEventKind::Moved => {
-                                app.set_hover_chrome(Some(target.kind));
+                                app.hover_pointer(
+                                    Some(target.kind),
+                                    std::time::Instant::now(),
+                                );
                                 app.pointer = Some((mouse.column, mouse.row));
                             }
                             MouseEventKind::Down(MouseButton::Left) => {
@@ -20875,12 +21153,18 @@ report_issue_effects(&args, &snap),
                                 }
                             }
                             MouseEventKind::Drag(MouseButton::Left) => {
-                                app.set_hover_chrome(Some(target.kind));
+                                app.hover_pointer(
+                                    Some(target.kind),
+                                    std::time::Instant::now(),
+                                );
                                 app.pointer = Some((mouse.column, mouse.row));
                             }
                             MouseEventKind::Up(MouseButton::Left) => {
                                 let pressed = app.pressed_chrome.take();
-                                app.set_hover_chrome(Some(target.kind));
+                                app.hover_pointer(
+                                    Some(target.kind),
+                                    std::time::Instant::now(),
+                                );
                                 app.pointer = Some((mouse.column, mouse.row));
                                 if pressed == Some(target.kind) {
                                     if target.enabled {
@@ -20916,6 +21200,41 @@ report_issue_effects(&args, &snap),
                             ) =>
                     {
                         selection = None;
+                        // Hover zone tracking (refs #486):
+                        // the move still reaches the
+                        // program; only the hover state
+                        // follows the wider zone / grace.
+                        if mouse.kind == MouseEventKind::Moved {
+                            let frame = last_frame
+                                .as_ref()
+                                .map(|b| b.area)
+                                .unwrap_or(ratatui::layout::Rect::new(
+                                    0, 0, 100, 30,
+                                ));
+                            let kind = if mouse
+                                .modifiers
+                                .contains(KeyModifiers::SHIFT)
+                            {
+                                None
+                            } else {
+                                chrome_hover_at(
+                                    frame,
+                                    &args.cfg,
+                                    &app,
+                                    &snap,
+                                    &layout,
+                                    mouse.column,
+                                    mouse.row,
+                                )
+                                .map(|t| t.kind)
+                            };
+                            app.hover_pointer(
+                                kind,
+                                std::time::Instant::now(),
+                            );
+                            app.pointer =
+                                Some((mouse.column, mouse.row));
+                        }
                     }
                     Event::Mouse(mouse) => match mouse.kind {
                         // Press only records the anchor; the
@@ -21458,12 +21777,44 @@ report_issue_effects(&args, &snap),
                                 }
                             }
                         }
-                        // Pointer left the chrome symbols
-                        // (refs #301): hover hint clears.
+                        // Pointer move (refs #301/#486):
+                        // hover follows the wider hover
+                        // zone; leaving icon+box starts
+                        // the grace, not an instant clear.
                         // (Moved over a mouse-reporting
-                        // program was forwarded above.)
+                        // program was forwarded above, and
+                        // over the tooltip box was bridged
+                        // above; Shift is the selection
+                        // escape and clears hover.)
                         MouseEventKind::Moved => {
-                            app.set_hover_chrome(None);
+                            let frame = last_frame
+                                .as_ref()
+                                .map(|b| b.area)
+                                .unwrap_or(ratatui::layout::Rect::new(
+                                    0, 0, 100, 30,
+                                ));
+                            let kind = if mouse
+                                .modifiers
+                                .contains(KeyModifiers::SHIFT)
+                                || overlays.top_modal().is_some()
+                            {
+                                None
+                            } else {
+                                chrome_hover_at(
+                                    frame,
+                                    &args.cfg,
+                                    &app,
+                                    &snap,
+                                    &layout,
+                                    mouse.column,
+                                    mouse.row,
+                                )
+                                .map(|t| t.kind)
+                            };
+                            app.hover_pointer(
+                                kind,
+                                std::time::Instant::now(),
+                            );
                             app.pointer = Some((mouse.column, mouse.row));
                             overlays.mouse_move(mouse.column, mouse.row);
                         }
@@ -22013,6 +22364,246 @@ mod tests {
     }
 
     #[test]
+    fn hover_stable_zone_box_grace_label() {
+        // #486 follow-up: wider hover zone (click stays
+        // 1 cell), tooltip box hoverable, 300 ms grace,
+        // shorter tooltip label. Sweep/click-dismiss/
+        // modal suppression unchanged.
+        let cfg = config::Config::default();
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let layout = LayoutState::from_cfg(&cfg);
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let mut app = App::default();
+        app.focus_pane = FocusPane::Pane;
+        let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+        let close = targets.iter()
+            .find(|t| t.kind == ChromeKind::ClosePane(0))
+            .unwrap().clone();
+        let zoom = targets.iter()
+            .find(|t| t.kind == ChromeKind::ZoomPane(0))
+            .unwrap().clone();
+        assert_eq!(close.x, zoom.x + 2, "slots 2 cells apart");
+        let gap = close.x - 1;
+        // Click/press stays exactly 1 cell: the gap
+        // between zoom and close clicks neither.
+        let clicked = chrome_at(
+            frame, &cfg, &app, &snap, &layout, gap, close.y);
+        assert!(clicked.is_none()
+            || !matches!(clicked.unwrap().kind,
+                ChromeKind::ClosePane(_) | ChromeKind::ZoomPane(_)),
+            "gap click must not mis-click a neighbour");
+        assert_eq!(chrome_at(frame, &cfg, &app, &snap, &layout,
+            close.x, close.y).unwrap().kind,
+            ChromeKind::ClosePane(0), "icon cell still clicks");
+        // Hover zone: gap + 1-cell drift hover, nearest
+        // wins, tie keeps the current icon, else the
+        // left one deterministically.
+        let hover = |app: &App, x: u16, y: u16| {
+            chrome_hover_at(frame, &cfg, app, &snap, &layout, x, y)
+                .map(|t| t.kind)
+        };
+        assert_eq!(hover(&app, gap, close.y),
+            Some(ChromeKind::ZoomPane(0)), "gap tie: left icon");
+        app.hover_chrome = Some(ChromeKind::ClosePane(0));
+        assert_eq!(hover(&app, gap, close.y),
+            Some(ChromeKind::ClosePane(0)),
+            "gap tie: current icon keeps hover");
+        assert_eq!(hover(&app, close.x, close.y + 1),
+            Some(ChromeKind::ClosePane(0)), "drift 1 down hovers");
+        assert_eq!(hover(&app, close.x + 1, close.y),
+            Some(ChromeKind::ClosePane(0)), "drift 1 right hovers");
+        assert_ne!(hover(&app, close.x, close.y + 2),
+            Some(ChromeKind::ClosePane(0)),
+            "2 rows away is not the close hover zone");
+        // Wide targets hover exact only (status menu is
+        // a 3-cell touch slot; the row above is pane).
+        let menu = targets.iter()
+            .find(|t| t.kind == ChromeKind::Menu).unwrap().clone();
+        assert_eq!(hover(&app, menu.x + 1, menu.y),
+            Some(ChromeKind::Menu), "menu slot hovers");
+        assert_ne!(hover(&app, menu.x + 1, menu.y - 1),
+            Some(ChromeKind::Menu), "wide target does not spill");
+        // Shorter tooltip label: parenthetical dropped
+        // in the tooltip only; hint/status keep it, and
+        // honest reasons without one stay whole.
+        let mk = |label: &str, hint: &str| ChromeTarget {
+            kind: ChromeKind::ClosePane(0),
+            x: 90, y: 0, w: 1,
+            glyph: "\u{00d7}".into(),
+            label: label.into(), hint: hint.into(),
+            enabled: true,
+        };
+        assert_eq!(hover_tooltip_text(
+            &mk("close pane", "^B x (terminal keeps running)")),
+            "close pane \u{b7} ^B x");
+        assert_eq!(hover_tooltip_text(
+            &mk("close pane",
+                "last pane of last tab \u{2014} cannot close")),
+            "close pane \u{b7} last pane of last tab \u{2014} cannot close");
+        assert_eq!(hover_tooltip_text(&mk("split beside", "^B v")),
+            "split beside \u{b7} ^B v");
+        // Grace state machine.
+        let t0 = std::time::Instant::now();
+        let ms = Duration::from_millis;
+        let due = |app: &App, at: std::time::Instant| {
+            hover_tooltip_target(
+                frame, &cfg, app, &snap, &layout, at, false)
+                .map(|t| t.kind)
+        };
+        let mut app = App::default();
+        app.focus_pane = FocusPane::Pane;
+        app.hover_pointer(Some(ChromeKind::ClosePane(0)), t0);
+        assert_eq!(due(&app, t0 + ms(HOVER_TOOLTIP_DELAY_MS)),
+            Some(ChromeKind::ClosePane(0)), "dwell shows tooltip");
+        // Leave: tooltip/hover survive the grace, then go.
+        app.hover_pointer(None, t0 + ms(400));
+        assert_eq!(app.hover_chrome, Some(ChromeKind::ClosePane(0)),
+            "leaving starts grace, not an instant clear");
+        assert_eq!(due(&app, t0 + ms(400 + HOVER_GRACE_MS - 1)),
+            Some(ChromeKind::ClosePane(0)), "tooltip in grace");
+        assert_eq!(due(&app, t0 + ms(400 + HOVER_GRACE_MS)), None,
+            "tooltip gone after grace");
+        // Moving around outside never extends the grace.
+        app.hover_pointer(None, t0 + ms(600));
+        app.expire_hover_grace(t0 + ms(400 + HOVER_GRACE_MS));
+        assert_eq!(app.hover_chrome, None, "grace expiry clears");
+        // Re-enter same icon inside grace: tooltip back
+        // immediately, no new dwell (since untouched).
+        app.hover_pointer(Some(ChromeKind::ClosePane(0)), t0);
+        app.hover_pointer(None, t0 + ms(400));
+        app.hover_pointer(
+            Some(ChromeKind::ClosePane(0)), t0 + ms(600));
+        assert_eq!(app.hover_left_at, None);
+        assert_eq!(due(&app, t0 + ms(600)),
+            Some(ChromeKind::ClosePane(0)),
+            "re-entry in grace: no new dwell");
+        // Leaving to a different icon switches normally
+        // with its own dwell; sweeping shows nothing.
+        app.hover_pointer(Some(ChromeKind::ZoomPane(0)), t0 + ms(700));
+        assert_eq!(due(&app, t0 + ms(700)), None,
+            "different icon: own dwell");
+        assert_eq!(due(&app, t0 + ms(700 + HOVER_TOOLTIP_DELAY_MS)),
+            Some(ChromeKind::ZoomPane(0)));
+        let mut sweep = App::default();
+        sweep.focus_pane = FocusPane::Pane;
+        sweep.hover_pointer(Some(ChromeKind::ZoomPane(0)), t0);
+        sweep.hover_pointer(
+            Some(ChromeKind::SplitBelow(0)), t0 + ms(100));
+        sweep.hover_pointer(Some(ChromeKind::ClosePane(0)), t0 + ms(200));
+        assert_eq!(due(&sweep, t0 + ms(300)), None,
+            "sweep across icons shows no tooltip");
+        // Click-dismissed: no grace; leaving clears, so
+        // returning is a fresh re-hover with a dwell.
+        let mut clicked = App::default();
+        clicked.focus_pane = FocusPane::Pane;
+        clicked.hover_pointer(Some(ChromeKind::ClosePane(0)), t0);
+        clicked.hover_since = None;
+        clicked.hover_pointer(None, t0 + ms(400));
+        assert_eq!(clicked.hover_chrome, None,
+            "click-dismissed hover clears on leave");
+        clicked.hover_pointer(
+            Some(ChromeKind::ClosePane(0)), t0 + ms(500));
+        assert_eq!(due(&clicked, t0 + ms(500)), None,
+            "re-hover dwells again");
+        // Grace wake exists even with motion off.
+        let still = config::Config { motion: false, ..cfg.clone() };
+        let mut grace = App::default();
+        grace.hover_pointer(Some(ChromeKind::ClosePane(0)), t0);
+        grace.hover_pointer(None, t0 + ms(400));
+        let wake = hover_wake_in(&grace, &still, t0 + ms(400))
+            .expect("grace wake scheduled");
+        assert!(wake <= ms(HOVER_GRACE_MS), "wake {wake:?}");
+        // Tooltip box is hoverable only while shown:
+        // inside the box bridges, before dwell / modal /
+        // menu there is no box.
+        let mut boxed = App::default();
+        boxed.focus_pane = FocusPane::Pane;
+        boxed.hover_pointer(Some(ChromeKind::ClosePane(0)), t0);
+        let text = hover_tooltip_text(&close);
+        let rect = hover_tooltip_rect(frame, &close, &text).unwrap();
+        let box_at = |app: &App, x: u16, y: u16,
+                      at: std::time::Instant, modal: bool| {
+            hover_tooltip_box_at(frame, &cfg, app, &snap, &layout,
+                x, y, at, modal)
+        };
+        let shown = t0 + ms(HOVER_TOOLTIP_DELAY_MS);
+        assert_eq!(box_at(&boxed, rect.x + 1,
+            rect.y + rect.height - 1, shown, false),
+            Some(ChromeKind::ClosePane(0)), "box interior bridges");
+        assert_eq!(box_at(&boxed, close.x, close.y + 1, shown, false),
+            Some(ChromeKind::ClosePane(0)),
+            "drift 1 down onto the box keeps the tooltip");
+        assert_eq!(box_at(&boxed, rect.x + 1, rect.y + 1, t0, false),
+            None, "no box before the dwell");
+        assert_eq!(box_at(&boxed, rect.x + 1, rect.y + 1, shown, true),
+            None, "modal suppresses the box");
+        boxed.menu = Some(0);
+        assert_eq!(box_at(&boxed, rect.x + 1, rect.y + 1, shown, false),
+            None, "menu suppresses the box");
+        boxed.menu = None;
+        assert_eq!(box_at(&boxed, 0, rect.y + 1, shown, false), None,
+            "outside the box is not the box");
+        // Max/zoom view (Shawn's primary repro): close
+        // x flush at the top-right frame edge. The hover
+        // zone clamps at the edge (no wrap, neighbour
+        // slot not stolen), the box clamps inside, and
+        // drifting down onto it still bridges.
+        let mut zoomed = App::default();
+        zoomed.focus_pane = FocusPane::Pane;
+        zoomed.zoom = Some(FocusPane::Pane);
+        let zt = chrome_targets(frame, &cfg, &zoomed, &snap, &layout);
+        let zclose = zt.iter()
+            .filter(|t| matches!(t.kind, ChromeKind::ClosePane(_)))
+            .max_by_key(|t| t.x).unwrap().clone();
+        assert_eq!(zclose.x, frame.width - 1,
+            "zoom close flush at right edge: {zclose:?}");
+        zoomed.hover_chrome = Some(zclose.kind);
+        assert_eq!(hover(&zoomed, zclose.x, zclose.y + 1),
+            Some(zclose.kind), "zoom drift 1 down hovers");
+        assert_eq!(hover(&zoomed, zclose.x - 1, zclose.y),
+            Some(zclose.kind),
+            "zoom gap tie keeps current, neighbour not stolen");
+        let zclicked = chrome_at(frame, &cfg, &zoomed, &snap,
+            &layout, zclose.x - 1, zclose.y);
+        assert!(zclicked.is_none()
+            || zclicked.unwrap().kind != zclose.kind,
+            "zoom gap click does not mis-click close");
+        let ztext = hover_tooltip_text(&zclose);
+        let zrect = hover_tooltip_rect(frame, &zclose, &ztext)
+            .unwrap();
+        assert!(zrect.x + zrect.width <= frame.width,
+            "zoom tooltip box clamped inside: {zrect:?}");
+        zoomed.hover_chrome = None;
+        zoomed.hover_pointer(Some(zclose.kind), t0);
+        assert_eq!(hover_tooltip_box_at(frame, &cfg, &zoomed,
+            &snap, &layout, frame.width - 1, zrect.y,
+            shown, false), Some(zclose.kind),
+            "zoom box top-right corner bridges");
+        // Split view: per-pane headers, rightmost close
+        // also flush; same drift/gap rules.
+        let mut split = App {
+            selected: 1,
+            focus_pane: FocusPane::Pane,
+            split: Some(PaneTree::pair(
+                "t2", SplitDir::Vertical, "t3")),
+            ..Default::default()
+        };
+        split.stack = false;
+        let st = chrome_targets(frame, &cfg, &split, &snap, &layout);
+        let sclose = st.iter()
+            .filter(|t| matches!(t.kind, ChromeKind::ClosePane(_)))
+            .max_by_key(|t| t.x).unwrap().clone();
+        split.hover_chrome = Some(sclose.kind);
+        assert_eq!(hover(&split, sclose.x, sclose.y + 1),
+            Some(sclose.kind), "split drift 1 down hovers");
+        let sclicked = chrome_at(frame, &cfg, &split, &snap,
+            &layout, sclose.x - 1, sclose.y);
+        assert!(sclicked.is_none()
+            || sclicked.unwrap().kind != sclose.kind,
+            "split gap click does not mis-click close");
+    }
+
+    #[test]
     fn hover_x_style_frame_rest_hover_tooltip() {
         // #486 drawn frame at 60/80/100: rest dim, hover
         // vivid + halo in padding + heavier glyph, tooltip
@@ -22170,6 +22761,28 @@ mod tests {
         assert_ne!(rest[(close.x, close.y)].fg,
                    status_style(StatusKind::Error, &cfg).fg.unwrap(),
                    "close not red at rest");
+        // Max/zoom view (refs #486): no tab bar, pane
+        // header is row 0, close x flush at the right
+        // edge must actually stamp (hover target alone
+        // is not enough — the icon has to be visible).
+        let mut zterm = Terminal::new(
+            ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        let mut zhit = Vec::new();
+        let mut zapp = App::default();
+        zapp.focus_pane = FocusPane::Pane;
+        zapp.zoom = Some(FocusPane::Pane);
+        let zlayout = LayoutState::from_cfg(&cfg);
+        zterm.draw(|f| {
+            draw(f, &snap, &watcher, &mut zhit, None, &zapp,
+                 "events: demo", &cfg, None, &zlayout,
+                 &mut overlay::OverlayStack::default(), None,
+                 &mod_graphics::FrameImages::default(),
+                 ratatui_shell::FALLBACK_CELL_PX);
+        }).unwrap();
+        let zbuf = zterm.backend().buffer().clone();
+        assert_eq!(zbuf[(99, 0)].symbol(), "\u{00d7}",
+            "zoom close x stamped flush top-right:\n{}",
+            text(&zbuf));
     }
 
     #[test]
