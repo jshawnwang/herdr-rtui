@@ -44,7 +44,9 @@ jobs:
       - name: Assemble site
         run: |
           mkdir -p _site/assets/gallery
-          cp docs/index.html docs/index.zh-TW.html docs/gallery.html docs/try.html docs/architecture.html docs/architecture.zh-TW.html docs/principles.html docs/principles.zh-TW.html _site/
+          cp docs/index.html docs/index.zh-TW.html docs/gallery.html docs/try.html docs/architecture.html docs/architecture.zh-TW.html _site/
+          # Principles page: Markdown source, HTML built here, never committed (refs #502)
+          python3 scripts/build-principles.py _site
           cp assets/logo.png assets/logo-icon.png assets/preview.gif assets/preview.png _site/assets/
           cp assets/gallery/*.png _site/assets/gallery/
           # Same-origin aarch64-musl tarball for unkernel try page
