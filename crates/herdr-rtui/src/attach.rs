@@ -404,12 +404,104 @@ fn run_attach(
     }
 }
 
+/// Translate CSI E (CNL) to CSI B + CR and CSI F (CPL) to
+/// CSI A + CR. Returns translated bytes plus any partial
+/// escape sequence at the end, held for the next chunk.
+/// String sequences (OSC/DCS/APC) pass through untouched.
+fn translate_cnl_cpl(input: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+    while i < input.len() {
+        if input[i] != 0x1b {
+            out.push(input[i]);
+            i += 1;
+            continue;
+        }
+        if i + 1 >= input.len() {
+            return (out, input[i..].to_vec());
+        }
+        match input[i + 1] {
+            b'[' => {
+                // CSI: params 0x30-0x3f, intermediates
+                // 0x20-0x2f, final 0x40-0x7e.
+                let mut j = i + 2;
+                while j < input.len() && (0x30..=0x3f).contains(&input[j]) {
+                    j += 1;
+                }
+                let params_end = j;
+                while j < input.len() && (0x20..=0x2f).contains(&input[j]) {
+                    j += 1;
+                }
+                if j >= input.len() {
+                    return (out, input[i..].to_vec());
+                }
+                let fin = input[j];
+                if !(0x40..=0x7e).contains(&fin) {
+                    // Malformed; pass ESC through, rescan.
+                    out.push(input[i]);
+                    i += 1;
+                    continue;
+                }
+                let params = &input[i + 2..params_end];
+                let plain = params.iter().all(|b| b.is_ascii_digit() || *b == b';')
+                    && params_end == j;
+                if plain && (fin == b'E' || fin == b'F') {
+                    out.extend_from_slice(b"\x1b[");
+                    out.extend_from_slice(params);
+                    out.push(if fin == b'E' { b'B' } else { b'A' });
+                    out.push(b'\r');
+                } else {
+                    out.extend_from_slice(&input[i..=j]);
+                }
+                i = j + 1;
+            }
+            b']' | b'P' | b'_' | b'X' | b'^' => {
+                // String sequence: copy until BEL or ST.
+                let mut j = i + 2;
+                let mut end = None;
+                while j < input.len() {
+                    if input[j] == 0x07 {
+                        end = Some(j + 1);
+                        break;
+                    }
+                    if input[j] == 0x1b {
+                        if j + 1 >= input.len() {
+                            return (out, input[i..].to_vec());
+                        }
+                        if input[j + 1] == b'\\' {
+                            end = Some(j + 2);
+                            break;
+                        }
+                    }
+                    j += 1;
+                }
+                match end {
+                    Some(e) => {
+                        out.extend_from_slice(&input[i..e]);
+                        i = e;
+                    }
+                    None => return (out, input[i..].to_vec()),
+                }
+            }
+            _ => {
+                out.extend_from_slice(&input[i..i + 2]);
+                i += 2;
+            }
+        }
+    }
+    (out, Vec::new())
+}
+
 /// VT grid for one attached terminal: feed raw bytes, render
 /// cells into the pane interior, report the real cursor.
 pub struct VtGrid {
     parser: vt100::Parser,
     pub cols: u16,
     pub rows: u16,
+    /// Partial escape sequence held across feed chunks so
+    /// CSI E/F translation stays correct when a sequence
+    /// splits between attach reads (refs #464).
+    pending: Vec<u8>,
 }
 
 impl VtGrid {
@@ -420,10 +512,19 @@ impl VtGrid {
             parser: vt100::Parser::new(rows, cols, SCROLLBACK_LINES),
             cols,
             rows,
+            pending: Vec::new(),
         }
     }
     pub fn process(&mut self, bytes: &[u8]) {
-        self.parser.process(bytes);
+        // vt100 has no CNL/CPL (CSI E/F) handler, so inline
+        // redraw programs that move with ESC[E stack frames
+        // in the grid (refs #464). Translate E -> B + CR and
+        // F -> A + CR before feeding the parser.
+        let mut buf = std::mem::take(&mut self.pending);
+        buf.extend_from_slice(bytes);
+        let (out, rest) = translate_cnl_cpl(&buf);
+        self.pending = rest;
+        self.parser.process(&out);
     }
     /// Raw cursor (row, col) in grid cells, for pane
     /// graphics placement (refs #456).
@@ -867,6 +968,31 @@ mod tests {
             Some(b"\x1b[6;3~".to_vec())
         );
         assert_eq!(key_to_bytes(&key(KeyCode::Delete, none), false), Some(b"\x1b[3~".to_vec()));
+    }
+
+    #[test]
+    fn vt_grid_translates_cnl_cpl() {
+        // Inline redraw pattern (refs #464): up, then
+        // ESC[E per line. Without translation the grid
+        // overwrites the header and stacks search rows.
+        let mut grid = VtGrid::new(20, 8);
+        grid.process(b"header\r\nitem0\r\nsearch: \x1b[2A\x1b[1Gheader q=a\x1b[K\x1b[E\x1b[1Gitem0\x1b[K\x1b[E\x1b[1Gsearch: a\x1b[K");
+        let area = ratatui::layout::Rect::new(0, 0, 20, 8);
+        let mut buf = ratatui::buffer::Buffer::empty(area);
+        grid.render(&mut buf, area, Color::White, Color::Black);
+        let row = |buf: &ratatui::buffer::Buffer, y: u16| (0..20).map(|x| buf[(x, y)].symbol()).collect::<String>();
+        assert!(row(&buf, 0).starts_with("header q=a"), "row0: {}", row(&buf, 0));
+        assert!(row(&buf, 1).starts_with("item0"), "row1: {}", row(&buf, 1));
+        assert!(row(&buf, 2).starts_with("search: a"), "row2: {}", row(&buf, 2));
+        // CPL moves up to column 1; split chunks hold state.
+        grid.process(b"\x1b[");
+        grid.process(b"2Ftop");
+        grid.render(&mut buf, area, Color::White, Color::Black);
+        assert!(row(&buf, 0).starts_with("top"), "row0: {}", row(&buf, 0));
+        // OSC payload untouched.
+        let (out, rest) = translate_cnl_cpl(b"\x1b]8;;http://x\x1b\\a\x1b]8;;\x1b\\\x1b[Eb");
+        assert!(rest.is_empty());
+        assert!(out.windows(3).any(|w| w == b"\x1b[B"));
     }
 
     #[test]
