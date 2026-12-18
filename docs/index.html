@@ -71,7 +71,7 @@ pre button.copy{position:absolute;top:.45rem;right:.45rem;font:inherit;font-size
 dialog{background:var(--card);color:var(--fg);border:1px solid var(--border);border-radius:12px;font-family:inherit}
 dialog table{border-collapse:collapse}dialog td{padding:.2rem .8rem .2rem 0}
 footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
-@media(max-width:600px){h1.slogan{font-size:1.85rem}.topbar{gap:.35rem;font-size:.8rem;flex-wrap:nowrap;padding:.4rem .5rem}.topbar button,.topbar a.lang{padding:.12rem .4rem}.brand{white-space:nowrap}}
+@media(max-width:600px){h1.slogan{font-size:1.85rem}.topbar{gap:.35rem;font-size:.8rem;flex-wrap:wrap;padding:.4rem .5rem}.topbar span{white-space:nowrap}.topbar button,.topbar a.lang{padding:.12rem .4rem}.brand{white-space:nowrap}}
 @media(max-width:900px){.shell,.shell.nodock{grid-template-columns:1fr;grid-template-rows:auto minmax(0,1fr) auto}.sidebar .spaces-head{display:none}.sidebar{flex-direction:row;flex-wrap:wrap;overflow:visible;border-right:0;border-bottom:1px solid var(--border);padding:.45rem}.sidebar button{white-space:nowrap;font-size:.88rem;padding:.28rem .5rem}.sidebar button .dot{margin-right:.3rem}.dock{border-left:0;border-top:1px solid var(--border);max-height:42dvh}.dock pre.clock{font-size:12.5px}main{padding:1rem}}
 </style>
 <noscript><style>section[data-pane]{display:block;margin-bottom:2rem}.dock,#dock-reopen{display:none}</style></noscript>
@@ -80,6 +80,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
 <header class="topbar">
   <span class="brand"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</span>
   <span class="spacer"></span>
+  <a class="lang" href="principles.html">principles</a>
   <span><strong>EN</strong> | <a class="lang" href="index.zh-TW.html">繁體中文</a></span>
   <button id="theme-btn" type="button" data-light="☀ light" data-dark="☾ dark">◐ theme</button>
   <button id="help-btn" type="button">? help</button>

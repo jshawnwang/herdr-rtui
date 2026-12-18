@@ -28,7 +28,7 @@ footer{color:var(--muted);margin-top:3rem;font-size:.9rem}
 </style>
 </head>
 <body>
-<header class="topbar"><a class="brand" href="index.zh-TW.html"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</a><span class="spacer"></span><a class="nav" href="architecture.html">EN</a><a class="nav" href="index.zh-TW.html#story">← spaces</a><button id="theme-btn" type="button">☀ light</button></header>
+<header class="topbar"><a class="brand" href="index.zh-TW.html"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</a><span class="spacer"></span><a class="nav" href="principles.zh-TW.html">設計原則</a><a class="nav" href="architecture.html">EN</a><a class="nav" href="index.zh-TW.html#story">← spaces</a><button id="theme-btn" type="button">☀ light</button></header>
 <main>
 <h1>架構 — 一個提案</h1>
 <p class="warn">提案，尚未出貨到上游。未被接受、也還沒貼出。今天的現實會標明是今天。</p>
@@ -85,6 +85,8 @@ footer{color:var(--muted);margin-top:3rem;font-size:.9rem}
 <p>今天 herdr-rtui vendor 了 herdr-shell，pinned，帶 patches <code>0001–0006</code>（headless seams 等）。<code>ratatui-shell</code> adapter（<code>snapshot_to_ui_node</code>）原型化了 materialize 這一步。不支援的 surface 是大聲的 error，絕不默默空白。</p>
 <h2>風險，誠實說</h2>
 <p>Trait 歸誰擁有 — 上游還是我們？Pixel→cell 契約：GUI 幾何必須降級到 character cells 而不說謊。Canvas / PathBuilder：自由繪圖沒有精確的 cell 等價物；capability flags 必須明說，mod 必須能應付。</p>
+<h2>設計原則</h2>
+<p>為什麼模型長這樣 — 版面、鍵盤、UI 與誠實規則，每項都標明已出貨、已選定或 UNVERIFIED：<a href="principles.zh-TW.html">設計原則</a>。</p>
 <footer>herdr-rtui · <a href="index.zh-TW.html">首頁</a> · <a href="https://github.com/jshawnwang/herdr-rtui">⭐ 在 GitHub 給我們一顆星</a></footer>
 </main>
 <footer class="statusbar">web chrome · not hc live · proposal</footer>
