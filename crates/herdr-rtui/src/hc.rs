@@ -70,6 +70,16 @@ pub struct Entry {
     /// absence is normal — file/git bindings then fall back to
     /// the process cwd and label it as such.
     pub cwd: Option<String>,
+    /// Root-process working directory (refs #497), when
+    /// observed: hc reports `foreground {pid, cwd}` and
+    /// the record `pid` (the root process); when they are
+    /// equal, `foreground.cwd` IS the root cwd, exact and
+    /// live (~500 ms). None while a foreground child runs
+    /// (its internal cd must not move the pane) or when
+    /// hc is too old to report either — grouping then
+    /// falls back to the last observed root cwd (carried
+    /// across refresh by the host), else launch `cwd`.
+    pub root_cwd: Option<String>,
     /// Agent/program status (`status.state`: working /
     /// blocked / idle / done / …), when the record carries
     /// one (#74: surfaced as a sidebar badge, not buried in
@@ -95,6 +105,12 @@ pub struct Entry {
     /// a workdir and a name. None = legacy terminal, grouped
     /// by record space / cwd folder / `main` as before.
     pub space_id: Option<String>,
+    /// Custom pane display name (refs #497) from the hc
+    /// terminal label `rtui.name`: display only, identity
+    /// (address) never changes. None = record name/title.
+    /// Clearing writes an empty label value, which hc
+    /// removes (verified hc 0.1.23).
+    pub name_override: Option<String>,
 }
 
 /// hc terminal label keys carrying space identity (#459).
@@ -104,6 +120,8 @@ pub struct Entry {
 /// values accept spaces and unicode.
 pub const SPACE_ID_LABEL: &str = "rtui.space.id";
 pub const SPACE_NAME_LABEL: &str = "rtui.space.name";
+/// hc terminal label carrying the custom pane name (#497).
+pub const NAME_LABEL: &str = "rtui.name";
 
 /// A label-carried space instance id is trusted only in a
 /// tight shape (server data is untrusted, #81): 1-64 of
@@ -489,6 +507,23 @@ fn entry_from(v: &Value) -> Entry {
         });
     let cwd = get(&["cwd", "working_directory", "workdir"])
         .map(|c| truncate_chars(&c, 4096));
+    // Root cwd (refs #497): only when the foreground
+    // process IS the root process (pid equality). A
+    // foreground child's cwd is deliberately not read
+    // here — it would move the pane's space on a child
+    // cd and move it back on exit.
+    let root_pid = v.get("pid").and_then(Value::as_u64);
+    let root_cwd = match (root_pid, v.get("foreground")) {
+        (Some(pid), Some(fg))
+            if fg.get("pid").and_then(Value::as_u64) == Some(pid) =>
+        {
+            fg.get("cwd")
+                .and_then(Value::as_str)
+                .filter(|c| !c.is_empty() && !c.chars().any(char::is_control))
+                .map(|c| truncate_chars(c, 4096))
+        }
+        _ => None,
+    };
     // Owning machine (#71): explicit field wins; else the
     // `machine/` prefix of a remote address (`box/t3`).
     let machine = get(&["machine", "machine_name", "host"])
@@ -519,14 +554,18 @@ fn entry_from(v: &Value) -> Entry {
                 .map(|s| truncate_chars(s.trim(), 128))
                 .filter(|s| !s.is_empty())
         });
+    let name_override = label_get(NAME_LABEL)
+        .filter(|n| valid_space_name(n));
     Entry {
         space,
         space_id,
+        name_override,
         label: truncate_chars(&label, 256),
         detail: truncate_chars(&detail, 256),
         address: truncate_chars(&address, 256),
         output: Vec::new(),
         cwd,
+        root_cwd,
         status,
         machine,
         read_error: None,
@@ -582,6 +621,8 @@ fn machine_entry_from(v: &Value) -> Entry {
         address: truncate_chars(&address, 256),
         output: Vec::new(),
         cwd: None,
+        root_cwd: None,
+        name_override: None,
         status,
         machine: if address.is_empty() {
             None
@@ -981,16 +1022,19 @@ pub enum LiveEvent {
     Disconnected(String),
 }
 
-/// Event types that change what the sidebar/mod shows. `size`,
-/// `foreground` (~2/s) and `doc` are not displayed, so they do
-/// not trigger a refresh — that keeps a busy core from making
-/// the host re-snapshot constantly.
+/// Event types that change what the sidebar/mod shows. `size`
+/// and `doc` are not displayed, so they do not trigger a
+/// refresh. `foreground` (~2/s while things change) does
+/// (refs #497): a root-shell `cd` is a foreground change,
+/// and the pane must move to its new space; the host
+/// coalesces bursts into one re-snapshot per tick.
 #[allow(dead_code)]
 pub fn event_is_relevant(kind: &str) -> bool {
     matches!(
         kind,
         "created" | "lost" | "restarted" | "keep" | "finished"
             | "removed" | "status" | "turn" | "title" | "labels"
+            | "foreground"
     )
 }
 
@@ -1232,6 +1276,8 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                     "Demo typing echoes here; it is not sent anywhere.".into(),
                 ],
                 cwd: None,
+                root_cwd: None,
+                name_override: None,
                 status: Some("working".into()),
                 machine: None,
                 space: Some("herdr-rtui".into()),
@@ -1247,6 +1293,8 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                     "waiting for approval… (simulated)".into(),
                 ],
                 cwd: None,
+                root_cwd: None,
+                name_override: None,
                 status: Some("blocked".into()),
                 machine: None,
                 space: Some("herdr-rtui".into()),
@@ -1262,6 +1310,8 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                     "$ ".into(),
                 ],
                 cwd: None,
+                root_cwd: None,
+                name_override: None,
                 status: Some("idle".into()),
                 machine: None,
                 space: Some("scratch".into()),
@@ -1275,6 +1325,8 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
             address: String::new(),
             output: Vec::new(),
             cwd: None,
+            root_cwd: None,
+        name_override: None,
             status: None,
             machine: None,
             space: None,
@@ -2071,6 +2123,8 @@ pub fn starting_entry(
             "Slow shell startup is OK \u{2014} this pane fills in".into(),
             "when the shell is ready.".into(),
         ],
+        root_cwd: cwd.clone(),
+        name_override: None,
         cwd,
         status: Some("starting".into()),
         machine,
@@ -2170,7 +2224,7 @@ pub fn label_terminals(
     labels: &[(&str, &str)],
 ) -> Result<(), String> {
     for (k, v) in labels {
-        if !matches!(*k, SPACE_ID_LABEL | SPACE_NAME_LABEL)
+        if !matches!(*k, SPACE_ID_LABEL | SPACE_NAME_LABEL | NAME_LABEL)
             || v.chars().any(|c| c.is_control())
             || v.len() > 256
         {
@@ -4027,8 +4081,14 @@ use std::io::{BufReader, Write};
             ev(r#"{"jsonrpc":"2.0","method":"heartbeat","params":{"seq":42}}"#),
             None
         );
+        // Foreground is displayed since refs #497 (root
+        // cd moves the pane's space): it refreshes.
+        assert_eq!(
+            ev(r#"{"jsonrpc":"2.0","method":"event","params":{"seq":44,"type":"foreground","terminal":"t7","data":{}}}"#),
+            Some(LiveEvent::Changed("foreground".into()))
+        );
         // Not displayed: no refresh churn.
-        for kind in ["foreground", "size", "doc"] {
+        for kind in ["size", "doc"] {
             let line = format!(
                 r#"{{"jsonrpc":"2.0","method":"event","params":{{"seq":1,"type":"{kind}","terminal":"t7","data":{{}}}}}}"#
             );
@@ -4041,6 +4101,34 @@ use std::io::{BufReader, Write};
         );
         assert_eq!(ev("not json"), None);
         assert_eq!(ev(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#), None);
+    }
+
+    #[test]
+    fn root_cwd_only_when_foreground_is_root_497() {
+        // Root shell in foreground: its cwd is root cwd.
+        let e = entry_from(&json!({
+            "address": "t1", "cwd": "/launch", "pid": 100,
+            "foreground": {"pid": 100, "name": "tcsh",
+                           "argv": ["tcsh"], "cwd": "/work/proj"},
+        }));
+        assert_eq!(e.root_cwd.as_deref(), Some("/work/proj"));
+        assert_eq!(e.cwd.as_deref(), Some("/launch"));
+        // Foreground child: its internal cd is NOT root
+        // cwd (host carries last observed / launch).
+        let e = entry_from(&json!({
+            "address": "t1", "cwd": "/launch", "pid": 100,
+            "foreground": {"pid": 200, "name": "make",
+                           "argv": ["make"], "cwd": "/elsewhere"},
+        }));
+        assert_eq!(e.root_cwd, None);
+        // Old hc / missing fields: honest None.
+        let e = entry_from(&json!({"address": "t1", "cwd": "/launch"}));
+        assert_eq!(e.root_cwd, None);
+        let e = entry_from(&json!({
+            "address": "t1", "pid": 100,
+            "foreground": {"pid": 100, "cwd": ""},
+        }));
+        assert_eq!(e.root_cwd, None);
     }
 
     #[test]
@@ -4125,7 +4213,8 @@ use std::io::{BufReader, Write};
         };
         assert_eq!(recv(&rx), LiveEvent::Subscribed);
         assert_eq!(recv(&rx), LiveEvent::Changed("status".into()));
-        // foreground filtered out; missed is next.
+        // foreground refreshes since refs #497; missed follows.
+        assert_eq!(recv(&rx), LiveEvent::Changed("foreground".into()));
         assert_eq!(recv(&rx), LiveEvent::Changed("missed".into()));
         assert!(matches!(recv(&rx), LiveEvent::Disconnected(_)));
         // Reconnected + resubscribed automatically.
