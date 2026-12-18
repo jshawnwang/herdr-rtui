@@ -691,7 +691,7 @@ submit Enter and lines piled onto one input line; Ctrl+C
 interrupts the program, copy wins with a selection),
 Ctrl+B q (`prefix+q`) quits; plain q does not. Mouse click focuses a pane; sidebar click selects.
 The sidebar is a hierarchy — machine -> spaces -> all panes
-(`▾ local` / `  ▾ herdr-rtui` / `    ● claude`; folded
+(`▾ local` / `  ▾ ~/p/herdr-rtui` / `    ● claude`; folded
 rows keep their count, `▸ alpha (2)`), one icon per line
 with color carrying machine/space identity. Sidebar pane
 rows keep the status word only for working/blocked —
@@ -709,8 +709,9 @@ current one again to fold it. `m` switches machine (`j`/`k` its panes, `Enter` f
 `Alt+Shift+1..9` direct), `f` focuses it by folding the others. The mouse wheel over the
 sidebar scrolls the list when it is too long (title shows
 `↑`/`↓`); `"space_fold": "accordion"` in settings.json keeps
-only the active space expanded (default `"manual"`; fold
-state is session-only, never saved).
+only the active space expanded (default `"manual"`; dir-space
+folds are remembered per machine+dir in settings
+`folded_spaces`, refs #497).
 Alt direction keys switch by layer: `Alt+↓`/`Alt+↑` cycle
 the stacked pane, `Alt+→`/`Alt+←` cycle tabs (pins to main),
 `Alt+Shift+↓`/`Alt+Shift+↑` cycle spaces within the
@@ -726,34 +727,54 @@ ESC for them) and reach the program as-is. All eight
 are remappable/disable-able actions in keys.json
 (`stack.next/prev`, `tab.next/prev`, `space.next/prev`,
 `machine.next/prev`); `blocked.next/prev` remap too.
-A space is an instance, not a path grouping (refs #459):
-`prefix+n` instantly creates a new space at the current
-pane's recorded path (hc record cwd; a live `cd` inside a
-pane is untracked and never moves it to another space),
-spawns its first pane there, switches to it, and the
-sidebar row inline-renames with the folder name
-pre-selected — typing replaces it, Enter/Esc keeps it.
-The same workdir can hold many spaces, duplicate names
-are allowed (no `·2` suffix), and identity + name persist
-in hc terminal labels (`rtui.space.id` / `rtui.space.name`)
-so they survive restart; `prefix+c` panes inherit the
-space, `prefix+,` or double-clicking the sidebar name
-renames it later, `Alt+Shift+↑`/`↓` cycles instances
-(including same-name ones). Unlabelled legacy terminals
-keep the derived grouping (record space, else cwd folder,
-else `main`); renaming one, or adding a pane to it,
-adopts it into an instance with the same membership.
-`space_new` / `space_rename` remap/disable in keys.json;
-tab cycle is `Alt+←`/`→` only by default (`prefix+p`
-released, `tab.next`/`tab.prev` stay bindable).
+A space is machine + exact dir, derived (refs #497,
+superseding the #459 space-instance shape): panes whose
+root process (the shell/agent owning the pane) sits in the
+same dir on the same machine are one space; a subdir is a
+different space, and the same dir on another machine is a
+different space. `cd` at the prompt moves the pane to its
+new space (no shell config needed — hc reports the root
+process cwd; tcsh/bash alike); a foreground child's
+internal `cd` does not move it. The sidebar label is
+fish-style (`~/p/h/src`: parents abbreviated, last dir
+full, `~` only for the local home); hovering the row shows
+the full path in the status hint. Spaces inside a machine
+are recent-first, reordering on focus only, never on
+status change; a folded space keeps its count and its
+marker takes the worst status color inside. `prefix+n`
+names the focused thing (display label only, identity
+never changes, nothing is created): sidebar space row
+(click it, or `s` to switch to it) renames the space
+label, stored per machine+dir in settings `space_names`
+and shown instead of the fish label (hover still shows
+the full path; empty name clears back to fish); pane
+focus or a sidebar pane row renames the pane (`rtui.name`
+hc label; empty clears). `prefix+,` renames the current
+space, and double-clicking a space row does the same.
+`prefix+Shift+N` opens the name picker (space / pane /
+tab rows with current names, arrows + Enter, Esc
+cancels) for the discoverable path, including tab/layout
+rename, session-only until persistence (main tab stays
+anchored; Mod focus and a selected machine row say so
+honestly for `prefix+n`). Bookmark dirs are a later
+slice.
+Terminals with no known dir (demo, old hc) keep the legacy
+grouping (record space, else cwd folder, else `main`) and
+rename through the same keys. New panes spawn in
+the origin pane's current root dir. Limits, honestly: if
+rtui starts (or restarts) while a foreground child runs,
+the pane groups by its launch dir until the root shell is
+foreground again; a root agent that `cd`s itself while its
+tool child runs is stale until the child exits; real tcsh
+and remote-machine root cwd are UNVERIFIED.
 Creating from a cross-machine pane stays on that machine:
-`prefix+c`, splits, new tab, menu, `prefix+n`, sidebar
+`prefix+c`, splits, new tab, menu, sidebar
 machine-row Enter, and `herdr.run` spawn paths inherit the
-origin pane's machine (`hc run --on <machine>`, its cwd and
-space labels; that machine's own shell, never a silent local
-fallback, and failures name the machine). Verified against
-two real hc cores (refs #461); a real second physical
-machine / ssh / Tailscale route is UNVERIFIED.
+origin pane's machine (`hc run --on <machine>` and its
+current root dir; that machine's own shell, never a silent
+local fallback, and failures name the machine). Verified
+against two real hc cores (refs #461); a real second
+physical machine / ssh / Tailscale route is UNVERIFIED.
 When a pane is blocked (needs you), a strip above the
 status bar names it (`! 1 needs you: codex — Ctrl+j next · click`);
 `Ctrl+j` jumps to the next blocked pane (only intercepted
@@ -1050,7 +1071,7 @@ and `"start_locked": true` (Pane focus only).
 `mods/legacy-hotkeys/` ships the legacy herdr (TUI) defaults
 as a mod — prefix `ctrl+b` (verified against herdrdev/herdr
 master `src/config/model.rs`): `prefix+q` quit (detach),
-`prefix+n` new space at the pane's path, `prefix+,` rename space (tab cycle `Alt+←`/`→`), `prefix+1..9` select,
+`prefix+n` name focused thing (space/pane, refs #497), `prefix+N` name picker (space/pane/tab), `prefix+,` rename current space (tab cycle `Alt+←`/`→`), `prefix+1..9` select,
 `prefix+h/j/k/l` spatial focus, `prefix+tab` /
 `prefix+shift+tab` cycle focus, `Ctrl+g` locked toggle,
 `prefix+esc`/`prefix+enter` unfocus/focus, `prefix+b` toggle sidebar, `prefix+?`

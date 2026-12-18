@@ -685,27 +685,40 @@ ESC），原樣送到程式。八個都是 keys.json 可
 remap/disable 的 action（`stack.next/prev`、`tab.next/prev`、
 `space.next/prev`、`machine.next/prev`）；
 `blocked.next/prev` 也可 remap。
-Space 是 instance，不是路徑分組（refs #459）：
-`prefix+n` 立即在目前 pane 的記錄路徑（hc record cwd；
-pane 內即時 `cd` 不追蹤，也永遠不會把 pane 移到別的
-space）建立新 space、在那裡 spawn 第一個 pane、切換過去，
-側邊欄該列進入 inline 改名、資料夾名預選——打字取代它，
-Enter/Esc 保留它。同一個 workdir 可以有多個 space，允許
-同名（沒有 `·2` 後綴），身分+名稱存在 hc terminal labels
-（`rtui.space.id` / `rtui.space.name`），重啟後仍在；
-`prefix+c` 的 pane 繼承該 space，之後可用 `prefix+,` 或
-雙擊側邊欄名稱改名，`Alt+Shift+↑`/`↓` 循環 instance
-（包括同名的）。沒有 label 的舊 terminal 保持原本推導
-分組（record space，否則 cwd 資料夾，否則 `main`）；改名
-或在其中加 pane 時，會以相同成員收編成 instance。
-`space_new` / `space_rename` 可在 keys.json 改鍵／停用；
-tab 循環預設只有 `Alt+←`/`→`（`prefix+p` 已釋放，
-`tab.next`/`tab.prev` 仍可綁定）。
+Space = machine + exact dir，自動推導（refs #497，取代
+#459 的 space-instance 形狀）：root process（擁有 pane 的
+shell/agent）在同一台 machine、同一個 dir 的 pane 是同一個
+space；子目錄是不同 space，同一 dir 在另一台 machine 也是
+不同 space。在 prompt `cd` 會把 pane 移到新 space（不需
+shell 設定——hc 報告 root process 的 cwd，tcsh/bash 相同）；
+前景子程式內部的 `cd` 不會移動它。側邊欄標籤是 fish 風格
+（`~/p/h/src`：父目錄縮寫、最後一層完整、`~` 只用於本機
+home）；hover 該列會在狀態提示顯示完整路徑。同一 machine
+內的 space 依最近使用排序，只在 focus 改變時重排，不因
+status 改變；摺疊的 space 保留數量，marker 帶裡面最差的
+status 顏色。`prefix+n` 為目前 focus 的東西命名（只是顯示
+標籤，identity 永遠不變，也不建立任何東西）：側邊欄 space
+列（點它，或用 `s` 切換過去）改 space 標籤，依 machine+dir
+存在設定 `space_names`，顯示時取代 fish 標籤（hover 仍顯示
+完整路徑；清空名稱回到 fish 標籤）；pane focus 或側邊欄
+pane 列改 pane 名（`rtui.name` hc label；清空即移除）。
+`prefix+,` 改目前 space 的名，雙擊 space 列相同。
+`prefix+Shift+N` 開啟命名選單（space / pane / tab 三列，
+顯示目前名稱，方向鍵 + Enter，Esc 取消），是可探索的路徑，
+包含 tab/layout 改名（main tab 在 persistence slice 前保持
+錨定；`prefix+n` 在 Mod focus 與選到 machine 列時會明說）。
+Bookmark dir 是之後的 slice。沒有已知 dir 的 terminal（demo、舊
+hc）保持舊分組（record space，否則 cwd 資料夾，否則
+`main`），用相同按鍵改名。新 pane 在來源 pane 目前的 root dir 開啟。誠實的
+限制：rtui 啟動（或重啟）時若前景子程式正在跑，pane 先依
+啟動 dir 分組，直到 root shell 回到前景；root agent 在其
+tool 子程式執行期間自己 `cd`，要等子程式結束才更新；真實
+tcsh 與 remote machine 的 root cwd 尚未驗證（UNVERIFIED）。
 從跨 machine 的 pane 建立新 pane 會留在該 machine：
-`prefix+c`、split、新 tab、選單、`prefix+n`、側邊欄
+`prefix+c`、split、新 tab、選單、側邊欄
 machine 列 Enter，以及 `herdr.run` spawn 路徑都繼承來源
-pane 的 machine（`hc run --on <machine>`，帶其 cwd 與
-space labels；用該 machine 自己的 shell，絕不默默 fallback
+pane 的 machine（`hc run --on <machine>` 與其目前 root
+dir；用該 machine 自己的 shell，絕不默默 fallback
 到本機，失敗時狀態會指出 machine）。已用兩個真實 hc core
 驗證（refs #461）；真實第二台實體 machine / ssh / Tailscale
 路徑尚未驗證（UNVERIFIED）。
@@ -971,7 +984,7 @@ Settings 也接受 `"start_focus": "pane"|"sidebar"` 與
 `mods/legacy-hotkeys/` 以 mod 形式提供舊版 herdr（TUI）
 預設——prefix `ctrl+b`（對照 herdrdev/herdr master
 `src/config/model.rs` 驗證）：`prefix+q` quit（detach）、
-`prefix+n` 在 pane 路徑開新 space、`prefix+,` 改名 space（tab 循環 `Alt+←`/`→`）、`prefix+1..9` 選取、
+`prefix+n` 為 focus 的東西命名（space/pane，refs #497）、`prefix+N` 命名選單（space/pane/tab）、`prefix+,` 改目前 space 名（tab 循環 `Alt+←`/`→`）、`prefix+1..9` 選取、
 `prefix+h/j/k/l` 空間 focus、`prefix+tab`／
 `prefix+shift+tab` 循環 focus、`Ctrl+g` locked 切換、
 `prefix+esc`/`prefix+enter` unfocus/focus、`prefix+b` 切換側邊欄、
