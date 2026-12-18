@@ -33,9 +33,9 @@ These are the design principles behind herdr-rtui. Match upstream at the boundar
 
 > Every claim below carries one of these labels. Picked means decided and being built, not shipped. Nothing here is claimed shipped until it is merged and verified in a real run.
 
-## Layout [picked · in implementation]
+## Layout [shipped]
 
-The layout model is design direction in implementation ([refs #497](https://github.com/jshawnwang/herdr-rtui/issues/497)), landing in small slices. It is not shipped yet.
+The layout model ([refs #497](https://github.com/jshawnwang/herdr-rtui/issues/497)) lands in small slices. Slice 1 is shipped: space identity, cd-follow, fish labels, fold, recent order, naming. The rest below is labelled [picked · in implementation] until it ships.
 
 ```
 Pane  = the real thing. One terminal, one machine,
@@ -47,17 +47,17 @@ Main  = single-pane layout, follows sidebar selection,
         anchored right beside the green ball.
 ```
 
-- **Space identity is machine + exact dir.** Not git root, not merged across machines. `~/project` and `~/project/src` are different spaces.
-- **cd moves the pane** to the new space. The cwd that counts is the root process that owns the pane; a foreground child's internal `cd` does not move it. No shell config should be needed. [UNVERIFIED] on every shell and remote machine until each slice is verified there.
-- **Spaces fold.** A folded row still shows its count and worst status. Empty spaces are bookmark dirs: add or remove freely, removing a bookmark never kills a pane, and opening an empty bookmark spawns a pane there.
-- **Space labels stay short** — fish-style `~/p/h/src`, parents abbreviated, last dir full, hover shows the full path. Sidebar order inside a machine is recent first, changing on focus only, never on status change.
-- **One pane may show in two layouts**, but once per layout. Panes in a layout may mix machines. All tabs and layouts persist; a gone pane leaves an honest unavailable slot — remove only, never silently replaced, no auto-respawn.
-- **Build a layout by picker + drag.** Dragging a pane in: edge = split, centre = swap, tab = move, with a ghost preview before you release. Esc cancels. Move-to-other-tab moves only; a second reference comes from pinning or adding an existing pane.
-- **Close semantics:** closing a tab kills its unshared panes, a pane shared with another layout survives. A pane's × kills it everywhere; remove-from-layout is a separate menu action. Mouse close warns only for a multi-pane or busy kill; hotkey close is direct. Mouse guards, hotkey trusts.
+- **Space identity is machine + exact dir.** [shipped] Not git root, not merged across machines. `~/project` and `~/project/src` are different spaces.
+- **cd moves the pane** to the new space. The cwd that counts is the root process that owns the pane; a foreground child's internal `cd` does not move it. No shell config is needed. [shipped] [UNVERIFIED] on every shell and remote machine until verified there.
+- **Spaces fold.** [shipped] Fold is remembered per machine + dir; a folded row still shows its count and worst status. [picked · in implementation] Empty spaces are bookmark dirs: add or remove freely, removing a bookmark never kills a pane, and opening an empty bookmark spawns a pane there.
+- **Space labels stay short** [shipped] — fish-style `~/p/h/src`, parents abbreviated, last dir full, hover shows the full path. Sidebar order inside a machine is recent first, changing on focus only, never on status change.
+- **One pane may show in two layouts** [picked · in implementation], but once per layout. Panes in a layout may mix machines. All tabs and layouts persist; a gone pane leaves an honest unavailable slot — remove only, never silently replaced, no auto-respawn.
+- **Build a layout by picker + drag.** [picked · in implementation] Dragging a pane in: edge = split, centre = swap, tab = move, with a ghost preview before you release. Esc cancels. Move-to-other-tab moves only; a second reference comes from pinning or adding an existing pane.
+- **Close semantics** [picked · in implementation]: closing a tab kills its unshared panes, a pane shared with another layout survives. A pane's × kills it everywhere; remove-from-layout is a separate menu action. Mouse close warns only for a multi-pane or busy kill; hotkey close is direct. Mouse guards, hotkey trusts.
 
-## Keyboard [picked · in implementation]
+## Keyboard [shipped]
 
-- **Fast path + discoverable path.** Every naming-like action gets both: a fast key for the focused thing, and a picker that shows the choices. Picked pair: `prefix+n` names the focused thing (space, pane, or tab layout — display label only, identity unchanged), `prefix+Shift+N` opens the name picker. [picked] — today `prefix+n` still creates a new space; the naming pair lands with the layout slices, and docs will not claim it before then.
+- **Fast path + discoverable path.** Every naming-like action gets both: a fast key for the focused thing, and a picker that shows the choices. The naming pair: `prefix+n` names the focused thing (space or pane — display label only, identity unchanged, empty clears), `prefix+Shift+N` opens the name picker (space / pane / tab). [shipped] Tab rename is session-only until persistence lands [picked · in implementation]; the main tab stays anchored and says so honestly. [UNVERIFIED] Shift chord delivery in every real terminal.
 - **Plain typing is never stolen.** [shipped] If you are typing into a pane, your keys go to the program.
 - **Every action is keyboard- and mouse-reachable.** Keyboard first, mouse friendly — neither is a second-class path. [shipped] for today's chrome; each new layout action must keep both paths.
 - **Discoverable without chrome tax:** hover shows icon + label · shortcut, which-key shows the prefix map, help lives in place. [shipped]
