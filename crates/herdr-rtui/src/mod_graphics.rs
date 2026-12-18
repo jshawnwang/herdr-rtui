@@ -49,6 +49,10 @@ struct Cached {
 pub struct FrameImages {
     pub ids: HashMap<ImageKey, u32>,
     pub uploads: Vec<u8>,
+    /// x3 hover-tooltip image (refs #486): outer kitty id
+    /// for the 3x3 placeholder cells, None = glyph
+    /// fallback tooltip (never claimed as x3).
+    pub tooltip: Option<u32>,
 }
 
 #[derive(Default)]
@@ -57,6 +61,11 @@ pub struct ModGraphics {
     /// key -> outer id currently uploaded to the terminal.
     live: HashMap<ImageKey, u32>,
     seq: u64,
+    /// Live x3 hover-tooltip upload (refs #486):
+    /// (cache key, outer id). One at a time.
+    tooltip_live: Option<(String, u32)>,
+    /// Rasterized tooltip PNGs by key (icon+tint+cell).
+    tooltip_cache: HashMap<String, Vec<u8>>,
 }
 
 impl ModGraphics {
@@ -161,7 +170,76 @@ impl ModGraphics {
         for (_, id) in self.live.drain() {
             out.extend(graphics::delete_bytes(id));
         }
+        if let Some((_, id)) = self.tooltip_live.take() {
+            out.extend(graphics::delete_bytes(id));
+        }
         out
+    }
+
+    /// Prepare the x3 hover-tooltip image (refs #486):
+    /// rasterize the built-in icon SVG (same resvg path
+    /// as mod svg(), #465) at 3x3 cells, tinted, uploaded
+    /// as a kitty virtual placement (#456). `want` is
+    /// (icon name, svg text, tint); None deletes the live
+    /// upload (pointer left / clicked / graphics off).
+    /// Returns (outer id for placeholder cells, bytes to
+    /// flush before draw). Rasterize failure = None id,
+    /// the caller draws the glyph fallback honestly.
+    pub fn prepare_tooltip(
+        &mut self,
+        want: Option<(&str, &str, (u8, u8, u8))>,
+        cell_px: (u16, u16),
+    ) -> (Option<u32>, Vec<u8>) {
+        let Some((name, svg, tint)) = want else {
+            return match self.tooltip_live.take() {
+                Some((_, id)) => {
+                    (None, graphics::delete_bytes(id))
+                }
+                None => (None, Vec::new()),
+            };
+        };
+        let key = format!("{name}|{tint:?}|{cell_px:?}");
+        if let Some((live_key, id)) = &self.tooltip_live {
+            if *live_key == key {
+                return (Some(*id), Vec::new());
+            }
+        }
+        let png = match self.tooltip_cache.get(&key) {
+            Some(png) => png.clone(),
+            None => {
+                let w = (3 * u32::from(cell_px.0.max(1)))
+                    .min(MAX_RASTER_PX);
+                let h = (3 * u32::from(cell_px.1.max(1)))
+                    .min(MAX_RASTER_PX);
+                match rasterize_svg_text(svg, w, h, Some(tint)) {
+                    Some(png) => {
+                        // Few icons x tints; cap anyway.
+                        if self.tooltip_cache.len() >= 64 {
+                            self.tooltip_cache.clear();
+                        }
+                        self.tooltip_cache
+                            .insert(key.clone(), png.clone());
+                        png
+                    }
+                    None => {
+                        return match self.tooltip_live.take() {
+                            Some((_, id)) => {
+                                (None, graphics::delete_bytes(id))
+                            }
+                            None => (None, Vec::new()),
+                        };
+                    }
+                }
+            }
+        };
+        let mut out = Vec::new();
+        if let Some((_, old)) = self.tooltip_live.take() {
+            out.extend(graphics::delete_bytes(old));
+        }
+        let id = graphics::alloc_outer_id();
+        out.extend(graphics::mod_upload_bytes(id, 3, 3, &png));
+        self.tooltip_live = Some((key, id));
+        (Some(id), out)
     }
 
     fn evict(&mut self) {
@@ -226,6 +304,39 @@ fn rasterize(
         // text mentioning data: without href still renders.
         // The refuse-resolvers below are the hard guarantee.
     }
+    let w = (u32::from(key.cols) * u32::from(cell_px.0.max(1))).min(MAX_RASTER_PX);
+    let h = (u32::from(key.rows) * u32::from(cell_px.1.max(1))).min(MAX_RASTER_PX);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let tint = if key.kind == "svg" {
+        Some(
+            key.fg
+                .as_deref()
+                .and_then(hex_rgb)
+                .unwrap_or(default_tint),
+        )
+    } else {
+        None
+    };
+    let png = rasterize_svg_text(&text, w, h, tint)?;
+    Some((png, (w * h * 4) as usize))
+}
+
+/// Rasterize SVG text to PNG at w x h (refs #465/#486):
+/// refuse-resolvers always (external refs never read
+/// disk), scripts never run. `tint` = alpha-mask colour
+/// (svg() semantics + hover tooltip); None keeps source
+/// colours (image()).
+fn rasterize_svg_text(
+    text: &str,
+    w: u32,
+    h: u32,
+    tint: Option<(u8, u8, u8)>,
+) -> Option<Vec<u8>> {
+    if w == 0 || h == 0 {
+        return None;
+    }
     let opts = resvg::usvg::Options {
         resources_dir: None,
         ..Default::default()
@@ -237,12 +348,7 @@ fn rasterize(
         resolve_data: Box::new(|_, _, _, _| None),
         resolve_string: Box::new(|_, _, _| None),
     };
-    let tree = resvg::usvg::Tree::from_str(&text, &opts, &resolvers).ok()?;
-    let w = (u32::from(key.cols) * u32::from(cell_px.0.max(1))).min(MAX_RASTER_PX);
-    let h = (u32::from(key.rows) * u32::from(cell_px.1.max(1))).min(MAX_RASTER_PX);
-    if w == 0 || h == 0 {
-        return None;
-    }
+    let tree = resvg::usvg::Tree::from_str(text, &opts, &resolvers).ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
     let size = tree.size();
     if size.width() <= 0.0 || size.height() <= 0.0 {
@@ -254,15 +360,10 @@ fn rasterize(
     );
     resvg::render(&tree, transform, &mut pixmap.as_mut());
     let mut rgba = pixmap.take();
-    if key.kind == "svg" {
-        // Alpha mask tinted by inherited fg (upstream svg()
-        // semantics): keep alpha, replace color. tiny-skia is
-        // premultiplied, so write premultiplied tint.
-        let (r, g, b) = key
-            .fg
-            .as_deref()
-            .and_then(hex_rgb)
-            .unwrap_or(default_tint);
+    if let Some((r, g, b)) = tint {
+        // Alpha mask tinted: keep alpha, replace color.
+        // tiny-skia is premultiplied, so write
+        // premultiplied tint.
         for px in rgba.chunks_exact_mut(4) {
             let a = u32::from(px[3]);
             px[0] = (u32::from(r) * a / 255) as u8;
@@ -270,9 +371,7 @@ fn rasterize(
             px[2] = (u32::from(b) * a / 255) as u8;
         }
     }
-    let rgba_bytes = rgba.len();
-    let png = encode_png(w, h, &rgba)?;
-    Some((png, rgba_bytes))
+    encode_png(w, h, &rgba)
 }
 
 /// PNG encode via tiny-skia's encoder (already in the minimal
@@ -364,6 +463,43 @@ mod tests {
         let frame3 = mg.prepare(&[(&empty, &dir)], (10, 20), (200, 200, 200));
         let deletes = mg.take_deletes(&frame3);
         assert_eq!(String::from_utf8_lossy(&deletes).matches("a=d").count(), 2);
+    }
+
+    #[test]
+    fn tooltip_image_upload_cache_delete() {
+        // #486: x3 tooltip icon rasterizes + uploads as a
+        // 3x3 kitty virtual placement, cache hit reuses,
+        // icon change deletes old, None deletes live,
+        // bad SVG = None (glyph fallback, never blank).
+        let mut mg = ModGraphics::new();
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' \
+                   viewBox='0 0 48 48' fill='none' stroke='#000' \
+                   stroke-width='6'><path d='M12 12 L36 36 M36 12 L12 36'/></svg>";
+        let (id, bytes) =
+            mg.prepare_tooltip(Some(("close", svg, (255, 0, 0))), (10, 20));
+        let id = id.expect("tooltip id");
+        let up = String::from_utf8_lossy(&bytes);
+        assert!(up.contains("a=T,U=1") && up.contains("c=3,r=3"),
+                "3x3 virtual placement: {up:.80}");
+        let (id2, bytes2) =
+            mg.prepare_tooltip(Some(("close", svg, (255, 0, 0))), (10, 20));
+        assert_eq!(id2, Some(id), "cache hit same id");
+        assert!(bytes2.is_empty(), "no re-upload");
+        let (id3, bytes3) =
+            mg.prepare_tooltip(Some(("plus", svg, (0, 255, 0))), (10, 20));
+        assert!(id3.is_some() && id3 != Some(id), "new icon new id");
+        assert!(String::from_utf8_lossy(&bytes3).contains("a=d"),
+                "old deleted on switch");
+        let (none, bytes4) = mg.prepare_tooltip(None, (10, 20));
+        assert!(none.is_none());
+        assert!(String::from_utf8_lossy(&bytes4).contains("a=d"),
+                "live deleted on hide");
+        let (bad, _) =
+            mg.prepare_tooltip(Some(("bad", "not svg", (1, 2, 3))), (10, 20));
+        assert!(bad.is_none(), "bad svg falls back");
+        // delete_all covers a live tooltip too.
+        let _ = mg.prepare_tooltip(Some(("close", svg, (255, 0, 0))), (10, 20));
+        assert!(String::from_utf8_lossy(&mg.delete_all()).contains("a=d"));
     }
 
     #[test]
