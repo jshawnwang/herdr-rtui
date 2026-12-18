@@ -277,10 +277,16 @@ only helps for a socket that already exists on the phone.
 ## First run: demo vs real hc
 
 On TUI startup, if no herdr-core socket answers, herdr-rtui
-**auto-launches hc once** — `hc run --bg --name shell $SHELL`
-(`sh` if `$SHELL` is unset), which starts the core plus a default
-shell terminal — then retries the socket for ~5 s and connects to
-the real terminal. The hc binary is found the way upstream
+**auto-launches hc once** — `hc server start` first, poll the
+socket, open the TUI immediately with a `starting shell…` pane,
+and create the first shell (`$SHELL` as-is, `sh` only if `$SHELL`
+is unset/unusable) asynchronously. A slow shell rc is never
+killed at a deadline: the pane fills in when the shell is ready,
+and a real spawn failure shows its reason in the pane. If the
+core is already live with terminals, rtui attaches as-is and
+creates no extra shell; live with no live terminal gets the same
+async first shell. `prefix+c` / splits / new space spawn the
+same way (pane first, shell when ready). The hc binary is found the way upstream
 herdr-app finds it (`core_bin::find`): `hc_path` / `--hc-path` /
 `$HC_BIN` (rtui extensions, explicit), else the settings.json
 `core` key (rtui home, else only that key from the herdr-app home
@@ -312,8 +318,10 @@ validation/connect/RPC stage it failed at, other herdr-core
 session sockets on disk (report-only — rtui does not
 auto-connect to a different session), every hc binary location
 checked in upstream order with hit/miss and version, and
-auto-launch reproduced with captured stdout/stderr + re-probe.
-Exit 0 when hc ends up live, 1 when not. `--demo` /
+auto-launch reproduced as two separate timed steps (server
+start, then terminal spawn) with captured stdout/stderr +
+re-probe; no failure is declared at 5 s. Exit 0 when hc ends
+up live, 1 when not. `--demo` /
 `--no-auto-launch` skip the launch part. Review paths before
 pasting publicly.
 
@@ -1517,8 +1525,10 @@ Demo means no `hc` socket answered and auto-launch did not fix it
 `auto-launch failed`, or `socket not answering`). Step by step:
 
 1. Just run `herdr-rtui` (no `--demo`): with auto-launch on
-   (default) it runs `hc run --bg --name shell $SHELL` once and
-   connects. Still demo? Read the status-bar reason.
+   (default) it runs `hc server start` once, opens with a
+   `starting shell…` pane, and the shell appears when ready
+   (slow shell startup is OK). Still demo? Read the
+   status-bar reason.
 2. `herdr-rtui --debug` — full discovery trace (env, socket
    candidates with failure stage, other session sockets, hc
    binary search in upstream order, auto-launch reproduced
@@ -1532,7 +1542,8 @@ Demo means no `hc` socket answered and auto-launch did not fix it
    herdr-app home settings), `"hc_path": "/path/to/hc"`,
    `--hc-path /path/to/hc`, or `$HC_BIN`.
 4. `hc server status` — is the core running? Manual start:
-   `hc run --bg --name shell sh`, then `hc ls` lists it.
+   `hc server start`, then `hc run --bg --name shell sh`,
+   then `hc ls` lists it.
 5. Socket at another path/session? `HC_SOCKET=/path/to/default.sock
    herdr-rtui --check`, or `--socket <path>` / `--session <name>`
    (session must match the running core).
@@ -1592,8 +1603,9 @@ OS's "open anyway" flow, or build from source.
 works over SSH and on headless machines.
 
 **Does it start or manage hc?** It auto-launches hc once at TUI
-startup if no socket answers (`hc run --bg --name shell $SHELL`;
-disable with `auto_launch_hc: false` / `--no-auto-launch`).
+startup if no socket answers (`hc server start`, then the first
+shell asynchronously behind a `starting shell…` pane; disable
+with `auto_launch_hc: false` / `--no-auto-launch`).
 `--demo` / `--check` / `--snapshot` never launch, and it does not
 manage/stop the core afterwards.
 
