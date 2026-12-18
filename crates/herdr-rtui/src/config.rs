@@ -257,13 +257,18 @@ pub enum Action {
     /// `tab.next`/`tab.prev` stay bindable in keys.json).
     TabNext,
     TabPrev,
-    /// New space instance at the current pane's recorded
-    /// path (`prefix+n`, refs #459): spawn its first pane
-    /// there, switch to it, inline-rename the space.
+    /// Name the focused thing (`prefix+n`, refs #497):
+    /// space row -> space label, pane -> pane name.
+    /// Display only; nothing is created. Action name
+    /// `space_new` kept for keys.json compat.
     SpaceNew,
     /// Rename the current space inline (`prefix+,`,
     /// refs #459; also double-click the sidebar name).
     SpaceRename,
+    /// Name picker (`prefix+Shift+N`, refs #497):
+    /// space / pane / tab(layout) menu, then inline
+    /// rename of the picked label.
+    NamePicker,
     /// Cycle the expanded pane in the stack (refs #452,
     /// default `Alt+Down` / `Alt+Up` while stacked).
     StackNext,
@@ -462,6 +467,7 @@ impl Action {
             Action::TabPrev => "tab_prev".into(),
             Action::SpaceNew => "space_new".into(),
             Action::SpaceRename => "space_rename".into(),
+            Action::NamePicker => "name_picker".into(),
             Action::StackNext => "stack_next".into(),
             Action::StackPrev => "stack_prev".into(),
             Action::BlockedNext => "blocked_next".into(),
@@ -544,6 +550,7 @@ pub fn action_for_command(cmd: &str) -> Action {
         "tab_next" | "tab.next" => Action::TabNext,
         "space_new" | "space.new" => Action::SpaceNew,
         "space_rename" | "space.rename" => Action::SpaceRename,
+        "name_picker" | "name.picker" => Action::NamePicker,
         "tab_prev" | "tab.prev" => Action::TabPrev,
         "stack_next" | "stack.next" => Action::StackNext,
         "stack_prev" | "stack.prev" => Action::StackPrev,
@@ -771,12 +778,14 @@ pub fn builtin_prefix_action(
         // the default mod too, not only legacy-hotkeys:
         // Ctrl+B b (prefix is ctrl+b by default).
         "b" if !chord.shift => Some(Action::ToggleSidebar),
-        // #459: prefix+n creates a new space instance at
-        // the current pane's recorded path (no picker);
-        // tab cycle is Alt+Left/Right only by default and
-        // prefix+p is released. prefix+, renames the
-        // current space inline (tmux rename habit).
+        // #497: prefix+n names the focused thing
+        // (space/pane label); prefix+Shift+N opens the
+        // name picker (space/pane/tab). Tab cycle is
+        // Alt+Left/Right only by default and prefix+p is
+        // released. prefix+, renames the current space
+        // inline (tmux rename habit).
         "n" if !chord.shift => Some(Action::SpaceNew),
+        "n" if chord.shift => Some(Action::NamePicker),
         "," if !chord.shift => Some(Action::SpaceRename),
         "x" => Some(Action::CloseTab),
         // #175: prefix+m opens the mod picker. Plain `m` in
@@ -1694,6 +1703,17 @@ pub struct Config {
     /// Pinned tabs from settings `pinned_tabs` (slice 2,
     /// rtui extension); restored as tabs at startup.
     pub pinned_tabs: Vec<PinnedTab>,
+    /// Folded dir spaces from settings `folded_spaces`
+    /// (refs #497): (machine, exact dir) pairs, remembered
+    /// across restarts. Legacy no-dir spaces fold
+    /// session-only and are never written here.
+    pub folded_spaces: Vec<(String, String)>,
+    /// Custom space display labels from settings
+    /// `space_names` (refs #497): (machine, exact dir,
+    /// label). Display only — identity stays machine+dir;
+    /// empty label is never stored (clearing removes the
+    /// entry and the fish label returns).
+    pub space_names: Vec<(String, String, String)>,
     pub report: Report,
 }
 
@@ -1748,6 +1768,8 @@ impl Default for Config {
             mods: Vec::new(),
             overlay_windows: Vec::new(),
             pinned_tabs: Vec::new(),
+            folded_spaces: Vec::new(),
+            space_names: Vec::new(),
             report: Report::default(),
         }
     }
@@ -1873,7 +1895,7 @@ const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
     "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
-    "layout_version", "start_focus", "start_locked", "overlay_windows", "pinned_tabs",
+    "layout_version", "start_focus", "start_locked", "overlay_windows", "pinned_tabs", "folded_spaces", "space_names",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
 const RECOGNIZED_KEYS: &[&str] = &[
@@ -3289,6 +3311,68 @@ impl Config {
                 None => self.report.errors.push("pinned_tabs must be an array; ignored".into()),
             }
         }
+        // Folded dir spaces (refs #497):
+        // [{machine,dir}]; dir must be absolute, machine
+        // defaults local. Bad entries reported + skipped.
+        if let Some(v) = settings.get("folded_spaces") {
+            match v.as_array() {
+                Some(rows) => {
+                    for row in rows {
+                        let entry = (|| {
+                            let dir = row.get("dir")?.as_str()
+                                .filter(|d| d.starts_with('/')
+                                    && !d.chars().any(char::is_control))?;
+                            let machine = row.get("machine")
+                                .and_then(|x| x.as_str())
+                                .filter(|x| !x.trim().is_empty())
+                                .unwrap_or("local");
+                            Some((machine.to_string(), dir.to_string()))
+                        })();
+                        match entry {
+                            Some(e) => self.folded_spaces.push(e),
+                            None => self.report.errors.push(
+                                "folded_spaces entry must be {machine,dir} with absolute dir; skipped".into(),
+                            ),
+                        }
+                    }
+                }
+                None => self.report.errors.push("folded_spaces must be an array; ignored".into()),
+            }
+        }
+        // Custom space labels (refs #497):
+        // [{machine,dir,name}]; dir absolute, name
+        // non-empty, no control chars. Bad entries
+        // reported + skipped.
+        if let Some(v) = settings.get("space_names") {
+            match v.as_array() {
+                Some(rows) => {
+                    for row in rows {
+                        let entry = (|| {
+                            let dir = row.get("dir")?.as_str()
+                                .filter(|d| d.starts_with('/')
+                                    && !d.chars().any(char::is_control))?;
+                            let name = row.get("name")?.as_str()
+                                .map(str::trim)
+                                .filter(|n| !n.is_empty()
+                                    && n.chars().count() <= 64
+                                    && !n.chars().any(char::is_control))?;
+                            let machine = row.get("machine")
+                                .and_then(|x| x.as_str())
+                                .filter(|x| !x.trim().is_empty())
+                                .unwrap_or("local");
+                            Some((machine.to_string(), dir.to_string(), name.to_string()))
+                        })();
+                        match entry {
+                            Some(e) => self.space_names.push(e),
+                            None => self.report.errors.push(
+                                "space_names entry must be {machine,dir,name} with absolute dir and non-empty name; skipped".into(),
+                            ),
+                        }
+                    }
+                }
+                None => self.report.errors.push("space_names must be an array; ignored".into()),
+            }
+        }
         self.session = settings.get("session").and_then(|v| v.as_str()).map(str::to_string);
         self.socket = settings.get("socket").and_then(|v| v.as_str()).map(PathBuf::from);
         if let Some(b) = settings.get("border_style").and_then(|v| v.as_str()) {
@@ -4041,6 +4125,33 @@ impl Config {
             "address": p.address, "name": p.name,
         })).collect();
         self.persist_settings(&[("pinned_tabs", Value::Array(rows))])
+    }
+
+    /// Persist folded dir spaces (refs #497) into
+    /// settings `folded_spaces`, preserving every other
+    /// key. Empty list writes `[]` (all unfolded is a
+    /// real state, not a missing key).
+    pub fn persist_folded_spaces(
+        &self,
+        folded: &[(String, String)],
+    ) -> Result<PathBuf, String> {
+        let rows: Vec<Value> = folded.iter().map(|(m, d)| serde_json::json!({
+            "machine": m, "dir": d,
+        })).collect();
+        self.persist_settings(&[("folded_spaces", Value::Array(rows))])
+    }
+
+    /// Persist custom space labels (refs #497) into
+    /// settings `space_names`, preserving every other
+    /// key. Empty list writes `[]`.
+    pub fn persist_space_names(
+        &self,
+        names: &[(String, String, String)],
+    ) -> Result<PathBuf, String> {
+        let rows: Vec<Value> = names.iter().map(|(m, d, n)| serde_json::json!({
+            "machine": m, "dir": d, "name": n,
+        })).collect();
+        self.persist_settings(&[("space_names", Value::Array(rows))])
     }
 
     /// Merge keys into the settings JSON object at
