@@ -265,7 +265,8 @@ real, unknown sections ignored+reported; hr ships no
 chord defaults. --check prints the effective key table.
 Mouse click focuses a pane / selects a terminal / clicks mod
 buttons; coloured chrome symbols are clickable (tab + / ×,
-pane-header stack, | split beside, - split below, maximize, × close,
+merged-row/pane-header stack, | split beside, - split below,
+maximize, × close,
 status ≡ menu / ? help / r refresh / mod / sidebar, CM menu;
 hover names the action + shortcut, --click-bar compact|off);
 left-drag selects text in the starting pane
@@ -4721,7 +4722,12 @@ fn selected_pane_inner(
                 .map(|(_, rect)| rect)
         })
         .unwrap_or(output);
-    let inner = pane_inner(area, geo.pane_area, bordered);
+    let inner = pane_inner_merged(
+        area,
+        geo.pane_area,
+        bordered,
+        merged_top_row(&geo, cfg, app, snap),
+    );
     (inner.width >= 10 && inner.height >= 3).then_some(inner)
 }
 
@@ -6930,18 +6936,19 @@ fn sidebar_wheel(
         && y >= geo.sidebar.y
         && y < geo.sidebar.y + geo.sidebar.height;
     inside
-        && sidebar_scroll_by(app, snap, sidebar_inner_height(geo, cfg), delta)
+        && sidebar_scroll_by(app, snap, sidebar_inner_height(geo, app), delta)
 }
 
 fn windowed_sidebar_rows(snap: &hc::Snapshot, app: &App, height: usize) -> Vec<SidebarRow> {
     sidebar_window(&sidebar_rows(snap, app), app, height).to_vec()
 }
 
-/// Sidebar rows that fit: title row on top only; the
-/// bottom row is reclaimed interior (#351), vertical
-/// padding is zero (#108).
-fn sidebar_inner_height(geo: &Geometry, _cfg: &config::Config) -> usize {
-    geo.sidebar.height.saturating_sub(1) as usize
+/// Sidebar rows that fit: no title row (refs #487, the
+/// tree starts at the top; zoomed sidebar keeps one),
+/// bottom row is interior (#351), vertical padding is
+/// zero (#108).
+fn sidebar_inner_height(geo: &Geometry, app: &App) -> usize {
+    geo.sidebar.height.saturating_sub(sidebar_title_rows(app)) as usize
 }
 
 /// What a sidebar click selected (#71).
@@ -6971,6 +6978,7 @@ fn pane_at(
     x: u16,
     y: u16,
     rows: &[SidebarRow],
+    title_rows: u16,
 ) -> Option<(FocusPane, Option<SidebarHit>)> {
     let inside = |r: ratatui::layout::Rect| {
         x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
@@ -6986,18 +6994,17 @@ fn pane_at(
         return Some((FocusPane::Mod, None));
     }
     if cfg.sidebar_visible && geo.sidebar.width > 0 && inside(geo.sidebar) {
-        // Sidebar title/border click = Sidebar focus, no
+        // Zoomed sidebar title click = Sidebar focus, no
         // selection change (#287 focus route out of a
         // full-screen program when the prefix is eaten by an
         // outer multiplexer; terminal rows still select +
-        // focus Pane per #68).
-        if y == geo.sidebar.y {
+        // focus Pane per #68). Without a title row
+        // (refs #487) the first tree row is the top row;
+        // its machine row keeps the same focus route.
+        if title_rows > 0 && y == geo.sidebar.y {
             return Some((FocusPane::Sidebar, None));
         }
-        // First sidebar row sits below the top border.
-        // Padding shifts rows in draw; clicks use the same
-        // inner offset (border + vertical padding is 0).
-        let row = y.saturating_sub(geo.sidebar.y + 1) as usize;
+        let row = y.saturating_sub(geo.sidebar.y + title_rows) as usize;
         // Clicking a terminal row selects it AND focuses its
         // terminal pane, so typing works immediately (#68).
         // Clicking a machine row selects the machine (#71).
@@ -7245,10 +7252,13 @@ fn selection_bounds(
         return (geo.pane_area, false);
     };
     (
-        pane_inner(
+        pane_inner_merged(
             pane,
             geo.pane_area,
             cfg.border_style.border_type().is_some(),
+            // Merged header (refs #487) only reclaims the
+            // terminal pane's top row, never sidebar/mod.
+            geo.output.is_some_and(inside) && merged_top_row(geo, cfg, app, snap),
         ),
         cross_pane,
     )
@@ -7267,12 +7277,13 @@ fn cross_pane_interiors(
         return Vec::new();
     };
     let bordered = cfg.border_style.border_type().is_some();
+    let merged = merged_top_row(geo, cfg, app, snap);
     match visible_panes(app, snap, output, bordered) {
         Some(panes) => panes
             .iter()
-            .map(|(_, r)| pane_inner(*r, geo.pane_area, bordered))
+            .map(|(_, r)| pane_inner_merged(*r, geo.pane_area, bordered, merged))
             .collect(),
-        None => vec![pane_inner(output, geo.pane_area, bordered)],
+        None => vec![pane_inner_merged(output, geo.pane_area, bordered, merged)],
     }
 }
 
@@ -8499,10 +8510,24 @@ fn brand_width(has_tabs: bool) -> usize {
 /// that would run into the right live/demo marker are
 /// windowed around active.
 fn tab_regions(width: u16, app: &App, right_len: usize) -> Vec<(u16, u16, usize)> {
-    tab_regions_snap(width, app, right_len, None)
+    tab_regions_snap(width, app, right_len, None, None, true)
 }
 
-fn tab_regions_snap(width: u16, app: &App, right_len: usize, snap: Option<&hc::Snapshot>) -> Vec<(u16, u16, usize)> {
+/// `cluster_x`: left edge of the merged-row pane-icon
+/// cluster (refs #487) when it is showing; left tabs
+/// window before it so a tab never slides under the
+/// icons. `plus_shown`: the `+` sits right after the
+/// brand (`>_ + 1lc …`), so left tabs start two cells
+/// later; with click chrome off there is no `+` and no
+/// wasted cells.
+fn tab_regions_snap(
+    width: u16,
+    app: &App,
+    right_len: usize,
+    snap: Option<&hc::Snapshot>,
+    cluster_x: Option<usize>,
+    plus_shown: bool,
+) -> Vec<(u16, u16, usize)> {
     let labels = tab_labels_snap(app, snap);
     let brand = brand_width(!app.tabs.is_empty());
     // Main anchors most right, just left beside the
@@ -8515,14 +8540,26 @@ fn tab_regions_snap(width: u16, app: &App, right_len: usize, snap: Option<&hc::S
         let x0 = x1.saturating_sub(w).max(brand);
         (x0 as u16, x1 as u16, i)
     });
-    let left_end = main_region
+    let mut left_end = main_region
         .map(|(x0, _, _)| (x0 as usize).saturating_sub(2))
         .unwrap_or_else(|| (width as usize).saturating_sub(right_len + 1));
+    if let Some(cx) = cluster_x {
+        // Dim tiny pane-id sits one clear cell left of
+        // the cluster (refs #446/#487); reserve it plus
+        // two clear cells so a left tab never slides
+        // under the id or the first pane icon.
+        let id_w = snap
+            .and_then(|s| s.terminals.get(app.selected))
+            .map(|t| display_width(pane_short_id(&t.address)))
+            .unwrap_or(0);
+        left_end = left_end.min(cx.saturating_sub(id_w + 3));
+    }
+    let left_start = brand + if plus_shown && !app.tabs.is_empty() { 2 } else { 0 };
     let left: Vec<usize> = (0..app.tabs.len())
         .filter(|&i| Some(i) != main_idx)
         .collect();
     let total_from = |from: usize| -> usize {
-        brand + left[from..]
+        left_start + left[from..]
             .iter()
             .map(|&i| display_width(&labels[i]) + 1)
             .sum::<usize>()
@@ -8535,13 +8572,19 @@ fn tab_regions_snap(width: u16, app: &App, right_len: usize, snap: Option<&hc::S
         start += 1;
     }
     let mut regions = Vec::new();
-    let mut x = brand;
+    let mut x = left_start;
     for &i in &left[start..] {
         let w = display_width(&labels[i]);
         if x + w > left_end && i != app.active_tab {
             break;
         }
-        regions.push((x as u16, (x + w) as u16, i));
+        if x >= left_end {
+            break;
+        }
+        // Cap at left_end: a long active label ellipsizes
+        // in draw instead of sliding under the merged
+        // icon cluster / main tab (refs #487).
+        regions.push((x as u16, (x + w).min(left_end) as u16, i));
         x += w + 1;
     }
     if let Some(region) = main_region {
@@ -8551,14 +8594,95 @@ fn tab_regions_snap(width: u16, app: &App, right_len: usize, snap: Option<&hc::S
 }
 
 fn tab_at(width: u16, app: &App, right_len: usize, x: u16) -> Option<usize> {
-    tab_at_snap(width, app, right_len, x, None)
+    tab_at_snap(width, app, right_len, x, None, None, true)
 }
 
-fn tab_at_snap(width: u16, app: &App, right_len: usize, x: u16, snap: Option<&hc::Snapshot>) -> Option<usize> {
-    tab_regions_snap(width, app, right_len, snap)
+fn tab_at_snap(
+    width: u16,
+    app: &App,
+    right_len: usize,
+    x: u16,
+    snap: Option<&hc::Snapshot>,
+    cluster_x: Option<usize>,
+    plus_shown: bool,
+) -> Option<usize> {
+    tab_regions_snap(width, app, right_len, snap, cluster_x, plus_shown)
         .into_iter()
         .find(|(a, b, _)| x >= *a && x < *b)
         .map(|(_, _, i)| i)
+}
+
+/// Merged top row (refs #487): single pane and stack
+/// expanded pane give their header row back to the pane;
+/// the focused pane's icons live in the tab row instead.
+/// Split view keeps per-pane headers, zoom keeps its
+/// header (no tab row to merge into), a hidden tab bar
+/// keeps the header (icons would have nowhere to go),
+/// and an unavailable pin keeps its named title row.
+fn merged_top_row(geo: &Geometry, cfg: &config::Config, app: &App, snap: &hc::Snapshot) -> bool {
+    if !cfg.show_tab_bar || app.zoom.is_some() || geo.tab_bar.height == 0 {
+        return false;
+    }
+    let Some(output) = geo.output else { return false };
+    if snap.terminals.get(app.selected).is_none()
+        || app.pin_unavailable(snap).is_some()
+    {
+        return false;
+    }
+    let bordered = cfg.border_style.border_type().is_some();
+    match visible_panes(app, snap, output, bordered) {
+        // No tree / selection outside the tree / frame
+        // too small for the split: selected pane alone.
+        None => true,
+        // Stack: only the expanded pane is a pane rect.
+        Some(panes) => panes.len() == 1,
+    }
+}
+
+/// Six merged-row icons (`⚑ ▤ | - ↗ ×`), one cell each
+/// with one clear cell between: 11 cells, fixed slots so
+/// a hidden flag never shifts the rest (refs #487).
+const MERGED_CLUSTER_W: usize = 11;
+
+/// Left edge of the merged icon cluster, or None when
+/// the cluster is not showing (not merged, click chrome
+/// off, or frame too narrow for chrome). The cluster
+/// ends three clear cells before the main tab so the
+/// close-pane `×` never reads as the tab close `×`;
+/// main itself does not move.
+fn merged_cluster_x(
+    geo: &Geometry,
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+) -> Option<usize> {
+    if cfg.click_bar == config::ClickBar::Off
+        || geo.tab_bar.width < 40
+        || !merged_top_row(geo, cfg, app, snap)
+    {
+        return None;
+    }
+    let width = geo.tab_bar.width as usize;
+    let right_len = tab_bar_right_len(snap, cfg);
+    let labels = tab_labels_snap(app, Some(snap));
+    let main_x0 = (0..app.tabs.len())
+        .rev()
+        .find(|&i| is_main_tab(app, i))
+        .map(|i| {
+            let x1 = width.saturating_sub(right_len + 1);
+            x1.saturating_sub(display_width(&labels[i]))
+        })
+        .unwrap_or_else(|| width.saturating_sub(right_len + 1));
+    Some(main_x0.saturating_sub(3 + MERGED_CLUSTER_W))
+}
+
+/// Sidebar title rows (refs #487): the `machines`
+/// header word is gone — the tree starts at the top,
+/// aligned with pane content. Only the zoomed sidebar
+/// keeps its title row (full-screen surface, no tab
+/// row above it).
+fn sidebar_title_rows(app: &App) -> u16 {
+    if app.zoom == Some(FocusPane::Sidebar) { 1 } else { 0 }
 }
 
 /// Needs-you inbox + next-action strips (refs #398,
@@ -9048,6 +9172,12 @@ fn draw_tab_bar(
     cfg: &config::Config,
     app: &App,
     layout: &LayoutState,
+    geo: &Geometry,
+    // Abnormal-state suffix for the merged row (share /
+    // read-failed / scrollback, refs #487): the pane
+    // header that carried it is gone, so it sits left of
+    // the icon cluster, only while it is true.
+    merged_suffix: Option<(String, Style)>,
 ) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -9058,20 +9188,32 @@ fn draw_tab_bar(
     let right = tab_bar_right(snap, cfg);
     let right_len = tab_bar_right_len(snap, cfg);
     let labels = tab_labels_snap(app, Some(snap));
-    let regions = tab_regions_snap(area.width, app, right_len, Some(snap));
+    let cluster_x = merged_cluster_x(geo, cfg, app, snap);
+    let regions = tab_regions_snap(
+        area.width,
+        app,
+        right_len,
+        Some(snap),
+        cluster_x,
+        cfg.click_bar != config::ClickBar::Off,
+    );
     let brand = brand_text(!app.tabs.is_empty());
     let mut spans = vec![Span::styled(
         brand,
         Style::default().fg(space).bg(chrome).add_modifier(Modifier::BOLD),
     )];
     let mut used = brand_width(!app.tabs.is_empty());
-    for (x0, _x1, i) in &regions {
+    for (x0, x1, i) in &regions {
         let gap = (*x0 as usize).saturating_sub(used);
         if gap > 0 {
             spans.push(Span::styled(" ".repeat(gap), Style::default().bg(chrome)));
             used += gap;
         }
-        let label = &labels[*i];
+        // Region may cap a long label before the merged
+        // cluster (refs #487): ellipsize, never overflow.
+        let region_w = x1.saturating_sub(*x0) as usize;
+        let label_owned = ellipsize(&labels[*i], region_w);
+        let label = &label_owned;
         // Host group colour fill per host (refs #409
         // variant 2): every identity tab fills in its
         // host colour — focused full + bold + caps,
@@ -9142,18 +9284,32 @@ fn draw_tab_bar(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(chrome)),
         area,
     );
-    // M1 chrome (refs #301): tab close × and new tab +
-    // hover/press styling, stamped over the
-    // bar. Colour marks them clickable; no brackets.
+    // Merged-row abnormal suffix (refs #487), ending two
+    // cells before the tiny pane-id left of the cluster.
+    if let (Some((text, style)), Some(cx)) = (merged_suffix, cluster_x) {
+        let w = display_width(&text);
+        let id_w = snap
+            .terminals
+            .get(app.selected)
+            .map(|t| display_width(pane_short_id(&t.address)))
+            .unwrap_or(0);
+        if cx >= w + id_w + 3 {
+            f.buffer_mut().set_stringn(
+                area.x + (cx - id_w - 3 - w) as u16,
+                area.y,
+                &text,
+                w,
+                style.bg(chrome),
+            );
+        }
+    }
+    // M1 chrome (refs #301): tab close ×, new tab +, and
+    // the merged pane icons (refs #487), hover/press
+    // styling stamped over the bar. Colour marks them
+    // clickable; no brackets.
     let targets: Vec<ChromeTarget> = chrome_targets(f.area(), cfg, app, snap, layout)
         .into_iter()
-        .filter(|t| {
-            t.y == area.y
-                && matches!(
-                    t.kind,
-                    ChromeKind::NewTab | ChromeKind::CloseTab(_)
-                )
-        })
+        .filter(|t| t.y == area.y)
         .collect();
     stamp_chrome(f, &targets, app, cfg, chrome);
 }
@@ -9824,11 +9980,20 @@ fn chrome_targets(
             });
         }};
     }
-    // Tab bar: tab close × inside each tab, + after the
-    // last visible tab.
+    // Tab bar: `+` right after the brand, pins left,
+    // merged pane icons right of center (refs #487),
+    // main anchored right, tab close × inside each tab.
+    let cluster_x = merged_cluster_x(&geo, cfg, app, snap);
     if cfg.show_tab_bar && app.zoom.is_none() {
         let right_len = tab_bar_right_len(snap, cfg);
-        let regions = tab_regions_snap(frame.width, app, right_len, Some(snap));
+        let regions = tab_regions_snap(
+            frame.width,
+            app,
+            right_len,
+            Some(snap),
+            cluster_x,
+            true,
+        );
         for (x0, x1, i) in &regions {
             if *i != app.active_tab
                 || !tab_focused_full(app, *i, Some(snap))
@@ -9863,12 +10028,22 @@ fn chrome_targets(
                 );
             }
         }
-        // `+` after the last left tab (main anchors
-        // right; + never lands on it / the marker).
-        let left_last = regions.iter().rev().find(|(_, _, i)| !is_main_tab(app, *i));
-        let plus_x = left_last.map_or(brand_width(!app.tabs.is_empty()) as u16, |(_, x1, _)| x1 + 1);
-        if let Some((mx0, _, _)) = regions.iter().find(|(_, _, i)| is_main_tab(app, *i)) {
-            if plus_x + 1 < *mx0 {
+        // `+` right after the brand (`>_ + 1lc …`,
+        // refs #487): a fixed home that never moves as
+        // pins come and go. Main anchors right; the
+        // cluster (when showing) is left of main.
+        if !app.tabs.is_empty() {
+            let plus_x = brand_width(true) as u16;
+            let limit = cluster_x
+                .map(|cx| cx as u16)
+                .or_else(|| {
+                    regions
+                        .iter()
+                        .find(|(_, _, i)| is_main_tab(app, *i))
+                        .map(|(mx0, _, _)| *mx0)
+                })
+                .unwrap_or(frame.width.saturating_sub(right_len as u16));
+            if plus_x + 1 < limit {
                 // #427: `+` is always a real tab; prefix+c
                 // only means that while stack is off.
                 let hint = if app.stack {
@@ -9878,31 +10053,17 @@ fn chrome_targets(
                 };
                 push!(ChromeKind::NewTab, plus_x, geo.tab_bar.y, "new tab", hint, true);
             }
-        } else if let Some((_, x1, _)) = regions.last() {
-            let x = x1 + 1;
-            if (x as usize) < frame.width.saturating_sub(right_len as u16) as usize {
-                let hint = if app.stack {
-                    "menu: new tab".to_string()
-                } else {
-                    format!("{prefix} c")
-                };
-                push!(
-                    ChromeKind::NewTab,
-                    x,
-                    geo.tab_bar.y,
-                    "new tab",
-                    hint,
-                    true,
-                );
-            }
         }
     }
-    // Terminal pane headers, top-right, flush to the pane's
-    // right edge (borderless outer edge, refs #314):
-    // split beside |, split below -, maximize, close ×.
-    // Both splits are direct buttons (refs #301), acting
-    // on this pane; never dimmed for pane count, only for
-    // an honest split refusal (size / outside tree).
+    // Terminal pane icons: merged into the tab row for
+    // single/stack (refs #487, fixed slots ending three
+    // cells before main), else on each split pane's
+    // header top-right, flush to the pane's right edge
+    // (borderless outer edge, refs #314). Order either
+    // way: ⚑ ▤ | - ↗ ×. Both splits are direct buttons
+    // (refs #301), acting on this pane; never dimmed for
+    // pane count, only for an honest split refusal.
+    let merged = cluster_x.is_some();
     if let Some(output) = geo.output {
         let panes: Vec<(usize, ratatui::layout::Rect)> =
             match visible_panes(app, snap, output, bordered) {
@@ -9914,11 +10075,20 @@ fn chrome_targets(
                     .unwrap_or_default(),
             };
         for (idx, area) in panes {
-            if area.width < 12 || area.height < 3 {
+            if !merged && (area.width < 12 || area.height < 3) {
                 continue;
             }
-            let right = area.x + area.width - 1;
-            let y = area.y;
+            // Merged: close × is the cluster's last slot;
+            // the same right-to-left stepping below lands
+            // every icon in its fixed slot.
+            let (right, y) = if merged {
+                (
+                    (cluster_x.unwrap() + MERGED_CLUSTER_W - 1) as u16,
+                    geo.tab_bar.y,
+                )
+            } else {
+                (area.x + area.width - 1, area.y)
+            };
             let address = snap
                 .terminals
                 .get(idx)
@@ -9942,7 +10112,11 @@ fn chrome_targets(
                 close_enabled,
             );
             let mut x = right.saturating_sub(2);
-            if !compact && area.width >= 18 {
+            // Merged row fits all six icons at 60 cols
+            // (refs #487): maximize no longer drops in
+            // compact there. Split headers keep the
+            // compact drop.
+            if merged || (!compact && area.width >= 18) {
                 push!(
                     ChromeKind::ZoomPane(idx),
                     x,
@@ -10009,25 +10183,38 @@ fn chrome_targets(
                     true,
                 );
             }
-            // Tiny short pane-id (refs #446), first at the
-            // header's left-top (`t1 claude \u{25cf}`; stack
-            // expanded: after the \u{25be} marker); click
-            // copies full host\u{b7}pane-id. Title name
-            // drops the address prefix so id shows once.
+            // Tiny short pane-id (refs #446): split/zoom
+            // first at the header's left-top (`t1 claude
+            // \u{25cf}`; stack expanded: after the
+            // \u{25be} marker); merged single/stack
+            // (refs #487) dim just left of the icon
+            // cluster, one clear cell before the flag.
+            // Click copies full host\u{b7}pane-id; title
+            // name drops the address prefix so the id
+            // shows once.
             if let Some(t) = snap.terminals.get(idx) {
                 let short = pane_short_id(&t.address);
                 if !short.is_empty() {
-                    let stack_off = if idx == app.selected
-                        && stack_active(app, snap) { 2 } else { 0 };
-                    // Title padding space + left border cell
-                    // when drawn (borderless edge: padding only).
-                    let border_off = if bordered
-                        && area.x > geo.pane_area.x { 1 } else { 0 };
+                    let short_w = display_width(short);
+                    let x = if merged {
+                        cluster_x
+                            .unwrap()
+                            .saturating_sub(short_w + 1) as u16
+                    } else {
+                        let stack_off = if idx == app.selected
+                            && stack_active(app, snap) { 2 } else { 0 };
+                        // Title padding space + left border
+                        // cell when drawn (borderless edge:
+                        // padding only).
+                        let border_off = if bordered
+                            && area.x > geo.pane_area.x { 1 } else { 0 };
+                        area.x + 1 + border_off + stack_off
+                    };
                     out.push(ChromeTarget {
                         kind: ChromeKind::CopyPaneId(idx),
-                        x: area.x + 1 + border_off + stack_off,
+                        x,
                         y,
-                        w: display_width(short) as u16,
+                        w: short_w as u16,
                         glyph: short.to_string(),
                         label: format!("copy {}", pane_copy_id(snap, t)),
                         hint: "click copies".into(),
@@ -12250,10 +12437,25 @@ fn pane_inner(
     pane_area: ratatui::layout::Rect,
     bordered: bool,
 ) -> ratatui::layout::Rect {
+    pane_inner_merged(area, pane_area, bordered, false)
+}
+
+/// `merged` (refs #487): the pane header row merged into
+/// the tab row, so the top row is interior, not a title
+/// border. Borderless panes keep no heading row either.
+fn pane_inner_merged(
+    area: ratatui::layout::Rect,
+    pane_area: ratatui::layout::Rect,
+    bordered: bool,
+    merged: bool,
+) -> ratatui::layout::Rect {
     if !bordered || area.width == 0 || area.height == 0 {
         return area;
     }
-    let borders = outer_borders(area, pane_area);
+    let mut borders = outer_borders(area, pane_area);
+    if merged {
+        borders -= Borders::TOP;
+    }
     let left = borders.contains(Borders::LEFT) as u16;
     let right = borders.contains(Borders::RIGHT) as u16;
     let top = borders.contains(Borders::TOP) as u16;
@@ -12631,7 +12833,50 @@ fn draw(
         overlays.top_modal().is_some(),
     );
     if cfg.show_tab_bar && app.zoom.is_none() {
-        draw_tab_bar(f, geo.tab_bar, snap, cfg, app, layout);
+        // Abnormal states the pane header used to carry
+        // (refs #487): share, read-failed, scrollback.
+        // Normal live/idle earns no cells — tab, sidebar
+        // and pill already name it.
+        let merged_suffix = if merged_top_row(&geo, cfg, app, snap) {
+            let term = snap.terminals.get(app.selected);
+            let share = term
+                .and_then(|t| app.sharing.share_for(&t.address))
+                .map(|s| s.header(cfg.icons == config::IconSet::Ascii));
+            let read = term
+                .is_some_and(|t| t.read_error.is_some())
+                .then(|| {
+                    format!(
+                        "{} read",
+                        status_symbol(StatusKind::Error, cfg.icons)
+                    )
+                });
+            let scroll = attach_grid
+                .map(|g| g.scrolled())
+                .filter(|n| *n > 0)
+                .map(|n| format!("\u{2191}{n}"));
+            let parts: Vec<String> =
+                [share, read, scroll].into_iter().flatten().collect();
+            (!parts.is_empty()).then(|| {
+                (
+                    parts.join(" "),
+                    Style::default()
+                        .fg(color(&cfg.palette.accent))
+                        .add_modifier(Modifier::BOLD),
+                )
+            })
+        } else {
+            None
+        };
+        draw_tab_bar(
+            f,
+            geo.tab_bar,
+            snap,
+            cfg,
+            app,
+            layout,
+            &geo,
+            merged_suffix,
+        );
     }
     let pane_area = geo.pane_area;
     // Mod Input (#413): a focused field in the shown dock
@@ -12665,15 +12910,41 @@ fn draw(
         .bg(color(&cfg.palette.selection))
         .add_modifier(Modifier::BOLD);
     let dim_style = Style::default().fg(color(&cfg.palette.dim));
-    // Rows + window computed once: draw, the title scroll
+    // Rows + window computed once: draw, the scroll
     // indicator, and (via windowed_sidebar_rows, same
-    // start logic) click hit-testing all agree.
-    // Title row only: the bottom row is reclaimed
-    // interior (#351), bordered or not.
-    let sidebar_height = cols[0].height.saturating_sub(1) as usize;
+    // start logic) click hit-testing all agree. No title
+    // row (refs #487): the tree starts at the top,
+    // aligned with pane content; zoomed sidebar keeps
+    // its title. Bottom row is interior (#351).
+    let sidebar_height =
+        cols[0].height.saturating_sub(sidebar_title_rows(app)) as usize;
     let all_sidebar_rows = sidebar_rows(snap, app);
     let sidebar_start =
         sidebar_window_start(&all_sidebar_rows, app, sidebar_height);
+    // Scroll indicator (refs #311): only the direction(s)
+    // the wheel can still move; ascii `^`/`v`. With no
+    // title row it stamps at the tree's top-right and
+    // the row text yields its cells.
+    let scroll_hint = if all_sidebar_rows.len() > sidebar_height && sidebar_height > 0 {
+        let up = sidebar_start > 0;
+        let down = sidebar_start + sidebar_height < all_sidebar_rows.len();
+        match (cfg.icons, up, down) {
+            (config::IconSet::Unicode, true, true) => "\u{2191}\u{2193}",
+            (config::IconSet::Unicode, true, false) => "\u{2191}",
+            (config::IconSet::Unicode, false, true) => "\u{2193}",
+            (config::IconSet::Ascii, true, true) => "^v",
+            (config::IconSet::Ascii, true, false) => "^",
+            (config::IconSet::Ascii, false, true) => "v",
+            _ => "",
+        }
+    } else {
+        ""
+    };
+    let sidebar_text_width = if sidebar_title_rows(app) == 0 && !scroll_hint.is_empty() {
+        sidebar_text_width.saturating_sub(display_width(scroll_hint) + 1)
+    } else {
+        sidebar_text_width
+    };
     let items: Vec<Line> = all_sidebar_rows
         [sidebar_start..(sidebar_start + sidebar_height).min(all_sidebar_rows.len())]
         .iter()
@@ -12754,40 +13025,26 @@ fn draw(
         hover_bg: color(&cfg.palette.selection),
         cell_px,
     };
-    // Scroll indicator (refs #311): only the direction(s)
-    // the wheel can still move, e.g. `machines \u{2193}` at
-    // the top of an overflowing list, `machines \u{2191}\u{2193}`
-    // mid-list; ascii `^`/`v`. Short enough for the
-    // 17-cell sidebar title.
-    let scroll_hint = if all_sidebar_rows.len() > sidebar_height && sidebar_height > 0 {
-        let up = sidebar_start > 0;
-        let down = sidebar_start + sidebar_height < all_sidebar_rows.len();
-        match (cfg.icons, up, down) {
-            (config::IconSet::Unicode, true, true) => " \u{2191}\u{2193}",
-            (config::IconSet::Unicode, true, false) => " \u{2191}",
-            (config::IconSet::Unicode, false, true) => " \u{2193}",
-            (config::IconSet::Ascii, true, true) => " ^v",
-            (config::IconSet::Ascii, true, false) => " ^",
-            (config::IconSet::Ascii, false, true) => " v",
-            _ => "",
-        }
-    } else {
-        ""
-    };
-    // At the 17-cell default the spaced demo title would
-    // fill the top border and eat the tee junction; the
-    // compact form keeps `─\u{252c}` visible.
-    let sidebar_title = if snap.live {
-        format!("machines{scroll_hint}")
+    // No `machines` header word (refs #487): machine
+    // roots already show in the tree, demo already shows
+    // in the tab row + status bar. Zoomed sidebar keeps
+    // its title row.
+    let sidebar_title = if sidebar_title_rows(app) == 0 {
+        String::new()
+    } else if snap.live {
+        format!("machines {scroll_hint}")
     } else if cols[0].width >= 20 {
-        format!("machines \u{00b7} demo{scroll_hint}")
+        format!("machines \u{00b7} demo {scroll_hint}")
     } else {
         format!("machines\u{00b7}demo{scroll_hint}")
     };
+    let sidebar_borders = if sidebar_title_rows(app) == 0 {
+        sidebar_borders - Borders::TOP
+    } else {
+        sidebar_borders
+    };
     let sidebar_block = pane
         .block_edges(
-            // Focus is the status pill + border accent; the
-            // title stays short enough for the 17-cell sidebar.
             &sidebar_title,
             app.focus_pane == FocusPane::Sidebar,
             sidebar_borders,
@@ -12802,6 +13059,27 @@ fn draw(
                 .bg(color(&cfg.palette.chrome)),
         );
         f.render_widget(sidebar, sidebar_inner);
+        // Scroll arrows at the tree's top-right
+        // (refs #487): row text already yielded the cells.
+        if sidebar_title_rows(app) == 0 && !scroll_hint.is_empty() {
+            let divider = if bordered
+                && sidebar_borders.contains(Borders::RIGHT)
+            {
+                1
+            } else {
+                0
+            };
+            let w = display_width(scroll_hint) as u16;
+            if cols[0].width > w + divider {
+                f.buffer_mut().set_stringn(
+                    cols[0].x + cols[0].width - divider - w,
+                    cols[0].y,
+                    scroll_hint,
+                    w as usize,
+                    dim_style.bg(color(&cfg.palette.chrome)),
+                );
+            }
+        }
     }
 
     // The mod pane is a full frame sharing the sidebar border;
@@ -13147,10 +13425,24 @@ fn draw(
                     Style::default().fg(color(&cfg.palette.accent)),
                 ));
             }
+            // Merged top row (refs #487): no header row —
+            // content starts at the pane's top, internal
+            // divider column stays. Split panes keep
+            // their headers (merged is single/stack only).
+            let merged_pane =
+                is_selected && merged_top_row(&geo, cfg, app, snap);
             let block = pane.block_line_edges(
-                Line::from(title_spans),
+                if merged_pane {
+                    Line::default()
+                } else {
+                    Line::from(title_spans)
+                },
                 is_selected && app.focused(),
-                outer_borders(area, pane_area),
+                if merged_pane {
+                    outer_borders(area, pane_area) - Borders::TOP
+                } else {
+                    outer_borders(area, pane_area)
+                },
             )
                 .style(Style::default().fg(color(&cfg.palette.foreground)).bg(color(&cfg.palette.background)));
             let inner = block.inner(area);
@@ -13416,18 +13708,21 @@ fn draw(
         let targets: Vec<ChromeTarget> = chrome_targets(f.area(), cfg, app, snap, layout)
             .into_iter()
             .filter(|t| {
-                matches!(
-                    t.kind,
-                    ChromeKind::SplitBeside(_)
-                        | ChromeKind::SplitBelow(_)
-                        | ChromeKind::ZoomPane(_)
-                        | ChromeKind::StackPane(_)
-                        | ChromeKind::PinPane(_)
-                        | ChromeKind::CopyPaneId(_)
-                        | ChromeKind::ClosePane(_)
-                        | ChromeKind::CloseMod
-                        | ChromeKind::ModPicker
-                )
+                // Merged icons sit in the tab row and were
+                // already stamped on chrome bg (refs #487).
+                t.y != geo.tab_bar.y
+                    && matches!(
+                        t.kind,
+                        ChromeKind::SplitBeside(_)
+                            | ChromeKind::SplitBelow(_)
+                            | ChromeKind::ZoomPane(_)
+                            | ChromeKind::StackPane(_)
+                            | ChromeKind::PinPane(_)
+                            | ChromeKind::CopyPaneId(_)
+                            | ChromeKind::ClosePane(_)
+                            | ChromeKind::CloseMod
+                            | ChromeKind::ModPicker
+                    )
             })
             .collect();
         stamp_chrome(f, &targets, app, cfg, color(&cfg.palette.background));
@@ -20648,6 +20943,11 @@ report_issue_effects(&args, &snap),
                                             tab_bar_right_len(&snap, &args.cfg),
                                             mouse.column,
                                             Some(&snap),
+                                            merged_cluster_x(
+                                                &geo, &args.cfg, &app, &snap,
+                                            ),
+                                            args.cfg.click_bar
+                                                != config::ClickBar::Off,
                                         )
                                         .is_some_and(|i| app.switch_tab(i, &snap))
                                     {
@@ -20703,8 +21003,9 @@ report_issue_effects(&args, &snap),
                                         &windowed_sidebar_rows(
                                             &snap,
                                             &app,
-                                            sidebar_inner_height(&geo, &args.cfg),
+                                            sidebar_inner_height(&geo, &app),
                                         ),
+                                        sidebar_title_rows(&app),
                                     ) {
                                         app.focus_pane = pane;
                                         if let Some(hit) = hit {
@@ -20965,7 +21266,8 @@ report_issue_effects(&args, &snap),
                                         &args.cfg,
                                         sel.anchor.0,
                                         sel.anchor.1,
-                                        &windowed_sidebar_rows(&snap, &app, sidebar_inner_height(&geo, &args.cfg)),
+                                        &windowed_sidebar_rows(&snap, &app, sidebar_inner_height(&geo, &app)),
+                                        sidebar_title_rows(&app),
                                     )
                                     .filter(|_| {
                                         // Sidebar hits already ran
@@ -21360,15 +21662,15 @@ mod tests {
         ] {
             assert!(kind(k).is_some(), "missing {k:?}");
         }
-        // Tiny pane-id (#446): short hc address, click
-        // copies full host\u{b7}pane-id.
+        // Merged top row (refs #446/#487): tiny pane-id
+        // stays, dim just left of the icon cluster;
+        // click copies full host·pane-id.
         let pid = kind(ChromeKind::CopyPaneId(0)).unwrap();
+        assert_eq!(pid.y, 0);
         assert_eq!(pid.glyph, "t1");
         assert_eq!(pid.label, "copy local\u{b7}t1");
-        // Left-top first (#446): title start, left of the
-        // pane name and far from the right icon cluster.
-        assert_eq!(pid.y, 1);
-        assert!(pid.x < 30, "pane-id left-top, x={}", pid.x);
+        assert_eq!(pid.hint, "click copies");
+        assert_eq!(kind(ChromeKind::NewTab).unwrap().x, 3, "+ after brand");
         assert_eq!(pane_short_id("box/t3"), "t3");
         assert_eq!(pane_short_id("t7"), "t7");
         // Quit + report issue are menu-only (#398).
@@ -21386,7 +21688,8 @@ mod tests {
             ("|", "-", "\u{2197}", "\u{00d7}")
         );
         assert!(sb.x < sbl.x && sbl.x < zm.x && zm.x < cp.x, "order | - max x");
-        assert_eq!(cp.x, 99, "close flush to right edge (#314)");
+        assert_eq!(cp.y, 0, "merged icons in tab row (#487)");
+        assert!(cp.x + 4 < 100, "close-pane x clear of main tab: {}", cp.x);
         assert!(sb.enabled && sbl.enabled, "split enabled: {}", sb.hint);
         assert!(sb.hint.contains("^B"), "shortcut hint: {}", sb.hint);
         // Last tab: close tab/pane dim with honest hint.
@@ -21413,13 +21716,19 @@ mod tests {
                 assert!(t.enabled, "{k:?} dimmed at 2 panes: {}", t.hint);
             }
             assert!(t2.iter().any(|t| t.kind == ChromeKind::ClosePane(i) && t.enabled));
+            // Split headers keep the tiny pane-id (#446).
+            let pid = t2.iter()
+                .find(|t| t.kind == ChromeKind::CopyPaneId(i))
+                .unwrap_or_else(|| panic!("missing copy id {i}"));
+            assert_eq!(pid.y, 1);
+            assert_eq!(pid.label, format!("copy local\u{b7}t{}", i + 1));
         }
-        // 60 cols: compact automatic — refresh/maximize in
-        // menu only, splits + menu/help stay.
+        // 60 cols: merged row fits all six icons incl.
+        // maximize (refs #487); refresh stays menu-only.
         let f60 = ratatui::layout::Rect::new(0, 0, 60, 24);
         let t60 = chrome_targets(f60, &cfg, &app, &snap, &layout);
         assert!(!t60.iter().any(|t| t.kind == ChromeKind::Refresh));
-        assert!(!t60.iter().any(|t| matches!(t.kind, ChromeKind::ZoomPane(_))));
+        assert!(t60.iter().any(|t| matches!(t.kind, ChromeKind::ZoomPane(_))), "zoom fits at 60 merged");
         assert!(t60.iter().any(|t| matches!(t.kind, ChromeKind::SplitBeside(_))));
         assert!(t60.iter().any(|t| t.kind == ChromeKind::Menu));
         let items = menu_items(&cfg, &app, &snap, &layout);
@@ -21766,6 +22075,134 @@ mod tests {
         assert_ne!(rest[(close.x, close.y)].fg,
                    status_style(StatusKind::Error, &cfg).fg.unwrap(),
                    "close not red at rest");
+    }
+
+    #[test]
+    fn merged_top_row_487() {
+        // Single/stack: header row reclaimed, icons in
+        // the tab row in fixed slots, main unmoved,
+        // close-pane × clear of tab close ×. Split:
+        // per-pane headers stay. 60 cols: all six fit.
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let mut app = App::default();
+        app.focus_pane = FocusPane::Pane;
+        for width in [60u16, 80, 100, 123] {
+            let frame = ratatui::layout::Rect::new(0, 0, width, 24);
+            let geo = pane_geometry(frame, &cfg, &layout);
+            assert!(merged_top_row(&geo, &cfg, &app, &snap), "{width} merged");
+            let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+            let kinds = [
+                ChromeKind::PinPane(0),
+                ChromeKind::StackPane(0),
+                ChromeKind::SplitBeside(0),
+                ChromeKind::SplitBelow(0),
+                ChromeKind::ZoomPane(0),
+                ChromeKind::ClosePane(0),
+            ];
+            let xs: Vec<u16> = kinds
+                .iter()
+                .map(|k| {
+                    let t = targets.iter().find(|t| t.kind == *k)
+                        .unwrap_or_else(|| panic!("{width} missing {k:?}"));
+                    assert_eq!(t.y, 0, "{width} {k:?} in tab row");
+                    t.x
+                })
+                .collect();
+            assert!(
+                xs.windows(2).all(|w| w[1] == w[0] + 2),
+                "{width} fixed slots: {xs:?}"
+            );
+            // Tiny pane-id (refs #446) survives the merge:
+            // dim `t1` one clear cell left of the flag,
+            // click copies `local·t1`, fits at 60 cols.
+            let pid = targets.iter()
+                .find(|t| t.kind == ChromeKind::CopyPaneId(0))
+                .unwrap_or_else(|| panic!("{width} missing copy pane-id"));
+            assert_eq!(pid.y, 0, "{width} pane-id in tab row");
+            assert_eq!(pid.glyph, "t1");
+            assert_eq!(pid.x + pid.w + 1, xs[0], "{width} id left of cluster");
+            assert_eq!(pid.label, "copy local\u{b7}t1");
+            // Main tab anchored right beside the marker,
+            // three clear cells after close-pane ×.
+            let regions = tab_regions_snap(
+                width, &app, tab_bar_right_len(&snap, &cfg),
+                Some(&snap), merged_cluster_x(&geo, &cfg, &app, &snap), true,
+            );
+            let main = regions.iter().find(|(_, _, i)| is_main_tab(&app, *i)).unwrap();
+            assert_eq!(main.0, xs[5] + 4, "{width} close gap: {regions:?} {xs:?}");
+            assert_eq!(
+                main.1 as usize,
+                width as usize - tab_bar_right_len(&snap, &cfg) - 1,
+                "{width} main unmoved"
+            );
+            // Interior gains the header row. Compare in
+            // the same strip geometry selected_pane_inner
+            // uses (demo snapshot reserves a needs-you row).
+            let geo_strips = pane_geometry_strips(
+                frame, &cfg, &layout,
+                strip_lines(&snap, &app, &cfg).len() as u16,
+            );
+            let inner = selected_pane_inner(frame, &cfg, &layout, &app, &snap).unwrap();
+            assert_eq!(inner.y, geo_strips.pane_area.y, "{width} content at top");
+            assert_eq!(inner.height, geo_strips.pane_area.height, "{width} +1 row");
+            // Sidebar tree starts at the top too.
+            assert_eq!(
+                sidebar_inner_height(&geo_strips, &app),
+                geo_strips.sidebar.height as usize
+            );
+        }
+        // Stack 2 panes: expanded header gone, collapsed
+        // strip stays, icons act on the expanded pane.
+        let mut stack = App {
+            selected: 1,
+            focus_pane: FocusPane::Pane,
+            split: Some(PaneTree::pair("t2", SplitDir::Vertical, "t3")),
+            ..Default::default()
+        };
+        stack.stack = true;
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 24);
+        let geo = pane_geometry(frame, &cfg, &layout);
+        assert!(merged_top_row(&geo, &cfg, &stack, &snap), "stack merged");
+        let geo_strips = pane_geometry_strips(
+            frame, &cfg, &layout,
+            strip_lines(&snap, &stack, &cfg).len() as u16,
+        );
+        let sl = stack_layout(&stack, &snap, geo_strips.output.unwrap()).unwrap();
+        assert_eq!(sl.titles.len(), 1, "collapsed strip stays");
+        let inner = selected_pane_inner(frame, &cfg, &layout, &stack, &snap).unwrap();
+        assert_eq!(inner.y, sl.expanded.1.y, "expanded content at its top");
+        assert_eq!(inner.height, sl.expanded.1.height, "expanded +1 row");
+        let targets = chrome_targets(frame, &cfg, &stack, &snap, &layout);
+        assert!(targets.iter().any(|t| {
+            t.kind == ChromeKind::ClosePane(1) && t.y == 0
+        }), "stack icons act on expanded pane");
+        let pid = targets.iter()
+            .find(|t| t.kind == ChromeKind::CopyPaneId(1))
+            .expect("stack copy pane-id");
+        assert_eq!((pid.y, pid.glyph.as_str()), (0, "t2"));
+        assert_eq!(pid.label, "copy local\u{b7}t2");
+        // Split view: headers stay, icons on pane rows.
+        let split = App {
+            selected: 1,
+            focus_pane: FocusPane::Pane,
+            split: Some(PaneTree::pair("t2", SplitDir::Vertical, "t3")),
+            ..Default::default()
+        };
+        assert!(!merged_top_row(&geo, &cfg, &split, &snap), "split not merged");
+        let targets = chrome_targets(frame, &cfg, &split, &snap, &layout);
+        assert!(targets.iter().any(|t| {
+            t.kind == ChromeKind::ClosePane(1) && t.y == 1
+        }), "split header icons stay");
+        // Zoom / hidden tab bar keep the header.
+        let mut zoomed = App::default();
+        zoomed.focus_pane = FocusPane::Pane;
+        zoomed.zoom = Some(FocusPane::Pane);
+        assert!(!merged_top_row(&geo, &cfg, &zoomed, &snap), "zoom keeps header");
+        let no_bar = config::Config { show_tab_bar: false, ..cfg.clone() };
+        let geo2 = pane_geometry(frame, &no_bar, &layout);
+        assert!(!merged_top_row(&geo2, &no_bar, &app, &snap), "no tab bar keeps header");
     }
 
     #[test]
@@ -22321,8 +22758,10 @@ mod tests {
         };
         assert_eq!(
             selected_pane_inner(frame, &cfg, &layout, &outside, &snap),
-            Some(inset(output)),
-            "outside tree: whole output"
+            // Selected alone merges the header (refs #487):
+            // top row is interior, +1 row vs inset(output).
+            Some(pane_inner_merged(output, pane_area, true, true)),
+            "outside tree: whole output, merged header"
         );
         let zoomed = App {
             zoom: Some(FocusPane::Pane),
@@ -22453,11 +22892,12 @@ mod tests {
             selected_pane_inner(frame, &cfg, &layout, &app, &snap),
             Some(ratatui::layout::Rect {
                 x: e.x + 1,
-                y: e.y + 1,
-                // Left divider only; right/bottom flush,
-                // bottom row reclaimed (#351).
+                // Merged header (refs #487): expanded top
+                // row is interior; left divider only,
+                // right/bottom flush (#351).
+                y: e.y,
                 width: e.width - 1,
-                height: e.height - 1,
+                height: e.height,
             })
         );
         // Title click hit + selection clamp to the title row.
@@ -24172,7 +24612,9 @@ mod tests {
         let buf = draw_buf(&app);
         let top = row0(&buf);
         assert!(top.contains("1 local\u{b7}claude"), "focused full: {top:?}");
-        assert!(!top.contains('\u{2691}'), "no flag: {top:?}");
+        // Merged top row (refs #487): the current pane's
+        // pin/unpin flag lives in the tab row now.
+        assert!(top.contains('\u{2691}'), "merged flag: {top:?}");
         let pin_x = top[..top.find("local").unwrap()].chars().count() as u16;
         let fill = buf[(pin_x, 0)].bg;
         assert_ne!(fill, color(&cfg.palette.chrome), "focused pin filled");
@@ -24313,7 +24755,7 @@ mod tests {
         assert_eq!(labels[1], "lc", "main folded no number: {labels:?}");
         assert_eq!(tab_index_for_number(&app, 0), Some(0), "Alt+1 pin");
         assert_eq!(tab_index_for_number(&app, 1), None, "main unnumbered");
-        let regions = tab_regions_snap(100, &app, 2, Some(&snap));
+        let regions = tab_regions_snap(100, &app, 2, Some(&snap), None, true);
         assert_eq!(regions[1], (95, 97, 1), "main anchored beside marker: {regions:?}");
         // Other tabs go between pins and main.
         app.new_tab("shell", &snap);
@@ -24683,7 +25125,9 @@ mod tests {
         let layout = LayoutState { sidebar_width: 28, mod_dock: ModDock::Hidden, mod_size: 0, mod_name: None };
         let geo = pane_geometry(frame, &cfg, &layout);
         let rows = [SidebarRow::Space(0), SidebarRow::Terminal(0), SidebarRow::Space(1)];
-        let y = geo.sidebar.y + 1;
+        // No machines title (refs #487): first tree row
+        // is the sidebar's top row.
+        let y = geo.sidebar.y;
         // Bordered, padding 0: sidebar flush to the left
         // screen edge has no left border (refs #314), so
         // inner x = sidebar.x.
@@ -24691,47 +25135,47 @@ mod tests {
         // Space marker sits after the 2-cell hierarchy
         // indent (refs #349): cells ix+2..ix+4.
         assert_eq!(
-            pane_at(&geo, &cfg, ix + 2, y, &rows),
+            pane_at(&geo, &cfg, ix + 2, y, &rows, 0),
             Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0))))
         );
         assert_eq!(
-            pane_at(&geo, &cfg, ix + 3, y, &rows),
+            pane_at(&geo, &cfg, ix + 3, y, &rows, 0),
             Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0))))
         );
         assert_eq!(
-            pane_at(&geo, &cfg, ix + 4, y, &rows),
+            pane_at(&geo, &cfg, ix + 4, y, &rows, 0),
             Some((FocusPane::Sidebar, Some(SidebarHit::Space(0))))
         );
         // Machine marker is the first two inner cells.
         let mrows = [SidebarRow::Machine(0), SidebarRow::Space(0)];
         assert_eq!(
-            pane_at(&geo, &cfg, ix, y, &mrows),
+            pane_at(&geo, &cfg, ix, y, &mrows, 0),
             Some((FocusPane::Sidebar, Some(SidebarHit::MachineMarker(0))))
         );
         assert_eq!(
-            pane_at(&geo, &cfg, ix + 2, y, &mrows),
+            pane_at(&geo, &cfg, ix + 2, y, &mrows, 0),
             Some((FocusPane::Sidebar, Some(SidebarHit::Machine(0))))
         );
         // Padding shifts the marker zone with draw.
         let mut cfg2 = cfg.clone();
         cfg2.padding = 2;
         assert_eq!(
-            pane_at(&geo, &cfg2, ix + 4, y, &rows),
+            pane_at(&geo, &cfg2, ix + 4, y, &rows, 0),
             Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0))))
         );
         assert_eq!(
-            pane_at(&geo, &cfg2, ix + 6, y, &rows),
+            pane_at(&geo, &cfg2, ix + 6, y, &rows, 0),
             Some((FocusPane::Sidebar, Some(SidebarHit::Space(0))))
         );
         // Borderless: inner x = sidebar.x (+ padding).
         let mut cfg3 = cfg.clone();
         cfg3.border_style = ratatui_shell::BorderStyle::None;
         assert_eq!(
-            pane_at(&geo, &cfg3, geo.sidebar.x + 2, y, &rows),
+            pane_at(&geo, &cfg3, geo.sidebar.x + 2, y, &rows, 0),
             Some((FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(0))))
         );
         assert_eq!(
-            pane_at(&geo, &cfg3, geo.sidebar.x + 4, y, &rows),
+            pane_at(&geo, &cfg3, geo.sidebar.x + 4, y, &rows, 0),
             Some((FocusPane::Sidebar, Some(SidebarHit::Space(0))))
         );
 
@@ -24941,7 +25385,7 @@ mod tests {
         let frame = ratatui::layout::Rect::new(0, 0, 100, 14);
         let layout = LayoutState { sidebar_width: 22, mod_dock: ModDock::Hidden, mod_size: 0, mod_name: None };
         let geo = pane_geometry(frame, &cfg, &layout);
-        let height = sidebar_inner_height(&geo, &cfg);
+        let height = sidebar_inner_height(&geo, &App::default());
         let rows = sidebar_rows(&snap, &App::default());
         assert_eq!(rows.len(), 41, "local machine + 20 spaces + 20 terminals");
         let mut app = App::default();
@@ -25208,7 +25652,9 @@ mod tests {
         let out = geo.output.unwrap();
         let (bounds, _) = selection_bounds(&geo, &cfg, &app, &snap, 60, out.y + 2, false);
         assert_eq!(bounds.x, geo.main.x + 1);
-        assert_eq!(bounds.y, out.y + 1);
+        // Merged header (refs #487): output top row is
+        // interior, so selection bounds start there.
+        assert_eq!(bounds.y, out.y);
         let sel = Selection { anchor: (60, out.y + 2), head: (0, 0), bounds: Some(bounds), terminal: false, cross_pane: false };
         let ((sx, sy), _) = sel.ordered();
         assert_eq!((sx, sy), (bounds.x, bounds.y), "clamped up-left to interior");
@@ -26045,7 +26491,12 @@ mod tests {
         assert!(lines[28].contains("! 1 needs you: codex"), "strip: {}", lines[28]);
         assert!(lines[28].contains("Ctrl+j next"), "strip hint: {}", lines[28]);
         assert!(!lines[0].contains("terminals"), "no label tabs: {}", lines[0]);
-        assert!(lines[1].contains('┬'), "sidebar/terminal top junction: {}", lines[1]);
+        // Merged top row (refs #487): no pane header, no
+        // machines title — sidebar tree and pane content
+        // both start on row 1, divider between them.
+        assert!(!text.contains("machines"), "no machines header:\n{text}");
+        assert!(lines[1].contains("\u{25be} local"), "tree at top: {}", lines[1]);
+        assert!(lines[1].contains("(demo output"), "content at top: {}", lines[1]);
         // Borderless bottom edge (#351): no ┴ junction
         // row; the sidebar divider continues into the
         // reclaimed interior row above the status bar.
@@ -26063,7 +26514,7 @@ mod tests {
         // flush to the edge instead.
         assert!(!docked.contains('┤'), "no outer tee:\n{docked}");
         assert!(docked.contains(" inner "), "inner pane title:\n{docked}");
-        assert!(docked.lines().nth(1).unwrap().contains('┬'), "dock top junction:\n{docked}");
+        assert!(docked.lines().nth(1).unwrap().contains("mod:"), "dock header row 1:\n{docked}");
         assert!(!text.contains("││"), "no double verticals:\n{text}");
         assert!(lines[29].starts_with("Sidebar"), "status bar: {}", lines[29]);
         assert!(lines[29].contains("j/k"), "{}", lines[29]); // short hints at 100 with chrome icons (#301)
@@ -26083,11 +26534,13 @@ mod tests {
         // main height. Input directly under the demo output
         // lines, no blank gap (#58).
         assert!(!text.contains("mod:"), "no mod pane by default:\n{text}");
-        assert!(lines[1].contains("claude \u{25cf} working \u{00b7} demo") && lines[1].contains("t1"), "terminal title row 1: {}", lines[1]);
-        // #90: demo title + prompt are labelled no-shell/echo.
-        assert!(!lines[1].contains("typing here"), "no hint phrase in title: {}", lines[1]);
-        assert!(lines[19].contains("not sent anywhere"), "last output: {}", lines[19]);
-        assert!(lines[20].contains("demo$ ls"), "labelled demo prompt under output: {}", lines[20]);
+        // Merged (refs #487): icons in the tab row, pane
+        // content from row 1; demo still labelled in the
+        // tab-row marker + prompt (#90).
+        assert!(lines[0].contains("\u{2691}") && lines[0].contains("\u{25a4}"), "merged icons: {}", lines[0]);
+        assert!(lines[1].contains("(demo output"), "content row 1: {}", lines[1]);
+        assert!(lines[18].contains("not sent anywhere"), "last output: {}", lines[18]);
+        assert!(lines[19].contains("demo$ ls"), "labelled demo prompt under output: {}", lines[19]);
         assert!(!lines[27].contains("$ ls"), "not at pane bottom: {}", lines[27]);
         assert!(!lines[27].contains('┴'), "borderless bottom (#351): {}", lines[27]);
         // Empty input: normal shell PS1 + cursor, no
@@ -26096,8 +26549,8 @@ mod tests {
         let text = draw_text(&cfg, &app);
         let lines: Vec<&str> = text.lines().collect();
         assert!(
-            lines[20].contains("$ ") || lines[20].contains("# "),
-            "PS1 under output: {}", lines[20]
+            lines[19].contains("$ ") || lines[19].contains("# "),
+            "PS1 under output: {}", lines[19]
         );
         assert!(!text.contains("type command"), "no placeholder:\n{text}");
         // Bars off: frame fills the height, no chrome rows.
@@ -26109,7 +26562,10 @@ mod tests {
         let text = draw_text(&cfg, &App::default());
         assert!(!text.contains("╭ main ╮") && !text.contains("Sidebar  Tab"), "{text}");
         // #314: no outer corner at the far-left edge.
-        assert!(text.lines().next().unwrap().starts_with(" machines"), "{text}");
+        // No tab bar: pane header stays, sidebar tree
+        // still starts at the top (refs #487).
+        assert!(text.lines().next().unwrap().contains("\u{25be} local"), "{text}");
+        assert!(text.lines().next().unwrap().contains("t1 claude"), "{text}");
         // Borderless still draws chrome + titles, no pane glyphs.
         let cfg = config::Config {
             border_style: ratatui_shell::BorderStyle::None,
@@ -26117,7 +26573,7 @@ mod tests {
         };
         let text = draw_text(&cfg, &App::default());
         assert!(
-            text.contains("Sidebar") && text.contains("machines\u{00b7}demo"),
+            text.contains("Sidebar") && !text.contains("machines"),
             "{text}"
         );
         assert!(!text.contains('┬') && !text.contains('├'), "{text}");
@@ -26130,17 +26586,17 @@ mod tests {
             ..config::Config::default()
         };
         let text = draw_text(&cfg, &App::default());
-        assert!(
-            !text.contains("machines\u{00b7}demo"),
-            "sidebar hidden:\n{text}"
-        );
         assert!(!text.contains("machines"), "sidebar hidden:\n{text}");
         assert!(
-            text.lines().nth(1).unwrap().starts_with(" t1 claude"),
-            "main pane full width, borderless left edge (#314): {}",
+            text.lines().nth(1).unwrap().starts_with("(demo output"),
+            "main pane full width from row 1, merged header (#487): {}",
             text.lines().nth(1).unwrap()
         );
-        assert!(text.contains("claude") && text.contains("t1"), "{text}");
+        // No sidebar and no pane header: the selected
+        // pane name/id are not stamped anywhere; main tab
+        // and demo content still identify the frame.
+        assert!(text.lines().next().unwrap().contains("lc \u{25cb} demo"), "{text}");
+        assert!(text.contains("hello from t1"), "{text}");
     }
 
     #[test]
@@ -26336,38 +26792,39 @@ mod tests {
             SidebarRow::Machine(0),
             SidebarRow::Space(0),
         ];
-        assert_eq!(pane_at(&geo, &cfg, 5, geo.sidebar.y + 1, &rows),
+        // Tree starts at the sidebar top (refs #487).
+        assert_eq!(pane_at(&geo, &cfg, 5, geo.sidebar.y, &rows, 0),
                    Some((FocusPane::Pane, Some(SidebarHit::Terminal(0)))));
-        assert_eq!(pane_at(&geo, &cfg, 5, geo.sidebar.y + 3, &rows),
+        assert_eq!(pane_at(&geo, &cfg, 5, geo.sidebar.y + 2, &rows, 0),
                    Some((FocusPane::Pane, Some(SidebarHit::Terminal(2)))));
         // #71: machine row click selects the machine, sidebar focus.
         assert_eq!(
-            pane_at(&geo, &cfg, 5, geo.sidebar.y + 4, &rows),
+            pane_at(&geo, &cfg, 5, geo.sidebar.y + 3, &rows, 0),
             Some((FocusPane::Sidebar, Some(SidebarHit::Machine(0))))
         );
         assert_eq!(
-            pane_at(&geo, &cfg, 5, geo.sidebar.y + 9, &rows),
+            pane_at(&geo, &cfg, 5, geo.sidebar.y + 9, &rows, 0),
             Some((FocusPane::Sidebar, None))
         );
         assert_eq!(
-            pane_at(&geo, &cfg, 60, 10, &rows),
+            pane_at(&geo, &cfg, 60, 10, &rows, 0),
             Some((FocusPane::Pane, None))
         );
-        assert_eq!(pane_at(&geo, &cfg, 60, 0, &rows), None, "tab bar");
+        assert_eq!(pane_at(&geo, &cfg, 60, 0, &rows, 0), None, "tab bar");
         // Right dock: dock click focuses Mod, terminal click Pane.
         let layout = LayoutState { sidebar_width: 28, mod_dock: ModDock::Right, mod_size: 32, mod_name: Some("braille-clock".into()) };
         let geo = pane_geometry(frame, &cfg, &layout);
         let out = geo.output.unwrap();
-        assert_eq!(pane_at(&geo, &cfg, out.x + 5, out.y + 2, &rows),
+        assert_eq!(pane_at(&geo, &cfg, out.x + 5, out.y + 2, &rows, 0),
                    Some((FocusPane::Pane, None)));
-        assert_eq!(pane_at(&geo, &cfg, geo.main.x + 5, geo.main.y + 2, &rows),
+        assert_eq!(pane_at(&geo, &cfg, geo.main.x + 5, geo.main.y + 2, &rows, 0),
                    Some((FocusPane::Mod, None)));
         // #59: shared border column focuses the terminal side.
-        assert_eq!(pane_at(&geo, &cfg, out.x, out.y + 2, &rows),
+        assert_eq!(pane_at(&geo, &cfg, out.x, out.y + 2, &rows, 0),
                    Some((FocusPane::Pane, None)), "sidebar/terminal border -> pane");
-        assert_eq!(pane_at(&geo, &cfg, geo.main.x, geo.main.y + 2, &rows),
+        assert_eq!(pane_at(&geo, &cfg, geo.main.x, geo.main.y + 2, &rows, 0),
                    Some((FocusPane::Pane, None)), "dock border -> pane (output first)");
-        assert_eq!(pane_at(&geo, &cfg, 5, out.y + 9, &rows),
+        assert_eq!(pane_at(&geo, &cfg, 5, out.y + 9, &rows, 0),
                    Some((FocusPane::Sidebar, None)), "sidebar body -> sidebar");
     }
 
@@ -27422,10 +27879,11 @@ mod tests {
         let labels = tab_labels(&app);
         assert_eq!(display_width(&labels[0]), 14); // ╭ 1 你好世界 ╮
         let regions = tab_regions(100, &app, 10);
-        assert_eq!(regions[0], (3, 17, 0), "CJK tab spans its cells");
-        assert_eq!(regions[1].0, 18, "next tab after one gap");
-        assert_eq!(tab_at(100, &app, 10, 16), Some(0));
-        assert_eq!(tab_at(100, &app, 10, 18), Some(1));
+        // Left tabs start after `>_ + ` (refs #487).
+        assert_eq!(regions[0], (5, 19, 0), "CJK tab spans its cells");
+        assert_eq!(regions[1].0, 20, "next tab after one gap");
+        assert_eq!(tab_at(100, &app, 10, 18), Some(0));
+        assert_eq!(tab_at(100, &app, 10, 20), Some(1));
     }
 
     #[test]
@@ -27627,15 +28085,16 @@ mod tests {
             // Needs-you strip reserved above status (#398).
             let strip = &lines[lines.len() - 2];
             assert!(strip.contains("needs you: codex"), "{width} strip: {strip}");
-            // Pane-header chrome (#301): both splits direct,
-            // maximize full-only, close flush right.
-            if width >= 80 {
-                assert!(lines[1].trim_end().ends_with("|\u{2500}-\u{2500}\u{2197}\u{2500}\u{00d7}"),
-                    "{width} pane icons: {}", lines[1]);
-            } else {
-                assert!(lines[1].trim_end().ends_with("|\u{2500}-\u{2500}\u{00d7}"),
-                    "{width} compact pane icons: {}", lines[1]);
-            }
+            // Merged top row (refs #487): pane icons in
+            // the tab row at every width incl. 60 (flag
+            // hidden while sidebar-focused, slot kept);
+            // pane content + sidebar tree start row 1.
+            assert!(top.contains("\u{25a4} | - \u{2197} \u{00d7}"),
+                "{width} merged icons: {top}");
+            assert!(lines[1].contains("\u{25be} local"),
+                "{width} tree at top: {}", lines[1]);
+            assert!(lines[1].contains("(demo output"),
+                "{width} content at top: {}", lines[1]);
             let all = lines.join("\n");
             assert!(!all.contains("[working]") && !all.contains("[blocked]"), "{width}:\n{all}");
             assert!(all.contains("claude"), "{width} name visible:\n{all}");
@@ -27648,11 +28107,8 @@ mod tests {
                 !all.contains("Enter new · y copy"),
                 "{width} no actions row:\n{all}"
             );
-            // Title ellipsized inside its budget, border intact.
-            assert!(lines[1].contains("claude ● working · demo") && lines[1].contains("t1"), "{width} title: {}", lines[1]);
             // #314: far-left/far-right outer edges borderless
             // (top/bottom lines flush), internal divider intact.
-            assert!(lines[1].trim_end().ends_with('×'), "{width} close flush right: {}", lines[1]);
             for line in &lines[1..lines.len() - 1] {
                 let first = line.chars().next().unwrap();
                 let last = line.chars().last().unwrap();
@@ -27689,7 +28145,8 @@ mod tests {
         let lines = frame(&ascii, 80);
         let all = lines.join("\n");
         assert!(lines[0].contains("o demo"), "ascii marker: {}", lines[0]);
-        assert!(all.contains("claude * working · demo") && all.contains("t1"), "ascii title:\n{all}");
+        assert!(lines[0].contains("S | - ^ x"), "ascii merged icons: {}", lines[0]);
+        assert!(all.contains("t1"), "ascii pill:\n{all}");
         assert!(all.contains("* claude"), "ascii sidebar:\n{all}");
         assert!(!all.contains('●') && !all.contains('○'), "no unicode symbols:\n{all}");
         // Geometry identical across icon sets (hue/shape only).
@@ -27759,21 +28216,21 @@ mod tests {
         let row_text = |buf: &ratatui::buffer::Buffer, y: u16| -> String {
             (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
         };
-        // Hierarchy rows (refs #349): local machine
-        // (row 2), herdr-rtui space (row 3), scratch (row 6).
-        assert!(row_text(&buf, 2).contains("\u{25be} local"), "{}", row_text(&buf, 2));
-        assert!(row_text(&buf, 3).contains("herdr-rtui"), "{}", row_text(&buf, 3));
-        assert!(row_text(&buf, 6).contains("scratch"), "{}", row_text(&buf, 6));
+        // Hierarchy rows (refs #349/#487): local machine
+        // (row 1), herdr-rtui space (row 2), scratch (row 5).
+        assert!(row_text(&buf, 1).contains("\u{25be} local"), "{}", row_text(&buf, 1));
+        assert!(row_text(&buf, 2).contains("herdr-rtui"), "{}", row_text(&buf, 2));
+        assert!(row_text(&buf, 5).contains("scratch"), "{}", row_text(&buf, 5));
         // Expanded rows carry no count (audit 6).
-        assert!(!row_text(&buf, 2).contains("(3)"), "{}", row_text(&buf, 2));
-        assert!(!row_text(&buf, 3).contains("(2)"), "{}", row_text(&buf, 3));
+        assert!(!row_text(&buf, 1).contains("(3)"), "{}", row_text(&buf, 1));
+        assert!(!row_text(&buf, 2).contains("(2)"), "{}", row_text(&buf, 2));
         let fg_at = |buf: &ratatui::buffer::Buffer, y: u16, needle: &str| {
             let row = row_text(buf, y);
             let x = row.find(needle).unwrap() as u16;
             buf[(x, y)].fg
         };
-        let c1 = fg_at(&buf, 3, "herdr-rtui");
-        let c2 = fg_at(&buf, 6, "scratch");
+        let c1 = fg_at(&buf, 2, "herdr-rtui");
+        let c2 = fg_at(&buf, 5, "scratch");
         assert_ne!(c1, c2, "different spaces, different base colors");
         assert_eq!(
             c1,
@@ -27783,11 +28240,11 @@ mod tests {
         // (the line's one icon, after the 2-cell indent)
         // takes the aggregate blocked color, not identity.
         assert_eq!(
-            fg_at(&buf, 2, "local"),
+            fg_at(&buf, 1, "local"),
             color(&machine_color_hex("local", &cfg).unwrap())
         );
-        assert_eq!(buf[(2, 3)].symbol(), "\u{25be}");
-        assert_eq!(Some(buf[(2, 3)].fg), status_style(StatusKind::Blocked, &cfg).fg);
+        assert_eq!(buf[(2, 2)].symbol(), "\u{25be}");
+        assert_eq!(Some(buf[(2, 2)].fg), status_style(StatusKind::Blocked, &cfg).fg);
         let off = config::Config { space_color: false, ..cfg.clone() };
         let buf_off = frame(&off);
         for y in 0..24 {
