@@ -85,8 +85,15 @@ mouse-clickable chrome symbols in accent colour, no brackets
 status-bar only `≡` menu / `◀` sidebar as 3-cell touch targets
 (help/refresh/mod picker live in the `≡` menu, keyboard unchanged), CM opens the menu; a mod can set its own status-bar
 badge icon with `setBadge(text)` (semantic colour, click focuses
-the mod, hover names mod + hotkey); hover names the action +
-shortcut, quit is menu-only, `"click_bar": "compact"|"off"` or
+the mod, hover names mod + hotkey); chrome icons rest dim and
+hover X-style — vivid colour (close `×` red on hover only), halo
+into the padding cells, heavier glyph (`×`→`✕`, `|`→`┃`, `-`→`━`,
+`+`→`✚`, `≡`→`☰`), press brighter, disabled dim with the reason —
+lift+ring on hover and one ripple ring on click (stepped, no bounce; `"motion": false` stills it), and after a short dwell a floating tooltip next to the icon shows
+it at ~3x over `label · shortcut` (real pixels in kitty terminals
+via the mod-graphics path, heavier-glyph + halo fallback
+elsewhere, overlay only, layout never shifts; the status-bar hint
+shows until the tooltip takes over, never both), quit is menu-only, `"click_bar": "compact"|"off"` or
 `--click-bar` trims/removes them, compact is automatic under
 80 columns; report issue lives in the `≡` menu plus
 `--report-issue` diagnostics + prefilled issue URL, no mod
