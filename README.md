@@ -98,7 +98,9 @@ into the padding cells, heavier glyph (`×`→`✕`, `|`→`┃`, `-`→`━`,
 lift+ring on hover and one ripple ring on click (stepped, no bounce; `"motion": false` stills it), and after a short dwell a floating tooltip next to the icon shows
 it at ~3x over `label · shortcut` (real pixels in kitty terminals
 via the mod-graphics path, heavier-glyph + halo fallback
-elsewhere, overlay only, layout never shifts; the status-bar hint
+elsewhere, overlay only, layout never shifts, stable under a
+1-cell drift — wider hover zone (click stays 1 cell), the tooltip
+box itself hoverable, a short grace before it goes; the status-bar hint
 shows until the tooltip takes over, never both), quit is menu-only, `"click_bar": "compact"|"off"` or
 `--click-bar` trims/removes them, compact is automatic under
 80 columns; report issue lives in the `≡` menu plus

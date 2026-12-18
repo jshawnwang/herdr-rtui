@@ -4602,7 +4602,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn motion_config_default_off_and_fallback() {
         // refs #450
         assert!(Config::default().motion);
