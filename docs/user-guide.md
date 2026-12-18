@@ -945,8 +945,11 @@ remap via `prefix` / `hotkeys` in settings.json instead.
 Share one pane with one guest, enforced in hc (fork), not by
 hiding UI: `≡` menu → **share pane** — mode `view|pointer`,
 ttl `15m|1h|8h` (default 1h), route `local|LAN`, guest
-label. The invite + QR are shown once (`c` copies; the invite
-is a secret, send it privately). The pane header shows
+label. The result dialog shows the QR and the full invite
+link text side by side (wrapped, never truncated; stacked
+link-first on narrow terminals, `j`/`k`/wheel scrolls),
+shown once — `c` or click copies the exact invite; it is
+a secret, send it privately. The pane header shows
 `↗ guest·mode·remaining`; `≡` → **shares (n)** lists live
 shares (`x` revoke — guests cut at once, `e` extend 1h
 before expiry, `p` host-pointer opt-in, default off;
