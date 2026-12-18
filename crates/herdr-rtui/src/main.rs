@@ -23,10 +23,14 @@
 //! are ticked every loop iteration; the event-poll timeout
 //! shrinks to the next timer deadline so they fire on time
 //! without blocking input. Live updates: when hc answers, a
-//! Auto-launch (issue #33): on TUI startup, if no hc socket
-//! answers, rtui runs `hc run --bg --name shell $SHELL` once
-//! (config `auto_launch_hc`, default on; `--no-auto-launch`
-//! disables) and retries the socket. `--demo`, `--check`, and
+//! Auto-launch (issue #33, refs #478): on TUI startup, if no
+//! hc socket answers, rtui runs `hc server start` once,
+//! polls the socket, opens the TUI with a `starting shell…`
+//! pane, and creates the first shell asynchronously — a
+//! slow shell rc is never killed at a deadline (config
+//! `auto_launch_hc`, default on; `--no-auto-launch`
+//! disables). Existing live terminals attach as-is, no
+//! extra shell. `--demo`, `--check`, and
 //! `--snapshot` never launch; `--debug` traces discovery and
 //! reproduces auto-launch with captured output, no TTY;
 //! refresh/reconnect never
@@ -103,7 +107,8 @@ fn usage() -> &'static str {
     r#"herdr-rtui — Ratatui client for herdr-core (hc)
 Character cells only: no GPU, works over SSH. Connects to an
 hc socket; if none answers at TUI startup it auto-launches hc
-once (hc run --bg --name shell $SHELL) and retries. If no
+once (hc server start, then the first shell asynchronously
+behind a starting-shell pane — slow shell startup is OK). If no
 live hc is reachable it notifies with the reason + remedy
 and asks before demo preview (#123); --demo is explicit
 preview. --demo/--check/--snapshot never
@@ -570,9 +575,11 @@ impl Args {
         )
     }
     /// TUI snapshot: auto-launches hc once per process when no
-    /// socket answers (issue #33). `attempted` is owned by
-    /// run_tui so refresh/reconnect cannot spawn repeatedly.
-    fn snapshot_auto(&self, attempted: &mut bool) -> hc::Snapshot {
+    /// socket answers (issue #33, refs #478: server start
+    /// first, first shell async behind a placeholder).
+    /// `attempted` is owned by run_tui so refresh/reconnect
+    /// cannot spawn repeatedly.
+    fn snapshot_auto(&self, attempted: &mut bool) -> (hc::Snapshot, Option<hc::FirstShell>) {
         hc::snapshot_with_auto_launch(
             self.demo,
             self.cfg.socket.as_deref(),
@@ -917,6 +924,22 @@ impl PaneTree {
             PaneTree::Leaf(a) => a == address,
             PaneTree::Row(children) | PaneTree::Column(children) => {
                 children.iter().any(|(_, c)| c.contains(address))
+            }
+        }
+    }
+    /// Rename a leaf in place (refs #478: placeholder pane
+    /// becomes the real terminal without moving in the tree).
+    fn replace(&mut self, old: &str, new: &str) {
+        match self {
+            PaneTree::Leaf(a) => {
+                if a == old {
+                    *a = new.to_string();
+                }
+            }
+            PaneTree::Row(children) | PaneTree::Column(children) => {
+                for (_, c) in children {
+                    c.replace(old, new);
+                }
             }
         }
     }
@@ -2787,6 +2810,9 @@ impl App {
         };
         if t.address.is_empty() {
             return "pin: pane has no address".into();
+        }
+        if hc::is_pending_address(&t.address) {
+            return "pin: shell still starting \u{2014} pin it once it is ready".into();
         }
         if let Some(i) = self.tabs.iter().position(|tab| {
             tab.pin
@@ -4831,7 +4857,7 @@ fn refresh_output(snap: &mut hc::Snapshot, selected: usize) -> bool {
     let Some(term) = snap.terminals.get(selected) else {
         return false;
     };
-    if term.address.is_empty() {
+    if term.address.is_empty() || hc::is_pending_address(&term.address) {
         return false;
     }
     let address = term.address.clone();
@@ -5241,50 +5267,94 @@ fn check(args: &Args) -> Result<(), String> {
         let _ = writeln!(out, "next steps for a real terminal (not demo):");
         let mut step = 1;
         if args.demo {
-            let _ = writeln!(out, "  {step}. You passed --demo; re-run without it: herdr-rtui --check");
+            let _ = writeln!(
+                out,
+                "  {step}. You passed --demo; re-run without it: herdr-rtui --check"
+            );
             step += 1;
         }
         if hc_binary.is_none() {
             // #90: running the TUI again cannot fix a missing
             // hc binary — say that first, not last.
-            let _ = writeln!(out, "  {step}. Download hc (herdr-core): {}", hc::HC_DOWNLOAD_URL);
+            let _ = writeln!(
+                out,
+                "  {step}. Download hc (herdr-core): {}",
+                hc::HC_DOWNLOAD_URL
+            );
             let _ = writeln!(out, "     (release manifest: {})", hc::HC_MANIFEST_URL);
-            let _ = writeln!(out, "     Put `hc` on PATH, beside herdr-rtui, or in ~/.local/bin,");
-            let _ = writeln!(out, "     or set \"hc_path\": \"/path/to/hc\" in settings.json");
-            let _ = writeln!(out, "     (or $HC_BIN, or --hc-path <path>). Without hc there");
-            let _ = writeln!(out, "     is no real shell: the TUI can only show demo data.");
+            let _ = writeln!(
+                out,
+                "     Put `hc` on PATH, beside herdr-rtui, or in ~/.local/bin,"
+            );
+            let _ = writeln!(
+                out,
+                "     or set \"hc_path\": \"/path/to/hc\" in settings.json"
+            );
+            let _ = writeln!(
+                out,
+                "     (or $HC_BIN, or --hc-path <path>). Without hc there"
+            );
+            let _ = writeln!(
+                out,
+                "     is no real shell: the TUI can only show demo data."
+            );
             step += 1;
         }
         let _ = writeln!(out, "  {step}. Just run the TUI: herdr-rtui");
         if args.cfg.auto_launch_hc {
-            let _ = writeln!(out, "     Auto-launch runs 'hc run --bg --name shell $SHELL' once");
-            let _ = writeln!(out, "     if no socket answers, then connects to the real terminal.");
+            let _ = writeln!(
+                out,
+                "     Auto-launch runs 'hc server start' once if no socket"
+            );
+            let _ = writeln!(
+                out,
+                "     answers, then creates the first shell asynchronously"
+            );
+            let _ = writeln!(out, "     (starting-shell pane; slow shell startup is OK).");
         } else {
-            let _ = writeln!(out, "     Auto-launch is disabled (auto_launch_hc/--no-auto-launch);");
+            let _ = writeln!(
+                out,
+                "     Auto-launch is disabled (auto_launch_hc/--no-auto-launch);"
+            );
             let _ = writeln!(out, "     remove that, or start hc yourself (next step).");
         }
         step += 1;
         let _ = writeln!(out, "  {step}. Check/start the core manually:");
         let _ = writeln!(out, "       hc server status");
+        let _ = writeln!(out, "       hc server start");
         let _ = writeln!(out, "       hc run --bg --name shell sh");
         let _ = writeln!(out, "       hc ls");
         step += 1;
         let _ = writeln!(out, "  {step}. Socket elsewhere? Point rtui at it:");
-        let _ = writeln!(out, "       HC_SOCKET=/path/to/herdr-core/default.sock herdr-rtui --check");
-        let _ = writeln!(out, "     (or --socket <path>, or --session <name> if the session differs)");
+        let _ = writeln!(
+            out,
+            "       HC_SOCKET=/path/to/herdr-core/default.sock herdr-rtui --check"
+        );
+        let _ = writeln!(
+            out,
+            "     (or --socket <path>, or --session <name> if the session differs)"
+        );
         step += 1;
-        let _ = writeln!(out, "  {step}. When --check says 'hc connected', run: herdr-rtui");
-        let _ = writeln!(out, "     Start in Pane; prefix+Tab/hjkl focus, prefix+Esc back, prefix+q quits.");
+        let _ = writeln!(
+            out,
+            "  {step}. When --check says 'hc connected', run: herdr-rtui"
+        );
+        let _ = writeln!(
+            out,
+            "     Start in Pane; prefix+Tab/hjkl focus, prefix+Esc back, prefix+q quits."
+        );
     }
     {
         let data = herdr_data(&snap, &app, &args);
-        let _ = writeln!(out, 
+        let _ = writeln!(
+            out,
             "workdir: {} ({})",
             data.workdir.as_deref().unwrap_or("demo-workspace"),
             data.workdir_source
         );
     }
-    let _ = writeln!(out, 
+    let _ = writeln!(
+        out,
         "events: {}",
         if snap.live {
             "events.subscribe held by the TUI (not in --check)"
@@ -6216,6 +6286,152 @@ fn spawn_failed(what: &str, machine: Option<&str>, err: &str) -> String {
     }
 }
 
+/// One async terminal spawn in flight (refs #478): the
+/// placeholder pane is already placed (tab/split/selection);
+/// when the spawn lands the placeholder swaps for the real
+/// terminal, on failure it stays as a failed pane naming
+/// the reason. `rx: None` = spawn command finished ok,
+/// terminal not listed yet (poll refresh).
+struct PendingSpawn {
+    placeholder: String,
+    name: String,
+    before: Vec<String>,
+    rx: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
+    what: String,
+    machine: Option<String>,
+    started: std::time::Instant,
+    last_poll: std::time::Instant,
+}
+
+/// Candidate real terminal for a finished spawn: not a
+/// placeholder, not listed before the spawn, not already
+/// claimed by another pending spawn's swap. Prefer the
+/// spawn's name as a label word.
+fn pending_candidate(
+    snap: &hc::Snapshot,
+    pending: &PendingSpawn,
+    claimed: &[String],
+) -> Option<String> {
+    let fresh = |t: &hc::Entry| {
+        !hc::is_pending_address(&t.address)
+            && !pending.before.contains(&t.address)
+            && !claimed.contains(&t.address)
+    };
+    snap.terminals
+        .iter()
+        .find(|t| fresh(t) && t.label.split_whitespace().any(|w| w == pending.name))
+        .or_else(|| snap.terminals.iter().find(|t| fresh(t)))
+        .map(|t| t.address.clone())
+}
+
+/// Swap a placeholder pane for its real terminal everywhere
+/// the placeholder identity lives: split trees (active +
+/// saved tabs), tab selection, input drafts/owner (a draft
+/// typed while starting survives), pin address. Selection
+/// follows only if the placeholder was selected — a pane
+/// the user closed or left never yanks focus back.
+/// Returns the placeholder's (space_id, space) so the
+/// caller can apply a rename-during-starting to the real
+/// terminal.
+fn swap_placeholder(
+    app: &mut App,
+    snap: &mut hc::Snapshot,
+    placeholder: &str,
+    real: &str,
+) -> (Option<String>, Option<String>) {
+    let selected_addr = snap.terminals.get(app.selected).map(|t| t.address.clone());
+    let mut identity = (None, None);
+    if let Some(pos) = snap.terminals.iter().position(|t| t.address == placeholder) {
+        let entry = snap.terminals.remove(pos);
+        identity = (entry.space_id, entry.space);
+    }
+    if let Some(tree) = &mut app.split {
+        tree.replace(placeholder, real);
+    }
+    if app.input_owner.as_deref() == Some(placeholder) {
+        app.input_owner = Some(real.to_string());
+    }
+    if let Some(draft) = app.input_drafts.remove(placeholder) {
+        app.input_drafts.insert(real.to_string(), draft);
+    }
+    if app.seen_selected.as_deref() == Some(placeholder) {
+        app.seen_selected = Some(real.to_string());
+    }
+    for tab in &mut app.tabs {
+        if let Some(tree) = &mut tab.split {
+            tree.replace(placeholder, real);
+        }
+        if tab.selected_address.as_deref() == Some(placeholder) {
+            tab.selected_address = Some(real.to_string());
+        }
+        if tab.input_owner.as_deref() == Some(placeholder) {
+            tab.input_owner = Some(real.to_string());
+        }
+        if let Some(draft) = tab.input_drafts.remove(placeholder) {
+            tab.input_drafts.insert(real.to_string(), draft);
+        }
+        if let Some(pin) = &mut tab.pin {
+            if pin.address == placeholder {
+                pin.address = real.to_string();
+            }
+        }
+    }
+    let target = match selected_addr.as_deref() {
+        Some(a) if a == placeholder => Some(real.to_string()),
+        other => other.map(str::to_string),
+    };
+    if let Some(addr) = target {
+        if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
+            app.selected = i;
+        }
+    }
+    app.clamp(snap.terminals.len());
+    identity
+}
+
+/// Turn a placeholder into a failed pane (refs #478): the
+/// reason in the pane and status, never fake success. The
+/// entry is preserved across refresh so it can be read,
+/// retried from (prefix+c), or closed.
+fn fail_placeholder(
+    snap: &mut hc::Snapshot,
+    pending: &PendingSpawn,
+    err: &str,
+    prefix: &str,
+) -> String {
+    if let Some(t) = snap
+        .terminals
+        .iter_mut()
+        .find(|t| t.address == pending.placeholder)
+    {
+        t.detail = "failed".into();
+        t.status = Some("failed".into());
+        // Wrap the reason: pane lines truncate, and the
+        // reason (often after a long binary path) must
+        // stay visible, not fall off the right edge.
+        let mut output = vec!["starting shell failed:".to_string()];
+        let mut line = String::new();
+        for word in err.split_whitespace() {
+            if !line.is_empty() && line.len() + 1 + word.len() > 64 {
+                output.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+        }
+        if !line.is_empty() {
+            output.push(line);
+        }
+        output.push(String::new());
+        output.push(format!(
+            "{prefix} c tries a new shell; {prefix} x closes this pane."
+        ));
+        t.output = output;
+    }
+    spawn_failed(&pending.what, pending.machine.as_deref(), err)
+}
+
 fn is_local_machine_name(raw: &str) -> bool {
     matches!(raw, "local" | "this machine" | "this")
 }
@@ -6331,16 +6547,30 @@ fn apply_space_labels(
         return Ok(());
     }
     if snap.live {
+        // Placeholder panes (refs #478) have no hc terminal
+        // yet: remember the identity locally; it is applied
+        // to the real terminal when the spawn lands.
+        for t in snap.terminals.iter_mut() {
+            if hc::is_pending_address(&t.address) && addresses.contains(&t.address) {
+                t.space_id = Some(instance.to_string());
+                t.space = Some(name.to_string());
+            }
+        }
+        let real: Vec<String> = addresses
+            .iter()
+            .filter(|a| !hc::is_pending_address(a))
+            .cloned()
+            .collect();
+        if real.is_empty() {
+            return Ok(());
+        }
         hc::label_terminals(
             cfg.hc_path.as_deref(),
             cfg.core.as_deref(),
             cfg.socket.as_deref(),
             cfg.session.as_deref(),
-            addresses,
-            &[
-                (hc::SPACE_ID_LABEL, instance),
-                (hc::SPACE_NAME_LABEL, name),
-            ],
+            &real,
+            &[(hc::SPACE_ID_LABEL, instance), (hc::SPACE_NAME_LABEL, name)],
         )
     } else {
         for t in snap.terminals.iter_mut() {
@@ -7707,8 +7937,13 @@ fn dispatch_program_keys(
     if !snap.live {
         return format!("{} not delivered (demo)", keys.join("+"));
     }
-    let (Some(socket), Some(address)) = (snap.socket.clone(), app.selected_address(snap))
-    else {
+    if app
+        .selected_address(snap)
+        .is_some_and(|a| hc::is_pending_address(&a))
+    {
+        return format!("{} not delivered (starting shell\u{2026})", keys.join("+"));
+    }
+    let (Some(socket), Some(address)) = (snap.socket.clone(), app.selected_address(snap)) else {
         return format!("{} not delivered (no hc socket)", keys.join("+"));
     };
     let label = keys.join("+");
@@ -9984,10 +10219,24 @@ fn menu_items(
             ChromeKind::RenameSpace,
             true,
         ),
-        ("split beside".into(), beside_hint, ChromeKind::SplitBeside(sel), beside_ok),
-        ("split below".into(), below_hint, ChromeKind::SplitBelow(sel), below_ok),
         (
-            if app.zoom.is_some() { "unmaximize pane".into() } else { "maximize pane".into() },
+            "split beside".into(),
+            beside_hint,
+            ChromeKind::SplitBeside(sel),
+            beside_ok,
+        ),
+        (
+            "split below".into(),
+            below_hint,
+            ChromeKind::SplitBelow(sel),
+            below_ok,
+        ),
+        (
+            if app.zoom.is_some() {
+                "unmaximize pane".into()
+            } else {
+                "maximize pane".into()
+            },
             format!("{prefix} z"),
             ChromeKind::ZoomPane(sel),
             true,
@@ -10224,20 +10473,27 @@ fn sharing_rpc(
 /// Create the share from the dialog; on success the dialog
 /// becomes the one-time invite + QR view.
 fn sharing_create(app: &mut App, snap: &hc::Snapshot) -> String {
-    let Some(sharing::Dialog::Create { terminal, mode, ttl_secs, lan, label, .. }) =
-        app.sharing.dialog.clone()
+    let Some(sharing::Dialog::Create {
+        terminal,
+        mode,
+        ttl_secs,
+        lan,
+        label,
+        ..
+    }) = app.sharing.dialog.clone()
     else {
         return "share: no dialog".into();
     };
+    if hc::is_pending_address(&terminal) {
+        return "share: shell still starting \u{2014} share it once it is ready".into();
+    }
     let params = serde_json::json!({
         "terminal": terminal, "mode": mode, "ttl_seconds": ttl_secs,
         "label": label, "lan": lan,
     });
     match sharing_rpc(snap, "share.create", params) {
         Ok(result) => {
-            let share = result
-                .get("share")
-                .and_then(sharing::ShareInfo::from_json);
+            let share = result.get("share").and_then(sharing::ShareInfo::from_json);
             let token = result
                 .get("token")
                 .and_then(serde_json::Value::as_str)
@@ -10750,13 +11006,11 @@ fn help_group(
     combined_what: &str,
     entries: &[HelpEntry],
 ) -> Vec<[String; 2]> {
-    let effective: Vec<String> =
-        entries.iter().map(|e| effective_what(cfg, mod_bindings, e)).collect();
-    if entries
+    let effective: Vec<String> = entries
         .iter()
-        .zip(&effective)
-        .all(|(e, w)| w == e.what)
-    {
+        .map(|e| effective_what(cfg, mod_bindings, e))
+        .collect();
+    if entries.iter().zip(&effective).all(|(e, w)| w == e.what) {
         return vec![[combined_key.into(), combined_what.into()]];
     }
     entries
@@ -13372,7 +13626,26 @@ fn confirm_demo_or_quit(args: &Args, snap: &hc::Snapshot) -> Result<bool, String
 fn run_tui(mut args: Args) -> Result<(), String> {
     // Auto-launch hc at most once per process (issue #33).
     let mut auto_launch_attempted = false;
-    let mut snap = args.snapshot_auto(&mut auto_launch_attempted);
+    let (mut snap, first_shell) = args.snapshot_auto(&mut auto_launch_attempted);
+    // Async terminal spawns in flight (refs #478).
+    let mut pending_spawns: Vec<PendingSpawn> = Vec::new();
+    if let Some(first) = first_shell {
+        pending_spawns.push(PendingSpawn {
+            placeholder: first.placeholder,
+            name: first.name,
+            before: snap
+                .terminals
+                .iter()
+                .filter(|t| !hc::is_pending_address(&t.address))
+                .map(|t| t.address.clone())
+                .collect(),
+            rx: Some(first.rx),
+            what: "starting shell".into(),
+            machine: None,
+            started: std::time::Instant::now(),
+            last_poll: std::time::Instant::now(),
+        });
+    }
     // #123: notify + explicit demo choice, never silent demo.
     if !confirm_demo_or_quit(&args, &snap)? {
         return Ok(());
@@ -13480,13 +13753,15 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     // Config errors (invalid prefix, trap attempts, bad
     // start_*) surface in the status bar at startup, not
     // only in --check (#163 PR2).
-    let mut last_action: Option<String> = overlay_notice.or_else(|| {
-        args.cfg
-            .report
-            .errors
-            .first()
-            .map(|e| format!("config error: {e}"))
-    });
+    let mut last_action: Option<String> = overlay_notice
+        .or_else(|| {
+            args.cfg
+                .report
+                .errors
+                .first()
+                .map(|e| format!("config error: {e}"))
+        })
+        .or_else(|| (!pending_spawns.is_empty()).then(|| "starting shell\u{2026}".to_string()));
     // terminal.send results arrive here (sent off-thread: hc may
     // wait seconds for a draft/quiet period before delivering).
     let (send_tx, send_rx) = std::sync::mpsc::channel::<String>();
@@ -13653,20 +13928,37 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         .cloned()
                         .collect()
                 };
+                // Placeholder panes (refs #478: starting or
+                // failed) exist only locally until the real
+                // terminal lists: keep them across refresh,
+                // live or demo.
+                let pending_extra: Vec<hc::Entry> = snap
+                    .terminals
+                    .iter()
+                    .filter(|t| hc::is_pending_address(&t.address))
+                    .cloned()
+                    .collect();
                 // Preserve the selected terminal across the
                 // re-snapshot even on an unavailable pin tab,
                 // where selected_address() is None (no typing
                 // target): the fallback index must not drift
                 // to another pane on reorder (refs #402).
-                let selected_address = app.selected_address(&snap).or_else(|| {
-                    snap.terminals.get(app.selected).map(|t| t.address.clone())
-                });
-                snap = args.snapshot_auto(&mut auto_launch_attempted);
+                let selected_address = app
+                    .selected_address(&snap)
+                    .or_else(|| snap.terminals.get(app.selected).map(|t| t.address.clone()));
+                // Refresh never starts a first shell: the
+                // attempt was spent at startup, so this is
+                // always None; discard defensively.
+                let (fresh, _first) = args.snapshot_auto(&mut auto_launch_attempted);
+                snap = fresh;
+                for extra in pending_extra {
+                    if !snap.terminals.iter().any(|t| t.address == extra.address) {
+                        snap.terminals.push(extra);
+                    }
+                }
                 if !snap.live {
                     for (address, space, space_id) in demo_space {
-                        if let Some(t) =
-                            snap.terminals.iter_mut().find(|t| t.address == address)
-                        {
+                        if let Some(t) = snap.terminals.iter_mut().find(|t| t.address == address) {
                             t.space = space;
                             t.space_id = space_id;
                         }
@@ -13968,6 +14260,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 xwindow::parse_xid(&window_id),
                                 app.selected_address(&snap),
                             ) {
+                                (_, _, Some(address))
+                                    if hc::is_pending_address(&address) =>
+                                {
+                                    msgs.push(
+                                        "x-window: shell still starting \u{2014} capture once it is ready".into(),
+                                    );
+                                }
                                 (true, Some(xid), Some(address)) => {
                                     msgs.push(xwin.start(xid, address));
                                 }
@@ -14373,8 +14672,146 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 picker.error = Some(e.clone());
                                 picker.notice = None;
                             }
-                            last_action =
-                                Some(format!("mod switch failed: {e}"));
+                            last_action = Some(format!("mod switch failed: {e}"));
+                        }
+                    }
+                }
+            }};
+        }
+        // Async spawn completion (refs #478): poll receivers
+        // each loop turn; a finished spawn refreshes once,
+        // then swaps its placeholder for the real terminal
+        // (or fails the pane with the reason). Awaiting-listing
+        // spawns re-poll refresh ~2/s. Never blocks.
+        macro_rules! poll_pending_spawns {
+            () => {{
+                if !pending_spawns.is_empty() {
+                    let mut claimed: Vec<String> = Vec::new();
+                    let mut i = 0;
+                    while i < pending_spawns.len() {
+                        enum Poll {
+                            Waiting,
+                            Listed,
+                            Failed(String),
+                        }
+                        let poll = {
+                            let pending = &mut pending_spawns[i];
+                            // Elapsed line in the pane while
+                            // starting (whole seconds).
+                            let secs = pending.started.elapsed().as_secs();
+                            if secs >= 2 {
+                                if let Some(t) = snap.terminals.iter_mut().find(|t| {
+                                    t.address == pending.placeholder
+                                        && t.status.as_deref() == Some("starting")
+                                }) {
+                                    let line = format!("starting shell\u{2026} ({secs}s)");
+                                    if t.output.first() != Some(&line) {
+                                        if t.output.is_empty() {
+                                            t.output.push(line);
+                                        } else {
+                                            t.output[0] = line;
+                                        }
+                                    }
+                                }
+                            }
+                            match &pending.rx {
+                                Some(rx) => match rx.try_recv() {
+                                    Ok(Ok(())) => Poll::Listed,
+                                    Ok(Err(e)) => Poll::Failed(e),
+                                    Err(std::sync::mpsc::TryRecvError::Empty) => Poll::Waiting,
+                                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                        Poll::Failed("spawn thread ended without a result".into())
+                                    }
+                                },
+                                None => {
+                                    if pending.last_poll.elapsed() >= Duration::from_millis(500) {
+                                        Poll::Listed
+                                    } else {
+                                        Poll::Waiting
+                                    }
+                                }
+                            }
+                        };
+                        match poll {
+                            Poll::Waiting => i += 1,
+                            Poll::Listed | Poll::Failed(_) => {
+                                refresh_all!();
+                                let candidate =
+                                    pending_candidate(&snap, &pending_spawns[i], &claimed);
+                                match (poll, candidate) {
+                                    (_, Some(real)) => {
+                                        claimed.push(real.clone());
+                                        let pending = pending_spawns.remove(i);
+                                        let (space_id, space_name) = swap_placeholder(
+                                            &mut app,
+                                            &mut snap,
+                                            &pending.placeholder,
+                                            &real,
+                                        );
+                                        // Rename/adopt during
+                                        // starting: apply the
+                                        // placeholder identity
+                                        // if the real terminal
+                                        // does not carry it.
+                                        let mut label_note = String::new();
+                                        if let (Some(id), Some(name)) = (&space_id, &space_name) {
+                                            let carries = snap
+                                                .terminals
+                                                .iter()
+                                                .find(|t| t.address == real)
+                                                .is_some_and(|t| {
+                                                    t.space_id.as_ref() == Some(id)
+                                                        && t.space.as_ref() == Some(name)
+                                                });
+                                            if !carries {
+                                                if let Err(e) = apply_space_labels(
+                                                    &args.cfg,
+                                                    &mut snap,
+                                                    std::slice::from_ref(&real),
+                                                    id,
+                                                    name,
+                                                ) {
+                                                    label_note =
+                                                        format!(" \u{b7} space label failed: {e}");
+                                                } else {
+                                                    refresh_all!();
+                                                }
+                                            }
+                                        }
+                                        let label = snap
+                                            .terminals
+                                            .iter()
+                                            .find(|t| t.address == real)
+                                            .map(|t| t.label.clone())
+                                            .unwrap_or_else(|| real.clone());
+                                        last_action = Some(format!(
+                                            "{} ready: {label}{label_note}",
+                                            pending.what
+                                        ));
+                                        refresh_output(&mut snap, app.selected);
+                                        refresh_split_output(&mut snap, &app);
+                                        watcher.set_data(herdr_data(&snap, &app, &args));
+                                    }
+                                    (Poll::Listed, None) => {
+                                        // Spawn ok, not listed
+                                        // yet: keep polling.
+                                        pending_spawns[i].rx = None;
+                                        pending_spawns[i].last_poll = std::time::Instant::now();
+                                        i += 1;
+                                    }
+                                    (Poll::Failed(e), None) => {
+                                        let pending = pending_spawns.remove(i);
+                                        last_action = Some(fail_placeholder(
+                                            &mut snap,
+                                            &pending,
+                                            &e,
+                                            &prefix_label(&args.cfg.prefix),
+                                        ));
+                                        watcher.set_data(herdr_data(&snap, &app, &args));
+                                    }
+                                    (Poll::Waiting, None) => unreachable!(),
+                                }
+                            }
                         }
                     }
                 }
@@ -14387,38 +14824,36 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         // immediately stolen back.
         let mut prev_mod_input: Option<String> = None;
         loop {
+            poll_pending_spawns!();
             // #104: at the loop top, make the live input draft belong to
-        // the selected terminal before anything is drawn or handled.
-        app.sync_pin_tab_selection(&snap);
-        app.sync_active_space(&snap);
-        app.sync_input_draft(&snap);
-        // Turned-off mod is truly off: no timers/hot-reload
-        // until re-opened (watcher stays loaded for instant
-        // re-open, but does not run).
-        if layout.mod_dock != ModDock::Hidden {
-            watcher.poll();
-        }
-        {
-            let cur = if layout.mod_shown() {
-                watcher.node.focused_input_id()
-            } else {
-                None
-            };
-            if cur.is_some() && cur != prev_mod_input {
-                app.focus_pane = FocusPane::Mod;
+            // the selected terminal before anything is drawn or handled.
+            app.sync_pin_tab_selection(&snap);
+            app.sync_active_space(&snap);
+            app.sync_input_draft(&snap);
+            // Turned-off mod is truly off: no timers/hot-reload
+            // until re-opened (watcher stays loaded for instant
+            // re-open, but does not run).
+            if layout.mod_dock != ModDock::Hidden {
+                watcher.poll();
             }
-            prev_mod_input = cur;
-        }
+            {
+                let cur = if layout.mod_shown() {
+                    watcher.node.focused_input_id()
+                } else {
+                    None
+                };
+                if cur.is_some() && cur != prev_mod_input {
+                    app.focus_pane = FocusPane::Mod;
+                }
+                prev_mod_input = cur;
+            }
             // Overlay sessions tick beside the dock mod
             // (#192); queued self-close/open effects drain
             // here (timer openOverlay is gesture-dropped in
             // JS, self-close is allowed).
             {
                 let data = herdr_data(&snap, &app, &args);
-                let mut effects: Vec<(
-                    Option<String>,
-                    ratatui_shell::HostEffect,
-                )> = watcher
+                let mut effects: Vec<(Option<String>, ratatui_shell::HostEffect)> = watcher
                     .take_effects()
                     .into_iter()
                     .map(|e| (None::<String>, e))
@@ -14557,25 +14992,22 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     } else {
                         read_failures = read_failures.saturating_add(1);
                     }
-                    next_read_poll =
-                        std::time::Instant::now() + read_poll_delay(read_failures);
-                    if let Some(term) =
-                        snap.terminals.iter_mut().find(|t| t.address == address)
-                    {
+                    next_read_poll = std::time::Instant::now() + read_poll_delay(read_failures);
+                    if let Some(term) = snap.terminals.iter_mut().find(|t| t.address == address) {
                         changed |= apply_read_result(term, result);
                     }
                 }
-                if snap.live
-                    && std::time::Instant::now() >= next_read_poll
-                {
+                if snap.live && std::time::Instant::now() >= next_read_poll {
                     if let Some(socket) = snap.socket.clone() {
                         let mut want: Vec<String> = Vec::new();
                         if let Some(a) = app.selected_address(&snap) {
-                            want.push(a);
+                            if !hc::is_pending_address(&a) {
+                                want.push(a);
+                            }
                         }
                         if let Some(tree) = &app.split {
                             for a in tree.terminals() {
-                                if !want.contains(&a) {
+                                if !want.contains(&a) && !hc::is_pending_address(&a) {
                                     want.push(a);
                                 }
                             }
@@ -14769,7 +15201,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 let inner = selected_pane_inner(frame, &args.cfg, &layout, &app, &snap);
                 let want = if snap.live {
                     match (snap.socket.clone(), app.selected_address(&snap), inner) {
-                        (Some(socket), Some(address), Some(inner)) => {
+                        (Some(socket), Some(address), Some(inner))
+                            if !hc::is_pending_address(&address) =>
+                        {
                             Some((socket, address, inner))
                         }
                         _ => None,
@@ -14910,6 +15344,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 if let Some(xid) = args.x_window {
                     last_action = Some(
                         match (outer_caps.rio_xwindow, app.selected_address(&snap)) {
+                            (_, Some(address))
+                                if hc::is_pending_address(&address) =>
+                            {
+                                "x-window: shell still starting \u{2014} capture once it is ready".into()
+                            }
                             (true, Some(address)) => xwin.start(xid, address),
                             (false, _) => "x-window: outer terminal did not answer the Rio capture probe — needs Rio with X capture support".into(),
                             (_, None) => "x-window: no pane selected to show the window over".into(),
@@ -15860,78 +16299,78 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             args.cfg.resolve_mod_hotkeys(&watcher.hotkeys)
                         };
                         if action.is_none() {
-                          if let Some(chord) = chord_for_key(&key) {
-                            // #163 precedence: user keys.json
-                            // > core prefix table > mod.
-                            let loaded_mod = mod_short_name(&watcher.path);
-                            let lookup = |c: &config::Chord| {
-                                // Essential Ctrl+g lock cannot
-                                // be remapped/disabled away.
-                                config::essential_lock_action(c).or_else(|| {
-                                args.cfg
-                                    .lookup_binding(
-                                        c,
-                                        app.focused(),
-                                        Some(loaded_mod.as_str()),
-                                        args.cfg.layout_name.as_deref(),
-                                    )
-                                    .or_else(|| {
-                                        config::builtin_prefix_action(
-                                            c,
-                                            args.cfg.hotkeys_enabled,
-                                            &args.cfg.hotkey_remap,
-                                        )
+                            if let Some(chord) = chord_for_key(&key) {
+                                // #163 precedence: user keys.json
+                                // > core prefix table > mod.
+                                let loaded_mod = mod_short_name(&watcher.path);
+                                let lookup = |c: &config::Chord| {
+                                    // Essential Ctrl+g lock cannot
+                                    // be remapped/disabled away.
+                                    config::essential_lock_action(c).or_else(|| {
+                                        args.cfg
+                                            .lookup_binding(
+                                                c,
+                                                app.focused(),
+                                                Some(loaded_mod.as_str()),
+                                                args.cfg.layout_name.as_deref(),
+                                            )
+                                            .or_else(|| {
+                                                config::builtin_prefix_action(
+                                                    c,
+                                                    args.cfg.hotkeys_enabled,
+                                                    &args.cfg.hotkey_remap,
+                                                )
+                                            })
+                                            .or_else(|| mod_bindings.get(c).cloned())
                                     })
-                                    .or_else(|| mod_bindings.get(c).cloned())
-                                })
-                            };
-                            // Prefix entry always works
-                            // (essential keys are trap-proof),
-                            // even with hotkeys: false.
-                            let has_prefix_bindings = true;
-                            match resolve_key_dispatch(
-                                &chord,
-                                app.prefix_pending,
-                                app.focused(),
-                                &args.cfg.prefix,
-                                has_prefix_bindings,
-                                lookup,
-                            ) {
-                                KeyDispatch::Action(a) => {
-                                    consumed = true;
-                                    selection = None;
-                                    app.prefix_pending = false;
-                                    app.prefix_since = None;
-                                    action = Some(a);
+                                };
+                                // Prefix entry always works
+                                // (essential keys are trap-proof),
+                                // even with hotkeys: false.
+                                let has_prefix_bindings = true;
+                                match resolve_key_dispatch(
+                                    &chord,
+                                    app.prefix_pending,
+                                    app.focused(),
+                                    &args.cfg.prefix,
+                                    has_prefix_bindings,
+                                    lookup,
+                                ) {
+                                    KeyDispatch::Action(a) => {
+                                        consumed = true;
+                                        selection = None;
+                                        app.prefix_pending = false;
+                                        app.prefix_since = None;
+                                        action = Some(a);
+                                    }
+                                    KeyDispatch::Prefix => {
+                                        consumed = true;
+                                        selection = None;
+                                        app.prefix_pending = true;
+                                        app.prefix_since = Some(std::time::Instant::now());
+                                        last_action = Some(format!(
+                                            "{} … (prefix)",
+                                            args.cfg.prefix.describe()
+                                        ));
+                                    }
+                                    KeyDispatch::PrefixCancel => {
+                                        consumed = true;
+                                        app.prefix_pending = false;
+                                        app.prefix_since = None;
+                                        last_action = Some("prefix cancelled".into());
+                                    }
+                                    KeyDispatch::Consumed(pc) => {
+                                        consumed = true;
+                                        app.prefix_pending = false;
+                                        app.prefix_since = None;
+                                        last_action = Some(format!(
+                                            "prefix: no binding for {}",
+                                            pc.describe()
+                                        ));
+                                    }
+                                    KeyDispatch::Fallthrough => {}
                                 }
-                                KeyDispatch::Prefix => {
-                                    consumed = true;
-                                    selection = None;
-                                    app.prefix_pending = true;
-                                    app.prefix_since = Some(std::time::Instant::now());
-                                    last_action = Some(format!(
-                                        "{} … (prefix)",
-                                        args.cfg.prefix.describe()
-                                    ));
-                                }
-                                KeyDispatch::PrefixCancel => {
-                                    consumed = true;
-                                    app.prefix_pending = false;
-                                    app.prefix_since = None;
-                                    last_action = Some("prefix cancelled".into());
-                                }
-                                KeyDispatch::Consumed(pc) => {
-                                    consumed = true;
-                                    app.prefix_pending = false;
-                                    app.prefix_since = None;
-                                    last_action = Some(format!(
-                                        "prefix: no binding for {}",
-                                        pc.describe()
-                                    ));
-                                }
-                                KeyDispatch::Fallthrough => {}
                             }
-                          }
                         }
                         // Attached Pane (#287): draft-editor and
                         // send-prefix actions are the shell's
@@ -16465,19 +16904,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     // same as clicking ≡ / CM.
                                     app.help = None;
                                     app.picker = None;
-                                    app.menu = if app.menu.is_some() {
-                                        None
+                                    app.menu = if app.menu.is_some() { None } else { Some(0) };
+                                    last_action = Some(if app.menu.is_some() {
+                                        "menu: j/k move, Enter run, Esc close".into()
                                     } else {
-                                        Some(0)
-                                    };
-                                    last_action = Some(
-                                        if app.menu.is_some() {
-                                            "menu: j/k move, Enter run, Esc close"
-                                                .into()
-                                        } else {
-                                            "menu closed".into()
-                                        },
-                                    );
+                                        "menu closed".into()
+                                    });
                                 }
                                 config::Action::CloseMod => {
                                     if layout.mod_shown() {
@@ -16752,42 +17184,93 @@ report_issue_effects(&args, &snap),
                                     // running. Never the mod
                                     // dock — when nothing can
                                     // close, the hint says so.
-                                    let selected_addr =
-                                        app.selected_address(&snap);
-                                    let in_tree = match (&app.split, &selected_addr) {
-                                        (Some(tree), Some(addr)) => {
-                                            tree.contains(addr)
+                                    let selected_addr = app.selected_address(&snap);
+                                    // Failed placeholder pane
+                                    // (refs #478): closing it
+                                    // removes the local entry —
+                                    // no real terminal keeps
+                                    // running behind it. A
+                                    // still-starting pane closes
+                                    // as a view only; its shell
+                                    // appears when ready.
+                                    let failed_placeholder =
+                                        selected_addr.as_ref().is_some_and(|a| {
+                                            hc::is_pending_address(a)
+                                                && snap.terminals.iter().any(|t| {
+                                                    &t.address == a
+                                                        && t.status.as_deref() == Some("failed")
+                                                })
+                                        });
+                                    if failed_placeholder {
+                                        let addr = selected_addr.clone().unwrap();
+                                        if let Some(tree) = &mut app.split {
+                                            if tree.contains(&addr) {
+                                                let neighbor = tree.remove(&addr);
+                                                if matches!(app.split, Some(PaneTree::Leaf(_))) {
+                                                    app.split = None;
+                                                }
+                                                if let Some(n) = neighbor {
+                                                    if let Some(i) = snap
+                                                        .terminals
+                                                        .iter()
+                                                        .position(|t| t.address == n)
+                                                    {
+                                                        app.selected = i;
+                                                    }
+                                                }
+                                            }
                                         }
-                                        _ => false,
-                                    };
-                                    if in_tree {
-                                        let addr = selected_addr.unwrap();
-                                        let mut tree = app.split.take().unwrap();
-                                        let neighbor = tree.remove(&addr);
-                                        // Root collapsed to a
-                                        // leaf = single pane.
-                                        app.split = match tree {
-                                            PaneTree::Leaf(_) => None,
-                                            tree => Some(tree),
-                                        };
-                                        if let Some(neighbor) = neighbor {
+                                        let keep = snap
+                                            .terminals
+                                            .get(app.selected)
+                                            .map(|t| t.address.clone())
+                                            .filter(|a| a != &addr);
+                                        snap.terminals.retain(|t| t.address != addr);
+                                        if let Some(keep) = keep {
                                             if let Some(i) = snap
                                                 .terminals
                                                 .iter()
-                                                .position(|t| t.address == neighbor)
+                                                .position(|t| t.address == keep)
                                             {
                                                 app.selected = i;
                                             }
                                         }
-                                        app.focus_pane = FocusPane::Pane;
-                                        // Down to one pane keeps
-                                        // the stack flag (refs
-                                        // #427): no title row,
-                                        // prefix+c adds a pane
-                                        // here again.
-                                        refresh_output(&mut snap, app.selected);
-                                        refresh_split_output(&mut snap, &app);
-                                        last_action = Some(format!(
+                                        app.clamp(snap.terminals.len());
+                                        last_action = Some("failed pane closed".into());
+                                        watcher.set_data(herdr_data(&snap, &app, &args));
+                                    } else if {
+                                        let in_tree = match (&app.split, &selected_addr) {
+                                            (Some(tree), Some(addr)) => tree.contains(addr),
+                                            _ => false,
+                                        };
+                                        if in_tree {
+                                            let addr = selected_addr.unwrap();
+                                            let mut tree = app.split.take().unwrap();
+                                            let neighbor = tree.remove(&addr);
+                                            // Root collapsed to a
+                                            // leaf = single pane.
+                                            app.split = match tree {
+                                                PaneTree::Leaf(_) => None,
+                                                tree => Some(tree),
+                                            };
+                                            if let Some(neighbor) = neighbor {
+                                                if let Some(i) = snap
+                                                    .terminals
+                                                    .iter()
+                                                    .position(|t| t.address == neighbor)
+                                                {
+                                                    app.selected = i;
+                                                }
+                                            }
+                                            app.focus_pane = FocusPane::Pane;
+                                            // Down to one pane keeps
+                                            // the stack flag (refs
+                                            // #427): no title row,
+                                            // prefix+c adds a pane
+                                            // here again.
+                                            refresh_output(&mut snap, app.selected);
+                                            refresh_split_output(&mut snap, &app);
+                                            last_action = Some(format!(
                                             "pane closed (terminal still running){} \u{2014} {}",
                                             if app.stack {
                                                 " \u{00b7} stacked"
@@ -16796,31 +17279,34 @@ report_issue_effects(&args, &snap),
                                             },
                                             app.tab_label()
                                         ));
-                                    } else if app.close_tab(&snap) {
-                                        refresh_output(&mut snap, app.selected);
-                                        refresh_split_output(&mut snap, &app);
-                                        last_action = Some(format!(
-                                            "tab closed \u{2014} {}",
-                                            app.tab_label()
-                                        ));
-                                    } else if app.split.is_some() {
-                                        // Last tab, selection
-                                        // outside its tree: x
-                                        // cannot close the tab,
-                                        // name the route to a
-                                        // tree pane instead.
-                                        last_action = Some(format!(
+                                        } else if app.close_tab(&snap) {
+                                            refresh_output(&mut snap, app.selected);
+                                            refresh_split_output(&mut snap, &app);
+                                            last_action = Some(format!(
+                                                "tab closed \u{2014} {}",
+                                                app.tab_label()
+                                            ));
+                                        } else if app.split.is_some() {
+                                            // Last tab, selection
+                                            // outside its tree: x
+                                            // cannot close the tab,
+                                            // name the route to a
+                                            // tree pane instead.
+                                            last_action = Some(format!(
                                             "last tab \u{2014} select a split pane to close it (click / {} hjkl)",
                                             prefix_label(&args.cfg.prefix)
                                         ));
-                                    } else {
-                                        last_action = Some(close_nothing_hint(
-                                            layout.mod_shown(),
-                                            &prefix_label(&args.cfg.prefix),
-                                        ));
+                                        } else {
+                                            last_action = Some(close_nothing_hint(
+                                                layout.mod_shown(),
+                                                &prefix_label(&args.cfg.prefix),
+                                            ));
+                                        }
+                                        let _ = args.cfg.persist_pinned_tabs(&app.pinned_tabs());
+                                        watcher.set_data(herdr_data(&snap, &app, &args));
+                                        true
+                                    } {
                                     }
-                                    let _ = args.cfg.persist_pinned_tabs(&app.pinned_tabs());
-                                    watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::SpaceRename => {
                                     // prefix+, (refs #459):
@@ -16910,44 +17396,50 @@ report_issue_effects(&args, &snap),
                                             .iter()
                                             .map(|t| t.address.clone())
                                             .collect();
+                                        // Async spawn behind a
+                                        // placeholder pane (refs
+                                        // #478): placement now,
+                                        // shell when ready.
                                         let spawned = if snap.live {
-                                            match hc::spawn_terminal(
-                                                args.cfg.hc_path.as_deref(),
-                                                args.cfg.core.as_deref(),
-                                                args.cfg.socket.as_deref(),
-                                                args.cfg.session.as_deref(),
+                                            let entry = hc::starting_shell_entry(
                                                 &name,
-                                                machine.as_deref(),
-                                                cwd.as_deref(),
-                                                &[
-                                                    (hc::SPACE_ID_LABEL, &instance),
-                                                    (hc::SPACE_NAME_LABEL, &space_name),
+                                                cwd.clone(),
+                                                machine.clone(),
+                                                Some(instance.clone()),
+                                                Some(space_name.clone()),
+                                            );
+                                            let placeholder = entry.address.clone();
+                                            snap.terminals.push(entry);
+                                            let rx = hc::spawn_terminal_async(
+                                                args.cfg.hc_path.clone(),
+                                                args.cfg.core.clone(),
+                                                args.cfg.socket.clone(),
+                                                args.cfg.session.clone(),
+                                                name.clone(),
+                                                machine.clone(),
+                                                cwd.clone(),
+                                                vec![
+                                                    (
+                                                        hc::SPACE_ID_LABEL.to_string(),
+                                                        instance.clone(),
+                                                    ),
+                                                    (
+                                                        hc::SPACE_NAME_LABEL.to_string(),
+                                                        space_name.clone(),
+                                                    ),
                                                 ],
-                                            ) {
-                                                Ok(()) => {
-                                                    let mut found = None;
-                                                    for attempt in 0..20 {
-                                                        refresh_all!();
-                                                        found = snap.terminals.iter().position(|t| {
-                                                            !before.contains(&t.address)
-                                                                || t.label.split_whitespace().any(|w| w == name)
-                                                        });
-                                                        if found.is_some() || attempt == 19 {
-                                                            break;
-                                                        }
-                                                        std::thread::sleep(Duration::from_millis(100));
-                                                    }
-                                                    found
-                                                }
-                                                Err(e) => {
-                                                    last_action = Some(spawn_failed(
-                                                        "new space",
-                                                        machine.as_deref(),
-                                                        &e,
-                                                    ));
-                                                    None
-                                                }
-                                            }
+                                            );
+                                            pending_spawns.push(PendingSpawn {
+                                                placeholder,
+                                                name: name.clone(),
+                                                before,
+                                                rx: Some(rx),
+                                                what: "new space".into(),
+                                                machine: machine.clone(),
+                                                started: std::time::Instant::now(),
+                                                last_poll: std::time::Instant::now(),
+                                            });
+                                            Some(snap.terminals.len() - 1)
                                         } else {
                                             Some(demo_new_terminal_in(
                                                 &mut snap,
@@ -16978,15 +17470,16 @@ report_issue_effects(&args, &snap),
                                             last_action = Some(format!(
                                                 "new space {} \u{2014} Enter keeps name{}",
                                                 id.label(),
-                                                if snap.live { "" } else { " (demo)" }
+                                                if snap.live {
+                                                    " \u{b7} starting shell\u{2026}"
+                                                } else {
+                                                    " (demo)"
+                                                }
                                             ));
                                         } else if last_action.is_none()
-                                            || !last_action
-                                                .as_deref()
-                                                .is_some_and(|m| {
-                                                    m.starts_with("new space")
-                                                        && m.contains("failed")
-                                                })
+                                            || !last_action.as_deref().is_some_and(|m| {
+                                                m.starts_with("new space") && m.contains("failed")
+                                            })
                                         {
                                             last_action = Some(format!(
                                                 "new space {space_name} spawned, not listed yet \u{2014} press r"
@@ -17194,103 +17687,70 @@ report_issue_effects(&args, &snap),
                                             &space_name,
                                         )
                                         .err();
-                                        match hc::spawn_terminal(
-                                            args.cfg.hc_path.as_deref(),
-                                            args.cfg.core.as_deref(),
-                                            args.cfg.socket.as_deref(),
-                                            args.cfg.session.as_deref(),
+                                        // Async spawn behind a
+                                        // placeholder pane (refs
+                                        // #478): placement now,
+                                        // shell when ready; a
+                                        // slow shell never blocks
+                                        // or gets killed.
+                                        let entry = hc::starting_shell_entry(
                                             &name,
-                                            origin_machine.as_deref(),
-                                            origin_cwd.as_deref(),
-                                            &[
-                                                (hc::SPACE_ID_LABEL, &space_instance),
-                                                (hc::SPACE_NAME_LABEL, &space_name),
+                                            origin_cwd.clone(),
+                                            origin_machine.clone(),
+                                            Some(space_instance.clone()),
+                                            Some(space_name.clone()),
+                                        );
+                                        let placeholder = entry.address.clone();
+                                        snap.terminals.push(entry);
+                                        let idx = snap.terminals.len() - 1;
+                                        let rx = hc::spawn_terminal_async(
+                                            args.cfg.hc_path.clone(),
+                                            args.cfg.core.clone(),
+                                            args.cfg.socket.clone(),
+                                            args.cfg.session.clone(),
+                                            name.clone(),
+                                            origin_machine.clone(),
+                                            origin_cwd.clone(),
+                                            vec![
+                                                (
+                                                    hc::SPACE_ID_LABEL.to_string(),
+                                                    space_instance.clone(),
+                                                ),
+                                                (
+                                                    hc::SPACE_NAME_LABEL.to_string(),
+                                                    space_name.clone(),
+                                                ),
                                             ],
-                                        ) {
-                                            Ok(()) => {
-                                                let mut found = None;
-                                                for attempt in 0..20 {
-                                                    refresh_all!();
-                                                    found = snap
-                                                        .terminals
-                                                        .iter()
-                                                        .position(|t| {
-                                                            !before.contains(
-                                                                &t.address,
-                                                            ) || t.label
-                                                                .split_whitespace()
-                                                                .any(|w| w == name)
-                                                        });
-                                                    if found.is_some()
-                                                        || attempt == 19
-                                                    {
-                                                        break;
-                                                    }
-                                                    std::thread::sleep(
-                                                        Duration::from_millis(100),
-                                                    );
-                                                }
-                                                match found {
-                                                    Some(idx) => {
-                                                        let mut msg = finish(
-                                                            &mut app,
-                                                            &snap,
-                                                            idx,
-                                                            if is_new_tab {
-                                                                "new tab"
-                                                            } else if stack_pane {
-                                                                "new pane in stack"
-                                                            } else {
-                                                                "new terminal"
-                                                            },
-                                                        );
-                                                        if let Some(e) = &adopt_err {
-                                                            msg = format!(
-                                                                "{msg} \u{b7} space label failed: {e}"
-                                                            );
-                                                        }
-                                                        last_action = Some(msg);
-                                                        refresh_output(
-                                                            &mut snap,
-                                                            app.selected,
-                                                        );
-                                                        refresh_split_output(
-                                                            &mut snap, &app,
-                                                        );
-                                                    }
-                                                    None => {
-                                                        last_action = Some(format!(
-                                                            "new terminal {name}{} spawned, not listed yet \u{2014} press r{}",
-                                                            origin_machine
-                                                                .as_deref()
-                                                                .map(|m| format!(" on {m}"))
-                                                                .unwrap_or_default(),
-                                                            adopt_err
-                                                                .as_deref()
-                                                                .map(|e| format!(
-                                                                    " \u{b7} space label failed: {e}"
-                                                                ))
-                                                                .unwrap_or_default(),
-                                                        ));
-                                                    }
-                                                }
-                                            }
-                                            Err(e) => {
-                                                last_action = Some(spawn_failed(
-                                                    "new terminal",
-                                                    origin_machine.as_deref(),
-                                                    &e,
-                                                ));
-                                            }
+                                        );
+                                        let what = if is_new_tab {
+                                            "new tab"
+                                        } else if stack_pane {
+                                            "new pane in stack"
+                                        } else {
+                                            "new terminal"
+                                        };
+                                        pending_spawns.push(PendingSpawn {
+                                            placeholder,
+                                            name: name.clone(),
+                                            before,
+                                            rx: Some(rx),
+                                            what: what.into(),
+                                            machine: origin_machine.clone(),
+                                            started: std::time::Instant::now(),
+                                            last_poll: std::time::Instant::now(),
+                                        });
+                                        let mut msg = finish(&mut app, &snap, idx, what);
+                                        msg = format!("{msg} \u{b7} starting shell\u{2026}");
+                                        if let Some(e) = &adopt_err {
+                                            msg = format!("{msg} \u{b7} space label failed: {e}");
                                         }
+                                        last_action = Some(msg);
+                                        refresh_split_output(&mut snap, &app);
                                     } else {
                                         // Demo inherits the
                                         // space identity too
                                         // (#459), labelled demo.
-                                        let origin = snap
-                                            .terminals
-                                            .get(app.selected)
-                                            .cloned();
+                                        let origin = snap.terminals.get(app.selected).cloned();
                                         let (instance, sname, adopt) = match &origin {
                                             Some(t) => inherit_space_identity(&snap, t),
                                             None => (
@@ -17365,7 +17825,14 @@ report_issue_effects(&args, &snap),
                                             }
                                         }
                                         D::Submit => {
-                                            if let Some(pin) = app.pin_unavailable(&snap) {
+                                            if app
+                                                .selected_address(&snap)
+                                                .is_some_and(|a| hc::is_pending_address(&a))
+                                            {
+                                                last_action = Some(
+                                                    "starting shell\u{2026} \u{2014} draft kept, not sent".into(),
+                                                );
+                                            } else if let Some(pin) = app.pin_unavailable(&snap) {
                                                 // Keep the draft;
                                                 // never send it to
                                                 // the fallback pane.
@@ -17441,47 +17908,41 @@ report_issue_effects(&args, &snap),
                                             .filter(|s| !s.trim().is_empty())
                                     };
                                     let get_i = |k: &str| -> Option<i64> {
-                                        obj.and_then(|o| o.get(k))
-                                            .and_then(|x| x.as_i64())
+                                        obj.and_then(|o| o.get(k)).and_then(|x| x.as_i64())
                                     };
                                     let get_b = |k: &str| -> Option<bool> {
-                                        obj.and_then(|o| o.get(k))
-                                            .and_then(|x| x.as_bool())
+                                        obj.and_then(|o| o.get(k)).and_then(|x| x.as_bool())
                                     };
                                     let has = |k: &str| -> bool {
-                                        obj.is_some_and(|o| {
-                                            o.get(k).is_some_and(|x| !x.is_null())
-                                        })
+                                        obj.is_some_and(|o| o.get(k).is_some_and(|x| !x.is_null()))
                                     };
                                     let fail = |cmd: &str, why: String| -> String {
                                         format!("{cmd} failed: {why}")
                                     };
                                     // Resolve terminal by address,
                                     // label, or 1-based index string.
-                                    let resolve_term = |snap: &hc::Snapshot,
-                                                        id: &str|
-                                     -> Option<usize> {
-                                        snap.terminals
-                                            .iter()
-                                            .position(|t| t.address == id)
-                                            .or_else(|| {
-                                                snap.terminals.iter().position(|t| {
-                                                    t.label == id
-                                                        || t.label
-                                                            .split_whitespace()
-                                                            .any(|w| w == id)
-                                                })
-                                            })
-                                            .or_else(|| {
-                                                id.parse::<usize>()
-                                                    .ok()
-                                                    .filter(|i| {
-                                                        *i >= 1
-                                                            && *i <= snap.terminals.len()
+                                    let resolve_term =
+                                        |snap: &hc::Snapshot, id: &str| -> Option<usize> {
+                                            snap.terminals
+                                                .iter()
+                                                .position(|t| t.address == id)
+                                                .or_else(|| {
+                                                    snap.terminals.iter().position(|t| {
+                                                        t.label == id
+                                                            || t.label
+                                                                .split_whitespace()
+                                                                .any(|w| w == id)
                                                     })
-                                                    .map(|i| i - 1)
-                                            })
-                                    };
+                                                })
+                                                .or_else(|| {
+                                                    id.parse::<usize>()
+                                                        .ok()
+                                                        .filter(|i| {
+                                                            *i >= 1 && *i <= snap.terminals.len()
+                                                        })
+                                                        .map(|i| i - 1)
+                                                })
+                                        };
                                     let mut msg: Option<String> = None;
                                     match cmd.as_str() {
                                         "app.help" => {
@@ -17751,7 +18212,9 @@ report_issue_effects(&args, &snap),
                                                     let addr = resolve_term(&snap, &id)
                                                         .map(|i| snap.terminals[i].address.clone())
                                                         .unwrap_or(id);
-                                                    if !snap.live {
+                                                    if hc::is_pending_address(&addr) {
+                                                        msg = Some(fail(&cmd, "terminal still starting \u{2014} nothing to kill yet".into()));
+                                                    } else if !snap.live {
                                                         msg = Some(fail(&cmd, "demo: no live hc, nothing killed".into()));
                                                     } else {
                                                         match hc::kill_terminal(
@@ -17942,49 +18405,57 @@ report_issue_effects(&args, &snap),
                                                             &space_instance, &space_name,
                                                         )
                                                         .err();
-                                                        let labels: Vec<(&str, &str)> = vec![
-                                                            (hc::SPACE_ID_LABEL, &space_instance),
-                                                            (hc::SPACE_NAME_LABEL, &space_name),
-                                                        ];
+                                                        // Async spawn
+                                                        // behind a
+                                                        // placeholder
+                                                        // (refs #478):
+                                                        // same unbounded
+                                                        // spawn command,
+                                                        // never freezing
+                                                        // the UI.
                                                         let idx = if snap.live {
                                                             let before: Vec<String> = snap.terminals.iter()
                                                                 .map(|t| t.address.clone()).collect();
-                                                            match hc::spawn_terminal_cmd(
-                                                                args.cfg.hc_path.as_deref(),
-                                                                args.cfg.core.as_deref(),
-                                                                args.cfg.socket.as_deref(),
-                                                                args.cfg.session.as_deref(),
+                                                            let line = if argv.is_empty() {
+                                                                "starting shell\u{2026}".to_string()
+                                                            } else {
+                                                                format!("starting {name}\u{2026}")
+                                                            };
+                                                            let entry = hc::starting_entry(
                                                                 &name,
-                                                                machine.as_deref(),
-                                                                folder.as_deref(),
-                                                                &argv,
-                                                                &labels,
-                                                            ) {
-                                                                Ok(()) => {
-                                                                    let mut found = None;
-                                                                    for attempt in 0..20 {
-                                                                        refresh_all!();
-                                                                        found = snap.terminals.iter().position(|t| {
-                                                                            !before.contains(&t.address)
-                                                                                || t.label.split_whitespace().any(|w| w == name)
-                                                                        });
-                                                                        if found.is_some() || attempt == 19 { break; }
-                                                                        std::thread::sleep(Duration::from_millis(100));
-                                                                    }
-                                                                    found
-                                                                }
-                                                                Err(e) => {
-                                                                    msg = Some(fail(
-                                                                        &cmd,
-                                                                        spawn_failed(
-                                                                            "spawn",
-                                                                            machine.as_deref(),
-                                                                            &e,
-                                                                        ),
-                                                                    ));
-                                                                    None
-                                                                }
-                                                            }
+                                                                &line,
+                                                                folder.clone(),
+                                                                machine.clone(),
+                                                                Some(space_instance.clone()),
+                                                                Some(space_name.clone()),
+                                                            );
+                                                            let placeholder = entry.address.clone();
+                                                            snap.terminals.push(entry);
+                                                            let rx = hc::spawn_terminal_cmd_async(
+                                                                args.cfg.hc_path.clone(),
+                                                                args.cfg.core.clone(),
+                                                                args.cfg.socket.clone(),
+                                                                args.cfg.session.clone(),
+                                                                name.clone(),
+                                                                machine.clone(),
+                                                                folder.clone(),
+                                                                argv.clone(),
+                                                                vec![
+                                                                    (hc::SPACE_ID_LABEL.to_string(), space_instance.clone()),
+                                                                    (hc::SPACE_NAME_LABEL.to_string(), space_name.clone()),
+                                                                ],
+                                                            );
+                                                            pending_spawns.push(PendingSpawn {
+                                                                placeholder,
+                                                                name: name.clone(),
+                                                                before,
+                                                                rx: Some(rx),
+                                                                what: cmd.clone(),
+                                                                machine: machine.clone(),
+                                                                started: std::time::Instant::now(),
+                                                                last_poll: std::time::Instant::now(),
+                                                            });
+                                                            Some(snap.terminals.len() - 1)
                                                         } else {
                                                             Some(demo_new_terminal_in(
                                                                 &mut snap,
@@ -18018,7 +18489,7 @@ report_issue_effects(&args, &snap),
                                                             msg = Some(format!(
                                                                 "{cmd}: {} (approx{}{})",
                                                                 snap.terminals[idx].label,
-                                                                if snap.live { "" } else { ", demo" },
+                                                                if snap.live { ", starting" } else { ", demo" },
                                                                 adopt_err
                                                                     .as_deref()
                                                                     .map(|e| format!(
@@ -18370,7 +18841,15 @@ report_issue_effects(&args, &snap),
                                     }
                                 }
                                 KeyCode::Enter => {
-                                    if let Some(pin) = app.pin_unavailable(&snap) {
+                                    if app
+                                        .selected_address(&snap)
+                                        .is_some_and(|a| hc::is_pending_address(&a))
+                                    {
+                                        last_action = Some(
+                                            "starting shell\u{2026} \u{2014} draft kept, not sent"
+                                                .into(),
+                                        );
+                                    } else if let Some(pin) = app.pin_unavailable(&snap) {
                                         last_action = Some(format!(
                                             "{}\u{b7}{} unavailable \u{2014} draft kept, not sent",
                                             pin.machine, pin.name
@@ -18726,7 +19205,7 @@ report_issue_effects(&args, &snap),
                                             let on = if node.local {
                                                 None
                                             } else {
-                                                Some(node.id.as_str())
+                                                Some(node.id.clone())
                                             };
                                             let before: Vec<String> = snap
                                                 .terminals
@@ -18734,64 +19213,44 @@ report_issue_effects(&args, &snap),
                                                 .map(|t| t.address.clone())
                                                 .collect();
                                             let name = unique_terminal_name(&snap);
-                                            match hc::spawn_terminal_on(
-                                                args.cfg.hc_path.as_deref(),
-                                                args.cfg.core.as_deref(),
-                                                args.cfg.socket.as_deref(),
-                                                args.cfg.session.as_deref(),
+                                            // Async spawn behind a
+                                            // placeholder (refs
+                                            // #478).
+                                            let entry = hc::starting_shell_entry(
                                                 &name,
-                                                on,
-                                            ) {
-                                                Ok(()) => {
-                                                    // Remote spawn may
-                                                    // take a beat to
-                                                    // list; poll like
-                                                    // the other create
-                                                    // paths instead of
-                                                    // one refresh.
-                                                    let mut found = None;
-                                                    for attempt in 0..20 {
-                                                        refresh_all!();
-                                                        found = snap
-                                                            .terminals
-                                                            .iter()
-                                                            .position(|t| {
-                                                                !before.contains(
-                                                                    &t.address,
-                                                                )
-                                                            });
-                                                        if found.is_some()
-                                                            || attempt == 19
-                                                        {
-                                                            break;
-                                                        }
-                                                        std::thread::sleep(
-                                                            Duration::from_millis(100),
-                                                        );
-                                                    }
-                                                    match found {
-                                                        Some(idx) => {
-                                                            app.selected = idx;
-                                                            app.focus_pane = FocusPane::Pane;
-                                                            refresh_output(&mut snap, app.selected);
-                                                            last_action = Some(format!(
-                                                                "new terminal on {machine}: {} (typing here)",
-                                                                snap.terminals[idx].label
-                                                            ));
-                                                        }
-                                                        None => {
-                                                            last_action = Some(format!(
-                                                                "new terminal {name} on {machine} spawned, not listed yet — press r"
-                                                            ));
-                                                        }
-                                                    }
-                                                }
-                                                Err(e) => {
-                                                    last_action = Some(format!(
-                                                        "new terminal on {machine} failed: {e}"
-                                                    ));
-                                                }
-                                            }
+                                                None,
+                                                on.clone(),
+                                                None,
+                                                None,
+                                            );
+                                            let placeholder = entry.address.clone();
+                                            snap.terminals.push(entry);
+                                            app.selected = snap.terminals.len() - 1;
+                                            app.focus_pane = FocusPane::Pane;
+                                            app.selected_machine = None;
+                                            let rx = hc::spawn_terminal_async(
+                                                args.cfg.hc_path.clone(),
+                                                args.cfg.core.clone(),
+                                                args.cfg.socket.clone(),
+                                                args.cfg.session.clone(),
+                                                name.clone(),
+                                                on.clone(),
+                                                None,
+                                                Vec::new(),
+                                            );
+                                            pending_spawns.push(PendingSpawn {
+                                                placeholder,
+                                                name: name.clone(),
+                                                before,
+                                                rx: Some(rx),
+                                                what: "new terminal".into(),
+                                                machine: Some(machine.clone()),
+                                                started: std::time::Instant::now(),
+                                                last_poll: std::time::Instant::now(),
+                                            });
+                                            last_action = Some(format!(
+                                                "new terminal on {machine}: starting shell\u{2026}"
+                                            ));
                                         }
                                         _ => {
                                             last_action = Some(
@@ -19445,18 +19904,20 @@ report_issue_effects(&args, &snap),
                                         &args.cfg,
                                         mouse.column,
                                         mouse.row,
-                                        &windowed_sidebar_rows(&snap, &app, sidebar_inner_height(&geo, &args.cfg)),
+                                        &windowed_sidebar_rows(
+                                            &snap,
+                                            &app,
+                                            sidebar_inner_height(&geo, &args.cfg),
+                                        ),
                                     ) {
                                         app.focus_pane = pane;
                                         if let Some(hit) = hit {
                                             let picked = matches!(
                                                 hit,
-                                                SidebarHit::Terminal(_)
-                                                    | SidebarHit::Space(_)
+                                                SidebarHit::Terminal(_) | SidebarHit::Space(_)
                                             );
-                                            let (msg, refresh) = sidebar_click(
-                                                &mut app, &snap, &args.cfg, hit,
-                                            );
+                                            let (msg, refresh) =
+                                                sidebar_click(&mut app, &snap, &args.cfg, hit);
                                             if picked {
                                                 app.force_leave_pin_tab(&snap);
                                             }
@@ -22343,6 +22804,100 @@ mod tests {
     }
 
     #[test]
+    fn pending_placeholder_swap_preserves_selection_draft_tree() {
+        // refs #478: placeholder placed in a split, draft
+        // typed while starting; swap to the real terminal
+        // keeps selection, tree position, and draft owner.
+        let mut placeholder = hc::starting_shell_entry(
+            "shell2",
+            None,
+            None,
+            Some("s-1".into()),
+            Some("proj".into()),
+        );
+        placeholder.space = Some("renamed".into());
+        let ph = placeholder.address.clone();
+        assert!(hc::is_pending_address(&ph));
+        assert!(placeholder.output[0].contains("starting shell"));
+        let mut snap = hc::Snapshot {
+            source: "test".into(),
+            live: true,
+            terminals: vec![entry("t1 shell", "t1"), placeholder],
+            machines: vec![],
+            socket: None,
+            diagnostic: vec![],
+            hc_missing: false,
+            stale: false,
+        };
+        let mut app = App::default();
+        app.selected = 1;
+        app.split = Some(PaneTree::pair("t1", SplitDir::Vertical, &ph));
+        app.input = "echo hi".into();
+        app.input_owner = Some(ph.clone());
+        app.tabs[0].selected_address = Some(ph.clone());
+        app.tabs[0].split = app.split.clone();
+        // Pinning a placeholder is refused honestly.
+        assert!(app.toggle_pin(&snap).contains("still starting"));
+        // Program keys are not delivered to a placeholder.
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let msg = dispatch_program_keys(&snap, &app, vec!["enter".into()], &tx);
+        assert!(msg.contains("starting shell"), "{msg}");
+        assert!(msg.contains("not delivered"), "{msg}");
+        // Real terminal lists; candidate ignores before/claimed.
+        snap.terminals.push(entry("t2 shell2", "t2"));
+        let pending = PendingSpawn {
+            placeholder: ph.clone(),
+            name: "shell2".into(),
+            before: vec!["t1".into()],
+            rx: None,
+            what: "new terminal".into(),
+            machine: None,
+            started: std::time::Instant::now(),
+            last_poll: std::time::Instant::now(),
+        };
+        assert_eq!(
+            pending_candidate(&snap, &pending, &[]).as_deref(),
+            Some("t2")
+        );
+        assert_eq!(pending_candidate(&snap, &pending, &["t2".into()]), None);
+        let (space_id, space_name) = swap_placeholder(&mut app, &mut snap, &ph, "t2");
+        assert_eq!(space_id.as_deref(), Some("s-1"));
+        assert_eq!(space_name.as_deref(), Some("renamed"));
+        assert_eq!(snap.terminals.len(), 2);
+        assert_eq!(snap.terminals[app.selected].address, "t2");
+        assert_eq!(app.input_owner.as_deref(), Some("t2"));
+        assert_eq!(app.input, "echo hi");
+        assert_eq!(
+            app.split.as_ref().unwrap().terminals(),
+            vec!["t1".to_string(), "t2".to_string()]
+        );
+        assert_eq!(app.tabs[0].selected_address.as_deref(), Some("t2"));
+        // Failure placeholder: reason in pane + status.
+        let mut snap2 = hc::Snapshot {
+            terminals: vec![hc::starting_shell_entry("shell3", None, None, None, None)],
+            ..snap.clone()
+        };
+        let pending2 = PendingSpawn {
+            placeholder: snap2.terminals[0].address.clone(),
+            name: "shell3".into(),
+            before: vec![],
+            rx: None,
+            what: "new terminal".into(),
+            machine: Some("box".into()),
+            started: std::time::Instant::now(),
+            last_poll: std::time::Instant::now(),
+        };
+        let msg = fail_placeholder(&mut snap2, &pending2, "hc run exited 3", "Ctrl+b");
+        assert!(msg.contains("on box failed"), "{msg}");
+        assert_eq!(snap2.terminals[0].status.as_deref(), Some("failed"));
+        assert!(
+            snap2.terminals[0].output.join(" ").contains("starting shell failed: hc run exited 3"),
+            "{:?}",
+            snap2.terminals[0].output
+        );
+    }
+
+    #[test]
     fn pin_tab_toggle_unavailable_restore_persist() {
         // Slice 2: pin = tab machine·name,
         // unpin = close tab, pane gone = tab stays
@@ -24086,17 +24641,27 @@ mod tests {
         // Wide glyph + skip continuation cell (as the VT grid
         // paints it): copy is the glyphs only, no space after
         // each wide char.
-        let mut buffer = ratatui::buffer::Buffer::empty(
-            ratatui::layout::Rect::new(0, 0, 6, 1),
+        let mut buffer = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 6, 1));
+        buffer.set_stringn(
+            0,
+            0,
+            "\u{4e2d}\u{6587}ab",
+            6,
+            ratatui::style::Style::default(),
         );
-        buffer.set_stringn(0, 0, "\u{4e2d}\u{6587}ab", 6, ratatui::style::Style::default());
         // Grid render marks continuations skip with a space
         // symbol left behind; extraction must ignore them.
         buffer[(1, 0)].set_symbol(" ");
         buffer[(1, 0)].set_skip(true);
         buffer[(3, 0)].set_symbol(" ");
         buffer[(3, 0)].set_skip(true);
-        let sel = Selection { anchor: (0, 0), head: (5, 0), bounds: None, terminal: false, cross_pane: false };
+        let sel = Selection {
+            anchor: (0, 0),
+            head: (5, 0),
+            bounds: None,
+            terminal: false,
+            cross_pane: false,
+        };
         assert_eq!(
             selection_text(&buffer, &sel, None, None),
             "\u{4e2d}\u{6587}ab"

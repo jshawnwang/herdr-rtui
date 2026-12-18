@@ -1434,20 +1434,25 @@ pub fn snapshot_with(
             "hc transport is a Unix socket; no Windows transport \
              verified yet, demo only on this platform",
         );
-        snap.diagnostic =
-            vec!["Windows: no verified hc transport yet".into()];
+        snap.diagnostic = vec!["Windows: no verified hc transport yet".into()];
         snap.hc_missing = true;
         snap
     }
 }
 
-
-/// Auto-launch settings (issue #33): when the TUI starts and no
-/// hc socket answers, run `hc run --bg --name shell <shell>`
-/// once — that starts the core (if needed) plus a default shell
-/// terminal — then retry the socket. `--demo`, `--check`, and
-/// `--snapshot` never launch; reconnect/refresh never re-launches
-/// (the caller owns the once-per-process `attempted` flag).
+/// Auto-launch settings (issue #33, reshaped refs #478):
+/// when the TUI starts and no hc socket answers, start the
+/// core first (`hc server start`, socket polled), open the
+/// TUI, and create the first shell terminal asynchronously
+/// behind a `starting shell…` placeholder pane — a slow
+/// shell startup (heavy rc) must never block the UI or get
+/// the core killed by a bounded wait. A live core with no
+/// live terminal gets the same async first shell; a live
+/// core with terminals is attached as-is. `--demo`,
+/// `--check`, and `--snapshot` never launch;
+/// reconnect/refresh never re-launches or duplicates the
+/// first shell (the caller owns the once-per-process
+/// `attempted` flag, set on the first TUI snapshot).
 #[derive(Debug, Clone)]
 pub struct AutoLaunch {
     pub enabled: bool,
@@ -1473,8 +1478,20 @@ impl Default for AutoLaunch {
     }
 }
 
-/// How long to wait for `hc run` to exit + its socket to answer.
-const AUTO_LAUNCH_WAIT: Duration = Duration::from_secs(5);
+/// Socket-poll budget after `hc server start` has exited:
+/// the daemon creates its socket promptly, so silence past
+/// this is a real failure, reported as such.
+const SOCKET_POLL_WAIT: Duration = Duration::from_secs(5);
+/// Cap on waiting for a still-running `hc server start`
+/// (plus its socket) before opening in labelled demo with
+/// the reason. The command is never killed at the cap —
+/// if the core comes up later, refresh finds it live.
+/// Terminal creation has no such cap: it runs async behind
+/// a placeholder pane (refs #478).
+const SERVER_START_CAP: Duration = Duration::from_secs(30);
+/// Bounded wait for quick hc CLI commands (label/kill):
+/// these talk to a live core and must not hang the UI.
+const HC_COMMAND_WAIT: Duration = Duration::from_secs(5);
 const AUTO_LAUNCH_POLL: Duration = Duration::from_millis(100);
 
 fn is_executable(path: &Path) -> bool {
@@ -1607,7 +1624,7 @@ pub fn hc_version(bin: &Path) -> Option<String> {
         &["--version".to_string()],
         None,
         None,
-        Duration::from_secs(2),
+        Some(Duration::from_secs(2)),
     );
     let text = outcome.stdout.trim().to_string();
     (outcome.ok && text.starts_with("hc ")).then_some(text)
@@ -1754,7 +1771,7 @@ fn login_shell_path_from(get: &dyn Fn(&str) -> Option<String>) -> Option<String>
         ],
         None,
         None,
-        Duration::from_secs(3),
+        Some(Duration::from_secs(3)),
     );
     if !outcome.ok {
         return None;
@@ -2006,26 +2023,87 @@ pub fn valid_machine_name(name: &str) -> bool {
     valid_session_name(name)
 }
 
+/// Placeholder pane for a terminal still being created
+/// (refs #478): the pane exists first, the shell arrives
+/// when ready. The `pending-` address is rtui-local — it
+/// must never reach hc (attach/read/send/label/kill/pin
+/// all guard on `is_pending_address`), and it is swapped
+/// for the real address in place when the terminal lists.
+pub fn is_pending_address(address: &str) -> bool {
+    address.starts_with("pending-")
+}
+
+pub fn starting_shell_entry(
+    name: &str,
+    cwd: Option<String>,
+    machine: Option<String>,
+    space_id: Option<String>,
+    space_name: Option<String>,
+) -> Entry {
+    starting_entry(
+        name,
+        "starting shell\u{2026}",
+        cwd,
+        machine,
+        space_id,
+        space_name,
+    )
+}
+
+pub fn starting_entry(
+    name: &str,
+    line: &str,
+    cwd: Option<String>,
+    machine: Option<String>,
+    space_id: Option<String>,
+    space_name: Option<String>,
+) -> Entry {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed) + 1;
+    Entry {
+        label: format!("{name} starting"),
+        detail: line.to_string(),
+        address: format!("pending-{n}"),
+        output: vec![
+            line.to_string(),
+            String::new(),
+            "Slow shell startup is OK \u{2014} this pane fills in".into(),
+            "when the shell is ready.".into(),
+        ],
+        cwd,
+        status: Some("starting".into()),
+        machine,
+        space: space_name,
+        space_id,
+        read_error: None,
+    }
+}
+
 /// Spawn one new shell terminal on the live core (#78:
-/// prefix+c / prefix+v / prefix+- / prefix+n). Labels
+/// prefix+c / prefix+v / prefix+- / prefix+n), async
+/// (refs #478): returns immediately with a receiver for
+/// the result; the caller shows a placeholder pane first
+/// and swaps in the real terminal when it lists. Labels
 /// carry the space instance identity (#459) so the new
 /// pane lands in its space from the first snapshot.
-/// Same bounded runner as auto-launch; session/socket
-/// overrides ride the env so the terminal lands on the
-/// core rtui is connected to. The caller re-snapshots
-/// and selects the new terminal.
+/// Session/socket overrides ride the env so the terminal
+/// lands on the core rtui is connected to. There is no
+/// bounded wait and no kill: a slow shell takes as long
+/// as it takes, and a real failure arrives as `Err` with
+/// its reason for the placeholder pane/status.
 #[allow(clippy::too_many_arguments)]
-pub fn spawn_terminal(
-    hc_path: Option<&Path>,
-    core: Option<&str>,
-    socket_override: Option<&Path>,
-    session_override: Option<&str>,
-    name: &str,
-    machine: Option<&str>,
-    cwd: Option<&str>,
-    labels: &[(&str, &str)],
-) -> Result<(), String> {
-    spawn_terminal_cmd(
+pub fn spawn_terminal_async(
+    hc_path: Option<PathBuf>,
+    core: Option<String>,
+    socket_override: Option<PathBuf>,
+    session_override: Option<String>,
+    name: String,
+    machine: Option<String>,
+    cwd: Option<String>,
+    labels: Vec<(String, String)>,
+) -> std::sync::mpsc::Receiver<Result<(), String>> {
+    spawn_terminal_cmd_async(
         hc_path,
         core,
         socket_override,
@@ -2033,31 +2111,47 @@ pub fn spawn_terminal(
         name,
         machine,
         cwd,
-        &[],
+        Vec::new(),
         labels,
     )
 }
 
-/// Spawn a shell terminal on a selected machine
-/// (#71: `hc run --bg --name <name> --on <machine>`).
-pub fn spawn_terminal_on(
-    hc_path: Option<&Path>,
-    core: Option<&str>,
-    socket_override: Option<&Path>,
-    session_override: Option<&str>,
-    name: &str,
-    machine: Option<&str>,
-) -> Result<(), String> {
-    spawn_terminal(
-        hc_path,
-        core,
-        socket_override,
-        session_override,
-        name,
-        machine,
-        None,
-        &[],
-    )
+/// Async `spawn_terminal_cmd` (refs #478): validation,
+/// binary discovery, and the `hc run` itself all run on
+/// the spawn thread, so a slow shell (or slow discovery)
+/// never blocks the UI thread.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_terminal_cmd_async(
+    hc_path: Option<PathBuf>,
+    core: Option<String>,
+    socket_override: Option<PathBuf>,
+    session_override: Option<String>,
+    name: String,
+    machine: Option<String>,
+    cwd: Option<String>,
+    argv: Vec<String>,
+    labels: Vec<(String, String)>,
+) -> std::sync::mpsc::Receiver<Result<(), String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let label_refs: Vec<(&str, &str)> = labels
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let result = spawn_terminal_cmd(
+            hc_path.as_deref(),
+            core.as_deref(),
+            socket_override.as_deref(),
+            session_override.as_deref(),
+            &name,
+            machine.as_deref(),
+            cwd.as_deref(),
+            &argv,
+            &label_refs,
+        );
+        let _ = tx.send(result);
+    });
+    rx
 }
 
 /// Set space labels on existing terminals (refs #459):
@@ -2109,7 +2203,7 @@ pub fn label_terminals(
                 &args,
                 socket_override,
                 session_override,
-                AUTO_LAUNCH_WAIT,
+                Some(HC_COMMAND_WAIT),
             )
             .map_err(|e| format!("label {address}: {e}"))?;
         }
@@ -2160,7 +2254,12 @@ fn spawn_cmd_args(
 /// paths: `hc run --bg` with optional name/cwd/machine/
 /// labels and argv (shell when argv empty, local only).
 /// Task, when present, rides as the final argv entry
-/// (template first-message shape).
+/// (template first-message shape). Synchronous and
+/// unbounded (refs #478): terminal creation on a
+/// slow-shell machine legitimately takes >5s, so there
+/// is no timeout kill — UI callers go through
+/// `spawn_terminal_cmd_async` behind a placeholder pane;
+/// `--debug` calls this directly and reports the timing.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_terminal_cmd(
     hc_path: Option<&Path>,
@@ -2195,16 +2294,26 @@ pub fn spawn_terminal_cmd(
     }
     #[cfg(not(unix))]
     {
-        let _ = (hc_path, core, socket_override, session_override, name, machine, cwd, argv, labels);
+        let _ = (
+            hc_path,
+            core,
+            socket_override,
+            session_override,
+            name,
+            machine,
+            cwd,
+            argv,
+            labels,
+        );
         Err("no verified hc transport on this platform".into())
     }
     #[cfg(unix)]
     {
-        let binary = find_hc_binary(hc_path, core)
-            .ok_or_else(|| "no hc binary found".to_string())?;
+        let binary =
+            find_hc_binary(hc_path, core).ok_or_else(|| "no hc binary found".to_string())?;
         let shell = launch_shell(&|v| std::env::var(v).ok());
         let args = spawn_cmd_args(name, machine, cwd, argv, labels, &shell);
-        run_hc_command(&binary, &args, socket_override, session_override, AUTO_LAUNCH_WAIT)
+        run_hc_command(&binary, &args, socket_override, session_override, None)
     }
 }
 
@@ -2223,14 +2332,14 @@ pub fn kill_terminal(
     }
     #[cfg(unix)]
     {
-        let binary = find_hc_binary(hc_path, core)
-            .ok_or_else(|| "no hc binary found".to_string())?;
+        let binary =
+            find_hc_binary(hc_path, core).ok_or_else(|| "no hc binary found".to_string())?;
         run_hc_command(
             &binary,
             &["kill".into(), terminal.into()],
             socket_override,
             session_override,
-            AUTO_LAUNCH_WAIT,
+            Some(HC_COMMAND_WAIT),
         )
     }
 }
@@ -2244,16 +2353,39 @@ pub fn kill_terminal(
 pub const UNVERIFIED_RPC_REASON: &str =
     "exists in the hc schema, but its params are unverified in herdr-rtui — not sent (see #71)";
 
-/// Decision, pure for tests: launch only from the TUI path
-/// (caller guarantees not --demo/--check/--snapshot), only when
-/// enabled, only when hc is actually missing, and only once.
-fn should_auto_launch(
+/// Auto-launch decision, pure for tests (refs #478):
+/// only from the TUI path (caller guarantees not
+/// --demo/--check/--snapshot), only when enabled, only
+/// on the first snapshot of the process. No socket
+/// answering = start the server, then the first shell;
+/// live with no live terminal = first shell only; live
+/// with terminals = attach, never an extra shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutoLaunchDecision {
+    None,
+    ServerThenShell,
+    FirstShell,
+}
+
+fn auto_launch_decision(
     force_demo: bool,
     enabled: bool,
     snap: &Snapshot,
     attempted: bool,
-) -> bool {
-    !force_demo && enabled && !snap.live && snap.hc_missing && !attempted
+) -> AutoLaunchDecision {
+    if force_demo || !enabled || attempted {
+        AutoLaunchDecision::None
+    } else if snap.live {
+        if snap.terminals.is_empty() {
+            AutoLaunchDecision::FirstShell
+        } else {
+            AutoLaunchDecision::None
+        }
+    } else if snap.hc_missing {
+        AutoLaunchDecision::ServerThenShell
+    } else {
+        AutoLaunchDecision::None
+    }
 }
 
 /// Captured result of running the hc binary: exit outcome
@@ -2353,41 +2485,37 @@ fn captured_text(captured: &CapturedOutput) -> String {
     text
 }
 
-/// Run `hc run --bg --name shell <shell>` and wait for it to
-/// exit, bounded by `wait` (kill on timeout — startup must
-/// never hang). Session/socket overrides are passed as
-/// $HC_SESSION/$HC_SOCKET so the launched core is the one the
-/// probe is looking for. Stdout/stderr are captured (bounded,
-/// drained on threads). A daemon grandchild may inherit the
-/// pipes and hold them open after hc exits, so capture is
-/// collected with a short grace timeout, never joined
-/// unconditionally — the drain threads keep discarding past
-/// the cap so the daemon cannot block on a full pipe.
-fn run_hc_launch(
-    binary: &Path,
-    shell: &str,
-    socket_override: Option<&Path>,
-    session_override: Option<&str>,
-    wait: Duration,
-) -> HcCommandOutcome {
-    run_hc_command_outcome(
-        binary,
-        &launch_args(shell),
-        socket_override,
-        session_override,
-        wait,
-    )
+/// `hc server start` argv, pure for tests (refs #478):
+/// start the core first — measured ~0.06s even where
+/// shell startup takes ~10s — then create the shell
+/// terminal asynchronously.
+fn server_start_args() -> Vec<String> {
+    vec!["server".into(), "start".into()]
 }
+
+/// Run an hc command and wait for it to exit. `wait`
+/// bounds the wait (kill on timeout) for quick commands
+/// (version probe, label/kill); `None` waits as long as
+/// it takes — terminal creation on a slow-shell machine
+/// legitimately exceeds any small bound, and killing it
+/// was the #478 bug. Session/socket overrides are passed
+/// as $HC_SESSION/$HC_SOCKET so the launched core is the
+/// one the probe is looking for. Stdout/stderr are
+/// captured (bounded, drained on threads). A daemon
+/// grandchild may inherit the pipes and hold them open
+/// after hc exits, so capture is collected with a short
+/// grace timeout, never joined unconditionally — the
+/// drain threads keep discarding past the cap so the
+/// daemon cannot block on a full pipe.
 
 fn run_hc_command(
     binary: &Path,
     args: &[String],
     socket_override: Option<&Path>,
     session_override: Option<&str>,
-    wait: Duration,
+    wait: Option<Duration>,
 ) -> Result<(), String> {
-    let outcome =
-        run_hc_command_outcome(binary, args, socket_override, session_override, wait);
+    let outcome = run_hc_command_outcome(binary, args, socket_override, session_override, wait);
     if outcome.ok {
         Ok(())
     } else {
@@ -2400,7 +2528,7 @@ fn run_hc_command_outcome(
     args: &[String],
     socket_override: Option<&Path>,
     session_override: Option<&str>,
-    wait: Duration,
+    wait: Option<Duration>,
 ) -> HcCommandOutcome {
     let fail = |detail: String| HcCommandOutcome {
         ok: false,
@@ -2432,18 +2560,21 @@ fn run_hc_command_outcome(
     };
     let stdout_cap = child.stdout.take().map(drain_capped);
     let stderr_cap = child.stderr.take().map(drain_capped);
-    let deadline = std::time::Instant::now() + wait;
+    let deadline = wait.map(|w| std::time::Instant::now() + w);
     let (ok, detail) = loop {
         match child.try_wait() {
             Ok(Some(status)) => {
                 break (status.success(), format!("exited with {status}"));
             }
-            Ok(None) if std::time::Instant::now() >= deadline => {
+            Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() >= d) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 break (
                     false,
-                    format!("did not exit within {}s (killed)", wait.as_secs()),
+                    format!(
+                        "did not exit within {}s (killed)",
+                        wait.map(|w| w.as_secs()).unwrap_or(0)
+                    ),
                 );
             }
             Ok(None) => std::thread::sleep(AUTO_LAUNCH_POLL),
@@ -2471,38 +2602,183 @@ fn auto_launch_demo(mut diagnostic: Vec<String>, note: String, reason: String) -
     let mut snap = demo_snapshot(&reason);
     // #90: remedy in the pane the user is trying to type in.
     if let Some(first) = snap.terminals.first_mut() {
-        first.output =
-            no_shell_output(&reason, &install_hc_remedy(), &diagnostic);
+        first.output = no_shell_output(&reason, &install_hc_remedy(), &diagnostic);
     }
     snap.diagnostic = diagnostic;
     snap.hc_missing = true;
     snap
 }
 
-/// TUI startup snapshot with auto-launch (issue #33). Probes
-/// first; if no hc answers and auto-launch is enabled and not
-/// yet attempted this process, launches hc once and retries
-/// the socket for up to ~5 s. Every failure path falls back to
-/// clearly-labelled demo — never a crash, never a hang.
-/// `attempted` is set before spawning, so refresh/reconnect
-/// can never spawn a second core.
+/// The async first shell (refs #478): placeholder pane
+/// identity plus the spawn result receiver. The TUI
+/// swaps the placeholder for the real terminal when it
+/// lists, or shows the failure reason in the pane.
+pub struct FirstShell {
+    pub placeholder: String,
+    pub name: String,
+    pub rx: std::sync::mpsc::Receiver<Result<(), String>>,
+}
+
+/// Outcome of `hc server start` + socket polling.
+struct ServerStart {
+    /// Live snapshot once a socket answers.
+    live: Option<Snapshot>,
+    /// The command's captured outcome, when it exited
+    /// before the poll ended. None = still running when
+    /// the socket answered (or at the cap) — left alone,
+    /// never killed.
+    command: Option<HcCommandOutcome>,
+    elapsed: Duration,
+    /// Last probe diagnostic when no socket answered.
+    diagnostic: Vec<String>,
+}
+
+/// Start the core and poll its socket (refs #478): the
+/// command runs on a thread so socket polling starts at
+/// once; a socket answering is success even if the
+/// command has not exited yet. Failure is declared only
+/// when the command failed, or no socket answered within
+/// `wait` of the command exiting, or `cap` total while
+/// it is still running (reported, not killed).
+fn start_server_and_poll(
+    binary: &Path,
+    socket_override: Option<&Path>,
+    session_override: Option<&str>,
+    wait: Duration,
+    cap: Duration,
+) -> ServerStart {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let binary_owned = binary.to_path_buf();
+    let socket_owned = socket_override.map(|p| p.to_path_buf());
+    let session_owned = session_override.map(|s| s.to_string());
+    std::thread::spawn(move || {
+        let outcome = run_hc_command_outcome(
+            &binary_owned,
+            &server_start_args(),
+            socket_owned.as_deref(),
+            session_owned.as_deref(),
+            None,
+        );
+        let _ = tx.send(outcome);
+    });
+    let started = std::time::Instant::now();
+    let mut command: Option<HcCommandOutcome> = None;
+    loop {
+        let retry = snapshot_with(false, socket_override, session_override);
+        if retry.live {
+            return ServerStart {
+                live: Some(retry),
+                command,
+                elapsed: started.elapsed(),
+                diagnostic: Vec::new(),
+            };
+        }
+        if command.is_none() {
+            match rx.try_recv() {
+                Ok(outcome) => command = Some(outcome),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    command = Some(HcCommandOutcome {
+                        ok: false,
+                        detail: "server start thread ended without a result".into(),
+                        stdout: String::new(),
+                        stderr: String::new(),
+                    });
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let failed = command.as_ref().is_some_and(|c| !c.ok);
+        let deadline = if command.is_some() {
+            started + wait
+        } else {
+            started + cap
+        };
+        if failed || std::time::Instant::now() >= deadline {
+            return ServerStart {
+                live: None,
+                command,
+                elapsed: started.elapsed(),
+                diagnostic: retry.diagnostic,
+            };
+        }
+        std::thread::sleep(AUTO_LAUNCH_POLL);
+    }
+}
+
+/// Create the first shell asynchronously behind a
+/// placeholder pane (refs #478), appended to `snap`.
+/// No hc binary = a failed placeholder naming the
+/// reason, never a fake shell.
+fn first_shell_async(
+    binary: Option<PathBuf>,
+    socket_override: Option<&Path>,
+    session_override: Option<&str>,
+    snap: &mut Snapshot,
+) -> Option<FirstShell> {
+    let name = "shell".to_string();
+    let entry = starting_shell_entry(&name, None, None, None, None);
+    let placeholder = entry.address.clone();
+    snap.terminals.push(entry);
+    let Some(binary) = binary else {
+        if let Some(t) = snap.terminals.iter_mut().find(|t| t.address == placeholder) {
+            t.detail = "failed".into();
+            t.status = Some("failed".into());
+            t.output = vec![
+                "starting shell failed: no hc binary found".into(),
+                String::new(),
+                "Install hc, or set hc_path / $HC_BIN, then restart.".into(),
+            ];
+        }
+        return None;
+    };
+    let rx = spawn_terminal_async(
+        Some(binary),
+        None,
+        socket_override.map(|p| p.to_path_buf()),
+        session_override.map(|s| s.to_string()),
+        name.clone(),
+        None,
+        None,
+        Vec::new(),
+    );
+    Some(FirstShell {
+        placeholder,
+        name,
+        rx,
+    })
+}
+
+/// TUI startup snapshot with auto-launch (issue #33,
+/// refs #478). Probes first; on the first snapshot of
+/// the process, with auto-launch enabled: no socket
+/// answering = `hc server start` + socket poll, then
+/// the first shell created asynchronously behind a
+/// `starting shell…` placeholder; live with no live
+/// terminal = the same async first shell; live with
+/// terminals = attach as-is. Server-start failure
+/// falls back to clearly-labelled demo with the reason.
+/// `attempted` is set on that first snapshot, so
+/// refresh/reconnect can never spawn a second core or
+/// a duplicate first shell.
 pub fn snapshot_with_auto_launch(
     force_demo: bool,
     socket_override: Option<&Path>,
     session_override: Option<&str>,
     auto: &AutoLaunch,
     attempted: &mut bool,
-) -> Snapshot {
+) -> (Snapshot, Option<FirstShell>) {
     snapshot_with_auto_launch_wait(
         force_demo,
         socket_override,
         session_override,
         auto,
         attempted,
-        AUTO_LAUNCH_WAIT,
+        SOCKET_POLL_WAIT,
+        SERVER_START_CAP,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn snapshot_with_auto_launch_wait(
     force_demo: bool,
     socket_override: Option<&Path>,
@@ -2510,77 +2786,125 @@ fn snapshot_with_auto_launch_wait(
     auto: &AutoLaunch,
     attempted: &mut bool,
     wait: Duration,
-) -> Snapshot {
+    cap: Duration,
+) -> (Snapshot, Option<FirstShell>) {
     let snap = snapshot_with(force_demo, socket_override, session_override);
-    if !should_auto_launch(force_demo, auto.enabled, &snap, *attempted) {
-        return snap;
+    let decision = auto_launch_decision(force_demo, auto.enabled, &snap, *attempted);
+    if decision == AutoLaunchDecision::None {
+        // The first enabled TUI snapshot still spends the
+        // attempt: a core that later loses its last
+        // terminal must not grow a surprise shell on
+        // refresh/reconnect (refs #478).
+        if !force_demo && auto.enabled {
+            *attempted = true;
+        }
+        return (snap, None);
     }
     *attempted = true;
     #[cfg(not(unix))]
     {
-        let _ = (socket_override, session_override, wait);
-        return auto_launch_demo(
-            snap.diagnostic,
-            "auto-launch: no verified hc transport on this platform".into(),
-            "hc not found — install hc (auto-launch unavailable on this platform)".into(),
-        );
+        let _ = (socket_override, session_override, wait, cap, decision);
+        (
+            auto_launch_demo(
+                snap.diagnostic,
+                "auto-launch: no verified hc transport on this platform".into(),
+                "hc not found — install hc (auto-launch unavailable on this platform)".into(),
+            ),
+            None,
+        )
     }
     #[cfg(unix)]
     {
-        let Some(binary) = find_hc_binary(auto.hc_path.as_deref(), auto.core.as_deref()) else {
+        let binary = find_hc_binary(auto.hc_path.as_deref(), auto.core.as_deref());
+        if decision == AutoLaunchDecision::FirstShell {
+            let mut snap = snap;
+            snap.diagnostic.push(
+                "auto-launch: core live with no live terminal — \
+                 creating the first shell asynchronously"
+                    .into(),
+            );
+            let first = first_shell_async(binary, socket_override, session_override, &mut snap);
+            return (snap, first);
+        }
+        let Some(binary) = binary else {
             let named = auto
                 .hc_path
                 .as_ref()
                 .map(|p| format!(" (hc_path={})", p.display()))
                 .unwrap_or_default();
-            return auto_launch_demo(
-                snap.diagnostic,
-                format!("auto-launch: no hc binary found{named} (checked hc_path, $HC_BIN, core setting, PATH + usual dirs, beside herdr-rtui, login-shell PATH; herdr-rtui --debug shows the trace)"),
-                "hc not found — install hc, or set hc_path / $HC_BIN".into(),
+            return (
+                auto_launch_demo(
+                    snap.diagnostic,
+                    format!("auto-launch: no hc binary found{named} (checked hc_path, $HC_BIN, core setting, PATH + usual dirs, beside herdr-rtui, login-shell PATH; herdr-rtui --debug shows the trace)"),
+                    "hc not found — install hc, or set hc_path / $HC_BIN".into(),
+                ),
+                None,
             );
         };
         let shell = launch_shell(&|v| std::env::var(v).ok());
-        let launch_note = format!(
+        let start_note = format!(
             "auto-launch: {} {}",
             binary.display(),
-            launch_args(&shell).join(" ")
+            server_start_args().join(" ")
         );
-        let outcome =
-            run_hc_launch(&binary, &shell, socket_override, session_override, wait);
-        if !outcome.ok {
-            let e = outcome.error_line(&binary);
-            return auto_launch_demo(
-                snap.diagnostic,
-                format!("{launch_note} — failed: {e}"),
-                format!(
-                    "hc auto-launch failed ({e}) — demo; try: hc run --bg --name shell {shell}"
-                ),
-            );
-        }
-        // Core may need a moment to create its socket: retry
-        // the probe until the wait budget runs out.
-        let deadline = std::time::Instant::now() + wait;
-        loop {
-            let retry = snapshot_with(false, socket_override, session_override);
-            if retry.live {
-                let mut retry = retry;
-                retry.source = format!("{} — auto-launched", retry.source);
-                retry.diagnostic.push(format!("{launch_note} — ok"));
-                return retry;
+        let started = start_server_and_poll(&binary, socket_override, session_override, wait, cap);
+        match started.live {
+            Some(mut live) => {
+                live.source = format!("{} — auto-launched", live.source);
+                live.diagnostic.push(format!(
+                    "{start_note} — socket answering after {:.1}s{}",
+                    started.elapsed.as_secs_f32(),
+                    if started.command.is_none() {
+                        " (command not waited for, left alone)"
+                    } else {
+                        ""
+                    }
+                ));
+                if live.terminals.is_empty() {
+                    let first = first_shell_async(
+                        Some(binary),
+                        socket_override,
+                        session_override,
+                        &mut live,
+                    );
+                    (live, first)
+                } else {
+                    (live, None)
+                }
             }
-            if std::time::Instant::now() >= deadline {
-                return auto_launch_demo(
-                    retry.diagnostic,
-                    format!("{launch_note} — ran, but no socket answered"),
-                    "hc auto-launched but socket not answering — check: hc server status / HC_SOCKET"
-                        .into(),
-                );
+            None => {
+                let (note, reason) = match &started.command {
+                    Some(outcome) if !outcome.ok => {
+                        let e = outcome.error_line(&binary);
+                        (
+                            format!("{start_note} — failed: {e}"),
+                            format!(
+                                "hc auto-launch failed ({e}) — demo; try: hc server start, then hc run --bg --name shell {shell}"
+                            ),
+                        )
+                    }
+                    Some(_) => (
+                        format!(
+                            "{start_note} — ran, but no socket answered within {:.1}s",
+                            started.elapsed.as_secs_f32()
+                        ),
+                        "hc server started but socket not answering — check: hc server status / HC_SOCKET"
+                            .into(),
+                    ),
+                    None => (
+                        format!(
+                            "{start_note} — still running after {:.1}s, no socket answering yet (not killed; refresh finds it if it comes up)",
+                            started.elapsed.as_secs_f32()
+                        ),
+                        "hc server start still running, socket not answering yet — check: hc server status / HC_SOCKET"
+                            .into(),
+                    ),
+                };
+                (auto_launch_demo(started.diagnostic, note, reason), None)
             }
-            std::thread::sleep(AUTO_LAUNCH_POLL);
         }
     }
 }
-
 
 /// One-line stat summary for a socket candidate (`--debug`):
 /// existence, file type, owner uid, mode, and the parent
@@ -2843,7 +3167,8 @@ pub fn debug_hc(
         &|v| std::env::var(v).ok(),
         uid.as_deref(),
         exe_dir.as_deref(),
-        AUTO_LAUNCH_WAIT,
+        SOCKET_POLL_WAIT,
+        SERVER_START_CAP,
         &login_shell_path_cached,
     )
 }
@@ -2858,16 +3183,15 @@ fn debug_hc_from(
     uid: Option<&str>,
     exe_dir: Option<&Path>,
     wait: Duration,
+    cap: Duration,
     login_path: &dyn Fn() -> Option<String>,
 ) -> HcDebug {
     let mut lines: Vec<String> = Vec::new();
-    let session = session_override
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            get("HC_SESSION")
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| "default".into())
-        });
+    let session = session_override.map(str::to_string).unwrap_or_else(|| {
+        get("HC_SESSION")
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "default".into())
+    });
     lines.push(format!("effective session: {session:?}"));
     if !valid_session_name(&session) {
         lines.push(
@@ -2994,132 +3318,188 @@ fn debug_hc_from(
         missing_hc_snapshot(diagnostic, any_existed)
     };
 
+    // Auto-launch reproduction (refs #478): server start
+    // and terminal spawn are separate timed steps; neither
+    // declares failure at 5s. The TUI runs step 2 async
+    // behind a placeholder pane — --debug waits for it so
+    // the timing is in the trace.
     lines.push("auto-launch:".into());
-    if snapshot.live {
+    if snapshot.live && !snapshot.terminals.is_empty() {
         lines.push(
-            "  not needed — a socket already answers (existing core found)"
+            "  not needed — a socket already answers with live \
+             terminal(s) (existing core found)"
                 .into(),
         );
     } else if force_demo {
         lines.push("  skipped — --demo never launches".into());
     } else if !auto.enabled {
-        lines.push(
-            "  skipped — disabled (auto_launch_hc/--no-auto-launch)".into(),
-        );
+        lines.push("  skipped — disabled (auto_launch_hc/--no-auto-launch)".into());
     } else if search.found.is_none() {
-        lines.push(
-            "  cannot run — no hc binary found (see search above)".into(),
-        );
+        lines.push("  cannot run — no hc binary found (see search above)".into());
     } else {
         #[cfg(not(unix))]
-        lines.push(
-            "  skipped — no verified hc transport on this platform".into(),
-        );
+        lines.push("  skipped — no verified hc transport on this platform".into());
         #[cfg(unix)]
         {
             let binary = search.found.clone().unwrap();
             let shell = launch_shell(get);
-            lines.push(format!(
-                "  command: {} {}",
-                binary.display(),
-                launch_args(&shell).join(" ")
-            ));
             if let Some(s) = session_override {
                 lines.push(format!("  env: HC_SESSION={s}"));
             }
             if let Some(s) = socket_override {
                 lines.push(format!("  env: HC_SOCKET={}", s.display()));
             }
-            let started = std::time::Instant::now();
-            let outcome = run_hc_launch(
-                &binary,
-                &shell,
-                socket_override,
-                session_override,
-                wait,
-            );
-            lines.push(format!(
-                "  result: {} ({:.1}s)",
-                outcome.detail,
-                started.elapsed().as_secs_f32()
-            ));
-            for (label, text) in
-                [("stdout", &outcome.stdout), ("stderr", &outcome.stderr)]
-            {
-                if text.trim().is_empty() {
-                    lines.push(format!("  {label}: (empty)"));
-                } else {
-                    lines.push(format!("  {label}:"));
-                    for l in text.lines().take(20) {
-                        lines.push(format!("    {l}"));
-                    }
-                    if text.lines().count() > 20 {
-                        lines.push("    … [more lines truncated]".into());
+            let push_outcome = |lines: &mut Vec<String>, outcome: &HcCommandOutcome| {
+                for (label, text) in [("stdout", &outcome.stdout), ("stderr", &outcome.stderr)] {
+                    if text.trim().is_empty() {
+                        lines.push(format!("    {label}: (empty)"));
+                    } else {
+                        lines.push(format!("    {label}:"));
+                        for l in text.lines().take(20) {
+                            lines.push(format!("      {l}"));
+                        }
+                        if text.lines().count() > 20 {
+                            lines.push("      … [more lines truncated]".into());
+                        }
                     }
                 }
-            }
-            if outcome.ok {
-                // Re-probe until the wait budget runs out,
-                // logging the timeline the TUI would see.
-                let deadline = std::time::Instant::now() + wait;
-                loop {
-                    let retry = snapshot_with(
-                        false,
-                        socket_override,
-                        session_override,
-                    );
-                    if retry.live {
+            };
+            if !snapshot.live {
+                lines.push(format!(
+                    "  step 1 server start: {} {}",
+                    binary.display(),
+                    server_start_args().join(" ")
+                ));
+                let started =
+                    start_server_and_poll(&binary, socket_override, session_override, wait, cap);
+                match &started.command {
+                    Some(outcome) => {
                         lines.push(format!(
-                            "  re-probe: live after {:.1}s — {}",
-                            started.elapsed().as_secs_f32(),
-                            retry.source
+                            "    result: {} ({:.1}s)",
+                            outcome.detail,
+                            started.elapsed.as_secs_f32()
                         ));
-                        let mut retry = retry;
-                        retry.source =
-                            format!("{} — auto-launched", retry.source);
-                        retry.diagnostic.push(format!(
-                            "auto-launch: {} {} — ok",
-                            binary.display(),
-                            launch_args(&shell).join(" ")
-                        ));
-                        snapshot = retry;
-                        break;
+                        push_outcome(&mut lines, outcome);
                     }
-                    if std::time::Instant::now() >= deadline {
+                    None => lines.push(format!(
+                        "    result: not exited within {:.1}s \
+                         (not killed, not waited for)",
+                        started.elapsed.as_secs_f32()
+                    )),
+                }
+                match started.live {
+                    Some(mut live) => {
                         lines.push(format!(
-                            "  re-probe: still no socket answering after \
-                             {:.1}s",
-                            started.elapsed().as_secs_f32()
+                            "    socket: answering after {:.1}s — {}",
+                            started.elapsed.as_secs_f32(),
+                            live.source
                         ));
-                        for d in &retry.diagnostic {
-                            lines.push(format!("    {d}"));
+                        live.source = format!("{} — auto-launched", live.source);
+                        snapshot = live;
+                    }
+                    None => {
+                        lines.push("    socket: still no socket answering".into());
+                        for d in &started.diagnostic {
+                            lines.push(format!("      {d}"));
                         }
-                        snapshot = auto_launch_demo(
-                            retry.diagnostic,
-                            format!(
-                                "auto-launch: {} {} — ran, but no socket answered",
-                                binary.display(),
-                                launch_args(&shell).join(" ")
+                        let (note, reason) = match &started.command {
+                            Some(outcome) if !outcome.ok => {
+                                let e = outcome.error_line(&binary);
+                                (
+                                    format!(
+                                        "auto-launch: {} server start — failed: {e}",
+                                        binary.display()
+                                    ),
+                                    format!(
+                                        "hc auto-launch failed ({e}) — demo; try: hc server start, then hc run --bg --name shell {shell}"
+                                    ),
+                                )
+                            }
+                            Some(_) => (
+                                format!(
+                                    "auto-launch: {} server start — ran, but no socket answered",
+                                    binary.display()
+                                ),
+                                "hc server started but socket not answering — check: hc server status / HC_SOCKET"
+                                    .into(),
                             ),
-                            "hc auto-launched but socket not answering — check: hc server status / HC_SOCKET"
-                                .into(),
-                        );
-                        break;
+                            None => (
+                                format!(
+                                    "auto-launch: {} server start — still running, no socket answering yet (not killed)",
+                                    binary.display()
+                                ),
+                                "hc server start still running, socket not answering yet — check: hc server status / HC_SOCKET"
+                                    .into(),
+                            ),
+                        };
+                        snapshot = auto_launch_demo(started.diagnostic, note, reason);
                     }
-                    std::thread::sleep(AUTO_LAUNCH_POLL);
                 }
             } else {
-                let e = outcome.error_line(&binary);
-                snapshot = auto_launch_demo(
-                    snapshot.diagnostic.clone(),
-                    format!(
-                        "auto-launch: {} {} — failed: {e}",
-                        binary.display(),
-                        launch_args(&shell).join(" ")
-                    ),
-                    format!(
-                        "hc auto-launch failed ({e}) — demo; try: hc run --bg --name shell {shell}"
-                    ),
+                lines.push(
+                    "  step 1 server start: skipped — core already live \
+                     with no live terminal"
+                        .into(),
+                );
+            }
+            if snapshot.live && snapshot.terminals.is_empty() {
+                lines.push(format!(
+                    "  step 2 terminal spawn: {} {}",
+                    binary.display(),
+                    launch_args(&shell).join(" ")
+                ));
+                lines.push(
+                    "    (the TUI runs this asynchronously behind a \
+                     starting-shell pane; --debug waits and reports \
+                     the timing — no failure is declared at 5s)"
+                        .into(),
+                );
+                let started = std::time::Instant::now();
+                let outcome = run_hc_command_outcome(
+                    &binary,
+                    &launch_args(&shell),
+                    socket_override,
+                    session_override,
+                    None,
+                );
+                lines.push(format!(
+                    "    result: {} ({:.1}s)",
+                    outcome.detail,
+                    started.elapsed().as_secs_f32()
+                ));
+                push_outcome(&mut lines, &outcome);
+                if outcome.ok {
+                    let retry = snapshot_with(false, socket_override, session_override);
+                    if retry.live {
+                        lines.push(format!(
+                            "    re-probe: live, {} terminal(s)",
+                            retry.terminals.len()
+                        ));
+                        let mut retry = retry;
+                        retry.source = format!("{} — auto-launched", retry.source);
+                        snapshot = retry;
+                    } else {
+                        lines.push(
+                            "    re-probe: spawn ok but socket no longer \
+                             answering"
+                                .into(),
+                        );
+                    }
+                } else {
+                    let e = outcome.error_line(&binary);
+                    lines.push(format!(
+                        "    spawn failed: {e} (the TUI shows this \
+                         reason in the placeholder pane)"
+                    ));
+                    snapshot
+                        .diagnostic
+                        .push(format!("auto-launch: terminal spawn failed: {e}"));
+                }
+            } else if snapshot.live {
+                lines.push(
+                    "  step 2 terminal spawn: skipped — live \
+                     terminal(s) already exist, no extra shell"
+                        .into(),
                 );
             }
         }
@@ -3162,14 +3542,18 @@ fn debug_hc_from(
                 .to_string()
         } else {
             "check the session name and env above; start the core \
-             (hc server status / hc run --bg --name shell sh) or set \
+             (hc server start, then hc run --bg --name shell sh) or set \
              --session/--socket to where it actually listens"
                 .to_string()
         };
         lines.push(format!("next step: {next}"));
     }
 
-    HcDebug { lines, snapshot, other_live: other.live }
+    HcDebug {
+        lines,
+        snapshot,
+        other_live: other.live,
+    }
 }
 
 #[cfg(test)]
@@ -3347,7 +3731,7 @@ mod tests {
             assert!(!valid_machine_name(bad), "{bad:?}");
         }
         // Rejected before any hc binary lookup/spawn.
-        assert!(spawn_terminal_on(None, None, None, None, "shell2", Some("-rf")).is_err());
+        assert!(spawn_terminal_cmd(None, None, None, None, "shell2", Some("-rf"), None, &[], &[]).is_err());
         // #427: stack pane inherits origin cwd via --cwd;
         // relative/control cwd is dropped, never passed.
         assert_eq!(
@@ -3775,19 +4159,56 @@ use std::io::{BufReader, Write};
     #[test]
     fn auto_launch_decision_and_command() {
         let missing = missing_hc_snapshot(vec![], false);
-        let live = Snapshot { live: true, hc_missing: false, stale: false, ..missing.clone() };
-        assert!(should_auto_launch(false, true, &missing, false));
-        assert!(!should_auto_launch(true, true, &missing, false), "--demo never launches");
-        assert!(!should_auto_launch(false, false, &missing, false), "disabled");
-        assert!(!should_auto_launch(false, true, &live, false), "already live");
-        assert!(!should_auto_launch(false, true, &missing, true), "once per process");
+        let live = Snapshot {
+            live: true,
+            hc_missing: false,
+            stale: false,
+            ..missing.clone()
+        };
+        let live_empty = Snapshot {
+            terminals: Vec::new(),
+            ..live.clone()
+        };
+        use AutoLaunchDecision::*;
+        assert_eq!(
+            auto_launch_decision(false, true, &missing, false),
+            ServerThenShell
+        );
+        assert_eq!(
+            auto_launch_decision(true, true, &missing, false),
+            None,
+            "--demo never launches"
+        );
+        assert_eq!(
+            auto_launch_decision(false, false, &missing, false),
+            None,
+            "disabled"
+        );
+        assert_eq!(
+            auto_launch_decision(false, true, &live, false),
+            None,
+            "live with terminals: attach, no extra shell"
+        );
+        assert_eq!(
+            auto_launch_decision(false, true, &live_empty, false),
+            FirstShell,
+            "live, no terminal: first shell"
+        );
+        assert_eq!(
+            auto_launch_decision(false, true, &missing, true),
+            None,
+            "once per process"
+        );
+        assert_eq!(server_start_args(), vec!["server", "start"]);
         assert_eq!(
             launch_args("/bin/zsh"),
             vec!["run", "--bg", "--name", "shell", "/bin/zsh"]
         );
         let env = |pairs: &[(&str, &str)]| {
-            let pairs: Vec<(String, String)> =
-                pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let pairs: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
             move |var: &str| pairs.iter().find(|(k, _)| k == var).map(|(_, v)| v.clone())
         };
         // Absolute $SHELL is honoured (#103) — spelled per
@@ -3826,35 +4247,45 @@ use std::io::{BufReader, Write};
     #[cfg(unix)]
     #[test]
     fn find_hc_binary_order() {
-        let dir = std::env::temp_dir()
-            .join(format!("rtui-hc-find-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rtui-hc-find-{}", std::process::id()));
         let bin = fake_hc(&dir, "#!/bin/sh\necho 'hc 0.1.23'\n");
         let get = |pairs: &[(&str, &str)]| {
-            let pairs: Vec<(String, String)> =
-                pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            let pairs: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
             move |var: &str| pairs.iter().find(|(k, _)| k == var).map(|(_, v)| v.clone())
         };
         // Configured path wins; bare name searches PATH.
-        assert_eq!(find_hc_binary_from(Some(&bin), &get(&[]), None), Some(bin.clone()));
+        assert_eq!(
+            find_hc_binary_from(Some(&bin), &get(&[]), None),
+            Some(bin.clone())
+        );
         assert_eq!(
             find_hc_binary_from(None, &get(&[("PATH", dir.to_str().unwrap())]), None),
             Some(bin.clone())
         );
         // $HC_BIN beats PATH; explicit-but-missing does not fall through.
         assert_eq!(
-            find_hc_binary_from(None, &get(&[
-                ("HC_BIN", bin.to_str().unwrap()),
-                ("PATH", "/nonexistent"),
-            ]), None),
+            find_hc_binary_from(
+                None,
+                &get(&[("HC_BIN", bin.to_str().unwrap()), ("PATH", "/nonexistent"),]),
+                None
+            ),
             Some(bin.clone())
         );
         assert_eq!(
-            find_hc_binary_from(Some(Path::new("/nonexistent/hc")), &get(&[
-                ("PATH", dir.to_str().unwrap()),
-            ]), Some(&dir)),
+            find_hc_binary_from(
+                Some(Path::new("/nonexistent/hc")),
+                &get(&[("PATH", dir.to_str().unwrap()),]),
+                Some(&dir)
+            ),
             None
         );
-        assert_eq!(find_hc_binary_from(None, &get(&[("PATH", "/nonexistent")]), None), None);
+        assert_eq!(
+            find_hc_binary_from(None, &get(&[("PATH", "/nonexistent")]), None),
+            None
+        );
         // #123: `herdr-core` on PATH (upstream install name,
         // not renamed to `hc`) must be found for auto-launch.
         let core_dir = dir.join("corebin");
@@ -3900,13 +4331,13 @@ use std::io::{BufReader, Write};
     }
 
     /// Fake hc that records its invocation but creates no
-    /// socket: auto-launch runs once, falls back to labelled
-    /// demo, and a second call (refresh) does not re-spawn.
+    /// socket: server start runs once, falls back to
+    /// labelled demo, and a second call (refresh) does not
+    /// re-spawn a core or a shell (refs #478).
     #[cfg(unix)]
     #[test]
     fn auto_launch_fake_hc_once_then_demo() {
-        let dir = std::env::temp_dir()
-            .join(format!("rtui-hc-launch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rtui-hc-launch-{}", std::process::id()));
         let record = dir.join("invocations.txt");
         let bin = fake_hc(
             &dir,
@@ -3916,41 +4347,60 @@ use std::io::{BufReader, Write};
             ),
         );
         let socket = dir.join("default.sock");
-        let auto = AutoLaunch { enabled: true, hc_path: Some(bin), ..Default::default() };
+        let auto = AutoLaunch {
+            enabled: true,
+            hc_path: Some(bin),
+            ..Default::default()
+        };
         let mut attempted = false;
-        let snap = snapshot_with_auto_launch_wait(
+        let (snap, first) = snapshot_with_auto_launch_wait(
             false,
             Some(&socket),
             None,
             &auto,
             &mut attempted,
+            Duration::from_millis(300),
             Duration::from_millis(300),
         );
         assert!(attempted);
+        assert!(first.is_none());
         assert!(!snap.live && snap.hc_missing);
-        assert!(snap.source.contains("auto-launched but socket not answering"), "{}", snap.source);
-        let snap = snapshot_with_auto_launch_wait(
+        assert!(
+            snap.source
+                .contains("server started but socket not answering"),
+            "{}",
+            snap.source
+        );
+        let (snap, first) = snapshot_with_auto_launch_wait(
             false,
             Some(&socket),
             None,
             &auto,
             &mut attempted,
             Duration::from_millis(300),
+            Duration::from_millis(300),
         );
         assert!(!snap.live);
+        assert!(first.is_none());
         let invocations = std::fs::read_to_string(&record).unwrap();
-        assert_eq!(invocations.lines().count(), 1, "launched exactly once: {invocations}");
-        assert!(invocations.starts_with("run --bg --name shell "), "{invocations}");
+        assert_eq!(
+            invocations.lines().count(),
+            1,
+            "launched exactly once: {invocations}"
+        );
+        assert_eq!(invocations.trim(), "server start", "{invocations}");
         std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Fake hc that serves the socket (python3 unix-socket
-    /// JSON-RPC stub): auto-launch connects to a real snapshot.
+    /// JSON-RPC stub) with a live terminal already on it:
+    /// server start connects, and no extra shell is created
+    /// (refs #478: default shell only when the user has
+    /// none).
     #[cfg(unix)]
     #[test]
     fn auto_launch_fake_hc_connects() {
-        let dir = std::env::temp_dir()
-            .join(format!("rtui-hc-launch-live-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rtui-hc-launch-live-{}", std::process::id()));
         let record = dir.join("invocations.txt");
         let pidfile = dir.join("server.pid");
         let script = format!(
@@ -3978,35 +4428,128 @@ use std::io::{BufReader, Write};
         );
         let bin = fake_hc(&dir, &script);
         let socket = dir.join("default.sock");
-        let auto = AutoLaunch { enabled: true, hc_path: Some(bin), ..Default::default() };
+        let auto = AutoLaunch {
+            enabled: true,
+            hc_path: Some(bin),
+            ..Default::default()
+        };
         let mut attempted = false;
-        let snap = snapshot_with_auto_launch_wait(
+        let (snap, first) = snapshot_with_auto_launch_wait(
             false,
             Some(&socket),
             None,
             &auto,
             &mut attempted,
             Duration::from_secs(5),
+            Duration::from_secs(5),
         );
+        assert!(first.is_none(), "existing terminal: no first shell");
         if let Ok(pid) = std::fs::read_to_string(&pidfile) {
-            let _ = std::process::Command::new("kill")
-                .arg(pid.trim())
-                .status();
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
         }
-        assert!(snap.live, "source: {} diagnostic: {:?}", snap.source, snap.diagnostic);
+        assert!(
+            snap.live,
+            "source: {} diagnostic: {:?}",
+            snap.source, snap.diagnostic
+        );
         assert!(snap.source.contains("auto-launched"), "{}", snap.source);
         assert_eq!(snap.terminals.len(), 1);
         assert_eq!(snap.terminals[0].label, "t1 shell");
         let invocations = std::fs::read_to_string(&record).unwrap();
-        assert_eq!(invocations.lines().count(), 1);
+        assert_eq!(invocations.trim(), "server start", "{invocations}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Slow terminal creation (refs #478): server start
+    /// answers at once with zero terminals, `run` takes
+    /// 1s. The snapshot returns promptly with a
+    /// placeholder pane; the spawn result arrives async.
+    #[cfg(unix)]
+    #[test]
+    fn auto_launch_slow_terminal_creation_is_async_placeholder() {
+        let dir = std::env::temp_dir().join(format!("rtui-hc-launch-slow-{}", std::process::id()));
+        let record = dir.join("invocations.txt");
+        let pidfile = dir.join("server.pid");
+        let script = format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$*\" >> '{record}'\n\
+             if [ \"$1\" = run ]; then sleep 1; exit 0; fi\n\
+             python3 - \"$HC_SOCKET\" <<'PYEOF' &\n\
+             import socket, sys, json, os\n\
+             path = sys.argv[1]\n\
+             try: os.unlink(path)\n\
+             except OSError: pass\n\
+             srv = socket.socket(socket.AF_UNIX)\n\
+             srv.bind(path); os.chmod(path, 0o700); srv.listen(5)\n\
+             for _ in range(10):\n\
+             \x20   c, _ = srv.accept(); f = c.makefile('rw')\n\
+             \x20   for line in f:\n\
+             \x20       req = json.loads(line)\n\
+             \x20       result = {{\"terminals\": [], \"machines\": []}} if req[\"method\"] == \"terminal.list\" else {{\"machines\": []}}\n\
+             \x20       f.write(json.dumps({{\"jsonrpc\": \"2.0\", \"id\": req[\"id\"], \"result\": result}}) + \"\\n\"); f.flush()\n\
+             \x20   c.close()\n\
+             PYEOF\n\
+             echo $! > '{pidfile}'\n\
+             exit 0\n",
+            record = record.display(),
+            pidfile = pidfile.display(),
+        );
+        let bin = fake_hc(&dir, &script);
+        let socket = dir.join("default.sock");
+        let auto = AutoLaunch {
+            enabled: true,
+            hc_path: Some(bin),
+            ..Default::default()
+        };
+        let mut attempted = false;
+        let started = std::time::Instant::now();
+        let (snap, first) = snapshot_with_auto_launch_wait(
+            false,
+            Some(&socket),
+            None,
+            &auto,
+            &mut attempted,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(900),
+            "snapshot must not wait for terminal creation: {:?}",
+            started.elapsed()
+        );
+        assert!(snap.live, "source: {}", snap.source);
+        assert_eq!(snap.terminals.len(), 1);
+        assert!(is_pending_address(&snap.terminals[0].address));
+        assert!(
+            snap.terminals[0].output[0].contains("starting shell"),
+            "{:?}",
+            snap.terminals[0].output
+        );
+        let first = first.expect("async first shell");
+        assert_eq!(first.placeholder, snap.terminals[0].address);
+        let result = first
+            .rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("spawn result arrives");
+        assert!(result.is_ok(), "{result:?}");
+        if let Ok(pid) = std::fs::read_to_string(&pidfile) {
+            let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+        }
+        let invocations = std::fs::read_to_string(&record).unwrap();
+        let lines: Vec<&str> = invocations.lines().collect();
+        assert_eq!(lines.len(), 2, "{invocations}");
+        assert_eq!(lines[0], "server start");
+        assert!(
+            lines[1].starts_with("run --bg --name shell "),
+            "{invocations}"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
     #[cfg(unix)]
     #[test]
     fn auto_launch_missing_or_failing_hc_is_demo_not_crash() {
-        let dir = std::env::temp_dir()
-            .join(format!("rtui-hc-launch-fail-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rtui-hc-launch-fail-{}", std::process::id()));
         let socket = dir.join("default.sock");
         // Missing binary: install guidance in the status source.
         let auto = AutoLaunch {
@@ -4015,33 +4558,65 @@ use std::io::{BufReader, Write};
             ..Default::default()
         };
         let mut attempted = false;
-        let snap = snapshot_with_auto_launch_wait(
-            false, Some(&socket), None, &auto, &mut attempted,
+        let (snap, _) = snapshot_with_auto_launch_wait(
+            false,
+            Some(&socket),
+            None,
+            &auto,
+            &mut attempted,
+            Duration::from_millis(300),
             Duration::from_millis(300),
         );
         assert!(!snap.live && snap.hc_missing);
         assert!(snap.source.contains("install hc"), "{}", snap.source);
         // Failing binary: error in source, demo fallback.
         let bin = fake_hc(&dir, "#!/bin/sh\nexit 3\n");
-        let auto = AutoLaunch { enabled: true, hc_path: Some(bin), ..Default::default() };
+        let auto = AutoLaunch {
+            enabled: true,
+            hc_path: Some(bin),
+            ..Default::default()
+        };
         let mut attempted = false;
-        let snap = snapshot_with_auto_launch_wait(
-            false, Some(&socket), None, &auto, &mut attempted,
+        let (snap, _) = snapshot_with_auto_launch_wait(
+            false,
+            Some(&socket),
+            None,
+            &auto,
+            &mut attempted,
+            Duration::from_millis(300),
             Duration::from_millis(300),
         );
         assert!(!snap.live && snap.hc_missing);
-        assert!(snap.source.contains("auto-launch failed"), "{}", snap.source);
+        assert!(
+            snap.source.contains("auto-launch failed"),
+            "{}",
+            snap.source
+        );
         // Disabled / --demo: no attempt recorded.
-        let auto = AutoLaunch { enabled: false, hc_path: None, ..Default::default() };
+        let auto = AutoLaunch {
+            enabled: false,
+            hc_path: None,
+            ..Default::default()
+        };
         let mut attempted = false;
-        let snap = snapshot_with_auto_launch_wait(
-            false, Some(&socket), None, &auto, &mut attempted,
+        let (snap, _) = snapshot_with_auto_launch_wait(
+            false,
+            Some(&socket),
+            None,
+            &auto,
+            &mut attempted,
+            Duration::from_millis(300),
             Duration::from_millis(300),
         );
         assert!(!snap.live && !attempted);
         let auto = AutoLaunch::default();
-        let snap = snapshot_with_auto_launch_wait(
-            true, Some(&socket), None, &auto, &mut attempted,
+        let (snap, _) = snapshot_with_auto_launch_wait(
+            true,
+            Some(&socket),
+            None,
+            &auto,
+            &mut attempted,
+            Duration::from_millis(300),
             Duration::from_millis(300),
         );
         assert!(!snap.live && !snap.hc_missing && !attempted);
@@ -4474,17 +5049,24 @@ use std::io::{BufReader, Write};
             Some("999999"),
             None,
             Duration::from_millis(500),
+            Duration::from_millis(500),
             &|| None,
         );
         let text = debug.lines.join("\n");
         assert!(!debug.snapshot.live);
         assert!(text.contains("core setting (settings.json)"), "{text}");
-        assert!(text.contains("boom: core already running elsewhere"), "{text}");
+        assert!(
+            text.contains("boom: core already running elsewhere"),
+            "{text}"
+        );
         assert!(text.contains("verdict: NOT LIVE"), "{text}");
         assert!(text.contains("next step:"), "{text}");
         assert!(text.contains("other herdr-core sockets"), "{text}");
         // --no-auto-launch: launch skipped, binary not run.
-        let auto_off = AutoLaunch { enabled: false, ..auto.clone() };
+        let auto_off = AutoLaunch {
+            enabled: false,
+            ..auto.clone()
+        };
         let debug = debug_hc_from(
             false,
             Some(&socket),
@@ -4493,6 +5075,7 @@ use std::io::{BufReader, Write};
             &get,
             Some("999999"),
             None,
+            Duration::from_millis(500),
             Duration::from_millis(500),
             &|| None,
         );
@@ -4572,6 +5155,7 @@ use std::io::{BufReader, Write};
             Some("999999"),
             None,
             Duration::from_millis(500),
+            Duration::from_millis(500),
             &|| None,
         );
         let text = debug.lines.join("\n");
@@ -4588,39 +5172,31 @@ use std::io::{BufReader, Write};
     #[cfg(unix)]
     #[test]
     fn hc_command_capture_bounded_and_hanging_killed() {
-        let dir = std::env::temp_dir()
-            .join(format!("rtui-hc-capture-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rtui-hc-capture-{}", std::process::id()));
         let chatty = fake_hc(
             &dir,
             "#!/bin/sh\ni=0; while [ $i -lt 5000 ]; do echo \"line $i padding padding\" >&2; i=$((i+1)); done; exit 3\n",
         );
-        let outcome = run_hc_command_outcome(
-            &chatty,
-            &[],
-            None,
-            None,
-            Duration::from_secs(5),
-        );
+        let outcome =
+            run_hc_command_outcome(&chatty, &[], None, None, Some(Duration::from_secs(5)));
         assert!(!outcome.ok);
-        assert!(outcome.stderr.contains("truncated"), "{}", &outcome.stderr[..200]);
+        assert!(
+            outcome.stderr.contains("truncated"),
+            "{}",
+            &outcome.stderr[..200]
+        );
         assert!(outcome.stderr.len() < 16 * 1024);
         let hanging = fake_hc(
             &dir.join("hang"),
             "#!/bin/sh\necho 'starting…' >&2\nsleep 30\n",
         );
         let started = std::time::Instant::now();
-        let outcome = run_hc_command_outcome(
-            &hanging,
-            &[],
-            None,
-            None,
-            Duration::from_millis(300),
-        );
+        let outcome =
+            run_hc_command_outcome(&hanging, &[], None, None, Some(Duration::from_millis(300)));
         assert!(!outcome.ok);
         assert!(outcome.detail.contains("killed"), "{}", outcome.detail);
         assert!(outcome.stderr.contains("starting"), "{}", outcome.stderr);
         assert!(started.elapsed() < Duration::from_secs(5));
         std::fs::remove_dir_all(&dir).ok();
     }
-
 }
