@@ -1,0 +1,116 @@
+---
+title: herdr-rtui 設計原則
+description: GUI 很好，但我們是 CLI 派的。終端機優先，mod 驅動。版面、鍵盤、UI、fish 風格與誠實原則，標明已出貨、已選定或 UNVERIFIED。
+---
+<!--
+  設計原則頁的人類可編輯來源。改這個檔（和 principles.md，主張要一致），
+  不要改產生的 HTML — repo 裡沒有。pages.yml 會從這個檔建
+  _site/principles.zh-TW.html。
+
+  本地預覽：
+      python3 scripts/build-principles.py _site
+      cp -r assets _site/   # logo
+      # 開啟 _site/principles.zh-TW.html
+
+  慣例：
+    # 標題                  定位句
+    *副標*                  只有斜體的段落 = 副標
+    [已出貨] [已選定] [已選定 · 實作中] [UNVERIFIED 未驗證]
+                            badge token；只有 badge 的段落 = 圖例列
+    > 文字                  淡色 tag 段落
+    ## 章節 [badge]
+    ::: cards ... ### 卡片標題 + 段落 ... :::   卡片格
+    <!-- footer -->         放在最後一段之前
+-->
+
+# GUI 很好，但我們是 CLI 派的。
+
+*終端機優先，mod 驅動。*
+
+這是 herdr-rtui 背後的設計原則。在邊界上跟 upstream 對齊 — config、mod API、herdr-core — 在模型上走自己的路：*space* 和 *tab* 是什麼意思，由我們定義。跟 herdr-app 很不一樣，但這是我們的方式。
+
+[已出貨] [已選定 · 實作中] [UNVERIFIED 未驗證]
+
+> 下面每個主張都帶著其中一個標籤。已選定代表已決定、正在做，不代表已出貨。任何東西在 merge 並以真實執行驗證之前，都不會被寫成已出貨。
+
+## 版面 [已選定 · 實作中]
+
+版面模型是實作中的設計方向（[refs #497](https://github.com/jshawnwang/herdr-rtui/issues/497)），以小切片逐步落地。尚未出貨。
+
+```
+Pane  = 真實的東西。一個 terminal、一台 machine、
+        root process 的 cwd。
+Space = machine + exact dir。自動推導，不是容器。
+Tab   = 一個 view。1 個 pane = pin，多個 = layout，
+        stack 是 layout 的一種（tab mode toggle）。
+Main  = 單 pane layout，跟隨 sidebar 選擇，
+        靠右貼著綠球。
+```
+
+- **Space 的身分是 machine + exact dir。**不是 git root，不跨 machine 合併。`~/project` 和 `~/project/src` 是不同的 space。
+- **cd 會移動 pane** 到新的 space。算數的 cwd 是擁有 pane 的 root process；前景子程序自己內部的 `cd` 不會移動它。不應該需要任何 shell 設定。在每個切片於各 shell 與 remote machine 上驗證之前，標記為 [UNVERIFIED 未驗證]。
+- **Space 可摺疊。**摺疊的列仍顯示數量與最差狀態。空的 space 是 bookmark dir：可自由加刪，刪 bookmark 永遠不殺 pane，開啟空 bookmark 會在該 dir 開一個 pane。
+- **Space 標籤保持短** — fish 風格 `~/p/h/src`，上層目錄縮寫、最後一層完整，hover 顯示完整路徑。同一台 machine 內 sidebar 依最近使用排序，只因 focus 改變，不因狀態改變。
+- **同一個 pane 可以出現在兩個 layout**，但同一 layout 只出現一次。Layout 裡的 pane 可以混 machine。所有 tab 與 layout 都持久化；pane 不見了就留下誠實的 unavailable slot — 只能移除，永遠不默默替換、不自動重生。
+- **用 picker + drag 建 layout。**拖 pane 進來：邊緣 = split、中央 = swap、拖到 tab = move，放開前有 ghost preview。Esc 取消。Move to other tab 只移動；第二個參照來自 pin 或加入既有 pane。
+- **關閉語意：**關 tab 殺它未共享的 pane，與其他 layout 共享的 pane 存活。Pane 的 × 到處都殺；remove-from-layout 是另一個 menu 動作。滑鼠關閉只在多 pane 或 busy 的 kill 時警告；hotkey 關閉直接執行。滑鼠把關，hotkey 信任。
+
+## 鍵盤 [已選定 · 實作中]
+
+- **快速路徑 + 可發現路徑。**每個命名類動作都有兩條：給目前 focus 東西的快速鍵，以及顯示選項的 picker。已選定的一對：`prefix+n` 命名目前 focus 的東西（space、pane 或 tab layout — 只是顯示標籤，身分不變），`prefix+Shift+N` 開啟命名 picker。[已選定] — 今天 `prefix+n` 仍然是開新 space；命名這一對會隨版面切片落地，在那之前文件不會宣稱它已存在。
+- **一般打字永遠不被偷走。**[已出貨] 你在 pane 裡打字，按鍵就進到程式裡。
+- **每個動作鍵盤與滑鼠都到得了。**鍵盤優先、滑鼠友善 — 哪一條都不是二等路徑。對今天的 chrome 而言[已出貨]；每個新的版面動作都必須保留兩條路徑。
+- **可發現，但不收 chrome 稅：**hover 顯示 icon + label · shortcut，which-key 顯示 prefix 對照，說明就在原地。[已出貨]
+
+## UI：空間很貴 [已出貨]
+
+::: cards
+### 每一格都要值得
+外緣無邊框、不重複標題、合併頂列。一列或一個字沒有幫助，就拿掉。
+
+### 一個地方，一份工作
+Sidebar = 清單，東西住在哪裡。Tabs = 組合，你現在怎麼安排它們。
+
+### 一眼看懂狀態
+每列一個 icon，其餘交給顏色。鮮明 = 活躍或需要你，暗淡 = 閒置，狀態色優先。Unknown、dead、busy 都是誠實的狀態，並給下一步動作。
+
+### 手與眼之下都穩定
+60/80/100 欄都不溢出、不截斷。Hover 目標容忍一格的漂移；tooltip 不會因為手稍微移動就消失。
+
+### 顏色標示可點擊
+按鈕不加 `[]` 括號。顏色與 hover 說明什麼可以點，hover 會說出動作與其 shortcut。
+
+### 不要求 icon font
+預設用一般 Unicode，並有 `icons: unicode|ascii` 逃生門，給需要的 terminal 與字型。
+:::
+
+## Fish shell 風格 [已選定]
+
+不是換掉你的 shell — 是借它的態度：
+
+- **預設友善；**config 只是為了改變主意。Bookmark、摺疊與 layout 都自動記住。
+- **Commit 前先 ghost preview：**drag ghost、split preview、picker 建議 — 先看到，再發生。
+- **即時顏色回饋：**有效目標鮮明，無效的暗淡。
+- **寬容：**Esc 取消，只在 kill 危險時警告，hotkey 被信任。
+
+## 不要限制使用者
+
+- **任意 split。**我們不應該限制你怎麼切 tab。[已出貨]
+- **在一個 layout 裡混 machine**，等版面模型落地。[已選定 · 實作中]
+- **可設定，好的預設優先。**功能盡可能讓使用者設定；預設本身就應該是友善的那個。[已出貨]
+
+## Mods 融入版面 [已出貨]
+
+- Mods **dock 或 overlay** — 它們融入版面，而不是取代版面。
+- **List-first、短標籤：**mod pane 跟 chrome 一樣，要證明自己值得那些欄寬。
+- **Text-first 證據：**mod 顯示的東西應該能以文字讀懂，不只是像素。
+
+## 誠實
+
+- **已出貨、已選定、UNVERIFIED 都明說** — 在這一頁，也在其他所有地方。設計方向永遠不會被寫得像已經能用。
+- **邊界跟 upstream 對齊，模型走自己的路。**Config、mod API 與 herdr-core 保持相容，mods 與習慣可以帶過來；space 與 tab 的意思由我們定義。模型無法對應 upstream 時，誠實降級，不假裝。
+- **Stack 是公開的，而且有標籤。**Rio fork、herdr-core fork 與 herdr-rtui — 每一層做什麼、什麼已出貨、什麼還在規劃：[技術架構](architecture.zh-TW.html#stack)。
+- **真實勝過 demo。**主張以真實執行、真實 herdr-core 驗證；demo 資料標明 demo，永遠不升級任何主張。
+
+<!-- footer -->
+herdr-rtui · [首頁](index.zh-TW.html) · [架構](architecture.zh-TW.html) · [⭐ 在 GitHub 給我們一顆星](https://github.com/jshawnwang/herdr-rtui)

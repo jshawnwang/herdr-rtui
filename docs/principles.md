@@ -1,0 +1,116 @@
+---
+title: herdr-rtui design principles
+description: GUI is nice. But we're CLI people. Terminal-first, mod-powered. Layout, keyboard, UI, fish-style and honesty principles, labelled shipped, picked, or UNVERIFIED.
+---
+<!--
+  Human-editable source of the principles page. Edit this file (and
+  principles.zh-TW.md, same claims), not generated HTML — there is none
+  in the repo. pages.yml builds _site/principles.html from this file.
+
+  Local preview:
+      python3 scripts/build-principles.py _site
+      cp -r assets _site/   # logo
+      # open _site/principles.html
+
+  Conventions:
+    # Title                 positioning line
+    *sub slogan*            italic-only paragraph = sub-slogan
+    [shipped] [picked] [picked · in implementation] [UNVERIFIED]
+                            badge tokens; a paragraph of only badges = legend
+    > text                  muted tag paragraph
+    ## Section [badge]
+    ::: cards ... ### Card title + paragraph ... :::   card grid
+    <!-- footer -->         before the last paragraph
+-->
+
+# GUI is nice. But we're CLI people.
+
+*Terminal-first, mod-powered.*
+
+These are the design principles behind herdr-rtui. Match upstream at the boundary — config, mod API, herdr-core — and diverge in the model: what *space* and *tab* mean. A lot different from herdr-app, but our way.
+
+[shipped] [picked · in implementation] [UNVERIFIED]
+
+> Every claim below carries one of these labels. Picked means decided and being built, not shipped. Nothing here is claimed shipped until it is merged and verified in a real run.
+
+## Layout [picked · in implementation]
+
+The layout model is design direction in implementation ([refs #497](https://github.com/jshawnwang/herdr-rtui/issues/497)), landing in small slices. It is not shipped yet.
+
+```
+Pane  = the real thing. One terminal, one machine,
+        root-process cwd.
+Space = machine + exact dir. Derived, not a container.
+Tab   = a view. 1 pane = pin, many panes = layout,
+        stack = a kind of layout (tab mode toggle).
+Main  = single-pane layout, follows sidebar selection,
+        anchored right beside the green ball.
+```
+
+- **Space identity is machine + exact dir.** Not git root, not merged across machines. `~/project` and `~/project/src` are different spaces.
+- **cd moves the pane** to the new space. The cwd that counts is the root process that owns the pane; a foreground child's internal `cd` does not move it. No shell config should be needed. [UNVERIFIED] on every shell and remote machine until each slice is verified there.
+- **Spaces fold.** A folded row still shows its count and worst status. Empty spaces are bookmark dirs: add or remove freely, removing a bookmark never kills a pane, and opening an empty bookmark spawns a pane there.
+- **Space labels stay short** — fish-style `~/p/h/src`, parents abbreviated, last dir full, hover shows the full path. Sidebar order inside a machine is recent first, changing on focus only, never on status change.
+- **One pane may show in two layouts**, but once per layout. Panes in a layout may mix machines. All tabs and layouts persist; a gone pane leaves an honest unavailable slot — remove only, never silently replaced, no auto-respawn.
+- **Build a layout by picker + drag.** Dragging a pane in: edge = split, centre = swap, tab = move, with a ghost preview before you release. Esc cancels. Move-to-other-tab moves only; a second reference comes from pinning or adding an existing pane.
+- **Close semantics:** closing a tab kills its unshared panes, a pane shared with another layout survives. A pane's × kills it everywhere; remove-from-layout is a separate menu action. Mouse close warns only for a multi-pane or busy kill; hotkey close is direct. Mouse guards, hotkey trusts.
+
+## Keyboard [picked · in implementation]
+
+- **Fast path + discoverable path.** Every naming-like action gets both: a fast key for the focused thing, and a picker that shows the choices. Picked pair: `prefix+n` names the focused thing (space, pane, or tab layout — display label only, identity unchanged), `prefix+Shift+N` opens the name picker. [picked] — today `prefix+n` still creates a new space; the naming pair lands with the layout slices, and docs will not claim it before then.
+- **Plain typing is never stolen.** [shipped] If you are typing into a pane, your keys go to the program.
+- **Every action is keyboard- and mouse-reachable.** Keyboard first, mouse friendly — neither is a second-class path. [shipped] for today's chrome; each new layout action must keep both paths.
+- **Discoverable without chrome tax:** hover shows icon + label · shortcut, which-key shows the prefix map, help lives in place. [shipped]
+
+## UI: space is expensive [shipped]
+
+::: cards
+### Every cell earns its place
+Borderless outer edges, no duplicated titles, merged top row. If a row or word does not help, it goes.
+
+### One place, one job
+Sidebar = inventory, where things live. Tabs = composition, how you arrange them now.
+
+### State at a glance
+One icon per line, colour does the rest. Vivid = active or needs you, dim = idle, status colour wins. Unknown, dead, and busy are honest states with a next action.
+
+### Stable under hand and eye
+No overflow or truncation at 60/80/100 columns. Hover targets forgive a one-cell drift; a tooltip does not vanish because your hand moved slightly.
+
+### Colour marks clickable
+No `[]` brackets around buttons. Colour and hover say what can be clicked, and hover names the action and its shortcut.
+
+### No icon font required
+Plain Unicode by default, with an `icons: unicode|ascii` escape hatch for terminals and fonts that need it.
+:::
+
+## Fish shell style [picked]
+
+Not replacing your shell — borrowing the attitude:
+
+- **Friendly by default;** config only to change your mind. Bookmarks, folds, and layouts are remembered automatically.
+- **Ghost preview before commit:** drag ghost, split preview, picker suggestion — see it before it happens.
+- **Live colour feedback:** valid target vivid, invalid dim.
+- **Forgiving:** Esc cancels, warnings only where a kill is dangerous, hotkeys trusted.
+
+## Don't limit the user
+
+- **Any split.** We should not limit how you split a tab. [shipped]
+- **Mix machines** in one layout, when the layout model lands. [picked · in implementation]
+- **Configurable, good default first.** Features are user-configurable where possible; the default should already be the friendly one. [shipped]
+
+## Mods fit the layout [shipped]
+
+- Mods **dock or overlay** — they fit the layout instead of replacing it.
+- **List-first, short labels:** a mod pane earns its columns the same way chrome does.
+- **Text-first evidence:** what a mod shows should be readable as text, not only as pixels.
+
+## Honesty
+
+- **Shipped, picked, and UNVERIFIED are labelled plainly** — on this page and everywhere else. A design direction is never written as if it already works.
+- **Match upstream at the boundary, diverge in the model.** Config, mod API, and herdr-core stay compatible so mods and habits carry over; what space and tab mean is our way. Where a model cannot map upstream, it degrades honestly instead of faking it.
+- **The stack is public and labelled.** Rio fork, herdr-core fork, and herdr-rtui — what each layer does, and what is shipped versus planning: [tech architecture](architecture.html#stack).
+- **Real over demo.** Claims are verified in a real run against real herdr-core; demo data is labelled demo and never upgrades a claim.
+
+<!-- footer -->
+herdr-rtui · [home](index.html) · [architecture](architecture.html) · [⭐ star on GitHub](https://github.com/jshawnwang/herdr-rtui)
