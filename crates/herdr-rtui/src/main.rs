@@ -26037,7 +26037,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn hierarchy_same_space_two_machines_349() {
         // refs #349: same space name on two machines is
         // two spaces — fold/active/accordion keys are
