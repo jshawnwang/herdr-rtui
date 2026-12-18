@@ -120,8 +120,11 @@ macOS 內建 official core（fork 尚無 macOS build），這些功能
 把一個 pane 分享給一位 guest，由 hc（fork）在伺服器端強制，
 不是只藏 UI：`≡` 選單 → **share pane** — mode
 `view|pointer`、ttl `15m|1h|8h`（預設 1h）、route
-`local|LAN`、guest label。Invite + QR 只顯示一次（`c`
-複製；invite 是 secret，請私下傳）。Pane header 顯示
+`local|LAN`、guest label。結果 dialog 並排顯示 QR 和
+完整 invite link 文字（自動換行、永不截斷；窄 terminal
+改上下排、link 在前，`j`/`k`/滾輪捲動），只顯示一次 —
+`c` 或點擊複製完整 invite；它是 secret，請私下傳。
+Pane header 顯示
 `↗ guest·mode·remaining`；`≡` → **shares (n)** 列出 live
 shares（`x` revoke — guest 立即被切斷、`e` 在到期前 extend
 1h、`p` host pointer opt-in，預設關；
