@@ -24,6 +24,9 @@ h1{font-size:1.6rem;color:var(--cyan);margin:.2rem 0}h2{color:var(--cyan);margin
 pre{background:var(--term);color:#e8ecf4;border:1px solid var(--border);border-radius:12px;padding:1rem;overflow-x:auto;font-size:.88rem}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:1rem}
 .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1rem}.card h3{color:var(--green);margin:.2rem 0}.card p{color:var(--muted);margin:0}
+.badge{display:inline-block;border:1px solid var(--border);border-radius:999px;padding:.05rem .55rem;font-size:.8rem;vertical-align:middle;white-space:nowrap}
+.badge.shipped{color:var(--green);border-color:var(--green)}
+.badge.planned{color:var(--amber);border-color:var(--amber)}
 footer{color:var(--muted);margin-top:3rem;font-size:.9rem}
 </style>
 </head>
@@ -51,6 +54,25 @@ footer{color:var(--muted);margin-top:3rem;font-size:.9rem}
  desktop     thin layer,      unkernel,
              same binary      same binary</pre>
 <p>到處同一個 binary：桌面 TUI、Android 薄層包著它、網頁 try 在 unkernel 裡跑它。Mods 是 vendored herdr-shell 上的 QuickJS；adapter 把 shell snapshot 轉成 ratatui cells，不支援的 surface 是大聲的 error。</p>
+<h2 id="stack">技術架構：公開的 stack</h2>
+<p>三層公開的架構，每一層是 fork 或 client，各有自己的工作。標籤說明什麼已出貨、什麼還在規劃。</p>
+<pre>Rio fork（terminal）
+  無 GPU 的 CPU rendering
+  kitty / sixel / iTerm2 圖片
+  任何 terminal 都可以；Rio 是選項
+            │
+            ▼
+herdr-rtui（這個 client）
+  Ratatui + QuickJS mods
+            │ RPC + terminal attach
+            ▼
+herdr-core fork（hc daemon）
+  terminals · machines · sharing</pre>
+<div class="grid">
+<div class="card"><h3>Rio fork <span class="badge shipped">已出貨</span></h3><p>我們 fork 的 Rio terminal：給 headless / 無 GPU 機器的 CPU rendering、kitty、sixel 與 iTerm2 協定的圖片顯示，以及 plain RHEL 8 binary。更多 patch，例如 IME 處理，是<span class="badge planned">之後 / 規劃中</span>，不宣稱已出貨。<a href="https://github.com/jshawnwang/rio">jshawnwang/rio</a></p></div>
+<div class="card"><h3>herdr-core fork <span class="badge shipped">已出貨</span></h3><p>我們 fork 的 herdr-core（hc），擁有 terminals 與 machines 的 daemon，隨 herdr-rtui 一起打包。Pane sharing 已出貨：單一 pane、有範圍、會過期、可撤銷，在 server 端強制執行。Tailscale machine route 是<span class="badge planned">規劃 / 原型</span>，如此標明，不宣稱已出貨。<a href="https://github.com/jshawnwang/herdr-core">jshawnwang/herdr-core</a></p></div>
+<div class="card"><h3>herdr-rtui <span class="badge shipped">已出貨</span></h3><p>這個 terminal client：herdr 的基準 — config、mod API 與 hc 相容性 — 加上我們自己的版面、鍵盤與 UI 設計原則。版面模型本身已選定、實作中，尚未出貨。<a href="principles.zh-TW.html">設計原則</a></p></div>
+</div>
 <h2>提案：ui-backends</h2>
 <h2>兩個 core，名字分清楚</h2>
 <p><strong>herdr-core (hc)</strong> 是 daemon：terminals、machines、events、持久化。<strong>herdr-shell core</strong> 是共用的 mod runtime：mod spec、QuickJS、UI node tree、handlers。Client 應該共用後者、和前者對話 — mod 寫一次，GUI 和終端機都能跑。</p>
