@@ -387,7 +387,7 @@ def check_frame_nonsense(snap, label):
     # labels must be gone. (herdr-app has tabs; we must too.)
     bar = lines[0] if lines else ""
     # Variant 2 (#409): main unnumbered anchored right
-    # beside the marker, pins numbered left, + after them.
+    # beside the marker, pins numbered left, + after brand (#487).
     if re.search(r"╭ (?:\d+ )?\S+×╮", bar) and " + " in bar and "layouts" not in bar:
         report("PASS", f"frame/real-tabs[{label}]",
                "numbered switchable tab in bar, no label tabs")
@@ -456,25 +456,28 @@ def check_frame_nonsense(snap, label):
     else:
         report("FAIL", f"frame/outer-edges[{label}]",
                f"border glyph on outer edge: {edge_bad[:2]}")
-    # M1 clickable chrome (refs #301/#351): pane-header
-    # stack + split beside/below + maximize + close flush
-    # right, tab +, status only menu/sidebar touch targets
-    # before CM (refs #446), no bracket buttons.
-    title_row = lines[1] if len(lines) > 1 else ""
+    # M1 clickable chrome (refs #301/#487): merged top
+    # row — pane icons in the tab row, + after brand,
+    # no machines header, tree/content from row 1;
+    # status only menu/sidebar touch targets before CM
+    # (refs #446), no bracket buttons.
+    bar_row = lines[0] if lines else ""
+    first_row = lines[1] if len(lines) > 1 else ""
     status_row = lines[-1] if lines else ""
     chrome_ok = (
-        title_row.rstrip().endswith("\u25a4\u2500|\u2500-\u2500\u2197\u2500\u00d7")
-        and "\u00d7\u256e" in (lines[0] if lines else "")
-        and " + " in (lines[0] if lines else "")
+        "t1 \u2691 \u25a4 | - \u2197 \u00d7" in bar_row
+        and bar_row.startswith(">_ +")
+        and "machines" not in snap
+        and "\u25be local" in first_row
         and " \u2261   \u25c0  CM" in status_row
         and "[ Report" not in snap and "[report]" not in snap
     )
     if chrome_ok:
         report("PASS", f"frame/click-bar[{label}]",
-               "pane stack | - maximize x, tab +/x, status icons, no brackets")
+               "merged row icons, tab +/x, status icons, no brackets")
     else:
         report("FAIL", f"frame/click-bar[{label}]",
-               f"chrome symbols missing: title={title_row[-16:]!r} status={status_row[-24:]!r}")
+               f"chrome symbols missing: bar={bar_row[:60]!r} status={status_row[-24:]!r}")
     interior = frame
     blank = [l for l in interior
              if re.fullmatch(r"[│\s┬┴├┤─╭╮╰╯]*", l)]
@@ -488,11 +491,11 @@ def check_frame_nonsense(snap, label):
 
 
 def check_no_mod_default(snap, label):
-    """#195 default frame: no mod strip/pane; terminal pane
-    starts at the top border row with its title."""
+    """#195 default frame: no mod strip/pane; terminal
+    content starts on row 1 (merged header, #487)."""
     lines = snap.splitlines()
     top = lines[1] if len(lines) > 1 else ""
-    if "mod:" not in snap and "claude" in top and "t1" in top:
+    if "mod:" not in snap and "(demo output" in top:
         report("PASS", f"frame/no-mod-default[{label}]",
                "sidebar + terminal full height, no mod pane")
     else:

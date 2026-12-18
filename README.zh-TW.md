@@ -75,9 +75,13 @@ icon + color，有空間時再加上狀態文字；字型缺字形時可用
 "icons": "ascii"`；同一格的一圖示動態——working 旋轉、blocked
 `!` 與其 machine/space marker 脈動、idle 靜止、只在 active 時 8 fps，
 `"motion": false` 可關閉）、
-accent 顏色的滑鼠可點 chrome 符號、無括號（分頁 `+`/`×`、
-pane 標題右上 `▤` stack view、`|` 向右分割、`-` 向下分割、`↗` 最大化、`×` 關閉、標題左上第一個是小小的短 pane-id（`t1 claude ●`，點擊複製完整 `host·pane-id`）
-——分割作用在被點的 pane——狀態列只有 `≡` 選單 / `◀` 側邊欄
+accent 顏色的滑鼠可點 chrome 符號、無括號（合併頂列，refs #487：
+`>_ +` 後釘選在左、聚焦 pane 圖示 `⚑ ▤ | - ↗ ×` 在中央偏右、
+main 錨定在右邊 live ball 旁；單一/stack pane 把標題列還給 pane，
+側邊欄樹從最上方開始、沒有 `machines` 標題；轉淡的小小短
+pane-id 在合併圖示左邊，split pane 則保留在標題左上，點擊複製
+完整 `host·pane-id`）
+——分割作用在被點/聚焦的 pane——狀態列只有 `≡` 選單 / `◀` 側邊欄
 3-cell touch targets（說明/重新整理/mod 選擇器在 `≡` 選單裡，鍵盤不變），CM 開啟選單；
 mod 可用 `setBadge(text)` 設定自己的狀態列 badge 圖示
 （語意顏色、點擊聚焦該 mod、hover 顯示 mod 名稱 + 快捷鍵）；
@@ -130,7 +134,7 @@ macOS 內建 official core（fork 尚無 macOS build），這些功能
 完整 invite link 文字（自動換行、永不截斷；窄 terminal
 改上下排、link 在前，`j`/`k`/滾輪捲動），只顯示一次 —
 `c` 或點擊複製完整 invite；它是 secret，請私下傳。
-Pane header 顯示
+合併頂列（split 時 pane 標題）顯示
 `↗ guest·mode·remaining`；`≡` → **shares (n)** 列出 live
 shares（`x` revoke — guest 立即被切斷、`e` 在到期前 extend
 1h、`p` host pointer opt-in，預設關；
@@ -880,7 +884,7 @@ main 錨定最右、緊貼 live/demo 圓球左邊，不顯示 `main`
 （`1lc`、`2bb`；main 摺成 `lc`），host 填色轉淡、hover
 顯示全名；pane 需要你時文字改狀態色（blocked 琥珀、
 error/unavailable 紅）。`prefix+Shift+p`、`≡` 選單、或
-目前 pane 標題列的 `⚑` 可把選取的 pane 釘成自己的分頁。選取其他 pane 時高亮會跟著移到該 pane
+合併頂列的 `⚑` 可把選取的 pane 釘成自己的分頁。選取其他 pane 時高亮會跟著移到該 pane
 的分頁，unavailable 的釘選也一樣。`Alt+Shift+1..9` 切換
 machine（側邊欄順序；有些 terminal/WM 會吃掉它——側邊欄
 `m` 是 fallback），接著 `j`/`k`/↑/↓ 循環該 machine 的
@@ -975,7 +979,7 @@ Settings 也接受 `"start_focus": "pane"|"sidebar"` 與
 關閉分割 pane，否則關閉分頁——不會關閉 mod dock
 （`prefix+m` → None 才關閉 mod；終端機繼續運行）——即時模式透過 `hc run --bg`
 啟動 shell、選取並聚焦它，分割保留前一個終端機可見（點擊任一
-pane 選取；分割樹、沒有 pane 數量上限（herdr-app layout 模型：同軸分割重用父層、異軸分割巢狀）——分頁標籤顯示 `·Np`（如 `main·4p`），`prefix+hjkl`／點擊聚焦任一 pane，`Ctrl+B x` 關閉聚焦 pane 並收合父層，絕不默默取代任何 pane（每個 pane 不足 8x4 cells 的分割會在啟動前被拒絕）；選取 split tree 外的 terminal 會單獨顯示它，typing target 永遠可見，status pill 在每個狀態都會標明（pane focus 為 host-colour dot、`Sidebar t1`、`Locked t2`）；`prefix+Tab`／plain Tab 與 `prefix+Esc`／Esc 會退出 zoom；`prefix+hjkl` 在 zoom 內切換 split pane；每個分頁預設 stack 開（`"stack_default": false` 可關閉預設；單一 pane 不顯示標題列，`prefix+c` 在展開的 pane 之後新增 pane 並展開+聚焦，切回 split 時它在來源 pane 下方）；`prefix+Shift+s` 依分頁在同一棵樹上切換 stack（只限本次 session，重啟回到預設）——collapsed 標題列（`▸` + 狀態 icon/color/文字 + 名稱）依樹順序在上方，選取的 pane 在下方全寬展開，其上邊框就是它的標題列（`▾`，只命名一次），點擊標題或 `prefix+j/k` 循環（wrap），`prefix+h/l` 仍是 region focus，pill 顯示 `Stack <target>`，標題列上限為半高並有誠實的 `+N more` 列，stacked 時 split/close 就地加入/展開，剩一個 pane 時 stack 保持開（不顯示標題列），切換回來還原 exact split 與 weights，keys.json 的 `stack_toggle` 可 remap/disable，`prefix+s` 仍是 legacy settings；`≡` 選單與 pane 標題 `▤` 圖示也能切換）；demo 模式
+pane 選取；分割樹、沒有 pane 數量上限（herdr-app layout 模型：同軸分割重用父層、異軸分割巢狀）——分頁標籤顯示 `·Np`（如 `main·4p`），`prefix+hjkl`／點擊聚焦任一 pane，`Ctrl+B x` 關閉聚焦 pane 並收合父層，絕不默默取代任何 pane（每個 pane 不足 8x4 cells 的分割會在啟動前被拒絕）；選取 split tree 外的 terminal 會單獨顯示它，typing target 永遠可見，status pill 在每個狀態都會標明（pane focus 為 host-colour dot、`Sidebar t1`、`Locked t2`）；`prefix+Tab`／plain Tab 與 `prefix+Esc`／Esc 會退出 zoom；`prefix+hjkl` 在 zoom 內切換 split pane；每個分頁預設 stack 開（`"stack_default": false` 可關閉預設；單一 pane 不顯示標題列，`prefix+c` 在展開的 pane 之後新增 pane 並展開+聚焦，切回 split 時它在來源 pane 下方）；`prefix+Shift+s` 依分頁在同一棵樹上切換 stack（只限本次 session，重啟回到預設）——collapsed 標題列（`▸` + 狀態 icon/color/文字 + 名稱）依樹順序在上方，選取的 pane 在下方全寬展開、沒有標題列（圖示合併進分頁列，refs #487），點擊標題或 `prefix+j/k` 循環（wrap），`prefix+h/l` 仍是 region focus，pill 顯示 `Stack <target>`，標題列上限為半高並有誠實的 `+N more` 列，stacked 時 split/close 就地加入/展開，剩一個 pane 時 stack 保持開（不顯示標題列），切換回來還原 exact split 與 weights，keys.json 的 `stack_toggle` 可 remap/disable，`prefix+s` 仍是 legacy settings；`≡` 選單與合併頂列 `▤` 圖示也能切換）；demo 模式
 加上標示 demo 的 pane。新 pane 按鍵與 `prefix+?` 也是內建的，
 所以預設 mod 下就能用（優先序：使用者 keys.json > core
 prefix table > mod hotkeys；mod 綁定 core chord 會被 shadow

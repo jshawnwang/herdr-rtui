@@ -80,8 +80,14 @@ in the same cell — working spins, blocked `!` and its machine/space
 marker pulse, idle still, 8 fps only while active,
 `"motion": false` turns it off),
 mouse-clickable chrome symbols in accent colour, no brackets
-(tab `+`/`×`, pane-header top-right `▤` stack view, `|` split beside,
--` split below, `↗` maximize, `×` close, tiny short pane-id first at the header's left-top (`t1 claude ●`, click copies full `host·pane-id`) — splits act on the clicked pane —
+(merged top row, refs #487: `>_ +` then pins left, focused-pane
+icons `⚑ ▤ | - ↗ ×` right of center, main anchored right beside the
+live ball; single/stack panes give the header row back to the pane
+and the sidebar tree starts at the top with no `machines` header;
+dim tiny short pane-id sits just left of the merged icons and
+split panes keep it at the header's left-top, click copies full
+`host·pane-id`) — splits act
+on the clicked/focused pane —
 status-bar only `≡` menu / `◀` sidebar as 3-cell touch targets
 (help/refresh/mod picker live in the `≡` menu, keyboard unchanged), CM opens the menu; a mod can set its own status-bar
 badge icon with `setBadge(text)` (semantic colour, click focuses
@@ -133,7 +139,7 @@ label. The result dialog shows the QR and the full invite
 link text side by side (wrapped, never truncated; stacked
 link-first on narrow terminals, `j`/`k`/wheel scrolls),
 shown once — `c` or click copies the exact invite; it is
-a secret, send it privately. The pane header shows
+a secret, send it privately. The merged top row (split: pane header) shows
 `↗ guest·mode·remaining`; `≡` → **shares (n)** lists live
 shares (`x` revoke — guests cut at once, `e` extend 1h
 before expiry, `p` host-pointer opt-in, default off;
@@ -945,8 +951,8 @@ number+host initial+pane initial with no spaces and no
 `×` (`1lc`, `2bb`; main folds to `lc`), muted host fill,
 full name on hover — status colour text when the pane
 needs you (blocked amber, error/unavailable red).
-`prefix+Shift+p`, the `≡` menu, or the `⚑` on the
-current pane's header pins the selected pane into its
+`prefix+Shift+p`, the `≡` menu, or the `⚑` in the
+merged top row pins the selected pane into its
 own tab.
 Selecting another pane moves the highlight to that pane's
 tab, even from an unavailable pin. `Alt+Shift+1..9`
@@ -1050,7 +1056,7 @@ close the split pane, else the tab — never the mod dock
 (`prefix+m` → None closes that; the terminal keeps running) — live mode spawns a
 shell via `hc run --bg`, selects and focuses it, splits keep
 the previous terminal visible (click either pane to select;
-split tree with no pane limit (herdr-app layout model: same-axis splits reuse the parent, other-axis splits nest) — tab label shows `·Np` (e.g. `main·4p`), `prefix+hjkl`/click focus any pane, `Ctrl+B x` closes the focused pane and collapses its parent, nothing is ever silently evicted (a split that cannot render at 8x4 cells per pane is refused before spawning); selecting a terminal outside the tree shows it alone so typing target is always visible, status pill names it in every state (host-colour dot in pane focus, `Sidebar t1` / `Locked t2`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place; stack is on by default in every tab (`"stack_default": false` opts out; one pane shows no title row, `prefix+c` adds a pane after the expanded one, expanded+focused, and toggling off puts it split below its origin); `prefix+Shift+s` toggles stack over the same tree per tab (session-only, restart returns to the default) — collapsed title rows (`▸` + status icon/color/word + name) on top in tree order, selected pane expanded full-width below, its top border its title row (`▾`, named once), click a title or `prefix+j/k` to cycle (wrap), `prefix+h/l` stays region focus, pill reads `Stack <target>`, title list caps at half height with an honest `+N more` row, split/close while stacked join/expand in place, down to one pane stack stays on (no title row), toggle off restores the exact split and weights, `stack_toggle` in keys.json remaps/disables it, `prefix+s` stays legacy settings; also in the `≡` menu and as the pane-header `▤` icon); demo
+split tree with no pane limit (herdr-app layout model: same-axis splits reuse the parent, other-axis splits nest) — tab label shows `·Np` (e.g. `main·4p`), `prefix+hjkl`/click focus any pane, `Ctrl+B x` closes the focused pane and collapses its parent, nothing is ever silently evicted (a split that cannot render at 8x4 cells per pane is refused before spawning); selecting a terminal outside the tree shows it alone so typing target is always visible, status pill names it in every state (host-colour dot in pane focus, `Sidebar t1` / `Locked t2`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place; stack is on by default in every tab (`"stack_default": false` opts out; one pane shows no title row, `prefix+c` adds a pane after the expanded one, expanded+focused, and toggling off puts it split below its origin); `prefix+Shift+s` toggles stack over the same tree per tab (session-only, restart returns to the default) — collapsed title rows (`▸` + status icon/color/word + name) on top in tree order, selected pane expanded full-width below with no header row (its icons merge into the tab row, refs #487), click a title or `prefix+j/k` to cycle (wrap), `prefix+h/l` stays region focus, pill reads `Stack <target>`, title list caps at half height with an honest `+N more` row, split/close while stacked join/expand in place, down to one pane stack stays on (no title row), toggle off restores the exact split and weights, `stack_toggle` in keys.json remaps/disables it, `prefix+s` stays legacy settings; also in the `≡` menu and as the merged-row `▤` icon); demo
 mode adds a labelled demo pane. The new-pane keys and
 `prefix+?` are also built in, so they work with the default
 mod — precedence is user keys.json > core prefix table >
