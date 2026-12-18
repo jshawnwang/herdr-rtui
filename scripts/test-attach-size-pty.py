@@ -19,6 +19,10 @@ Drives herdr-rtui in a PTY against a real hc:
   2nd viewer    external attach claims 101x17; typing in
                 rtui reclaims the interior size
   redraw app    full-width frame right edge visible, no wrap
+  79x28 fresh   fresh rtui vs old hc claim, sidebar visible
+  hc restart    sidebar hidden claim, core restart, sidebar
+                shown: attach retries without switch
+                away/back, stty == interior (refs #464)
 
 Usage: python3 scripts/test-attach-size-pty.py <rtui-bin> <hc-bin>
 Exit 0 = all pass. UNVERIFIED: other outer terminals, Android,
@@ -234,6 +238,50 @@ check("fresh start 110x28: pane cols < 110",
 check("fresh start 110x28: same interior cols",
       sz8 is not None and sz7 is not None and sz8[1] == sz7[1],
       f"sz7={sz7} sz8={sz8}")
+send(b"\x02q", 0.5)
+try:
+    proc.wait(timeout=3)
+except subprocess.TimeoutExpired:
+    proc.kill()
+os.close(master)
+
+# Fresh rtui at 79x28 against the old hc (stale claims from
+# earlier sizes): sidebar-visible first pane is interior,
+# not 79 (25/79 vs 28/79 same-cols case, refs #464).
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 79, 0, 0))
+proc = subprocess.Popen(
+    [BIN, "--hc-path", HC], stdin=slave, stdout=slave, stderr=slave,
+    env=ENV, cwd=str(BASE / "proj"), close_fds=True)
+os.close(slave)
+out = b""
+deadline = time.time() + 10
+while b"Pane" not in out and time.time() < deadline:
+    drain(0.2)
+drain(1.0)
+sz9 = stty(9)
+check("fresh 79x28 sidebar visible: pane cols < 79",
+      sz9 is not None and sz9[1] < 79 and sz9[0] == 25,
+      f"stty={sz9}")
+# Sidebar hidden claims full width; hc restart kills the
+# attach stream; showing the sidebar must recover by
+# attach retry alone — no switch away/back, typing
+# reclaims the interior (refs #464).
+send(b"\x02b", 1.2)
+sz10 = stty(10)
+check("79x28 sidebar hidden: full width claim",
+      sz10 == (25, 79), f"stty={sz10}")
+hc("server", "restart")
+drain(3.0)
+send(b"\x02b", 1.2)
+sz11 = None
+for _ in range(6):
+    sz11 = stty(11)
+    if sz11 == sz9:
+        break
+    drain(1.5)
+check("hc restart + sidebar shown: retry recovers interior",
+      sz11 == sz9, f"sz9={sz9} sz11={sz11}")
 send(b"\x02q", 0.5)
 try:
     proc.wait(timeout=3)
