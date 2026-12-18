@@ -4624,6 +4624,22 @@ fn split_click_index(
         .map(|(i, _)| *i)
 }
 
+/// Bounded attach-retry backoff (refs #464): a dead attach
+/// (hc restart, dropped stream) must not leave the selected
+/// pane in polling+draft forever with a stale hc size claim
+/// — typing then goes terminal.send (no viewer touch) and
+/// layout resizes are never sent, so a sidebar-hidden
+/// full-width claim survives showing the sidebar. Retry
+/// while selected, capped so a refused attach is no storm.
+fn attach_backoff(attempts: u32) -> Duration {
+    match attempts {
+        0 => Duration::from_secs(1),
+        1 => Duration::from_secs(2),
+        2 => Duration::from_secs(5),
+        _ => Duration::from_secs(10),
+    }
+}
+
 /// Interior rect of the selected terminal's pane, matching
 /// draw() exactly (zoom, dock, split, border). Attach claims
 /// this size in hc, so it must be the drawn interior — a
@@ -13477,12 +13493,22 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     // Raw attach (#287 mode A): selected live terminal is
     // always attached at pane-interior size; grid + real
     // cursor replace polling/draft for that pane. Failure
-    // records (address, reason) and falls back honestly —
-    // no retry storm for the same terminal until selection
-    // or socket changes.
+    // records (address, reason, retry_at, attempts) and
+    // falls back honestly, then retries with bounded
+    // backoff while selected (refs #464); a snap
+    // live-transition or socket change clears the failure
+    // immediately, and reattach resends the pane interior
+    // size as the authority.
     let (attach_tx, attach_rx) = std::sync::mpsc::channel::<attach::AttachEvent>();
     let mut attach_state: Option<(attach::AttachHandle, attach::VtGrid)> = None;
-    let mut attach_failed: Option<(String, String)> = None;
+    let mut attach_failed: Option<(
+        String,
+        String,
+        std::time::Instant,
+        u32,
+    )> = None;
+    let mut attach_prev_live = false;
+    let mut attach_prev_socket: Option<std::path::PathBuf> = None;
     // Pane kitty graphics (refs #456): outer caps probed
     // once at TUI start; per-attachment store/parser reset
     // on pane switch, clones deleted from the outer
@@ -14643,6 +14669,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             while let Ok(ev) = attach_rx.try_recv() {
                 match ev {
                     attach::AttachEvent::Data(address, bytes) => {
+                        if attach_failed
+                            .as_ref()
+                            .is_some_and(|(a, _, _, _)| a == &address)
+                        {
+                            attach_failed = None;
+                        }
                         if let Some((handle, grid)) = &mut attach_state {
                             if handle.address == address {
                                 for seg in graphics_parser.feed(&bytes) {
@@ -14709,7 +14741,18 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             .is_some_and(|(h, _)| h.address == address);
                         if current && reason != "detached" {
                             attach_state = None;
-                            attach_failed = Some((address.clone(), reason.clone()));
+                            let attempts = attach_failed
+                                .as_ref()
+                                .filter(|(a, _, _, _)| a == &address)
+                                .map(|(_, _, _, n)| n + 1)
+                                .unwrap_or(0);
+                            attach_failed = Some((
+                                address.clone(),
+                                reason.clone(),
+                                std::time::Instant::now()
+                                    + attach_backoff(attempts),
+                                attempts,
+                            ));
                             last_action = Some(format!(
                                 "attach unavailable for {address} ({reason}) \u{2014} polling + draft row"
                             ));
@@ -14734,20 +14777,30 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 } else {
                     None
                 };
+                // Reconnect clears attach failure at once
+                // (refs #464): snap back live, or a different
+                // hc socket, is a new attach world.
+                if (snap.live && !attach_prev_live)
+                    || snap.socket != attach_prev_socket
+                {
+                    attach_failed = None;
+                }
+                attach_prev_live = snap.live;
+                attach_prev_socket = snap.socket.clone();
                 match want {
                     None => {
                         attach_state = None;
                     }
                     Some((socket, address, inner)) => {
-                        let stale = attach_state
-                            .as_ref()
-                            .is_some_and(|(h, _)| h.address != address);
+                        let stale = attach_state.as_ref().is_some_and(|(h, _)| {
+                            h.address != address || h.socket != socket
+                        });
                         if stale {
                             attach_state = None;
                         }
                         if attach_failed
                             .as_ref()
-                            .is_some_and(|(a, _)| a != &address)
+                            .is_some_and(|(a, _, _, _)| a != &address)
                         {
                             attach_failed = None;
                         }
@@ -14757,7 +14810,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 grid.set_size(inner.width, inner.height);
                             }
                             None => {
-                                if attach_failed.is_none() {
+                                let retry_due = attach_failed.as_ref().is_none_or(
+                                    |(_, _, retry_at, _)| {
+                                        std::time::Instant::now() >= *retry_at
+                                    },
+                                );
+                                if retry_due {
                                     let handle = attach::spawn(
                                         socket,
                                         address,
@@ -20630,6 +20688,16 @@ mod tests {
                 );
             }
         }
+    }
+    #[test]
+    fn attach_backoff_is_bounded() {
+        // refs #464: retry a dead attach while selected,
+        // capped so a refused attach is no storm.
+        assert_eq!(attach_backoff(0), Duration::from_secs(1));
+        assert_eq!(attach_backoff(1), Duration::from_secs(2));
+        assert_eq!(attach_backoff(2), Duration::from_secs(5));
+        assert_eq!(attach_backoff(3), Duration::from_secs(10));
+        assert_eq!(attach_backoff(99), Duration::from_secs(10));
     }
     #[test]
     fn attach_inner_matches_tree_pane_rect() {

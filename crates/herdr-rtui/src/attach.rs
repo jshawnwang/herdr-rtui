@@ -94,6 +94,10 @@ pub enum AttachEvent {
 /// itself keeps running in hc.
 pub struct AttachHandle {
     pub address: String,
+    /// hc socket this attach is bound to; a socket change
+    /// makes the handle stale even for the same address
+    /// (refs #464).
+    pub socket: PathBuf,
     pub cols: u16,
     pub rows: u16,
     tx: Sender<Cmd>,
@@ -137,6 +141,7 @@ pub fn spawn(
     let (tx, rx) = std::sync::mpsc::channel::<Cmd>();
     let handle = AttachHandle {
         address: address.clone(),
+        socket: socket.clone(),
         cols,
         rows,
         tx,
@@ -150,7 +155,7 @@ pub fn spawn(
 
 #[cfg(not(unix))]
 pub fn spawn(
-    _socket: PathBuf,
+    socket: PathBuf,
     address: String,
     cols: u16,
     rows: u16,
@@ -163,6 +168,7 @@ pub fn spawn(
     ));
     AttachHandle {
         address,
+        socket,
         cols,
         rows,
         tx,
