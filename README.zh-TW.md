@@ -636,7 +636,9 @@ pending 計時器）是載入錯誤，不是 hang。仍然沒有 async
 `pty_pane()` 顯示側邊欄選取終端機的輸出；
 `pty_pane("t1")` 與 `pty_pane({terminal: "t1", scroll: 5})`
 （`scroll` = 從尾端往上幾行）釘住終端機／scrollback
-offset。在 TUI 中（#163）：Focus（Pane/Sidebar/Mod/Overlay）
+offset。釘住的 pane 在選取其他終端機時仍會持續更新——host 約每秒
+poll 每個顯示中 mod pane 指名的終端機；第一幀在第一次 poll
+完成前可能顯示 `(no output yet)`。在 TUI 中（#163）：Focus（Pane/Sidebar/Mod/Overlay）
 + prefix-pending + locked flags，啟動時在 Pane。Pane 的
 Tab/Shift-Tab/Esc/Up/Down 透過 hc `terminal.keys` 遞送給程式；
 plain Tab 只在 Sidebar/Mod 循環 focus；`prefix+Tab`/

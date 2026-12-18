@@ -993,8 +993,15 @@ scrolls up from the tail.
 
 Honest mechanics: a mod `pty_pane()` is **read polling** — the
 host polls `terminal.read {terminal, lines: 0}` about once a
-second and the mod pane shows that text. The host's own
-selected-terminal pane is different: it is **attached**
+second and the mod pane shows that text. A pinned pane keeps
+updating while another terminal is selected: the poll set is
+the selected terminal, split panes, and every terminal named
+by a `pty_pane` in a shown mod (dock or overlay), deduped.
+Terminals no shown pane names are not polled, so their
+`terminals()[i].output` is not refreshed. The first frame of a
+newly shown pinned pane may say `(no output yet)` until the
+first poll lands. The host's own selected-terminal pane is
+different: it is **attached**
 (framed `terminal.attach` + VT grid, raw keys, real cursor;
 see README). The polling/draft path remains the fallback for
 demo, attach unavailable, non-selected split panes, and

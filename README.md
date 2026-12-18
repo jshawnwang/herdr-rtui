@@ -663,7 +663,10 @@ fetch, no async hc calls from mods) — timers and promises only.
 `pty_pane()` shows the sidebar-selected terminal's output;
 `pty_pane("t1")` and `pty_pane({terminal: "t1", scroll: 5})`
 (`scroll` = lines up from the tail) pin a terminal / scrollback
-offset. In the TUI (#163): Focus (Pane/Sidebar/Mod/Overlay) +
+offset. A pinned pane keeps updating while another terminal is
+selected — the host polls every terminal a shown mod pane names
+about once a second; the first frame may say `(no output yet)`
+until the first poll lands. In the TUI (#163): Focus (Pane/Sidebar/Mod/Overlay) +
 prefix-pending + locked flags, starting in Pane. Pane
 Tab/Shift-Tab/Esc/Up/Down are delivered to the program
 via hc `terminal.keys`; plain Tab cycles focus in

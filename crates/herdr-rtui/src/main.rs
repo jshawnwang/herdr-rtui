@@ -4875,6 +4875,88 @@ fn read_poll_delay(failures: u32) -> Duration {
     }
 }
 
+/// Collect the terminal ids named by `pty_pane` nodes in a
+/// shown mod tree (refs #492). The JS builder has already
+/// resolved `pty_pane("t2")` / `pty_pane({terminal: "t2"})`
+/// to the terminal's address when it exists; a JSON-authored
+/// tree may still carry a label, resolved by the caller.
+fn collect_pty_pane_terminals(
+    node: &ratatui_shell::UiNode,
+    out: &mut Vec<String>,
+) {
+    if node.kind == "pty_pane" {
+        if let Some(terminal) = node
+            .terminal
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            out.push(terminal.to_string());
+        }
+    }
+    for child in &node.children {
+        collect_pty_pane_terminals(child, out);
+    }
+}
+
+/// The terminals the TUI read-poll fetches (refs #492,
+/// design A: poll what's shown): the selected terminal,
+/// split-tree terminals, and terminals named by `pty_pane`
+/// nodes in the shown dock/overlay mod trees — deduped, in
+/// that order. Terminals nobody shows are not polled, so
+/// `terminals()[i].output` for a non-selected, unshown
+/// terminal stays as-is. Ids that no longer resolve to a
+/// snapshot terminal (closed, pending placeholder, typo)
+/// are skipped rather than polled into a failing read that
+/// would back off every shown pane.
+fn read_poll_want(
+    selected: Option<String>,
+    split_terminals: Vec<String>,
+    shown_mod_trees: &[&ratatui_shell::UiNode],
+    terminals: &[hc::Entry],
+) -> Vec<String> {
+    let mut want: Vec<String> = Vec::new();
+    let push = |address: &str, want: &mut Vec<String>| {
+        if !address.is_empty()
+            && !hc::is_pending_address(address)
+            && terminals.iter().any(|t| t.address == address)
+            && !want.iter().any(|a| a == address)
+        {
+            want.push(address.to_string());
+        }
+    };
+    if let Some(address) = &selected {
+        push(address, &mut want);
+    }
+    for address in &split_terminals {
+        push(address, &mut want);
+    }
+    for tree in shown_mod_trees {
+        let mut named = Vec::new();
+        collect_pty_pane_terminals(tree, &mut named);
+        for id in &named {
+            // Same resolution the JS `pty_pane` builder uses:
+            // address, exact label, or label prefix ("t1" for
+            // "t1 claude").
+            let resolved = terminals
+                .iter()
+                .find(|t| t.address == *id || t.label == *id)
+                .or_else(|| {
+                    terminals.iter().find(|t| {
+                        t.label
+                            .strip_prefix(id.as_str())
+                            .is_some_and(|rest| rest.starts_with(' '))
+                    })
+                })
+                .map(|t| t.address.clone());
+            if let Some(address) = resolved {
+                push(&address, &mut want);
+            }
+        }
+    }
+    want
+}
+
 /// Fetch one terminal's output into the snapshot (sync;
 /// one-shot paths: snapshot/check/selection change).
 /// Live polling in the TUI loop is off-thread (#74).
@@ -15962,7 +16044,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             tick += 1;
             let _ = tick;
             // Poll terminal output off-thread (#74): selected
-            // + split panes, 1 s cadence, backoff on failure.
+            // + split panes + shown mod `pty_pane` terminals
+            // (#492), 1 s cadence, backoff on failure.
             // A slow/hung read never blocks input or drawing.
             {
                 let mut changed = false;
@@ -15981,19 +16064,31 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 }
                 if snap.live && std::time::Instant::now() >= next_read_poll {
                     if let Some(socket) = snap.socket.clone() {
-                        let mut want: Vec<String> = Vec::new();
-                        if let Some(a) = app.selected_address(&snap) {
-                            if !hc::is_pending_address(&a) {
-                                want.push(a);
-                            }
+                        // Poll what's shown (#492): dock tree
+                        // only while its pane is shown (a
+                        // hidden/none dock's watcher stays
+                        // loaded but displays nothing), plus
+                        // every open overlay tree.
+                        let mut shown_trees: Vec<&ratatui_shell::UiNode> =
+                            Vec::new();
+                        if layout.mod_shown() {
+                            shown_trees.push(&watcher.node);
                         }
-                        if let Some(tree) = &app.split {
-                            for a in tree.terminals() {
-                                if !want.contains(&a) && !hc::is_pending_address(&a) {
-                                    want.push(a);
-                                }
-                            }
-                        }
+                        shown_trees.extend(
+                            overlays
+                                .overlays
+                                .iter()
+                                .map(|o| &o.watcher.node),
+                        );
+                        let want = read_poll_want(
+                            app.selected_address(&snap),
+                            app.split
+                                .as_ref()
+                                .map(|tree| tree.terminals())
+                                .unwrap_or_default(),
+                            &shown_trees,
+                            &snap.terminals,
+                        );
                         for address in want {
                             if read_in_flight.insert(address.clone()) {
                                 let tx = read_tx.clone();
@@ -24879,6 +24974,58 @@ mod tests {
         assert_eq!(read_poll_delay(1), Duration::from_secs(2));
         assert_eq!(read_poll_delay(2), Duration::from_secs(4));
         assert_eq!(read_poll_delay(9), Duration::from_secs(8));
+    }
+
+    #[test]
+    fn read_poll_want_polls_shown_pty_panes_492() {
+        // #492 design A: selected + split + shown mod
+        // `pty_pane` terminals, deduped; unshown terminals
+        // are not polled.
+        let terminals = vec![
+            entry("selterm", "t1"),
+            entry("pinterm", "t2"),
+            entry("agent claude", "t3"),
+            entry("unshown", "t4"),
+            entry("starting", "pending-1"),
+        ];
+        // Dock tree: pinned non-selected twice (string and
+        // object forms both land here as the resolved
+        // address), selected again, a label-prefix pane, an
+        // unknown id, and a pending placeholder.
+        let dock = ratatui_shell::v_flex(vec![
+            ratatui_shell::pty_pane("t2", Vec::new()),
+            ratatui_shell::div(vec![
+                ratatui_shell::pty_pane("t2", Vec::new()),
+                ratatui_shell::pty_pane("t1", Vec::new()),
+            ]),
+            ratatui_shell::pty_pane("agent", Vec::new()),
+            ratatui_shell::pty_pane("t99", Vec::new()),
+            ratatui_shell::pty_pane("pending-1", Vec::new()),
+            ratatui_shell::text("not a pane"),
+        ]);
+        // Overlay tree naming the pinned terminal by label.
+        let overlay = ratatui_shell::v_flex(vec![
+            ratatui_shell::pty_pane("pinterm", Vec::new()),
+        ]);
+        let want = read_poll_want(
+            Some("t1".into()),
+            vec!["t3".into(), "t1".into()],
+            &[&dock, &overlay],
+            &terminals,
+        );
+        assert_eq!(want, vec!["t1", "t3", "t2"]);
+        // No shown mod tree: selected + split only, as
+        // before #492; the pinned terminal drops out.
+        let want = read_poll_want(
+            Some("t1".into()),
+            vec!["t3".into()],
+            &[],
+            &terminals,
+        );
+        assert_eq!(want, vec!["t1", "t3"]);
+        // Nothing selected/shown: nothing polled, even
+        // though terminals exist.
+        assert!(read_poll_want(None, Vec::new(), &[], &terminals).is_empty());
     }
 
     #[test]
