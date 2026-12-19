@@ -1,4 +1,5 @@
-// example-canvas — braille shape list (rtui extension).
+// example-canvas — canvas shape list (rtui extension):
+// kitty pixels in kitty terminals, braille fallback (#513).
 // Shows: canvas() with line/circle/rect/points shapes in
 // normalized coords (x right, y down, 0..1), per-shape fg,
 // explicit height in rows. canvas is NOT an upstream GPUI API:
@@ -46,7 +47,7 @@ export default function render() {
       line(0.165, 0.54, 0.25, 0.66, "#ff5555"),
       { type: "points", points: [[0.165, 0.77]], fg: "#ffc440" },
     ], { height: 9, title: " canvas scene " }),
-    paragraph(`${clock}  ticks ${ticks}  line/circle/rect/points, braille 2x4 dots/cell`),
+    paragraph(`${clock}  ticks ${ticks}  line/circle/rect/points, kitty/braille auto`),
     h_flex([button("Refresh (r)", "refresh"), button("Close", "close")], { gap: 2 }),
   ], { gap: 1 });
 }
