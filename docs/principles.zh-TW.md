@@ -63,10 +63,11 @@ Main  = 單 pane layout，跟隨 sidebar 選擇，
 - **用 picker + drag 建 layout。**[已選定 · 實作中]拖 pane 進來：邊緣 = split、中央 = swap、拖到 tab = move，放開前有 ghost preview。Esc 取消。Move to other tab 只移動；第二個參照來自 pin 或加入既有 pane。
 - **關閉語意** [已選定 · 實作中]：關 tab 殺它未共享的 pane，與其他 layout 共享的 pane 存活。Pane 的 × 到處都殺；remove-from-layout 是另一個 menu 動作。滑鼠關閉只在多 pane 或 busy 的 kill 時警告；hotkey 關閉直接執行。滑鼠把關，hotkey 信任。
 
-## 鍵盤 [已出貨]
+## 輸入：鍵盤 + 模式 + 滑鼠 [slice 1 已出貨]
 
+- **模式是一種 focus。**[slice 1 已出貨，refs #525] Focus 說在哪裡；模式說在那裡按鍵怎麼解讀。啟動在 **COMMAND**（pill：`COMMAND · i or click pane to type`）；`i` / Enter 或點 pane 裡面進入 **TYPE**，一般打字原封不動進到程式。Prefix 或點 pane 外面回到 COMMAND。Sidebar、picker、help、menu 都是 COMMAND；每個 pane 跨 focus 記住自己的模式，導航與關閉落在 COMMAND，spawn/picker 落在 pane 時進 TYPE，rename 回到先前模式。COMMAND 的未知鍵只給提示，永遠不漏進 pane。Pill 永遠是 `TYPE · <thing>` 或 `COMMAND · <thing>`。Smart Esc、Ctrl+G lock 變體與 HANDOVER 是後續 slice [已選定 · 實作中]，不是 slice 1。
 - **快速路徑 + 可發現路徑。**每個命名類動作都有兩條：給目前 focus 東西的快速鍵，以及顯示選項的 picker。命名這一對：`prefix+n` 命名目前 focus 的東西（space 或 pane — 只是顯示標籤，身分不變，清空即移除），`prefix+Shift+N` 開啟命名 picker（space / pane / tab）。[已出貨] Tab 改名在持久化落地前僅限本次 session [已選定 · 實作中]；main tab 保持錨定並誠實說明。[UNVERIFIED 未驗證] Shift 組合鍵在每個真實 terminal 的傳遞。
-- **一般打字永遠不被偷走。**[已出貨] 你在 pane 裡打字，按鍵就進到程式裡。
+- **TYPE 裡一般打字永遠不被偷走。**[已出貨] 你在 pane 裡打字，按鍵就進到程式裡；COMMAND 裡按鍵驅動 rtui，永遠不漏進 pane。
 - **每個動作鍵盤與滑鼠都到得了。**鍵盤優先、滑鼠友善 — 哪一條都不是二等路徑。對今天的 chrome 而言[已出貨]；每個新的版面動作都必須保留兩條路徑。
 - **可發現，但不收 chrome 稅：**hover 顯示 icon + label · shortcut，which-key 顯示 prefix 對照，說明就在原地。[已出貨]
 

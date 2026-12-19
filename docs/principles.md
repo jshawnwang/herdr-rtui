@@ -63,10 +63,11 @@ Main  = single-pane layout, follows sidebar selection,
 - **Build a layout by picker + drag.** [picked · in implementation] Dragging a pane in: edge = split, centre = swap, tab = move, with a ghost preview before you release. Esc cancels. Move-to-other-tab moves only; a second reference comes from pinning or adding an existing pane.
 - **Close semantics** [picked · in implementation]: closing a tab kills its unshared panes, a pane shared with another layout survives. A pane's × kills it everywhere; remove-from-layout is a separate menu action. Mouse close warns only for a multi-pane or busy kill; hotkey close is direct. Mouse guards, hotkey trusts.
 
-## Keyboard [shipped]
+## Input: Keyboard + Mode + Mouse [shipped slice 1]
 
+- **Mode is a kind of focus.** [shipped slice 1, refs #525] Focus says where; mode says how keys are read there. Start in **COMMAND** (pill: `COMMAND · i or click pane to type`); `i` / Enter or click inside a pane enters **TYPE**, where plain typing reaches the program unchanged. The prefix or click outside returns to COMMAND. Sidebar, picker, help and menu are COMMAND; each pane remembers its mode across focus changes, navigation and close land COMMAND, spawn/picker landing in a pane lands TYPE, and rename returns to the previous mode. An unknown COMMAND key hints and never leaks to the pane. The pill always reads `TYPE · <thing>` or `COMMAND · <thing>`. Smart Esc, the Ctrl+G lock variant, and HANDOVER are later slices [picked · in implementation], not slice 1.
 - **Fast path + discoverable path.** Every naming-like action gets both: a fast key for the focused thing, and a picker that shows the choices. The naming pair: `prefix+n` names the focused thing (space or pane — display label only, identity unchanged, empty clears), `prefix+Shift+N` opens the name picker (space / pane / tab). [shipped] Tab rename is session-only until persistence lands [picked · in implementation]; the main tab stays anchored and says so honestly. [UNVERIFIED] Shift chord delivery in every real terminal.
-- **Plain typing is never stolen.** [shipped] If you are typing into a pane, your keys go to the program.
+- **Plain typing is never stolen in TYPE.** [shipped] If you are typing into a pane, your keys go to the program; in COMMAND they drive rtui and never leak to the pane.
 - **Every action is keyboard- and mouse-reachable.** Keyboard first, mouse friendly — neither is a second-class path. [shipped] for today's chrome; each new layout action must keep both paths.
 - **Discoverable without chrome tax:** hover shows icon + label · shortcut, which-key shows the prefix map, help lives in place. [shipped]
 
