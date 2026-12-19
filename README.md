@@ -50,8 +50,19 @@ full goal, priorities, and success criteria.
 
 [![herdr-rtui preview](assets/preview.gif)](https://asciinema.org/a/jU0Owq3fmGNrTTSh)
 
-Watch it run: [herdr-rtui on asciinema](https://asciinema.org/a/jU0Owq3fmGNrTTSh)
-(recorded 2026-12-19 against a real hc-live dev build, PR #510).
+![Real herdr-rtui frame: sidebar fish-label spaces ~/p/alpha with bookmark star, ~/p/beta, ~/p/a/src, panes, main tab beside the green ball](assets/layout-spaces-live.png)
+
+Real frame, dev 0.2.11-pr510-12190838 + real herdr-core, status bar
+cropped. Not demo data.
+
+![Kitty picture painted inside a pane: colour bar chart with sun, sidebar space ~/p/alpha](assets/example-kitty-pane.png)
+
+Kitty picture in a pane, same dev build in the Rio fork, real
+herdr-core. Status bar cropped.
+
+Watch it run: [herdr-rtui --demo on asciinema](https://asciinema.org/a/CNOACekh3KRor9i0)
+(recorded 2026-12-11; claim/preserve via the asciinema account link
+if it is still unlinked, otherwise it may expire)
 
 **Documentation:** [user guide](docs/user-guide.md) (install, config,
 keys, mods, troubleshooting) ·

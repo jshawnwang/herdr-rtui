@@ -47,8 +47,19 @@ not supported；不會有東西被默默丟棄）。除了 UI／渲染層之外�
 
 [![herdr-rtui 預覽](assets/preview.gif)](https://asciinema.org/a/jU0Owq3fmGNrTTSh)
 
-看它實際運行：[asciinema 上的 herdr-rtui](https://asciinema.org/a/jU0Owq3fmGNrTTSh)
-（2026-12-19 對真實 hc-live dev build 錄製，PR #510）。
+![真實 herdr-rtui 畫面：sidebar fish 標籤 space ~/p/alpha 帶 bookmark 星號、~/p/beta、~/p/a/src、pane、main tab 貼著綠球](assets/layout-spaces-live.png)
+
+真實畫面，dev 0.2.11-pr510-12190838 + 真實 herdr-core，status bar
+已裁切。不是 demo 資料。
+
+![Kitty 圖片畫在 pane 裡：彩色 bar chart 加太陽，sidebar space ~/p/alpha](assets/example-kitty-pane.png)
+
+Pane 裡的 kitty 圖片，同一 dev build 在 Rio fork 裡、真實
+herdr-core。status bar 已裁切。
+
+看它實際運行：[asciinema 上的 herdr-rtui --demo](https://asciinema.org/a/CNOACekh3KRor9i0)
+（錄製於 2026-12-11；若尚未綁定帳號，請透過 asciinema 帳號連結
+認領／保存，否則可能過期）
 
 **文件：** [使用者指南](docs/user-guide.md)（安裝、設定、按鍵、
 mods、疑難排解）·
