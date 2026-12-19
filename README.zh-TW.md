@@ -45,11 +45,10 @@ not supported；不會有東西被默默丟棄）。除了 UI／渲染層之外�
   Linux、macOS、Windows 與 Termux/Android 的預先編譯封存檔，
   附 `SHA256SUMS.txt`。
 
-[![herdr-rtui 預覽](assets/preview.gif)](https://asciinema.org/a/CNOACekh3KRor9i0)
+[![herdr-rtui 預覽](assets/preview.gif)](https://asciinema.org/a/jU0Owq3fmGNrTTSh)
 
-看它實際運行：[asciinema 上的 herdr-rtui --demo](https://asciinema.org/a/CNOACekh3KRor9i0)
-（錄製於 2026-12-11；若尚未綁定帳號，請透過 asciinema 帳號連結
-認領／保存，否則可能過期）
+看它實際運行：[asciinema 上的 herdr-rtui](https://asciinema.org/a/jU0Owq3fmGNrTTSh)
+（2026-12-19 對真實 hc-live dev build 錄製，PR #510）。
 
 **文件：** [使用者指南](docs/user-guide.md)（安裝、設定、按鍵、
 mods、疑難排解）·
