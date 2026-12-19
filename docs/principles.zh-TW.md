@@ -109,7 +109,7 @@ Sidebar = 清單，東西住在哪裡。Tabs = 組合，你現在怎麼安排它
 
 - **已出貨、已選定、UNVERIFIED 都明說** — 在這一頁，也在其他所有地方。設計方向永遠不會被寫得像已經能用。
 - **邊界跟 upstream 對齊，模型走自己的路。**Config、mod API 與 herdr-core 保持相容，mods 與習慣可以帶過來；space 與 tab 的意思由我們定義。模型無法對應 upstream 時，誠實降級，不假裝。
-- **Stack 是公開的，而且有標籤。**Riora TUI — Rio fork、herdr-core fork 與 herdr-rtui — 每一層做什麼、什麼已出貨、什麼還在規劃：[技術架構](architecture.zh-TW.html#stack)。
+- **Stack 是公開的，而且有標籤。**Rio fork、herdr-core fork 與 herdr-rtui — 每一層做什麼、什麼已出貨、什麼還在規劃：[技術架構](architecture.zh-TW.html#stack)。
 - **真實勝過 demo。**主張以真實執行、真實 herdr-core 驗證；demo 資料標明 demo，永遠不升級任何主張。
 
 <!-- footer -->
