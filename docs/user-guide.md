@@ -400,7 +400,7 @@ split reads `main·Np` — e.g. `main·4p` for four panes;
 there is no pane-count limit, and nothing is silently
 hidden):
 click a tab, or
-`prefix+c` new pane in stack (stack off: new tab; menu `+`/`≡` and mod `tab.new` always a real tab), `prefix+n` name focused thing (space/pane, refs #497), `prefix+N` name picker (space/pane/tab), `prefix+,` rename current space,
+`prefix+c` new pane in stack (stack off: new tab; menu `+`/`≡` and mod `tab.new` always a real tab), `prefix+n` name focused thing (space/pane, refs #497), `prefix+N` name picker (space/pane/tab), `prefix+B` bookmark space dir (empty bookmark click/Enter spawns there, remove never kills), `prefix+,` rename current space,
 cycle, `prefix+1`..`9` select, `prefix+x` closes the split
 pane else the tab (the terminal keeps running in hc) — never
 the mod dock; `prefix+m` re-selecting the current mod (dock or

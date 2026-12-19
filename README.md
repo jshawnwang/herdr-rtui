@@ -756,8 +756,13 @@ tab rows with current names, arrows + Enter, Esc
 cancels) for the discoverable path, including tab/layout
 rename, session-only until persistence (main tab stays
 anchored; Mod focus and a selected machine row say so
-honestly for `prefix+n`). Bookmark dirs are a later
-slice.
+honestly for `prefix+n`). Bookmark dirs (refs #497):
+`prefix+Shift+B` (or menu) saves/removes the current
+space's machine+dir in settings `bookmarks`, shown with
+a star; an empty bookmark stays as a space row and
+click/Enter spawns a pane there; removing never kills a
+pane; a deleted dir or offline machine shows an honest
+unavailable row and remove still works.
 Terminals with no known dir (demo, old hc) keep the legacy
 grouping (record space, else cwd folder, else `main`) and
 rename through the same keys. New panes spawn in
@@ -1071,7 +1076,7 @@ and `"start_locked": true` (Pane focus only).
 `mods/legacy-hotkeys/` ships the legacy herdr (TUI) defaults
 as a mod — prefix `ctrl+b` (verified against herdrdev/herdr
 master `src/config/model.rs`): `prefix+q` quit (detach),
-`prefix+n` name focused thing (space/pane, refs #497), `prefix+N` name picker (space/pane/tab), `prefix+,` rename current space (tab cycle `Alt+←`/`→`), `prefix+1..9` select,
+`prefix+n` name focused thing (space/pane, refs #497), `prefix+N` name picker (space/pane/tab), `prefix+B` bookmark space dir, `prefix+,` rename current space (tab cycle `Alt+←`/`→`), `prefix+1..9` select,
 `prefix+h/j/k/l` spatial focus, `prefix+tab` /
 `prefix+shift+tab` cycle focus, `Ctrl+g` locked toggle,
 `prefix+esc`/`prefix+enter` unfocus/focus, `prefix+b` toggle sidebar, `prefix+?`

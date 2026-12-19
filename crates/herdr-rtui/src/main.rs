@@ -271,8 +271,9 @@ machine (focus reorders, status never does), folds are
 remembered per machine+dir. prefix+n names the focused
 thing (space row -> space label, pane -> pane name;
 display only, empty clears); prefix+Shift+N opens the
-name picker (space/pane/tab); prefix+, renames the
-current space.
+name picker (space/pane/tab); prefix+Shift+B bookmarks
+the space dir (empty bookmark click/Enter spawns there,
+remove never kills); prefix+, renames the current space.
 Mouse click focuses a pane / selects a terminal / clicks mod
 buttons; coloured chrome symbols are clickable (tab + / ×,
 merged-row/pane-header stack, | split beside, - split below,
@@ -1631,6 +1632,8 @@ enum ChromeKind {
     NewSpace,
     /// Menu-only: rename current space (#459, prefix+,).
     RenameSpace,
+    /// Menu-only: bookmark toggle current space (#497).
+    BookmarkSpace,
     CloseTab(usize),
     SplitBeside(usize),
     SplitBelow(usize),
@@ -1788,6 +1791,14 @@ struct App {
     /// `space_names`. Display only; identity, fold,
     /// recency and cd behaviour never read this.
     space_names: std::collections::BTreeMap<(String, String), String>,
+    /// Bookmark dirs (refs #497 slice 2): (machine,
+    /// exact dir) from settings `bookmarks`. Empty
+    /// bookmark = space row with no panes; click/Enter
+    /// spawns there; remove never kills a pane.
+    bookmarks: std::collections::BTreeSet<(String, String)>,
+    /// Empty bookmark clicked/Entered: main loop spawns
+    /// a pane there (sidebar_click cannot spawn).
+    bookmark_spawn: Option<SpaceId>,
     /// Sidebar space row last clicked / space last
     /// switched to (refs #497): `prefix+n` names the
     /// focused thing, and there is no space-row cursor
@@ -1925,6 +1936,8 @@ impl Default for App {
             space_recency: Default::default(),
             space_recency_seq: 0,
             space_names: Default::default(),
+            bookmarks: Default::default(),
+            bookmark_spawn: None,
             selected_space_row: None,
             space_fold: config::SpaceFold::Manual,
             sidebar_scroll: None,
@@ -2079,7 +2092,23 @@ impl App {
     /// has no local entry), then listed machines, then
     /// machines only terminals name.
     fn machines(&self, snap: &hc::Snapshot) -> Vec<MachineInfo> {
-        machine_nodes(snap)
+        let mut nodes = machine_nodes(snap);
+        // Bookmark on an offline/unlisted machine still
+        // shows (refs #497 slice 2), state Unknown.
+        for (machine, _) in &self.bookmarks {
+            if !nodes.iter().any(|n| &n.id == machine) {
+                nodes.push(MachineInfo {
+                    label: machine.clone(),
+                    id: machine.clone(),
+                    entry: None,
+                    terminals: 0,
+                    status: None,
+                    state: MachineState::Unknown,
+                    local: false,
+                });
+            }
+        }
+        nodes
     }
     fn selected_machine_node(&self, snap: &hc::Snapshot) -> Option<MachineInfo> {
         self.selected_machine
@@ -2256,6 +2285,40 @@ impl App {
     /// counts and aggregate status (#110, refs #349).
     fn spaces(&self, snap: &hc::Snapshot) -> Vec<SpaceInfo> {
         let mut spaces = spaces_of(snap);
+        // Bookmark dirs (refs #497 slice 2): derived
+        // space stays; empty bookmark adds its row,
+        // gone target is honest unavailable.
+        if !self.bookmarks.is_empty() {
+            let nodes = machine_nodes(snap);
+            for (machine, dir) in &self.bookmarks {
+                let home = (machine == "local").then(local_home).flatten();
+                let id = SpaceId::dir(machine, dir, &fish_label(dir, home));
+                let unavailable = if machine == "local" {
+                    !std::path::Path::new(dir).is_dir()
+                } else {
+                    !nodes.iter().any(|n| &n.id == machine)
+                };
+                match spaces.iter_mut().find(|sp| sp.id == id) {
+                    Some(sp) => {
+                        sp.bookmark = true;
+                        sp.unavailable = unavailable;
+                    }
+                    None => spaces.push(SpaceInfo {
+                        name: id.name.clone(),
+                        id,
+                        terminals: 0,
+                        status: None,
+                        bookmark: true,
+                        unavailable,
+                    }),
+                }
+            }
+            // Drop the synthetic empty main when real
+            // bookmark rows exist and no terminals.
+            if snap.terminals.is_empty() && spaces.len() > 1 {
+                spaces.retain(|sp| sp.bookmark);
+            }
+        }
         // Custom display label (refs #497) wins over the
         // fish label; identity (machine+dir) unchanged,
         // hover still shows the full path.
@@ -2347,6 +2410,22 @@ impl App {
     fn is_folded(&self, id: &SpaceId) -> bool {
         self.folded_spaces.contains(id)
     }
+    /// Toggle bookmark for a dir space (refs #497
+    /// slice 2). Returns Some(now bookmarked), None for
+    /// legacy no-dir space. Remove never kills a pane.
+    fn toggle_bookmark(&mut self, id: &SpaceId) -> Option<bool> {
+        let dir = id.dir.clone()?;
+        let key = (id.machine.clone(), dir);
+        if self.bookmarks.remove(&key) {
+            Some(false)
+        } else {
+            self.bookmarks.insert(key);
+            Some(true)
+        }
+    }
+    fn bookmark_rows(&self) -> Vec<(String, String)> {
+        self.bookmarks.iter().cloned().collect()
+    }
     /// Accordion mode: fold every space except `keep`.
     /// No-op in manual mode.
     fn accordion_apply(&mut self, snap: &hc::Snapshot, keep: &SpaceId) {
@@ -2375,6 +2454,9 @@ impl App {
             for (machine, dir, name) in &cfg.space_names {
                 self.space_names
                     .insert((machine.clone(), dir.clone()), name.clone());
+            }
+            for b in &cfg.bookmarks {
+                self.bookmarks.insert(b.clone());
             }
             for (machine, dir) in &cfg.folded_spaces {
                 let home = (machine == "local").then(local_home).flatten();
@@ -7351,6 +7433,11 @@ struct SpaceInfo {
     terminals: usize,
     /// Aggregate: blocked > working > idle (None if empty).
     status: Option<String>,
+    /// Saved bookmark dir (refs #497 slice 2).
+    bookmark: bool,
+    /// Bookmark target gone: local dir missing or
+    /// machine not listed. Honest row, remove works.
+    unavailable: bool,
 }
 
 /// Spaces in hierarchy order: machine order first, then
@@ -7373,6 +7460,8 @@ fn spaces_of(snap: &hc::Snapshot) -> Vec<SpaceInfo> {
                         id,
                         terminals: 0,
                         status: None,
+                        bookmark: false,
+                        unavailable: false,
                     });
                     out.len() - 1
                 }
@@ -7389,6 +7478,8 @@ fn spaces_of(snap: &hc::Snapshot) -> Vec<SpaceInfo> {
             name: "main".into(),
             terminals: 0,
             status: None,
+            bookmark: false,
+            unavailable: false,
         });
     }
     out
@@ -7412,7 +7503,7 @@ enum SidebarRow {
 fn sidebar_rows(snap: &hc::Snapshot, app: &App) -> Vec<SidebarRow> {
     let mut rows = Vec::new();
     let spaces = app.spaces(snap);
-    for (mi, node) in machine_nodes(snap).iter().enumerate() {
+    for (mi, node) in app.machines(snap).iter().enumerate() {
         rows.push(SidebarRow::Machine(mi));
         if app.is_machine_folded(&node.id) {
             // Folded: count stays on the machine row;
@@ -7712,6 +7803,25 @@ fn sidebar_click(
                         true,
                     );
                 }
+            }
+            // Empty bookmark click spawns there (refs
+            // #497 slice 2); gone target honest, remove
+            // via prefix+Shift+B / menu still works.
+            if sp.bookmark && sp.terminals == 0 {
+                if sp.unavailable {
+                    return (
+                        Some(format!(
+                            "bookmark {} unavailable (dir/machine gone) \u{2014} prefix+Shift+B removes",
+                            sp.id.label()
+                        )),
+                        false,
+                    );
+                }
+                app.bookmark_spawn = Some(sp.id.clone());
+                return (
+                    Some(format!("bookmark {}: starting shell\u{2026}", sp.id.label())),
+                    true,
+                );
             }
             match app.click_space_name(snap, &sp.id) {
                 Some((count, true)) => (
@@ -8868,10 +8978,27 @@ fn space_row_line_rename(
                 spans.push(Span::styled(shown, edit_style));
             }
         }
-        _ => spans.push(Span::styled(
-            ellipsize(&count_label(&sp.name, sp.terminals, folded), budget),
-            name_style,
-        )),
+        _ => {
+            // Bookmark star / gone mark (refs #497
+            // slice 2): one suffix glyph, hover has path.
+            let suffix = if sp.unavailable {
+                if cfg.icons == config::IconSet::Ascii { " ?" } else { " \u{26a0}" }
+            } else if sp.bookmark {
+                if cfg.icons == config::IconSet::Ascii { " *" } else { " \u{2605}" }
+            } else {
+                ""
+            };
+            let label = format!(
+                "{}{suffix}",
+                count_label(&sp.name, sp.terminals, folded)
+            );
+            let style = if sp.unavailable {
+                Style::default().fg(color(&cfg.palette.dim))
+            } else {
+                name_style
+            };
+            spans.push(Span::styled(ellipsize(&label, budget), style));
+        }
     }
     Line::from(spans)
 }
@@ -10480,6 +10607,7 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         ChromeKind::NewTab => "+",
         ChromeKind::NewStackPane(_) | ChromeKind::NewSpace => "+",
         ChromeKind::RenameSpace => if ascii { "e" } else { "\u{270e}" },
+        ChromeKind::BookmarkSpace => if ascii { "*" } else { "\u{2605}" },
         ChromeKind::CloseTab(_)
         | ChromeKind::ClosePane(_)
         | ChromeKind::CloseMod => {
@@ -11087,6 +11215,20 @@ fn menu_items(
             "rename space".into(),
             format!("{prefix} ,"),
             ChromeKind::RenameSpace,
+            true,
+        ),
+        (
+            if app.shown_space(snap).as_ref().is_some_and(|id| {
+                id.dir.as_ref().is_some_and(|d| {
+                    app.bookmarks.contains(&(id.machine.clone(), d.clone()))
+                })
+            }) {
+                "remove bookmark".into()
+            } else {
+                "bookmark space".into()
+            },
+            format!("{prefix} Shift+b"),
+            ChromeKind::BookmarkSpace,
             true,
         ),
         (
@@ -11736,6 +11878,7 @@ fn hover_tooltip_icon_name(kind: ChromeKind) -> &'static str {
         ChromeKind::Refresh => "refresh",
         ChromeKind::CopyPaneId(_) => "copy-id",
         ChromeKind::RenameSpace => "rename",
+        ChromeKind::BookmarkSpace => "bookmark",
         _ => "dot",
     }
 }
@@ -12832,6 +12975,7 @@ fn help_sections(
                     &[
                         e("prefix+n", "n", "name focused thing (space/pane)", "space_new"),
                         e("prefix+N", "N", "name picker (space/pane/tab)", "name_picker"),
+                        e("prefix+B", "B", "bookmark space dir", "bookmark_toggle"),
                         e("prefix+,", ",", "rename current space", "space_rename"),
                         e("prefix+1", "1..9", "select tab by index", ""),
                     ],
@@ -16221,6 +16365,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         pending_actions
                             .push_back(config::Action::SpaceRename)
                     }
+                    ChromeKind::BookmarkSpace => {
+                        pending_actions
+                            .push_back(config::Action::BookmarkToggle)
+                    }
                     ChromeKind::NewStackPane(i) => {
                         app.selected = i;
                         app.sidebar_scroll = None;
@@ -16541,6 +16689,35 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         // then swaps its placeholder for the real terminal
         // (or fails the pane with the reason). Awaiting-listing
         // spawns re-poll refresh ~2/s. Never blocks.
+        // Spawn pane in empty bookmark (refs #497 slice 2).
+        macro_rules! spawn_bookmark {
+            () => {{
+                if let Some(id) = app.bookmark_spawn.take() {
+                    let dir = id.dir.clone();
+                    let on = (id.machine != "local").then(|| id.machine.clone());
+                    if snap.live {
+                        let before: Vec<String> = snap.terminals.iter().map(|t| t.address.clone()).collect();
+                        let name = unique_terminal_name(&snap);
+                        let entry = hc::starting_shell_entry(&name, dir.clone(), on.clone(), None, Some(id.name.clone()));
+                        let placeholder = entry.address.clone();
+                        snap.terminals.push(entry);
+                        app.selected = snap.terminals.len() - 1;
+                        app.focus_pane = FocusPane::Pane;
+                        app.selected_machine = None;
+                        let rx = hc::spawn_terminal_async(args.cfg.hc_path.clone(), args.cfg.core.clone(), args.cfg.socket.clone(), args.cfg.session.clone(), name.clone(), on.clone(), dir.clone(), Vec::new());
+                        pending_spawns.push(PendingSpawn { placeholder, name: name.clone(), before, rx: Some(rx), what: "bookmark pane".into(), machine: on.clone(), started: std::time::Instant::now(), last_poll: std::time::Instant::now() });
+                        last_action = Some(format!("bookmark {}: starting shell\u{2026}", id.label()));
+                    } else {
+                        let idx = demo_new_terminal_in(&mut snap, dir.clone(), on.clone(), None, Some(id.name.clone()));
+                        app.selected = idx;
+                        app.focus_pane = FocusPane::Pane;
+                        last_action = Some(format!("bookmark {}: new demo pane", id.label()));
+                    }
+                    refresh_output(&mut snap, app.selected);
+                    watcher.set_data(herdr_data(&snap, &app, &args));
+                }
+            }};
+        }
         macro_rules! poll_pending_spawns {
             () => {{
                 if !pending_spawns.is_empty() {
@@ -19363,6 +19540,33 @@ report_issue_effects(&args, &snap),
                                     });
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
+                                config::Action::BookmarkToggle => {
+                                    // prefix+Shift+B (refs
+                                    // #497 slice 2): bookmark
+                                    // focused/shown dir space.
+                                    let target = app
+                                        .selected_space_row
+                                        .clone()
+                                        .or_else(|| app.shown_space(&snap));
+                                    last_action = Some(match target {
+                                        Some(id) => match app.toggle_bookmark(&id) {
+                                            Some(now) => {
+                                                let rows = app.bookmark_rows();
+                                                match args.cfg.persist_bookmarks(&rows) {
+                                                    Ok(_) => format!(
+                                                        "bookmark {} {}",
+                                                        id.label(),
+                                                        if now { "saved" } else { "removed (panes keep running)" }
+                                                    ),
+                                                    Err(e) => format!("bookmark save failed: {e}"),
+                                                }
+                                            }
+                                            None => "bookmark: legacy space has no dir".into(),
+                                        },
+                                        None => "bookmark: no space".into(),
+                                    });
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
                                 config::Action::NamePicker => {
                                     // prefix+Shift+N name
                                     // picker (refs #497):
@@ -21157,6 +21361,29 @@ report_issue_effects(&args, &snap),
                                     }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
+                                KeyCode::Enter
+                                    if app.focus_pane == FocusPane::Sidebar
+                                        && app.selected_space_row.as_ref().is_some_and(|id| {
+                                            app.spaces(&snap).iter().any(|sp| {
+                                                &sp.id == id
+                                                    && sp.bookmark
+                                                    && sp.terminals == 0
+                                            })
+                                        }) =>
+                                {
+                                    let id = app.selected_space_row.clone().unwrap();
+                                    let sp = app.spaces(&snap).into_iter()
+                                        .find(|sp| sp.id == id).unwrap();
+                                    if sp.unavailable {
+                                        last_action = Some(format!(
+                                            "bookmark {} unavailable (dir/machine gone) \u{2014} prefix+Shift+B removes",
+                                            id.label()
+                                        ));
+                                    } else {
+                                        app.bookmark_spawn = Some(id);
+                                        spawn_bookmark!();
+                                    }
+                                }
                                 KeyCode::Enter => {
                                     // Explicit sidebar pick:
                                     // leave an unavailable pin
@@ -22019,6 +22246,7 @@ report_issue_effects(&args, &snap),
                                             );
                                             let (msg, refresh) =
                                                 sidebar_click(&mut app, &snap, &args.cfg, hit);
+                                            spawn_bookmark!();
                                             if picked {
                                                 app.force_leave_pin_tab(&snap);
                                             }
@@ -25618,6 +25846,45 @@ mod tests {
         app.selected = 0;
         app.sync_active_space(&snap);
         assert_eq!(app.spaces(&snap)[0].name, "/t/aaa");
+    }
+
+    #[test]
+    fn bookmark_dirs_497() {
+        let mut a = entry("t1 a", "t1");
+        a.cwd = Some("/tmp".into());
+        let mut snap = hc::demo_snapshot("test");
+        snap.terminals = vec![a];
+        snap.machines = Vec::new();
+        let mut app = App::default();
+        app.bookmarks.insert(("local".into(), "/tmp".into()));
+        app.bookmarks.insert(("local".into(), "/tmp/gone-497".into()));
+        app.bookmarks.insert(("box".into(), "/srv/x".into()));
+        let spaces = app.spaces(&snap);
+        let tmp = spaces.iter().find(|sp| sp.id.dir.as_deref() == Some("/tmp")).unwrap();
+        assert!(tmp.bookmark && !tmp.unavailable && tmp.terminals == 1);
+        let gone = spaces.iter().find(|sp| sp.id.dir.as_deref() == Some("/tmp/gone-497")).unwrap();
+        assert!(gone.bookmark && gone.unavailable && gone.terminals == 0);
+        let boxsp = spaces.iter().find(|sp| sp.id.machine == "box").unwrap();
+        assert!(boxsp.bookmark && boxsp.unavailable);
+        assert!(app.machines(&snap).iter().any(|n| n.id == "box"));
+        // Toggle remove never touches terminals.
+        let id = tmp.id.clone();
+        assert_eq!(app.toggle_bookmark(&id), Some(false));
+        assert_eq!(snap.terminals.len(), 1);
+        assert_eq!(app.toggle_bookmark(&id), Some(true));
+        // Empty bookmark click queues spawn; gone does not.
+        let cfg = config::Config::default();
+        let spaces = app.spaces(&snap);
+        let gi = spaces.iter().position(|sp| sp.id.dir.as_deref() == Some("/tmp/gone-497")).unwrap();
+        let (msg, _) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(gi));
+        assert!(msg.unwrap().contains("unavailable"));
+        assert!(app.bookmark_spawn.is_none());
+        app.bookmarks.insert(("local".into(), "/var".into()));
+        let spaces = app.spaces(&snap);
+        let vi = spaces.iter().position(|sp| sp.id.dir.as_deref() == Some("/var")).unwrap();
+        let (msg, _) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(vi));
+        assert!(msg.unwrap().contains("starting shell"));
+        assert_eq!(app.bookmark_spawn.unwrap().dir.as_deref(), Some("/var"));
     }
 
     #[test]
@@ -29455,6 +29722,8 @@ mod tests {
             name: "api".into(),
             terminals: 1,
             status: Some("blocked".into()),
+            bookmark: false,
+            unavailable: false,
         };
         let line = space_row_line_rename(&sp, false, true, 20, &cfg, None);
         assert_eq!(text(&line), "  \u{25be} api");
