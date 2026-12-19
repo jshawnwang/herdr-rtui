@@ -737,7 +737,11 @@ ESC for them) and reach the program as-is. All eight
 are remappable/disable-able actions in keys.json
 (`stack.next/prev`, `tab.next/prev`, `space.next/prev`,
 `machine.next/prev`); `blocked.next/prev` remap too.
-A space is machine + exact dir, derived (refs #497,
+Vocabulary: a pane is a real terminal on a machine; a
+tab is a pin (one pane) or a layout (many panes); stack
+is a tab mode; main is the single-pane tab beside the
+green ball, following the sidebar. A space is machine +
+exact dir, derived (refs #497,
 superseding the #459 space-instance shape): panes whose
 root process (the shell/agent owning the pane) sits in the
 same dir on the same machine are one space; a subdir is a
