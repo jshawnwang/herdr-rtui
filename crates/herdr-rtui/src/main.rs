@@ -270,7 +270,10 @@ an unknown key hints and never leaks to the pane.
 Sidebar/picker/help/menu are COMMAND; the pill always
 shows mode + focused thing. Navigation/close land
 COMMAND, spawn/picker landing for typing lands TYPE,
-rename returns to the previous mode. mode_type /
+rename returns to the previous mode. In COMMAND, :
+asks an agent (@ picks files/agents/spaces/panes/
+machines, Tab/Enter chips, Esc cancels) and / runs
+verbs (split/name/help/handover-hint). mode_type /
 mode_command are bindable in keys.json. Ctrl+g locked
 toggle, prefix+q quits, prefix+Shift+d DBG overlay;
 plain q does not. Prefix (default Ctrl+B, must be a
@@ -916,6 +919,673 @@ struct RenameReturn {
     selected: usize,
     mode: InputMode,
 }
+
+
+/// Ask/command line (refs #526): in COMMAND, `:` asks an
+/// agent (answer only, never takeover), `/` runs a small
+/// set of rtui verbs. `@` opens an inline grouped picker
+/// (Files/Agents/Spaces/Panes/Machines); picking inserts a
+/// chip token and records its identity, so Enter can
+/// validate every `@` instead of guessing. File chips are
+/// path references only — no content is read or uploaded
+/// in this slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AskKind {
+    Ask,
+    Command,
+}
+
+impl AskKind {
+    fn sigil(self) -> char {
+        match self {
+            AskKind::Ask => ':',
+            AskKind::Command => '/',
+        }
+    }
+    fn thing(self) -> &'static str {
+        match self {
+            AskKind::Ask => "ask",
+            AskKind::Command => "command",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AskChipKind {
+    File,
+    Agent,
+    Space,
+    Pane,
+    Machine,
+}
+
+impl AskChipKind {
+    fn group(self) -> &'static str {
+        match self {
+            AskChipKind::File => "Files",
+            AskChipKind::Agent => "Agents",
+            AskChipKind::Space => "Spaces",
+            AskChipKind::Pane => "Panes",
+            AskChipKind::Machine => "Machines",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            AskChipKind::File => "file",
+            AskChipKind::Agent => "agent",
+            AskChipKind::Space => "space",
+            AskChipKind::Pane => "pane",
+            AskChipKind::Machine => "machine",
+        }
+    }
+}
+
+/// One picked `@` reference. `token` is the exact text in
+/// the line (`@claude`, `@src/main.rs`); `identity` is the
+/// compact chip shown before Enter (`claude · agent ·
+/// herdr-rtui`, `main.rs · file · herdr-rtui`); `target`
+/// is the terminal address for agent/pane chips.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AskChip {
+    kind: AskChipKind,
+    token: String,
+    identity: String,
+    target: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct AskLine {
+    kind: AskKind,
+    text: String,
+    /// Cursor in chars.
+    cursor: usize,
+    chips: Vec<AskChip>,
+    picker_sel: usize,
+    picker_dismissed: bool,
+    picker_cache: Vec<AskChip>,
+    picker_query: Option<String>,
+    history_idx: Option<usize>,
+    history_draft: String,
+    return_focus: FocusPane,
+    return_selected: usize,
+    return_mode: InputMode,
+}
+
+impl AskLine {
+    fn new(
+        kind: AskKind,
+        return_focus: FocusPane,
+        return_selected: usize,
+        return_mode: InputMode,
+    ) -> Self {
+        AskLine {
+            kind,
+            text: String::new(),
+            cursor: 0,
+            chips: Vec::new(),
+            picker_sel: 0,
+            picker_dismissed: false,
+            picker_cache: Vec::new(),
+            picker_query: None,
+            history_idx: None,
+            history_draft: String::new(),
+            return_focus,
+            return_selected,
+            return_mode,
+        }
+    }
+    fn insert(&mut self, c: char) {
+        if self.text.chars().count() >= 512 || c.is_control() {
+            return;
+        }
+        let mut chars: Vec<char> = self.text.chars().collect();
+        chars.insert(self.cursor.min(chars.len()), c);
+        self.cursor += 1;
+        self.text = chars.into_iter().collect();
+        self.picker_dismissed = false;
+        self.picker_sel = 0;
+        self.history_idx = None;
+    }
+    fn insert_str(&mut self, s: &str) {
+        for c in s.chars() {
+            if c == '\n' || c == '\r' || c == '\t' {
+                self.insert(' ');
+            } else {
+                self.insert(c);
+            }
+        }
+    }
+    fn backspace(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let mut chars: Vec<char> = self.text.chars().collect();
+        chars.remove(self.cursor - 1);
+        self.cursor -= 1;
+        self.text = chars.into_iter().collect();
+        self.picker_dismissed = false;
+        self.picker_sel = 0;
+        self.history_idx = None;
+    }
+    fn delete(&mut self) {
+        let mut chars: Vec<char> = self.text.chars().collect();
+        if self.cursor < chars.len() {
+            chars.remove(self.cursor);
+            self.text = chars.into_iter().collect();
+            self.picker_dismissed = false;
+            self.picker_sel = 0;
+        }
+    }
+    /// The `@token` ending at the cursor, as (start char
+    /// index, token incl `@`). A token starts at line
+    /// start or after whitespace.
+    fn at_token(&self) -> Option<(usize, String)> {
+        let chars: Vec<char> = self.text.chars().collect();
+        let cur = self.cursor.min(chars.len());
+        let mut start = cur;
+        while start > 0 && !chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        if start < cur && chars[start] == '@' {
+            Some((start, chars[start..cur].iter().collect()))
+        } else {
+            None
+        }
+    }
+    fn replace_at_token(&mut self, chip: AskChip) {
+        let Some((start, _)) = self.at_token() else {
+            return;
+        };
+        let chars: Vec<char> = self.text.chars().collect();
+        let cur = self.cursor.min(chars.len());
+        let mut next: String = chars[..start].iter().collect();
+        next.push_str(&chip.token);
+        next.push(' ');
+        let tail: String = chars[cur..].iter().collect();
+        let tail = tail.strip_prefix(' ').unwrap_or(&tail);
+        next.push_str(tail);
+        self.cursor = start + chip.token.chars().count() + 1;
+        self.text = next;
+        if !self.chips.iter().any(|c| c.token == chip.token) {
+            self.chips.push(chip);
+        }
+        self.picker_dismissed = false;
+        self.picker_sel = 0;
+        self.history_idx = None;
+    }
+}
+
+/// Fuzzy subsequence score: None = no match. Exact/prefix
+/// and word-boundary hits rank first; shorter wins ties.
+fn ask_fuzzy(query: &str, candidate: &str) -> Option<i64> {
+    let q = query.to_lowercase();
+    let c = candidate.to_lowercase();
+    if q.is_empty() {
+        return Some(0);
+    }
+    if c == q {
+        return Some(10_000);
+    }
+    if c.starts_with(&q) {
+        return Some(8_000 - c.len() as i64);
+    }
+    if let Some(pos) = c.find(&q) {
+        return Some(6_000 - pos as i64 * 10 - c.len() as i64);
+    }
+    let mut score: i64 = 0;
+    let mut qi = q.chars();
+    let mut want = qi.next();
+    let mut prev_boundary = true;
+    for ch in c.chars() {
+        if Some(ch) == want {
+            score += if prev_boundary { 120 } else { 40 };
+            want = qi.next();
+            if want.is_none() {
+                return Some(score - c.len() as i64);
+            }
+        }
+        prev_boundary = matches!(ch, '/' | '-' | '_' | '.' | ' ');
+    }
+    None
+}
+
+/// Is this terminal an agent pane (vs a plain shell)?
+/// No master registry in this slice: known agent program
+/// names, or a working/blocked status on a non-shell
+/// name. Documented honestly; real agent kinds beyond
+/// this heuristic are UNVERIFIED.
+fn ask_is_agent(t: &hc::Entry) -> bool {
+    let name = pane_title_name(t).to_lowercase();
+    let first = name.split_whitespace().next().unwrap_or("");
+    const AGENTS: &[&str] = &[
+        "claude", "codex", "opencode", "gemini", "aider", "cursor",
+        "copilot", "bronco", "amp", "goose", "crush", "agent",
+    ];
+    if AGENTS.iter().any(|a| first == *a || first.starts_with(&format!("{a}-"))) {
+        return true;
+    }
+    const SHELLS: &[&str] = &[
+        "shell", "sh", "bash", "zsh", "tcsh", "csh", "fish", "nu",
+        "powershell", "cmd", "",
+    ];
+    !SHELLS.contains(&first)
+        && matches!(t.status.as_deref(), Some("working") | Some("blocked"))
+}
+
+fn ask_agent_identity(snap: &hc::Snapshot, t: &hc::Entry) -> String {
+    format!(
+        "{} \u{b7} agent \u{b7} {}",
+        pane_title_name(t),
+        terminal_space_id(snap, t).label()
+    )
+}
+
+/// Space master for this slice: the selected pane if it
+/// is an agent in the shown space, else the first agent
+/// pane in the shown space (snapshot order). None = no
+/// agent there; the ask is refused, never broadcast.
+fn ask_master<'a>(
+    app: &App,
+    snap: &'a hc::Snapshot,
+) -> Option<&'a hc::Entry> {
+    let shown = app.shown_space(snap)?;
+    let in_space = |t: &hc::Entry| terminal_space_id(snap, t) == shown;
+    if let Some(t) = snap.terminals.get(app.selected) {
+        if in_space(t) && ask_is_agent(t) {
+            return Some(t);
+        }
+    }
+    snap.terminals.iter().find(|t| in_space(t) && ask_is_agent(t))
+}
+
+/// Directory file references resolve against: selected
+/// pane root cwd, else its cwd, else process cwd.
+fn ask_base_dir(app: &App, snap: &hc::Snapshot) -> std::path::PathBuf {
+    if let Some(t) = snap.terminals.get(app.selected) {
+        for dir in [&t.root_cwd, &t.cwd] {
+            if let Some(d) = dir.as_deref().filter(|d| !d.is_empty()) {
+                return std::path::PathBuf::from(d);
+            }
+        }
+    }
+    std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
+}
+
+/// Expand an `@` file query to a filesystem path:
+/// `@~/x`, `@/abs`, `@./x`, `@../x`, `@.`/`@..`/`@~`
+/// short dirs, else relative to the space dir.
+fn ask_expand_path(query: &str, base: &std::path::Path) -> std::path::PathBuf {
+    let home = local_home().unwrap_or_default();
+    match query {
+        "." => base.to_path_buf(),
+        ".." => base
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| base.to_path_buf()),
+        "~" => std::path::PathBuf::from(home),
+        _ if query.starts_with("~/") => {
+            std::path::PathBuf::from(home).join(&query[2..])
+        }
+        _ if query.starts_with('/') => std::path::PathBuf::from(query),
+        _ => base.join(query),
+    }
+}
+
+/// Bounded recursive file listing for the picker: depth
+/// 4, 2000 entries, VCS/build dirs skipped. Large-repo
+/// performance is UNVERIFIED; the cap keeps it honest.
+fn ask_list_files(base: &std::path::Path) -> Vec<String> {
+    const SKIP: &[&str] = &[".git", "target", "node_modules", ".hg", ".svn"];
+    let mut out: Vec<String> = Vec::new();
+    let mut stack: Vec<(std::path::PathBuf, usize)> = vec![(base.to_path_buf(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        if out.len() >= 2000 {
+            break;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<_> = rd.flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            if out.len() >= 2000 {
+                break;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            if SKIP.contains(&name.as_str()) {
+                continue;
+            }
+            let path = e.path();
+            let rel = path
+                .strip_prefix(base)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .into_owned();
+            if path.is_dir() {
+                if depth < 4 {
+                    stack.push((path, depth + 1));
+                }
+            } else {
+                out.push(rel);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Picker entries for the current `@query`, grouped
+/// Files/Agents/Spaces/Panes/Machines, best fuzzy first
+/// inside a group, recent chips boosted, max 8 rows
+/// total (group headers are drawn separately and do not
+/// count as selectable rows).
+fn ask_picker_entries(
+    app: &App,
+    snap: &hc::Snapshot,
+    query: &str,
+) -> Vec<AskChip> {
+    let recent = &app.ask_recent;
+    let mut scored: Vec<(AskChipKind, i64, AskChip)> = Vec::new();
+    let mut push = |chip: AskChip, hay: &str| {
+        if let Some(mut score) = ask_fuzzy(query, hay) {
+            if recent.iter().any(|r| r == &chip.token) {
+                score += 500;
+            }
+            scored.push((chip.kind, score, chip));
+        }
+    };
+    // Files: path-like queries list that directory;
+    // plain queries fuzzy over the space dir listing.
+    let base = ask_base_dir(app, snap);
+    let space_label = app
+        .shown_space(snap)
+        .map(|id| id.label())
+        .unwrap_or_else(|| "main".into());
+    let path_like = query.contains('/')
+        || matches!(query, "." | ".." | "~");
+    if path_like {
+        let expanded = ask_expand_path(query, &base);
+        let (dir, prefix) = if expanded.is_dir() {
+            (expanded.clone(), String::new())
+        } else {
+            (
+                expanded
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| base.clone()),
+                expanded
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            )
+        };
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            let mut names: Vec<String> = rd
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            for name in names.into_iter().take(200) {
+                if !prefix.is_empty()
+                    && ask_fuzzy(&prefix, &name).is_none()
+                {
+                    continue;
+                }
+                let shown = if query.ends_with('/') || matches!(query, "." | ".." | "~") {
+                    format!("{query}/{name}")
+                } else if let Some(pos) = query.rfind('/') {
+                    format!("{}/{name}", &query[..pos])
+                } else {
+                    name.clone()
+                };
+                push(
+                    AskChip {
+                        kind: AskChipKind::File,
+                        token: format!("@{shown}"),
+                        identity: format!("{name} \u{b7} file \u{b7} {space_label}"),
+                        target: None,
+                    },
+                    &shown,
+                );
+            }
+        }
+        // The exact path itself is always a valid chip
+        // when it exists (file or dir reference).
+        if expanded.exists() && !query.is_empty() {
+            let name = expanded
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| query.to_string());
+            push(
+                AskChip {
+                    kind: AskChipKind::File,
+                    token: format!("@{query}"),
+                    identity: format!("{name} \u{b7} file \u{b7} {space_label}"),
+                    target: None,
+                },
+                query,
+            );
+        }
+    } else {
+        for rel in ask_list_files(&base) {
+            let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+            push(
+                AskChip {
+                    kind: AskChipKind::File,
+                    token: format!("@{rel}"),
+                    identity: format!("{name} \u{b7} file \u{b7} {space_label}"),
+                    target: None,
+                },
+                &rel,
+            );
+        }
+    }
+    for t in &snap.terminals {
+        if ask_is_agent(t) {
+            push(
+                AskChip {
+                    kind: AskChipKind::Agent,
+                    token: format!("@{}", pane_title_name(t)),
+                    identity: ask_agent_identity(snap, t),
+                    target: Some(t.address.clone()),
+                },
+                pane_title_name(t),
+            );
+        }
+    }
+    for sp in app.spaces(snap) {
+        push(
+            AskChip {
+                kind: AskChipKind::Space,
+                token: format!("@{}", sp.name),
+                identity: format!("{} \u{b7} space \u{b7} {}", sp.name, sp.id.machine),
+                target: None,
+            },
+            &sp.name,
+        );
+    }
+    for t in &snap.terminals {
+        push(
+            AskChip {
+                kind: AskChipKind::Pane,
+                token: format!("@{}", t.address),
+                identity: format!(
+                    "{} \u{b7} pane \u{b7} {}",
+                    pane_title_name(t),
+                    terminal_space_id(snap, t).label()
+                ),
+                target: Some(t.address.clone()),
+            },
+            &format!("{} {}", t.address, pane_title_name(t)),
+        );
+    }
+    for node in machine_nodes(snap) {
+        push(
+            AskChip {
+                kind: AskChipKind::Machine,
+                token: format!("@{}", node.label),
+                identity: format!("{} \u{b7} machine", node.label),
+                target: None,
+            },
+            &node.label,
+        );
+    }
+    let order = [
+        AskChipKind::File,
+        AskChipKind::Agent,
+        AskChipKind::Space,
+        AskChipKind::Pane,
+        AskChipKind::Machine,
+    ];
+    let mut out: Vec<AskChip> = Vec::new();
+    // Round-robin by group so every group with a match
+    // shows at least its best row inside the 8-row cap.
+    let mut by_group: Vec<Vec<(i64, AskChip)>> = order
+        .iter()
+        .map(|kind| {
+            let mut rows: Vec<(i64, AskChip)> = scored
+                .iter()
+                .filter(|(k, _, _)| k == kind)
+                .map(|(_, s, c)| (*s, c.clone()))
+                .collect();
+            rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.token.cmp(&b.1.token)));
+            rows.dedup_by(|a, b| a.1.token == b.1.token);
+            rows
+        })
+        .collect();
+    while out.len() < 8 {
+        let mut progressed = false;
+        for rows in by_group.iter_mut() {
+            if out.len() >= 8 {
+                break;
+            }
+            if !rows.is_empty() {
+                out.push(rows.remove(0).1);
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    // Present grouped, not round-robin interleaved.
+    out.sort_by_key(|c| {
+        order.iter().position(|k| *k == c.kind).unwrap_or(9)
+    });
+    out
+}
+
+/// Every `@token` in a line, in order.
+fn ask_at_tokens(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .filter(|w| w.starts_with('@') && w.len() > 1)
+        .map(|w| {
+            w.trim_end_matches(|c: char| matches!(c, ',' | ';' | '?' | '!'))
+                .to_string()
+        })
+        .collect()
+}
+
+/// Resolve one `@token` without a recorded chip: exact
+/// agent name, pane address, space, machine, or an
+/// existing file path. Ambiguous agent names error.
+fn ask_resolve_token(
+    app: &App,
+    snap: &hc::Snapshot,
+    token: &str,
+) -> Result<AskChip, String> {
+    let query = token.trim_start_matches('@');
+    // Optional :line or :start-end suffix on files.
+    let (path_part, _range) = match query.rsplit_once(':') {
+        Some((p, r))
+            if !p.is_empty()
+                && r.chars().all(|c| c.is_ascii_digit() || c == '-') =>
+        {
+            (p, Some(r))
+        }
+        _ => (query, None),
+    };
+    let agents: Vec<&hc::Entry> = snap
+        .terminals
+        .iter()
+        .filter(|t| {
+            ask_is_agent(t)
+                && pane_title_name(t).eq_ignore_ascii_case(query)
+        })
+        .collect();
+    if agents.len() > 1 {
+        return Err(format!(
+            "@{query} ambiguous: {} agent panes — pick from the @ list",
+            agents.len()
+        ));
+    }
+    if let Some(t) = agents.first() {
+        return Ok(AskChip {
+            kind: AskChipKind::Agent,
+            token: token.to_string(),
+            identity: ask_agent_identity(snap, t),
+            target: Some(t.address.clone()),
+        });
+    }
+    if let Some(t) = snap.terminals.iter().find(|t| t.address == query) {
+        return Ok(AskChip {
+            kind: AskChipKind::Pane,
+            token: token.to_string(),
+            identity: format!(
+                "{} \u{b7} pane \u{b7} {}",
+                pane_title_name(t),
+                terminal_space_id(snap, t).label()
+            ),
+            target: Some(t.address.clone()),
+        });
+    }
+    if let Some(sp) = app
+        .spaces(snap)
+        .into_iter()
+        .find(|sp| sp.name.eq_ignore_ascii_case(query))
+    {
+        return Ok(AskChip {
+            kind: AskChipKind::Space,
+            token: token.to_string(),
+            identity: format!("{} \u{b7} space \u{b7} {}", sp.name, sp.id.machine),
+            target: None,
+        });
+    }
+    if let Some(node) = machine_nodes(snap)
+        .into_iter()
+        .find(|n| n.label.eq_ignore_ascii_case(query) || n.id == query)
+    {
+        return Ok(AskChip {
+            kind: AskChipKind::Machine,
+            token: token.to_string(),
+            identity: format!("{} \u{b7} machine", node.label),
+            target: None,
+        });
+    }
+    let base = ask_base_dir(app, snap);
+    if ask_expand_path(path_part, &base).exists() {
+        let name = path_part.rsplit('/').next().unwrap_or(path_part);
+        let space_label = app
+            .shown_space(snap)
+            .map(|id| id.label())
+            .unwrap_or_else(|| "main".into());
+        return Ok(AskChip {
+            kind: AskChipKind::File,
+            token: token.to_string(),
+            identity: format!("{name} \u{b7} file \u{b7} {space_label}"),
+            target: None,
+        });
+    }
+    Err(format!(
+        "unknown @{query} — pick from the @ list, nothing sent"
+    ))
+}
+
+/// Minimal `/` verbs for this slice.
+const ASK_VERBS: &[(&str, &str)] = &[
+    ("split", "split pane beside (lands TYPE)"),
+    ("name", "name focused thing"),
+    ("help", "keyboard help"),
+    ("handover", "HANDOVER is a later slice (hint only)"),
+];
 
 /// Spatial focus direction (#163 prefix+h/j/k/l).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1926,6 +2596,12 @@ struct App {
     mode_before_prefix: Option<InputMode>,
     /// Rename return point, captured at editor start.
     rename_return: Option<RenameReturn>,
+    /// Ask/command line (refs #526), None = closed.
+    ask_line: Option<AskLine>,
+    /// Ask/command history, oldest first, sigil included.
+    ask_history: Vec<String>,
+    /// Recent chip tokens, newest first (picker boost).
+    ask_recent: Vec<String>,
     split: Option<PaneTree>,
     /// Line being typed while the PTY pane is focused.
     input: String,
@@ -2008,7 +2684,8 @@ struct App {
     /// While Some, plain typing edits the name and never
     /// reaches the pane; Esc keeps the old name.
     space_rename: Option<SpaceRename>,
-    /// Name picker overlay (refs #497): selected row
+
+/// Name picker overlay (refs #497): selected row
     /// 0=space 1=pane 2=tab, None = closed.
     name_picker: Option<usize>,
     /// Pane picker (refs #497 slice 4): (move_mode, sel).
@@ -2059,6 +2736,9 @@ impl Default for App {
             first_run_hint: false,
             mode_before_prefix: None,
             rename_return: None,
+            ask_line: None,
+            ask_history: Vec::new(),
+            ask_recent: Vec::new(),
             split: None,
             input: String::new(),
             input_cursor: 0,
@@ -6268,7 +6948,7 @@ fn check(args: &Args) -> Result<(), String> {
         );
     }
     // --check reports auto-launch, it never launches.
-    let _ = writeln!(out, 
+    let _ = writeln!(out,
         "auto-launch: {} (TUI startup only; --check/--snapshot/--demo never launch)",
         if args.cfg.auto_launch_hc { "enabled" } else { "disabled" }
     );
@@ -6455,7 +7135,7 @@ fn check(args: &Args) -> Result<(), String> {
             layout.dock_label()
         );
     }
-    let _ = writeln!(out, 
+    let _ = writeln!(out,
         "mod: {} ({} nodes, root={}, kind={:?}, timers={})",
         mod_path.display(),
         watcher.node.count(),
@@ -6466,7 +7146,7 @@ fn check(args: &Args) -> Result<(), String> {
     if watcher.timer_count() > 0 {
         let _ = writeln!(out, "mod timers: not waited on in --check (first render only)");
     }
-    let _ = writeln!(out, 
+    let _ = writeln!(out,
         "{}",
         serde_json::to_string_pretty(&watcher.node).map_err(|e| e.to_string())?
     );
@@ -10432,7 +11112,7 @@ fn unknown_command_hint(
             other => format!("{other:?}").to_lowercase(),
         });
     format!(
-        "COMMAND: no binding for {label} \u{2014} i type \u{b7} {} ? help",
+        "COMMAND: no binding for {label} \u{2014} i type \u{b7} : ask \u{b7} / command \u{b7} {} ? help",
         prefix_label(&cfg.prefix)
     )
 }
@@ -13038,6 +13718,186 @@ fn stamp_cell(
     }
 }
 
+/// Refresh the `@` picker cache when the token query
+/// changes (file listing is bounded but not free).
+fn ask_refresh_picker(app: &mut App, snap: &hc::Snapshot) {
+    let Some(line) = &app.ask_line else { return };
+    let query = if line.picker_dismissed {
+        None
+    } else {
+        line.at_token().map(|(_, t)| t.trim_start_matches('@').to_string())
+    };
+    if line.picker_query == query {
+        return;
+    }
+    let entries = match &query {
+        Some(q) => ask_picker_entries(app, snap, q),
+        None => Vec::new(),
+    };
+    if let Some(line) = &mut app.ask_line {
+        line.picker_cache = entries;
+        line.picker_query = query;
+        if line.picker_sel >= line.picker_cache.len() {
+            line.picker_sel = line.picker_cache.len().saturating_sub(1);
+        }
+    }
+}
+
+/// Rows drawn under the line: group headers (None) and
+/// selectable chips, in cache order.
+fn ask_picker_rows(line: &AskLine) -> Vec<Option<AskChip>> {
+    let mut rows: Vec<Option<AskChip>> = Vec::new();
+    let mut last_group: Option<&str> = None;
+    for chip in &line.picker_cache {
+        if last_group != Some(chip.kind.group()) {
+            rows.push(None);
+            last_group = Some(chip.kind.group());
+        }
+        rows.push(Some(chip.clone()));
+    }
+    rows
+}
+
+fn ask_line_rect(frame: ratatui::layout::Rect, line: &AskLine) -> ratatui::layout::Rect {
+    let picker_rows = ask_picker_rows(line).len();
+    let chips_row = usize::from(!line.chips.is_empty());
+    let height = (2 + 1 + chips_row + picker_rows) as u16;
+    let height = height.min(frame.height.saturating_sub(1)).max(3);
+    let width = 72.min(frame.width.saturating_sub(2)).max(16);
+    ratatui::layout::Rect {
+        x: frame.x + frame.width.saturating_sub(width) / 2,
+        y: frame.y + frame.height.saturating_sub(height + 1),
+        width,
+        height,
+    }
+}
+
+/// Ask/command line overlay (refs #526): line, chip
+/// identities, then the grouped `@` picker (max 8
+/// selectable rows). Bottom-anchored above the status
+/// bar so the pill stays visible at 60/80/100 cols.
+fn draw_ask_line(
+    f: &mut Frame,
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+) {
+    let Some(line) = &app.ask_line else { return };
+    let _ = snap;
+    let rect = ask_line_rect(f.area(), line);
+    if rect.width < 16 || rect.height < 3 {
+        return;
+    }
+    let accent = color(&cfg.palette.accent);
+    let dim = Style::default().fg(color(&cfg.palette.dim));
+    let normal = Style::default().fg(color(&cfg.palette.foreground));
+    let sel_style = Style::default()
+        .fg(accent)
+        .bg(color(&cfg.palette.selection))
+        .add_modifier(Modifier::BOLD);
+    let inner_w = rect.width.saturating_sub(2) as usize;
+    let before: String = line.text.chars().take(line.cursor).collect();
+    let after: String = line.text.chars().skip(line.cursor).collect();
+    let prompt = format!("{} {before}\u{2588}{after}", line.kind.sigil());
+    let mut lines: Vec<Line> = vec![Line::from(Span::styled(
+        ellipsize(&prompt, inner_w),
+        normal.add_modifier(Modifier::UNDERLINED),
+    ))];
+    if !line.chips.is_empty() {
+        let chips = line
+            .chips
+            .iter()
+            .map(|c| format!("[{}]", c.identity))
+            .collect::<Vec<_>>()
+            .join(" ");
+        lines.push(Line::from(Span::styled(
+            ellipsize(&format!(" {chips}"), inner_w),
+            dim,
+        )));
+    }
+    let mut sel_idx = 0usize;
+    let mut last_group: Option<&str> = None;
+    for row in ask_picker_rows(line) {
+        match row {
+            None => {
+                // Header for the next chip's group.
+                let group = line
+                    .picker_cache
+                    .get(sel_idx)
+                    .map(|c| c.kind.group())
+                    .unwrap_or("");
+                if last_group != Some(group) {
+                    lines.push(Line::from(Span::styled(
+                        format!(" {group}"),
+                        dim.add_modifier(Modifier::BOLD),
+                    )));
+                    last_group = Some(group);
+                }
+            }
+            Some(chip) => {
+                let style = if sel_idx == line.picker_sel {
+                    sel_style
+                } else {
+                    normal
+                };
+                let text = format!(
+                    " {} {} \u{b7} {}",
+                    if sel_idx == line.picker_sel { ">" } else { " " },
+                    chip.token,
+                    chip.identity
+                );
+                lines.push(Line::from(Span::styled(
+                    ellipsize(&text, inner_w),
+                    style,
+                )));
+                sel_idx += 1;
+            }
+        }
+    }
+    let title = match line.kind {
+        AskKind::Ask => " : ask \u{b7} @ pick \u{b7} Enter send \u{b7} Esc cancel ",
+        AskKind::Command => " / command \u{b7} Tab complete \u{b7} Enter run \u{b7} Esc cancel ",
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(accent))
+        .title(ellipsize(title, inner_w))
+        .style(
+            Style::default()
+                .fg(color(&cfg.palette.foreground))
+                .bg(color(&cfg.palette.chrome)),
+        );
+    f.render_widget(Clear, rect);
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// Close the line and return to the previous focus/mode
+/// (refs #526). TYPE return only if that pane still
+/// exists; otherwise COMMAND on the clamped selection.
+fn ask_close_return(app: &mut App, snap: &hc::Snapshot) {
+    let Some(line) = app.ask_line.take() else { return };
+    if !snap.terminals.is_empty() {
+        app.selected = line.return_selected.min(snap.terminals.len() - 1);
+    }
+    app.focus_pane = line.return_focus;
+    if line.return_mode == InputMode::Type && app.enter_type(snap) {
+        // enter_type focuses the pane.
+    } else {
+        app.enter_command(snap);
+        if line.return_focus != FocusPane::Pane {
+            app.focus_pane = line.return_focus;
+        }
+    }
+}
+
+fn ask_open(app: &mut App, snap: &hc::Snapshot, kind: AskKind) {
+    let mode = app.mode(snap);
+    app.ask_line = Some(AskLine::new(kind, app.focus_pane, app.selected, mode));
+    app.enter_command(snap);
+    ask_refresh_picker(app, snap);
+}
+
+
 /// Name picker overlay (refs #497): space / pane / tab
 /// rows with current names; Enter starts inline rename
 /// of that label only. Also hosts the tab rename editor
@@ -13486,6 +14346,19 @@ fn help_sections(
                         e("i", "i", "TYPE: type in selected pane", "mode_type"),
                         e("enter", "Enter", "TYPE: type in selected pane", "mode_type"),
                     ],
+                ),
+                g(
+                    ": ask \u{b7} / command",
+                    ": ask agent (@ pick) \u{b7} / verbs split/name/help/handover",
+                    &[
+                        e(":", ":", "ask agent line (@ picker)", ""),
+                        e("/", "/", "command line (split/name/help/handover)", ""),
+                    ],
+                ),
+                g(
+                    "@ in ask line",
+                    "@ files/agents/spaces/panes/machines \u{b7} Tab/Enter chip \u{b7} Esc cancel",
+                    &[],
                 ),
                 g(
                     "click pane / outside",
@@ -15423,6 +16296,19 @@ fn draw(
                         " type name\u{b7}Enter keep\u{b7}Esc cancel\u{b7}empty clears".into()
                     },
                 )
+            } else if app.ask_line.is_some() {
+                let kind = app.ask_line.as_ref().unwrap().kind;
+                (
+                    InputMode::Command,
+                    kind.thing().into(),
+                    if narrow {
+                        " @ pick\u{b7}Enter\u{b7}Esc".into()
+                    } else if kind == AskKind::Ask {
+                        " : ask\u{b7}@ pick\u{b7}Enter send\u{b7}Esc cancel".into()
+                    } else {
+                        " / command\u{b7}Tab complete\u{b7}Enter run\u{b7}Esc cancel".into()
+                    },
+                )
             } else if app.sharing.guest.is_some() {
                 (
                     InputMode::Command,
@@ -15654,7 +16540,7 @@ fn draw(
                         format!(" i/Enter type\u{b7}j/k\u{b7}Tab focus\u{b7}{pretty}?")
                     } else {
                         format!(
-                            " i/Enter or click pane to type\u{b7}j/k select\u{b7}Tab focus\u{b7}{pretty}? help"
+                            " i type\u{b7}: ask\u{b7}/ command\u{b7}j/k\u{b7}{pretty}? help"
                         )
                     },
                 )
@@ -16021,6 +16907,7 @@ fn draw(
     if let Some(target) = &hover_tooltip {
         draw_hover_tooltip(f, cfg, target, images.tooltip);
     }
+    draw_ask_line(f, cfg, app, snap);
     // Help overlay last: over panes, bars and selection (#152).
     if let Some(lines) = &app.help {
         draw_help(f, cfg, lines, app.help_scroll);
@@ -18517,6 +19404,465 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     &send_tx,
                                 ));
                             }
+                            continue;
+                        }
+                        // Ask/command line (refs #526):
+                        // while open it owns every key;
+                        // nothing leaks to the pane.
+                        // Esc dismisses the @ picker
+                        // first, then cancels the line.
+                        if app.ask_line.is_some() {
+                            ask_refresh_picker(&mut app, &snap);
+                            let picker_open = app
+                                .ask_line
+                                .as_ref()
+                                .is_some_and(|l| {
+                                    !l.picker_dismissed
+                                        && l.at_token().is_some()
+                                        && !l.picker_cache.is_empty()
+                                });
+                            let mut close_msg: Option<String> = None;
+                            let mut keep_msg: Option<String> = None;
+                            match key.code {
+                                KeyCode::Esc => {
+                                    if picker_open {
+                                        if let Some(l) = &mut app.ask_line {
+                                            l.picker_dismissed = true;
+                                            l.picker_query = None;
+                                            l.picker_cache.clear();
+                                        }
+                                        keep_msg = Some(
+                                            "@ picker closed \u{b7} Esc cancels line".into(),
+                                        );
+                                    } else {
+                                        close_msg = Some(
+                                            "ask/command cancelled \u{b7} nothing sent".into(),
+                                        );
+                                    }
+                                }
+                                KeyCode::Enter | KeyCode::Tab
+                                    if picker_open =>
+                                {
+                                    let chip = app.ask_line.as_ref().and_then(|l| {
+                                        l.picker_cache.get(l.picker_sel).cloned()
+                                    });
+                                    if let Some(chip) = chip {
+                                        keep_msg = Some(format!(
+                                            "chip {}",
+                                            chip.identity
+                                        ));
+                                        if let Some(l) = &mut app.ask_line {
+                                            l.replace_at_token(chip);
+                                        }
+                                    }
+                                }
+                                KeyCode::Tab => {
+                                    // Command verb completion;
+                                    // ask Tab with no picker
+                                    // completes @-less text
+                                    // to nothing (hint).
+                                    let completed = app.ask_line.as_mut().and_then(|l| {
+                                        if l.kind != AskKind::Command {
+                                            return None;
+                                        }
+                                        let cur = l.text.trim().to_string();
+                                        let hits: Vec<&str> = ASK_VERBS
+                                            .iter()
+                                            .map(|(v, _)| *v)
+                                            .filter(|v| v.starts_with(&cur))
+                                            .collect();
+                                        if hits.len() == 1 {
+                                            l.text = format!("{} ", hits[0]);
+                                            l.cursor = l.text.chars().count();
+                                            Some(hits[0].to_string())
+                                        } else {
+                                            None
+                                        }
+                                    });
+                                    keep_msg = Some(match completed {
+                                        Some(v) => format!("/{v}"),
+                                        None => {
+                                            "verbs: split name help handover".into()
+                                        }
+                                    });
+                                }
+                                KeyCode::Down if picker_open => {
+                                    if let Some(l) = &mut app.ask_line {
+                                        let n = l.picker_cache.len();
+                                        if n > 0 {
+                                            l.picker_sel =
+                                                (l.picker_sel + 1) % n;
+                                        }
+                                    }
+                                }
+                                KeyCode::Up if picker_open => {
+                                    if let Some(l) = &mut app.ask_line {
+                                        let n = l.picker_cache.len();
+                                        if n > 0 {
+                                            l.picker_sel =
+                                                (l.picker_sel + n - 1) % n;
+                                        }
+                                    }
+                                }
+                                KeyCode::Up | KeyCode::Down => {
+                                    let up = key.code == KeyCode::Up;
+                                    if let Some(l) = &mut app.ask_line {
+                                        let hist: Vec<String> = app
+                                            .ask_history
+                                            .iter()
+                                            .filter(|h| {
+                                                h.starts_with(l.kind.sigil())
+                                            })
+                                            .cloned()
+                                            .collect();
+                                        if !hist.is_empty() {
+                                            let idx = match l.history_idx {
+                                                None if up => {
+                                                    l.history_draft =
+                                                        l.text.clone();
+                                                    hist.len() - 1
+                                                }
+                                                None => hist.len(),
+                                                Some(i) if up => {
+                                                    i.saturating_sub(1)
+                                                }
+                                                Some(i) => i + 1,
+                                            };
+                                            if idx >= hist.len() {
+                                                l.history_idx = None;
+                                                l.text =
+                                                    l.history_draft.clone();
+                                            } else {
+                                                l.history_idx = Some(idx);
+                                                l.text = hist[idx]
+                                                    [l.kind.sigil().len_utf8()..]
+                                                    .to_string();
+                                            }
+                                            l.cursor =
+                                                l.text.chars().count();
+                                            l.picker_dismissed = false;
+                                            l.picker_query = None;
+                                        }
+                                    }
+                                }
+                                KeyCode::Enter => {
+                                    let line =
+                                        app.ask_line.clone().unwrap();
+                                    let full = format!(
+                                        "{}{}",
+                                        line.kind.sigil(),
+                                        line.text.trim()
+                                    );
+                                    match line.kind {
+                                        AskKind::Ask => {
+                                            // Validate every @.
+                                            let mut resolved: Vec<AskChip> =
+                                                Vec::new();
+                                            let mut err: Option<String> =
+                                                None;
+                                            for token in
+                                                ask_at_tokens(&line.text)
+                                            {
+                                                if let Some(chip) = line
+                                                    .chips
+                                                    .iter()
+                                                    .find(|c| {
+                                                        c.token == token
+                                                    })
+                                                {
+                                                    resolved
+                                                        .push(chip.clone());
+                                                } else {
+                                                    match ask_resolve_token(
+                                                        &app, &snap, &token,
+                                                    ) {
+                                                        Ok(chip) => {
+                                                            resolved.push(chip)
+                                                        }
+                                                        Err(e) => {
+                                                            err = Some(e);
+                                                            break;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            let target = resolved
+                                                .iter()
+                                                .find(|c| {
+                                                    c.kind
+                                                        == AskChipKind::Agent
+                                                })
+                                                .and_then(|c| {
+                                                    c.target.clone()
+                                                })
+                                                .or_else(|| {
+                                                    ask_master(&app, &snap)
+                                                        .map(|t| {
+                                                            t.address.clone()
+                                                        })
+                                                });
+                                            if let Some(e) = err {
+                                                keep_msg = Some(e);
+                                            } else if line
+                                                .text
+                                                .trim()
+                                                .is_empty()
+                                            {
+                                                keep_msg = Some(
+                                                    "ask: type a question \u{b7} @ picks agent/file".into(),
+                                                );
+                                            } else if target.is_none() {
+                                                keep_msg = Some(
+                                                    "ask: no agent in this space \u{b7} nothing sent (@ picks one)".into(),
+                                                );
+                                            } else {
+                                                let address =
+                                                    target.unwrap();
+                                                let space_label = app
+                                                    .shown_space(&snap)
+                                                    .map(|id| id.label())
+                                                    .unwrap_or_else(|| {
+                                                        "main".into()
+                                                    });
+                                                let msg_text = format!(
+                                                    "[ask \u{b7} {space_label} \u{b7} human] {}",
+                                                    line.text.trim()
+                                                );
+                                                app.ask_history.push(full);
+                                                for chip in &resolved {
+                                                    app.ask_recent.retain(
+                                                        |r| r != &chip.token,
+                                                    );
+                                                    app.ask_recent.insert(
+                                                        0,
+                                                        chip.token.clone(),
+                                                    );
+                                                }
+                                                app.ask_recent.truncate(24);
+                                                if snap.live {
+                                                    if let Some(socket) =
+                                                        snap.socket.clone()
+                                                    {
+                                                        let tx =
+                                                            send_tx.clone();
+                                                        let addr =
+                                                            address.clone();
+                                                        std::thread::spawn(
+                                                            move || {
+                                                                let m = match hc::send_line(&socket, &addr, &msg_text) {
+                                                                    Ok(()) => format!("ask sent to {addr}"),
+                                                                    Err(e) => format!("ask failed: {e}"),
+                                                                };
+                                                                let _ = tx.send(m);
+                                                            },
+                                                        );
+                                                        close_msg = Some(
+                                                            format!(
+                                                                "ask sending to {address}\u{2026}"
+                                                            ),
+                                                        );
+                                                    } else {
+                                                        keep_msg = Some(
+                                                            "ask: no hc socket \u{b7} nothing sent".into(),
+                                                        );
+                                                    }
+                                                } else {
+                                                    if let Some(idx) = snap
+                                                        .terminals
+                                                        .iter()
+                                                        .position(|t| {
+                                                            t.address
+                                                                == address
+                                                        })
+                                                    {
+                                                        demo_echo(
+                                                            &mut snap,
+                                                            idx,
+                                                            &msg_text,
+                                                        );
+                                                    }
+                                                    close_msg = Some(format!(
+                                                        "ask echoed to {address} (demo, not sent)"
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                        AskKind::Command => {
+                                            let verb = line
+                                                .text
+                                                .trim()
+                                                .split_whitespace()
+                                                .next()
+                                                .unwrap_or("")
+                                                .to_lowercase();
+                                            match verb.as_str() {
+                                                "split" => {
+                                                    app.ask_history
+                                                        .push(full);
+                                                    pending_actions
+                                                        .push_back(config::Action::SplitVertical);
+                                                    close_msg = Some(
+                                                        "/split".into(),
+                                                    );
+                                                }
+                                                "name" => {
+                                                    app.ask_history
+                                                        .push(full);
+                                                    app.rename_return =
+                                                        Some(RenameReturn {
+                                                            focus: line
+                                                                .return_focus,
+                                                            selected: line
+                                                                .return_selected,
+                                                            mode: line
+                                                                .return_mode,
+                                                        });
+                                                    close_msg = Some(
+                                                        app.start_focused_rename(&snap),
+                                                    );
+                                                }
+                                                "help" => {
+                                                    app.ask_history
+                                                        .push(full);
+                                                    app.help = Some(
+                                                        help_lines(
+                                                            &args.cfg,
+                                                            &args.cfg.resolve_mod_hotkeys(&watcher.hotkeys).0,
+                                                        ),
+                                                    );
+                                                    app.help_scroll = 0;
+                                                    close_msg = Some(
+                                                        "keyboard shortcuts (Esc/q/? close)".into(),
+                                                    );
+                                                }
+                                                "handover" => {
+                                                    app.ask_history
+                                                        .push(full);
+                                                    close_msg = Some(
+                                                        "HANDOVER is a later slice \u{b7} prefix+o planned, not shipped".into(),
+                                                    );
+                                                }
+                                                "" => {
+                                                    keep_msg = Some(
+                                                        "verbs: split name help handover".into(),
+                                                    );
+                                                }
+                                                other => {
+                                                    keep_msg = Some(format!(
+                                                        "unknown verb /{other} \u{b7} split name help handover"
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                KeyCode::Backspace => {
+                                    if let Some(l) = &mut app.ask_line {
+                                        l.backspace();
+                                    }
+                                }
+                                KeyCode::Delete => {
+                                    if let Some(l) = &mut app.ask_line {
+                                        l.delete();
+                                    }
+                                }
+                                KeyCode::Left => {
+                                    if let Some(l) = &mut app.ask_line {
+                                        l.cursor = l.cursor.saturating_sub(1);
+                                        l.picker_query = None;
+                                    }
+                                }
+                                KeyCode::Right => {
+                                    if let Some(l) = &mut app.ask_line {
+                                        l.cursor = (l.cursor + 1).min(
+                                            l.text.chars().count(),
+                                        );
+                                        l.picker_query = None;
+                                    }
+                                }
+                                KeyCode::Home => {
+                                    if let Some(l) = &mut app.ask_line {
+                                        l.cursor = 0;
+                                    }
+                                }
+                                KeyCode::End => {
+                                    if let Some(l) = &mut app.ask_line {
+                                        l.cursor =
+                                            l.text.chars().count();
+                                    }
+                                }
+                                KeyCode::Char('u')
+                                    if key.modifiers.contains(
+                                        KeyModifiers::CONTROL,
+                                    ) =>
+                                {
+                                    if let Some(l) = &mut app.ask_line {
+                                        l.text.clear();
+                                        l.cursor = 0;
+                                        l.chips.clear();
+                                        l.picker_query = None;
+                                    }
+                                }
+                                KeyCode::Char('w')
+                                    if key.modifiers.contains(
+                                        KeyModifiers::CONTROL,
+                                    ) =>
+                                {
+                                    if let Some(l) = &mut app.ask_line {
+                                        while l.cursor > 0 {
+                                            let prev = l
+                                                .text
+                                                .chars()
+                                                .nth(l.cursor - 1)
+                                                .unwrap_or(' ');
+                                            l.backspace();
+                                            if prev.is_whitespace() {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+                                KeyCode::Char('a')
+                                    if key.modifiers.contains(
+                                        KeyModifiers::CONTROL,
+                                    ) =>
+                                {
+                                    if let Some(l) = &mut app.ask_line {
+                                        l.cursor = 0;
+                                    }
+                                }
+                                KeyCode::Char('e')
+                                    if key.modifiers.contains(
+                                        KeyModifiers::CONTROL,
+                                    ) =>
+                                {
+                                    if let Some(l) = &mut app.ask_line {
+                                        l.cursor =
+                                            l.text.chars().count();
+                                    }
+                                }
+                                KeyCode::Char(c)
+                                    if !key.modifiers.intersects(
+                                        KeyModifiers::CONTROL
+                                            | KeyModifiers::ALT
+                                            | KeyModifiers::SUPER
+                                            | KeyModifiers::META,
+                                    ) =>
+                                {
+                                    if let Some(l) = &mut app.ask_line {
+                                        l.insert(c);
+                                    }
+                                }
+                                _ => {}
+                            }
+                            if let Some(msg) = close_msg {
+                                ask_close_return(&mut app, &snap);
+                                last_action = Some(msg);
+                            } else if let Some(msg) = keep_msg {
+                                last_action = Some(msg);
+                            }
+                            ask_refresh_picker(&mut app, &snap);
+                            watcher.set_data(herdr_data(&snap, &app, &args));
                             continue;
                         }
                         // Inline space rename (refs #459):
@@ -22318,6 +23664,25 @@ report_issue_effects(&args, &snap),
                                         .or(Some(format!("copied machine id {key} (OSC 52)")));
                                     }
                                 }
+                                // Ask/command line (refs
+                                // #526): : asks an agent,
+                                // / runs rtui verbs. User
+                                // bindings dispatch earlier
+                                // and win over these.
+                                KeyCode::Char(':') => {
+                                    ask_open(&mut app, &snap, AskKind::Ask);
+                                    last_action = Some(
+                                        ": ask \u{b7} @ pick agent/file \u{b7} Enter send \u{b7} Esc cancel".into(),
+                                    );
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                KeyCode::Char('/') => {
+                                    ask_open(&mut app, &snap, AskKind::Command);
+                                    last_action = Some(
+                                        "/ command \u{b7} split name help handover \u{b7} Esc cancel".into(),
+                                    );
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
                                 // Modal TYPE route (refs #525):
                                 // plain i in COMMAND types in
                                 // the selected pane. This
@@ -22870,6 +24235,97 @@ report_issue_effects(&args, &snap),
                             }
                             _ => {}
                         }
+                    }
+                    // Ask/command mouse (refs #526):
+                    // click a picker row chips it,
+                    // click outside cancels the line,
+                    // wheel/hover move selection.
+                    Event::Mouse(mouse) if app.ask_line.is_some() => {
+                        ask_refresh_picker(&mut app, &snap);
+                        let frame = last_frame
+                            .as_ref()
+                            .map(|b| b.area)
+                            .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                        let (rect, rows) = app
+                            .ask_line
+                            .as_ref()
+                            .map(|l| (ask_line_rect(frame, l), ask_picker_rows(l)))
+                            .unwrap();
+                        let chips_row = app
+                            .ask_line
+                            .as_ref()
+                            .is_some_and(|l| !l.chips.is_empty())
+                            as u16;
+                        let row_idx = (mouse.row > rect.y + 1 + chips_row
+                            && mouse.row < rect.y + rect.height - 1
+                            && mouse.column >= rect.x
+                            && mouse.column < rect.x + rect.width)
+                            .then(|| {
+                                (mouse.row - rect.y - 2 - chips_row) as usize
+                            });
+                        let chip_at = row_idx.and_then(|i| {
+                            rows.get(i).cloned().flatten()
+                        });
+                        let sel_at = row_idx.and_then(|i| {
+                            rows[..=i.min(rows.len().saturating_sub(1))]
+                                .iter()
+                                .filter(|r| r.is_some())
+                                .count()
+                                .checked_sub(1)
+                        });
+                        match mouse.kind {
+                            MouseEventKind::Down(MouseButton::Left) => {
+                                let inside = mouse.column >= rect.x
+                                    && mouse.column < rect.x + rect.width
+                                    && mouse.row >= rect.y
+                                    && mouse.row < rect.y + rect.height;
+                                if let Some(chip) = chip_at {
+                                    last_action = Some(format!(
+                                        "chip {}",
+                                        chip.identity
+                                    ));
+                                    if let Some(l) = &mut app.ask_line {
+                                        l.replace_at_token(chip);
+                                    }
+                                    ask_refresh_picker(&mut app, &snap);
+                                } else if !inside {
+                                    ask_close_return(&mut app, &snap);
+                                    last_action = Some(
+                                        "ask/command cancelled \u{b7} nothing sent".into(),
+                                    );
+                                }
+                            }
+                            MouseEventKind::Moved
+                            | MouseEventKind::Drag(MouseButton::Left) => {
+                                if let (Some(sel), Some(l)) =
+                                    (sel_at, &mut app.ask_line)
+                                {
+                                    if chip_at.is_some() {
+                                        l.picker_sel = sel;
+                                    }
+                                }
+                            }
+                            MouseEventKind::ScrollDown => {
+                                if let Some(l) = &mut app.ask_line {
+                                    let n = l.picker_cache.len();
+                                    if n > 0 {
+                                        l.picker_sel =
+                                            (l.picker_sel + 1) % n;
+                                    }
+                                }
+                            }
+                            MouseEventKind::ScrollUp => {
+                                if let Some(l) = &mut app.ask_line {
+                                    let n = l.picker_cache.len();
+                                    if n > 0 {
+                                        l.picker_sel =
+                                            (l.picker_sel + n - 1) % n;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        watcher.set_data(herdr_data(&snap, &app, &args));
                     }
                     // Name picker mouse (refs #497): click
                     // a row renames that label, click
@@ -24022,6 +25478,14 @@ report_issue_effects(&args, &snap),
                         _ => {}
                     },
                     // Paste never lands under the help overlay.
+                    Event::Paste(text) if app.ask_line.is_some() => {
+                        // Paste into the line: one line,
+                        // never the pane.
+                        if let Some(l) = &mut app.ask_line {
+                            l.insert_str(&text);
+                        }
+                        ask_refresh_picker(&mut app, &snap);
+                    }
                     Event::Paste(text) if app.sharing.dialog.is_some() => {
                         if let Some(sharing::Dialog::Join { invite, .. }) =
                             &mut app.sharing.dialog
@@ -26525,6 +27989,90 @@ mod tests {
         assert!(app.typing(&snap), "spawn landing kept");
         mode_after_action(&config::Action::CloseTab, &mut app, &snap);
         assert_eq!(app.mode(&snap), InputMode::Command);
+    }
+
+
+    #[test]
+    fn ask_command_picker_526() {
+        let snap = hc::demo_snapshot("demo");
+        // Agent heuristic + master: claude/codex agents,
+        // shell not; master = first agent in shown space.
+        assert!(ask_is_agent(&snap.terminals[0]));
+        assert!(ask_is_agent(&snap.terminals[1]));
+        assert!(!ask_is_agent(&snap.terminals[2]));
+        let mut app = App::default();
+        app.selected = 2;
+        // Shown space follows selected (scratch, shell
+        // only): no master there.
+        assert!(ask_master(&app, &snap).is_none());
+        app.selected = 1;
+        assert_eq!(
+            ask_master(&app, &snap).map(|t| t.address.as_str()),
+            Some("t2"),
+            "selected agent is master"
+        );
+        app.selected = 2;
+        app.active_space = Some(terminal_space_id(&snap, &snap.terminals[0]));
+        assert_eq!(
+            ask_master(&app, &snap).map(|t| t.address.as_str()),
+            Some("t1"),
+            "first agent in space is master"
+        );
+        // Fuzzy + tokens + resolve/unknown/ambiguous.
+        assert!(ask_fuzzy("cld", "claude").is_some());
+        assert!(ask_fuzzy("zzz", "claude").is_none());
+        assert_eq!(
+            ask_at_tokens("@claude see @src/main.rs:10-20, ok?"),
+            vec!["@claude".to_string(), "@src/main.rs:10-20".to_string()]
+        );
+        let chip = ask_resolve_token(&app, &snap, "@codex").unwrap();
+        assert_eq!(chip.kind, AskChipKind::Agent);
+        assert!(chip.identity.contains("codex \u{b7} agent"), "{}", chip.identity);
+        assert!(ask_resolve_token(&app, &snap, "@nope-xyz").is_err());
+        // Picker groups, cap 8, chip insert replaces token.
+        app.selected = 0;
+        app.active_space = None;
+        let entries = ask_picker_entries(&app, &snap, "cl");
+        assert!(entries.len() <= 8);
+        assert!(entries.iter().any(|c| c.token == "@claude"));
+        let mut line = AskLine::new(
+            AskKind::Ask,
+            FocusPane::Sidebar,
+            0,
+            InputMode::Command,
+        );
+        for c in "@cl".chars() {
+            line.insert(c);
+        }
+        assert_eq!(line.at_token().unwrap().1, "@cl");
+        line.replace_at_token(entries[0].clone());
+        assert!(line.text.starts_with('@') && line.text.ends_with(' '));
+        assert_eq!(line.chips.len(), 1);
+        // Path expansion forms.
+        let base = std::path::Path::new("/tmp/base");
+        assert_eq!(ask_expand_path(".", base), base);
+        assert_eq!(
+            ask_expand_path("../x", base),
+            std::path::PathBuf::from("/tmp/base/../x")
+        );
+        assert_eq!(
+            ask_expand_path("/abs/x", base),
+            std::path::PathBuf::from("/abs/x")
+        );
+        // Open/close returns previous mode; pill thing.
+        let mut app = App::default();
+        assert!(app.enter_type(&snap));
+        ask_open(&mut app, &snap, AskKind::Ask);
+        assert_eq!(app.mode(&snap), InputMode::Command);
+        assert_eq!(app.ask_line.as_ref().unwrap().kind.thing(), "ask");
+        ask_close_return(&mut app, &snap);
+        assert!(app.typing(&snap), "returns to TYPE");
+        // Help teaches : ask / command; verbs minimal.
+        let cfg = config::Config::default();
+        let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
+        assert!(help.contains(": ask"), "{help}");
+        assert!(help.contains("/ command"), "{help}");
+        assert_eq!(ASK_VERBS.len(), 4);
     }
 
     #[test]
