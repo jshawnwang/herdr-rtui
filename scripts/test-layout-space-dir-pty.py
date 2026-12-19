@@ -353,6 +353,19 @@ check("move picker shown", "move pane" in frames[1], frames[1][:400])
 frames = run_tui([PREFIX + b"M", b"\r"])
 check("move to tab only", "moved" in frames[2], frames[2][:400])
 
+# Drag (slice 5): sidebar pane -> output right edge split.
+drag_ok = False
+for y in range(3, 16):
+    frames = run_tui([
+        f"\x1b[<0;5;{y}M".encode(),
+        b"\x1b[<32;90;15M",
+        b"\x1b[<0;90;15m",
+    ])
+    if "split right" in frames[3] or "already in layout" in frames[3]:
+        drag_ok = True
+        break
+check("drag edge split", drag_ok, frames[3][:400])
+
 # Widths: fish label survives 60/80/100.
 for cols in (60, 80, 100):
     frames = run_tui([], cols=cols)
