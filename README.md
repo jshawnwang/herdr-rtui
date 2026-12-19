@@ -785,7 +785,10 @@ shared panes survive; mouse tab close warns first when
 multi-pane or busy (dies/survives listed, Cancel
 default), hotkey `prefix+Shift+X` closes directly; pane × kills
 everywhere; remove-from-layout and menu remove-tab-only
-keep panes running.
+keep panes running. `prefix+a` adds an existing pane
+(by machine/dir) or a new pane to the layout — already
+present focuses it, once per layout; `prefix+Shift+M`
+moves the focused pane to another/new tab, move only.
 Terminals with no known dir (demo, old hc) keep the legacy
 grouping (record space, else cwd folder, else `main`) and
 rename through the same keys. New panes spawn in
