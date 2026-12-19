@@ -256,6 +256,51 @@ check("hover shows full path",
       any(mostly(str(d), squashed) for d in (ALPHA, BETA, SRC)),
       frames[1][-300:])
 
+# Bookmarks (slice 2): prefix+Shift+B saves current dir.
+frames = run_tui([PREFIX + b"B"])
+check("bookmark saved hint", "bookmark" in frames[1] and "saved" in frames[1].replace(" ", ""), frames[1][-200:])
+settings = list((BASE / "cfg").rglob("settings.json")) + list(HOME.rglob("settings.json"))
+marks = []
+for pth in settings:
+    try:
+        marks += json.loads(pth.read_text()).get("bookmarks", [])
+    except Exception:
+        pass
+check("bookmarks persisted machine+dir",
+      any(e.get("dir") == str(ALPHA) for e in marks), str(marks))
+frames = run_tui([])
+check("bookmark star shown", "\u2605" in frames[0], frames[0][:400])
+frames = run_tui([PREFIX + b"B"])
+check("bookmark removed panes keep running", len(terminals()) == 4)
+# Empty + gone bookmarks seeded in settings.
+GAMMA = HOME / "projects" / "gamma"
+GAMMA.mkdir(parents=True, exist_ok=True)
+for pth in settings:
+    try:
+        data = json.loads(pth.read_text())
+    except Exception:
+        continue
+    data["bookmarks"] = [
+        {"machine": "local", "dir": str(GAMMA)},
+        {"machine": "local", "dir": str(HOME / "gone-497")},
+        {"machine": "box", "dir": "/srv/x"},
+    ]
+    pth.write_text(json.dumps(data))
+frames = run_tui([])
+check("empty bookmark row shown", "~/p/gamma" in frames[0], frames[0][:600])
+check("gone bookmark unavailable mark", "\u26a0" in frames[0], frames[0][:600])
+check("offline machine bookmark shown", "box" in frames[0], frames[0][:600])
+# Click gamma row: spawns pane there (row order recent-first,
+# so scan sidebar rows until a pane appears).
+for y in range(8, 16):
+    if len(terminals()) == 5:
+        break
+    run_tui([f"\x1b[<0;5;{y}M\x1b[<0;5;{y}m".encode(), 1.5])
+    time.sleep(0.5)
+cwds = [str((get(t["name"]).get("foreground") or {}).get("cwd")) for t in terminals() if t.get("name")]
+check("empty bookmark click spawns there",
+      len(terminals()) == 5 and str(GAMMA) in cwds, str(cwds))
+
 # Fold selected space (sidebar focus h), quit, settings remember it.
 run_tui([PREFIX + b"h", b"h"])
 settings = list((BASE / "cfg").rglob("settings.json")) + \
