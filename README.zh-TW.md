@@ -656,7 +656,13 @@ poll 每個顯示中 mod pane 指名的終端機；第一幀在第一次 poll
 prefix 或點 pane 外面回到 COMMAND。Sidebar/picker/help/menu 都是
 COMMAND，每個 pane 記住自己的模式，導航/關閉落在 COMMAND，
 spawn/picker 落在 pane 時進 TYPE，rename 回到先前模式，
-COMMAND 未知鍵只給提示、不漏進 pane。Pill 永遠是
+COMMAND 未知鍵只給提示、不漏進 pane。COMMAND 裡 `:` 問 agent、
+`/` 跑 rtui 動詞（`split`/`name`/`help`/`handover` 提示）：`@`
+開啟分組 picker（Files/Agents/Spaces/Panes/Machines，模糊搜尋、
+Tab/Enter/點擊 chip、Esc 取消、Up/Down 歷史、回到先前模式）。
+Ask 帶標籤送到 space master（選取的 agent，否則 space 內第一個
+agent）或挑選的 `@agent`；沒有 agent 或未知 `@` 不送任何東西。
+File chip 只是路徑參照。Pill 永遠是
 `TYPE · <thing>` 或 `COMMAND · <thing>`。TYPE 裡
 Tab/Shift-Tab/Esc/Up/Down 進到程式；COMMAND 裡 plain Tab 循環 focus。
 `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc` 在 COMMAND 移動 focus，
