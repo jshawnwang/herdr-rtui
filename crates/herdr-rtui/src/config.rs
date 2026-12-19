@@ -294,6 +294,10 @@ pub enum Action {
     CloseTabKill(usize),
     /// Pane x: kill terminal everywhere (#497).
     KillPane(usize),
+    /// Add-pane picker (refs #497 slice 4).
+    PanePicker,
+    /// Move-pane-to-tab picker (refs #497 slice 4).
+    MovePicker,
     /// Close/unload the current mod (#301 M1 chrome).
     CloseMod,
     /// Split vertical (legacy `prefix+v`): new terminal beside
@@ -486,6 +490,8 @@ impl Action {
             Action::CloseTabOnly => "close_tab_only".into(),
             Action::CloseTabKill(_) => "close_tab_kill".into(),
             Action::KillPane(_) => "kill_pane".into(),
+            Action::PanePicker => "pane_picker".into(),
+            Action::MovePicker => "move_picker".into(),
             Action::CloseMod => "close_mod".into(),
             Action::SplitVertical => "split_vertical".into(),
             Action::SplitHorizontal => "split_horizontal".into(),
@@ -806,6 +812,8 @@ pub fn builtin_prefix_action(
         // the sidebar stays select-machine; only the prefix
         // sequence is claimed here.
         "m" if !chord.shift => Some(Action::ModPicker),
+        "m" if chord.shift => Some(Action::MovePicker),
+        "a" if !chord.shift => Some(Action::PanePicker),
         // #301 M1 chrome: prefix+= opens the same menu as
         // the clickable bar (shift+= is `+`, not claimed).
         "=" if !chord.shift => Some(Action::Menu),

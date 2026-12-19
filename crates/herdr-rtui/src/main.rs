@@ -1829,6 +1829,7 @@ struct App {
     /// Mouse close warning (refs #497): tab idx, dies,
     /// survives. Cancel is default (Enter/Esc).
     close_warn: Option<(usize, Vec<String>, Vec<String>)>,
+    picker_new_pane: bool,
     /// Sidebar space row last clicked / space last
     /// switched to (refs #497): `prefix+n` names the
     /// focused thing, and there is no space-row cursor
@@ -1936,6 +1937,9 @@ struct App {
     /// Name picker overlay (refs #497): selected row
     /// 0=space 1=pane 2=tab, None = closed.
     name_picker: Option<usize>,
+    /// Pane picker (refs #497 slice 4): (move_mode, sel).
+    /// Add: existing panes + new; Move: other tabs + new tab.
+    pane_picker: Option<(bool, usize)>,
     /// Last sidebar space-name click, for double-click
     /// rename (refs #459). Single click keeps its exact
     /// switch/fold meaning; a second click on the same
@@ -1969,6 +1973,7 @@ impl Default for App {
             bookmarks: Default::default(),
             bookmark_spawn: None,
             close_warn: None,
+            picker_new_pane: false,
             selected_space_row: None,
             space_fold: config::SpaceFold::Manual,
             sidebar_scroll: None,
@@ -1997,6 +2002,7 @@ impl Default for App {
             locked: false,
             space_rename: None,
             name_picker: None,
+            pane_picker: None,
             last_space_click: None,
             debug: DebugState::default(),
             sharing: sharing::State::default(),
@@ -2748,6 +2754,133 @@ impl App {
     }
     /// Activate a name picker row (refs #497): start
     /// inline rename of that label only.
+    fn pane_picker_rows(&self, snap: &hc::Snapshot) -> Vec<String> {
+        let Some((move_mode, _)) = self.pane_picker else { return Vec::new() };
+        if move_mode {
+            let mut rows: Vec<String> = self.tabs.iter().enumerate()
+                .filter(|(i, _)| *i != self.active_tab)
+                .map(|(_, t)| format!("move to tab: {}", t.name)).collect();
+            rows.push("move to new tab".into());
+            rows
+        } else {
+            let mut rows = vec!["new pane here".to_string()];
+            for t in &snap.terminals {
+                if t.status.as_deref() == Some("unavailable") { continue; }
+                let space = terminal_space_id(snap, t);
+                let here = self.split.as_ref().is_some_and(|tr| tr.contains(&t.address));
+                rows.push(format!("{}{} \u{00b7} {} \u{00b7} {}",
+                    if here { "\u{2713} " } else { "" },
+                    terminal_row_text(t, 24), space.machine,
+                    space.dir.as_deref().unwrap_or(&space.name)));
+            }
+            rows
+        }
+    }
+    /// Activate picker row; returns message, queues
+    /// new-pane spawn via bookmark_spawn-like flag:
+    /// caller checks `picker_new_pane`.
+    fn activate_pane_picker(&mut self, snap: &hc::Snapshot, sel: usize) -> String {
+        let Some((move_mode, _)) = self.pane_picker.take() else { return String::new() };
+        if move_mode {
+            let Some(addr) = self.selected_address(snap) else {
+                return "no pane to move".into();
+            };
+            let targets: Vec<usize> = self.tabs.iter().enumerate()
+                .filter(|(i, _)| *i != self.active_tab).map(|(i, _)| i).collect();
+            // Remove from current layout (move only).
+            self.save_tab(snap);
+            if let Some(tree) = &mut self.split {
+                tree.remove(&addr);
+                if matches!(self.split, Some(PaneTree::Leaf(_))) { self.split = None; }
+            }
+            self.save_tab(snap);
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                if tab.selected_address.as_deref() == Some(&addr) {
+                    tab.selected_address = tab.split.as_ref()
+                        .and_then(|tr| tr.terminals().into_iter().next());
+                }
+            }
+            if sel >= targets.len() {
+                let mut tab = TabState::new("tab");
+                tab.selected_address = Some(addr.clone());
+                self.tabs.push(tab);
+                self.reorder_tabs();
+                let idx = self.tabs.iter().position(|t| t.selected_address.as_deref() == Some(&addr) && t.pin.is_none()).unwrap_or(self.active_tab);
+                self.active_tab = idx;
+                self.load_tab(snap);
+                return format!("moved {addr} to new tab");
+            }
+            let idx = targets[sel];
+            // Add to target layout beside its focus, once.
+            {
+                let tab = &mut self.tabs[idx];
+                match &mut tab.split {
+                    Some(tree) => {
+                        if !tree.contains(&addr) {
+                            let anchor = tab.selected_address.clone()
+                                .filter(|a| tree.contains(a))
+                                .unwrap_or_else(|| tree.terminals()[0].clone());
+                            tree.split(&anchor, SplitDir::Vertical, &addr);
+                        }
+                    }
+                    None => {
+                        if let Some(existing) = tab.selected_address.clone() {
+                            if existing != addr {
+                                tab.split = Some(PaneTree::pair(&existing, SplitDir::Vertical, &addr));
+                            }
+                        } else {
+                            tab.selected_address = Some(addr.clone());
+                        }
+                    }
+                }
+                tab.selected_address = Some(addr.clone());
+            }
+            let name = self.tabs[idx].name.clone();
+            self.active_tab = idx;
+            self.load_tab(snap);
+            if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
+                self.selected = i;
+            }
+            self.focus_pane = FocusPane::Pane;
+            return format!("moved {addr} to tab {name}");
+        }
+        if sel == 0 {
+            self.picker_new_pane = true;
+            return "new pane".into();
+        }
+        let panes: Vec<&hc::Entry> = snap.terminals.iter()
+            .filter(|t| t.status.as_deref() != Some("unavailable")).collect();
+        let Some(t) = panes.get(sel - 1) else { return "no such pane".into() };
+        let addr = t.address.clone();
+        if self.split.as_ref().is_some_and(|tr| tr.contains(&addr)) {
+            if let Some(i) = snap.terminals.iter().position(|x| x.address == addr) {
+                self.selected = i;
+            }
+            self.focus_pane = FocusPane::Pane;
+            return format!("already in layout \u{2014} focused {addr}");
+        }
+        let anchor0 = self.selected_address(snap);
+        match (&mut self.split, anchor0) {
+            (Some(tree), Some(anchor)) if tree.contains(&anchor) => {
+                tree.split(&anchor, SplitDir::Vertical, &addr);
+            }
+            (None, Some(anchor)) if anchor != addr => {
+                self.split = Some(PaneTree::pair(&anchor, SplitDir::Vertical, &addr));
+            }
+            _ => {
+                if let Some(i) = snap.terminals.iter().position(|x| x.address == addr) {
+                    self.selected = i;
+                }
+                return format!("focused {addr}");
+            }
+        }
+        if let Some(i) = snap.terminals.iter().position(|x| x.address == addr) {
+            self.selected = i;
+        }
+        self.focus_pane = FocusPane::Pane;
+        self.save_tab(snap);
+        format!("added {addr} to layout")
+    }
     fn activate_name_picker(
         &mut self,
         snap: &hc::Snapshot,
@@ -15292,6 +15425,19 @@ fn draw(
     // help/picker (mutually exclusive in practice).
     draw_guest(f, cfg, app, pane_area);
     draw_menu(f, cfg, app, snap, layout);
+    if let Some((move_mode, sel)) = app.pane_picker {
+        let rows = app.pane_picker_rows(snap);
+        let mut lines = vec![Line::from(if move_mode { " move pane to tab" } else { " add pane" })];
+        for (i, row) in rows.iter().enumerate() {
+            lines.push(Line::from(format!(" {} {row}", if i == sel { ">" } else { " " })));
+        }
+        let rect = menu_rect(f.area(), lines.len());
+        let block = Block::default().borders(Borders::ALL)
+            .title(if move_mode { " move " } else { " add pane " })
+            .style(Style::default().fg(color(&cfg.palette.foreground)).bg(color(&cfg.palette.chrome)));
+        f.render_widget(Clear, rect);
+        f.render_widget(Paragraph::new(lines).block(block), rect);
+    }
     draw_name_picker(f, cfg, app, snap);
     if let Some((idx, dies, survives)) = &app.close_warn {
         let name = app.tabs.get(*idx).map(|t| t.name.clone()).unwrap_or_default();
@@ -18155,6 +18301,38 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             }
                             continue;
                         }
+                        // Pane picker modal (refs #497 slice 4).
+                        if app.pane_picker.is_some() {
+                            let rows = app.pane_picker_rows(&snap).len();
+                            match key.code {
+                                KeyCode::Esc | KeyCode::Char('q') => {
+                                    app.pane_picker = None;
+                                    last_action = Some("picker cancelled".into());
+                                }
+                                KeyCode::Down | KeyCode::Char('j') => {
+                                    if let Some((_, sel)) = &mut app.pane_picker {
+                                        *sel = (*sel + 1).min(rows.saturating_sub(1));
+                                    }
+                                }
+                                KeyCode::Up | KeyCode::Char('k') => {
+                                    if let Some((_, sel)) = &mut app.pane_picker {
+                                        *sel = sel.saturating_sub(1);
+                                    }
+                                }
+                                KeyCode::Enter => {
+                                    let sel = app.pane_picker.map(|(_, s)| s).unwrap_or(0);
+                                    last_action = Some(app.activate_pane_picker(&snap, sel));
+                                    if app.picker_new_pane {
+                                        app.picker_new_pane = false;
+                                        pending_actions.push_back(config::Action::NewTerminal);
+                                    }
+                                    refresh_split_output(&mut snap, &app);
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                _ => {}
+                            }
+                            continue;
+                        }
                         // Close warning modal (refs #497):
                         // Cancel default, y confirms.
                         if app.close_warn.is_some() {
@@ -19290,6 +19468,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             prefix_label(&args.cfg.prefix)
                                         ));
                                     }
+                                }
+                                config::Action::PanePicker => {
+                                    app.pane_picker = Some((false, 0));
+                                    last_action = Some("add pane: arrows + Enter, Esc cancels".into());
+                                }
+                                config::Action::MovePicker => {
+                                    app.pane_picker = Some((true, 0));
+                                    last_action = Some("move pane to tab: arrows + Enter, Esc cancels".into());
                                 }
                                 config::Action::CloseTabKill(idx) => {
                                     let hotkey = idx == usize::MAX;
@@ -26113,6 +26299,30 @@ mod tests {
         app.selected = 0;
         app.sync_active_space(&snap);
         assert_eq!(app.spaces(&snap)[0].name, "/t/aaa");
+    }
+
+    #[test]
+    fn pane_picker_move_497() {
+        let mut snap = hc::demo_snapshot("test");
+        snap.terminals = vec![entry("t1 a", "t1"), entry("t2 b", "t2"), entry("t3 c", "t3")];
+        snap.machines = Vec::new();
+        let mut app = App::default();
+        app.selected = 0;
+        // Add existing t2 (row 2: new, t1, t2).
+        app.pane_picker = Some((false, 2));
+        assert!(app.activate_pane_picker(&snap, 2).contains("added"));
+        assert_eq!(app.split.as_ref().unwrap().terminals(), vec!["t1", "t2"]);
+        // Once per layout: adding t2 again focuses.
+        app.pane_picker = Some((false, 2));
+        assert!(app.activate_pane_picker(&snap, 2).contains("already"));
+        assert_eq!(app.split.as_ref().unwrap().pane_count(), 2);
+        // Move t2 to new tab: leaves current layout.
+        app.selected = 1;
+        app.pane_picker = Some((true, 0));
+        let msg = app.activate_pane_picker(&snap, 0);
+        assert!(msg.contains("new tab"), "{msg}");
+        let main = app.tabs.iter().find(|t| t.name == "main").unwrap();
+        assert!(!App::tab_panes(main).contains(&"t2".to_string()));
     }
 
     #[test]
