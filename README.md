@@ -411,13 +411,17 @@ Nodes: `v_flex`, `h_flex`, `div`, `text`, `paragraph`, `button`,
 not pixels. Unknown node types render as a visible placeholder
 instead of crashing. `canvas(shapes, {height})` is an rtui
 extension (not herdr-app API): line/circle/rect/points in
-normalized 0..1 coords (y down), per-shape `fg`, braille-rendered;
-see `mods/example-canvas/`. GPUI `PathBuilder` + `paint_path`
-(herdr-app vector art) auto-route onto the same canvas,
-approximated: uniform-scale letterbox, fill + stroke, gradients
-degrade to their first color; convert-mod reports the limits;
-see `mods/example-paint/` and `mods/paint-clock/` (a clock
-that installs in both herdr-app and herdr-rtui). Which to
+normalized 0..1 coords (y down), per-shape `fg`; see
+`mods/example-canvas/`. GPUI `PathBuilder` + `paint_path`
+(herdr-app vector art) auto-route onto the same canvas:
+uniform-scale letterbox, fill + stroke, gradients degrade
+to their first color; convert-mod reports the limits; see
+`mods/example-paint/` and `mods/paint-clock/` (kitty-pixel
+clock in kitty terminals, braille fallback otherwise;
+herdr-app install not verified — see its header). Canvas
+backend is auto (refs #513): kitty true pixels when the
+outer terminal answered the kitty probe, braille otherwise,
+same cells either way. Which to
 use: `paint_path` is the
 convenient path (upstream-shaped, herdr-app mods port
 unchanged); `canvas()` is the beautiful path (declarative
@@ -866,7 +870,17 @@ the mod root (`..`/absolute refused, missing file named),
 external SVG references and scripts never load, `<text>`
 labels need text-to-path in v1 (use mod `text()` labels),
 PNG/JPEG `image()` stays glyph for now.
-`"mod_graphics": false` opts out.
+`"mod_graphics": false` opts out. Mod `canvas()` /
+`paint_path` shapes use the same kitty path (refs #513):
+`"paint_graphics": "auto"` (default; kitty pixels when the
+probe answered and `mod_graphics` is on, braille
+otherwise), `"kitty"` (canvas pixels whenever the probe
+answered, even with `mod_graphics: false`), or
+`"braille"` (never kitty for canvas). No mode paints
+placeholders into a terminal that did not answer the
+probe; demo/snapshot/check stay braille. First frame and
+the frame after a resize are braille while the canvas
+rect is recorded, then pixels at exactly that rect.
 `terminal.read` polling (screen only, about once
 a second) still feeds the sidebar/mod data, the non-selected
 split pane, and the fallback: demo mode, attach refused/

@@ -397,13 +397,16 @@ gesture-bound），鍵盤 `r`/`q` 繼續能用。內建 mod 按鈕寫
 渲染為可見的 placeholder，而不是當機。
 `canvas(shapes, {height})` 是 rtui extension（不是
 herdr-app API）：line/circle/rect/points、normalized
-0..1 座標（y 向下）、per-shape `fg`、braille 渲染；
+0..1 座標（y 向下）、per-shape `fg`；
 見 `mods/example-canvas/`。GPUI `PathBuilder` + `paint_path`
-（herdr-app 向量繪圖）會自動路由到同一個 canvas，屬近似
-渲染：uniform-scale letterbox、fill + stroke、漸層降級為
+（herdr-app 向量繪圖）會自動路由到同一個 canvas：
+uniform-scale letterbox、fill + stroke、漸層降級為
 第一個顏色；convert-mod 會報告這些限制；見
-`mods/example-paint/` 與 `mods/paint-clock/`（可在 herdr-app 與
-herdr-rtui 兩邊安裝的時鐘）。怎麼選：`paint_path` 是方便的路
+`mods/example-paint/` 與 `mods/paint-clock/`（kitty 終端機
+真像素時鐘、其他終端機 braille fallback；herdr-app 安裝
+未驗證——見其檔頭）。Canvas backend 是 auto（refs #513）：
+外層終端機回應 kitty probe 時真像素，否則 braille，
+兩種模式 cells 相同不跳版。怎麼選：`paint_path` 是方便的路
 （upstream 形狀，herdr-app mods 不改就能搬）；`canvas()`
 是漂亮的路（宣告式 per-shape 顏色、aspect-corrected 圓、
 可預期的 height/title、在 cells 裡更細的控制）——想要
@@ -789,7 +792,16 @@ Mod 的 `svg(path)` / `image(path)` 在 kitty 終端機也渲染
 mod root 解析（`..`/絕對路徑拒絕、缺檔會顯示檔名），
 外部 SVG 參照與 script 永不載入，`<text>` 標籤 v1 需
 先轉 path（或用 mod `text()` 標籤），PNG/JPEG `image()`
-暫時維持 glyph。`"mod_graphics": false` 可關閉。
+暫時維持 glyph。`"mod_graphics": false` 可關閉。Mod 的
+`canvas()` / `paint_path` 形狀走同一條 kitty 路徑
+（refs #513）：`"paint_graphics": "auto"`（預設；probe
+有回應且 `mod_graphics` 開啟時真像素，否則 braille）、
+`"kitty"`（probe 有回應就 canvas 真像素，即使
+`mod_graphics: false`）、或 `"braille"`（canvas 永不用
+kitty）。任何模式都不會把 placeholder 畫進沒回應 probe
+的終端機；demo/snapshot/check 維持 braille。第一幀與
+resize 後一幀是 braille（記錄 canvas rect），之後在
+該 rect 真像素。
 `terminal.read` 輪詢（只讀畫面，約每秒一次）仍供應
 側邊欄／mod 資料、未選取的分割 pane 與 fallback：
 demo 模式、attach 被拒／不可用（狀態列會說明原因）、

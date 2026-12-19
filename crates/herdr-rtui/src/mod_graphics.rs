@@ -1,4 +1,5 @@
-//! Mod svg()/image() rasterize + upload (refs #465, slice 3).
+//! Mod svg()/image() + canvas rasterize + upload
+//! (refs #465 slice 3, #513 canvas).
 //!
 //! Host side of the Option A design: ratatui-shell reserves
 //! capped cells and paints kitty placeholder cells; this
@@ -10,6 +11,15 @@
 //! unsupported stays glyph fallback — never a silent blank,
 //! never a crash.
 //!
+//! Canvas/paint_path (refs #513): the same upload path with
+//! host-generated SVG from the shape list. A canvas rect is
+//! only known at draw time, so frame N records each canvas
+//! rect (tree id + structural path) and frame N+1 uploads at
+//! that rect; a rect change is one braille frame, then
+//! pixels at the new size — never a stretched image, never
+//! placeholders into a terminal that did not answer the
+//! kitty probe (the caller gates on the probe).
+//!
 //! Security: assets resolve against the mod root only (`..` /
 //! absolute refused in ratatui-shell), SVG scripts never run
 //! (resvg has no script engine), external references are
@@ -17,11 +27,12 @@
 //! resolver reads files off disk — spike finding), `data:`
 //! refused in v1, `<text>` renders nothing (no font scan).
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use ratatui_shell::{resolve_asset, ImageKey, UiNode};
+use ratatui_shell::{resolve_asset, CanvasKey, CanvasShape, ImageKey, UiNode};
 
 use crate::graphics;
 
@@ -33,6 +44,11 @@ const MAX_SVG_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_RASTER_PX: u32 = 1024;
 /// Live mod images per frame; over cap stays glyph.
 const MAX_LIVE: usize = 32;
+/// Live canvas uploads per frame; over cap stays braille.
+const MAX_CANVAS_LIVE: usize = 8;
+/// Cached canvas PNGs (a ticking clock mints a key a
+/// second); over cap the cache clears to live keys only.
+const MAX_CANVAS_CACHE: usize = 64;
 /// Cache budget in RGBA bytes; oldest evicted first.
 const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -48,12 +64,51 @@ struct Cached {
 #[derive(Default)]
 pub struct FrameImages {
     pub ids: HashMap<ImageKey, u32>,
+    /// Canvas uploads this frame (refs #513): key -> id.
+    pub canvas_ids: HashMap<CanvasKey, u32>,
     pub uploads: Vec<u8>,
     /// x3 hover-tooltip image (refs #486): outer kitty id
     /// for the 3x3 placeholder cells, None = glyph
     /// fallback tooltip (never claimed as x3).
     pub tooltip: Option<u32>,
+    /// Canvas rects seen at draw (refs #513): (tree id,
+    /// structural child-index path) -> allocated cells.
+    /// The host notes these after draw; next frame's
+    /// prepare uploads at exactly these rects. Path, not
+    /// canvas ordinal: a skipped/zero-area sibling must
+    /// not shift another canvas's rect.
+    canvas_seen: RefCell<HashMap<(String, Vec<usize>), (u16, u16)>>,
 }
+
+impl FrameImages {
+    /// Render lookup (refs #465/#513): svg/image by asset
+    /// key, canvas by shape key at its allocated rect.
+    /// Canvas calls also record the rect for next frame,
+    /// hit or miss, so a first/resized frame is braille
+    /// and the next is pixels.
+    pub fn lookup(
+        &self,
+        tree: &str,
+        node: &UiNode,
+        cap: Option<u16>,
+        cells: (u16, u16),
+        cell_px: (u16, u16),
+        path: &[usize],
+    ) -> Option<u32> {
+        if node.kind == "canvas" {
+            if cells.0 > 0 && cells.1 > 0 {
+                self.canvas_seen
+                    .borrow_mut()
+                    .insert((tree.to_string(), path.to_vec()), cells);
+            }
+            let key = node.canvas_key(cells.0, cells.1, cell_px)?;
+            return self.canvas_ids.get(&key).copied();
+        }
+        node.image_key_capped(cell_px, cap)
+            .and_then(|k| self.ids.get(&k).copied())
+    }
+}
+
 
 #[derive(Default)]
 pub struct ModGraphics {
@@ -66,6 +121,12 @@ pub struct ModGraphics {
     tooltip_live: Option<(String, u32)>,
     /// Rasterized tooltip PNGs by key (icon+tint+cell).
     tooltip_cache: HashMap<String, Vec<u8>>,
+    /// Canvas uploads currently live in the terminal.
+    canvas_live: HashMap<CanvasKey, u32>,
+    /// Rasterized canvas PNGs by key (refs #513).
+    canvas_cache: HashMap<CanvasKey, Vec<u8>>,
+    /// Canvas rects from the last drawn frame(s).
+    canvas_seen_prev: HashMap<(String, Vec<usize>), (u16, u16)>,
 }
 
 impl ModGraphics {
@@ -73,26 +134,36 @@ impl ModGraphics {
         Self::default()
     }
 
-    /// Prepare one frame: scan `trees` (dock + overlays) for
-    /// image nodes, rasterize/upload new keys, and return the
-    /// lookup map + upload bytes. `root` is the mod asset root;
-    /// `cell_px` the probed (or fallback) cell size;
-    /// `default_tint` the host fg for `svg` nodes without one.
-    /// Deletes for keys no longer present are queued via
-    /// [`Self::take_deletes`] after the frame draws.
+    /// Prepare one frame: scan `trees` (dock + overlays,
+    /// each with a stable tree id for canvas rect tracking)
+    /// for image nodes (`images`) and canvas nodes
+    /// (`canvas`, refs #513), rasterize/upload new keys, and
+    /// return the lookup map + upload bytes. `root` is the
+    /// mod asset root; `cell_px` the probed (or fallback)
+    /// cell size; `default_tint` the host fg for `svg` /
+    /// canvas shapes without one. Deletes for keys no
+    /// longer present are queued via [`Self::take_deletes`]
+    /// after the frame draws.
     pub fn prepare(
         &mut self,
-        trees: &[(&UiNode, &Path)],
+        trees: &[(&str, &UiNode, &Path)],
         cell_px: (u16, u16),
         default_tint: (u8, u8, u8),
+        images: bool,
+        canvas: bool,
     ) -> FrameImages {
         let mut wanted: Vec<(ImageKey, PathBuf)> = Vec::new();
-        for (tree, root) in trees {
-            let mut keys = Vec::new();
-            collect_keys(tree, cell_px, &mut keys);
-            wanted.extend(keys.into_iter().map(|k| (k, root.to_path_buf())));
+        if images {
+            for (_, tree, root) in trees {
+                let mut keys = Vec::new();
+                collect_keys(tree, cell_px, &mut keys);
+                wanted.extend(keys.into_iter().map(|k| (k, root.to_path_buf())));
+            }
         }
         let mut frame = FrameImages::default();
+        if canvas {
+            self.prepare_canvas(trees, cell_px, default_tint, &mut frame);
+        }
         for (key, root) in wanted {
             if frame.ids.len() >= MAX_LIVE {
                 break;
@@ -147,6 +218,76 @@ impl ModGraphics {
         frame
     }
 
+    /// Canvas half of prepare (refs #513): upload each
+    /// canvas node at the rect the last drawn frame
+    /// allocated it. No recorded rect (first frame, new
+    /// mod, resize) = braille this frame; draw records the
+    /// rect and the next frame is pixels.
+    fn prepare_canvas(
+        &mut self,
+        trees: &[(&str, &UiNode, &Path)],
+        cell_px: (u16, u16),
+        default_tint: (u8, u8, u8),
+        frame: &mut FrameImages,
+    ) {
+        for (tree_id, tree, _) in trees {
+            let mut nodes: Vec<(Vec<usize>, &UiNode)> = Vec::new();
+            collect_canvas(tree, &mut Vec::new(), &mut nodes);
+            for (path, node) in nodes {
+                if frame.canvas_ids.len() >= MAX_CANVAS_LIVE {
+                    return;
+                }
+                let Some(&(cols, rows)) =
+                    self.canvas_seen_prev.get(&((*tree_id).to_string(), path))
+                else {
+                    continue;
+                };
+                let Some(key) = node.canvas_key(cols, rows, cell_px) else {
+                    continue;
+                };
+                if frame.canvas_ids.contains_key(&key) {
+                    continue;
+                }
+                if !self.canvas_cache.contains_key(&key) {
+                    let Some(png) = rasterize_canvas(node, &key, default_tint) else {
+                        continue;
+                    };
+                    if self.canvas_cache.len() >= MAX_CANVAS_CACHE {
+                        let live: HashSet<CanvasKey> = self.canvas_live.keys().cloned().collect();
+                        self.canvas_cache.retain(|k, _| live.contains(k));
+                    }
+                    self.canvas_cache.insert(key.clone(), png);
+                }
+                let id = match self.canvas_live.get(&key) {
+                    Some(&id) => id,
+                    None => {
+                        let id = graphics::alloc_outer_id();
+                        let png = &self.canvas_cache[&key];
+                        frame
+                            .uploads
+                            .extend(graphics::mod_upload_bytes(id, key.cols, key.rows, png));
+                        self.canvas_live.insert(key.clone(), id);
+                        id
+                    }
+                };
+                frame.canvas_ids.insert(key, id);
+            }
+        }
+    }
+
+    /// Note the canvas rects a drawn frame allocated
+    /// (refs #513); next prepare uploads at these rects.
+    /// Merged, not replaced: a tree hidden this frame
+    /// keeps its last rect for when it returns.
+    pub fn note_canvas_seen(&mut self, frame: &FrameImages) {
+        if self.canvas_seen_prev.len() > 64 {
+            self.canvas_seen_prev.clear();
+        }
+        for (k, v) in frame.canvas_seen.borrow().iter() {
+            self.canvas_seen_prev.insert(k.clone(), *v);
+        }
+    }
+
     /// Delete bytes for uploads whose key was not in the last
     /// prepared frame (dock closed, mod reloaded, resized).
     /// Call after the frame draws.
@@ -161,6 +302,15 @@ impl ModGraphics {
                 false
             }
         });
+        let keep: HashSet<&CanvasKey> = frame.canvas_ids.keys().collect();
+        self.canvas_live.retain(|key, id| {
+            if keep.contains(key) {
+                true
+            } else {
+                out.extend(graphics::delete_bytes(*id));
+                false
+            }
+        });
         out
     }
 
@@ -168,6 +318,9 @@ impl ModGraphics {
     pub fn delete_all(&mut self) -> Vec<u8> {
         let mut out = Vec::new();
         for (_, id) in self.live.drain() {
+            out.extend(graphics::delete_bytes(id));
+        }
+        for (_, id) in self.canvas_live.drain() {
             out.extend(graphics::delete_bytes(id));
         }
         if let Some((_, id)) = self.tooltip_live.take() {
@@ -258,6 +411,250 @@ impl ModGraphics {
             self.cache.remove(&oldest.0);
         }
     }
+}
+
+/// Canvas nodes with structural paths (refs #513), in
+/// render order. Only containers that render children
+/// (v_flex/h_flex/div) are descended — a canvas inside a
+/// button/list/input never renders as canvas, so collect
+/// and draw must agree on which nodes exist. Path, not
+/// ordinal: skipped/zero-area siblings shift nothing.
+fn collect_canvas<'a>(
+    node: &'a UiNode,
+    path: &mut Vec<usize>,
+    out: &mut Vec<(Vec<usize>, &'a UiNode)>,
+) {
+    match node.kind.as_str() {
+        "canvas" => out.push((path.clone(), node)),
+        "v_flex" | "h_flex" | "div" => {
+            for (i, child) in node.children.iter().enumerate() {
+                path.push(i);
+                collect_canvas(child, path, out);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Rasterize one canvas node to PNG at its allocated cells
+/// (refs #513): shapes -> SVG -> the same resvg path as
+/// svg()/image(). None = braille fallback.
+fn rasterize_canvas(node: &UiNode, key: &CanvasKey, default_tint: (u8, u8, u8)) -> Option<Vec<u8>> {
+    let w = u32::from(key.cols) * u32::from(key.cell_w);
+    let h = u32::from(key.rows) * u32::from(key.cell_h);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let svg = canvas_svg(node, w, h, (key.cell_w, key.cell_h), default_tint);
+    // Raster cap: scale down preserving aspect (the kitty
+    // placement still spans cols x rows cells).
+    let scale = (f64::from(MAX_RASTER_PX) / f64::from(w.max(h))).min(1.0);
+    let rw = ((f64::from(w) * scale).round() as u32).max(1);
+    let rh = ((f64::from(h) * scale).round() as u32).max(1);
+    rasterize_svg_text(&svg, rw, rh, None)
+}
+
+/// Shape list -> SVG text in a `w`x`h` px box (refs #513),
+/// mirroring the braille geometry: normalized shapes
+/// stretch to the box, circle radius is a fraction of the
+/// smaller dimension, `path` shapes letterbox with one
+/// uniform scale (never independent x/y stretch). Colors
+/// are validated hex only — mod text never reaches the
+/// SVG unescaped.
+fn canvas_svg(
+    node: &UiNode,
+    w: u32,
+    h: u32,
+    cell_px: (u16, u16),
+    default_tint: (u8, u8, u8),
+) -> String {
+    let (wf, hf) = (f64::from(w), f64::from(h));
+    let hex = |(r, g, b): (u8, u8, u8)| format!("#{r:02x}{g:02x}{b:02x}");
+    let color = |shape: &CanvasShape| {
+        shape
+            .fg
+            .as_deref()
+            .and_then(hex_rgb)
+            .or_else(|| node.fg.as_deref().and_then(hex_rgb))
+            .map(hex)
+            .unwrap_or_else(|| hex(default_tint))
+    };
+    let clamp01 = |v: f64| {
+        if v.is_finite() {
+            v.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    // One braille dot in px (~cell_w/2 by cell_h/4, square):
+    // line/circle/rect stroke width in the pixel backend.
+    let dot = (f64::from(cell_px.0.max(1)) / 2.0)
+        .min(f64::from(cell_px.1.max(1)) / 4.0)
+        .max(1.0);
+    let mut out = format!(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 {w} {h}' width='{w}' height='{h}'>"
+    );
+    if let Some(bg) = node.bg.as_deref().and_then(hex_rgb) {
+        out.push_str(&format!(
+            "<rect width='{w}' height='{h}' fill='{}'/>",
+            hex(bg)
+        ));
+    }
+    for shape in &node.shapes {
+        let c = color(shape);
+        match shape.kind.as_str() {
+            "line" => {
+                if let (Some(x1), Some(y1), Some(x2), Some(y2)) =
+                    (shape.x1, shape.y1, shape.x2, shape.y2)
+                {
+                    out.push_str(&format!(
+                        "<line x1='{:.2}' y1='{:.2}' x2='{:.2}' y2='{:.2}' stroke='{c}' stroke-width='{dot:.2}' stroke-linecap='round'/>",
+                        clamp01(x1) * wf,
+                        clamp01(y1) * hf,
+                        clamp01(x2) * wf,
+                        clamp01(y2) * hf,
+                    ));
+                }
+            }
+            "circle" => {
+                if let (Some(cx), Some(cy), Some(r)) = (shape.cx, shape.cy, shape.r) {
+                    out.push_str(&format!(
+                        "<circle cx='{:.2}' cy='{:.2}' r='{:.2}' fill='none' stroke='{c}' stroke-width='{dot:.2}'/>",
+                        clamp01(cx) * wf,
+                        clamp01(cy) * hf,
+                        clamp01(r) * wf.min(hf),
+                    ));
+                }
+            }
+            "rect" => {
+                if let (Some(x), Some(y), Some(rw), Some(rh)) = (shape.x, shape.y, shape.w, shape.h)
+                {
+                    let x = clamp01(x);
+                    let y = clamp01(y);
+                    let rw = clamp01(rw).min(1.0 - x);
+                    let rh = clamp01(rh).min(1.0 - y);
+                    out.push_str(&format!(
+                        "<rect x='{:.2}' y='{:.2}' width='{:.2}' height='{:.2}' fill='none' stroke='{c}' stroke-width='{dot:.2}'/>",
+                        x * wf,
+                        y * hf,
+                        rw * wf,
+                        rh * hf,
+                    ));
+                }
+            }
+            "points" => {
+                for p in &shape.points {
+                    out.push_str(&format!(
+                        "<circle cx='{:.2}' cy='{:.2}' r='{:.2}' fill='{c}'/>",
+                        clamp01(p[0]) * wf,
+                        clamp01(p[1]) * hf,
+                        dot / 2.0,
+                    ));
+                }
+            }
+            "path" => {
+                if let Some(d) = canvas_path_d(shape, wf, hf) {
+                    if shape.fill {
+                        out.push_str(&format!("<path d='{d}' fill='{c}' fill-rule='evenodd'/>"));
+                    } else {
+                        let width = shape.width.filter(|v| *v > 0.0).unwrap_or(1.0)
+                            * path_scale(shape, wf, hf);
+                        out.push_str(&format!(
+                            "<path d='{d}' fill='none' stroke='{c}' stroke-width='{:.2}' stroke-linecap='round' stroke-linejoin='round'/>",
+                            width.max(1.0),
+                        ));
+                    }
+                }
+            }
+            _ => {} // unknown shape: degrade, not crash
+        }
+    }
+    out.push_str("</svg>");
+    out
+}
+
+/// Uniform letterbox scale for a `path` shape into a
+/// `wf`x`hf` px box (same rule as braille `path_dots`).
+fn path_scale(shape: &CanvasShape, wf: f64, hf: f64) -> f64 {
+    let (view_w, view_h) = path_view(shape);
+    match (view_w > 0.0, view_h > 0.0) {
+        (true, true) => (wf / view_w).min(hf / view_h),
+        (true, false) => wf / view_w,
+        (false, true) => hf / view_h,
+        (false, false) => 1.0,
+    }
+}
+
+fn path_view(shape: &CanvasShape) -> (f64, f64) {
+    let pts: Vec<(f64, f64)> = shape
+        .points
+        .iter()
+        .filter(|p| p[0].is_finite() && p[1].is_finite())
+        .map(|p| (p[0], p[1]))
+        .collect();
+    if pts.is_empty() {
+        return (0.0, 0.0);
+    }
+    let (min_x, min_y) = pts
+        .iter()
+        .fold((f64::MAX, f64::MAX), |(a, b), p| (a.min(p.0), b.min(p.1)));
+    let (max_x, max_y) = pts
+        .iter()
+        .fold((f64::MIN, f64::MIN), |(a, b), p| (a.max(p.0), b.max(p.1)));
+    (
+        shape.view_w.filter(|v| *v > 0.0).unwrap_or(max_x - min_x),
+        shape.view_h.filter(|v| *v > 0.0).unwrap_or(max_y - min_y),
+    )
+}
+
+/// SVG path data for one `path` shape, letterboxed into
+/// the px box (origin rule mirrors braille `path_dots`:
+/// declared viewport + points inside it keeps origin 0,
+/// otherwise shift by the bounding-box min).
+fn canvas_path_d(shape: &CanvasShape, wf: f64, hf: f64) -> Option<String> {
+    let pts: Vec<(f64, f64)> = shape
+        .points
+        .iter()
+        .filter(|p| p[0].is_finite() && p[1].is_finite())
+        .map(|p| (p[0], p[1]))
+        .collect();
+    if pts.is_empty() {
+        return None;
+    }
+    let (min_x, min_y) = pts
+        .iter()
+        .fold((f64::MAX, f64::MAX), |(a, b), p| (a.min(p.0), b.min(p.1)));
+    let (max_x, max_y) = pts
+        .iter()
+        .fold((f64::MIN, f64::MIN), |(a, b), p| (a.max(p.0), b.max(p.1)));
+    let (view_w, view_h) = path_view(shape);
+    let (ox, oy) = if shape.view_w.is_some()
+        && min_x >= 0.0
+        && min_y >= 0.0
+        && max_x <= view_w.max(1.0)
+        && max_y <= view_h.max(1.0)
+    {
+        (0.0, 0.0)
+    } else {
+        (min_x, min_y)
+    };
+    let scale = path_scale(shape, wf, hf);
+    let off_x = (wf - view_w * scale) / 2.0;
+    let off_y = (hf - view_h * scale) / 2.0;
+    let mut d = String::new();
+    for (i, p) in pts.iter().enumerate() {
+        d.push_str(&format!(
+            "{}{:.2} {:.2}",
+            if i == 0 { "M" } else { "L" },
+            off_x + (p.0 - ox) * scale,
+            off_y + (p.1 - oy) * scale,
+        ));
+    }
+    if shape.closed || shape.fill {
+        d.push('Z');
+    }
+    Some(d)
 }
 
 fn collect_keys(node: &UiNode, cell_px: (u16, u16), out: &mut Vec<ImageKey>) {
@@ -447,7 +844,7 @@ mod tests {
     fn prepare_uploads_svg_and_image_jpg_and_escape_stay_glyph() {
         let (dir, tree) = fixture();
         let mut mg = ModGraphics::new();
-        let frame = mg.prepare(&[(&tree, &dir)], (10, 20), (200, 200, 200));
+        let frame = mg.prepare(&[("dock", &tree, &dir)], (10, 20), (200, 200, 200), true, true);
         assert_eq!(frame.ids.len(), 2, "svg + chart only: {:?}", frame.ids.keys().collect::<Vec<_>>());
         let up = String::from_utf8_lossy(&frame.uploads);
         assert!(up.contains("a=T,U=1"), "virtual placement: {up:.80}");
@@ -455,14 +852,158 @@ mod tests {
         assert!(up.contains("c=2,r=1"), "icon cells");
         assert!(up.contains("c=29,r=6"), "chart cells");
         // Second frame: cache hit, no re-upload, same ids.
-        let frame2 = mg.prepare(&[(&tree, &dir)], (10, 20), (200, 200, 200));
+        let frame2 = mg.prepare(&[("dock", &tree, &dir)], (10, 20), (200, 200, 200), true, true);
         assert!(frame2.uploads.is_empty());
         assert_eq!(frame.ids, frame2.ids);
         // Node leaves: delete queued.
         let empty = ratatui_shell::v_flex(vec![]);
-        let frame3 = mg.prepare(&[(&empty, &dir)], (10, 20), (200, 200, 200));
+        let frame3 = mg.prepare(&[("dock", &empty, &dir)], (10, 20), (200, 200, 200), true, true);
         let deletes = mg.take_deletes(&frame3);
         assert_eq!(String::from_utf8_lossy(&deletes).matches("a=d").count(), 2);
+    }
+
+    #[test]
+    fn collect_canvas_paths_skip_nonrendered_subtrees() {
+        // #513: canvas inside a button never renders; the
+        // visible canvas keeps its structural path [1], so
+        // a skipped sibling cannot shift its recorded rect.
+        let shape = || CanvasShape::circle(0.5, 0.5, 0.45);
+        let mut btn = ratatui_shell::button("x");
+        btn.children = vec![ratatui_shell::canvas(vec![shape()])];
+        let tree = ratatui_shell::v_flex(vec![
+            btn,
+            ratatui_shell::div(vec![ratatui_shell::canvas(vec![shape()])]),
+        ]);
+        let mut out = Vec::new();
+        collect_canvas(&tree, &mut Vec::new(), &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, vec![1, 0]);
+    }
+
+    #[test]
+    fn canvas_kitty_two_frame_upload_change_and_braille_off() {
+        // #513: frame 1 has no recorded rect -> no upload
+        // (braille), draw lookup records the rect; frame 2
+        // uploads pixels at that rect; a shape change is a
+        // new id and the old upload deletes after draw;
+        // canvas disabled = never uploads.
+        let dir = std::env::temp_dir();
+        let clock = |deg: f64| {
+            let mut hand = CanvasShape::path(
+                vec![
+                    [50.0, 50.0],
+                    [50.0 + 40.0 * deg.sin(), 50.0 - 40.0 * deg.cos()],
+                ],
+                100.0,
+                100.0,
+            )
+            .fg("#ff5555");
+            hand.width = Some(2.0);
+            ratatui_shell::v_flex(vec![ratatui_shell::canvas(vec![
+                CanvasShape::circle(0.5, 0.5, 0.45).fg("#8fa3bf"),
+                hand,
+            ])])
+        };
+        let tree = clock(0.0);
+        let canvas_node = &tree.children[0];
+        let mut mg = ModGraphics::new();
+        let frame = mg.prepare(
+            &[("dock", &tree, &dir)],
+            (10, 20),
+            (200, 200, 200),
+            true,
+            true,
+        );
+        assert!(frame.canvas_ids.is_empty(), "first frame braille");
+        assert_eq!(
+            frame.lookup("dock", canvas_node, None, (30, 10), (10, 20), &[0]),
+            None,
+            "miss records rect"
+        );
+        mg.note_canvas_seen(&frame);
+        let frame = mg.prepare(
+            &[("dock", &tree, &dir)],
+            (10, 20),
+            (200, 200, 200),
+            true,
+            true,
+        );
+        assert_eq!(frame.canvas_ids.len(), 1, "second frame pixels");
+        let up = String::from_utf8_lossy(&frame.uploads);
+        assert!(
+            up.contains("a=T,U=1") && up.contains("c=30,r=10"),
+            "placement: {up:.80}"
+        );
+        let id = frame.lookup("dock", canvas_node, None, (30, 10), (10, 20), &[0]);
+        assert!(id.is_some(), "lookup hit at recorded rect");
+        assert_eq!(
+            frame.lookup("dock", canvas_node, None, (20, 10), (10, 20), &[0]),
+            None,
+            "rect change misses (braille), never stretched"
+        );
+        mg.note_canvas_seen(&frame);
+        // Resized rect recorded: next prepare uploads at
+        // 20x10 (new key), then static shapes reuse it.
+        let frame2 = mg.prepare(
+            &[("dock", &tree, &dir)],
+            (10, 20),
+            (200, 200, 200),
+            true,
+            true,
+        );
+        assert_eq!(frame2.canvas_ids.len(), 1);
+        assert_ne!(frame.canvas_ids, frame2.canvas_ids);
+        assert!(
+            frame2
+                .lookup("dock", canvas_node, None, (20, 10), (10, 20), &[0])
+                .is_some(),
+            "pixels at resized rect"
+        );
+        mg.note_canvas_seen(&frame2);
+        let deletes = mg.take_deletes(&frame2);
+        assert_eq!(
+            String::from_utf8_lossy(&deletes).matches("a=d").count(),
+            1,
+            "old-size upload deletes after resize frame"
+        );
+        let frame2b = mg.prepare(
+            &[("dock", &tree, &dir)],
+            (10, 20),
+            (200, 200, 200),
+            true,
+            true,
+        );
+        assert!(frame2b.uploads.is_empty(), "static canvas reuses upload");
+        assert_eq!(frame2.canvas_ids, frame2b.canvas_ids);
+        // Tick: new shapes -> new id, old deletes after draw.
+        let tree = clock(1.0);
+        let frame3 = mg.prepare(
+            &[("dock", &tree, &dir)],
+            (10, 20),
+            (200, 200, 200),
+            true,
+            true,
+        );
+        assert_eq!(frame3.canvas_ids.len(), 1);
+        assert_ne!(frame3.canvas_ids, frame2b.canvas_ids);
+        let deletes = mg.take_deletes(&frame3);
+        assert_eq!(String::from_utf8_lossy(&deletes).matches("a=d").count(), 1);
+        // Braille mode: prepare with canvas off uploads
+        // nothing and the live upload deletes.
+        let frame4 = mg.prepare(
+            &[("dock", &tree, &dir)],
+            (10, 20),
+            (200, 200, 200),
+            true,
+            false,
+        );
+        assert!(frame4.canvas_ids.is_empty());
+        let deletes = mg.take_deletes(&frame4);
+        assert_eq!(String::from_utf8_lossy(&deletes).matches("a=d").count(), 1);
+        // SVG geometry: percent path letterboxes, colors kept.
+        let svg = canvas_svg(canvas_node, 300, 200, (10, 20), (1, 2, 3));
+        assert!(svg.contains("#ff5555") && svg.contains("#8fa3bf"), "{svg}");
+        assert!(svg.contains("M150.00 100.00"), "hand from center: {svg}");
     }
 
     #[test]

@@ -1,5 +1,7 @@
 // example-paint — GPUI PathBuilder/paint_path, auto-routed
-// to braille (route B, #172). Written the upstream herdr-app
+// to canvas (route B, #172): kitty pixels in kitty
+// terminals, braille fallback (refs #513). Written the
+// upstream herdr-app
 // way: PathBuilder.fill()/stroke() chains + window.paint_path,
 // percent and px coords, curves, a gradient Background. hr
 // captures the commands as data and rasterizes them on the
@@ -81,7 +83,7 @@ export default class PaintExample extends View {
       .child(window.paint_path(lake, Background.solid("#1d4e89")))
       .child(window.paint_path(frame, Background.solid("#8fa3bf")))
       .child(div().child("PathBuilder + paint_path"))
-      .child(div().child("ticks " + this.ticks + " · braille letterbox"))
+      .child(div().child("ticks " + this.ticks + " · kitty/braille auto"))
       .child(v_flex().gap(8)
         .child(Button.new("paint-refresh").on_click((_e, cx) => cx.notify())
           .child("Refresh (r)"))
