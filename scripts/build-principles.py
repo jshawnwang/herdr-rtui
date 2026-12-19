@@ -51,7 +51,7 @@ h1{font-size:1.9rem;line-height:1.3;margin:.4rem 0 .1rem}h2{color:var(--cyan);ma
 .badge.picked{color:var(--amber);border-color:var(--amber)}
 .badge.unverified{color:var(--muted)}
 .legend{display:flex;gap:.5rem;flex-wrap:wrap;margin:1rem 0}
-pre{background:var(--term);color:#e8ecf4;border:1px solid var(--border);border-radius:12px;padding:1rem;overflow-x:auto;font-size:.88rem;line-height:1.5}
+main img{max-width:100%;height:auto;border-radius:10px;display:block;margin:.6rem 0}pre{background:var(--term);color:#e8ecf4;border:1px solid var(--border);border-radius:12px;padding:1rem;overflow-x:auto;font-size:.88rem;line-height:1.5}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:1rem}
 .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1rem}.card h3{color:var(--green);margin:.2rem 0}.card p{color:var(--muted);margin:0}
 ul{padding-left:1.2rem}li{margin:.35rem 0}
@@ -86,6 +86,8 @@ def inline(text):
             return f'<span class="badge {cls}">{label}</span>'
 
         s = BADGE_RE.sub(badge, s)
+        s = re.sub(r"!\[([^\]]*)\]\(([^)]+)\)",
+                   r'<img src="\2" alt="\1" loading="lazy">', s)
         s = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r'<a href="\2">\1</a>', s)
         s = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
         s = re.sub(r"\*([^*]+)\*", r"<em>\1</em>", s)
