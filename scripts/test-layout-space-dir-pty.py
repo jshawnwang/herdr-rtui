@@ -343,6 +343,16 @@ check("hotkey close kills unshared pane",
       len(terminals()) == 4 and gamma_name not in [t.get("name") for t in terminals()],
       str([t.get("name") for t in terminals()]))
 
+# Picker/move (slice 4).
+frames = run_tui([PREFIX + b"a"])
+check("add pane picker shown", "add pane" in frames[1] and "new pane here" in frames[1], frames[1][:400])
+frames = run_tui([PREFIX + b"a", b"jj\r"])
+check("picker adds existing pane", "added" in frames[2] or "2p" in frames[2], frames[2][:400])
+frames = run_tui([PREFIX + b"M"])
+check("move picker shown", "move pane" in frames[1], frames[1][:400])
+frames = run_tui([PREFIX + b"M", b"\r"])
+check("move to tab only", "moved" in frames[2], frames[2][:400])
+
 # Widths: fish label survives 60/80/100.
 for cols in (60, 80, 100):
     frames = run_tui([], cols=cols)
