@@ -269,6 +269,9 @@ pub enum Action {
     /// space / pane / tab(layout) menu, then inline
     /// rename of the picked label.
     NamePicker,
+    /// Bookmark/unbookmark current space dir
+    /// (`prefix+Shift+B`, refs #497 slice 2).
+    BookmarkToggle,
     /// Cycle the expanded pane in the stack (refs #452,
     /// default `Alt+Down` / `Alt+Up` while stacked).
     StackNext,
@@ -468,6 +471,7 @@ impl Action {
             Action::SpaceNew => "space_new".into(),
             Action::SpaceRename => "space_rename".into(),
             Action::NamePicker => "name_picker".into(),
+            Action::BookmarkToggle => "bookmark_toggle".into(),
             Action::StackNext => "stack_next".into(),
             Action::StackPrev => "stack_prev".into(),
             Action::BlockedNext => "blocked_next".into(),
@@ -551,6 +555,7 @@ pub fn action_for_command(cmd: &str) -> Action {
         "space_new" | "space.new" => Action::SpaceNew,
         "space_rename" | "space.rename" => Action::SpaceRename,
         "name_picker" | "name.picker" => Action::NamePicker,
+        "bookmark_toggle" | "space.bookmark" => Action::BookmarkToggle,
         "tab_prev" | "tab.prev" => Action::TabPrev,
         "stack_next" | "stack.next" => Action::StackNext,
         "stack_prev" | "stack.prev" => Action::StackPrev,
@@ -778,6 +783,7 @@ pub fn builtin_prefix_action(
         // the default mod too, not only legacy-hotkeys:
         // Ctrl+B b (prefix is ctrl+b by default).
         "b" if !chord.shift => Some(Action::ToggleSidebar),
+        "b" if chord.shift => Some(Action::BookmarkToggle),
         // #497: prefix+n names the focused thing
         // (space/pane label); prefix+Shift+N opens the
         // name picker (space/pane/tab). Tab cycle is
@@ -1714,6 +1720,11 @@ pub struct Config {
     /// empty label is never stored (clearing removes the
     /// entry and the fish label returns).
     pub space_names: Vec<(String, String, String)>,
+    /// Bookmark dirs from settings `bookmarks`
+    /// (refs #497 slice 2): (machine, exact dir). Empty
+    /// bookmark shows as a space row; click/Enter spawns
+    /// there; removing never kills a pane.
+    pub bookmarks: Vec<(String, String)>,
     pub report: Report,
 }
 
@@ -1770,6 +1781,7 @@ impl Default for Config {
             pinned_tabs: Vec::new(),
             folded_spaces: Vec::new(),
             space_names: Vec::new(),
+            bookmarks: Vec::new(),
             report: Report::default(),
         }
     }
@@ -1895,7 +1907,7 @@ const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
     "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
-    "layout_version", "start_focus", "start_locked", "overlay_windows", "pinned_tabs", "folded_spaces", "space_names",
+    "layout_version", "start_focus", "start_locked", "overlay_windows", "pinned_tabs", "folded_spaces", "space_names", "bookmarks",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
 const RECOGNIZED_KEYS: &[&str] = &[
@@ -3373,6 +3385,33 @@ impl Config {
                 None => self.report.errors.push("space_names must be an array; ignored".into()),
             }
         }
+        // Bookmark dirs (refs #497 slice 2):
+        // [{machine,dir}], same shape as folded_spaces.
+        if let Some(v) = settings.get("bookmarks") {
+            match v.as_array() {
+                Some(rows) => {
+                    for row in rows {
+                        let entry = (|| {
+                            let dir = row.get("dir")?.as_str()
+                                .filter(|d| d.starts_with('/')
+                                    && !d.chars().any(char::is_control))?;
+                            let machine = row.get("machine")
+                                .and_then(|x| x.as_str())
+                                .filter(|x| !x.trim().is_empty())
+                                .unwrap_or("local");
+                            Some((machine.to_string(), dir.to_string()))
+                        })();
+                        match entry {
+                            Some(e) => self.bookmarks.push(e),
+                            None => self.report.errors.push(
+                                "bookmarks entry must be {machine,dir} with absolute dir; skipped".into(),
+                            ),
+                        }
+                    }
+                }
+                None => self.report.errors.push("bookmarks must be an array; ignored".into()),
+            }
+        }
         self.session = settings.get("session").and_then(|v| v.as_str()).map(str::to_string);
         self.socket = settings.get("socket").and_then(|v| v.as_str()).map(PathBuf::from);
         if let Some(b) = settings.get("border_style").and_then(|v| v.as_str()) {
@@ -4152,6 +4191,17 @@ impl Config {
             "machine": m, "dir": d, "name": n,
         })).collect();
         self.persist_settings(&[("space_names", Value::Array(rows))])
+    }
+
+    /// Persist bookmark dirs (refs #497 slice 2).
+    pub fn persist_bookmarks(
+        &self,
+        bookmarks: &[(String, String)],
+    ) -> Result<PathBuf, String> {
+        let rows: Vec<Value> = bookmarks.iter().map(|(m, d)| serde_json::json!({
+            "machine": m, "dir": d,
+        })).collect();
+        self.persist_settings(&[("bookmarks", Value::Array(rows))])
     }
 
     /// Merge keys into the settings JSON object at
