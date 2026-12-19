@@ -1,6 +1,6 @@
 ---
 title: herdr-rtui design principles
-description: GUI is nice. But we're CLI people. Terminal-first, mod-powered. Layout, keyboard, UI, fish-style and honesty principles, labelled shipped, picked, or UNVERIFIED.
+description: GUI is nice. But we're CLI people. Terminal-first, mod-powered. Layout, keyboard, agent communication (WIP), UI, fish-style and honesty principles, labelled shipped, picked, or UNVERIFIED.
 ---
 <!--
   Human-editable source of the principles page. Edit this file (and
@@ -69,6 +69,16 @@ Main  = single-pane layout, follows sidebar selection,
 - **Plain typing is never stolen.** [shipped] If you are typing into a pane, your keys go to the program.
 - **Every action is keyboard- and mouse-reachable.** Keyboard first, mouse friendly — neither is a second-class path. [shipped] for today's chrome; each new layout action must keep both paths.
 - **Discoverable without chrome tax:** hover shows icon + label · shortcut, which-key shows the prefix map, help lives in place. [shipped]
+
+## Agent communication (WIP) [picked · in implementation]
+
+Layout says where work lives; keyboard says how you reach it. The third principle is how humans and agents talk about the work while it happens — in the same pane, not in a side channel about the pane.
+
+- **Same pane, same work.** [picked · in implementation] A human and an agent look at one real terminal together; either can point at what they mean instead of describing it from memory.
+- **Presence is visible.** [picked · in implementation] Who is here, who is active, and who is blocked shows from real events — never guessed from the screen.
+- **Point and claim.** [picked · in implementation] Pointing says "this one"; claiming says "I am taking this" — so two people, or a person and an agent, do not silently work the same thing twice.
+- **Snapshot evidence.** [picked · in implementation] Discussion grounds in a captured view of the current state, so "it works" and "it is broken" point at the same frame.
+- **Realtime, honestly labelled.** [UNVERIFIED] Multi human + agent interaction in one pane is the direction; until it is merged and verified in a real run, it stays WIP here — picked, not shipped.
 
 ## UI: space is expensive [shipped]
 
