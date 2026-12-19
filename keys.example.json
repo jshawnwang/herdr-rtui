@@ -16,6 +16,8 @@
     "alt-f": "send:alt-f"
   },
   "prefix": {
+    "i": "mode_type",
+    "shift-i": "mode_command",
     "down": "select_next",
     "up": "select_prev",
     "shift-d": "debug_overlay"

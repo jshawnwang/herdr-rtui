@@ -1,14 +1,20 @@
 //! herdr-rtui: a Ratatui client for herdr-core, for machines where
 //! herdr-app (GPUI/wgpu) is too slow on headless / no-GPU machines.
 //!
-//! Keys (#163): Focus (Pane/Sidebar/Mod/Overlay) +
-//! prefix_pending + locked. Start in Pane; Pane Tab/Esc
-//! belong to the program, plain Tab cycles in Sidebar/Mod
-//! only, prefix+Tab/hjkl/Esc/Enter move focus, Ctrl+g
-//! toggles locked, prefix+q quits. Up/Down or j/k select
-//! a terminal in Sidebar, Enter focuses Pane, r refresh.
-//! Mouse click focuses the clicked pane (sidebar click selects).
-//! While focused, typing edits a line buffer and Enter submits it
+//! Keys (#163, modal slice 1 refs #525): Focus
+//! (Pane/Sidebar/Mod/Overlay) + InputMode (TYPE/COMMAND,
+//! remembered per pane) + prefix_pending + locked. Start
+//! COMMAND; i/Enter or click inside a pane -> TYPE (plain
+//! typing reaches the program unchanged), click outside
+//! or the prefix -> COMMAND (plain keys drive rtui, an
+//! unknown key hints and never leaks). Sidebar/picker/
+//! help/menu are COMMAND. Navigation/close land COMMAND;
+//! spawn/picker landing for typing lands TYPE; rename
+//! returns to the previous mode. Smart Esc, lock-as-TYPE
+//! variant, and HANDOVER are later #525 slices. Ctrl+g
+//! toggles the existing locked gate, prefix+q quits.
+//! While TYPE in the draft fallback, typing edits a line
+//! buffer and Enter submits it
 //! with `terminal.send` (paste + Enter — hc has no raw-keystroke
 //! plain-mode RPC; see hc.rs). Mouse: click mod buttons
 //! ("refresh" / "quit" actions); left-drag selects text over
@@ -253,10 +259,20 @@ DIAGNOSTICS:
   -h, --help        this help
   -V, --version     version
 
-KEYS: (#163) start in Pane; Pane Tab/Esc belong to the
-program, plain Tab cycles in Sidebar/Mod only, prefix+Tab/
-hjkl/Esc/Enter move focus, Ctrl+g locked toggle, j/k select
-in Sidebar, typing + Enter submits a line, prefix+q quits, prefix+Shift+d DBG overlay;
+KEYS: modal TYPE/COMMAND (refs #525 slice 1): start
+COMMAND (pill: COMMAND · i or click pane to type;
+"start_mode": "type" is the escape hatch). i/Enter or
+click inside a pane -> TYPE: plain typing reaches the
+program unchanged (Tab/Esc are the program's). Click
+outside a pane or press the prefix -> COMMAND: plain
+keys drive rtui (j/k select, Tab cycles focus, r refresh),
+an unknown key hints and never leaks to the pane.
+Sidebar/picker/help/menu are COMMAND; the pill always
+shows mode + focused thing. Navigation/close land
+COMMAND, spawn/picker landing for typing lands TYPE,
+rename returns to the previous mode. mode_type /
+mode_command are bindable in keys.json. Ctrl+g locked
+toggle, prefix+q quits, prefix+Shift+d DBG overlay;
 plain q does not. Prefix (default Ctrl+B, must be a
 ctrl/alt/cmd chord) is configurable; essential prefix
 keys always work (hotkeys/remap cannot trap you);
@@ -274,8 +290,8 @@ display only, empty clears); prefix+Shift+N opens the
 name picker (space/pane/tab); prefix+Shift+B bookmarks
 the space dir (empty bookmark click/Enter spawns there,
 remove never kills); prefix+, renames the current space.
-Mouse click focuses a pane / selects a terminal / clicks mod
-buttons; coloured chrome symbols are clickable (tab + / ×,
+Mouse click inside a pane types there; click outside
+(sidebar/chrome/empty) is COMMAND and selects/acts; coloured chrome symbols are clickable (tab + / ×,
 merged-row/pane-header stack, | split beside, - split below,
 maximize, × close,
 status ≡ menu / ? help / r refresh / mod / sidebar, CM menu;
@@ -796,7 +812,7 @@ fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
         selected: app.selected_address(snap),
         selected_machine: app.selected_machine_key(snap),
         active_space: app.active_space.as_ref().map(|id| id.key()),
-        focused: app.focused(),
+        focused: app.typing(snap),
         workdir,
         workdir_source,
         report_markdown: {
@@ -841,11 +857,15 @@ fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
 /// Sidebar selection + PTY-pane focus/input state. Pure transitions
 /// (no TTY, no socket) so they are unit-testable; the TUI loop
 /// performs the actual hc calls the transitions ask for.
-/// Focus (#163, upstream naming): which region owns plain
-/// keys. Pane = program owns Tab/Esc/Ctrl+C; Sidebar/Mod =
-/// hr/mod plain keys (plain Tab cycles there only); Overlay
-/// (help) is app.help, drawn over every focus. Two flags
-/// complete dispatch: prefix_pending and locked (on App).
+/// Focus (#163, upstream naming): which region is the
+/// focused thing. Mode (refs #525 slice 1) is how plain
+/// keys are interpreted there: TYPE = the pane program
+/// owns them, COMMAND = rtui/mod/sidebar owns them and
+/// nothing leaks to the pane. Overlay (help) is app.help,
+/// drawn over every focus. prefix_pending and locked (on
+/// App) complete dispatch; locked is the pre-existing
+/// program-owns-keys gate (lock-as-TYPE-variant is a
+/// later #525 slice).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum FocusPane {
     #[default]
@@ -862,6 +882,39 @@ impl FocusPane {
             FocusPane::Pane => "Pane",
         }
     }
+}
+
+/// Modal input mode (refs #525 slice 1). Remembered per
+/// pane address in `App::pane_modes`; Sidebar/Mod and
+/// every picker/help/menu overlay are always COMMAND, so
+/// only a focused pane can be TYPE. A pane with no entry
+/// is COMMAND (start state, navigation/close landing).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum InputMode {
+    Type,
+    #[default]
+    Command,
+}
+
+impl InputMode {
+    fn label(self) -> &'static str {
+        match self {
+            InputMode::Type => "TYPE",
+            InputMode::Command => "COMMAND",
+        }
+    }
+}
+
+/// Where rename returns to (refs #525 slice 1): the focus
+/// region, selected terminal, and that pane's mode from
+/// before the rename editor opened. Captured when the
+/// editor starts (the prefix route passes the pre-prefix
+/// mode through `App::mode_before_prefix`).
+#[derive(Debug, Clone, Copy)]
+struct RenameReturn {
+    focus: FocusPane,
+    selected: usize,
+    mode: InputMode,
 }
 
 /// Spatial focus direction (#163 prefix+h/j/k/l).
@@ -1697,6 +1750,10 @@ enum ChromeKind {
     JoinShare,
     /// Live shares list/revoke/extend (menu row).
     SharesList,
+    /// Menu-only modal TYPE (refs #525).
+    ModeType,
+    /// Menu-only modal COMMAND (refs #525).
+    ModeCommand,
 }
 
 /// Which mod session owns the status-bar badge (#355).
@@ -1857,6 +1914,18 @@ struct App {
     /// Terminal address that owns the live `input` buffer (#104).
     input_owner: Option<String>,
     focus_pane: FocusPane,
+    /// Per-pane modal mode by terminal address (refs
+    /// #525 slice 1); missing = COMMAND. Session-only.
+    pane_modes: std::collections::BTreeMap<String, InputMode>,
+    /// First frame after a COMMAND start: the pill is the
+    /// exact first-run hint until the first key/click.
+    first_run_hint: bool,
+    /// Mode before the current prefix sequence started,
+    /// so rename (prefix+n/,) returns to it even though
+    /// the prefix itself switched to COMMAND.
+    mode_before_prefix: Option<InputMode>,
+    /// Rename return point, captured at editor start.
+    rename_return: Option<RenameReturn>,
     split: Option<PaneTree>,
     /// Line being typed while the PTY pane is focused.
     input: String,
@@ -1986,6 +2055,10 @@ impl Default for App {
             space_fold: config::SpaceFold::Manual,
             sidebar_scroll: None,
             focus_pane: FocusPane::Sidebar,
+            pane_modes: Default::default(),
+            first_run_hint: false,
+            mode_before_prefix: None,
+            rename_return: None,
             split: None,
             input: String::new(),
             input_cursor: 0,
@@ -2641,6 +2714,7 @@ impl App {
         let Some(sp) = self.spaces(snap).into_iter().find(|sp| &sp.id == id) else {
             return false;
         };
+        self.capture_rename_return(snap);
         self.select_space(snap, id);
         self.folded_spaces.remove(id);
         self.folded_machines.remove(&id.machine);
@@ -2665,6 +2739,7 @@ impl App {
         if t.address.is_empty() || hc::is_pending_address(&t.address) {
             return false;
         }
+        self.capture_rename_return(snap);
         let text = t
             .name_override
             .clone()
@@ -2816,6 +2891,10 @@ impl App {
                 let idx = self.tabs.iter().position(|t| t.selected_address.as_deref() == Some(&addr) && t.pin.is_none()).unwrap_or(self.active_tab);
                 self.active_tab = idx;
                 self.load_tab(snap);
+                if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
+                    self.selected = i;
+                }
+                self.enter_type(snap);
                 return format!("moved {addr} to new tab");
             }
             let idx = targets[sel];
@@ -2849,7 +2928,7 @@ impl App {
             if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
                 self.selected = i;
             }
-            self.focus_pane = FocusPane::Pane;
+            self.enter_type(snap);
             return format!("moved {addr} to tab {name}");
         }
         if sel == 0 {
@@ -2864,7 +2943,7 @@ impl App {
             if let Some(i) = snap.terminals.iter().position(|x| x.address == addr) {
                 self.selected = i;
             }
-            self.focus_pane = FocusPane::Pane;
+            self.enter_type(snap);
             return format!("already in layout \u{2014} focused {addr}");
         }
         let anchor0 = self.selected_address(snap);
@@ -2879,13 +2958,14 @@ impl App {
                 if let Some(i) = snap.terminals.iter().position(|x| x.address == addr) {
                     self.selected = i;
                 }
+                self.enter_type(snap);
                 return format!("focused {addr}");
             }
         }
         if let Some(i) = snap.terminals.iter().position(|x| x.address == addr) {
             self.selected = i;
         }
-        self.focus_pane = FocusPane::Pane;
+        self.enter_type(snap);
         self.save_tab(snap);
         format!("added {addr} to layout")
     }
@@ -2915,12 +2995,13 @@ impl App {
                     if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
                         self.selected = i;
                     }
+                    self.land_command(snap);
                     return format!("swapped to {addr}");
                 }
                 if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
                     self.selected = i;
                 }
-                self.focus_pane = FocusPane::Pane;
+                self.land_command(snap);
                 self.save_tab(snap);
                 format!("swapped {addr} with {target}")
             }
@@ -2934,6 +3015,7 @@ impl App {
                     if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
                         self.selected = i;
                     }
+                    self.land_command(snap);
                     return format!("already in layout \u{2014} focused {addr}");
                 }
                 match &mut self.split {
@@ -2948,7 +3030,7 @@ impl App {
                 if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
                     self.selected = i;
                 }
-                self.focus_pane = FocusPane::Pane;
+                self.land_command(snap);
                 self.save_tab(snap);
                 format!("split {zone}: added {addr}")
             }
@@ -2959,7 +3041,8 @@ impl App {
         snap: &hc::Snapshot,
         sel: usize,
     ) -> String {
-        match sel {
+        self.capture_rename_return(snap);
+        let msg = match sel {
             0 => {
                 if self.start_current_space_rename(snap) {
                     "rename space \u{2014} type, Enter keeps, Esc cancels, empty clears".into()
@@ -2981,7 +3064,13 @@ impl App {
                     "main tab keeps its name until persistence (#497)".into()
                 }
             }
+        };
+        if self.space_rename.is_none() {
+            // No editor opened: no return point to keep.
+            self.rename_return = None;
+            self.mode_before_prefix = None;
         }
+        msg
     }
     /// Rename the shown/current space (prefix+, / menu).
     fn start_current_space_rename(&mut self, snap: &hc::Snapshot) -> bool {
@@ -3596,9 +3685,93 @@ impl App {
             panes
         )
     }
-    /// PTY pane has keyboard focus (typing goes there).
+    /// Pane region is the focused thing. Typing goes
+    /// there only in TYPE mode (see `typing`).
     fn focused(&self) -> bool {
         self.focus_pane == FocusPane::Pane
+    }
+    /// Remembered mode of the selected pane; a pane never
+    /// entered for typing is COMMAND.
+    fn pane_mode(&self, snap: &hc::Snapshot) -> InputMode {
+        snap.terminals
+            .get(self.selected)
+            .and_then(|t| self.pane_modes.get(&t.address))
+            .copied()
+            .unwrap_or_default()
+    }
+    /// Effective mode of the focused thing: locked and a
+    /// TYPE pane are TYPE; Sidebar/Mod/pane-COMMAND (and
+    /// every overlay, handled by its own modal route) are
+    /// COMMAND.
+    fn mode(&self, snap: &hc::Snapshot) -> InputMode {
+        if self.locked {
+            InputMode::Type
+        } else if self.focused() {
+            self.pane_mode(snap)
+        } else {
+            InputMode::Command
+        }
+    }
+    /// Plain keys reach the pane program right now.
+    fn typing(&self, snap: &hc::Snapshot) -> bool {
+        self.focused() && self.mode(snap) == InputMode::Type
+    }
+    fn set_selected_mode(&mut self, snap: &hc::Snapshot, mode: InputMode) {
+        if let Some(t) = snap.terminals.get(self.selected) {
+            self.pane_modes.insert(t.address.clone(), mode);
+        }
+    }
+    fn set_pane_mode(&mut self, address: &str, mode: InputMode) {
+        self.pane_modes.insert(address.to_string(), mode);
+    }
+    /// i/Enter/click-in/spawn landing: focus the selected
+    /// pane in TYPE. False when there is no pane to type in.
+    fn enter_type(&mut self, snap: &hc::Snapshot) -> bool {
+        if snap.terminals.is_empty() || self.pin_unavailable(snap).is_some() {
+            return false;
+        }
+        self.focus_pane = FocusPane::Pane;
+        self.set_selected_mode(snap, InputMode::Type);
+        self.reconcile_zoom();
+        true
+    }
+    /// Prefix/click-out/navigation/close landing: the
+    /// selected pane remembers COMMAND. Focus region is
+    /// the caller's (sidebar stays sidebar).
+    fn enter_command(&mut self, snap: &hc::Snapshot) {
+        self.set_selected_mode(snap, InputMode::Command);
+    }
+    /// Navigation landing in the pane itself, in COMMAND.
+    fn land_command(&mut self, snap: &hc::Snapshot) {
+        self.focus_pane = FocusPane::Pane;
+        self.enter_command(snap);
+        self.reconcile_zoom();
+    }
+    /// Capture the rename return point once (the action
+    /// route captures before the editor opens, so the
+    /// pre-prefix mode survives; direct routes capture
+    /// here).
+    fn capture_rename_return(&mut self, snap: &hc::Snapshot) {
+        if self.rename_return.is_none() {
+            self.rename_return = Some(RenameReturn {
+                focus: self.focus_pane,
+                selected: self.selected,
+                mode: self.mode_before_prefix.unwrap_or_else(|| self.mode(snap)),
+            });
+        }
+    }
+    /// Rename commit/cancel: back to the previous focus
+    /// thing and mode, never a forced TYPE pane.
+    fn restore_rename_return(&mut self, snap: &hc::Snapshot) {
+        self.mode_before_prefix = None;
+        if let Some(r) = self.rename_return.take() {
+            if !snap.terminals.is_empty() {
+                self.selected = r.selected.min(snap.terminals.len() - 1);
+                self.set_selected_mode(snap, r.mode);
+            }
+            self.focus_pane = r.focus;
+            self.reconcile_zoom();
+        }
     }
     /// Zoom shows exactly one surface; focus must never sit
     /// on an invisible one. Tab/Esc focus moves off the
@@ -3626,15 +3799,25 @@ impl App {
     fn unfocus(&mut self) -> bool {
         self.unfocus_to(true, true)
     }
-    /// #163: start Focus = Pane when a terminal exists,
-    /// Sidebar when none (first run / machine selection).
+    /// Start Focus = Pane when a terminal exists, Sidebar
+    /// when none; start mode COMMAND (refs #525 slice 1).
     #[cfg(test)]
     fn start_focus(&mut self, sidebar_visible: bool, count: usize) {
-        self.start_focus_pref(sidebar_visible, count, config::StartFocus::Pane, false, true);
+        self.start_focus_pref(
+            sidebar_visible,
+            count,
+            config::StartFocus::Pane,
+            false,
+            true,
+            config::StartMode::Command,
+            None,
+        );
     }
-    /// #163 PR2 settings start_focus/start_locked: Sidebar
-    /// start is allowed; locked only ever with Pane focus
-    /// (pill shows the unlock sequence).
+    /// Settings start_focus/start_locked/start_mode:
+    /// Sidebar start is allowed; locked only ever with
+    /// Pane focus; mode starts COMMAND unless start_mode
+    /// is type or locked (the pill shows the first-run
+    /// hint / unlock sequence).
     fn start_focus_pref(
         &mut self,
         sidebar_visible: bool,
@@ -3642,6 +3825,8 @@ impl App {
         pref: config::StartFocus,
         start_locked: bool,
         mod_shown: bool,
+        start_mode: config::StartMode,
+        selected_address: Option<String>,
     ) {
         if count > 0 && pref == config::StartFocus::Pane {
             self.focus_pane = FocusPane::Pane;
@@ -3656,6 +3841,14 @@ impl App {
             self.focus_pane = FocusPane::Pane;
         }
         self.locked = start_locked && self.focus_pane == FocusPane::Pane;
+        if self.locked || start_mode == config::StartMode::Type {
+            if let Some(address) = selected_address {
+                self.set_pane_mode(&address, InputMode::Type);
+            }
+            self.first_run_hint = false;
+        } else {
+            self.first_run_hint = true;
+        }
     }
     /// #163 spatial focus, dock-aware (#195): h/l across
     /// Sidebar <-> Pane <-> right dock (mirrored for a left
@@ -5227,14 +5420,14 @@ fn toggle_stack(app: &mut App, snap: &hc::Snapshot, prefix: &str) -> String {
         );
     }
     if app.zoom.is_some() {
-        // Zoomed (any surface): land in stack.
+        // Zoomed (any surface): land in stack, COMMAND.
         app.zoom = None;
         app.stack = true;
-        app.focus_pane = FocusPane::Pane;
+        app.land_command(snap);
         return format!("stack view \u{2014} {prefix} j/k cycle, {prefix} Shift+s split view");
     }
     app.stack = !app.stack;
-    app.focus_pane = FocusPane::Pane;
+    app.land_command(snap);
     match (app.stack, count >= 2) {
         (true, true) => format!(
             "stack view \u{2014} {prefix} j/k cycle, click a title, {prefix} Shift+s split view"
@@ -5293,14 +5486,14 @@ fn cycle_stack(app: &mut App, snap: &hc::Snapshot, forward: bool) -> Option<Stri
     };
     app.selected = indices[next];
     app.sidebar_scroll = None;
-    app.focus_pane = FocusPane::Pane;
+    app.land_command(snap);
     let address = snap
         .terminals
         .get(app.selected)
         .map(|t| t.address.clone())
         .unwrap_or_default();
     Some(format!(
-        "stack {}/{} \u{2014} {address} (typing here)",
+        "stack {}/{} \u{2014} {address} \u{b7} COMMAND (i type)",
         next + 1,
         n
     ))
@@ -5505,6 +5698,11 @@ fn attach_mouse_forward(
     if !app.focused() || state.is_none() {
         return false;
     }
+    // Modal (refs #525): program mouse only in TYPE.
+    // In COMMAND a click inside first enters TYPE (the
+    // general mouse route) and is never also a program
+    // click; the wheel still scrolls local scrollback.
+    let typing = app.typing(snap);
     let Some(inner) = selected_pane_inner(frame, cfg, layout, app, snap) else {
         return false;
     };
@@ -5516,9 +5714,11 @@ fn attach_mouse_forward(
         return false;
     }
     let (handle, grid) = state.as_mut().unwrap();
-    if let Some(bytes) = attach_mouse_bytes(grid, inner, mouse) {
-        handle.send(bytes);
-        return true;
+    if typing {
+        if let Some(bytes) = attach_mouse_bytes(grid, inner, mouse) {
+            handle.send(bytes);
+            return true;
+        }
     }
     match mouse.kind {
         MouseEventKind::ScrollUp => {
@@ -7214,6 +7414,12 @@ fn swap_placeholder(
     if let Some(draft) = app.input_drafts.remove(placeholder) {
         app.input_drafts.insert(real.to_string(), draft);
     }
+    // Modal mode follows the pane identity (refs #525):
+    // a spawn landing TYPE stays TYPE when the real
+    // terminal replaces its placeholder.
+    if let Some(mode) = app.pane_modes.remove(placeholder) {
+        app.pane_modes.insert(real.to_string(), mode);
+    }
     if app.seen_selected.as_deref() == Some(placeholder) {
         app.seen_selected = Some(real.to_string());
     }
@@ -8029,8 +8235,9 @@ fn pane_at(
             return Some((FocusPane::Sidebar, None));
         }
         let row = y.saturating_sub(geo.sidebar.y + title_rows) as usize;
-        // Clicking a terminal row selects it AND focuses its
-        // terminal pane, so typing works immediately (#68).
+        // Clicking a terminal row selects it in COMMAND
+        // sidebar focus (refs #525: click outside a pane
+        // is COMMAND; i/Enter or click inside types).
         // Clicking a machine row selects the machine (#71).
         // Clicking elsewhere keeps sidebar focus.
         // Fold-marker zones (refs #311 A/#349): machine
@@ -8056,7 +8263,9 @@ fn pane_at(
                 (FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(*i)))
             }
             Some(SidebarRow::Space(i)) => (FocusPane::Sidebar, Some(SidebarHit::Space(*i))),
-            Some(SidebarRow::Terminal(i)) => (FocusPane::Pane, Some(SidebarHit::Terminal(*i))),
+            Some(SidebarRow::Terminal(i)) => {
+                (FocusPane::Sidebar, Some(SidebarHit::Terminal(*i)))
+            }
             Some(SidebarRow::Machine(i)) if x >= inner_x && x < inner_x + 2 => {
                 (FocusPane::Sidebar, Some(SidebarHit::MachineMarker(*i)))
             }
@@ -8195,6 +8404,7 @@ fn sidebar_click(
         }
         SidebarHit::Terminal(i) => {
             app.selected = i;
+            app.enter_command(snap);
             app.selected_space_row = None;
             // Selection mode follows the clicked row kind:
             // j/k move terminals again, not machines.
@@ -10143,11 +10353,88 @@ fn alt_direction_outcome(
 ) -> AltOutcome {
     if alt_direction_can_switch(dir, app, snap) {
         AltOutcome::Switch
-    } else if app.focused() {
+    } else if app.typing(snap) {
         AltOutcome::PassToProgram
     } else {
         AltOutcome::NothingToSwitch
     }
+}
+
+/// Modal landing after an action (refs #525 slice 1).
+/// Spawn/picker/rename landings are set at their sites
+/// (a refused spawn must not TYPE); this covers the
+/// sticky COMMAND categories: navigation, close, focus
+/// cycle/spatial, overlays, and chrome/view toggles.
+/// ModeType/ModeCommand/Focus/LockedToggle/SendPrefix/
+/// Draft/Mod/RunCommand/Unsupported/Disabled/Quit and
+/// the spawn family keep the mode their handler set.
+fn mode_after_action(action: &config::Action, app: &mut App, snap: &hc::Snapshot) {
+    use config::Action as A;
+    match action {
+        A::SelectNext
+        | A::SelectPrev
+        | A::SelectIndex(_)
+        | A::SpaceNext
+        | A::SpacePrev
+        | A::MachineNext
+        | A::MachinePrev
+        | A::StackNext
+        | A::StackPrev
+        | A::BlockedNext
+        | A::BlockedPrev
+        | A::SpaceSelect(_)
+        | A::Unfocus
+        | A::FocusNext
+        | A::FocusPrev
+        | A::FocusLeft
+        | A::FocusDown
+        | A::FocusUp
+        | A::FocusRight
+        | A::TabNext
+        | A::TabPrev
+        | A::TabSelect(_)
+        | A::CloseTab
+        | A::CloseTabOnly
+        | A::CloseTabKill(_)
+        | A::KillPane(_)
+        | A::Help
+        | A::Menu
+        | A::ModPicker
+        | A::PanePicker
+        | A::MovePicker
+        | A::CloseMod
+        | A::ZoomToggle
+        | A::StackToggle
+        | A::DebugToggle
+        | A::PinToggle
+        | A::BookmarkToggle
+        | A::ToggleSidebar
+        | A::LayoutSwitch(_)
+        | A::Refresh
+        | A::Redraw
+        | A::ReloadConfig
+        | A::ReportIssue => app.enter_command(snap),
+        _ => {}
+    }
+}
+
+/// Unknown COMMAND key hint (refs #525): the key is
+/// consumed, never leaked to the pane, and the hint
+/// names the TYPE route + help.
+fn unknown_command_hint(
+    key: &crossterm::event::KeyEvent,
+    cfg: &config::Config,
+) -> String {
+    let label = chord_for_key(key)
+        .map(|c| chord_label(&c))
+        .unwrap_or_else(|| match key.code {
+            KeyCode::Char(c) => c.to_string(),
+            other => format!("{other:?}").to_lowercase(),
+        });
+    format!(
+        "COMMAND: no binding for {label} \u{2014} i type \u{b7} {} ? help",
+        prefix_label(&cfg.prefix)
+    )
 }
 
 /// Run a direction action (Alt default, keys.json, mod
@@ -10169,7 +10456,7 @@ fn apply_direction_action(
                 return None;
             }
             app.zoom = None;
-            app.focus_pane = FocusPane::Pane;
+            app.land_command(snap);
             Some(app.tab_label())
         }
         config::Action::SpaceNext | config::Action::SpacePrev => {
@@ -10178,7 +10465,7 @@ fn apply_direction_action(
             // the blocked jump (refs #452).
             app.force_leave_pin_tab(snap);
             app.zoom = None;
-            app.focus_pane = FocusPane::Pane;
+            app.land_command(snap);
             // Always machine·space: a machine change is
             // never silent.
             Some(format!("space {}\u{b7}{}", id.machine, id.name))
@@ -10190,7 +10477,7 @@ fn apply_direction_action(
             )?;
             app.force_leave_pin_tab(snap);
             app.zoom = None;
-            app.focus_pane = FocusPane::Pane;
+            app.land_command(snap);
             Some(format!("space {}\u{b7}{}", id.machine, id.name))
         }
         config::Action::BlockedNext | config::Action::BlockedPrev => {
@@ -10199,7 +10486,7 @@ fn apply_direction_action(
             app.selected = idx;
             app.force_leave_pin_tab(snap);
             app.zoom = None;
-            app.focus_pane = FocusPane::Pane;
+            app.land_command(snap);
             Some(format!("needs you: {}", snap.terminals[idx].label))
         }
         _ => None,
@@ -10501,11 +10788,14 @@ fn draw_input_row(
     app: &App,
     cfg: &config::Config,
     prompt: &str,
+    typing: bool,
 ) -> Option<(u16, u16)> {
     if area.width < 3 || area.height == 0 {
         return None;
     }
-    let focused = app.focused();
+    // Cursor/accent only in TYPE (refs #525); in COMMAND
+    // the draft stays visible but dim, no cursor.
+    let focused = typing;
     let accent = color(&cfg.palette.accent);
     let fg = color(&cfg.palette.foreground);
     // Shell-like (#287): no whole-line highlight — a plain
@@ -10845,7 +11135,7 @@ fn mod_input_cycle(
 /// display name (`Ctrl+B` by default), never hard-coded.
 fn close_nothing_hint(mod_shown: bool, prefix: &str) -> String {
     if mod_shown {
-        format!("last tab · x won't close mod — {prefix} m → None closes it")
+        format!("last tab · x won't close mod — {prefix} m → None")
     } else {
         format!("last tab — {prefix} c opens another")
     }
@@ -10995,6 +11285,8 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         ChromeKind::Cm
         | ChromeKind::ModBadge
         | ChromeKind::ReportIssue
+        | ChromeKind::ModeType
+        | ChromeKind::ModeCommand
         | ChromeKind::Quit => "",
         ChromeKind::SharePane(_) | ChromeKind::JoinShare | ChromeKind::SharesList => {
             if ascii { "S" } else { "\u{2197}" }
@@ -11534,6 +11826,18 @@ fn menu_items(
         .as_ref()
         .is_none_or(|t| t.contains(&address));
     let mut items = vec![
+        (
+            "TYPE in pane".into(),
+            "i / Enter / click pane".into(),
+            ChromeKind::ModeType,
+            !snap.terminals.is_empty(),
+        ),
+        (
+            "COMMAND".into(),
+            format!("{prefix} / click outside"),
+            ChromeKind::ModeCommand,
+            true,
+        ),
         (
             "new tab".into(),
             if app.stack {
@@ -12875,40 +13179,61 @@ fn draw_menu(
 /// pill, so a narrow bar truncates the static hints/count
 /// instead of the feedback the user just asked for (at
 /// 100 cols the old order cut `last tab …` to `last tab — pre…`).
-/// Status pill: mode + selected terminal in every state
-/// (Pane/Sidebar/Mod/Overlay/Locked/Prefix/Zoom), so the
-/// typing/selection target is named persistently, not
-/// only while typing. Compact: one short address token.
-/// Pane-focus pill: one-cell host colour dot only — no
-/// host name, no `Pane` word, no pane name (space is
-/// expensive; tab/sidebar/pane title name host+pane, the
-/// dot colour is the host identity). Sidebar keeps its
-/// focus word: selecting is not typing. Unavailable pin
-/// pill reads `unavailable` (honest state keeps its word).
-fn pane_pill_label(
+/// Status pill (refs #525 slice 1): always
+/// `TYPE · <thing>` or `COMMAND · <thing>`, where the
+/// thing is the focused pane name / sidebar / mod /
+/// picker / help / menu / rename / overlay. Space is
+/// expensive: the pane name is capped by bar width so
+/// the whole pill fits at 60/80/100 cols; hints, count,
+/// and detail yield before the pill ever truncates.
+fn pane_thing_label(
     snap: &hc::Snapshot,
     selected: usize,
     pin_down: bool,
-    icons: config::IconSet,
+    width: u16,
 ) -> String {
     if pin_down {
         return "unavailable".to_string();
     }
     match snap.terminals.get(selected) {
-        Some(_) => match icons {
-            config::IconSet::Unicode => "\u{25cf}".to_string(),
-            config::IconSet::Ascii => "*".to_string(),
-        },
-        None => "Pane".to_string(),
+        Some(t) => {
+            let name = t
+                .name_override
+                .as_deref()
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| pane_title_name(t));
+            let name = name.trim();
+            let name = if name.is_empty() { "pane" } else { name };
+            let cap = if width < 70 {
+                10
+            } else if width < 100 {
+                16
+            } else {
+                24
+            };
+            ellipsize(name, cap)
+        }
+        None => "pane".to_string(),
     }
 }
 
-fn mode_pill(label: &str, selected: Option<&str>) -> String {
-    // No trailing pad: the pill background is the separator
-    // (compact status bar, space is expensive).
-    match selected {
-        Some(addr) => format!("{label} {addr}"),
-        None => label.to_string(),
+fn mode_pill(mode: InputMode, thing: &str) -> String {
+    format!("{} \u{b7} {thing}", mode.label())
+}
+
+/// The focused thing named in the pill for the base
+/// regions (overlays name themselves in the status
+/// computation).
+fn focused_thing_label(app: &App, snap: &hc::Snapshot, width: u16) -> String {
+    match app.focus_pane {
+        FocusPane::Sidebar => "sidebar".to_string(),
+        FocusPane::Mod => "mod".to_string(),
+        FocusPane::Pane => pane_thing_label(
+            snap,
+            app.selected,
+            app.pin_unavailable(snap).is_some(),
+            width,
+        ),
     }
 }
 
@@ -13152,11 +13477,24 @@ fn help_sections(
     };
     vec![
         section(
-            "Move / focus".into(),
+            "Mode / move (COMMAND)".into(),
             vec![
                 g(
+                    "i / Enter",
+                    "TYPE: type in selected pane (COMMAND only)",
+                    &[
+                        e("i", "i", "TYPE: type in selected pane", "mode_type"),
+                        e("enter", "Enter", "TYPE: type in selected pane", "mode_type"),
+                    ],
+                ),
+                g(
+                    "click pane / outside",
+                    "click inside TYPE · click outside COMMAND",
+                    &[],
+                ),
+                g(
                     "Tab / Shift-Tab",
-                    "cycle focus (Sidebar/Mod only; Pane Tab is the program's)",
+                    "cycle focus COMMAND (TYPE Tab is program's)",
                     &[
                         e("tab", "Tab", "cycle focus (Sidebar/Mod only)", ""),
                         e("shift+tab", "Shift-Tab", "cycle focus back (Sidebar/Mod only)", ""),
@@ -13164,20 +13502,22 @@ fn help_sections(
                 ),
                 g(
                     "j/k or Down/Up",
-                    "select terminal (sidebar)",
+                    "select terminal COMMAND (navigation stays COMMAND)",
                     &[
-                        e("j", "j", "select next terminal (sidebar)", "select_next"),
-                        e("k", "k", "select previous terminal (sidebar)", "select_prev"),
-                        e("down", "Down", "select next terminal (sidebar)", "select_next"),
-                        e("up", "Up", "select previous terminal (sidebar)", "select_prev"),
+                        e("j", "j", "select next terminal COMMAND", "select_next"),
+                        e("k", "k", "select previous terminal COMMAND", "select_prev"),
+                        e("down", "Down", "select next terminal COMMAND", "select_next"),
+                        e("up", "Up", "select previous terminal COMMAND", "select_prev"),
                     ],
                 ),
                 g(
-                    "h / l",
+                    "h/l or Left/Right",
                     "fold / unfold space or selected machine (sidebar)",
                     &[
                         e("h", "h", "fold space/machine (sidebar)", ""),
                         e("l", "l", "unfold space/machine (sidebar)", ""),
+                        e("left", "Left", "fold space/machine (sidebar)", ""),
+                        e("right", "Right", "unfold space/machine (sidebar)", ""),
                     ],
                 ),
                 g(
@@ -13191,7 +13531,7 @@ fn help_sections(
                 ),
                 g(
                     "Alt+Shift+1..9",
-                    "switch machine, j/k its panes, Enter focus (terminal may eat it, fallback m)",
+                    "switch machine COMMAND, j/k panes, Enter TYPE (terminal may eat it, fallback m)",
                     &[e(
                         "alt+shift+1",
                         "Alt+Shift+1..9",
@@ -13206,7 +13546,7 @@ fn help_sections(
                 ),
                 g(
                     "Alt+Down/Up",
-                    "stacked pane next/prev (stack on; else program's)",
+                    "stacked pane next/prev COMMAND (TYPE, stack off: program's)",
                     &[
                         e("alt-down", "Alt+Down", "stacked pane next (else program's)", "stack_next"),
                         e("alt-up", "Alt+Up", "stacked pane prev (else program's)", "stack_prev"),
@@ -13214,7 +13554,7 @@ fn help_sections(
                 ),
                 g(
                     "Alt+Right/Left",
-                    "tab next/prev, pins to main (1 tab: program's)",
+                    "tab next/prev COMMAND (TYPE, 1 tab: program's)",
                     &[
                         e("alt-right", "Alt+Right", "tab next (1 tab: program's)", "tab_next"),
                         e("alt-left", "Alt+Left", "tab prev (1 tab: program's)", "tab_prev"),
@@ -13222,7 +13562,7 @@ fn help_sections(
                 ),
                 g(
                     "Alt+Shift+Down/Up",
-                    "space next/prev in machine (1 space: program's)",
+                    "space next/prev COMMAND (TYPE, 1 space: program's)",
                     &[
                         e("alt-shift-down", "Alt+Shift+Down", "space next in machine (1 space: program's)", "space_next"),
                         e("alt-shift-up", "Alt+Shift+Up", "space prev in machine (1 space: program's)", "space_prev"),
@@ -13230,7 +13570,7 @@ fn help_sections(
                 ),
                 g(
                     "Alt+Shift+Right/Left",
-                    "machine next/prev (1 machine: program's)",
+                    "machine next/prev COMMAND (TYPE, 1 machine: program's)",
                     &[
                         e("alt-shift-right", "Alt+Shift+Right", "machine next (1 machine: program's)", "machine_next"),
                         e("alt-shift-left", "Alt+Shift+Left", "machine prev (1 machine: program's)", "machine_prev"),
@@ -13238,18 +13578,13 @@ fn help_sections(
                 ),
                 g(
                     "Ctrl+j",
-                    "blocked (needs-you) next, only while blocked (else program's)",
+                    "blocked next COMMAND; TYPE unblocked: program newline",
                     &[e("ctrl-j", "Ctrl+j", "blocked next (only while blocked)", "blocked_next")],
                 ),
                 g(
-                    "Enter",
-                    "focus the selected terminal pane",
-                    &[e(
-                        "enter",
-                        "Enter",
-                        "focus the selected terminal pane",
-                        "focus",
-                    )],
+                    "unknown key",
+                    "COMMAND hint, never sent to pane",
+                    &[],
                 ),
                 g(
                     "Esc",
@@ -13266,9 +13601,9 @@ fn help_sections(
         ),
         section(
             if cfg.hotkeys_enabled {
-                format!("Prefix: {pretty}, then")
+                format!("Prefix: {pretty} COMMAND, then")
             } else {
-                format!("Prefix: {pretty}, then (optional keys off; essential always work)")
+                format!("Prefix: {pretty} COMMAND, then (optional keys off; essential always work)")
             },
             vec![
                 g("?", "this help (toggle)", &[
@@ -13298,10 +13633,10 @@ fn help_sections(
                 ),
                 g(
                     "Esc / Enter",
-                    "unfocus to Sidebar/Mod / focus Pane",
+                    "unfocus COMMAND / TYPE in pane",
                     &[
-                        e("prefix+esc", "Esc", "unfocus", "unfocus"),
-                        e("prefix+enter", "Enter", "focus Pane", "focus"),
+                        e("prefix+esc", "Esc", "unfocus COMMAND", "unfocus"),
+                        e("prefix+enter", "Enter", "TYPE in pane", "focus"),
                     ],
                 ),
                 g("Shift+r", "reload config", &[
@@ -13315,7 +13650,7 @@ fn help_sections(
                 ]),
                 g(
                     "c / x",
-                    "stack: new pane here; off: new tab / close pane, else tab",
+                    "new pane/tab lands TYPE / close lands COMMAND",
                     &[
                         e(
                             "prefix+c",
@@ -13339,7 +13674,7 @@ fn help_sections(
                 ),
                 g(
                     "v / -",
-                    "split beside/below \u{b7} tree, no limit",
+                    "split beside/below lands TYPE \u{b7} tree, no limit",
                     &[
                         e("prefix+v", "v", "split vertical (beside, tree)", "split_vertical"),
                         e("prefix+-", "-", "split horizontal (below, tree)", "split_horizontal"),
@@ -13391,11 +13726,12 @@ fn help_sections(
             ],
         ),
         section(
-            "Pane focus (program keys)".into(),
+            "TYPE (program keys)".into(),
             vec![
-                g("typing", "raw keys to the program (live attach); draft line in demo/fallback", &[]),
+                g("typing", "plain keys unchanged to program (live attach); draft in demo/fallback", &[]),
                 g("Ctrl+A/E/U/K/W", "line editing (also arrows, Home/End)", &[]),
                 g("Tab / Shift-Tab / Esc", "to the program (raw attach; keys fallback)", &[]),
+                g("prefix/click out", "back to COMMAND", &[]),
                 g("Locked", "Ctrl+g: only Ctrl+g intercepted, all else reserved", &[]),
                 g("kitty images", "attached pane only; outer terminal needs kitty + unicode placeholders", &[]),
             ],
@@ -13411,19 +13747,24 @@ fn help_sections(
                     &[],
                 ),
                 g(
+                    "click in / out",
+                    "inside TYPE (first click not sent to program); outside COMMAND",
+                    &[],
+                ),
+                g(
                     "click status bar",
-                    "cycle focus (route out of full-screen programs)",
+                    "cycle focus COMMAND (route out of full-screen programs)",
                     &[],
                 ),
                 g(
                     "wheel in pane",
-                    "program mouse, else scrollback (attached)",
+                    "TYPE: program mouse; COMMAND: local scrollback only",
                     &[],
                 ),
                 g("wheel in sidebar", "scroll machine/space/pane list", &[]),
                 g(
-                    "click machine/space",
-                    "select/switch; click again folds; double-click space renames; marker folds only",
+                    "click row",
+                    "select COMMAND; click again folds; double-click space renames; marker folds only",
                     &[],
                 ),
             ],
@@ -13542,7 +13883,9 @@ fn which_key_entries(
     let direction = |a: &config::Action| {
         matches!(
             a,
-            config::Action::StackNext
+            config::Action::ModeType
+                | config::Action::ModeCommand
+                | config::Action::StackNext
                 | config::Action::StackPrev
                 | config::Action::TabNext
                 | config::Action::TabPrev
@@ -13637,7 +13980,7 @@ fn draw_which_key(f: &mut Frame, cfg: &config::Config, app: &App, snap: &hc::Sna
         .unwrap_or_else(|| color(&cfg.palette.accent));
     let block = Block::default().borders(Borders::TOP | Borders::BOTTOM)
         .border_style(Style::default().fg(identity))
-        .title(format!(" {} \u{2026} \u{00b7} Esc cancel ", prefix_label(&cfg.prefix)))
+        .title(format!(" COMMAND \u{b7} {} \u{2026} \u{00b7} Esc cancel ", prefix_label(&cfg.prefix)))
         .style(Style::default().bg(color(&cfg.palette.chrome)));
     f.render_widget(ratatui::widgets::Clear, rect);
     f.render_widget(Paragraph::new(rows).block(block), rect);
@@ -14793,7 +15136,7 @@ fn draw(
                             stamp_presence(f, &here, inner);
                         }
                     }
-                    if app.focused() && !mod_input_focused {
+                    if app.typing(snap) && !mod_input_focused {
                         if let Some((cx, cy)) = grid.cursor(inner) {
                             f.set_cursor_position((cx, cy));
                         }
@@ -14845,7 +15188,7 @@ fn draw(
                 .unwrap_or_default();
             f.render_widget(Paragraph::new(lines), output_rows);
             if let Some(row) = input_row {
-                if let Some((cx, cy)) = draw_input_row(f, row, app, cfg, &prompt) {
+                if let Some((cx, cy)) = draw_input_row(f, row, app, cfg, &prompt, app.typing(snap)) {
                     if !mod_input_focused {
                         f.set_cursor_position((cx, cy));
                     }
@@ -14917,7 +15260,7 @@ fn draw(
             } else {
                 "demo$ ".to_string()
             };
-            if let Some((cx, cy)) = draw_input_row(f, row, app, cfg, &prompt) {
+            if let Some((cx, cy)) = draw_input_row(f, row, app, cfg, &prompt, app.typing(snap)) {
                 if !mod_input_focused {
                     f.set_cursor_position((cx, cy));
                 }
@@ -15046,176 +15389,277 @@ fn draw(
     }
 
     if cfg.show_status_bar {
-        // Bottom status/help bar (#163): Focus pill first
-        // (Pane/Sidebar/Mod/Overlay, upstream naming), or
-        // Prefix…/Locked while those flags are set, then
-        // hints naming the configured prefix — never a
-        // hard-coded Ctrl+B, never vim mode labels.
+        // Bottom status/help bar: the pill always reads
+        // TYPE/COMMAND + focused thing (refs #525 slice
+        // 1); hints name the way back (i/click-in for
+        // TYPE, prefix/click-out for COMMAND) and the
+        // configured prefix, never a hard-coded Ctrl+B.
         let chrome = color(&cfg.palette.chrome);
         let pretty = prefix_short_label(&cfg.prefix);
-        // Short hint variants below 100 cols so hints + count
-        // fit whole at 60/80 instead of truncating mid-chord.
-        // M1 chrome icons (#301) take 6 more cells in full
-        // mode, so short hints run to 110 there.
+        // Short hint variants below 100 cols so pill +
+        // hints + count fit whole at 60/80.
         let narrow = geo.status_bar.width
             < if cfg.click_bar == config::ClickBar::Full { 110 } else { 100 };
-        // Typing target named persistently in the pill, not
-        // only in transient "sent to …" feedback.
-        // Unavailable pin: pill says unavailable, never
-        // the fallback terminal selection points at.
         let pin_down = app.pin_unavailable(snap);
-        let target_owned;
-        let target = match &pin_down {
-            Some(_) => {
-                target_owned = "unavailable".to_string();
-                Some(target_owned.as_str())
-            }
-            None => snap
-                .terminals
-                .get(app.selected)
-                .map(|t| t.address.as_str()),
-        };
-        let pane_pill = pane_pill_label(snap, app.selected, pin_down.is_some(), cfg.icons);
-        let (mode, hints): (String, String) = if overlays.top_input().is_some()
-            && !app.locked
-            && !app.prefix_pending
-            && app.picker.is_none()
-            && app.help.is_none()
-            && app.menu.is_none()
-        {
-            (
-                mode_pill("Overlay", target),
-                if overlays
-                    .top_input()
-                    .is_some_and(|(_, _, k)| k == "textarea")
-                {
-                    " Esc blur\u{b7}^Enter submit".into()
-                } else {
-                    " Esc blur\u{b7}Enter submit".into()
-                },
-            )
-        } else if mod_input_focused
-            && !app.locked
-            && !app.prefix_pending
-            && app.picker.is_none()
-            && app.help.is_none()
-            && overlays.top_modal().is_none()
-        {
-            (
-                mode_pill("Mod", target),
-                if watcher.node.focused_input_kind() == Some("textarea") {
-                    " Esc pane\u{b7}^Enter submit".into()
-                } else {
-                    " Esc pane\u{b7}Enter submit".into()
-                },
-            )
-        } else if app.zoom.is_some() {
-            (mode_pill("Zoom", target), format!(" {pretty} z back"))
-        } else if stack_active(app, snap)
-            && !app.locked
-            && !app.prefix_pending
-            && app.picker.is_none()
-            && app.help.is_none()
-        {
-            // Stack pill (refs #351): mode + typing target,
-            // cycle/split routes named.
-            (
-                mode_pill("Stack", target),
-                if narrow {
-                    format!(" {pretty} j/k\u{00b7}Shift+s split")
-                } else {
-                    format!(
-                        " {pretty} j/k cycle\u{00b7}click title\u{00b7}{pretty} Shift+s split view"
-                    )
-                },
-            )
-        } else if app.locked && narrow {
-            (mode_pill("Locked", target), " ^G unlock".into())
-        } else if app.prefix_pending && narrow {
-            (mode_pill("Prefix\u{2026}", target), " one key\u{00b7}Esc\u{00b7}?\u{00b7}q quit".into())
-        } else if app.picker.is_some() && narrow {
-            (mode_pill("Overlay", target), " j/k\u{00b7}Enter\u{00b7}Esc".into())
-        } else if app.help.is_some() && narrow {
-            (mode_pill("Overlay", target), " help\u{00b7}Esc close".into())
-        } else if app.focused() && narrow {
-            (
-                pane_pill.clone(),
-                if geo.status_bar.width < 70 {
-                    // 60-col bar + chrome icons (#301):
-                    // pill + short hints + count fit whole.
-                    format!(" {pretty}? help")
-                } else if snap.live {
-                    format!(" raw keys\u{00b7}click bar focus\u{00b7}{pretty}?")
-                } else {
-                    format!(" Enter echo (demo)\u{00b7}{pretty}? help")
-                },
-            )
-        } else if app.focus_pane == FocusPane::Mod && narrow && !app.locked && !app.prefix_pending {
-            (mode_pill("Mod", target), format!(" Tab Pane\u{00b7}{pretty} hjkl\u{00b7}{pretty}?"))
-        } else if narrow && !app.locked && !app.prefix_pending && app.picker.is_none()
-            && overlays.top_modal().is_none() && app.help.is_none() && !app.focused()
-        {
-            (
-                mode_pill("Sidebar", target),
-                if app.selected_machine.is_some() {
-                    " j/k\u{00b7}Enter new\u{00b7}y\u{00b7}f\u{00b7}m".to_string()
-                } else if geo.status_bar.width < 70 {
-                    // 60-col bar + fixed CM slot: drop Enter so
-                    // pill + hints + count still fit whole.
-                    format!(
-                        " Tab {}\u{00b7}j/k\u{00b7}{pretty}?",
-                        if layout.mod_shown() { "Mod" } else { "Pane" }
-                    )
-                } else {
-                    format!(
-                        " Tab {}\u{00b7}j/k\u{00b7}Enter\u{00b7}{pretty}?",
-                        if layout.mod_shown() { "Mod" } else { "Pane" }
-                    )
-                },
-            )
-        } else if app.locked {
-            (
-                mode_pill("Locked", target),
-                " keys reserved for program·^G unlock".into(),
-            )
-        } else if app.prefix_pending {
-            (
-                mode_pill("Prefix…", target),
-                format!(" {pretty} then one key·Esc back·? help·q quit"),
-            )
-        } else if app.picker.is_some() {
-            (mode_pill("Overlay", target), " mods·j/k move·Enter switch·Esc cancel".into())
-        } else if overlays.top_modal().is_some() {
-            (mode_pill("Overlay", target), " mod overlay·Esc close".into())
-        } else if app.help.is_some() {
-            (mode_pill("Overlay", target), " help·Esc/q/? close·j/k scroll".into())
-        } else if app.focused() {
-            (
-                pane_pill.clone(),
-                if snap.live {
-                    format!(" raw keys·Tab/Esc program·{pretty} Tab focus·click status bar focus·{pretty}? help")
-                } else {
-                    format!(" Enter echo (demo only)·Tab/Esc program·{pretty} Tab focus·{pretty}? help")
-                },
-            )
-        } else if app.focus_pane == FocusPane::Mod {
-            (
-                mode_pill("Mod", target),
-                format!(" Tab Pane·Shift-Tab Sidebar·{pretty} hjkl focus·{pretty}? help"),
-            )
+        let thing = focused_thing_label(app, snap, geo.status_bar.width);
+        let base_mode = if pin_down.is_some() {
+            InputMode::Command
         } else {
-            (
-                mode_pill("Sidebar", target),
-                if app.selected_machine.is_some() {
-                    " j/k machine·Enter new·y copy·f focus·h/l fold·m next ".to_string()
-                } else {
-                    format!(
-                        " Tab {}·j/k select·Enter Pane·{pretty}? help·{pretty} q quit",
-                        if layout.mod_shown() { "Mod" } else { "Pane" }
-                    )
-                },
-            )
+            app.mode(snap)
         };
+        let type_route = if narrow {
+            format!(" i type\u{b7}{pretty}?")
+        } else {
+            format!(" i or click pane to type\u{b7}{pretty}? help")
+        };
+        let (pill_mode, pill_thing, hints): (InputMode, String, String) =
+            if app.space_rename.is_some() {
+                (
+                    InputMode::Type,
+                    "rename".into(),
+                    if narrow {
+                        " Enter keep\u{b7}Esc cancel".into()
+                    } else {
+                        " type name\u{b7}Enter keep\u{b7}Esc cancel\u{b7}empty clears".into()
+                    },
+                )
+            } else if app.sharing.guest.is_some() {
+                (
+                    InputMode::Command,
+                    "guest".into(),
+                    " read-only\u{b7}Esc leave".into(),
+                )
+            } else if app.sharing.dialog.is_some() {
+                (
+                    InputMode::Command,
+                    "share".into(),
+                    " Enter confirm\u{b7}Esc cancel".into(),
+                )
+            } else if overlays.top_input().is_some()
+                && !app.locked
+                && !app.prefix_pending
+                && app.picker.is_none()
+                && app.help.is_none()
+                && app.menu.is_none()
+            {
+                (
+                    InputMode::Type,
+                    "overlay".into(),
+                    if overlays
+                        .top_input()
+                        .is_some_and(|(_, _, k)| k == "textarea")
+                    {
+                        " Esc blur\u{b7}^Enter submit".into()
+                    } else {
+                        " Esc blur\u{b7}Enter submit".into()
+                    },
+                )
+            } else if mod_input_focused
+                && !app.locked
+                && !app.prefix_pending
+                && app.picker.is_none()
+                && app.help.is_none()
+                && overlays.top_modal().is_none()
+            {
+                (
+                    InputMode::Type,
+                    "mod".into(),
+                    if watcher.node.focused_input_kind() == Some("textarea") {
+                        " Esc COMMAND\u{b7}^Enter submit".into()
+                    } else {
+                        " Esc COMMAND\u{b7}Enter submit".into()
+                    },
+                )
+            } else if app.picker.is_some() {
+                (
+                    InputMode::Command,
+                    "picker".into(),
+                    if narrow {
+                        " j/k\u{b7}Enter\u{b7}Esc".into()
+                    } else {
+                        " mods\u{b7}j/k move\u{b7}Enter switch\u{b7}Esc cancel".into()
+                    },
+                )
+            } else if app.help.is_some() {
+                (
+                    InputMode::Command,
+                    "help".into(),
+                    if narrow {
+                        " Esc close\u{b7}j/k".into()
+                    } else {
+                        " Esc/q/? close\u{b7}j/k scroll".into()
+                    },
+                )
+            } else if app.menu.is_some() {
+                (
+                    InputMode::Command,
+                    "menu".into(),
+                    " j/k\u{b7}Enter\u{b7}Esc".into(),
+                )
+            } else if app.name_picker.is_some() {
+                (
+                    InputMode::Command,
+                    "name picker".into(),
+                    " j/k\u{b7}Enter rename\u{b7}Esc".into(),
+                )
+            } else if app.pane_picker.is_some() {
+                (
+                    InputMode::Command,
+                    "pane picker".into(),
+                    " j/k\u{b7}Enter\u{b7}Esc".into(),
+                )
+            } else if app.close_warn.is_some() {
+                (
+                    InputMode::Command,
+                    "close".into(),
+                    " y close\u{b7}Enter/Esc cancel".into(),
+                )
+            } else if app.debug.open && !app.prefix_pending {
+                (
+                    InputMode::Command,
+                    "debug".into(),
+                    " Esc close".into(),
+                )
+            } else if overlays.top_modal().is_some() && !app.prefix_pending {
+                (
+                    InputMode::Command,
+                    "overlay".into(),
+                    " Esc close".into(),
+                )
+            } else if app.locked {
+                (
+                    InputMode::Type,
+                    thing.clone(),
+                    if narrow {
+                        " locked\u{b7}^G unlock".into()
+                    } else {
+                        " locked: keys reserved for program\u{b7}^G unlock".into()
+                    },
+                )
+            } else if app.prefix_pending {
+                (
+                    InputMode::Command,
+                    thing.clone(),
+                    if narrow {
+                        format!(" {pretty} one key\u{b7}Esc\u{b7}?\u{b7}q quit")
+                    } else {
+                        format!(" {pretty} then one key\u{b7}Esc back\u{b7}? help\u{b7}q quit")
+                    },
+                )
+            } else if app.first_run_hint && base_mode == InputMode::Command {
+                // Exact first-run hint as the pill until
+                // the first key/click (refs #525).
+                (
+                    InputMode::Command,
+                    "i or click pane to type".into(),
+                    if narrow {
+                        format!(" j/k\u{b7}{pretty}?")
+                    } else {
+                        format!(" j/k select\u{b7}{pretty}? help")
+                    },
+                )
+            } else if app.zoom.is_some() {
+                (
+                    base_mode,
+                    thing.clone(),
+                    if base_mode == InputMode::Command {
+                        format!(" zoom\u{b7}{pretty} z back{type_route}")
+                    } else {
+                        format!(" zoom\u{b7}{pretty} z back\u{b7}{pretty} COMMAND")
+                    },
+                )
+            } else if stack_active(app, snap) && app.focused() {
+                (
+                    base_mode,
+                    thing.clone(),
+                    if narrow {
+                        if base_mode == InputMode::Command {
+                            format!(" stack\u{b7}i type\u{b7}{pretty} j/k\u{b7}Shift+s split")
+                        } else {
+                            format!(" stack\u{b7}{pretty} j/k\u{b7}Shift+s split")
+                        }
+                    } else if base_mode == InputMode::Command {
+                        format!(
+                            " stack\u{b7}i or click title to type\u{b7}{pretty} j/k cycle\u{b7}{pretty} Shift+s split view"
+                        )
+                    } else {
+                        format!(
+                            " stack\u{b7}{pretty} j/k cycle\u{b7}click title\u{b7}{pretty} Shift+s split view"
+                        )
+                    },
+                )
+            } else if app.typing(snap) {
+                (
+                    InputMode::Type,
+                    thing.clone(),
+                    if geo.status_bar.width < 70 {
+                        format!(" raw\u{b7}{pretty} COMMAND")
+                    } else if narrow {
+                        if snap.live {
+                            format!(" raw keys\u{b7}{pretty} COMMAND\u{b7}{pretty}?")
+                        } else {
+                            format!(" Enter echo (demo)\u{b7}{pretty} COMMAND")
+                        }
+                    } else if snap.live {
+                        format!(
+                            " raw keys\u{b7}Tab/Esc program\u{b7}{pretty} COMMAND\u{b7}click outside COMMAND\u{b7}{pretty}? help"
+                        )
+                    } else {
+                        format!(
+                            " Enter echo (demo only)\u{b7}{pretty} COMMAND\u{b7}click outside COMMAND\u{b7}{pretty}? help"
+                        )
+                    },
+                )
+            } else if app.focus_pane == FocusPane::Mod {
+                (
+                    InputMode::Command,
+                    "mod".into(),
+                    if narrow {
+                        format!(" i type\u{b7}Tab pane\u{b7}{pretty}?")
+                    } else {
+                        format!(
+                            " i or click pane to type\u{b7}Tab pane\u{b7}{pretty} hjkl focus\u{b7}{pretty}? help"
+                        )
+                    },
+                )
+            } else if app.focused() {
+                (
+                    InputMode::Command,
+                    thing.clone(),
+                    if pin_down.is_some() {
+                        format!(" pane unavailable\u{b7}j/k\u{b7}{pretty}?")
+                    } else if geo.status_bar.width < 70 {
+                        format!(" i type\u{b7}j/k\u{b7}{pretty}?")
+                    } else if narrow {
+                        format!(" i or click pane to type\u{b7}j/k\u{b7}{pretty}?")
+                    } else {
+                        format!(
+                            " i or click pane to type\u{b7}j/k select\u{b7}Tab focus\u{b7}{pretty}? help"
+                        )
+                    },
+                )
+            } else {
+                (
+                    InputMode::Command,
+                    "sidebar".into(),
+                    if app.selected_machine.is_some() {
+                        if narrow {
+                            " j/k\u{b7}Enter new\u{b7}y\u{b7}f\u{b7}m".into()
+                        } else {
+                            " j/k machine\u{b7}Enter new\u{b7}y copy\u{b7}f focus\u{b7}h/l fold\u{b7}m next".into()
+                        }
+                    } else if geo.status_bar.width < 70 {
+                        format!(" i type\u{b7}j/k\u{b7}{pretty}?")
+                    } else if narrow {
+                        format!(" i/Enter type\u{b7}j/k\u{b7}Tab focus\u{b7}{pretty}?")
+                    } else {
+                        format!(
+                            " i/Enter or click pane to type\u{b7}j/k select\u{b7}Tab focus\u{b7}{pretty}? help"
+                        )
+                    },
+                )
+            };
+        let mode = mode_pill(pill_mode, &pill_thing);
         // Hover hint (refs #301): the chrome symbol under
         // the pointer names itself + its shortcut here,
         // until the x3 tooltip takes over (refs #486:
@@ -15332,25 +15776,11 @@ fn draw(
         } else {
             None
         };
-        // Pane pill: host colour dot on chrome (no fill
-        // block); unavailable keeps its identity fill so
-        // the word stays readable; other pills keep the
-        // shown space identity fill.
-        let host_dot = app.focused()
-            && mode == pane_pill
-            && pin_down.is_none()
-            && snap.terminals.get(app.selected).is_some();
-        let pill_fill = if app.focused() && mode == pane_pill {
-            machine_color_hex(
-                &snap
-                    .terminals
-                    .get(app.selected)
-                    .map(|t| terminal_machine_id(snap, t))
-                    .unwrap_or_else(|| "local".into()),
-                cfg,
-            )
-            .map(|hex| color(&hex))
-            .unwrap_or_else(|| color(&cfg.palette.accent))
+        // Pill fill: TYPE is vivid accent (keys go to
+        // the program), COMMAND keeps the shown-space
+        // identity colour (keys drive rtui).
+        let pill_fill = if pill_mode == InputMode::Type {
+            color(&cfg.palette.accent)
         } else {
             current_space_color(app, snap, cfg)
         };
@@ -15363,10 +15793,6 @@ fn draw(
                 .into_iter()
                 .map(|(text, kind)| {
                     let style = match kind {
-                        0 if host_dot => Style::default()
-                            .fg(pill_fill)
-                            .bg(chrome)
-                            .add_modifier(Modifier::BOLD),
                         0 => {
                             let fill = pill_fill;
                             Style::default()
@@ -15623,7 +16049,7 @@ fn snapshot(args: &Args) -> Result<(), String> {
     app.apply_stack_cfg(&args.cfg);
     app.debug.open = args.cfg.debug_overlay;
     let layout = args.initial_layout();
-    app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown());
+    app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown(), args.cfg.start_mode, snap.terminals.get(app.selected).map(|t| t.address.clone()));
     refresh_output(&mut snap, app.selected);
     // #192: an explicit overlay mod snapshots floating over
     // the default frame (#195: no mod strip); the dock layout
@@ -16031,7 +16457,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         }
     }
     let mut layout = args.initial_layout();
-    app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown());
+    app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown(), args.cfg.start_mode, snap.terminals.get(app.selected).map(|t| t.address.clone()));
     refresh_output(&mut snap, app.selected);
     // #192: explicit --mod of an overlay-declaring mod opens
     // as an overlay over the default frame; kept windows
@@ -16447,6 +16873,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             () => {{
                 app.help = None;
                 app.menu = None;
+                app.enter_command(&snap);
                 let entries = config::picker_mods(
                     config::exe_dir().as_deref(),
                     &args.cfg.rtui_home,
@@ -16732,9 +17159,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 layout.close_mod();
                 app.picker = None;
                 if app.focus_pane == FocusPane::Mod {
-                    if !app.focus(snap.terminals.len()) {
+                    app.land_command(&snap);
+                    if snap.terminals.is_empty() {
                         app.focus_pane = FocusPane::Sidebar;
                     }
+                } else {
+                    app.enter_command(&snap);
                 }
                 let default_note = if args.cfg.default_mod_explicit
                     && args
@@ -16762,6 +17192,15 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         macro_rules! chrome_execute {
             ($kind:expr) => {{
                 let kind: ChromeKind = $kind;
+                // Chrome is outside the pane: COMMAND
+                // (refs #525). Spawn actions queued here
+                // land TYPE when they finish; rename
+                // returns to the pre-click mode, so
+                // capture before entering COMMAND.
+                if matches!(kind, ChromeKind::NewSpace | ChromeKind::RenameSpace) {
+                    app.capture_rename_return(&snap);
+                }
+                app.enter_command(&snap);
                 match kind {
                     ChromeKind::NewTab => {
                         pending_actions.push_back(config::Action::NewTab)
@@ -16784,7 +17223,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     ChromeKind::NewStackPane(i) => {
                         app.selected = i;
                         app.sidebar_scroll = None;
-                        app.focus_pane = FocusPane::Pane;
+                        app.land_command(&snap);
                         pending_actions
                             .push_back(config::Action::NewStackPane);
                     }
@@ -16795,42 +17234,42 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     ChromeKind::SplitBeside(i) => {
                         app.selected = i;
                         app.sidebar_scroll = None;
-                        app.focus_pane = FocusPane::Pane;
+                        app.land_command(&snap);
                         pending_actions
                             .push_back(config::Action::SplitVertical);
                     }
                     ChromeKind::SplitBelow(i) => {
                         app.selected = i;
                         app.sidebar_scroll = None;
-                        app.focus_pane = FocusPane::Pane;
+                        app.land_command(&snap);
                         pending_actions
                             .push_back(config::Action::SplitHorizontal);
                     }
                     ChromeKind::ZoomPane(i) => {
                         app.selected = i;
                         app.sidebar_scroll = None;
-                        app.focus_pane = FocusPane::Pane;
+                        app.land_command(&snap);
                         pending_actions
                             .push_back(config::Action::ZoomToggle);
                     }
                     ChromeKind::StackPane(i) => {
                         app.selected = i;
                         app.sidebar_scroll = None;
-                        app.focus_pane = FocusPane::Pane;
+                        app.land_command(&snap);
                         pending_actions
                             .push_back(config::Action::StackToggle);
                     }
                     ChromeKind::PinPane(i) => {
                         app.selected = i;
                         app.sidebar_scroll = None;
-                        app.focus_pane = FocusPane::Pane;
+                        app.land_command(&snap);
                         pending_actions
                             .push_back(config::Action::PinToggle);
                     }
                     ChromeKind::CopyPaneId(i) => {
                         app.selected = i;
                         app.sidebar_scroll = None;
-                        app.focus_pane = FocusPane::Pane;
+                        app.land_command(&snap);
                         if let Some(t) = snap.terminals.get(i) {
                             let text = pane_copy_id(&snap, t);
                             let backend = terminal.backend_mut();
@@ -16844,7 +17283,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     }
                     ChromeKind::PinTab(i) => {
                         if app.switch_tab(i, &snap) {
-                            app.focus_pane = FocusPane::Pane;
+                            app.land_command(&snap);
                             last_action = Some(app.tab_label());
                         }
                     }
@@ -16893,6 +17332,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     ChromeKind::Quit => {
                         pending_actions.push_back(config::Action::Quit)
                     }
+                    ChromeKind::ModeType => pending_actions
+                        .push_back(config::Action::ModeType),
+                    ChromeKind::ModeCommand => pending_actions
+                        .push_back(config::Action::ModeCommand),
                     ChromeKind::SharePane(i) => {
                         app.menu = None;
                         app.selected = i;
@@ -16981,9 +17424,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 persist_kept!();
                 app.picker = None;
                 if app.focus_pane == FocusPane::Mod {
-                    if !app.focus(snap.terminals.len()) {
+                    app.land_command(&snap);
+                    if snap.terminals.is_empty() {
                         app.focus_pane = FocusPane::Sidebar;
                     }
+                } else {
+                    app.enter_command(&snap);
                 }
                 last_action = Some(if off.is_empty() {
                     format!(
@@ -17019,6 +17465,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     let closed = overlays.close_by_name(&entry.name);
                     persist_kept!();
                     app.picker = None;
+                    app.enter_command(&snap);
                     last_action = Some(format!(
                         "mod off: {} (overlay closed) \u{2014} {} m picker",
                         closed.join(", "),
@@ -17034,6 +17481,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     ) {
                         Ok(msg) => {
                             app.picker = None;
+                            app.enter_command(&snap);
                             persist_kept!();
                             last_action = Some(msg);
                         }
@@ -17061,12 +17509,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             let sidebar_width = layout.sidebar_width;
                             layout = LayoutState::docked(&args.cfg, &name, &entry);
                             layout.sidebar_width = sidebar_width;
+                            app.enter_command(&snap);
                             if entry.focusable && layout.mod_shown() {
                                 app.focus_pane = FocusPane::Mod;
                             } else if app.focus_pane == FocusPane::Mod
                                 && !layout.mod_shown()
                             {
-                                if !app.focus(snap.terminals.len()) {
+                                app.land_command(&snap);
+                                if snap.terminals.is_empty() {
                                     app.focus_pane = FocusPane::Sidebar;
                                 }
                             }
@@ -17107,7 +17557,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         let placeholder = entry.address.clone();
                         snap.terminals.push(entry);
                         app.selected = snap.terminals.len() - 1;
-                        app.focus_pane = FocusPane::Pane;
+                        app.enter_type(&snap);
                         app.selected_machine = None;
                         let rx = hc::spawn_terminal_async(args.cfg.hc_path.clone(), args.cfg.core.clone(), args.cfg.socket.clone(), args.cfg.session.clone(), name.clone(), on.clone(), dir.clone(), Vec::new());
                         pending_spawns.push(PendingSpawn { placeholder, name: name.clone(), before, rx: Some(rx), what: "bookmark pane".into(), machine: on.clone(), started: std::time::Instant::now(), last_poll: std::time::Instant::now() });
@@ -17115,7 +17565,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     } else {
                         let idx = demo_new_terminal_in(&mut snap, dir.clone(), on.clone(), None, Some(id.name.clone()));
                         app.selected = idx;
-                        app.focus_pane = FocusPane::Pane;
+                        app.enter_type(&snap);
                         last_action = Some(format!("bookmark {}: new demo pane", id.label()));
                     }
                     refresh_output(&mut snap, app.selected);
@@ -18000,13 +18450,20 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 } else {
                     event::read().map_err(|e| e.to_string())?
                 };
-                // Any human key / click acknowledges CM⇅.
+                // Any human key / click acknowledges CM⇅
+                // and clears the first-run mode hint
+                // (refs #525; synthetic F13 does not).
                 match &ev {
                     Event::Key(k)
                         if k.kind
                             != crossterm::event::KeyEventKind::Release =>
                     {
-                        cm_acknowledge()
+                        cm_acknowledge();
+                        if !(k.code == KeyCode::F(13)
+                            && !pending_actions.is_empty())
+                        {
+                            app.first_run_hint = false;
+                        }
                     }
                     Event::Mouse(m)
                         if matches!(
@@ -18014,7 +18471,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             crossterm::event::MouseEventKind::Down(_)
                         ) =>
                     {
-                        cm_acknowledge()
+                        cm_acknowledge();
+                        app.first_run_hint = false;
+                    }
+                    Event::Paste(_) => {
+                        app.first_run_hint = false;
                     }
                     _ => {}
                 }
@@ -18033,7 +18494,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 config::essential_lock_action(c).is_some()
                             }) {
                                 app.locked = false;
-                                last_action = Some("unlocked".into());
+                                app.enter_type(&snap);
+                                last_action = Some("unlocked \u{b7} TYPE".into());
                                 watcher.set_data(herdr_data(&snap, &app, &args));
                             } else if let Some((handle, grid)) = &mut attach_state {
                                 grid.reset_scroll();
@@ -18156,6 +18618,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     .unwrap_or_default();
                                 last_action =
                                     Some(format!("space name kept: {kept}"));
+                                app.restore_rename_return(&snap);
                             } else if commit {
                                 let was_live = snap.live;
                                 last_action =
@@ -18163,7 +18626,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 if was_live {
                                     refresh_all!();
                                 }
-                                app.focus_pane = FocusPane::Pane;
+                                app.restore_rename_return(&snap);
                             }
                             watcher.set_data(herdr_data(&snap, &app, &args));
                             continue;
@@ -18435,7 +18898,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         if app.drag_pane.is_some() && key.code == KeyCode::Esc {
                             app.drag_pane = None;
                             app.drag_ghost = None;
-                            last_action = Some("drag cancelled".into());
+                            app.enter_command(&snap);
+                                    last_action = Some("drag cancelled".into());
                             continue;
                         }
                         // Pane picker modal (refs #497 slice 4).
@@ -18484,10 +18948,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     app.active_tab = idx.min(app.tabs.len().saturating_sub(1));
                                     let _ = app.close_tab(&snap);
                                     refresh_all!();
+                                    app.land_command(&snap);
                                     last_action = Some(format!("tab closed, {} killed, {} survive", dies.len(), survives.len()));
                                 }
                                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('n') | KeyCode::Char('q') => {
                                     app.close_warn = None;
+                                    app.enter_command(&snap);
                                     last_action = Some("close cancelled".into());
                                 }
                                 _ => {}
@@ -18502,6 +18968,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             match key.code {
                                 KeyCode::Esc | KeyCode::Char('q') => {
                                     app.name_picker = None;
+                                    app.rename_return = None;
+                                    app.mode_before_prefix = None;
+                                    app.enter_command(&snap);
                                     last_action =
                                         Some("name picker closed".into());
                                 }
@@ -18737,12 +19206,19 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     app.prefix_since = None;
                                     if key.code == KeyCode::Char('?') {
                                         app.help = None;
+                                        app.enter_command(&snap);
+                                        app.mode_before_prefix = None;
                                         last_action =
                                             Some("help closed".into());
                                     }
                                 } else if chord_for_key(&key).as_ref()
                                     == Some(&args.cfg.prefix)
                                 {
+                                    if app.mode_before_prefix.is_none() {
+                                        app.mode_before_prefix =
+                                            Some(app.mode(&snap));
+                                    }
+                                    app.enter_command(&snap);
                                     app.prefix_pending = true;
                                     app.prefix_since = Some(std::time::Instant::now());
                                 } else {
@@ -18752,6 +19228,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         | KeyCode::Char('q')
                                         | KeyCode::Char('?') => {
                                             app.help = None;
+                                            app.enter_command(&snap);
+                                            app.mode_before_prefix = None;
                                             last_action =
                                                 Some("help closed".into());
                                         }
@@ -18828,6 +19306,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         .or_else(|| mod_bindings.get(&chord).cloned());
                                     if action == Some(config::Action::DebugToggle) {
                                         app.debug.open = false;
+                                        app.enter_command(&snap);
+                                        app.mode_before_prefix = None;
                                         last_action =
                                             Some("debug overlay off".into());
                                     }
@@ -18835,6 +19315,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             } else if chord_for_key(&key).as_ref()
                                 == Some(&args.cfg.prefix)
                             {
+                                if app.mode_before_prefix.is_none() {
+                                    app.mode_before_prefix =
+                                        Some(app.mode(&snap));
+                                }
+                                app.enter_command(&snap);
                                 app.prefix_pending = true;
                                 app.prefix_since =
                                     Some(std::time::Instant::now());
@@ -18842,6 +19327,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 && key.modifiers.is_empty()
                             {
                                 app.debug.open = false;
+                                app.enter_command(&snap);
+                                app.mode_before_prefix = None;
                                 last_action =
                                     Some("debug overlay off".into());
                             }
@@ -19016,7 +19503,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 match resolve_key_dispatch(
                                     &chord,
                                     app.prefix_pending,
-                                    app.focused(),
+                                    app.typing(&snap),
                                     &args.cfg.prefix,
                                     has_prefix_bindings,
                                     lookup,
@@ -19031,6 +19518,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     KeyDispatch::Prefix => {
                                         consumed = true;
                                         selection = None;
+                                        if app.mode_before_prefix.is_none() {
+                                            app.mode_before_prefix =
+                                                Some(app.mode(&snap));
+                                        }
+                                        app.enter_command(&snap);
                                         app.prefix_pending = true;
                                         app.prefix_since = Some(std::time::Instant::now());
                                         last_action = Some(format!(
@@ -19040,12 +19532,16 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     }
                                     KeyDispatch::PrefixCancel => {
                                         consumed = true;
+                                        app.enter_command(&snap);
+                                        app.mode_before_prefix = None;
                                         app.prefix_pending = false;
                                         app.prefix_since = None;
                                         last_action = Some("prefix cancelled".into());
                                     }
                                     KeyDispatch::Consumed(pc) => {
                                         consumed = true;
+                                        app.enter_command(&snap);
+                                        app.mode_before_prefix = None;
                                         app.prefix_pending = false;
                                         app.prefix_since = None;
                                         last_action = Some(format!(
@@ -19066,7 +19562,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         // User bindings for other actions and
                         // the prefix table still win above.
                         let attach_focused =
-                            app.focused() && attach_state.is_some();
+                            app.typing(&snap) && attach_state.is_some();
                         if attach_focused
                             && matches!(
                                 action,
@@ -19098,7 +19594,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 let field_focused = layout.mod_shown()
                                     && app.focus_pane == FocusPane::Mod
                                     && watcher.node.focused_input_id().is_some();
-                                let draft_chord = ((app.focused()
+                                let draft_chord = ((app.typing(&snap)
                                     || field_focused)
                                     && chord.ctrl
                                     && !chord.alt
@@ -19134,7 +19630,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         && !chord.cmd
                                         && !chord.shift
                                         && chord.key == "j")
-                                    || (alt_page(&key) && app.focused());
+                                    || (alt_page(&key) && app.typing(&snap));
                                 if (chord.ctrl || chord.alt || chord.cmd)
                                     && !draft_chord
                                     && !exact_ctrl_c
@@ -19173,7 +19669,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         ));
                                         continue;
                                     }
-                                    None if app.focused() => {
+                                    None if app.typing(&snap) => {
                                         // No selection to copy:
                                         // Ctrl+C interrupts the
                                         // program — raw ETX when
@@ -19212,7 +19708,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         Some("selection cleared".into());
                                     continue;
                                 }
-                                if !app.focused()
+                                if !app.typing(&snap)
                                     && key.code == KeyCode::Char('y')
                                     && key.modifiers.is_empty()
                                     && selection.is_some_and(|sel| sel.is_drag())
@@ -19233,6 +19729,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         if let Some(action) = action {
                             consumed = true;
                             last_action = Some(action.name());
+                            let action_for_mode = action.clone();
                             match action {
                                 config::Action::Quit => quit = true,
                                 config::Action::Refresh => {
@@ -19310,7 +19807,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     if let Some(id) = switched {
                                         app.force_leave_pin_tab(&snap);
                                         app.zoom = None;
-                                        app.focus_pane = FocusPane::Pane;
+                                        app.land_command(&snap);
                                         refresh_output(&mut snap, app.selected);
                                         last_action = Some(format!(
                                             "space {}\u{b7}{}",
@@ -19319,10 +19816,27 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
-                                config::Action::Focus => {
-                                    if app.focus(snap.terminals.len()) {
-                                        watcher.set_data(herdr_data(&snap, &app, &args));
+                                config::Action::Focus
+                                | config::Action::ModeType => {
+                                    if app.enter_type(&snap) {
+                                        last_action = Some(format!(
+                                            "TYPE \u{b7} {}",
+                                            snap.terminals
+                                                .get(app.selected)
+                                                .map(|t| t.label.clone())
+                                                .unwrap_or_default()
+                                        ));
+                                    } else {
+                                        last_action = Some(
+                                            "TYPE: no pane to type in".into(),
+                                        );
                                     }
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                config::Action::ModeCommand => {
+                                    app.enter_command(&snap);
+                                    last_action = Some("COMMAND".into());
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::Unfocus => {
                                     let was_zoomed = app.zoom.is_some();
@@ -19448,24 +19962,34 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 config::Action::LockedToggle => {
                                     if app.locked {
                                         app.locked = false;
-                                                                                last_action = Some("unlocked".into());
-                                    } else if app.focused() {
+                                        app.enter_type(&snap);
+                                        last_action = Some("unlocked \u{b7} TYPE".into());
+                                    } else if app.focused()
+                                        && app.enter_type(&snap)
+                                    {
                                         app.locked = true;
-                                                                                last_action = Some(
+                                        last_action = Some(
                                             "locked \u{2014} Ctrl+g unlocks; keys reserved for program"
                                                 .into(),
                                         );
                                     } else {
                                         last_action = Some(
-                                            "locked only from Pane focus".into(),
+                                            "locked only from a pane".into(),
                                         );
                                     }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::SendPrefix => {
-                                    // Attached Pane converts this
+                                    // Attached TYPE converts this
                                     // to raw bytes above; here is
                                     // the fallback (demo/no attach).
+                                    // Restore pre-prefix TYPE: the
+                                    // user asked for a program key.
+                                    if app.mode_before_prefix
+                                        == Some(InputMode::Type)
+                                    {
+                                        app.enter_type(&snap);
+                                    }
                                     last_action = Some(format!(
                                         "{} reserved for program — not delivered without attach",
                                         args.cfg.prefix.describe()
@@ -20105,6 +20629,10 @@ report_issue_effects(&args, &snap),
                                     } else {
                                         last_action = Some("rename space: no space".into());
                                     }
+                                    if app.space_rename.is_none() {
+                                        app.rename_return = None;
+                                        app.mode_before_prefix = None;
+                                    }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::SpaceNew => {
@@ -20128,6 +20656,10 @@ report_issue_effects(&args, &snap),
                                     } else {
                                         app.start_focused_rename(&snap)
                                     });
+                                    if app.space_rename.is_none() {
+                                        app.rename_return = None;
+                                        app.mode_before_prefix = None;
+                                    }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::BookmarkToggle => {
@@ -20264,7 +20796,7 @@ report_issue_effects(&args, &snap),
                                             app.new_tab(&name, snap);
                                         }
                                         app.selected = idx;
-                                        app.focus_pane = FocusPane::Pane;
+                                        app.enter_type(snap);
                                         if let (Some(d), Some(prev)) =
                                             (dir, &prev_address)
                                         {
@@ -20301,7 +20833,7 @@ report_issue_effects(&args, &snap),
                                         // until a tree pane is
                                         // reselected.
                                         format!(
-                                            "{what}: {} (typing here{})",
+                                            "{what}: {} \u{b7} TYPE{}",
                                             snap.terminals[idx].label,
                                             if app.stack && dir.is_some() {
                                                 " \u{00b7} stacked"
@@ -20486,6 +21018,11 @@ report_issue_effects(&args, &snap),
                                         Some("disabled (your binding)".into());
                                 }
                                 config::Action::Draft(draft) => {
+                                    if !app.typing(&snap) {
+                                        last_action = Some(
+                                            "COMMAND: draft keys need TYPE (i type)".into(),
+                                        );
+                                    } else {
                                     // send: draft-editor mapping
                                     // until raw attach. Submit
                                     // reuses the Enter path by
@@ -20549,6 +21086,7 @@ report_issue_effects(&args, &snap),
                                                 }
                                             }
                                         }
+                                    }
                                     }
                                 }
                                 config::Action::Mod(name) => {
@@ -20736,6 +21274,7 @@ report_issue_effects(&args, &snap),
                                                 match found {
                                                     Some(sid) => {
                                                         if app.select_space(&snap, &sid).is_some() {
+                                                            app.land_command(&snap);
                                                             refresh_output(&mut snap, app.selected);
                                                             msg = Some(format!("space: {}", sid.label()));
                                                         } else {
@@ -20761,7 +21300,7 @@ report_issue_effects(&args, &snap),
                                                 match resolve_term(&snap, &id) {
                                                     Some(idx) => {
                                                         app.selected = idx;
-                                                        app.focus_pane = FocusPane::Pane;
+                                                        app.land_command(&snap);
                                                         refresh_output(&mut snap, app.selected);
                                                         msg = Some(format!("tab: {}", snap.terminals[idx].label));
                                                     }
@@ -20782,7 +21321,7 @@ report_issue_effects(&args, &snap),
                                                     Some(idx) => {
                                                         app.selected = idx;
                                                         app.force_leave_pin_tab(&snap);
-                                                        app.focus_pane = FocusPane::Pane;
+                                                        app.land_command(&snap);
                                                         refresh_output(&mut snap, app.selected);
                                                         msg = Some(format!(
                                                             "{}: {} (approx: focus, no peek overlay)",
@@ -21173,7 +21712,7 @@ report_issue_effects(&args, &snap),
                                                             }
                                                             if focus {
                                                                 app.selected = idx;
-                                                                app.focus_pane = FocusPane::Pane;
+                                                                app.enter_type(&snap);
                                                             }
                                                             refresh_output(&mut snap, app.selected);
                                                             refresh_split_output(&mut snap, &app);
@@ -21220,6 +21759,26 @@ report_issue_effects(&args, &snap),
                                         Some(format!("unsupported: {name}"));
                                 }
                             }
+                            // Modal landing (refs #525):
+                            // navigation/close/overlay/view
+                            // actions stay COMMAND; spawn,
+                            // picker, rename, TYPE routes
+                            // set their own landing.
+                            mode_after_action(
+                                &action_for_mode,
+                                &mut app,
+                                &snap,
+                            );
+                            if !matches!(
+                                action_for_mode,
+                                config::Action::SpaceNew
+                                    | config::Action::SpaceRename
+                                    | config::Action::NamePicker
+                            ) || app.space_rename.is_none()
+                                && app.name_picker.is_none()
+                            {
+                                app.mode_before_prefix = None;
+                            }
                         }
                         if quit {
                             break;
@@ -21237,7 +21796,7 @@ report_issue_effects(&args, &snap),
                             && !app.prefix_pending
                             && overlays.top_modal().is_none()
                             && !mod_input_focused;
-                        if builtin_alt_allowed && alt_page(&key) && app.focused() {
+                        if builtin_alt_allowed && alt_page(&key) && app.typing(&snap) {
                             // Alt+PgUp/PgDn removed as builtin:
                             // program's chord, no hint.
                             if attach_focused {
@@ -21283,13 +21842,21 @@ report_issue_effects(&args, &snap),
                                 watcher.set_data(herdr_data(&snap, &app, &args));
                                 last_action = Some(msg);
                             }
+                        } else if builtin_alt_allowed
+                            && key.code == KeyCode::Char('j')
+                            && key.modifiers == KeyModifiers::CONTROL
+                            && !app.typing(&snap)
+                        {
+                            last_action = Some(
+                                "COMMAND: nobody blocked \u{2014} i type".into(),
+                            );
                         } else if builtin_alt_allowed && alt_digit(&key).is_some()
                         {
                             let idx = alt_digit(&key).unwrap();
                             if tab_index_for_number(&app, idx)
                                 .is_some_and(|i| app.switch_tab(i, &snap))
                             {
-                                app.focus_pane = FocusPane::Pane;
+                                app.land_command(&snap);
                                 refresh_output(&mut snap, app.selected);
                                 watcher.set_data(herdr_data(&snap, &app, &args));
                                 last_action = Some(app.tab_label());
@@ -21304,10 +21871,11 @@ report_issue_effects(&args, &snap),
                             let idx = alt_shift_digit(&key).unwrap();
                             match app.switch_machine(&snap, idx) {
                                 Some(label) => {
+                                    app.enter_command(&snap);
                                     refresh_output(&mut snap, app.selected);
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                     last_action = Some(format!(
-                                        "machine {label} \u{2014} j/k panes \u{b7} Enter focus"
+                                        "machine {label} \u{2014} j/k panes \u{b7} Enter TYPE"
                                     ));
                                 }
                                 None => {
@@ -21376,7 +21944,7 @@ report_issue_effects(&args, &snap),
                                         .map(|c| chord_label(&c))
                                         .unwrap_or_default();
                                     last_action = Some(format!(
-                                        "{label}: {} (Pane focus sends it to the program)",
+                                        "{label}: {} \u{b7} COMMAND (i type sends it to the program)",
                                         alt_pass_reason(dir, &app, &snap)
                                     ));
                                 }
@@ -21399,8 +21967,8 @@ report_issue_effects(&args, &snap),
                             match key.code {
                                 KeyCode::Esc => {
                                     watcher.input(&id, "blur", "");
-                                    app.focus_pane = FocusPane::Pane;
-                                    last_action = Some("unfocus".into());
+                                    app.land_command(&snap);
+                                    last_action = Some("COMMAND".into());
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 KeyCode::Tab | KeyCode::BackTab => {
@@ -21457,7 +22025,6 @@ report_issue_effects(&args, &snap),
                                     | KeyCode::Char('k')
                                     | KeyCode::Up
                                     | KeyCode::Down
-                                    | KeyCode::Enter
                                     | KeyCode::Esc
                             )
                             && watcher.click(match key.code {
@@ -21506,7 +22073,7 @@ report_issue_effects(&args, &snap),
                                     handle.send(bytes);
                                 }
                             }
-                        } else if app.focused() {
+                        } else if app.typing(&snap) {
                             match key.code {
                                 // #163: Tab/Shift-Tab/Esc belong
                                 // to the program in Pane focus —
@@ -21626,6 +22193,7 @@ report_issue_effects(&args, &snap),
                                         args.cfg.sidebar_visible,
                                         layout.mod_shown(),
                                     );
+                                    app.enter_command(&snap);
                                     if was_zoomed && app.zoom.is_none() {
                                         last_action = Some(format!(
                                             "focus {} \u{00b7} zoom off",
@@ -21639,6 +22207,7 @@ report_issue_effects(&args, &snap),
                                 {
                                     let was_zoomed = app.zoom.is_some();
                                     app.unfocus_to(args.cfg.sidebar_visible, layout.mod_shown());
+                                    app.enter_command(&snap);
                                     last_action = Some(unfocus_feedback(
                                         was_zoomed,
                                         app.zoom.is_none(),
@@ -21655,6 +22224,7 @@ report_issue_effects(&args, &snap),
                                     } else {
                                         app.clear_sidebar_filter()
                                     };
+                                    app.enter_command(&snap);
                                     refresh_output(&mut snap, app.selected);
                                     last_action = Some(if cleared {
                                         format!(
@@ -21677,7 +22247,10 @@ report_issue_effects(&args, &snap),
                                         args.cfg.prefix.describe()
                                     ));
                                 }
-                                KeyCode::Char('r') => refresh_all!(),
+                                KeyCode::Char('r') => {
+                                    app.enter_command(&snap);
+                                    refresh_all!();
+                                }
                                 // #71/#349 machine selection: m
                                 // cycles machines (then none),
                                 // j/k move the machine while one
@@ -21689,6 +22262,7 @@ report_issue_effects(&args, &snap),
                                     // #110/#452: cycle spaces
                                     // within current machine.
                                     if let Some(id) = app.cycle_space(&snap, true) {
+                                        app.enter_command(&snap);
                                         refresh_output(&mut snap, app.selected);
                                         last_action = Some(format!(
                                             "space {} — {} terminal(s) shown",
@@ -21708,9 +22282,12 @@ report_issue_effects(&args, &snap),
                                         _ => 0,
                                     };
                                     last_action = Some(match app.switch_machine(&snap, next) {
-                                        Some(label) => format!(
-                                            "machine {label} \u{2014} j/k panes \u{b7} Enter focus \u{b7} m next machine"
-                                        ),
+                                        Some(label) => {
+                                            app.enter_command(&snap);
+                                            format!(
+                                                "machine {label} \u{2014} j/k panes \u{b7} Enter type \u{b7} m next machine"
+                                            )
+                                        }
                                         None => "no machines".into(),
                                     });
                                     refresh_output(&mut snap, app.selected);
@@ -21741,21 +22318,27 @@ report_issue_effects(&args, &snap),
                                         .or(Some(format!("copied machine id {key} (OSC 52)")));
                                     }
                                 }
-                                KeyCode::Char('i')
-                                    if app.selected_machine.is_some() =>
-                                {
-                                    // Short: status bar truncates;
-                                    // full reason is in the JS
-                                    // binding error (#71).
-                                    let _ = hc::UNVERIFIED_RPC_REASON;
-                                    last_action = Some(
-                                        if app.selected_machine_node(&snap).is_some_and(|n| n.local)
-                                        {
-                                            "invite: local machine — nothing to invite".into()
-                                        } else {
-                                            "invite: network.invite.create unverified — not sent (#71)".into()
-                                        },
-                                    );
+                                // Modal TYPE route (refs #525):
+                                // plain i in COMMAND types in
+                                // the selected pane. This
+                                // replaces the old machine-
+                                // invite hint key (unverified
+                                // RPC, no function lost).
+                                KeyCode::Char('i') => {
+                                    if app.enter_type(&snap) {
+                                        last_action = Some(format!(
+                                            "TYPE \u{b7} {}",
+                                            snap.terminals
+                                                .get(app.selected)
+                                                .map(|t| t.label.clone())
+                                                .unwrap_or_default()
+                                        ));
+                                    } else {
+                                        last_action = Some(
+                                            "TYPE: no pane to type in".into(),
+                                        );
+                                    }
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 // refs #311/#349: plain h/l fold /
                                 // unfold in Sidebar focus — the
@@ -21764,7 +22347,8 @@ report_issue_effects(&args, &snap),
                                 // terminal's space (free keys
                                 // there; prefix+h/l stays spatial
                                 // focus, Pane typing untouched).
-                                KeyCode::Char('h') if app.focus_pane == FocusPane::Sidebar => {
+                                KeyCode::Char('h') | KeyCode::Left
+                                    if app.focus_pane == FocusPane::Sidebar => {
                                     if app.selected_machine.is_some() {
                                         if let Some((label, count, _, changed)) =
                                             app.set_selected_machine_fold(&snap, true)
@@ -21798,7 +22382,8 @@ report_issue_effects(&args, &snap),
                                     }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
-                                KeyCode::Char('l') if app.focus_pane == FocusPane::Sidebar => {
+                                KeyCode::Char('l') | KeyCode::Right
+                                    if app.focus_pane == FocusPane::Sidebar => {
                                     if app.selected_machine.is_some() {
                                         if let Some((label, count, _, changed)) =
                                             app.set_selected_machine_fold(&snap, false)
@@ -21847,6 +22432,7 @@ report_issue_effects(&args, &snap),
                                         app.select_visible(&snap, true);
                                         refresh_output(&mut snap, app.selected);
                                     }
+                                    app.enter_command(&snap);
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 KeyCode::Up | KeyCode::Char('k') => {
@@ -21864,6 +22450,7 @@ report_issue_effects(&args, &snap),
                                         app.select_visible(&snap, false);
                                         refresh_output(&mut snap, app.selected);
                                     }
+                                    app.enter_command(&snap);
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 KeyCode::Enter
@@ -21872,10 +22459,10 @@ report_issue_effects(&args, &snap),
                                 {
                                     app.machine_switch = None;
                                     app.selected_machine = None;
-                                    app.focus_pane = FocusPane::Pane;
+                                    app.enter_type(&snap);
                                     refresh_output(&mut snap, app.selected);
                                     last_action = Some(format!(
-                                        "focus {}",
+                                        "TYPE \u{b7} {}",
                                         snap.terminals.get(app.selected)
                                             .map(|t| t.label.clone()).unwrap_or_default()
                                     ));
@@ -21917,7 +22504,7 @@ report_issue_effects(&args, &snap),
                                             let placeholder = entry.address.clone();
                                             snap.terminals.push(entry);
                                             app.selected = snap.terminals.len() - 1;
-                                            app.focus_pane = FocusPane::Pane;
+                                            app.enter_type(&snap);
                                             app.selected_machine = None;
                                             let rx = hc::spawn_terminal_async(
                                                 args.cfg.hc_path.clone(),
@@ -21975,13 +22562,25 @@ report_issue_effects(&args, &snap),
                                     }
                                 }
                                 KeyCode::Enter => {
-                                    // Explicit sidebar pick:
-                                    // leave an unavailable pin
+                                    // COMMAND Enter = TYPE
+                                    // (refs #525); explicit pick
+                                    // leaves an unavailable pin
                                     // for this pane (refs #402).
                                     app.force_leave_pin_tab(&snap);
-                                    if app.focus(snap.terminals.len()) {
-                                        watcher.set_data(herdr_data(&snap, &app, &args));
+                                    if app.enter_type(&snap) {
+                                        last_action = Some(format!(
+                                            "TYPE \u{b7} {}",
+                                            snap.terminals
+                                                .get(app.selected)
+                                                .map(|t| t.label.clone())
+                                                .unwrap_or_default()
+                                        ));
+                                    } else {
+                                        last_action = Some(
+                                            "TYPE: no pane to type in".into(),
+                                        );
                                     }
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 // Keyboard resize fallback:
                                 // [ ] sidebar, { } mod dock.
@@ -21991,11 +22590,13 @@ report_issue_effects(&args, &snap),
                                         .map(|b| b.area.width)
                                         .unwrap_or(100);
                                     let delta: i32 = if key.code == KeyCode::Char(']') { 2 } else { -2 };
+                                    app.enter_command(&snap);
                                     layout.sidebar_width =
                                         step_sidebar_width(layout.sidebar_width, delta, frame_w);
                                     persist_layout!(format!("sidebar {}", layout.sidebar_width));
                                 }
                                 KeyCode::Char('{') | KeyCode::Char('}') => {
+                                    app.enter_command(&snap);
                                     if layout.mod_shown()
                                         && layout.mod_dock != ModDock::Main
                                     {
@@ -22012,7 +22613,11 @@ report_issue_effects(&args, &snap),
                                         ));
                                     }
                                 }
-                                _ => {}
+                                _ => {
+                                    last_action = Some(
+                                        unknown_command_hint(&key, &args.cfg),
+                                    );
+                                }
                             }
                         }
                         if quit {
@@ -22041,7 +22646,7 @@ report_issue_effects(&args, &snap),
                         if was_live {
                             refresh_all!();
                         }
-                        app.focus_pane = FocusPane::Pane;
+                        app.restore_rename_return(&snap);
                         watcher.set_data(herdr_data(&snap, &app, &args));
                     }
                     // Sharing dialog mouse (refs #472):
@@ -22080,6 +22685,7 @@ report_issue_effects(&args, &snap),
                                 && mouse.row < rect.y + rect.height;
                             if !inside {
                                 app.sharing.dialog = None;
+                                app.enter_command(&snap);
                                 last_action =
                                     Some("share dialog closed".into());
                             } else {
@@ -22208,6 +22814,7 @@ report_issue_effects(&args, &snap),
                                 }
                                 if cancel {
                                     app.picker = None;
+                                    app.enter_command(&snap);
                                     last_action =
                                         Some("mod picker cancelled".into());
                                 } else if choose_none {
@@ -22249,6 +22856,8 @@ report_issue_effects(&args, &snap),
                         match mouse.kind {
                             MouseEventKind::Down(MouseButton::Left) => {
                                 app.help = None;
+                                app.enter_command(&snap);
+                                app.mode_before_prefix = None;
                                 last_action = Some("help closed".into());
                             }
                             MouseEventKind::ScrollDown => {
@@ -22288,6 +22897,9 @@ report_issue_effects(&args, &snap),
                                     }
                                     None => {
                                         app.name_picker = None;
+                                        app.rename_return = None;
+                                        app.mode_before_prefix = None;
+                                        app.enter_command(&snap);
                                         last_action =
                                             Some("name picker closed".into());
                                     }
@@ -22340,6 +22952,7 @@ report_issue_effects(&args, &snap),
                                         if enabled {
                                             chrome_execute!(kind);
                                         } else {
+                                            app.enter_command(&snap);
                                             last_action = Some(format!(
                                                 "{label}: {hint}"
                                             ));
@@ -22347,6 +22960,7 @@ report_issue_effects(&args, &snap),
                                     }
                                     None => {
                                         app.menu = None;
+                                        app.enter_command(&snap);
                                         last_action =
                                             Some("menu closed".into());
                                     }
@@ -22395,6 +23009,8 @@ report_issue_effects(&args, &snap),
                                 && mouse.row < rect.y + rect.height;
                             if !inside {
                                 app.debug.open = false;
+                                app.enter_command(&snap);
+                                app.mode_before_prefix = None;
                                 last_action =
                                     Some("debug overlay off".into());
                             }
@@ -22552,7 +23168,7 @@ report_issue_effects(&args, &snap),
                                 {
                                     app.selected = i;
                                     app.sidebar_scroll = None;
-                                    app.focus_pane = FocusPane::Pane;
+                                    app.land_command(&snap);
                                     refresh_output(&mut snap, app.selected);
                                     watcher.set_data(herdr_data(
                                         &snap, &app, &args,
@@ -22655,6 +23271,8 @@ report_issue_effects(&args, &snap),
                             // #192: press inside an overlay (or
                             // dismissing a dialog/popup beside
                             // it) never reaches the panes.
+                            // Outside the pane = COMMAND.
+                            app.enter_command(&snap);
                             selection = None;
                             persist_kept!();
                         }
@@ -22705,6 +23323,7 @@ report_issue_effects(&args, &snap),
                                 resize_hit(&geo, &args.cfg, mouse.column, mouse.row)
                             } {
                                 Some(kind) => {
+                                    app.enter_command(&snap);
                                     resize_drag = Some(start_resize_drag(&geo, kind, mouse.column, mouse.row));
                                     selection = None;
                                 }
@@ -22727,7 +23346,7 @@ report_issue_effects(&args, &snap),
                                             app.selected = idx;
                                             app.force_leave_pin_tab(&snap);
                                             app.sidebar_scroll = None;
-                                            app.focus_pane = FocusPane::Pane;
+                                            app.land_command(&snap);
                                             refresh_output(&mut snap, app.selected);
                                             last_action = Some(format!(
                                                 "needs you: {}",
@@ -22751,8 +23370,9 @@ report_issue_effects(&args, &snap),
                                             args.cfg.sidebar_visible,
                                             layout.mod_shown(),
                                         );
+                                        app.enter_command(&snap);
                                         last_action = Some(format!(
-                                            "focus {} (click status bar cycles)",
+                                            "COMMAND \u{b7} {} (click status bar cycles)",
                                             app.focus_pane.label()
                                         ));
                                         watcher.set_data(herdr_data(&snap, &app, &args));
@@ -22775,6 +23395,8 @@ report_issue_effects(&args, &snap),
                                         // Click a tab (#97): switch,
                                         // keeping each tab's own
                                         // terminal/input/split.
+                                        // Navigation = COMMAND.
+                                        app.land_command(&snap);
                                         refresh_output(&mut snap, app.selected);
                                         refresh_split_output(&mut snap, &app);
                                         last_action = Some(app.tab_label());
@@ -22783,7 +23405,11 @@ report_issue_effects(&args, &snap),
                                         == Some(ratatui_shell::PTY_PANE_ACTION)
                                         && !snap.terminals.is_empty()
                                     {
-                                        app.focus_pane = FocusPane::Pane;
+                                        if shift_press {
+                                            app.focus_pane = FocusPane::Pane;
+                                        } else {
+                                            app.enter_type(&snap);
+                                        }
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                     } else if let Some(i) = split_click_index(
                                         &geo, &args.cfg, &app, &snap,
@@ -22796,7 +23422,11 @@ report_issue_effects(&args, &snap),
                                         let was_stack = stack_active(&app, &snap);
                                         app.selected = i;
                                         app.sidebar_scroll = None;
-                                        app.focus_pane = FocusPane::Pane;
+                                        if shift_press {
+                                            app.focus_pane = FocusPane::Pane;
+                                        } else {
+                                            app.enter_type(&snap);
+                                        }
                                         if was_stack {
                                             if let Some(indices) =
                                                 stack_indices(&app, &snap)
@@ -22806,7 +23436,7 @@ report_issue_effects(&args, &snap),
                                                     .position(|x| *x == i)
                                                 {
                                                     last_action = Some(format!(
-                                                        "stack {}/{} \u{2014} {} (typing here)",
+                                                        "stack {}/{} \u{2014} {} \u{b7} TYPE",
                                                         pos + 1,
                                                         indices.len(),
                                                         snap.terminals[i].address
@@ -22828,7 +23458,28 @@ report_issue_effects(&args, &snap),
                                         ),
                                         sidebar_title_rows(&app),
                                     ) {
-                                        app.focus_pane = pane;
+                                        // Double-click space
+                                        // rename returns to
+                                        // pre-click mode.
+                                        let rename_maybe = matches!(
+                                            hit,
+                                            Some(SidebarHit::Space(_))
+                                        );
+                                        if rename_maybe {
+                                            app.capture_rename_return(&snap);
+                                        }
+                                        match pane {
+                                            FocusPane::Pane if !shift_press => {
+                                                app.enter_type(&snap);
+                                            }
+                                            FocusPane::Pane => {
+                                                app.focus_pane = pane;
+                                            }
+                                            _ => {
+                                                app.focus_pane = pane;
+                                                app.enter_command(&snap);
+                                            }
+                                        }
                                         if let Some(hit) = hit {
                                             let picked = matches!(
                                                 hit,
@@ -22840,6 +23491,9 @@ report_issue_effects(&args, &snap),
                                             }
                                             let (msg, refresh) =
                                                 sidebar_click(&mut app, &snap, &args.cfg, hit);
+                                            if rename_maybe && app.space_rename.is_none() {
+                                                app.rename_return = None;
+                                            }
                                             spawn_bookmark!();
                                             if picked {
                                                 app.force_leave_pin_tab(&snap);
@@ -22958,6 +23612,7 @@ report_issue_effects(&args, &snap),
                                 } else {
                                     last_action = Some(action.clone());
                                 }
+                                app.enter_command(&snap);
                                 match action.as_str() {
                                     "quit" => break,
                                     // Close button: quit the
@@ -23032,6 +23687,7 @@ report_issue_effects(&args, &snap),
                                 let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
                                 let zone = drag_zone(&geo, mouse.column, mouse.row);
                                 if zone == "outside" {
+                                    app.enter_command(&snap);
                                     last_action = Some("drag cancelled".into());
                                 } else if zone == "tab" {
                                     // Move to tab under cursor.
@@ -23046,10 +23702,12 @@ report_issue_effects(&args, &snap),
                                                 last_action = Some(app.activate_pane_picker(&snap, sel));
                                             }
                                         } else {
+                                            app.enter_command(&snap);
                                             last_action = Some("drag cancelled \u{2014} same tab".into());
                                         }
                                     } else {
-                                        last_action = Some("drag cancelled".into());
+                                        app.enter_command(&snap);
+                                    last_action = Some("drag cancelled".into());
                                     }
                                 } else {
                                     let target = split_click_index(&geo, &args.cfg, &app, &snap, mouse.column, mouse.row)
@@ -23119,7 +23777,11 @@ report_issue_effects(&args, &snap),
                                         == Some(ratatui_shell::PTY_PANE_ACTION)
                                         && !snap.terminals.is_empty()
                                     {
-                                        app.focus_pane = FocusPane::Pane;
+                                        if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+                                            app.focus_pane = FocusPane::Pane;
+                                        } else {
+                                            app.enter_type(&snap);
+                                        }
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                     } else if let Some(i) = split_click_index(
                                         &geo, &args.cfg, &app, &snap,
@@ -23135,7 +23797,11 @@ report_issue_effects(&args, &snap),
                                         if !stack_active(&app, &snap) {
                                             app.selected = i;
                                             app.sidebar_scroll = None;
-                                            app.focus_pane = FocusPane::Pane;
+                                            if mouse.modifiers.contains(KeyModifiers::SHIFT) {
+                                                app.focus_pane = FocusPane::Pane;
+                                            } else {
+                                                app.enter_type(&snap);
+                                            }
                                             refresh_output(&mut snap, app.selected);
                                             watcher.set_data(herdr_data(&snap, &app, &args));
                                         }
@@ -23164,7 +23830,20 @@ report_issue_effects(&args, &snap),
                                             && sel.anchor.1
                                                 < geo.sidebar.y + geo.sidebar.height)
                                     }) {
-                                        app.focus_pane = pane;
+                                        match pane {
+                                            FocusPane::Pane
+                                                if !mouse.modifiers.contains(KeyModifiers::SHIFT) =>
+                                            {
+                                                app.enter_type(&snap);
+                                            }
+                                            FocusPane::Pane => {
+                                                app.focus_pane = pane;
+                                            }
+                                            _ => {
+                                                app.focus_pane = pane;
+                                                app.enter_command(&snap);
+                                            }
+                                        }
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                     }
                                     if let Some(action) =
@@ -23188,10 +23867,12 @@ report_issue_effects(&args, &snap),
                                             // owns typing until
                                             // Esc / click elsewhere.
                                             app.focus_pane = FocusPane::Mod;
+                                            app.enter_command(&snap);
                                             last_action = None;
                                             watcher.input(&id, "focus", "");
                                             watcher.set_data(herdr_data(&snap, &app, &args));
                                         } else {
+                                        app.enter_command(&snap);
                                         last_action = Some(action.clone());
                                         match action.as_str() {
                                             "quit" => break,
@@ -23354,6 +24035,29 @@ report_issue_effects(&args, &snap),
                         );
                     }
                     Event::Paste(_) if app.help.is_some() || app.picker.is_some() || app.menu.is_some() || app.debug.open || app.locked || (overlays.top_modal().is_some() && overlays.top_input().is_none()) => {}
+                    Event::Paste(text) if app.space_rename.is_some() => {
+                        // Paste into rename field: one line,
+                        // never the pane.
+                        let clean: String = text
+                            .chars()
+                            .filter(|c| !c.is_control())
+                            .collect();
+                        if let Some(r) = &mut app.space_rename {
+                            if r.selected_all {
+                                r.text.clear();
+                                r.cursor = 0;
+                                r.selected_all = false;
+                            }
+                            let room = 64usize.saturating_sub(r.text.chars().count());
+                            let insert: String = clean.chars().take(room).collect();
+                            let mut chars: Vec<char> = r.text.chars().collect();
+                            for (i, c) in insert.chars().enumerate() {
+                                chars.insert(r.cursor + i, c);
+                            }
+                            r.cursor += insert.chars().count();
+                            r.text = chars.into_iter().collect();
+                        }
+                    }
                     Event::Paste(text) => {
                         // Bracketed paste (#84): text, never
                         // keys — no submit/focus/selection
@@ -23408,7 +24112,7 @@ report_issue_effects(&args, &snap),
                             // feedback would truncate the
                             // Esc/Enter hint mid-phrase.
                             last_action = msg;
-                        } else if app.focused() && attach_state.is_some() {
+                        } else if app.typing(&snap) && attach_state.is_some() {
                             // Attached: paste is program input,
                             // bracketed when it asked (#287).
                             let n = text.chars().count();
@@ -23420,7 +24124,7 @@ report_issue_effects(&args, &snap),
                                 ));
                             }
                             last_action = Some(format!("pasted {n} chars"));
-                        } else if app.focused() {
+                        } else if app.typing(&snap) {
                             let (n, truncated) = app.paste(&text);
                             last_action = Some(if truncated {
                                 format!("pasted {n} chars (truncated)")
@@ -23429,7 +24133,7 @@ report_issue_effects(&args, &snap),
                             });
                         } else {
                             last_action = Some(
-                                "paste ignored (focus the terminal pane first)".into(),
+                                "COMMAND: paste not sent \u{2014} i type first".into(),
                             );
                         }
                     }
@@ -24617,7 +25321,7 @@ mod tests {
         // demo source stays (reason) without events: demo.
         assert!(!status.contains("reload:0") && !status.contains('\u{21bb}'),
                 "ascii reload 0 hidden: {status}");
-        assert!(status.contains("demo data (--demo)")
+        assert!(status.contains("demo data")
                     && !status.contains("events: demo"),
                 "demo reason kept, events restatement dropped: {status}");
     }
@@ -25208,7 +25912,7 @@ mod tests {
             "{help}"
         );
         assert!(
-            help.contains("stack: new pane here; off: new tab"),
+            help.contains("new pane/tab lands TYPE / close lands COMMAND"),
             "{help}"
         );
 
@@ -25256,7 +25960,7 @@ mod tests {
             all.contains("\u{25b8}") && all.contains("\u{25be}"),
             "title markers:\n{all}"
         );
-        assert!(all.contains("Stack t2"), "stack pill:\n{all}");
+        assert!(all.contains("COMMAND \u{b7}"), "stack pill:\n{all}");
         assert!(all.contains("\u{25a4}"), "stack header icon:\n{all}");
         let bottom = &rows[rows.len() - 2];
         assert!(
@@ -25647,39 +26351,33 @@ mod tests {
 
     #[test]
     fn pill_names_target_and_zoom_focus_never_invisible() {
-        // Every pill state names the selected terminal.
-        for label in ["Pane", "Sidebar", "Mod", "Overlay", "Locked", "Prefix\u{2026}", "Zoom"] {
-            assert_eq!(mode_pill(label, Some("t2")), format!("{label} t2"));
-        }
-        assert_eq!(mode_pill("Sidebar", None), "Sidebar");
-        // Pane pill: 1-cell host dot only, no host name.
+        // Modal pill (refs #525): mode + focused thing,
+        // exact first-run hint, fit at 60 cols.
+        assert_eq!(mode_pill(InputMode::Type, "build"), "TYPE \u{b7} build");
+        assert_eq!(
+            mode_pill(InputMode::Command, "sidebar"),
+            "COMMAND \u{b7} sidebar"
+        );
+        assert_eq!(
+            mode_pill(InputMode::Command, "i or click pane to type"),
+            "COMMAND \u{b7} i or click pane to type"
+        );
         let demo = hc::demo_snapshot("demo");
-        assert_eq!(
-            pane_pill_label(&demo, 0, false, config::IconSet::Unicode),
-            "\u{25cf}"
-        );
-        assert_eq!(
-            pane_pill_label(&demo, 0, false, config::IconSet::Ascii),
-            "*"
-        );
-        assert_eq!(
-            pane_pill_label(&demo, 0, true, config::IconSet::Unicode),
-            "unavailable"
-        );
-        // 60-col budget: longest narrow pill + hints + count
-        // still fit the 56-cell segment budget whole.
+        assert!(!pane_thing_label(&demo, 0, false, 100).is_empty());
+        assert_eq!(pane_thing_label(&demo, 0, true, 100), "unavailable");
+        // 60-col budget: pill + hints + count fit whole.
         let segs = fit_status_segments(
             status_line_segments(
-                mode_pill("Sidebar", Some("t1")),
-                " Tab Pane\u{00b7}j/k\u{00b7}^B?".into(),
+                mode_pill(InputMode::Command, "sidebar"),
+                " i type\u{b7}j/k\u{b7}^B?".into(),
                 "\u{2502}3 terms".into(),
                 "\u{2502} detail".into(),
                 None,
                 false,
             ),
-            56,
+            52,
         );
-        assert_eq!(segs[0].0, "Sidebar t1");
+        assert_eq!(segs[0].0, "COMMAND \u{b7} sidebar");
         assert!(segs.iter().any(|(t, _)| t.contains("3 terms")), "{segs:?}");
         // Zoom Pane + prefix+Tab cycle: focus lands on the
         // (previously invisible) Sidebar and zoom exits.
@@ -25731,6 +26429,104 @@ mod tests {
         assert!(!app.focus(3));
         assert_eq!(app.zoom, Some(FocusPane::Pane));
     }
+    #[test]
+    fn modal_slice1_state_help_and_hint_525() {
+        let snap = hc::demo_snapshot("demo");
+        assert!(snap.terminals.len() >= 2, "demo panes");
+        // Start COMMAND + first-run hint; start_mode type
+        // and locked are the escape hatches.
+        let mut app = App::default();
+        app.start_focus_pref(
+            true,
+            snap.terminals.len(),
+            config::StartFocus::Pane,
+            false,
+            true,
+            config::StartMode::Command,
+            Some(snap.terminals[0].address.clone()),
+        );
+        assert_eq!(app.focus_pane, FocusPane::Pane);
+        assert_eq!(app.mode(&snap), InputMode::Command);
+        assert!(!app.typing(&snap));
+        assert!(app.first_run_hint);
+        let mut app = App::default();
+        app.start_focus_pref(
+            true,
+            snap.terminals.len(),
+            config::StartFocus::Pane,
+            false,
+            true,
+            config::StartMode::Type,
+            Some(snap.terminals[0].address.clone()),
+        );
+        assert!(app.typing(&snap) && !app.first_run_hint);
+        // Per-pane memory: TYPE pane 0, COMMAND pane 1;
+        // sidebar excursion keeps pane memory, navigation
+        // landing overrides to COMMAND.
+        let mut app = App::default();
+        app.selected = 0;
+        assert!(app.enter_type(&snap));
+        app.focus_pane = FocusPane::Sidebar;
+        assert_eq!(app.mode(&snap), InputMode::Command);
+        app.focus_pane = FocusPane::Pane;
+        assert!(app.typing(&snap), "pane remembers TYPE");
+        app.selected = 1;
+        assert_eq!(app.mode(&snap), InputMode::Command);
+        app.land_command(&snap);
+        app.selected = 0;
+        app.land_command(&snap);
+        assert_eq!(app.mode(&snap), InputMode::Command);
+        // Rename return: previous TYPE restored.
+        assert!(app.enter_type(&snap));
+        app.mode_before_prefix = Some(InputMode::Type);
+        app.enter_command(&snap);
+        app.capture_rename_return(&snap);
+        app.focus_pane = FocusPane::Sidebar;
+        app.restore_rename_return(&snap);
+        assert!(app.typing(&snap));
+        // Unknown COMMAND hint names TYPE route + help.
+        let key = crossterm::event::KeyEvent::new(
+            KeyCode::Char('x'),
+            KeyModifiers::NONE,
+        );
+        let hint = unknown_command_hint(&key, &config::Config::default());
+        assert!(hint.contains("COMMAND") && hint.contains("i type"), "{hint}");
+        // Help/which-key/menu teach slice 1; prefix bound
+        // mode actions appear in which-key.
+        let cfg = config::Config::default();
+        let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
+        for needle in [
+            "Mode / move (COMMAND)",
+            "TYPE: type in selected pane",
+            "click inside TYPE",
+            "unknown key",
+            "never sent to pane",
+            "TYPE (program keys)",
+            "prefix/click out",
+        ] {
+            assert!(help.contains(needle), "help missing {needle}:\n{help}");
+        }
+        let layout = LayoutState::from_cfg(&cfg);
+        let items = menu_items(&cfg, &app, &snap, &layout);
+        assert!(items.iter().any(|(l, _, k, e)| {
+            l == "TYPE in pane" && *k == ChromeKind::ModeType && *e
+        }));
+        assert!(items.iter().any(|(l, _, k, e)| {
+            l == "COMMAND" && *k == ChromeKind::ModeCommand && *e
+        }));
+        // mode_after_action: navigation/close COMMAND,
+        // spawn/rename keep handler landing.
+        let mut app = App::default();
+        assert!(app.enter_type(&snap));
+        mode_after_action(&config::Action::SelectNext, &mut app, &snap);
+        assert_eq!(app.mode(&snap), InputMode::Command);
+        assert!(app.enter_type(&snap));
+        mode_after_action(&config::Action::NewTab, &mut app, &snap);
+        assert!(app.typing(&snap), "spawn landing kept");
+        mode_after_action(&config::Action::CloseTab, &mut app, &snap);
+        assert_eq!(app.mode(&snap), InputMode::Command);
+    }
+
     #[test]
     fn which_key_delay_entries_and_fit() {
         let cfg = config::Config::default();
@@ -25820,7 +26616,7 @@ mod tests {
         // Help states the tree model too.
         let cfg = config::Config::default();
         let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
-        assert!(help.contains("split beside/below \u{b7} tree, no limit"), "{help}");
+        assert!(help.contains("split beside/below lands TYPE \u{b7} tree, no limit"), "{help}");
         assert!(!help.contains("2 panes max"), "{help}");
     }
     #[test]
@@ -28035,6 +28831,7 @@ mod tests {
                     app,
                     &cfg,
                     prompt,
+                    true,
                 );
             })
             .unwrap();
@@ -28080,6 +28877,7 @@ mod tests {
                         &app,
                         &cfg,
                         prompt,
+                        focused,
                     );
                 })
                 .unwrap();
@@ -28819,7 +29617,7 @@ mod tests {
         });
         let lines = help_lines(&cfg, &std::collections::BTreeMap::new());
         let text = lines.join("\n");
-        assert!(text.contains("Prefix: Ctrl+B, then"), "{text}");
+        assert!(text.contains("Prefix: Ctrl+B COMMAND, then"), "{text}");
         assert!(text.contains("this help (toggle)"), "{text}");
         assert!(text.contains("alt-j"), "{text}");
         assert!(text.contains("select_next"), "{text}");
@@ -28852,7 +29650,7 @@ mod tests {
         cfg.prefix = alt.clone();
         cfg.hotkeys_enabled = false;
         let off = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
-        assert!(off.contains("Prefix: Ctrl+A, then (optional keys off"), "{off}");
+        assert!(off.contains("Prefix: Ctrl+A COMMAND, then (optional keys off"), "{off}");
         assert!(off.contains("disabled (hotkeys: false; essential keys still work)"), "{off}");
         // Essential rows never claim disabled (#163 PR2).
         assert!(off.contains("quit"), "{off}");
@@ -28889,7 +29687,7 @@ mod tests {
             .join("\n");
         assert!(frame.contains("keyboard shortcuts"), "{frame}");
         assert!(frame.contains("Esc/q/? close"), "{frame}");
-        assert!(frame.contains("Move / focus"), "{frame}");
+        assert!(frame.contains("Mode / move (COMMAND)"), "{frame}");
         // Status hint names the configured prefix too.
         assert!(frame.contains("^B? help") || frame.contains("keyboard"), "{frame}");
     }
@@ -28990,18 +29788,17 @@ mod tests {
         assert!(docked.contains(" inner "), "inner pane title:\n{docked}");
         assert!(docked.lines().nth(1).unwrap().contains("mod:"), "dock header row 1:\n{docked}");
         assert!(!text.contains("││"), "no double verticals:\n{text}");
-        assert!(lines[29].starts_with("Sidebar"), "status bar: {}", lines[29]);
+        assert!(lines[29].starts_with("COMMAND \u{b7} sidebar"), "status bar: {}", lines[29]);
         assert!(lines[29].contains("j/k"), "{}", lines[29]); // short hints at 100 with chrome icons (#301)
         assert!(lines[29].contains("│3 terms"), "{}", lines[29]);
-        // Focused: pill flips to host dot only;
+        // Pane COMMAND: pill names mode + pane;
         // the input line itself is the last row inside the
         // output pane (#58), not in the status bar.
         let app = App { selected: 0, focus_pane: FocusPane::Pane, input: "ls".into(), input_cursor: 2, split: None, ..Default::default() };
         let text = draw_text(&cfg, &app);
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines[29].starts_with("\u{25cf} "), "{text}");
-        // #90: demo PANE hints say echo/not sent, not send.
-        assert!(lines[29].contains("Enter echo (demo)"), "{}", lines[29]); // short form at 100 with chrome icons (#301)
+        assert!(lines[29].starts_with("COMMAND \u{b7} "), "{text}");
+        assert!(lines[29].contains("i or click pane to type"), "{}", lines[29]);
         assert!(!lines[29].contains("$ ls"), "input not in status bar: {}", lines[29]);
         // #195 default: no mod strip/pane; the terminal pane
         // starts at the top border row and takes the full
@@ -29034,7 +29831,7 @@ mod tests {
             ..config::Config::default()
         };
         let text = draw_text(&cfg, &App::default());
-        assert!(!text.contains("╭ main ╮") && !text.contains("Sidebar  Tab"), "{text}");
+        assert!(!text.contains("╭ main ╮") && !text.contains("COMMAND \u{b7} sidebar"), "{text}");
         // #314: no outer corner at the far-left edge.
         // No tab bar: pane header stays, sidebar tree
         // still starts at the top (refs #487).
@@ -29047,7 +29844,7 @@ mod tests {
         };
         let text = draw_text(&cfg, &App::default());
         assert!(
-            text.contains("Sidebar") && !text.contains("machines"),
+            text.contains("COMMAND \u{b7} sidebar") && !text.contains("machines"),
             "{text}"
         );
         assert!(!text.contains('┬') && !text.contains('├'), "{text}");
@@ -29151,7 +29948,7 @@ mod tests {
         let snap = hc::demo_snapshot("test");
         let mut app = App::default();
         app.select_next(snap.terminals.len());
-        app.focus(snap.terminals.len());
+        assert!(app.enter_type(&snap));
         let args = Args { demo: true, cfg: config::Config::default(), ..Args::default() };
         let data = herdr_data(&snap, &app, &args);
         assert!(data.report_url.starts_with("https://github.com/"), "{}", data.report_url);
@@ -29166,7 +29963,7 @@ mod tests {
         assert!(data
             .help_sections
             .iter()
-            .any(|s| s.title == "Prefix: Ctrl+B, then"));
+            .any(|s| s.title == "Prefix: Ctrl+B COMMAND, then"));
     }
 
     #[test]
@@ -29183,7 +29980,7 @@ mod tests {
         assert_eq!(data.prefix_label, "Ctrl+A");
         let titles: Vec<&str> =
             data.help_sections.iter().map(|s| s.title.as_str()).collect();
-        assert!(titles.contains(&"Prefix: Ctrl+A, then"), "{titles:?}");
+        assert!(titles.contains(&"Prefix: Ctrl+A COMMAND, then"), "{titles:?}");
         assert!(
             !titles.iter().any(|t| t.contains("Ctrl+B")),
             "{titles:?}"
@@ -29258,7 +30055,8 @@ mod tests {
         // the terminal (no mod pane to click).
         let layout = LayoutState { sidebar_width: 28, mod_dock: ModDock::Hidden, mod_size: 0, mod_name: None };
         let geo = pane_geometry(frame, &cfg, &layout);
-        // Terminal row click selects + focuses terminal pane (#68).
+        // Terminal row click selects in Sidebar COMMAND
+        // (refs #525; i/Enter/click pane enters TYPE).
         let rows = [
             SidebarRow::Terminal(0),
             SidebarRow::Terminal(1),
@@ -29268,9 +30066,9 @@ mod tests {
         ];
         // Tree starts at the sidebar top (refs #487).
         assert_eq!(pane_at(&geo, &cfg, 5, geo.sidebar.y, &rows, 0),
-                   Some((FocusPane::Pane, Some(SidebarHit::Terminal(0)))));
+                   Some((FocusPane::Sidebar, Some(SidebarHit::Terminal(0)))));
         assert_eq!(pane_at(&geo, &cfg, 5, geo.sidebar.y + 2, &rows, 0),
-                   Some((FocusPane::Pane, Some(SidebarHit::Terminal(2)))));
+                   Some((FocusPane::Sidebar, Some(SidebarHit::Terminal(2)))));
         // #71: machine row click selects the machine, sidebar focus.
         assert_eq!(
             pane_at(&geo, &cfg, 5, geo.sidebar.y + 3, &rows, 0),
@@ -29558,6 +30356,7 @@ mod tests {
                     app,
                     &cfg,
                     prompt,
+                    true,
                 );
             })
             .unwrap();
@@ -29914,7 +30713,7 @@ mod tests {
         assert!(frame.contains("Installed"), "{frame}");
         assert!(frame.contains("herdr ●"), "current marked: {frame}");
         assert!(frame.contains("Shift+S default"), "{frame}");
-        assert!(frame.contains("Overlay"), "status pill: {frame}");
+        assert!(frame.contains("COMMAND \u{b7} picker"), "status pill: {frame}");
     }
 
 
@@ -29960,7 +30759,7 @@ mod tests {
         // mod dock); only the nothing-to-close hint changes.
         assert_eq!(
             close_nothing_hint(true, "Ctrl+B"),
-            "last tab · x won't close mod — Ctrl+B m → None closes it"
+            "last tab · x won't close mod — Ctrl+B m → None"
         );
         assert_eq!(
             close_nothing_hint(false, "Ctrl+B"),
@@ -29969,7 +30768,7 @@ mod tests {
         // Configured prefix is named, never hard-coded Ctrl+B.
         assert_eq!(
             close_nothing_hint(true, "Ctrl+A"),
-            "last tab · x won't close mod — Ctrl+A m → None closes it"
+            "last tab · x won't close mod — Ctrl+A m → None"
         );
         // Feedback segment order: detail (last action first)
         // right after the mode pill; idle order unchanged.
@@ -30602,7 +31401,7 @@ mod tests {
             assert!(!all.contains("○ shell idle"), "{width} sidebar:\n{all}");
             // Status: pill + short hints + count fit whole.
             let status = lines.last().unwrap();
-            assert!(status.starts_with("Sidebar t1"), "{width}: {status}");
+            assert!(status.starts_with("COMMAND \u{b7} sidebar"), "{width}: {status}");
             // Status chrome icons (#301) before CM slot.
             assert!(status.contains(" \u{2261}   \u{25c0}  CM"),
                 "{width} status touch icons: {status}");
@@ -30809,12 +31608,14 @@ mod tests {
         apply_direction_action(&config::Action::StackPrev, &mut app, &snap);
         assert_eq!(app.selected, 1, "prev wraps back");
         app.stack = false;
+        assert!(app.enter_type(&snap));
         assert_eq!(alt_direction_outcome(AltDir::StackNext, &app, &snap), AltOutcome::PassToProgram);
         app.focus_pane = FocusPane::Sidebar;
         assert_eq!(alt_direction_outcome(AltDir::StackNext, &app, &snap), AltOutcome::NothingToSwitch);
         app.focus_pane = FocusPane::Pane;
         app.stack = true;
         app.split = None;
+        assert!(app.enter_type(&snap));
         assert_eq!(alt_direction_outcome(AltDir::StackNext, &app, &snap), AltOutcome::PassToProgram, "1 pane");
         app.split = Some(PaneTree::pair("t1", SplitDir::Vertical, "t2"));
         app.zoom = Some(FocusPane::Pane);
@@ -30824,6 +31625,7 @@ mod tests {
         // Tabs: pins -> other -> main -> pins, remembered
         // pane, focus lands in pane; 1 tab passes through.
         let mut app = App { selected: 0, focus_pane: FocusPane::Pane, ..Default::default() };
+        assert!(app.enter_type(&snap));
         assert_eq!(alt_direction_outcome(AltDir::TabNext, &app, &snap), AltOutcome::PassToProgram, "1 tab");
         app.new_tab("work", &snap);
         app.selected = 2;
@@ -30891,7 +31693,8 @@ mod tests {
             terminals: vec![snap.terminals[0].clone(), snap.terminals[2].clone()],
             ..snap.clone()
         };
-        let app = App { selected: 0, focus_pane: FocusPane::Pane, ..Default::default() };
+        let mut app = App { selected: 0, focus_pane: FocusPane::Pane, ..Default::default() };
+        assert!(app.enter_type(&one_each));
         assert_eq!(alt_direction_outcome(AltDir::SpaceNext, &app, &one_each), AltOutcome::PassToProgram, "1 space in machine");
         assert_eq!(alt_direction_outcome(AltDir::MachineNext, &app, &one_each), AltOutcome::Switch, "2 machines");
         let one = hc::Snapshot {

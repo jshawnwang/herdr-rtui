@@ -200,6 +200,16 @@ pub enum Action {
     FocusRight,
     /// Toggle locked (essential Ctrl+g, both ways).
     LockedToggle,
+    /// Modal TYPE (refs #525 slice 1): focus the selected
+    /// pane and give plain keys to its program. Bindable
+    /// as `mode_type`; plain `i`/Enter/click-in are the
+    /// built-in COMMAND routes.
+    ModeType,
+    /// Modal COMMAND (refs #525 slice 1): plain keys drive
+    /// rtui, never the pane program. Bindable as
+    /// `mode_command`; the prefix and click-out are the
+    /// built-in routes.
+    ModeCommand,
     /// Literal prefix to the Pane (`prefix+prefix`): raw
     /// bytes when attached, honest no-delivery in fallback.
     SendPrefix,
@@ -458,6 +468,8 @@ impl Action {
             Action::FocusUp => "focus_up".into(),
             Action::FocusRight => "focus_right".into(),
             Action::LockedToggle => "locked_toggle".into(),
+            Action::ModeType => "mode_type".into(),
+            Action::ModeCommand => "mode_command".into(),
             Action::SendPrefix => "send_prefix".into(),
             Action::ToggleSidebar => "toggle_sidebar".into(),
             Action::Help => "help".into(),
@@ -538,6 +550,8 @@ pub fn action_for_command(cmd: &str) -> Action {
         "focus_up" | "pane.focus_up" => Action::FocusUp,
         "focus_right" | "pane.focus_right" => Action::FocusRight,
         "locked_toggle" | "locked.toggle" => Action::LockedToggle,
+        "mode_type" | "mode.type" => Action::ModeType,
+        "mode_command" | "mode.command" => Action::ModeCommand,
         "send_prefix" | "prefix.send" => Action::SendPrefix,
         "toggle_sidebar" | "sidebar.toggle" => Action::ToggleSidebar,
         "help" => Action::Help,
@@ -1147,6 +1161,17 @@ pub enum StartFocus {
     #[default]
     Pane,
     Sidebar,
+}
+
+/// Settings `start_mode` (refs #525 slice 1): modal start
+/// mode. Default COMMAND (first-run hint names the TYPE
+/// routes); `type` is the escape hatch for the pre-modal
+/// start. `start_locked` still wins (locked TYPE variant).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StartMode {
+    #[default]
+    Command,
+    Type,
 }
 
 /// Cell palette resolved from theme + colors overrides.
@@ -1775,6 +1800,8 @@ pub struct Config {
     pub start_focus: StartFocus,
     /// Settings `start_locked`: start locked in Pane focus.
     pub start_locked: bool,
+    /// Settings `start_mode`: command (default) or type.
+    pub start_mode: StartMode,
     /// Mod hotkeys disabled by config (`hotkeys: false` or
     /// `hotkeys: {"disable": [...]}` / remap entries).
     pub hotkeys_enabled: bool,
@@ -1854,6 +1881,7 @@ impl Default for Config {
             base_appearance: None,
             start_focus: StartFocus::Pane,
             start_locked: false,
+            start_mode: StartMode::Command,
             hotkeys_enabled: true,
             hotkey_remap: BTreeMap::new(),
             mods: Vec::new(),
@@ -1988,7 +2016,7 @@ const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
     "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "paint_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
-    "layout_version", "start_focus", "start_locked", "overlay_windows", "pinned_tabs", "layout_tabs", "folded_spaces", "space_names", "bookmarks",
+    "layout_version", "start_focus", "start_locked", "start_mode", "overlay_windows", "pinned_tabs", "layout_tabs", "folded_spaces", "space_names", "bookmarks",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
 const RECOGNIZED_KEYS: &[&str] = &[
@@ -3945,6 +3973,18 @@ impl Config {
                 }
             }
         }
+        if let Some(v) = settings.get("start_mode") {
+            match v.as_str() {
+                Some("command") => self.start_mode = StartMode::Command,
+                Some("type") => self.start_mode = StartMode::Type,
+                _ => {
+                    self.start_mode = StartMode::Command;
+                    self.report.errors.push(format!(
+                        "start_mode {v} must be \"command\" or \"type\"; falling back to command"
+                    ));
+                }
+            }
+        }
         match settings.get("hotkeys") {
             Some(Value::Bool(b)) => self.hotkeys_enabled = *b,
             Some(Value::Object(map)) => {
@@ -4526,7 +4566,7 @@ impl Config {
         let _ = writeln!(out, "  [Locked]");
         let _ = writeln!(
             out,
-            "    ctrl+g -> locked_toggle (core, essential; only chord intercepted while locked)"
+            "    ctrl+g -> locked_toggle (core, essential; only chord intercepted while locked)\n    i / enter (COMMAND) -> mode_type (core; click pane too)\n    prefix / click outside pane -> mode_command (core; mode_type/mode_command bindable in keys.json)"
         );
         if !self.report.bindings_ignored.is_empty() {
             let _ = writeln!(out, "  [Ignored / unknown / unsupported]");
@@ -4555,13 +4595,17 @@ impl Config {
         );
         let _ = writeln!(
             out,
-            "config: prefix {} start_focus {} start_locked {} layout {}",
+            "config: prefix {} start_focus {} start_locked {} start_mode {} layout {}",
             self.prefix.describe(),
             match self.start_focus {
                 StartFocus::Pane => "pane",
                 StartFocus::Sidebar => "sidebar",
             },
             self.start_locked,
+            match self.start_mode {
+                StartMode::Command => "command",
+                StartMode::Type => "type",
+            },
             self.layout_name.as_deref().unwrap_or("-")
         );
         let _ = writeln!(out, 
@@ -5016,6 +5060,16 @@ mod tests {
         assert_eq!(Action::DebugToggle.name(), "debug_overlay");
         assert_eq!(action_for_command("debug_overlay"), Action::DebugToggle);
         assert_eq!(action_for_command("debug.toggle"), Action::DebugToggle);
+        // Modal actions (refs #525): bindable names +
+        // aliases; space_new meaning unchanged.
+        assert_eq!(Action::ModeType.name(), "mode_type");
+        assert_eq!(Action::ModeCommand.name(), "mode_command");
+        assert_eq!(action_for_command("mode_type"), Action::ModeType);
+        assert_eq!(action_for_command("mode.type"), Action::ModeType);
+        assert_eq!(action_for_command("mode_command"), Action::ModeCommand);
+        assert_eq!(action_for_command("mode.command"), Action::ModeCommand);
+        assert_eq!(action_for_command("space_new"), Action::SpaceNew);
+        assert_eq!(Config::default().start_mode, StartMode::Command);
         // Remap away + disable.
         let mut remap = std::collections::BTreeMap::new();
         remap.insert("prefix+shift+d".to_string(), "refresh".to_string());

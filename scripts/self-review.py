@@ -359,7 +359,9 @@ def check_frame_nonsense(snap, label):
     # Truncation: text jammed against a border with no space/ellipsis
     # means a word was cut mid-way, e.g. "working (│", "blocked (d│".
     cut = []
-    for i, line in enumerate(lines):
+    # Last line is the status bar: \u2502 is its segment
+    # separator (pill/hints/count/detail), not a border cut.
+    for i, line in enumerate(lines[:-1]):
         for m in re.finditer(r"[A-Za-z0-9(][│┤╮╯]", line):
             cut.append(f"L{i + 1}: ...{line[max(0, m.start() - 18):m.end()]}")
     if cut:
@@ -625,7 +627,7 @@ MOD_MARKERS = {
     "example-badge": ["badge — status-bar icon", "badge: ○", "[ Cycle badge ]", "○  ≡   ◀  CM"],
     "example-progress": ["progress", "0%", "[ Pause ]", "[ Reset ]"],
     "example-flowchart": ["[ Prompt", "Blocked?", "release pipeline"],
-    "example-help": ["Move / focus", "Prefix: Ctrl+B, then", "this help (toggle)"],
+    "example-help": ["Mode / move (COMMAND)", "Prefix: Ctrl+B COMMAND, then", "this help (toggle)"],
     "example-imports": ["helper.js", "t3 shell"],
     "example-json": ["JSON mod", "t1 working", "t2 blocked"],
     "example-layout": ["left (w1)", "middle (w3)", "right (w1)"],

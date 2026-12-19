@@ -104,7 +104,7 @@ defaults. Herdr-app home is import-only, except its settings
 + `mod.json`.
 
 Applied settings keys: `theme`, `appearance`, `colors`, `layout`,
-`mod`, `session`, `socket`, `sidebar_width`, `prefix`, `hotkeys`, `start_focus`, `start_locked`,
+`mod`, `session`, `socket`, `sidebar_width`, `prefix`, `hotkeys`, `start_focus`, `start_locked`, `start_mode`,
 `padding` (`0` default tight|`1`|`2` horizontal cells inside pane
 borders, CLI `--padding`), `border_style` (`rounded` default|`plain`|`heavy`|`double`|`none`,
 Zellij-style pane borders; CLI `--border-style`; invalid values
@@ -122,7 +122,7 @@ in --check since #195, never reinterpreted), `layout_version`
 junctions (`├┤┬┴┼`) when gap/padding are 0.
 Config style follows herdr-app: snake_case settings keys, colors
 token map, scoped keys.json, themes/layouts/mods dirs; `layout`,
-`mod`, `session`, `socket`, `sidebar_width`, `prefix`, `hotkeys`, `start_focus`, `start_locked`,
+`mod`, `session`, `socket`, `sidebar_width`, `prefix`, `hotkeys`, `start_focus`, `start_locked`, `start_mode`,
 `border_style`, `padding`, `show_tab_bar`, `show_status_bar` are rtui extensions in the same format.
 Recognized herdr-app keys with no cell equivalent (font, sounds, zoom,
 telemetry, …) and unknown keys are reported by `--check`, not applied
@@ -254,9 +254,14 @@ rtui; see `docs/compat-test-report.md`.
 
 `pty_pane()` = selected terminal output (read polling ~1 s, last 100
 lines); `pty_pane("t1")`, `pty_pane({terminal, scroll})` pin/scroll.
-Keys: `j`/`k`/arrows select, `Enter` focus, typing + `Enter` submits a
-whole line via `terminal.send` (paste+Enter, may wait seconds, refuses
-blocked programs), `prefix+Esc` unfocus (Pane Esc is the program's, never quits), `prefix+m` mod picker (bundled+installed, filter, Enter opens docked by place/size, None/re-select closes, Shift+S set default), `prefix+L` (`prefix+shift+l`) cycle layout (bundled presets + rtui-home layouts, referenced mod docked by place — presets place:main fill main; session-only; `prefix+l` focus-right, plain Ctrl+L is the program's), `r` refresh, `Ctrl+B q` (`prefix+q`) quits; plain `q` does not.
+Keys: modal input (refs #525 slice 1) — start COMMAND
+(pill `COMMAND · i or click pane to type`), `i`/`Enter`/click inside
+pane = TYPE (plain typing unchanged to program), prefix/click outside
+= COMMAND, navigation/close COMMAND, spawn/picker TYPE, rename returns
+previous mode, unknown COMMAND key hints/no leak, pill always
+`TYPE · <thing>`/`COMMAND · <thing>`, `mode_type`/`mode_command`
+bindable, `"start_mode": "type"` escape hatch. `j`/`k`/arrows select
+in COMMAND, `prefix+Esc` unfocus COMMAND (TYPE Esc is program's), `prefix+m` mod picker (bundled+installed, filter, Enter opens docked by place/size, None/re-select closes, Shift+S set default), `prefix+L` (`prefix+shift+l`) cycle layout (bundled presets + rtui-home layouts, referenced mod docked by place — presets place:main fill main; session-only; `prefix+l` focus-right, plain Ctrl+L is the program's), `r` refresh, `Ctrl+B q` (`prefix+q`) quits; plain `q` does not.
 No raw keystrokes; no attach/VT streaming yet. Live sidebar updates
 via `events.subscribe` when connected; demo never subscribes.
 
