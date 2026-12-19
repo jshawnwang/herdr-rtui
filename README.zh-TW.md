@@ -57,9 +57,8 @@ not supported；不會有東西被默默丟棄）。除了 UI／渲染層之外�
 Pane 裡的 kitty 圖片，同一 dev build 在 Rio fork 裡、真實
 herdr-core。status bar 已裁切。
 
-看它實際運行：[asciinema 上的 herdr-rtui --demo](https://asciinema.org/a/CNOACekh3KRor9i0)
-（錄製於 2026-12-11；若尚未綁定帳號，請透過 asciinema 帳號連結
-認領／保存，否則可能過期）
+看它實際運行：[asciinema 上的 herdr-rtui](https://asciinema.org/a/jU0Owq3fmGNrTTSh)
+（2026-12-19 對真實 hc-live dev build 錄製，PR #510）。
 
 **文件：** [使用者指南](docs/user-guide.md)（安裝、設定、按鍵、
 mods、疑難排解）·
