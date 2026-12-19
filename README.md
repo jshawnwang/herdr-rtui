@@ -60,9 +60,8 @@ cropped. Not demo data.
 Kitty picture in a pane, same dev build in the Rio fork, real
 herdr-core. Status bar cropped.
 
-Watch it run: [herdr-rtui --demo on asciinema](https://asciinema.org/a/CNOACekh3KRor9i0)
-(recorded 2026-12-11; claim/preserve via the asciinema account link
-if it is still unlinked, otherwise it may expire)
+Watch it run: [herdr-rtui on asciinema](https://asciinema.org/a/jU0Owq3fmGNrTTSh)
+(recorded 2026-12-19 against a real hc-live dev build, PR #510).
 
 **Documentation:** [user guide](docs/user-guide.md) (install, config,
 keys, mods, troubleshooting) ·
