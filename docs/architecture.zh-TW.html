@@ -54,8 +54,8 @@ footer{color:var(--muted);margin-top:3rem;font-size:.9rem}
  desktop     thin layer,      unkernel,
              same binary      same binary</pre>
 <p>到處同一個 binary：桌面 TUI、Android 薄層包著它、網頁 try 在 unkernel 裡跑它。Mods 是 vendored herdr-shell 上的 QuickJS；adapter 把 shell snapshot 轉成 ratatui cells，不支援的 surface 是大聲的 error。</p>
-<h2 id="stack">技術架構：Riora TUI</h2>
-<p><strong>Riora TUI</strong>（ree-OH-rah — Rio + Ratatui 的聲音）是整個公開 stack 的名字：三層架構，每一層是 fork 或 client，各有自己的工作。標籤說明什麼已出貨、什麼還在規劃。</p>
+<h2 id="stack">技術架構：公開的 stack</h2>
+<p>三層公開的架構，每一層是 fork 或 client，各有自己的工作。標籤說明什麼已出貨、什麼還在規劃。</p>
 <pre>Rio fork（terminal）
   無 GPU 的 CPU rendering
   kitty / sixel / iTerm2 圖片
