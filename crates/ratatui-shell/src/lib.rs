@@ -5,9 +5,10 @@
 //! builder names herdr-app mods already use (`v_flex`, `h_flex`, `div`,
 //! `text`, `button`, `list`, `table`), plus `pty_pane` for a
 //! terminal-output pane and `canvas` (an rtui extension, not a
-//! GPUI API: a serializable shape list rasterized with Ratatui's
-//! Canvas widget in braille; route B will auto-route GPUI
-//! `PathBuilder`/`paint_path` onto this backend). The gpui-shell
+//! GPUI API: a serializable shape list the host rasterizes as
+//! kitty pixels when the outer terminal supports them, braille
+//! otherwise, refs #513; GPUI `PathBuilder`/`paint_path`
+//! auto-route onto this same node). The gpui-shell
 //! compatibility layer in
 //! `loader` runs herdr-app-style fluent mods (`View` subclass,
 //! `.child()` chains, pixel styles) in cells: pixel-ish values
@@ -258,6 +259,38 @@ impl UiNode {
         })
     }
 
+    /// Raster identity for a `canvas` node allocated
+    /// `cols`x`rows` cells at `cell_px`, or None when not a
+    /// canvas / empty / over the kitty caps (braille then).
+    pub fn canvas_key(&self, cols: u16, rows: u16, cell_px: (u16, u16)) -> Option<CanvasKey> {
+        if self.kind != "canvas"
+            || self.shapes.is_empty()
+            || cols == 0
+            || rows == 0
+            || cols > MAX_CANVAS_KITTY_COLS
+            || rows > MAX_CANVAS_KITTY_ROWS
+        {
+            return None;
+        }
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        // Shapes + node colors are the picture; title/height
+        // are layout, already in cols/rows.
+        serde_json::to_string(&self.shapes)
+            .unwrap_or_default()
+            .hash(&mut h);
+        self.fg.hash(&mut h);
+        self.bg.hash(&mut h);
+        Some(CanvasKey {
+            hash: h.finish(),
+            cols,
+            rows,
+            cell_w: cell_px.0.max(1),
+            cell_h: cell_px.1.max(1),
+        })
+    }
+
     /// Fallback glyph for an image node (◆ svg / ▦ image,
     /// ASCII escape hatch under `icons: ascii`).
     pub fn image_glyph(&self, ascii: bool) -> &'static str {
@@ -354,6 +387,26 @@ pub struct ImageKey {
     pub rows: u16,
     pub fg: Option<String>,
 }
+
+/// Identity of one rasterized `canvas` node (refs #513):
+/// shape-list hash + reserved cells + probed cell px. The
+/// host uploads kitty pixels under this key; a tick that
+/// changes the shapes is a new key, a static canvas reuses
+/// its upload. Braille is the fallback whenever no upload
+/// matches the allocated rect exactly.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CanvasKey {
+    pub hash: u64,
+    pub cols: u16,
+    pub rows: u16,
+    pub cell_w: u16,
+    pub cell_h: u16,
+}
+
+/// Canvas kitty caps (refs #513): space is expensive and a
+/// per-tick PNG upload must stay bounded. Over cap = braille.
+pub const MAX_CANVAS_KITTY_COLS: u16 = 80;
+pub const MAX_CANVAS_KITTY_ROWS: u16 = 40;
 
 /// Resolve an authored asset path against the mod root
 /// (refs #465, upstream rule): relative names only, `..` and

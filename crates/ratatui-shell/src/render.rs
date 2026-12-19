@@ -1081,11 +1081,19 @@ fn paint_hovers(frame: &mut Frame, mut paints: Vec<HoverPaint>) {
     }
 }
 
-/// Host lookup: outer kitty image id for an svg/image node,
-/// or None for glyph fallback (refs #465). The host rasterizes
-/// and uploads before draw; render only paints placeholder
-/// cells (fg = id) inside the reserved rect.
-pub type ImageLookup<'a> = &'a dyn Fn(&UiNode, Option<u16>) -> Option<u32>;
+/// Host lookup: outer kitty image id for an svg/image node
+/// (refs #465) or a `canvas` node allocated `cells` (refs
+/// #513), or None for glyph/braille fallback. The host
+/// rasterizes and uploads before draw; render only paints
+/// placeholder cells (fg = id) inside the reserved rect.
+/// `cap` is the button 1-row cap (image only); `cells` is
+/// the allocated canvas rect (0,0 for image nodes); `path`
+/// is the node's structural child-index path in its tree
+/// (canvas rect identity across frames, refs #513 — a
+/// skipped/zero-area sibling must not shift another
+/// canvas's recorded rect).
+pub type ImageLookup<'a> =
+    &'a dyn Fn(&UiNode, Option<u16>, (u16, u16), &[usize]) -> Option<u32>;
 
 pub fn render(frame: &mut Frame, area: Rect, node: &UiNode) {
     render_with_hitboxes(frame, area, node, &mut Vec::new());
@@ -1109,7 +1117,7 @@ pub fn render_styled(
     hitboxes: &mut Vec<Hitbox>,
     pane: &PaneStyle,
 ) {
-    render_styled_with_images(frame, area, node, hitboxes, pane, &|_, _| None);
+    render_styled_with_images(frame, area, node, hitboxes, pane, &|_, _, _, _| None);
 }
 
 /// [`render_styled`] with live mod images (refs #465).
@@ -1123,7 +1131,7 @@ pub fn render_styled_with_images(
     images: ImageLookup,
 ) {
     let mut paints = Vec::new();
-    render_node(frame, area, node, hitboxes, pane, Flush::default(), area, Borders::NONE, 0, 1.0, &mut paints, images);
+    render_node(frame, area, node, hitboxes, pane, Flush::default(), area, Borders::NONE, 0, 1.0, &mut paints, images, &[]);
     merge_border_junctions(frame.buffer_mut(), area);
     paint_hovers(frame, paints);
 }
@@ -1167,7 +1175,7 @@ pub fn render_styled_in_frame_with_images(
     };
     let outer_missing = (Borders::LEFT | Borders::RIGHT) - frame_borders;
     let mut paints = Vec::new();
-    render_node(frame, inner, node, hitboxes, pane, flush, frame_area, outer_missing, 0, 1.0, &mut paints, images);
+    render_node(frame, inner, node, hitboxes, pane, flush, frame_area, outer_missing, 0, 1.0, &mut paints, images, &[]);
     merge_border_junctions(frame.buffer_mut(), frame_area);
     paint_hovers(frame, paints);
 }
@@ -1187,7 +1195,7 @@ pub fn render_styled_in_frame_edges(
     pane: &PaneStyle,
     frame_borders: Borders,
 ) {
-    render_styled_in_frame_with_images(frame, inner, frame_area, node, hitboxes, pane, frame_borders, &|_, _| None);
+    render_styled_in_frame_with_images(frame, inner, frame_area, node, hitboxes, pane, frame_borders, &|_, _, _, _| None);
 }
 
 /// Border sides for a bordered node at `rect`: all sides,
@@ -1255,8 +1263,9 @@ fn paint_image(
     style: Style,
     images: ImageLookup,
     max_rows: Option<u16>,
+    path: &[usize],
 ) -> Rect {
-    if let Some(id) = images(node, max_rows) {
+    if let Some(id) = images(node, max_rows, (0, 0), path) {
         let (cols, rows) = node.image_cells_capped(pane.cell_px, max_rows);
         let reserved = Rect {
             x: area.x,
@@ -1267,24 +1276,30 @@ fn paint_image(
         if reserved.width == 0 || reserved.height == 0 {
             return reserved;
         }
-        let fg = Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8);
-        let buf = frame.buffer_mut();
-        for row in 0..reserved.height {
-            for col in 0..reserved.width {
-                let cell = &mut buf[(reserved.x + col, reserved.y + row)];
-                let mut sym = String::from("\u{10eeee}");
-                sym.push(DIACRITICS[row as usize]);
-                sym.push(DIACRITICS[col as usize]);
-                cell.set_symbol(&sym);
-                cell.set_fg(fg);
-                if let Some(bg) = style.bg {
-                    cell.set_bg(bg);
-                }
-            }
-        }
+        paint_placeholders(frame, reserved, id, style);
         return reserved;
     }
     paint_image_fallback(frame, area, node, pane, style, max_rows)
+}
+
+/// Paint kitty placeholder cells (fg = outer id, row/col
+/// diacritics) over `reserved` (refs #465/#513).
+fn paint_placeholders(frame: &mut Frame, reserved: Rect, id: u32, style: Style) {
+    let fg = Color::Rgb((id >> 16) as u8, (id >> 8) as u8, id as u8);
+    let buf = frame.buffer_mut();
+    for row in 0..reserved.height {
+        for col in 0..reserved.width {
+            let cell = &mut buf[(reserved.x + col, reserved.y + row)];
+            let mut sym = String::from("\u{10eeee}");
+            sym.push(DIACRITICS[row as usize]);
+            sym.push(DIACRITICS[col as usize]);
+            cell.set_symbol(&sym);
+            cell.set_fg(fg);
+            if let Some(bg) = style.bg {
+                cell.set_bg(bg);
+            }
+        }
+    }
 }
 
 fn paint_image_fallback(
@@ -1347,6 +1362,7 @@ fn render_node(
     opacity: f32,
     paints: &mut Vec<HoverPaint>,
     images: ImageLookup,
+    path: &[usize],
 ) {
     let opacity = (opacity * node.opacity.unwrap_or(1.0)).clamp(0.0, 1.0);
     if let Some((px, py)) = pane.pointer {
@@ -1380,8 +1396,8 @@ fn render_node(
         return;
     }
     match node.kind.as_str() {
-        "v_flex" => flex(frame, area, node, Direction::Vertical, hitboxes, pane, flush, limit, outer_missing, depth, opacity, paints, images),
-        "h_flex" => flex(frame, area, node, Direction::Horizontal, hitboxes, pane, flush, limit, outer_missing, depth, opacity, paints, images),
+        "v_flex" => flex(frame, area, node, Direction::Vertical, hitboxes, pane, flush, limit, outer_missing, depth, opacity, paints, images, path),
+        "h_flex" => flex(frame, area, node, Direction::Horizontal, hitboxes, pane, flush, limit, outer_missing, depth, opacity, paints, images, path),
         "div" => {
             let (inner, child_flush) = if node.title.is_some() || node.padding > 0 {
                 let bordered = is_bordered(node, pane);
@@ -1424,7 +1440,7 @@ fn render_node(
                 }
                 (area, flush)
             };
-            flex(frame, inner, node, Direction::Vertical, hitboxes, pane, child_flush, limit, outer_missing, depth, opacity, paints, images);
+            flex(frame, inner, node, Direction::Vertical, hitboxes, pane, child_flush, limit, outer_missing, depth, opacity, paints, images, path);
         }
         "text" | "paragraph" => {
             frame.render_widget(
@@ -1438,7 +1454,7 @@ fn render_node(
             // Reserved rect + glyph fallback (refs #465); the
             // host paints real pixels over this rect when the
             // outer terminal supports kitty graphics.
-            paint_image(frame, area, node, pane, node_style_opacity(node, opacity), images, None);
+            paint_image(frame, area, node, pane, node_style_opacity(node, opacity), images, None, path);
         }
         "button" => {
             let style = node_style_opacity(node, opacity).add_modifier(Modifier::BOLD);
@@ -1493,7 +1509,7 @@ fn render_node(
                         width: right.saturating_sub(x),
                         height: rows,
                     };
-                    let reserved = paint_image(frame, sub, part, pane, style, images, Some(1));
+                    let reserved = paint_image(frame, sub, part, pane, style, images, Some(1), path);
                     x = x.saturating_add(reserved.width.max(1)).min(right);
                 } else {
                     let t = part.text.clone().unwrap_or_default();
@@ -1601,10 +1617,13 @@ fn render_node(
         "input" => render_input(frame, area, node, hitboxes, pane),
         "textarea" => render_textarea(frame, area, node, hitboxes, pane),
         "canvas" => {
-            // Braille shape list (see CanvasShape): captured
+            // Shape list (see CanvasShape): captured
             // PathBuilder paths (#172) and the canvas() builder
-            // (#173). Optional title = bordered pane.
-            match &node.title {
+            // (#173). Kitty pixels when the host uploaded this
+            // exact rect (refs #513), braille otherwise — same
+            // allocated cells either way, no layout jump.
+            // Optional title = bordered pane.
+            let inner = match &node.title {
                 Some(t) => {
                     let rect = if is_bordered(node, pane) { expand_flush(area, flush, limit) } else { area };
                     let block = pane.block_edges(t, node.focused, node_borders(rect, limit, outer_missing));
@@ -1613,9 +1632,20 @@ fn render_node(
                     if is_bordered(node, pane) {
                         apply_rounded(frame, rect, node_borders(rect, limit, outer_missing), node, pane);
                     }
-                    render_canvas(frame, inner, node);
+                    inner
                 }
-                None => render_canvas(frame, area, node),
+                None => area,
+            };
+            match images(node, None, (inner.width, inner.height), path) {
+                Some(id) if inner.width > 0 && inner.height > 0 => {
+                    paint_placeholders(
+                        frame,
+                        inner,
+                        id,
+                        node_style_opacity(node, opacity),
+                    );
+                }
+                _ => render_canvas(frame, inner, node),
             }
         }
         other => {
@@ -1786,6 +1816,7 @@ fn flex(
     opacity: f32,
     paints: &mut Vec<HoverPaint>,
     images: ImageLookup,
+    path: &[usize],
 ) {
     if node.children.is_empty() {
         if let Some(t) = &node.text {
@@ -1895,7 +1926,9 @@ fn flex(
         }
         chunk.width = chunk.width.min(area.x + area.width - chunk.x);
         chunk.height = chunk.height.min(area.y + area.height - chunk.y);
-        render_node(frame, chunk, child, hitboxes, pane, child_flush, limit, outer_missing, depth + 1, opacity, paints, images);
+        let mut child_path = path.to_vec();
+        child_path.push(i);
+        render_node(frame, chunk, child, hitboxes, pane, child_flush, limit, outer_missing, depth + 1, opacity, paints, images, &child_path);
     }
 }
 
@@ -2468,6 +2501,39 @@ mod tests {
 
 
     #[test]
+    fn canvas_kitty_placeholder_when_host_uploaded_else_braille() {
+        // #513: host lookup hit for the allocated rect paints
+        // kitty placeholders over exactly those cells; a miss
+        // (no kitty / rect changed) keeps the braille canvas.
+        let tree = v_flex(vec![
+            canvas(vec![CanvasShape::circle(0.5, 0.5, 0.45).fg("#39ff14")]).height(5),
+            text("after"),
+        ]);
+        let mut term = Terminal::new(TestBackend::new(20, 8)).unwrap();
+        let lookup = |node: &UiNode, _: Option<u16>, cells: (u16, u16), path: &[usize]| {
+            assert_eq!(path, &[0], "structural canvas path");
+            assert_eq!(node.kind, "canvas");
+            assert_eq!(cells, (20, 5), "allocated canvas rect");
+            Some(0x112233u32)
+        };
+        term.draw(|f| {
+            let area = f.area();
+            render_styled_with_images(f, area, &tree, &mut Vec::new(), &PaneStyle::default(), &lookup);
+        }).unwrap();
+        let buf = term.backend().buffer();
+        assert!(buf[(0, 0)].symbol().starts_with('\u{10eeee}'));
+        assert_eq!(buf[(0, 0)].fg, Color::Rgb(0x11, 0x22, 0x33));
+        assert!(buf[(19, 4)].symbol().starts_with('\u{10eeee}'), "full rect");
+        assert!(braille_cells(&term).is_empty(), "no braille under pixels");
+        assert!(buffer_text(&term).lines().nth(5).is_some_and(|l| l.starts_with("after")));
+        // Miss: braille fallback, same layout.
+        let mut term = Terminal::new(TestBackend::new(20, 8)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        assert!(!braille_cells(&term).is_empty(), "braille fallback");
+        assert!(buffer_text(&term).lines().nth(5).is_some_and(|l| l.starts_with("after")));
+    }
+
+    #[test]
     fn canvas_path_fill_and_stroke_render_braille() {
         // Percent viewport: filled square + stroked diagonal.
         let mut fill = CanvasShape::path(
@@ -2667,7 +2733,7 @@ mod tests {
         chart.px_h = Some(108);
         let tree = v_flex(vec![chart, text("below")]);
         let mut term = Terminal::new(TestBackend::new(60, 10)).unwrap();
-        let lookup = |_: &UiNode, _: Option<u16>| Some(0x112233u32);
+        let lookup = |_: &UiNode, _: Option<u16>, _: (u16, u16), _: &[usize]| Some(0x112233u32);
         term.draw(|f| {
             let area = f.area();
             render_styled_with_images(
@@ -2709,7 +2775,7 @@ mod tests {
         let tree = v_flex(vec![btn, text("below")]);
         let pane = PaneStyle { cell_px: (8, 16), ..PaneStyle::default() };
         let mut term = Terminal::new(TestBackend::new(60, 4)).unwrap();
-        let lookup = |_: &UiNode, cap: Option<u16>| {
+        let lookup = |_: &UiNode, cap: Option<u16>, _: (u16, u16), _: &[usize]| {
             assert_eq!(cap, Some(1));
             Some(0x112233u32)
         };
