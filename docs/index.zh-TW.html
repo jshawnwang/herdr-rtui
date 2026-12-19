@@ -86,8 +86,8 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   <button id="help-btn" type="button">? 說明</button>
 </header>
 <div class="shell">
-  <nav class="sidebar" aria-label="spaces">
-    <span class="spaces-head">┌ 空間</span>
+  <nav class="sidebar" aria-label="pages">
+    <span class="spaces-head">┌ 頁面</span>
     <button data-space="home" aria-current="false"><span class="dot" style="color:#39ff14">●</span>首頁</button>
     <button data-space="try" aria-current="false"><span class="dot" style="color:#00d4ff">●</span>試用</button>
     <button data-space="features" aria-current="false"><span class="dot" style="color:#ffc440">●</span>功能</button>
@@ -136,7 +136,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   <section id="features" data-pane="features">
     <h2>功能</h2>
     <a href="https://asciinema.org/a/CNOACekh3KRor9i0"><img class="preview" src="assets/preview.gif" alt="herdr-rtui 預覽"></a>
-    <p>同一個 herdr-core，輕很多：character cells、static musl binary、內建 hc 自動啟動。Split panes、tabs、spaces — 鍵盤優先、滑鼠友善的 chrome，還有內建 JavaScript mods。</p>
+    <p>同一個 herdr-core，輕很多：character cells、static musl binary、內建 hc 自動啟動。Split panes、tabs、spaces — 鍵盤優先、滑鼠友善的 chrome，還有內建 JavaScript mods。處處同一套詞彙：<strong>pane</strong> 是 <strong>machine</strong> 上的真實終端機；<strong>space</strong> 是 machine + exact dir，衍生而來；<strong>tab</strong> 是 pin（一個 pane）或 layout（多個 pane）；<strong>stack</strong> 是 tab mode；<strong>main</strong> 是綠球旁的單 pane tab，跟隨 sidebar。</p>
     <div class="grid">
     <div class="card"><h3>JS mods</h3><p>支援 ES imports 的 QuickJS mods：<code>import { terminals } from "herdr"</code>、<code>"ratatui-shell"</code> 的 builders、熱重載。</p></div>
     <div class="card"><h3>PTY pane</h3><p>選取終端機、聚焦其 pane、讀取即時輸出、送回整行。</p></div>
@@ -148,7 +148,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   </section>
   <section id="run" data-pane="run">
     <h2>執行它</h2>
-    <pre><button class="copy" type="button" data-copied="已複製" data-failed="複製失敗">複製</button><code># install first: see the download space
+    <pre><button class="copy" type="button" data-copied="已複製" data-failed="複製失敗">複製</button><code># install first: see the download page
 herdr-rtui              # auto-launches hc + shell (no --demo!)
 npx herdr-rtui --demo   # preview only: fake demo data, no hc needed
 # or from source:
@@ -239,8 +239,8 @@ export default v_flex(
 <dialog id="help">
   <h3>這頁的按鍵</h3>
   <table>
-    <tr><td><code>j / k</code></td><td>在 spaces 移動</td></tr>
-    <tr><td><code>Enter</code></td><td>開啟 space</td></tr>
+    <tr><td><code>j / k</code></td><td>在頁面間移動</td></tr>
+    <tr><td><code>Enter</code></td><td>開啟頁面</td></tr>
     <tr><td><code>Ctrl+B ?</code></td><td>這份說明</td></tr>
     <tr><td><code>Ctrl+B t</code></td><td>深／淺主題</td></tr>
     <tr><td><code>click</code></td><td>全部可點</td></tr>

@@ -86,8 +86,8 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   <button id="help-btn" type="button">? help</button>
 </header>
 <div class="shell">
-  <nav class="sidebar" aria-label="spaces">
-    <span class="spaces-head">┌ spaces</span>
+  <nav class="sidebar" aria-label="pages">
+    <span class="spaces-head">┌ pages</span>
     <button data-space="home" aria-current="false"><span class="dot" style="color:#39ff14">●</span>home</button>
     <button data-space="try" aria-current="false"><span class="dot" style="color:#00d4ff">●</span>try</button>
     <button data-space="features" aria-current="false"><span class="dot" style="color:#ffc440">●</span>features</button>
@@ -136,7 +136,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   <section id="features" data-pane="features">
     <h2>Features</h2>
     <a href="https://asciinema.org/a/CNOACekh3KRor9i0"><img class="preview" src="assets/preview.gif" alt="herdr-rtui preview"></a>
-    <p>Same herdr-core, much lighter: character cells, a static musl binary, bundled hc that auto-launches. Split panes, tabs, spaces — keyboard-first, mouse-friendly chrome, and JavaScript mods built in.</p>
+    <p>Same herdr-core, much lighter: character cells, a static musl binary, bundled hc that auto-launches. Split panes, tabs, spaces — keyboard-first, mouse-friendly chrome, and JavaScript mods built in. One vocabulary everywhere: a <strong>pane</strong> is a real terminal on a <strong>machine</strong>; a <strong>space</strong> is machine + exact dir, derived; a <strong>tab</strong> is a pin (one pane) or a layout (many panes); <strong>stack</strong> is a tab mode; <strong>main</strong> is the single-pane tab beside the green ball, following the sidebar.</p>
     <div class="grid">
     <div class="card"><h3>JS mods</h3><p>QuickJS mods with ES imports: <code>import { terminals } from "herdr"</code>, builders from <code>"ratatui-shell"</code>, hot reload.</p></div>
     <div class="card"><h3>PTY pane</h3><p>Select a terminal, focus its pane, read live output, submit lines back.</p></div>
@@ -148,7 +148,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   </section>
   <section id="run" data-pane="run">
     <h2>Run it</h2>
-    <pre><button class="copy" type="button" data-copied="copied" data-failed="copy failed">copy</button><code># install first: see the download space
+    <pre><button class="copy" type="button" data-copied="copied" data-failed="copy failed">copy</button><code># install first: see the download page
 herdr-rtui              # auto-launches hc + shell (no --demo!)
 npx herdr-rtui --demo   # preview only: fake demo data, no hc needed
 # or from source:
@@ -239,8 +239,8 @@ export default v_flex(
 <dialog id="help">
   <h3>Keys on this page</h3>
   <table>
-    <tr><td><code>j / k</code></td><td>move in spaces</td></tr>
-    <tr><td><code>Enter</code></td><td>open space</td></tr>
+    <tr><td><code>j / k</code></td><td>move in pages</td></tr>
+    <tr><td><code>Enter</code></td><td>open page</td></tr>
     <tr><td><code>Ctrl+B ?</code></td><td>this help</td></tr>
     <tr><td><code>Ctrl+B t</code></td><td>dark/light theme</td></tr>
     <tr><td><code>click</code></td><td>everything clickable</td></tr>
