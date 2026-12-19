@@ -213,7 +213,7 @@ Needs a Rust toolchain; the default build also needs a C compiler
 (gcc/clang) because quickjs-jit compiles QuickJS.
 
 ```sh
-cargo run -p herdr-rtui              # TUI: j/k select, Enter focus pane, Ctrl+B q quit
+cargo run -p herdr-rtui              # TUI: COMMAND start, i/Enter TYPE, Ctrl+B q quit
 cargo run -p herdr-rtui -- --check   # no TTY: probe hc, load mod, print tree
 cargo run -p herdr-rtui -- --snapshot --demo  # one frame as plain text
 cargo run -p herdr-rtui -- --demo    # force demo sidebar data
@@ -681,12 +681,19 @@ fetch, no async hc calls from mods) — timers and promises only.
 offset. A pinned pane keeps updating while another terminal is
 selected — the host polls every terminal a shown mod pane names
 about once a second; the first frame may say `(no output yet)`
-until the first poll lands. In the TUI (#163): Focus (Pane/Sidebar/Mod/Overlay) +
-prefix-pending + locked flags, starting in Pane. Pane
-Tab/Shift-Tab/Esc/Up/Down are delivered to the program
-via hc `terminal.keys`; plain Tab cycles focus in
-Sidebar/Mod only; `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc`/
-`prefix+Enter` move focus, `Ctrl+g` toggles locked, prefix pause shows which-key, `prefix+z` zoom,
+until the first poll lands. In the TUI: modal input (refs #525 slice 1) —
+start in **COMMAND** (pill `COMMAND · i or click pane to type`);
+`i` / Enter or click inside a pane enters **TYPE** (plain typing
+unchanged to the program), prefix or click outside returns to
+COMMAND. Sidebar/picker/help/menu are COMMAND, each pane remembers
+its mode, navigation/close land COMMAND, spawn/picker landing in a
+pane lands TYPE, rename returns to the previous mode, and an unknown
+COMMAND key hints instead of leaking. The pill always reads
+`TYPE · <thing>` or `COMMAND · <thing>`. In TYPE,
+Tab/Shift-Tab/Esc/Up/Down go to the program; in COMMAND plain Tab
+cycles focus. `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc` move focus
+in COMMAND, `prefix+Enter` enters TYPE, `Ctrl+g` toggles locked,
+prefix pause shows which-key, `prefix+z` zoom,
 `prefix+Shift+s` stack on/off (default on, below),
 `prefix+m` opens the mod picker (bundled + installed mods,
 type to filter, Enter opens the mod docked by its manifest
@@ -702,7 +709,7 @@ typing edits a line buffer, Enter submits the line
 the recovery when a paste-guarding agent TUI swallowed the
 submit Enter and lines piled onto one input line; Ctrl+C
 interrupts the program, copy wins with a selection),
-Ctrl+B q (`prefix+q`) quits; plain q does not. Mouse click focuses a pane; sidebar click selects.
+Ctrl+B q (`prefix+q`) quits; plain q does not. Mouse click inside a pane enters TYPE (first click is not sent to the program); click outside, including a sidebar row, is COMMAND.
 The sidebar is a hierarchy — machine -> spaces -> all panes
 (`▾ local` / `  ▾ ~/p/herdr-rtui` / `    ● claude`; folded
 rows keep their count, `▸ alpha (2)`), one icon per line
@@ -718,7 +725,7 @@ spaces. Click the `▾`/`▸` marker (or `h`/`l` in Sidebar
 focus) to fold/unfold a machine or space — its rows hide,
 count stays, the marker turns amber when something inside
 needs you — click a name to select/switch, and click the
-current one again to fold it. `m` switches machine (`j`/`k` its panes, `Enter` focus;
+current one again to fold it. `m` switches machine (`j`/`k` its panes, `Enter` TYPE;
 `Alt+Shift+1..9` direct), `f` focuses it by folding the others. The mouse wheel over the
 sidebar scrolls the list when it is too long (title shows
 `↑`/`↓`); `"space_fold": "accordion"` in settings.json keeps
@@ -996,7 +1003,7 @@ not silently dropped. See `config.example.json` /
 The layout is Zellij-style by default: a top tab bar (`>_` glyph
 brand, rounded active tab `╭ main ╮` — the wordmark shows only
 with no tabs), a compact bottom mode/help status bar
-(1-cell host-colour dot pane pill / `Sidebar`/`Mod` Focus pill, key hints, `│3 terms` count,
+(`TYPE · <thing>` / `COMMAND · <thing>` mode pill, key hints, `│3 terms` count,
 `≡`/`◀` 3-cell touch chrome icons; space is expensive, the freed
 cells go to the detail segment), and one
 connected pane frame — adjacent panes share a single border
@@ -1032,14 +1039,14 @@ Selecting another pane moves the highlight to that pane's
 tab, even from an unavailable pin. `Alt+Shift+1..9`
 switches machine (sidebar order; some terminals/WMs eat
 it — sidebar `m` is the fallback), then `j`/`k`/↑/↓ cycle
-that machine's panes and `Enter` focuses.
+that machine's panes in COMMAND and `Enter` enters TYPE.
 Pins persist in `settings.json` `pinned_tabs` (rtui extension)
 and restore as tabs on restart, across machines. Unpin =
 close the tab (`prefix+Shift+p` on it, or tab `×`); the
 terminal keeps running — killing a pane stays separate. If
 the machine is offline or the pane is gone, the pinned tab
 stays with an honest `machine·name — unavailable` state
-(pill reads `unavailable`, typing is not delivered to any
+(pill reads `COMMAND · unavailable`, typing is not delivered to any
 fallback pane, draft kept) and reconnects by address when
 the pane returns; it is never silently dropped. This is a
 deliberate divergence from herdr-app: here a tab can be a
@@ -1113,8 +1120,12 @@ motion, `send:enter` submit, plain text inserts; unknown
 chords never fall through to their plain key. `--check`
 prints the effective key table grouped by scope with
 user/core/mod source and shadowed/disabled/ignored marks.
-Settings also accept `"start_focus": "pane"|"sidebar"`
-and `"start_locked": true` (Pane focus only).
+Settings also accept `"start_focus": "pane"|"sidebar"`,
+`"start_mode": "command"|"type"` (default command; type is the
+pre-modal start escape hatch), and `"start_locked": true`
+(Pane focus only). `mode_type` / `mode_command` (aliases
+`mode.type` / `mode.command`) are bindable in keys.json; existing
+`space_new` / `prefix+n` naming meanings are unchanged.
 
 `mods/legacy-hotkeys/` ships the legacy herdr (TUI) defaults
 as a mod — prefix `ctrl+b` (verified against herdrdev/herdr
@@ -1130,7 +1141,7 @@ close the split pane, else the tab — never the mod dock
 (`prefix+m` → None closes that; the terminal keeps running) — live mode spawns a
 shell via `hc run --bg`, selects and focuses it, splits keep
 the previous terminal visible (click either pane to select;
-split tree with no pane limit (herdr-app layout model: same-axis splits reuse the parent, other-axis splits nest) — tab label shows `·Np` (e.g. `main·4p`), `prefix+hjkl`/click focus any pane, `Ctrl+B x` closes the focused pane and collapses its parent, nothing is ever silently evicted (a split that cannot render at 8x4 cells per pane is refused before spawning); selecting a terminal outside the tree shows it alone so typing target is always visible, status pill names it in every state (host-colour dot in pane focus, `Sidebar t1` / `Locked t2`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place; stack is on by default in every tab (`"stack_default": false` opts out; one pane shows no title row, `prefix+c` adds a pane after the expanded one, expanded+focused, and toggling off puts it split below its origin); `prefix+Shift+s` toggles stack over the same tree per tab (session-only, restart returns to the default) — collapsed title rows (`▸` + status icon/color/word + name) on top in tree order, selected pane expanded full-width below with no header row (its icons merge into the tab row, refs #487), click a title or `prefix+j/k` to cycle (wrap), `prefix+h/l` stays region focus, pill reads `Stack <target>`, title list caps at half height with an honest `+N more` row, split/close while stacked join/expand in place, down to one pane stack stays on (no title row), toggle off restores the exact split and weights, `stack_toggle` in keys.json remaps/disables it, `prefix+s` stays legacy settings; also in the `≡` menu and as the merged-row `▤` icon); demo
+split tree with no pane limit (herdr-app layout model: same-axis splits reuse the parent, other-axis splits nest) — tab label shows `·Np` (e.g. `main·4p`), `prefix+hjkl` focus any pane in COMMAND, click inside enters TYPE, `Ctrl+B x` closes the focused pane and collapses its parent, nothing is ever silently evicted (a split that cannot render at 8x4 cells per pane is refused before spawning); selecting a terminal outside the tree shows it alone so typing target is always visible, status pill names mode + thing in every state (`TYPE · <thing>` / `COMMAND · <thing>`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place; stack is on by default in every tab (`"stack_default": false` opts out; one pane shows no title row, `prefix+c` adds a pane after the expanded one, expanded+focused, and toggling off puts it split below its origin); `prefix+Shift+s` toggles stack over the same tree per tab (session-only, restart returns to the default) — collapsed title rows (`▸` + status icon/color/word + name) on top in tree order, selected pane expanded full-width below with no header row (its icons merge into the tab row, refs #487), click a title or `prefix+j/k` to cycle (wrap), `prefix+h/l` stays region focus, pill reads `TYPE · <target>` or `COMMAND · <target>`, title list caps at half height with an honest `+N more` row, split/close while stacked join/expand in place, down to one pane stack stays on (no title row), toggle off restores the exact split and weights, `stack_toggle` in keys.json remaps/disables it, `prefix+s` stays legacy settings; also in the `≡` menu and as the merged-row `▤` icon); demo
 mode adds a labelled demo pane. The new-pane keys and
 `prefix+?` are also built in, so they work with the default
 mod — precedence is user keys.json > core prefix table >

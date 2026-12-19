@@ -26,6 +26,7 @@
   "space_colors": {},
   "space_fold": "manual",
   "stack_default": true,
+  "start_mode": "command",
   "motion": true,
   "debug_overlay": false,
   "share_host_pointer": false,

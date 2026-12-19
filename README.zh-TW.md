@@ -204,7 +204,7 @@ keys.example.json       example keys.json (herdr-app format)
 因為 rquickjs 會編譯 QuickJS。
 
 ```sh
-cargo run -p herdr-rtui              # TUI: j/k select, Enter focus pane, Ctrl+B q quit
+cargo run -p herdr-rtui              # TUI: COMMAND 啟動, i/Enter TYPE, Ctrl+B q quit
 cargo run -p herdr-rtui -- --check   # no TTY: probe hc, load mod, print tree
 cargo run -p herdr-rtui -- --snapshot --demo  # one frame as plain text
 cargo run -p herdr-rtui -- --demo    # force demo sidebar data
@@ -650,11 +650,17 @@ pending 計時器）是載入錯誤，不是 hang。仍然沒有 async
 （`scroll` = 從尾端往上幾行）釘住終端機／scrollback
 offset。釘住的 pane 在選取其他終端機時仍會持續更新——host 約每秒
 poll 每個顯示中 mod pane 指名的終端機；第一幀在第一次 poll
-完成前可能顯示 `(no output yet)`。在 TUI 中（#163）：Focus（Pane/Sidebar/Mod/Overlay）
-+ prefix-pending + locked flags，啟動時在 Pane。Pane 的
-Tab/Shift-Tab/Esc/Up/Down 透過 hc `terminal.keys` 遞送給程式；
-plain Tab 只在 Sidebar/Mod 循環 focus；`prefix+Tab`/
-`prefix+h/j/k/l`/`prefix+Esc`/`prefix+Enter` 移動 focus，
+完成前可能顯示 `(no output yet)`。TUI 使用 modal 輸入（refs #525 slice 1）：
+啟動在 **COMMAND**（pill `COMMAND · i or click pane to type`）；
+`i` / Enter 或點 pane 裡面進入 **TYPE**（一般打字原封不動進到程式），
+prefix 或點 pane 外面回到 COMMAND。Sidebar/picker/help/menu 都是
+COMMAND，每個 pane 記住自己的模式，導航/關閉落在 COMMAND，
+spawn/picker 落在 pane 時進 TYPE，rename 回到先前模式，
+COMMAND 未知鍵只給提示、不漏進 pane。Pill 永遠是
+`TYPE · <thing>` 或 `COMMAND · <thing>`。TYPE 裡
+Tab/Shift-Tab/Esc/Up/Down 進到程式；COMMAND 裡 plain Tab 循環 focus。
+`prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc` 在 COMMAND 移動 focus，
+`prefix+Enter` 進入 TYPE，
 `Ctrl+g` 切換 locked、prefix 停頓顯示 which-key、`prefix+z` zoom、`prefix+Shift+s` stack 開/關（預設開，見下），`prefix+m` 開啟 mod picker
 （bundled + installed mods，打字篩選，Enter 依 manifest `place`/`size` 開啟 mod 並 dock——預設右側分割；None 列或重選目前 mod 則關閉），
 `prefix+L`（`prefix+shift+l`）循環切換 layout（六個 bundled
@@ -665,8 +671,8 @@ Ctrl+L 仍屬於程式），打字編輯行緩衝、Enter 送出行
 （空草稿時單按 Enter 送出真正的 Enter 鍵——agent TUI 的
 paste 防護吞掉送出 Enter、文字堆在同一行時的救援；
 Ctrl+C 中斷程式，有選取時複製優先）、
-Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。滑鼠點擊聚焦 pane；
-點擊側邊欄選取。側邊欄是階層結構——machine -> spaces -> 所有
+Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。點 pane 裡面進入 TYPE
+（第一下點擊不會送進程式）；點外面（包括側邊欄列）是 COMMAND。側邊欄是階層結構——machine -> spaces -> 所有
 pane（`▾ local` / `  ▾ herdr-rtui` / `    ● claude`；
 摺疊列保留數量，如 `▸ alpha (2)`），每行一個圖示，顏色負責
 machine/space
@@ -908,7 +914,7 @@ rtui 等價物的綁定即時派發（`agent.next/prev/select`、
 
 版面預設是 Zellij 風格：頂部 tab bar（`>_` glyph brand、
 圓角 active tab `╭ main ╮`——wordmark 只在沒有 tab 時顯示）、
-底部 compact Focus/help 狀態列（1-cell host-colour dot pane pill／`Sidebar`/`Mod` pill、
+底部 compact 模式/help 狀態列（`TYPE · <thing>`／`COMMAND · <thing>` pill、
 按鍵提示、`│3 terms` 計數、`≡`／`◀` 3-cell touch chrome icons；
 space is expensive，省下的 cells 給 detail segment），以及一個連通的 pane frame
 ——相鄰 panes 共用單一邊框線與 tee junctions
@@ -994,7 +1000,7 @@ settings.json 中 `"prefix": "ctrl+b"`、`"hotkeys": false`，
 "disable": ["prefix+b"]}`。Prefix 必須是 ctrl/alt/cmd
 chord（無效值 fallback 到 `ctrl+b`，並在 `--check` 與
 狀態列報告）。Essential prefix 鍵——進入 prefix、
-`prefix+Tab`/`Esc`/`Enter` focus、`prefix+q` 離開、
+`prefix+Tab`/`Esc` focus COMMAND、`prefix+Enter` TYPE、`prefix+q` 離開、
 `Ctrl+g` locked、`prefix+?` help——永遠可用：
 `hotkeys: false`、remap/disable、keys.json `""`/覆寫都
 不能把你困住（嘗試會被拒絕並報告）；optional core/mod
@@ -1011,8 +1017,11 @@ raw attach 前對應 draft 編輯（`send:ctrl-w` 刪字、
 ctrl/alt/cmd chord 永不 fallthrough 到一般鍵。
 `--check` 印出依 scope 分組的 effective key table，
 標示 user/core/mod 來源與 shadowed/disabled/ignored。
-Settings 也接受 `"start_focus": "pane"|"sidebar"` 與
-`"start_locked": true`（只在 Pane focus）。
+Settings 也接受 `"start_focus": "pane"|"sidebar"`、
+`"start_mode": "command"|"type"`（預設 command；type 是 pre-modal
+啟動的逃生口）與 `"start_locked": true`（只在 Pane focus）。
+`mode_type` / `mode_command`（別名 `mode.type` / `mode.command`）
+可在 keys.json 綁定；既有 `space_new` / `prefix+n` 命名意義不變。
 
 `mods/legacy-hotkeys/` 以 mod 形式提供舊版 herdr（TUI）
 預設——prefix `ctrl+b`（對照 herdrdev/herdr master
@@ -1027,7 +1036,7 @@ Settings 也接受 `"start_focus": "pane"|"sidebar"` 與
 關閉分割 pane，否則關閉分頁——不會關閉 mod dock
 （`prefix+m` → None 才關閉 mod；終端機繼續運行）——即時模式透過 `hc run --bg`
 啟動 shell、選取並聚焦它，分割保留前一個終端機可見（點擊任一
-pane 選取；分割樹、沒有 pane 數量上限（herdr-app layout 模型：同軸分割重用父層、異軸分割巢狀）——分頁標籤顯示 `·Np`（如 `main·4p`），`prefix+hjkl`／點擊聚焦任一 pane，`Ctrl+B x` 關閉聚焦 pane 並收合父層，絕不默默取代任何 pane（每個 pane 不足 8x4 cells 的分割會在啟動前被拒絕）；選取 split tree 外的 terminal 會單獨顯示它，typing target 永遠可見，status pill 在每個狀態都會標明（pane focus 為 host-colour dot、`Sidebar t1`、`Locked t2`）；`prefix+Tab`／plain Tab 與 `prefix+Esc`／Esc 會退出 zoom；`prefix+hjkl` 在 zoom 內切換 split pane；每個分頁預設 stack 開（`"stack_default": false` 可關閉預設；單一 pane 不顯示標題列，`prefix+c` 在展開的 pane 之後新增 pane 並展開+聚焦，切回 split 時它在來源 pane 下方）；`prefix+Shift+s` 依分頁在同一棵樹上切換 stack（只限本次 session，重啟回到預設）——collapsed 標題列（`▸` + 狀態 icon/color/文字 + 名稱）依樹順序在上方，選取的 pane 在下方全寬展開、沒有標題列（圖示合併進分頁列，refs #487），點擊標題或 `prefix+j/k` 循環（wrap），`prefix+h/l` 仍是 region focus，pill 顯示 `Stack <target>`，標題列上限為半高並有誠實的 `+N more` 列，stacked 時 split/close 就地加入/展開，剩一個 pane 時 stack 保持開（不顯示標題列），切換回來還原 exact split 與 weights，keys.json 的 `stack_toggle` 可 remap/disable，`prefix+s` 仍是 legacy settings；`≡` 選單與合併頂列 `▤` 圖示也能切換）；demo 模式
+pane 選取；分割樹、沒有 pane 數量上限（herdr-app layout 模型：同軸分割重用父層、異軸分割巢狀）——分頁標籤顯示 `·Np`（如 `main·4p`），`prefix+hjkl` 在 COMMAND 聚焦任一 pane，點 pane 裡面進入 TYPE，`Ctrl+B x` 關閉聚焦 pane 並收合父層，絕不默默取代任何 pane（每個 pane 不足 8x4 cells 的分割會在啟動前被拒絕）；選取 split tree 外的 terminal 會單獨顯示它，typing target 永遠可見，status pill 在每個狀態都會標明模式 + 東西（`TYPE · <thing>`／`COMMAND · <thing>`）；`prefix+Tab`／plain Tab 與 `prefix+Esc`／Esc 會退出 zoom；`prefix+hjkl` 在 zoom 內切換 split pane；每個分頁預設 stack 開（`"stack_default": false` 可關閉預設；單一 pane 不顯示標題列，`prefix+c` 在展開的 pane 之後新增 pane 並展開+聚焦，切回 split 時它在來源 pane 下方）；`prefix+Shift+s` 依分頁在同一棵樹上切換 stack（只限本次 session，重啟回到預設）——collapsed 標題列（`▸` + 狀態 icon/color/文字 + 名稱）依樹順序在上方，選取的 pane 在下方全寬展開、沒有標題列（圖示合併進分頁列，refs #487），點擊標題或 `prefix+j/k` 循環（wrap），`prefix+h/l` 仍是 region focus，pill 顯示 `TYPE · <target>` 或 `COMMAND · <target>`，標題列上限為半高並有誠實的 `+N more` 列，stacked 時 split/close 就地加入/展開，剩一個 pane 時 stack 保持開（不顯示標題列），切換回來還原 exact split 與 weights，keys.json 的 `stack_toggle` 可 remap/disable，`prefix+s` 仍是 legacy settings；`≡` 選單與合併頂列 `▤` 圖示也能切換）；demo 模式
 加上標示 demo 的 pane。新 pane 按鍵與 `prefix+?` 也是內建的，
 所以預設 mod 下就能用（優先序：使用者 keys.json > core
 prefix table > mod hotkeys；mod 綁定 core chord 會被 shadow
