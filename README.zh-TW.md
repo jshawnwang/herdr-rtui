@@ -707,7 +707,11 @@ pane 列改 pane 名（`rtui.name` hc label；清空即移除）。
 顯示目前名稱，方向鍵 + Enter，Esc 取消），是可探索的路徑，
 包含 tab/layout 改名（main tab 在 persistence slice 前保持
 錨定；`prefix+n` 在 Mod focus 與選到 machine 列時會明說）。
-Bookmark dir 是之後的 slice。沒有已知 dir 的 terminal（demo、舊
+Bookmark dir（refs #497）：`prefix+Shift+B`（或選單）把目前
+space 的 machine+dir 存入/移除設定 `bookmarks`，以星號標示；
+空的 bookmark 保留為 space 列，點按/Enter 在該 dir 開 pane；
+移除永遠不殺 pane；dir 已刪除或 machine 離線時顯示誠實的
+unavailable 列，仍可移除。沒有已知 dir 的 terminal（demo、舊
 hc）保持舊分組（record space，否則 cwd 資料夾，否則
 `main`），用相同按鍵改名。新 pane 在來源 pane 目前的 root dir 開啟。誠實的
 限制：rtui 啟動（或重啟）時若前景子程式正在跑，pane 先依
@@ -984,7 +988,7 @@ Settings 也接受 `"start_focus": "pane"|"sidebar"` 與
 `mods/legacy-hotkeys/` 以 mod 形式提供舊版 herdr（TUI）
 預設——prefix `ctrl+b`（對照 herdrdev/herdr master
 `src/config/model.rs` 驗證）：`prefix+q` quit（detach）、
-`prefix+n` 為 focus 的東西命名（space/pane，refs #497）、`prefix+N` 命名選單（space/pane/tab）、`prefix+,` 改目前 space 名（tab 循環 `Alt+←`/`→`）、`prefix+1..9` 選取、
+`prefix+n` 為 focus 的東西命名（space/pane，refs #497）、`prefix+N` 命名選單（space/pane/tab）、`prefix+B` bookmark space dir、`prefix+,` 改目前 space 名（tab 循環 `Alt+←`/`→`）、`prefix+1..9` 選取、
 `prefix+h/j/k/l` 空間 focus、`prefix+tab`／
 `prefix+shift+tab` 循環 focus、`Ctrl+g` locked 切換、
 `prefix+esc`/`prefix+enter` unfocus/focus、`prefix+b` 切換側邊欄、
