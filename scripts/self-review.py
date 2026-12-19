@@ -614,7 +614,7 @@ MOD_MARKERS = {
     "gameboy": ["gameboy demo", "Libbet", "attract", "[ Start ]", "booting"],
     "example-paint": ["paint scene", "PathBuilder + paint_path", "ticks", "[ Close ]"],
     "herdr-cm": ["herdr-cm", "codemode mod", "Run example script"],
-    "paint-clock": ["paint clock", "PathBuilder clock", "ticks", "[ Close ]"],
+    "paint-clock": ["paint clock", "kitty/braille auto", "ticks", "[ Close ]"],
     "example-compat": ["herdr-app style", "3 agent(s)", "[ Count (click me) ]"],
     "example-counter": ["counter", "0 click(s)", "[ reset ]"],
     "example-button": ["button", "clicked 0 time(s)", "[ Click me ]"],
