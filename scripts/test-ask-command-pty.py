@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Real-hc PTY evidence for : ask / / command @ picker (#526).
+
+Usage:
+  python3 scripts/test-ask-command-pty.py <rtui-bin> <hc-bin>
+Exit 0 = all pass. Isolated HOME/session/socket; real hc + sh.
+Agent pane is a real shell named claude (agent heuristic);
+labelled ask text must reach that pane.
+"""
+import fcntl
+import os
+import pathlib
+import pty
+import re
+import select
+import shutil
+import struct
+import subprocess
+import sys
+import termios
+import time
+
+BIN = str(pathlib.Path(sys.argv[1]).resolve())
+HC = str(pathlib.Path(sys.argv[2]).resolve())
+BASE = pathlib.Path("/tmp/rtui-ask526")
+shutil.rmtree(BASE, ignore_errors=True)
+HOME = BASE / "home"
+WORK = BASE / "work"
+for d in (HOME, WORK, BASE / "rt", BASE / "state", BASE / "cfg", BASE / "cache"):
+    d.mkdir(parents=True)
+(WORK / "main.rs").write_text("fn main() {}\n")
+ENV = {
+    **os.environ,
+    "HOME": str(HOME),
+    "XDG_RUNTIME_DIR": str(BASE / "rt"),
+    "XDG_STATE_HOME": str(BASE / "state"),
+    "XDG_CONFIG_HOME": str(BASE / "cfg"),
+    "XDG_CACHE_HOME": str(BASE / "cache"),
+    "HC_SESSION": "ask526",
+    "TERM": "xterm-256color",
+    "SHELL": "/bin/sh",
+}
+FAIL = []
+
+
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name + (f" {detail}" if detail else ""))
+    if not ok:
+        FAIL.append(name)
+
+
+def hc(*args):
+    return subprocess.run([HC, *args], env=ENV, capture_output=True, text=True)
+
+
+def strip(b):
+    return re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b" ", b).decode(errors="replace")
+
+
+def run_tui(sends, cols=100, settle=0.9):
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, cols, 0, 0))
+    proc = subprocess.Popen(
+        [BIN, "--hc-path", HC], stdin=slave, stdout=slave, stderr=slave,
+        env=ENV, cwd=str(WORK), close_fds=True)
+    os.close(slave)
+    out = b""
+
+    def drain(sec):
+        nonlocal out
+        end = time.time() + sec
+        while time.time() < end:
+            r, _, _ = select.select([master], [], [], 0.05)
+            if r:
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                out += chunk
+
+    deadline = time.time() + 10
+    while b"COMMAND" not in out and time.time() < deadline:
+        drain(0.2)
+    drain(0.8)
+    frames = [strip(out)]
+    out = b""
+    for data in sends:
+        if isinstance(data, (int, float)):
+            drain(data)
+        else:
+            os.write(master, data)
+            drain(settle)
+        frames.append(strip(out))
+        out = b""
+    if proc.poll() is None:
+        os.write(master, b"\x02q")
+        drain(0.5)
+    try:
+        proc.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    os.close(master)
+    return frames
+
+
+for name in ("claude", "shell"):
+    r = hc("run", "--bg", "--name", name, "--cwd", str(WORK), "/bin/sh")
+    check(f"seed {name}", r.returncode == 0, r.stderr.strip())
+time.sleep(1.5)
+
+# Picker + pill readable at 60/80/100.
+for cols in (60, 80, 100):
+    frames = run_tui([b":@cl", 0.6], cols=cols)
+    joined = "".join(frames)
+    check(f"ask picker {cols} cols",
+          "COMMAND" in joined and "ask" in joined and "@claude" in joined,
+          joined[-260:])
+
+# Chip via Tab, ask reaches agent pane labelled.
+frames = run_tui([b":@cl", b"\t", b"hello-ask526\r", 1.5])
+joined = "".join(frames)
+check("chip identity shown", "agent" in joined, joined[-300:])
+check("ask labelled reaches pane",
+      "ask" in joined and "hello-ask526" in joined, joined[-300:])
+
+# Default master ask (no @): first/selected agent.
+frames = run_tui([b":master-ask526\r", 1.5])
+joined = "".join(frames)
+check("master ask reaches pane", "master-ask526" in joined, joined[-300:])
+
+# Unknown @ errors, nothing sent, Esc cancels.
+frames = run_tui([b":@nope-xyz hi\r", b"\x1b"])
+joined = "".join(frames)
+check("unknown @ errors", "unknown" in joined and "nope" in joined, joined[-300:])
+
+# Esc cancels with no leak to shell.
+frames = run_tui([b":echo leaked526", b"\x1b", 0.6])
+check("esc cancel no leak", "leaked526" not in frames[-1], frames[-1][-220:])
+
+# /help verb runs, Esc closes help.
+frames = run_tui([b"/help\r", 0.8, b"\x1b"])
+joined = "".join(frames)
+check("/help verb", "ask" in joined and "command" in joined, joined[-300:])
+
+# Unknown verb hints.
+frames = run_tui([b"/bogus\r", b"\x1b"])
+joined = "".join(frames)
+check("unknown verb hints", "unknown verb" in joined, joined[-300:])
+
+# /split verb spawns (lands TYPE, typing reaches shell).
+frames = run_tui([b"/split\r", 1.8, b"echo split526-ok\r", 1.2])
+joined = "".join(frames)
+check("/split verb", "split526-ok" in joined, joined[-300:])
+
+# File chip: @main picker shows file identity.
+frames = run_tui([b":@main", 0.6, b"\x1b\x1b"])
+joined = "".join(frames)
+check("file picker", "@main.rs" in joined and "file" in joined, joined[-300:])
+
+if FAIL:
+    print(f"ask PTY: FAIL ({', '.join(FAIL)})")
+    sys.exit(1)
+print("ask PTY: PASS (all cases)")

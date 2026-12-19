@@ -688,7 +688,14 @@ unchanged to the program), prefix or click outside returns to
 COMMAND. Sidebar/picker/help/menu are COMMAND, each pane remembers
 its mode, navigation/close land COMMAND, spawn/picker landing in a
 pane lands TYPE, rename returns to the previous mode, and an unknown
-COMMAND key hints instead of leaking. The pill always reads
+COMMAND key hints instead of leaking. In COMMAND, `:` asks an
+agent and `/` runs rtui verbs (`split`/`name`/`help`/`handover`
+hint): `@` opens a grouped picker (Files/Agents/Spaces/Panes/
+Machines, fuzzy, Tab/Enter/click chips, Esc cancels, history
+Up/Down, returns to previous mode). Asks go labelled to the
+space master (selected agent, else first agent in the space)
+or a picked `@agent`; no agent or unknown `@` sends nothing.
+File chips are path references only. The pill always reads
 `TYPE · <thing>` or `COMMAND · <thing>`. In TYPE,
 Tab/Shift-Tab/Esc/Up/Down go to the program; in COMMAND plain Tab
 cycles focus. `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc` move focus

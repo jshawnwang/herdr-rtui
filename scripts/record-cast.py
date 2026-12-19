@@ -4,9 +4,10 @@
 Every PR should carry an asciinema cast as evidence (see AGENTS.md).
 This drives the real TUI in a PTY at a fixed 100x30 with demo data
 only -- no live hc, no auto-launch, no user config -- and sends a
-fixed key script (refs #525): start COMMAND, unknown
-key hint, i TYPE, plain typing, prefix COMMAND, j
-navigation, Ctrl+B ? help, Esc close, Ctrl+B q quit.
+fixed key script (refs #525/#526): start COMMAND,
+unknown key hint, i TYPE, plain typing, prefix
+COMMAND, : ask @ picker chip, Esc cancel, /help,
+Esc close, Ctrl+B q quit.
 
 If the `asciinema` CLI is available it does the recording; otherwise
 this script captures the PTY itself and writes asciicast v2 JSON
@@ -40,10 +41,12 @@ KEY_SCRIPT = [
     (1.6, b"i", "i enters TYPE"),
     (2.4, b"hello", "plain typing in TYPE"),
     (3.2, b"\x02\x1b", "prefix returns COMMAND"),
-    (4.0, b"j", "j navigation stays COMMAND"),
-    (4.8, b"\x02?", "prefix+? help"),
-    (6.0, b"\x1b", "Esc close help"),
-    (6.8, b"\x02q", "prefix+q quit"),
+    (4.0, b":@cl", ": ask @ picker"),
+    (4.8, b"\t", "Tab chips @claude"),
+    (5.6, b"\x1b", "Esc cancels ask line"),
+    (6.4, b"/help\r", "/help verb"),
+    (7.6, b"\x1b", "Esc close help"),
+    (8.4, b"\x02q", "prefix+q quit"),
 ]
 TIMEOUT = 15.0
 
