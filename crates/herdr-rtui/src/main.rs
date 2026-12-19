@@ -1830,6 +1830,11 @@ struct App {
     /// survives. Cancel is default (Enter/Esc).
     close_warn: Option<(usize, Vec<String>, Vec<String>)>,
     picker_new_pane: bool,
+    /// Sidebar drag (refs #497 slice 5): pane address
+    /// being dragged + ghost preview label.
+    drag_pane: Option<String>,
+    drag_ghost: Option<String>,
+    drag_target: Option<String>,
     /// Sidebar space row last clicked / space last
     /// switched to (refs #497): `prefix+n` names the
     /// focused thing, and there is no space-row cursor
@@ -1974,6 +1979,9 @@ impl Default for App {
             bookmark_spawn: None,
             close_warn: None,
             picker_new_pane: false,
+            drag_pane: None,
+            drag_ghost: None,
+            drag_target: None,
             selected_space_row: None,
             space_fold: config::SpaceFold::Manual,
             sidebar_scroll: None,
@@ -2880,6 +2888,71 @@ impl App {
         self.focus_pane = FocusPane::Pane;
         self.save_tab(snap);
         format!("added {addr} to layout")
+    }
+    /// Drop dragged pane (refs #497 slice 5): edge
+    /// splits beside target, centre swaps with target,
+    /// once per layout. Returns message.
+    fn drop_drag(&mut self, snap: &hc::Snapshot, addr: &str, target: &str, zone: &str) -> String {
+        if addr == target {
+            return "drag cancelled \u{2014} same pane".into();
+        }
+        match zone {
+            "centre" => {
+                // Swap: replace target leaf with addr and
+                // addr leaf (if present) with target.
+                if let Some(tree) = &mut self.split {
+                    if tree.contains(addr) && tree.contains(target) {
+                        tree.replace(addr, "\u{1}swap");
+                        tree.replace(target, addr);
+                        tree.replace("\u{1}swap", target);
+                    } else if tree.contains(target) {
+                        tree.replace(target, addr);
+                    } else {
+                        return "drag cancelled \u{2014} no target".into();
+                    }
+                } else {
+                    // Single pane: centre = show dragged.
+                    if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
+                        self.selected = i;
+                    }
+                    return format!("swapped to {addr}");
+                }
+                if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
+                    self.selected = i;
+                }
+                self.focus_pane = FocusPane::Pane;
+                self.save_tab(snap);
+                format!("swapped {addr} with {target}")
+            }
+            _ => {
+                let dir = if zone == "top" || zone == "bottom" {
+                    SplitDir::Horizontal
+                } else {
+                    SplitDir::Vertical
+                };
+                if self.split.as_ref().is_some_and(|tr| tr.contains(addr)) {
+                    if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
+                        self.selected = i;
+                    }
+                    return format!("already in layout \u{2014} focused {addr}");
+                }
+                match &mut self.split {
+                    Some(tree) if tree.contains(target) => {
+                        tree.split(target, dir, addr);
+                    }
+                    None => {
+                        self.split = Some(PaneTree::pair(target, dir, addr));
+                    }
+                    _ => return "drag cancelled \u{2014} no target".into(),
+                }
+                if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
+                    self.selected = i;
+                }
+                self.focus_pane = FocusPane::Pane;
+                self.save_tab(snap);
+                format!("split {zone}: added {addr}")
+            }
+        }
     }
     fn activate_name_picker(
         &mut self,
@@ -8003,6 +8076,20 @@ fn pane_at(
 /// must not toggle a fold back or re-hit-test shifted
 /// rows, so the Up site skips sidebar anchors entirely
 /// (press already handled that cell, #59).
+fn drag_zone(geo: &Geometry, x: u16, y: u16) -> &'static str {
+    if y == geo.tab_bar.y {
+        return "tab";
+    }
+    let Some(out) = geo.output else { return "outside" };
+    if x < out.x || x >= out.x + out.width || y < out.y || y >= out.y + out.height {
+        return "outside";
+    }
+    let rx = (x - out.x) as f32 / out.width.max(1) as f32;
+    let ry = (y - out.y) as f32 / out.height.max(1) as f32;
+    if rx < 0.25 { "left" } else if rx > 0.75 { "right" }
+    else if ry < 0.25 { "top" } else if ry > 0.75 { "bottom" }
+    else { "centre" }
+}
 fn sidebar_click(
     app: &mut App,
     snap: &hc::Snapshot,
@@ -15438,6 +15525,13 @@ fn draw(
         f.render_widget(Clear, rect);
         f.render_widget(Paragraph::new(lines).block(block), rect);
     }
+    if let Some(ghost) = &app.drag_ghost {
+        let rect = menu_rect(f.area(), 1);
+        f.render_widget(Clear, rect);
+        f.render_widget(Paragraph::new(vec![Line::from(format!(" {ghost}"))])
+            .block(Block::default().borders(Borders::ALL).title(" drag ")
+                .style(Style::default().fg(color(&cfg.palette.foreground)).bg(color(&cfg.palette.chrome)))), rect);
+    }
     draw_name_picker(f, cfg, app, snap);
     if let Some((idx, dies, survives)) = &app.close_warn {
         let name = app.tabs.get(*idx).map(|t| t.name.clone()).unwrap_or_default();
@@ -18299,6 +18393,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 }
                                 _ => {}
                             }
+                            continue;
+                        }
+                        if app.drag_pane.is_some() && key.code == KeyCode::Esc {
+                            app.drag_pane = None;
+                            app.drag_ghost = None;
+                            last_action = Some("drag cancelled".into());
                             continue;
                         }
                         // Pane picker modal (refs #497 slice 4).
@@ -22697,6 +22797,10 @@ report_issue_effects(&args, &snap),
                                                 hit,
                                                 SidebarHit::Terminal(_) | SidebarHit::Space(_)
                                             );
+                                            if let SidebarHit::Terminal(i) = hit {
+                                                app.drag_target = app.selected_address(&snap);
+                                                app.drag_pane = snap.terminals.get(i).map(|t| t.address.clone());
+                                            }
                                             let (msg, refresh) =
                                                 sidebar_click(&mut app, &snap, &args.cfg, hit);
                                             spawn_bookmark!();
@@ -22776,6 +22880,18 @@ report_issue_effects(&args, &snap),
                                         format!("{} — release to save", dock_label(&layout))
                                     }
                                 });
+                            } else if app.drag_pane.is_some() {
+                                let frame = last_frame.as_ref().map(|b| b.area)
+                                    .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                                let zone = drag_zone(&geo, mouse.column, mouse.row);
+                                app.drag_ghost = Some(format!(
+                                    "drag {} \u{2192} {zone} (release drop, Esc cancel)",
+                                    app.drag_pane.as_deref().unwrap_or("")));
+                                last_action = app.drag_ghost.clone();
+                                if let Some(sel) = &mut selection {
+                                    sel.head = (mouse.column, mouse.row);
+                                }
                             } else if let Some(sel) = &mut selection {
                                 sel.head = (mouse.column, mouse.row);
                             }
@@ -22871,7 +22987,47 @@ report_issue_effects(&args, &snap),
                             }
                         }
                         MouseEventKind::Up(MouseButton::Left) => {
-                            if let Some(drag) = resize_drag.take() {
+                            if let Some(addr) = app.drag_pane.take() {
+                                app.drag_ghost = None;
+                                selection = None;
+                                let frame = last_frame.as_ref().map(|b| b.area)
+                                    .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                                let zone = drag_zone(&geo, mouse.column, mouse.row);
+                                if zone == "outside" {
+                                    last_action = Some("drag cancelled".into());
+                                } else if zone == "tab" {
+                                    // Move to tab under cursor.
+                                    if let Some(i) = tab_at_snap(frame.width, &app, tab_bar_right_len(&snap, &args.cfg), mouse.column, Some(&snap), merged_cluster_x(&geo, &args.cfg, &app, &snap), args.cfg.click_bar != config::ClickBar::Off) {
+                                        if i != app.active_tab {
+                                            if let Some(pos) = snap.terminals.iter().position(|t| t.address == addr) {
+                                                app.selected = pos;
+                                            }
+                                            let targets: Vec<usize> = app.tabs.iter().enumerate().filter(|(j, _)| *j != app.active_tab).map(|(j, _)| j).collect();
+                                            if let Some(sel) = targets.iter().position(|j| *j == i) {
+                                                app.pane_picker = Some((true, sel));
+                                                last_action = Some(app.activate_pane_picker(&snap, sel));
+                                            }
+                                        } else {
+                                            last_action = Some("drag cancelled \u{2014} same tab".into());
+                                        }
+                                    } else {
+                                        last_action = Some("drag cancelled".into());
+                                    }
+                                } else {
+                                    let target = split_click_index(&geo, &args.cfg, &app, &snap, mouse.column, mouse.row)
+                                        .and_then(|i| snap.terminals.get(i).map(|t| t.address.clone()))
+                                        .or_else(|| app.drag_target.clone());
+                                    match target {
+                                        Some(target) => {
+                                            last_action = Some(app.drop_drag(&snap, &addr, &target, zone));
+                                            refresh_split_output(&mut snap, &app);
+                                        }
+                                        None => last_action = Some("drag cancelled".into()),
+                                    }
+                                }
+                                watcher.set_data(herdr_data(&snap, &app, &args));
+                            } else if let Some(drag) = resize_drag.take() {
                                 // Release ends the resize and
                                 // persists it; never a click,
                                 // never a text selection.
@@ -26299,6 +26455,25 @@ mod tests {
         app.selected = 0;
         app.sync_active_space(&snap);
         assert_eq!(app.spaces(&snap)[0].name, "/t/aaa");
+    }
+
+    #[test]
+    fn drag_drop_497() {
+        let mut snap = hc::demo_snapshot("test");
+        snap.terminals = vec![entry("t1 a", "t1"), entry("t2 b", "t2"), entry("t3 c", "t3")];
+        snap.machines = Vec::new();
+        let mut app = App::default();
+        app.selected = 0;
+        // Edge split adds.
+        assert!(app.drop_drag(&snap, "t2", "t1", "right").contains("split"));
+        assert_eq!(app.split.as_ref().unwrap().terminals(), vec!["t1", "t2"]);
+        // Once per layout.
+        assert!(app.drop_drag(&snap, "t2", "t1", "left").contains("already"));
+        // Centre swap.
+        assert!(app.drop_drag(&snap, "t2", "t1", "centre").contains("swapped"));
+        assert_eq!(app.split.as_ref().unwrap().terminals(), vec!["t2", "t1"]);
+        // Same pane cancels.
+        assert!(app.drop_drag(&snap, "t1", "t1", "centre").contains("cancelled"));
     }
 
     #[test]

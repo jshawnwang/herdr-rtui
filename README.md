@@ -789,6 +789,9 @@ keep panes running. `prefix+a` adds an existing pane
 (by machine/dir) or a new pane to the layout — already
 present focuses it, once per layout; `prefix+Shift+M`
 moves the focused pane to another/new tab, move only.
+Drag a sidebar pane into the layout: edge splits,
+centre swaps, drop on a tab moves there; ghost preview
+shows the zone, Esc/outside cancels.
 Terminals with no known dir (demo, old hc) keep the legacy
 grouping (record space, else cwd folder, else `main`) and
 rename through the same keys. New panes spawn in
