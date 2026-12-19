@@ -14416,9 +14416,11 @@ fn draw(
         main_inner = inner;
         f.render_widget(main_block, mod_area);
         if bordered && cfg.padding == 0 {
-            let lookup = |node: &ratatui_shell::UiNode, cap: Option<u16>| {
-                node.image_key_capped(cell_px, cap)
-                    .and_then(|k| images.ids.get(&k).copied())
+            let lookup = |node: &ratatui_shell::UiNode,
+                          cap: Option<u16>,
+                          cells: (u16, u16),
+                          path: &[usize]| {
+                images.lookup("dock", node, cap, cells, cell_px, path)
             };
             ratatui_shell::render_styled_in_frame_with_images(f, inner, mod_area, &watcher.node, hitboxes, &pane, mod_borders, &lookup);
         } else {
@@ -14426,9 +14428,11 @@ fn draw(
                 horizontal: cfg.padding.min(2),
                 vertical: 0,
             });
-            let lookup = |node: &ratatui_shell::UiNode, cap: Option<u16>| {
-                node.image_key_capped(cell_px, cap)
-                    .and_then(|k| images.ids.get(&k).copied())
+            let lookup = |node: &ratatui_shell::UiNode,
+                          cap: Option<u16>,
+                          cells: (u16, u16),
+                          path: &[usize]| {
+                images.lookup("dock", node, cap, cells, cell_px, path)
             };
             ratatui_shell::render_styled_with_images(f, inner, &watcher.node, hitboxes, &pane, &lookup);
         }
@@ -16239,15 +16243,26 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     // query either, and it falls back itself.
     {
         outer_caps = graphics::probe_outer(&mut stdout);
-        if args.demo || (!args.cfg.pane_graphics && !args.cfg.mod_graphics) {
+        if args.demo
+            || (!args.cfg.pane_graphics
+                && !args.cfg.mod_graphics
+                && args.cfg.paint_graphics != config::PaintGraphics::Kitty)
+        {
             // Opt-out still honoured for pane graphics;
             // the probe also carries the Rio capture query
             // (refs #468), which is a separate capability.
+            // `paint_graphics: kitty` keeps the caps for
+            // canvas only (refs #513): pane graphics stay
+            // gated on `pane_graphics` below.
             outer_caps.kitty = false;
             outer_caps.placeholder_feature = false;
             outer_caps.cell_px = None;
         }
     }
+    // Pane kitty is its own opt-in (refs #456/#513): caps
+    // kept alive for mod canvas must not turn pane images
+    // on when `pane_graphics: false`.
+    let pane_kitty = outer_caps.kitty && args.cfg.pane_graphics && !args.demo;
     let backend = ratatui::backend::CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend).map_err(|e| e.to_string())?;
 
@@ -17521,7 +17536,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             {
                 let current = attach_state.as_ref().map(|(h, _)| h.address.clone());
                 if current != graphics_for {
-                    if outer_caps.kitty {
+                    if pane_kitty {
                         if let Some(g) = &pane_graphics {
                             for id in g.placed_outer_ids() {
                                 pending_deletes
@@ -17529,9 +17544,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             }
                         }
                     }
-                    pane_graphics = current
-                        .as_ref()
-                        .map(|_| graphics::Graphics::new(outer_caps, true));
+                    pane_graphics = current.as_ref().map(|_| {
+                        let mut caps = outer_caps;
+                        caps.kitty = pane_kitty;
+                        graphics::Graphics::new(caps, true)
+                    });
                     graphics_parser = graphics::StreamParser::default();
                     graphics_for = current;
                 }
@@ -17569,7 +17586,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                             // unsupported
                                                             // (refs #456).
                                                             if !pl.program_virtual {
-                                                                if outer_caps.kitty {
+                                                                if pane_kitty {
                                                                     pending_uploads.extend(
                                                                         graphics::upload_bytes(&pl),
                                                                     );
@@ -17584,13 +17601,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                                         col,
                                                                         grid.cols,
                                                                         &restore,
-                                                                        !outer_caps.kitty,
+                                                                        !pane_kitty,
                                                                     );
                                                                 grid.process(&cells);
                                                             }
                                                         }
                                                         graphics::Event::DeleteOuter(id) => {
-                                                            if outer_caps.kitty {
+                                                            if pane_kitty {
                                                                 pending_deletes.extend(
                                                                     graphics::delete_bytes(id),
                                                                 );
@@ -17712,28 +17729,45 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 0
             });
             watcher.refresh_asset_states();
-            // Mod images (refs #465): rasterize/upload before
-            // draw, placeholder cells in the frame, deletes
-            // for departed nodes after. Demo/snapshot/check
-            // never reach here with kitty caps (no probe).
+            // Mod images (refs #465) + canvas pixels (refs
+            // #513): rasterize/upload before draw,
+            // placeholder cells in the frame, deletes for
+            // departed nodes after. Demo/snapshot/check
+            // never reach here with kitty caps (no probe):
+            // braille/glyph fallback, honestly labelled.
             let cell_px = outer_caps
                 .cell_px
                 .unwrap_or(ratatui_shell::FALLBACK_CELL_PX);
-            let mut frame_images = if args.cfg.mod_graphics && outer_caps.kitty && !args.demo {
+            let canvas_kitty = args
+                .cfg
+                .paint_graphics
+                .canvas_kitty(args.cfg.mod_graphics, outer_caps.kitty)
+                && !args.demo;
+            let mut frame_images = if outer_caps.kitty
+                && !args.demo
+                && (args.cfg.mod_graphics || canvas_kitty)
+            {
                 let dock_root = watcher.asset_root();
-                let mut trees: Vec<(&ratatui_shell::UiNode, &std::path::Path)> = Vec::new();
+                let mut trees: Vec<(&str, &ratatui_shell::UiNode, &std::path::Path)> =
+                    Vec::new();
                 if layout.mod_shown() {
-                    trees.push((&watcher.node, dock_root.as_path()));
+                    trees.push(("dock", &watcher.node, dock_root.as_path()));
                 }
                 let overlay_trees = overlays.image_trees();
-                for (node, root) in &overlay_trees {
-                    trees.push((node, root.as_path()));
+                for (id, node, root) in &overlay_trees {
+                    trees.push((id.as_str(), node, root.as_path()));
                 }
                 let tint = match color(&args.cfg.palette.foreground) {
                     Color::Rgb(r, g, b) => (r, g, b),
                     _ => (200, 200, 200),
                 };
-                let frame = mod_gfx.prepare(&trees, cell_px, tint);
+                let frame = mod_gfx.prepare(
+                    &trees,
+                    cell_px,
+                    tint,
+                    args.cfg.mod_graphics,
+                    canvas_kitty,
+                );
                 pending_uploads.extend(&frame.uploads);
                 frame
             } else {
@@ -17825,6 +17859,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 })
                 .map_err(|e| e.to_string())?;
             app.debug.note_draw(draw_started, draw_started.elapsed());
+            // Canvas rects this frame allocated (refs #513):
+            // next frame uploads pixels at exactly these.
+            mod_gfx.note_canvas_seen(&frame_images);
             pending_deletes.extend(mod_gfx.take_deletes(&frame_images));
             if !pending_deletes.is_empty() {
                 let _ = terminal.backend_mut().write_all(&pending_deletes);

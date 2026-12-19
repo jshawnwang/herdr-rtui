@@ -546,12 +546,15 @@ impl OverlayStack {
     /// Draw all overlays in stack order (last = top), over
     /// the panes but under the built-in help/picker. Dialog
     /// dims everything beneath it first.
-    /// (tree, asset root) per overlay, for mod graphics
-    /// preparation (refs #465).
-    pub fn image_trees(&self) -> Vec<(&ratatui_shell::UiNode, std::path::PathBuf)> {
+    /// (tree id, tree, asset root) per overlay, for mod
+    /// graphics preparation (refs #465/#513). The id is
+    /// the overlay id: canvas rect tracking keys on it.
+    pub fn image_trees(
+        &self,
+    ) -> Vec<(String, &ratatui_shell::UiNode, std::path::PathBuf)> {
         self.overlays
             .iter()
-            .map(|o| (&o.watcher.node, o.watcher.asset_root()))
+            .map(|o| (o.id.clone(), &o.watcher.node, o.watcher.asset_root()))
             .collect()
     }
 
@@ -622,9 +625,12 @@ impl OverlayStack {
             };
             o.hitboxes.clear();
             o.watcher.refresh_asset_states();
-            let lookup = |node: &ratatui_shell::UiNode, cap: Option<u16>| {
-                node.image_key_capped(cell_px, cap)
-                    .and_then(|k| images.ids.get(&k).copied())
+            let tree_id = o.id.clone();
+            let lookup = |node: &ratatui_shell::UiNode,
+                          cap: Option<u16>,
+                          cells: (u16, u16),
+                          path: &[usize]| {
+                images.lookup(&tree_id, node, cap, cells, cell_px, path)
             };
             ratatui_shell::render_styled_with_images(
                 f,

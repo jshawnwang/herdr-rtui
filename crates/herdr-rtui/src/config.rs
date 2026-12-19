@@ -48,6 +48,7 @@
 //! `show_status_bar`, `show_sidebar`, `auto_launch_hc`,
 //! `hc_path`, `icons`, `click_bar`, `space_color`,
 //! `space_fold`, `stack_default`, `motion`, `pane_graphics`, `mod_graphics`,
+//! `paint_graphics`,
 //! `debug_overlay`,
 //! `space_colors`, `hotkeys`
 //! enable/disable/remap). Unknown keys
@@ -1586,6 +1587,51 @@ impl ClickBar {
     }
 }
 
+/// Canvas/paint_path backend (settings `paint_graphics`,
+/// rtui extension, refs #513): `auto` (default) = kitty
+/// pixels when the outer terminal answered the kitty probe
+/// and `mod_graphics` is on, braille otherwise; `kitty` =
+/// kitty pixels whenever the probe answered, even with
+/// `mod_graphics: false` (svg/image still follow
+/// `mod_graphics`); `braille` = never kitty for canvas.
+/// No mode ever paints placeholders into a terminal that
+/// did not answer the probe — braille is always the
+/// honest fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PaintGraphics {
+    #[default]
+    Auto,
+    Kitty,
+    Braille,
+}
+
+impl PaintGraphics {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim() {
+            "auto" => Some(Self::Auto),
+            "kitty" => Some(Self::Kitty),
+            "braille" => Some(Self::Braille),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Kitty => "kitty",
+            Self::Braille => "braille",
+        }
+    }
+    /// May canvas nodes use kitty pixels this run?
+    pub fn canvas_kitty(self, mod_graphics: bool, outer_kitty: bool) -> bool {
+        outer_kitty
+            && match self {
+                Self::Auto => mod_graphics,
+                Self::Kitty => true,
+                Self::Braille => false,
+            }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub app_home: PathBuf,
@@ -1658,6 +1704,9 @@ pub struct Config {
     /// (rtui extension, refs #465). Default true;
     /// `"mod_graphics": false` keeps the glyph fallback.
     pub mod_graphics: bool,
+    /// Canvas/paint_path backend (rtui extension, refs
+    /// #513). Default auto; see `PaintGraphics`.
+    pub paint_graphics: PaintGraphics,
     /// Debug overlay starts open (rtui extension, refs
     /// #470). Default false: session-only toggle
     /// (`prefix+Shift+d` / menu), zero cells when closed.
@@ -1784,6 +1833,7 @@ impl Default for Config {
             motion: true,
             pane_graphics: true,
             mod_graphics: true,
+            paint_graphics: PaintGraphics::Auto,
             debug_overlay: false,
             share_host_pointer: false,
             which_key_delay_ms: 800,
@@ -1937,7 +1987,7 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
 const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
-    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
+    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "paint_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "overlay_windows", "pinned_tabs", "layout_tabs", "folded_spaces", "space_names", "bookmarks",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
@@ -3002,6 +3052,26 @@ impl Config {
         }
     }
 
+    /// `paint_graphics`: auto|kitty|braille canvas backend
+    /// (#513). Invalid values are reported and fall back
+    /// to auto, never fatal.
+    fn set_paint_graphics(&mut self, value: &str, source: &str) {
+        match PaintGraphics::parse(value) {
+            Some(c) => {
+                self.paint_graphics = c;
+                self.report
+                    .applied
+                    .push(format!("paint_graphics={} ({source})", c.name()));
+            }
+            None => {
+                self.paint_graphics = PaintGraphics::Auto;
+                self.report.errors.push(format!(
+                    "invalid paint_graphics {value:?} (auto|kitty|braille); falling back to auto"
+                ));
+            }
+        }
+    }
+
     /// `space_color`: auto|off identity hue per space.
     fn set_space_color(&mut self, value: &str, source: &str) {
         match value.trim() {
@@ -3543,6 +3613,18 @@ impl Config {
                     self.click_bar = ClickBar::Full;
                     self.report.errors.push(
                         "click_bar must be a string (full|compact|off); falling back to full"
+                            .into(),
+                    );
+                }
+            }
+        }
+        if let Some(v) = settings.get("paint_graphics") {
+            match v.as_str() {
+                Some(c) => self.set_paint_graphics(c, "settings"),
+                None => {
+                    self.paint_graphics = PaintGraphics::Auto;
+                    self.report.errors.push(
+                        "paint_graphics must be a string (auto|kitty|braille); falling back to auto"
                             .into(),
                     );
                 }
@@ -4483,7 +4565,7 @@ impl Config {
             self.layout_name.as_deref().unwrap_or("-")
         );
         let _ = writeln!(out, 
-            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} click_bar {} space_fold {} stack_default {} motion {} debug_overlay {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
+            "config: border_style {} padding {} show_tab_bar {} show_status_bar {} show_sidebar {} icons {} click_bar {} space_fold {} stack_default {} motion {} paint_graphics {} debug_overlay {} space_color {} sidebar_width {} main_split_legacy {} mod_sizes {:?} auto_launch_hc {} hc_path {} border {} focus {}",
             self.border_style.name(),
             self.padding,
             self.show_tab_bar,
@@ -4494,6 +4576,7 @@ impl Config {
             self.space_fold.name(),
             self.stack_default,
             self.motion,
+            self.paint_graphics.name(),
             self.debug_overlay,
             if self.space_color { "auto" } else { "off" },
             self.sidebar_width,
@@ -4978,6 +5061,39 @@ mod tests {
         let cfg = Config::load(&over);
         assert_eq!(cfg.space_fold, SpaceFold::Manual);
         assert!(cfg.report.errors.iter().any(|e| e.contains("space_fold")));
+    }
+
+    #[test]
+    fn paint_graphics_config_settings_and_fallback() {
+        // #513: default auto; kitty/braille applied+reported;
+        // invalid/non-string fall back to auto.
+        assert_eq!(Config::default().paint_graphics, PaintGraphics::Auto);
+        assert!(PaintGraphics::Auto.canvas_kitty(true, true));
+        assert!(!PaintGraphics::Auto.canvas_kitty(false, true));
+        assert!(PaintGraphics::Kitty.canvas_kitty(false, true));
+        assert!(!PaintGraphics::Kitty.canvas_kitty(true, false), "no probe, no pixels");
+        assert!(!PaintGraphics::Braille.canvas_kitty(true, true));
+        let app = tmp("paintgfx-app");
+        let rtui = tmp("paintgfx-rtui");
+        write(&rtui.join("settings.json"), r#"{"paint_graphics":"braille"}"#);
+        let over = Overrides {
+            app_home: Some(app.clone()),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        };
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.paint_graphics, PaintGraphics::Braille);
+        assert!(cfg.report.applied.iter().any(|a| a.contains("paint_graphics=braille")));
+        assert!(!cfg.report.unknown.contains(&"paint_graphics".to_string()));
+        assert!(cfg.report_text().contains("paint_graphics braille"));
+        write(&rtui.join("settings.json"), r#"{"paint_graphics":"sixel"}"#);
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.paint_graphics, PaintGraphics::Auto);
+        assert!(cfg.report.errors.iter().any(|e| e.contains("paint_graphics")));
+        write(&rtui.join("settings.json"), r#"{"paint_graphics":true}"#);
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.paint_graphics, PaintGraphics::Auto);
+        assert!(cfg.report.errors.iter().any(|e| e.contains("paint_graphics")));
     }
 
     #[test]
