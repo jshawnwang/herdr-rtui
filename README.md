@@ -48,7 +48,7 @@ full goal, priorities, and success criteria.
   prebuilt archives for Linux, macOS, Windows, and Termux/Android,
   with `SHA256SUMS.txt`.
 
-[![herdr-rtui preview](assets/preview.gif)](https://asciinema.org/a/CNOACekh3KRor9i0)
+[![herdr-rtui preview](assets/preview.gif)](https://asciinema.org/a/jU0Owq3fmGNrTTSh)
 
 ![Real herdr-rtui frame: sidebar fish-label spaces ~/p/alpha with bookmark star, ~/p/beta, ~/p/a/src, panes, main tab beside the green ball](assets/layout-spaces-live.png)
 
@@ -60,9 +60,8 @@ cropped. Not demo data.
 Kitty picture in a pane, same dev build in the Rio fork, real
 herdr-core. Status bar cropped.
 
-Watch it run: [herdr-rtui --demo on asciinema](https://asciinema.org/a/CNOACekh3KRor9i0)
-(recorded 2026-12-11; claim/preserve via the asciinema account link
-if it is still unlinked, otherwise it may expire)
+Watch it run: [herdr-rtui on asciinema](https://asciinema.org/a/jU0Owq3fmGNrTTSh)
+(recorded 2026-12-19 against a real hc-live dev build, PR #510).
 
 **Documentation:** [user guide](docs/user-guide.md) (install, config,
 keys, mods, troubleshooting) ·
