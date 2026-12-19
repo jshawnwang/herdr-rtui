@@ -70,7 +70,7 @@ def run_case(name, keys, sends, mod=None, settings=None, expect_quit=False):
     # a fixed sleep loses keys sent before raw mode/event loop
     # starts, which made cases flaky (#151).
     deadline = time.time() + 8
-    while b"Pane" not in out and time.time() < deadline:
+    while b"COMMAND" not in out and time.time() < deadline:
         drain(0.2)
     drain(0.6)
     for data in sends:
@@ -106,6 +106,11 @@ def check(name, condition, detail=""):
 
 
 def last_selected(text):
+    # Modal pill names selected pane after navigation
+    # (COMMAND \u00b7 codex); demo t2=codex, t1=claude.
+    found = re.findall(r"(?:COMMAND \u00b7 |local\u00b7)(claude|codex|shell)", text)
+    if found:
+        return {"claude": "1", "codex": "2", "shell": "3"}[found[-1]]
     found = re.findall(r">\[(?:working|blocked|idle)\] t(\d)", text)
     return found[-1] if found else None
 
@@ -137,7 +142,7 @@ check("ctrl-c remap does not quit", alive and "keyboard shortcuts" in text)
 # enter -> refresh: refresh only, pane not focused (NORMAL).
 alive, text, _ = run_case("enter", {"enter": "refresh"}, [b"\x02\x1b", b"\r"])
 check("enter remap does not focus",
-      alive and "Sidebar" in text.split("refresh")[-1])
+      alive and "COMMAND" in text.split("refresh")[-1])
 
 # prefix+] (changelog detail): no sidebar resize/persist.
 alive, text, settings = run_case(
@@ -196,7 +201,7 @@ check("prefix+q essential, remap refused, quits", not alive)
 # default mod (built-in prefix binding, legacy-herdr prefix).
 alive, text, _ = run_case("help-default", {}, [b"\x02?"])
 check("ctrl+b ? opens help", alive and "keyboard shortcuts" in text
-      and "Move / focus" in text)
+      and "Mode / move (COMMAND)" in text)
 
 # Esc closes help, does not exit hr.
 alive, text, _ = run_case("help-esc-close", {}, [b"\x02?", b"\x1b"])
@@ -214,24 +219,31 @@ check("custom prefix opens help", alive
       and "keyboard shortcuts" in text and "Ctrl+A" in text)
 
 
-# #163: start Pane; plain Tab/Esc reserved (no focus change,
-# hint shown); prefix+Tab cycles; Sidebar plain Tab cycles.
-alive, text, _ = run_case("pane-tab-esc", {}, [b"\t", b"\x1b"])
-check("pane tab/esc reserved", alive and "reserved" in text)
+# #525 slice 1: start COMMAND + first-run hint; unknown
+# COMMAND key hints/no leak; i enters TYPE; prefix returns
+# COMMAND; plain Tab cycles in COMMAND.
+alive, text, _ = run_case("modal-start", {}, [])
+check("start COMMAND first-run hint",
+      alive and "COMMAND" in text and "i or click pane to type" in text)
+alive, text, _ = run_case("modal-unknown", {}, [b"x"])
+check("unknown COMMAND key hint",
+      alive and "no binding for x" in text and "i type" in text)
+alive, text, _ = run_case("modal-i-type", {}, [b"i", b"hello"])
+check("i enters TYPE typing", alive and "TYPE" in text and "hello" in text)
+alive, text, _ = run_case("modal-prefix-command", {}, [b"i", b"\x02\x1b"])
+check("prefix returns COMMAND", alive and "COMMAND" in text)
 alive, text, _ = run_case("prefix-tab-cycle", {}, [b"\x02\t"])
-check("prefix+tab cycles focus", alive and "Sidebar" in text)
+check("prefix+tab cycles focus", alive and "sidebar" in text)
 alive, text, _ = run_case("sidebar-tab", {}, [b"\x02\x1b", b"\t"])
-check("sidebar plain tab cycles", alive and "Mod" in text)
+check("sidebar plain tab cycles", alive and "mod" in text)
 alive, text, _ = run_case("prefix-hjkl", {}, [b"\x02h", b"\x02h"])
-check("prefix+h spatial to sidebar", alive and "focus Sidebar" in text.replace("  ", " ") or "Sidebar" in text)
-# Locked: prefix+g locks, plain q/Tab reserved, prefix+x
-# flushes reserved, prefix+g unlocks, then prefix+q quits
-# (run_case sends prefix+q at end only if alive).
+check("prefix+h spatial to sidebar", alive and "sidebar" in text)
+# Locked: Ctrl+g locks (TYPE pill + locked hint), plain
+# q/Tab reserved, Ctrl+g unlocks to TYPE.
 alive, text, _ = run_case(
-    "locked", {}, [b"\x02g", b"q", b"\t", b"\x02x", b"\x02g"])
-check("locked toggle + flush + unlock", alive and "Locked" in text and "unlocked" in text)
-# Locked lone prefix flushes after timeout (drain 0.9s > 500ms).
-alive, text, _ = run_case("locked-timeout", {}, [b"\x02g", b"\x02"])
+    "locked", {}, [b"i", b"\x07", b"q", b"\t", b"\x07"])
+check("locked toggle + unlock", alive and "locked" in text and "unlocked" in text)
+alive, text, _ = run_case("locked-timeout", {}, [b"i", b"\x07", b"\x02"])
 check("locked prefix timeout flush", alive and "reserved for program" in text)
 
 # #163 PR2 modifier fallthrough: unbound Alt+]/Alt+j/Ctrl+q
@@ -242,14 +254,14 @@ check("alt-]/alt-j/ctrl-q no fallthrough",
       alive and settings.get("sidebar_width") == 22
       and last_selected(text) in (None, "1") and "no binding" in text,
       f"settings={settings} selected=t{last_selected(text)}")
-# Alt+Tab in Pane does not cycle focus like plain Tab.
+# Alt+Tab in COMMAND does not cycle focus like plain Tab.
 alive, text, _ = run_case("alt-tab-pane", {}, [b"\x1b[9;3u"])
-check("alt+tab no cycle in pane", alive and "nobinding" in text.replace(" ", ""))
-# Terminal-scope send:ctrl-w deletes draft word in Pane only.
+check("alt+tab no cycle in COMMAND", alive and "nobinding" in text.replace(" ", ""))
+# Terminal-scope send:ctrl-w deletes draft word in TYPE only.
 alive, text, _ = run_case(
     "send-ctrl-w",
     {"terminal": {"ctrl-w": "send:ctrl-w"}},
-    [b"hello world", b"\x17"])
+    [b"i", b"hello world", b"\x17"])
 check("terminal send:ctrl-w draft word-delete",
       alive and "hello" in text)
 # Unknown keys.json section ignored, never wins.
@@ -268,7 +280,7 @@ check("object args index honoured", alive and last_selected(text) == "2",
 alive, text, _ = run_case(
     "hotkeys-off-essential", {}, [b"\x02\t"], settings={"hotkeys": False})
 check("hotkeys:false essential prefix+tab works",
-      alive and "Sidebar" in text)
+      alive and "sidebar" in text)
 # Invalid plain prefix falls back to ctrl+b (help opens).
 alive, text, _ = run_case(
     "bad-prefix", {}, [b"\x02?"], settings={"prefix": "x"})
