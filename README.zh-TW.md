@@ -694,7 +694,10 @@ ESC），原樣送到程式。八個都是 keys.json 可
 remap/disable 的 action（`stack.next/prev`、`tab.next/prev`、
 `space.next/prev`、`machine.next/prev`）；
 `blocked.next/prev` 也可 remap。
-Space = machine + exact dir，自動推導（refs #497，取代
+詞彙：pane 是 machine 上的真實終端機；tab 是 pin（一個
+pane）或 layout（多個 pane）；stack 是 tab mode；main
+是綠球旁的單 pane tab，跟隨 sidebar。Space = machine +
+exact dir，自動推導（refs #497，取代
 #459 的 space-instance 形狀）：root process（擁有 pane 的
 shell/agent）在同一台 machine、同一個 dir 的 pane 是同一個
 space；子目錄是不同 space，同一 dir 在另一台 machine 也是
