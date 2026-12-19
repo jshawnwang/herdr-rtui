@@ -767,7 +767,7 @@ space, and double-clicking a space row does the same.
 `prefix+Shift+N` opens the name picker (space / pane /
 tab rows with current names, arrows + Enter, Esc
 cancels) for the discoverable path, including tab/layout
-rename, session-only until persistence (main tab stays
+rename, persisted with the tab (main tab stays
 anchored; Mod focus and a selected machine row say so
 honestly for `prefix+n`). Bookmark dirs (refs #497):
 `prefix+Shift+B` (or menu) saves/removes the current
@@ -775,7 +775,17 @@ space's machine+dir in settings `bookmarks`, shown with
 a star; an empty bookmark stays as a space row and
 click/Enter spawns a pane there; removing never kills a
 pane; a deleted dir or offline machine shows an honest
-unavailable row and remove still works.
+unavailable row and remove still works. Tabs/layouts
+persist across restart (settings `layout_tabs`: name,
+focus, stack, split tree; main stays anchored and
+follows the sidebar); a gone pane is an honest
+unavailable slot, remove-only, never replaced. Close
+semantics: closing a tab kills its unshared panes,
+shared panes survive; mouse tab close warns first when
+multi-pane or busy (dies/survives listed, Cancel
+default), hotkey `prefix+Shift+X` closes directly; pane × kills
+everywhere; remove-from-layout and menu remove-tab-only
+keep panes running.
 Terminals with no known dir (demo, old hc) keep the legacy
 grouping (record space, else cwd folder, else `main`) and
 rename through the same keys. New panes spawn in

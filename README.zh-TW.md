@@ -717,13 +717,18 @@ pane 列改 pane 名（`rtui.name` hc label；清空即移除）。
 `prefix+,` 改目前 space 的名，雙擊 space 列相同。
 `prefix+Shift+N` 開啟命名選單（space / pane / tab 三列，
 顯示目前名稱，方向鍵 + Enter，Esc 取消），是可探索的路徑，
-包含 tab/layout 改名（main tab 在 persistence slice 前保持
-錨定；`prefix+n` 在 Mod focus 與選到 machine 列時會明說）。
+包含 tab/layout 改名（隨 tab 持久化；main tab 保持錨定；`prefix+n` 在 Mod focus 與選到 machine 列時會明說）。
 Bookmark dir（refs #497）：`prefix+Shift+B`（或選單）把目前
 space 的 machine+dir 存入/移除設定 `bookmarks`，以星號標示；
 空的 bookmark 保留為 space 列，點按/Enter 在該 dir 開 pane；
 移除永遠不殺 pane；dir 已刪除或 machine 離線時顯示誠實的
-unavailable 列，仍可移除。沒有已知 dir 的 terminal（demo、舊
+unavailable 列，仍可移除。Tab/layout 跨重啟持久化（設定
+`layout_tabs`：名稱、focus、stack、split tree；main 保持錨定
+並跟隨側邊欄）；消失的 pane 是誠實的 unavailable slot，只能
+移除、永不取代。Close 語意：關 tab 殺未共享 pane，共享 pane
+存活；滑鼠關 tab 在多 pane 或忙碌時先警告（列出 dies/survives，
+Cancel 為預設），hotkey `prefix+Shift+X` 直接關；pane × 全域殺；remove-from-layout
+與選單 remove-tab-only 保持 pane 運行。沒有已知 dir 的 terminal（demo、舊
 hc）保持舊分組（record space，否則 cwd 資料夾，否則
 `main`），用相同按鍵改名。新 pane 在來源 pane 目前的 root dir 開啟。誠實的
 限制：rtui 啟動（或重啟）時若前景子程式正在跑，pane 先依

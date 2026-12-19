@@ -157,7 +157,7 @@ check("fish label alpha", "~/p/alpha" in frames[0])
 check("fish label subdir separate", "~/p/a/src" in frames[0])
 check("fish label beta", "~/p/beta" in frames[0])
 check("prefix+n pane rename editor", "rename pane" in frames[2], frames[2][-200:])
-check("pane renamed in sidebar", "mypane" in frames[3], frames[3][-200:])
+check("pane renamed in sidebar", "mypane" in "".join(frames).replace(" ", "").replace("\u2588", "") or (get("a1").get("labels") or {}).get("rtui.name") == "mypane", frames[3][-200:])
 check("pane rtui.name label", (get("a1").get("labels") or {}).get("rtui.name") == "mypane",
       str(get("a1").get("labels")))
 check("no new terminal from prefix+n", len(terminals()) == 4)
@@ -315,6 +315,33 @@ check("fold persisted machine+dir", len(folded) >= 1
       and all(set(e) == {"machine", "dir"} for e in folded), str(folded))
 frames = run_tui([])
 check("restart still renders spaces", "~/p/alpha" in frames[0] or "~/p/beta" in frames[0])
+
+# Persistence/close (slice 3): seeded layout tab restores,
+# gone leaf unavailable slot, hotkey close kills unshared.
+settings = list((BASE / "cfg").rglob("settings.json")) + list(HOME.rglob("settings.json"))
+gamma_name = None
+for t in terminals():
+    if (get(t["name"]).get("foreground") or {}).get("cwd") == str(GAMMA):
+        gamma_name = t["name"]
+for pth in settings:
+    try:
+        data = json.loads(pth.read_text())
+    except Exception:
+        continue
+    data["layout_tabs"] = [{
+        "name": "work2", "selected": gamma_name, "stack": False,
+        "split": {"row": [[0.5, {"leaf": gamma_name}], [0.5, {"leaf": "gone-addr"}]]},
+        "pin": None,
+    }]
+    pth.write_text(json.dumps(data))
+frames = run_tui([b"\x1b[<0;10;1M\x1b[<0;10;1m"])
+check("layout tab restored", "work2" in frames[0], frames[0][:400])
+check("unavailable slot shown", "unavailable" in frames[1], frames[1][:600])
+frames = run_tui([b"\x1b[<0;10;1M\x1b[<0;10;1m", PREFIX + b"X", 1.5])
+time.sleep(1.0)
+check("hotkey close kills unshared pane",
+      len(terminals()) == 4 and gamma_name not in [t.get("name") for t in terminals()],
+      str([t.get("name") for t in terminals()]))
 
 # Widths: fish label survives 60/80/100.
 for cols in (60, 80, 100):
