@@ -289,6 +289,11 @@ pub enum Action {
     /// Close the whole tab only (#301 M1 chrome), never
     /// just the split pane. Terminals keep running in hc.
     CloseTabOnly,
+    /// Close tab killing unshared panes (refs #497
+    /// slice 3); mouse warns multi/busy first.
+    CloseTabKill(usize),
+    /// Pane x: kill terminal everywhere (#497).
+    KillPane(usize),
     /// Close/unload the current mod (#301 M1 chrome).
     CloseMod,
     /// Split vertical (legacy `prefix+v`): new terminal beside
@@ -479,6 +484,8 @@ impl Action {
             Action::TabSelect(i) => format!("tab_select:{}", i + 1),
             Action::CloseTab => "close_tab".into(),
             Action::CloseTabOnly => "close_tab_only".into(),
+            Action::CloseTabKill(_) => "close_tab_kill".into(),
+            Action::KillPane(_) => "kill_pane".into(),
             Action::CloseMod => "close_mod".into(),
             Action::SplitVertical => "split_vertical".into(),
             Action::SplitHorizontal => "split_horizontal".into(),
@@ -793,7 +800,8 @@ pub fn builtin_prefix_action(
         "n" if !chord.shift => Some(Action::SpaceNew),
         "n" if chord.shift => Some(Action::NamePicker),
         "," if !chord.shift => Some(Action::SpaceRename),
-        "x" => Some(Action::CloseTab),
+        "x" if !chord.shift => Some(Action::CloseTab),
+        "x" if chord.shift => Some(Action::CloseTabKill(usize::MAX)),
         // #175: prefix+m opens the mod picker. Plain `m` in
         // the sidebar stays select-machine; only the prefix
         // sequence is claimed here.
@@ -1438,6 +1446,18 @@ pub struct PinnedTab {
     pub name: String,
 }
 
+/// Persisted tab/layout (refs #497 slice 3): name,
+/// focus address, stack mode, split tree JSON
+/// ({leaf}|{row:[[ratio,node]]}|{col:[...]}), pin.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayoutTab {
+    pub name: String,
+    pub selected: Option<String>,
+    pub stack: bool,
+    pub split: Option<serde_json::Value>,
+    pub pin: Option<PinnedTab>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ModInfo {
     pub name: String,
@@ -1709,6 +1729,8 @@ pub struct Config {
     /// Pinned tabs from settings `pinned_tabs` (slice 2,
     /// rtui extension); restored as tabs at startup.
     pub pinned_tabs: Vec<PinnedTab>,
+    /// Persisted tabs/layouts `layout_tabs` (#497).
+    pub layout_tabs: Vec<LayoutTab>,
     /// Folded dir spaces from settings `folded_spaces`
     /// (refs #497): (machine, exact dir) pairs, remembered
     /// across restarts. Legacy no-dir spaces fold
@@ -1779,6 +1801,7 @@ impl Default for Config {
             mods: Vec::new(),
             overlay_windows: Vec::new(),
             pinned_tabs: Vec::new(),
+            layout_tabs: Vec::new(),
             folded_spaces: Vec::new(),
             space_names: Vec::new(),
             bookmarks: Vec::new(),
@@ -1907,7 +1930,7 @@ const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
     "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
-    "layout_version", "start_focus", "start_locked", "overlay_windows", "pinned_tabs", "folded_spaces", "space_names", "bookmarks",
+    "layout_version", "start_focus", "start_locked", "overlay_windows", "pinned_tabs", "layout_tabs", "folded_spaces", "space_names", "bookmarks",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
 const RECOGNIZED_KEYS: &[&str] = &[
@@ -3323,6 +3346,40 @@ impl Config {
                 None => self.report.errors.push("pinned_tabs must be an array; ignored".into()),
             }
         }
+        // Persisted tabs/layouts (refs #497 slice 3).
+        if let Some(v) = settings.get("layout_tabs") {
+            match v.as_array() {
+                Some(rows) => {
+                    for row in rows {
+                        let tab = (|| {
+                            let name = row.get("name")?.as_str()
+                                .filter(|x| !x.trim().is_empty())?.to_string();
+                            let pin = row.get("pin").and_then(|p| {
+                                Some(PinnedTab {
+                                    machine: p.get("machine").and_then(|x| x.as_str()).unwrap_or("local").to_string(),
+                                    space: p.get("space").and_then(|x| x.as_str()).unwrap_or("main").to_string(),
+                                    address: p.get("address")?.as_str()?.to_string(),
+                                    name: p.get("name").and_then(|x| x.as_str()).unwrap_or(&name).to_string(),
+                                })
+                            });
+                            Some(LayoutTab {
+                                name,
+                                selected: row.get("selected").and_then(|x| x.as_str()).map(str::to_string),
+                                stack: row.get("stack").and_then(|x| x.as_bool()).unwrap_or(false),
+                                split: row.get("split").filter(|x| !x.is_null()).cloned(),
+                                pin,
+                            })
+                        })();
+                        match tab {
+                            Some(t) => self.layout_tabs.push(t),
+                            None => self.report.errors.push(
+                                "layout_tabs entry must have name; skipped".into()),
+                        }
+                    }
+                }
+                None => self.report.errors.push("layout_tabs must be an array; ignored".into()),
+            }
+        }
         // Folded dir spaces (refs #497):
         // [{machine,dir}]; dir must be absolute, machine
         // defaults local. Bad entries reported + skipped.
@@ -4164,6 +4221,19 @@ impl Config {
             "address": p.address, "name": p.name,
         })).collect();
         self.persist_settings(&[("pinned_tabs", Value::Array(rows))])
+    }
+
+    /// Persist tabs/layouts (refs #497 slice 3).
+    pub fn persist_layout_tabs(&self, tabs: &[LayoutTab]) -> Result<PathBuf, String> {
+        let rows: Vec<Value> = tabs.iter().map(|t| serde_json::json!({
+            "name": t.name, "selected": t.selected, "stack": t.stack,
+            "split": t.split,
+            "pin": t.pin.as_ref().map(|p| serde_json::json!({
+                "machine": p.machine, "space": p.space,
+                "address": p.address, "name": p.name,
+            })),
+        })).collect();
+        self.persist_settings(&[("layout_tabs", Value::Array(rows))])
     }
 
     /// Persist folded dir spaces (refs #497) into

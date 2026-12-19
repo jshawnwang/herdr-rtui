@@ -939,6 +939,32 @@ impl PaneTree {
             }
         }
     }
+    fn to_json(&self) -> serde_json::Value {
+        match self {
+            PaneTree::Leaf(a) => serde_json::json!({"leaf": a}),
+            PaneTree::Row(c) => serde_json::json!({"row": c.iter().map(|(r, t)| serde_json::json!([r, t.to_json()])).collect::<Vec<_>>()}),
+            PaneTree::Column(c) => serde_json::json!({"col": c.iter().map(|(r, t)| serde_json::json!([r, t.to_json()])).collect::<Vec<_>>()}),
+        }
+    }
+    fn from_json(v: &serde_json::Value) -> Option<PaneTree> {
+        if let Some(a) = v.get("leaf").and_then(|x| x.as_str()) {
+            return Some(PaneTree::leaf(a));
+        }
+        for (key, row) in [("row", true), ("col", false)] {
+            if let Some(children) = v.get(key).and_then(|x| x.as_array()) {
+                let mut out = Vec::new();
+                for c in children {
+                    let ratio = c.get(0).and_then(|x| x.as_f64()).unwrap_or(0.5) as f32;
+                    out.push((ratio, PaneTree::from_json(c.get(1)?)?));
+                }
+                if out.len() >= 2 {
+                    return Some(if row { PaneTree::Row(out) } else { PaneTree::Column(out) });
+                }
+                return None;
+            }
+        }
+        None
+    }
     /// Rename a leaf in place (refs #478: placeholder pane
     /// becomes the real terminal without moving in the tree).
     fn replace(&mut self, old: &str, new: &str) {
@@ -1634,6 +1660,7 @@ enum ChromeKind {
     RenameSpace,
     /// Menu-only: bookmark toggle current space (#497).
     BookmarkSpace,
+    RemoveTabOnly,
     CloseTab(usize),
     SplitBeside(usize),
     SplitBelow(usize),
@@ -1799,6 +1826,9 @@ struct App {
     /// Empty bookmark clicked/Entered: main loop spawns
     /// a pane there (sidebar_click cannot spawn).
     bookmark_spawn: Option<SpaceId>,
+    /// Mouse close warning (refs #497): tab idx, dies,
+    /// survives. Cancel is default (Enter/Esc).
+    close_warn: Option<(usize, Vec<String>, Vec<String>)>,
     /// Sidebar space row last clicked / space last
     /// switched to (refs #497): `prefix+n` names the
     /// focused thing, and there is no space-row cursor
@@ -1938,6 +1968,7 @@ impl Default for App {
             space_names: Default::default(),
             bookmarks: Default::default(),
             bookmark_spawn: None,
+            close_warn: None,
             selected_space_row: None,
             space_fold: config::SpaceFold::Manual,
             sidebar_scroll: None,
@@ -2739,7 +2770,7 @@ impl App {
             }
             _ => {
                 if self.start_tab_rename() {
-                    "rename tab (session only until persistence) \u{2014} type, Enter keeps, Esc cancels, empty clears".into()
+                    "rename tab \u{2014} type, Enter keeps, Esc cancels, empty clears".into()
                 } else {
                     "main tab keeps its name until persistence (#497)".into()
                 }
@@ -3079,6 +3110,105 @@ impl App {
     /// All pinned tabs, in tab order (for persistence).
     fn pinned_tabs(&self) -> Vec<config::PinnedTab> {
         self.tabs.iter().filter_map(|t| t.pin.clone()).collect()
+    }
+    /// Persisted tabs/layouts (refs #497 slice 3):
+    /// every non-main tab, name/focus/stack/tree/pin.
+    /// Main stays anchored, follows sidebar.
+    fn layout_tabs(&mut self, snap: &hc::Snapshot) -> Vec<config::LayoutTab> {
+        self.save_tab(snap);
+        self.tabs.iter()
+            .filter(|t| !(t.name == "main" && t.pin.is_none()))
+            .map(|t| config::LayoutTab {
+                name: t.name.clone(),
+                selected: t.selected_address.clone(),
+                stack: t.stack,
+                split: t.split.as_ref().map(|tr| tr.to_json()),
+                pin: t.pin.clone(),
+            })
+            .collect()
+    }
+    fn restore_layout_tabs(&mut self, cfg: &config::Config) {
+        if cfg.layout_tabs.is_empty() {
+            self.restore_pins(cfg);
+            return;
+        }
+        for lt in &cfg.layout_tabs {
+            let mut tab = match &lt.pin {
+                Some(pin) => TabState::pinned(pin.clone()),
+                None => TabState::new(&lt.name),
+            };
+            tab.name = lt.name.clone();
+            tab.selected_address = lt.selected.clone();
+            tab.stack = lt.stack;
+            tab.split = lt.split.as_ref().and_then(PaneTree::from_json);
+            self.tabs.push(tab);
+        }
+        self.reorder_tabs();
+    }
+    /// Panes a tab references: split leaves, else
+    /// pin/selected address. Once per layout.
+    fn tab_panes(tab: &TabState) -> Vec<String> {
+        let mut out: Vec<String> = match &tab.split {
+            Some(tree) => tree.terminals(),
+            None => tab.pin.as_ref().map(|p| p.address.clone())
+                .or_else(|| tab.selected_address.clone())
+                .into_iter().collect(),
+        };
+        out.dedup();
+        out
+    }
+    /// Close plan (refs #497): (dies, survives) —
+    /// unshared panes die, shared with another layout
+    /// survive. Main tab never closes.
+    fn close_plan(&self, idx: usize) -> Option<(Vec<String>, Vec<String>)> {
+        let tab = self.tabs.get(idx)?;
+        if tab.name == "main" && tab.pin.is_none() {
+            return None;
+        }
+        let (mut dies, mut survives) = (Vec::new(), Vec::new());
+        for addr in Self::tab_panes(tab) {
+            let shared = self.tabs.iter().enumerate()
+                .any(|(i, t)| i != idx && Self::tab_panes(t).contains(&addr));
+            if shared { survives.push(addr) } else { dies.push(addr) }
+        }
+        Some((dies, survives))
+    }
+    /// Unavailable slots (refs #497): split leaves
+    /// whose pane is gone get an honest placeholder
+    /// entry, remove-only, never respawned/replaced.
+    fn sync_unavailable_slots(&self, snap: &mut hc::Snapshot) {
+        let mut missing: Vec<String> = Vec::new();
+        for tab in &self.tabs {
+            if let Some(tree) = &tab.split {
+                for addr in tree.terminals() {
+                    if !snap.terminals.iter().any(|t| t.address == addr)
+                        && !missing.contains(&addr) {
+                        missing.push(addr);
+                    }
+                }
+            }
+        }
+        if let Some(tree) = &self.split {
+            for addr in tree.terminals() {
+                if !snap.terminals.iter().any(|t| t.address == addr)
+                    && !missing.contains(&addr) {
+                    missing.push(addr);
+                }
+            }
+        }
+        for addr in missing {
+            let mut e = hc::starting_entry(
+                &addr, "unavailable", None, None, None, None);
+            e.address = addr.clone();
+            e.label = format!("{addr} unavailable");
+            e.detail = "unavailable".into();
+            e.status = Some("unavailable".into());
+            e.output = vec![
+                "pane unavailable \u{2014} gone, never replaced".into(),
+                "prefix+x removes this slot only".into(),
+            ];
+            snap.terminals.push(e);
+        }
     }
     /// Stable tab order: pins left, then other tabs,
     /// main rightmost; active identity preserved.
@@ -5689,7 +5819,7 @@ fn drain_check_hc(
 fn check(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
-    app.restore_pins(&args.cfg);
+    app.restore_layout_tabs(&args.cfg);
     app.apply_space_fold_cfg(&args.cfg, &snap);
     app.apply_stack_cfg(&args.cfg);
     refresh_output(&mut snap, app.selected);
@@ -10608,6 +10738,7 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         ChromeKind::NewStackPane(_) | ChromeKind::NewSpace => "+",
         ChromeKind::RenameSpace => if ascii { "e" } else { "\u{270e}" },
         ChromeKind::BookmarkSpace => if ascii { "*" } else { "\u{2605}" },
+        ChromeKind::RemoveTabOnly => if ascii { "x" } else { "\u{00d7}" },
         ChromeKind::CloseTab(_)
         | ChromeKind::ClosePane(_)
         | ChromeKind::CloseMod => {
@@ -11230,6 +11361,12 @@ fn menu_items(
             format!("{prefix} Shift+b"),
             ChromeKind::BookmarkSpace,
             true,
+        ),
+        (
+            "remove tab only".into(),
+            "panes keep running".into(),
+            ChromeKind::RemoveTabOnly,
+            app.tabs.len() > 1,
         ),
         (
             "split beside".into(),
@@ -15156,6 +15293,21 @@ fn draw(
     draw_guest(f, cfg, app, pane_area);
     draw_menu(f, cfg, app, snap, layout);
     draw_name_picker(f, cfg, app, snap);
+    if let Some((idx, dies, survives)) = &app.close_warn {
+        let name = app.tabs.get(*idx).map(|t| t.name.clone()).unwrap_or_default();
+        let lines = vec![
+            Line::from(format!(" close tab {name}?")),
+            Line::from(format!(" dies: {}", if dies.is_empty() { "-".into() } else { dies.join(", ") })),
+            Line::from(format!(" survives (shared): {}", if survives.is_empty() { "-".into() } else { survives.join(", ") })),
+            Line::from(" [Cancel]  y = close + kill unshared"),
+        ];
+        let rect = menu_rect(f.area(), lines.len());
+        let block = Block::default().borders(Borders::ALL)
+            .title(" close tab ")
+            .style(Style::default().fg(color(&cfg.palette.foreground)).bg(color(&cfg.palette.chrome)));
+        f.render_widget(Clear, rect);
+        f.render_widget(Paragraph::new(lines).block(block), rect);
+    }
     draw_sharing_dialog(f, cfg, app);
     draw_debug(f, cfg, app, snap, watcher, events_label, last_action, layout);
     if let Some(sel) = selection.filter(|s| s.is_drag()) {
@@ -15222,7 +15374,7 @@ fn draw(
 fn snapshot(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
-    app.restore_pins(&args.cfg);
+    app.restore_layout_tabs(&args.cfg);
     app.apply_space_fold_cfg(&args.cfg, &snap);
     app.apply_stack_cfg(&args.cfg);
     app.debug.open = args.cfg.debug_overlay;
@@ -15617,7 +15769,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         return Ok(());
     }
     let mut app = App::default();
-    app.restore_pins(&args.cfg);
+    app.restore_layout_tabs(&args.cfg);
     app.clamp(snap.terminals.len());
     app.apply_space_fold_cfg(&args.cfg, &snap);
     app.apply_stack_cfg(&args.cfg);
@@ -16071,6 +16223,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         // Deferred to after the next draw so a just-opened
         // window persists its real rect, not (0,0).
         let mut kept_dirty = false;
+        let mut last_layout_persisted: Vec<config::LayoutTab> = args.cfg.layout_tabs.clone();
         let mut last_folded_persisted: Vec<(String, String)> = args
             .cfg
             .folded_spaces
@@ -16369,6 +16522,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         pending_actions
                             .push_back(config::Action::BookmarkToggle)
                     }
+                    ChromeKind::RemoveTabOnly => {
+                        pending_actions
+                            .push_back(config::Action::CloseTabOnly)
+                    }
                     ChromeKind::NewStackPane(i) => {
                         app.selected = i;
                         app.sidebar_scroll = None;
@@ -16377,12 +16534,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             .push_back(config::Action::NewStackPane);
                     }
                     ChromeKind::CloseTab(i) => {
-                        if app.switch_tab(i, &snap) {
-                            refresh_output(&mut snap, app.selected);
-                            refresh_split_output(&mut snap, &app);
-                        }
                         pending_actions
-                            .push_back(config::Action::CloseTabOnly);
+                            .push_back(config::Action::CloseTabKill(i));
                     }
                     ChromeKind::SplitBeside(i) => {
                         app.selected = i;
@@ -16441,11 +16594,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         }
                     }
                     ChromeKind::ClosePane(i) => {
-                        app.selected = i;
-                        app.sidebar_scroll = None;
-                        app.focus_pane = FocusPane::Pane;
                         pending_actions
-                            .push_back(config::Action::CloseTab);
+                            .push_back(config::Action::KillPane(i));
                     }
                     ChromeKind::ToggleSidebar => pending_actions
                         .push_back(config::Action::ToggleSidebar),
@@ -17511,6 +17661,17 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     last_folded_persisted = folded;
                 }
             }
+            // Persisted tabs/layouts (refs #497 slice 3):
+            // write on change; unavailable slots sync.
+            {
+                app.sync_unavailable_slots(&mut snap);
+                let tabs = app.layout_tabs(&snap);
+                if tabs != last_layout_persisted {
+                    let _ = args.cfg.persist_layout_tabs(&tabs);
+                    let _ = args.cfg.persist_pinned_tabs(&app.pinned_tabs());
+                    last_layout_persisted = tabs;
+                }
+            }
             // Wake for the next mod timer deadline (bounded, so
             // input/clicks/PTY polling are never starved).
             let poll_timeout = watcher
@@ -17989,6 +18150,30 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         "guest view is read-only \u{2014} typing is not sent to the host"
                                             .into(),
                                     );
+                                }
+                                _ => {}
+                            }
+                            continue;
+                        }
+                        // Close warning modal (refs #497):
+                        // Cancel default, y confirms.
+                        if app.close_warn.is_some() {
+                            match key.code {
+                                KeyCode::Char('y') => {
+                                    let (idx, dies, survives) = app.close_warn.take().unwrap();
+                                    for a in &dies {
+                                        if snap.live {
+                                            let _ = hc::kill_terminal(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref(), args.cfg.socket.as_deref(), args.cfg.session.as_deref(), a);
+                                        }
+                                    }
+                                    app.active_tab = idx.min(app.tabs.len().saturating_sub(1));
+                                    let _ = app.close_tab(&snap);
+                                    refresh_all!();
+                                    last_action = Some(format!("tab closed, {} killed, {} survive", dies.len(), survives.len()));
+                                }
+                                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('n') | KeyCode::Char('q') => {
+                                    app.close_warn = None;
+                                    last_action = Some("close cancelled".into());
                                 }
                                 _ => {}
                             }
@@ -19106,6 +19291,75 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         ));
                                     }
                                 }
+                                config::Action::CloseTabKill(idx) => {
+                                    let hotkey = idx == usize::MAX;
+                                    let idx = if hotkey { app.active_tab } else { idx };
+                                    // Mouse tab x (refs #497):
+                                    // warn multi/busy, else
+                                    // close + kill unshared.
+                                    app.save_tab(&snap);
+                                    match app.close_plan(idx) {
+                                        None => last_action = Some("main tab stays".into()),
+                                        Some((dies, survives)) => {
+                                            let busy = dies.iter().any(|a| {
+                                                snap.terminals.iter().any(|t| {
+                                                    &t.address == a
+                                                        && matches!(t.status.as_deref(), Some("working") | Some("blocked"))
+                                                })
+                                            });
+                                            if !hotkey && (dies.len() > 1 || busy) {
+                                                app.close_warn = Some((idx, dies, survives));
+                                                last_action = Some("close tab? y kills unshared, Enter/Esc cancel".into());
+                                            } else {
+                                                for a in &dies {
+                                                    if snap.live {
+                                                        let _ = hc::kill_terminal(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref(), args.cfg.socket.as_deref(), args.cfg.session.as_deref(), a);
+                                                    }
+                                                }
+                                                app.active_tab = idx;
+                                                let _ = app.close_tab(&snap);
+                                                refresh_all!();
+                                                last_action = Some(format!("tab closed, {} pane(s) killed, {} survive", dies.len(), survives.len()));
+                                            }
+                                        }
+                                    }
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                config::Action::KillPane(i) => {
+                                    // Pane x kills everywhere
+                                    // (refs #497); other
+                                    // layouts keep unavailable
+                                    // slot. Unavailable slot x
+                                    // removes slot only.
+                                    if let Some(t) = snap.terminals.get(i).cloned() {
+                                        if t.status.as_deref() == Some("unavailable") {
+                                            for tab in &mut app.tabs {
+                                                if let Some(tree) = &mut tab.split {
+                                                    tree.remove(&t.address);
+                                                }
+                                            }
+                                            if let Some(tree) = &mut app.split {
+                                                tree.remove(&t.address);
+                                            }
+                                            snap.terminals.retain(|x| x.address != t.address);
+                                            app.clamp(snap.terminals.len());
+                                            last_action = Some("unavailable slot removed".into());
+                                        } else if snap.live {
+                                            match hc::kill_terminal(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref(), args.cfg.socket.as_deref(), args.cfg.session.as_deref(), &t.address) {
+                                                Ok(()) => {
+                                                    refresh_all!();
+                                                    last_action = Some(format!("pane killed everywhere: {}", t.address));
+                                                }
+                                                Err(e) => last_action = Some(format!("kill failed: {e}")),
+                                            }
+                                        } else {
+                                            snap.terminals.retain(|x| x.address != t.address);
+                                            app.clamp(snap.terminals.len());
+                                            last_action = Some("demo pane killed".into());
+                                        }
+                                    }
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
                                 config::Action::CloseTabOnly => {
                                     // Tab × (refs #301):
                                     // close the tab itself,
@@ -19456,7 +19710,7 @@ report_issue_effects(&args, &snap),
                                             refresh_output(&mut snap, app.selected);
                                             refresh_split_output(&mut snap, &app);
                                             last_action = Some(format!(
-                                            "pane closed (terminal still running){} \u{2014} {}",
+                                            "removed from layout (terminal still running){} \u{2014} {}",
                                             if app.stack {
                                                 " \u{00b7} stacked"
                                             } else {
@@ -19464,12 +19718,25 @@ report_issue_effects(&args, &snap),
                                             },
                                             app.tab_label()
                                         ));
-                                        } else if app.close_tab(&snap) {
-                                            refresh_output(&mut snap, app.selected);
-                                            refresh_split_output(&mut snap, &app);
+                                        } else if app.tabs.len() > 1 {
+                                            // Hotkey close direct
+                                            // (refs #497): kill
+                                            // unshared, shared
+                                            // survives, no dialog.
+                                            app.save_tab(&snap);
+                                            let (dies, survives) = app
+                                                .close_plan(app.active_tab)
+                                                .unwrap_or_default();
+                                            for a in &dies {
+                                                if snap.live {
+                                                    let _ = hc::kill_terminal(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref(), args.cfg.socket.as_deref(), args.cfg.session.as_deref(), a);
+                                                }
+                                            }
+                                            let _ = app.close_tab(&snap);
+                                            refresh_all!();
                                             last_action = Some(format!(
-                                                "tab closed \u{2014} {}",
-                                                app.tab_label()
+                                                "tab closed, {} killed, {} survive \u{2014} {}",
+                                                dies.len(), survives.len(), app.tab_label()
                                             ));
                                         } else if app.split.is_some() {
                                             // Last tab, selection
@@ -25846,6 +26113,48 @@ mod tests {
         app.selected = 0;
         app.sync_active_space(&snap);
         assert_eq!(app.spaces(&snap)[0].name, "/t/aaa");
+    }
+
+    #[test]
+    fn layout_persistence_close_497() {
+        let mut snap = hc::demo_snapshot("test");
+        snap.terminals = vec![entry("t1 a", "t1"), entry("t2 b", "t2"), entry("t3 c", "t3")];
+        snap.machines = Vec::new();
+        let mut app = App::default();
+        let mut tab = TabState::new("work");
+        tab.split = Some(PaneTree::pair("t1", SplitDir::Vertical, "t2"));
+        tab.selected_address = Some("t2".into());
+        tab.stack = true;
+        app.tabs.push(tab);
+        let mut tab2 = TabState::new("shared");
+        tab2.split = Some(PaneTree::pair("t2", SplitDir::Horizontal, "t3"));
+        app.tabs.push(tab2);
+        app.active_tab = 1;
+        app.split = app.tabs[1].split.clone();
+        app.stack = true;
+        app.selected = 1;
+        // Close plan: t1 dies, t2 shared survives.
+        let (dies, survives) = app.close_plan(1).unwrap();
+        assert_eq!(dies, vec!["t1".to_string()]);
+        assert_eq!(survives, vec!["t2".to_string()]);
+        assert!(app.close_plan(0).is_none(), "main anchored");
+        // Persist + restore roundtrip incl name/stack/tree.
+        let saved = app.layout_tabs(&snap);
+        assert_eq!(saved.len(), 2);
+        let mut cfg = config::Config::default();
+        cfg.layout_tabs = saved;
+        let mut app2 = App::default();
+        app2.restore_layout_tabs(&cfg);
+        assert_eq!(app2.tabs.len(), 3);
+        let work = app2.tabs.iter().find(|t| t.name == "work").unwrap();
+        assert!(work.stack);
+        assert_eq!(work.selected_address.as_deref(), Some("t2"));
+        assert_eq!(App::tab_panes(work), vec!["t1".to_string(), "t2".to_string()]);
+        // Unavailable slot sync: gone leaf placeholder.
+        snap.terminals.retain(|t| t.address != "t1");
+        app2.sync_unavailable_slots(&mut snap);
+        let slot = snap.terminals.iter().find(|t| t.address == "t1").unwrap();
+        assert_eq!(slot.status.as_deref(), Some("unavailable"));
     }
 
     #[test]
