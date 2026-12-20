@@ -893,6 +893,19 @@ pub fn rpc_call(
     rpc_exchange(&mut stream, &mut reader, 1, method, params, timeout)
 }
 
+/// Non-Unix stub (refs #535): hc transport is a Unix socket, so
+/// sharing/hello RPC callers get the same honest error shape as
+/// `herdr.hc` instead of a Windows compile failure (E0425).
+#[cfg(not(unix))]
+pub fn rpc_call(
+    _path: &PathBuf,
+    _method: &str,
+    _params: Value,
+    _timeout_ms: u64,
+) -> Result<Value, String> {
+    Err("hc Unix-socket transport not available on this platform".into())
+}
+
 /// Decode a `terminal.read` result (`{text, complete, how}` in the
 /// schema) into lines, defensively.
 #[allow(dead_code)]
@@ -2078,13 +2091,21 @@ fn launch_args(shell: &str) -> Vec<String> {
 /// (#78 new pane; #427 stack pane inherits the origin
 /// pane's cwd). A non-absolute or control-char cwd is
 /// dropped, never passed through.
+/// Absolute dir on either family: native absolute, or
+/// Unix-absolute (`/tmp/proj`) — a remote Unix machine's
+/// dir viewed/spawned from a Windows client is still an
+/// absolute identity, never relative (refs #539).
+pub fn is_abs_dir(d: &str) -> bool {
+    Path::new(d).is_absolute() || d.starts_with('/')
+}
+
 fn new_terminal_args(name: &str, shell: &str, cwd: Option<&str>) -> Vec<String> {
     let mut args: Vec<String> = ["run", "--bg", "--name", name]
         .iter()
         .map(|s| s.to_string())
         .collect();
     if let Some(cwd) = cwd.filter(|c| {
-        Path::new(c).is_absolute() && !c.chars().any(|ch| ch.is_control())
+        is_abs_dir(c) && !c.chars().any(|ch| ch.is_control())
     }) {
         args.push("--cwd".into());
         args.push(cwd.to_string());
