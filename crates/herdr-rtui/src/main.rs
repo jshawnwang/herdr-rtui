@@ -273,7 +273,7 @@ COMMAND, spawn/picker landing for typing lands TYPE,
 rename returns to the previous mode. In COMMAND, :
 asks an agent (@ picks files/agents/spaces/panes/
 machines, Tab/Enter chips, Esc cancels) and / runs
-verbs (split/name/help/handover-hint). mode_type /
+verbs (split/name/help/handover). mode_type /
 mode_command are bindable in keys.json. Ctrl+g locked
 toggle, prefix+q quits, prefix+Shift+d DBG overlay;
 plain q does not. Prefix (default Ctrl+B, must be a
@@ -897,6 +897,11 @@ enum InputMode {
     Type,
     #[default]
     Command,
+    /// Agent writer (refs #525 HANDOVER): human watches,
+    /// typing/paste/program-mouse held, never injected.
+    /// Prefix/COMMAND navigation and ask still work;
+    /// prefix+o hands back to TYPE human writer.
+    Handover,
 }
 
 impl InputMode {
@@ -904,6 +909,7 @@ impl InputMode {
         match self {
             InputMode::Type => "TYPE",
             InputMode::Command => "COMMAND",
+            InputMode::Handover => "HANDOVER",
         }
     }
 }
@@ -1196,6 +1202,23 @@ fn ask_master<'a>(
         }
     }
     snap.terminals.iter().find(|t| in_space(t) && ask_is_agent(t))
+}
+
+/// HANDOVER writer label: selected agent, else space
+/// master heuristic, else honest pane name. No registry.
+fn handover_writer_label(app: &App, snap: &hc::Snapshot) -> String {
+    if let Some(t) = snap.terminals.get(app.selected) {
+        if ask_is_agent(t) {
+            return pane_title_name(t).to_string();
+        }
+    }
+    if let Some(t) = ask_master(app, snap) {
+        return pane_title_name(t).to_string();
+    }
+    snap.terminals.get(app.selected)
+        .map(|t| pane_title_name(t).to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "agent".into())
 }
 
 /// Directory file references resolve against: selected
@@ -2424,6 +2447,8 @@ enum ChromeKind {
     ModeType,
     /// Menu-only modal COMMAND (refs #525).
     ModeCommand,
+    /// Menu-only HANDOVER toggle (refs #525).
+    Handover,
 }
 
 /// Which mod session owns the status-bar badge (#355).
@@ -4410,6 +4435,13 @@ impl App {
         if snap.terminals.is_empty() || self.pin_unavailable(snap).is_some() {
             return false;
         }
+        // HANDOVER click/i/Enter is watch-only, never
+        // click-to-steal (refs #525).
+        if self.pane_mode(snap) == InputMode::Handover {
+            self.focus_pane = FocusPane::Pane;
+            self.reconcile_zoom();
+            return false;
+        }
         self.focus_pane = FocusPane::Pane;
         self.set_selected_mode(snap, InputMode::Type);
         self.reconcile_zoom();
@@ -4419,7 +4451,30 @@ impl App {
     /// selected pane remembers COMMAND. Focus region is
     /// the caller's (sidebar stays sidebar).
     fn enter_command(&mut self, snap: &hc::Snapshot) {
-        self.set_selected_mode(snap, InputMode::Command);
+        // Navigation/prefix/COMMAND actions never erase
+        // the agent writer; hand-back is explicit.
+        if self.pane_mode(snap) != InputMode::Handover {
+            self.set_selected_mode(snap, InputMode::Command);
+        }
+    }
+    fn handover(&self, snap: &hc::Snapshot) -> bool {
+        self.pane_mode(snap) == InputMode::Handover
+    }
+    /// prefix+o toggle. Returns status message.
+    fn toggle_handover(&mut self, snap: &hc::Snapshot) -> String {
+        if snap.terminals.is_empty() || self.pin_unavailable(snap).is_some() {
+            return "HANDOVER: no pane".into();
+        }
+        self.focus_pane = FocusPane::Pane;
+        if self.handover(snap) {
+            self.set_selected_mode(snap, InputMode::Type);
+            self.reconcile_zoom();
+            "TYPE \u{b7} human writer (handed back)".into()
+        } else {
+            self.set_selected_mode(snap, InputMode::Handover);
+            self.reconcile_zoom();
+            format!("HANDOVER \u{b7} {} writer \u{b7} watch only", handover_writer_label(self, snap))
+        }
     }
     /// Navigation landing in the pane itself, in COMMAND.
     fn land_command(&mut self, snap: &hc::Snapshot) {
@@ -11969,6 +12024,7 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         | ChromeKind::ReportIssue
         | ChromeKind::ModeType
         | ChromeKind::ModeCommand
+        | ChromeKind::Handover
         | ChromeKind::Quit => "",
         ChromeKind::SharePane(_) | ChromeKind::JoinShare | ChromeKind::SharesList => {
             if ascii { "S" } else { "\u{2197}" }
@@ -12519,6 +12575,12 @@ fn menu_items(
             format!("{prefix} / click outside"),
             ChromeKind::ModeCommand,
             true,
+        ),
+        (
+            if app.handover(snap) { "hand back (TYPE)".into() } else { "HANDOVER to agent".into() },
+            format!("{prefix} o"),
+            ChromeKind::Handover,
+            !snap.terminals.is_empty(),
         ),
         (
             "new tab".into(),
@@ -14600,6 +14662,9 @@ fn help_sections(
                         e("prefix+-", "-", "split horizontal (below, tree)", "split_horizontal"),
                     ],
                 ),
+                g("o", "HANDOVER agent writer / hand back TYPE (watch only)", &[
+                    e("prefix+o", "o", "HANDOVER toggle agent writer", "handover"),
+                ]),
                 g("m", "mod picker (re-select or none turns mod off)", &[
                     e("prefix+m", "m", "mod picker (re-select or none turns mod off)", "mod_picker"),
                 ]),
@@ -14653,6 +14718,7 @@ fn help_sections(
                 g("Tab / Shift-Tab", "to the program (raw attach; keys fallback)", &[]),
                 g("Esc", "shell prompt COMMAND; vim/less/unknown Esc=program (pill shows rule)", &[e("esc", "Esc", "shell prompt COMMAND; vim/less/unknown Esc=program (pill shows rule)", "smart_esc")]),
                 g("prefix/click out", "back to COMMAND", &[]),
+                g("HANDOVER", "agent writer: typing held, click watch only, prefix+o hand back", &[]),
                 g("Locked", "Ctrl+g: only Ctrl+g intercepted, all else reserved", &[]),
                 g("kitty images", "attached pane only; outer terminal needs kitty + unicode placeholders", &[]),
             ],
@@ -14807,6 +14873,7 @@ fn which_key_entries(
             config::Action::ModeType
                 | config::Action::ModeCommand
                 | config::Action::SmartEsc
+                | config::Action::Handover
                 | config::Action::StackNext
                 | config::Action::StackPrev
                 | config::Action::TabNext
@@ -16471,6 +16538,16 @@ fn draw(
                         " locked: keys reserved for program\u{b7}^G unlock".into()
                     },
                 )
+            } else if app.handover(snap) && pin_down.is_none() {
+                (
+                    InputMode::Handover,
+                    handover_writer_label(app, snap),
+                    if narrow {
+                        format!(" watch\u{b7}{pretty} o hand back")
+                    } else {
+                        format!(" agent writer\u{b7}watch only\u{b7}{pretty} o hand back\u{b7}: ask")
+                    },
+                )
             } else if app.prefix_pending {
                 (
                     InputMode::Command,
@@ -16717,7 +16794,7 @@ fn draw(
         // Pill fill: TYPE is vivid accent (keys go to
         // the program), COMMAND keeps the shown-space
         // identity colour (keys drive rtui).
-        let pill_fill = if pill_mode == InputMode::Type {
+        let pill_fill = if pill_mode == InputMode::Type || pill_mode == InputMode::Handover {
             color(&cfg.palette.accent)
         } else {
             current_space_color(app, snap, cfg)
@@ -18275,6 +18352,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         .push_back(config::Action::ModeType),
                     ChromeKind::ModeCommand => pending_actions
                         .push_back(config::Action::ModeCommand),
+                    ChromeKind::Handover => pending_actions
+                        .push_back(config::Action::Handover),
                     ChromeKind::SharePane(i) => {
                         app.menu = None;
                         app.selected = i;
@@ -19790,9 +19869,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                 "handover" => {
                                                     app.ask_history
                                                         .push(full);
-                                                    close_msg = Some(
-                                                        "HANDOVER is a later slice \u{b7} prefix+o planned, not shipped".into(),
-                                                    );
+                                                    close_msg = Some(app.toggle_handover(&snap));
                                                 }
                                                 "" => {
                                                     keep_msg = Some(
@@ -21224,6 +21301,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                 .map(|t| t.label.clone())
                                                 .unwrap_or_default()
                                         ));
+                                    } else if app.handover(&snap) {
+                                        last_action = Some("HANDOVER: watch only \u{b7} prefix+o hand back".into());
                                     } else {
                                         last_action = Some(
                                             "TYPE: no pane to type in".into(),
@@ -21231,9 +21310,15 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
+                                config::Action::Handover => {
+                                    last_action = Some(app.toggle_handover(&snap));
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
                                 config::Action::ModeCommand => {
                                     app.enter_command(&snap);
-                                    last_action = Some("COMMAND".into());
+                                    last_action = Some(if app.handover(&snap) {
+                                        "HANDOVER: agent writer \u{b7} prefix+o hand back".into()
+                                    } else { "COMMAND".into() });
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::SmartEsc => {
@@ -23793,6 +23878,8 @@ report_issue_effects(&args, &snap),
                                                 .map(|t| t.label.clone())
                                                 .unwrap_or_default()
                                         ));
+                                    } else if app.handover(&snap) {
+                                        last_action = Some("HANDOVER: typing held \u{b7} watch only \u{b7} prefix+o hand back".into());
                                     } else {
                                         last_action = Some(
                                             "TYPE: no pane to type in".into(),
@@ -24075,7 +24162,7 @@ report_issue_effects(&args, &snap),
                                 }
                                 _ => {
                                     last_action = Some(
-                                        unknown_command_hint(&key, &args.cfg),
+                                        if app.handover(&snap) { "HANDOVER: typing held \u{b7} watch only \u{b7} prefix+o hand back \u{b7} : ask".into() } else { unknown_command_hint(&key, &args.cfg) },
                                     );
                                 }
                             }
@@ -25692,7 +25779,7 @@ report_issue_effects(&args, &snap),
                             });
                         } else {
                             last_action = Some(
-                                "COMMAND: paste not sent \u{2014} i type first".into(),
+                                if app.handover(&snap) { "HANDOVER: paste held \u{b7} watch only \u{b7} prefix+o hand back".into() } else { "COMMAND: paste not sent \u{2014} i type first".into() },
                             );
                         }
                     }
@@ -28116,6 +28203,40 @@ mod tests {
         let help = help_lines(&config::Config::default(), &std::collections::BTreeMap::new()).join("\n");
         assert!(help.contains("shell prompt COMMAND"), "{help}");
         assert_eq!(config::action_for_command("smart_esc"), config::Action::SmartEsc);
+    }
+
+    #[test]
+    fn handover_writer_525() {
+        let snap = hc::demo_snapshot("demo");
+        let mut app = App::default();
+        app.selected = 0;
+        assert!(app.enter_type(&snap));
+        let msg = app.toggle_handover(&snap);
+        assert!(msg.contains("HANDOVER"), "{msg}");
+        assert_eq!(app.mode(&snap), InputMode::Handover);
+        assert!(!app.typing(&snap), "typing held");
+        assert_eq!(mode_pill(InputMode::Handover, &handover_writer_label(&app, &snap)), "HANDOVER \u{b7} claude");
+        // Click/i watch-only, navigation preserves writer.
+        assert!(!app.enter_type(&snap));
+        app.enter_command(&snap);
+        assert!(app.handover(&snap));
+        app.land_command(&snap);
+        assert!(app.handover(&snap));
+        // Per-pane remembered.
+        app.selected = 1;
+        assert!(!app.handover(&snap));
+        app.selected = 0;
+        assert!(app.handover(&snap));
+        // Hand back TYPE human writer.
+        let msg = app.toggle_handover(&snap);
+        assert!(msg.contains("human writer"), "{msg}");
+        assert!(app.typing(&snap));
+        assert_eq!(config::action_for_command("handover"), config::Action::Handover);
+        assert_eq!(config::builtin_prefix_action(&config::parse_chord("prefix+o").unwrap(), true, &Default::default()), Some(config::Action::Handover));
+        let help = help_lines(&config::Config::default(), &std::collections::BTreeMap::new()).join("\n");
+        assert!(help.contains("HANDOVER agent writer"), "{help}");
+        let items = menu_items(&config::Config::default(), &app, &snap, &LayoutState::from_cfg(&config::Config::default()));
+        assert!(items.iter().any(|(l,_,k,e)| l.contains("HANDOVER") && matches!(k, ChromeKind::Handover) && *e));
     }
 
     #[test]

@@ -215,6 +215,10 @@ pub enum Action {
     /// Bindable as `smart_esc`; plain Esc in TYPE is the
     /// built-in route.
     SmartEsc,
+    /// HANDOVER toggle (refs #525): prefix+o gives the
+    /// focused pane to the agent writer / hand back to
+    /// TYPE human writer. Bindable as `handover`.
+    Handover,
     /// Literal prefix to the Pane (`prefix+prefix`): raw
     /// bytes when attached, honest no-delivery in fallback.
     SendPrefix,
@@ -476,6 +480,7 @@ impl Action {
             Action::ModeType => "mode_type".into(),
             Action::ModeCommand => "mode_command".into(),
             Action::SmartEsc => "smart_esc".into(),
+            Action::Handover => "handover".into(),
             Action::SendPrefix => "send_prefix".into(),
             Action::ToggleSidebar => "toggle_sidebar".into(),
             Action::Help => "help".into(),
@@ -559,6 +564,7 @@ pub fn action_for_command(cmd: &str) -> Action {
         "mode_type" | "mode.type" => Action::ModeType,
         "mode_command" | "mode.command" => Action::ModeCommand,
         "smart_esc" | "smart.esc" => Action::SmartEsc,
+        "handover" | "mode.handover" | "handover_toggle" => Action::Handover,
         "send_prefix" | "prefix.send" => Action::SendPrefix,
         "toggle_sidebar" | "sidebar.toggle" => Action::ToggleSidebar,
         "help" => Action::Help,
@@ -738,7 +744,7 @@ pub const CORE_PREFIX_SPECS: &[&str] = &[
     "prefix+-", "prefix+shift+r", "prefix+m",
     "prefix+shift+l", "prefix+z", "prefix+shift+s",
     "prefix+r", "prefix+ctrl+r", "prefix+shift+p",
-    "prefix+=", "prefix+shift+d",
+    "prefix+=", "prefix+shift+d", "prefix+o",
 ];
 
 /// Settings remap/disable value for a chord, accepting every
@@ -833,6 +839,7 @@ pub fn builtin_prefix_action(
         // #175: prefix+m opens the mod picker. Plain `m` in
         // the sidebar stays select-machine; only the prefix
         // sequence is claimed here.
+        "o" if !chord.shift => Some(Action::Handover),
         "m" if !chord.shift => Some(Action::ModPicker),
         "m" if chord.shift => Some(Action::MovePicker),
         "a" if !chord.shift => Some(Action::PanePicker),
@@ -4573,7 +4580,7 @@ impl Config {
         let _ = writeln!(out, "  [Locked]");
         let _ = writeln!(
             out,
-            "    ctrl+g -> locked_toggle (core, essential; only chord intercepted while locked)\n    i / enter (COMMAND) -> mode_type (core; click pane too)\n    prefix / click outside pane -> mode_command (core; mode_type/mode_command/smart_esc bindable in keys.json)\n    esc (TYPE shell prompt) -> smart_esc COMMAND; program/full-screen/unknown Esc to program"
+            "    ctrl+g -> locked_toggle (core, essential; only chord intercepted while locked)\n    i / enter (COMMAND) -> mode_type (core; click pane too)\n    prefix / click outside pane -> mode_command (core; mode_type/mode_command/smart_esc/handover bindable in keys.json)\n    esc (TYPE shell prompt) -> smart_esc COMMAND; program/full-screen/unknown Esc to program\n    prefix+o -> handover agent writer / hand back TYPE"
         );
         if !self.report.bindings_ignored.is_empty() {
             let _ = writeln!(out, "  [Ignored / unknown / unsupported]");
