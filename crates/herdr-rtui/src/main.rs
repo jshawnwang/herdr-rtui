@@ -270,10 +270,14 @@ an unknown key hints and never leaks to the pane.
 Sidebar/picker/help/menu are COMMAND; the pill always
 shows mode + focused thing. Navigation/close land
 COMMAND, spawn/picker landing for typing lands TYPE,
-rename returns to the previous mode. In COMMAND, :
+rename returns to the previous mode. In COMMAND, ?
 asks an agent (@ picks files/agents/spaces/panes/
-machines, Tab/Enter chips, Esc cancels) and / runs
-verbs (split/name/help/handover). mode_type /
+machines, Up/Down/Tab/Enter chips, Esc cancels; : is
+free) and / opens the agent-action commands picker
+(Agent handover first, rtui split/name/help; Up/Down
+wrap, Tab completes, Enter/click runs, Esc cancels).
+Help: /help, prefix+?, menu. No underline on ?// lines.
+mode_type /
 mode_command are bindable in keys.json. Ctrl+g locked
 toggle, prefix+q quits, prefix+Shift+d DBG overlay;
 plain q does not. Prefix (default Ctrl+B, must be a
@@ -927,9 +931,10 @@ struct RenameReturn {
 }
 
 
-/// Ask/command line (refs #526): in COMMAND, `:` asks an
-/// agent (answer only, never takeover), `/` runs a small
-/// set of rtui verbs. `@` opens an inline grouped picker
+/// Ask/commands line (refs #526): in COMMAND, `?` asks an
+/// agent (answer only, never takeover), `/` opens the
+/// agent-action commands picker (Agent group first, rtui
+/// second; `:` is free). `@` opens an inline grouped picker
 /// (Files/Agents/Spaces/Panes/Machines); picking inserts a
 /// chip token and records its identity, so Enter can
 /// validate every `@` instead of guessing. File chips are
@@ -944,14 +949,14 @@ enum AskKind {
 impl AskKind {
     fn sigil(self) -> char {
         match self {
-            AskKind::Ask => ':',
+            AskKind::Ask => '?',
             AskKind::Command => '/',
         }
     }
     fn thing(self) -> &'static str {
         match self {
             AskKind::Ask => "ask",
-            AskKind::Command => "command",
+            AskKind::Command => "commands",
         }
     }
 }
@@ -963,6 +968,8 @@ enum AskChipKind {
     Space,
     Pane,
     Machine,
+    VerbAgent,
+    VerbRtui,
 }
 
 impl AskChipKind {
@@ -973,6 +980,8 @@ impl AskChipKind {
             AskChipKind::Space => "Spaces",
             AskChipKind::Pane => "Panes",
             AskChipKind::Machine => "Machines",
+            AskChipKind::VerbAgent => "Agent",
+            AskChipKind::VerbRtui => "rtui",
         }
     }
     fn label(self) -> &'static str {
@@ -982,6 +991,8 @@ impl AskChipKind {
             AskChipKind::Space => "space",
             AskChipKind::Pane => "pane",
             AskChipKind::Machine => "machine",
+            AskChipKind::VerbAgent => "agent action",
+            AskChipKind::VerbRtui => "rtui",
         }
     }
 }
@@ -1602,13 +1613,47 @@ fn ask_resolve_token(
     ))
 }
 
-/// Minimal `/` verbs for this slice.
-const ASK_VERBS: &[(&str, &str)] = &[
-    ("split", "split pane beside (lands TYPE)"),
-    ("name", "name focused thing"),
-    ("help", "keyboard help"),
-    ("handover", "HANDOVER is a later slice (hint only)"),
+/// `/` commands picker verbs (refs #526): Agent group
+/// first (handover is real), rtui second. No `/space`;
+/// delegate/review are not real yet, so they are omitted
+/// rather than faked.
+const ASK_VERBS: &[(&str, AskChipKind, &str)] = &[
+    ("handover", AskChipKind::VerbAgent, "HANDOVER toggle agent writer (prefix+o)"),
+    ("split", AskChipKind::VerbRtui, "split pane beside (lands TYPE)"),
+    ("name", AskChipKind::VerbRtui, "name focused thing"),
+    ("help", AskChipKind::VerbRtui, "keyboard help (/help, prefix+?, menu)"),
 ];
+
+/// `/` picker entries: fuzzy over verbs, Agent group
+/// before rtui, max 8 rows. Token is `/verb`.
+fn command_picker_entries(query: &str) -> Vec<AskChip> {
+    let mut scored: Vec<(usize, i64, AskChip)> = ASK_VERBS
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (verb, kind, what))| {
+            ask_fuzzy(query, verb).map(|score| {
+                (
+                    i,
+                    score,
+                    AskChip {
+                        kind: *kind,
+                        token: format!("/{verb}"),
+                        identity: format!("{verb} \u{b7} {} \u{b7} {what}", kind.label()),
+                        target: None,
+                    },
+                )
+            })
+        })
+        .collect();
+    // Group order wins over score: Agent first, then
+    // rtui; inside a group best fuzzy, then table order.
+    scored.sort_by(|a, b| {
+        let ga = usize::from(a.2.kind == AskChipKind::VerbRtui);
+        let gb = usize::from(b.2.kind == AskChipKind::VerbRtui);
+        ga.cmp(&gb).then(b.1.cmp(&a.1)).then(a.0.cmp(&b.0))
+    });
+    scored.into_iter().take(8).map(|(_, _, c)| c).collect()
+}
 
 /// Spatial focus direction (#163 prefix+h/j/k/l).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11169,7 +11214,7 @@ fn unknown_command_hint(
             other => format!("{other:?}").to_lowercase(),
         });
     format!(
-        "COMMAND: no binding for {label} \u{2014} i type \u{b7} : ask \u{b7} / command \u{b7} {} ? help",
+        "COMMAND: no binding for {label} \u{2014} i type \u{b7} ? ask \u{b7} / commands \u{b7} {} ? help",
         prefix_label(&cfg.prefix)
     )
 }
@@ -13786,15 +13831,33 @@ fn stamp_cell(
 /// changes (file listing is bounded but not free).
 fn ask_refresh_picker(app: &mut App, snap: &hc::Snapshot) {
     let Some(line) = &app.ask_line else { return };
+    // `?` line: picker follows the `@token` at cursor.
+    // `/` line: picker follows the verb query while it is
+    // one token (opens immediately, Agent first); a space
+    // means args phase, picker closes.
     let query = if line.picker_dismissed {
         None
     } else {
-        line.at_token().map(|(_, t)| t.trim_start_matches('@').to_string())
+        match line.kind {
+            AskKind::Ask => line
+                .at_token()
+                .map(|(_, t)| t.trim_start_matches('@').to_string()),
+            AskKind::Command => {
+                let text = line.text.trim_start();
+                if text.contains(char::is_whitespace) {
+                    None
+                } else {
+                    Some(text.to_string())
+                }
+            }
+        }
     };
     if line.picker_query == query {
         return;
     }
+    let kind = line.kind;
     let entries = match &query {
+        Some(q) if kind == AskKind::Command => command_picker_entries(q),
         Some(q) => ask_picker_entries(app, snap, q),
         None => Vec::new(),
     };
@@ -13862,11 +13925,19 @@ fn draw_ask_line(
     let inner_w = rect.width.saturating_sub(2) as usize;
     let before: String = line.text.chars().take(line.cursor).collect();
     let after: String = line.text.chars().skip(line.cursor).collect();
+    // No underline on ? ask / / commands lines (refs
+    // #526): colour + block cursor only.
     let prompt = format!("{} {before}\u{2588}{after}", line.kind.sigil());
-    let mut lines: Vec<Line> = vec![Line::from(Span::styled(
-        ellipsize(&prompt, inner_w),
-        normal.add_modifier(Modifier::UNDERLINED),
-    ))];
+    let mut lines: Vec<Line> = vec![Line::from(vec![
+        Span::styled(
+            format!("{} ", line.kind.sigil()),
+            Style::default().fg(accent).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            ellipsize(&format!("{before}\u{2588}{after}"), inner_w.saturating_sub(2)),
+            normal,
+        ),
+    ])];
     if !line.chips.is_empty() {
         let chips = line
             .chips
@@ -13919,8 +13990,8 @@ fn draw_ask_line(
         }
     }
     let title = match line.kind {
-        AskKind::Ask => " : ask \u{b7} @ pick \u{b7} Enter send \u{b7} Esc cancel ",
-        AskKind::Command => " / command \u{b7} Tab complete \u{b7} Enter run \u{b7} Esc cancel ",
+        AskKind::Ask => " ? ask \u{b7} @ pick \u{b7} Up/Down \u{b7} Enter send \u{b7} Esc cancel ",
+        AskKind::Command => " / commands \u{b7} Up/Down \u{b7} Tab complete \u{b7} Enter run \u{b7} Esc cancel ",
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -13959,6 +14030,52 @@ fn ask_open(app: &mut App, snap: &hc::Snapshot, kind: AskKind) {
     app.ask_line = Some(AskLine::new(kind, app.focus_pane, app.selected, mode));
     app.enter_command(snap);
     ask_refresh_picker(app, snap);
+}
+
+/// Run one `/` verb (refs #526): shared by Enter on the
+/// typed/selected verb and click on a picker row.
+/// Returns (close_msg, keep_msg, pending action).
+fn run_command_verb(
+    app: &mut App,
+    snap: &hc::Snapshot,
+    cfg: &config::Config,
+    mod_bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
+    line: &AskLine,
+    verb: &str,
+) -> (Option<String>, Option<String>, Option<config::Action>) {
+    match verb {
+        "split" => (
+            Some("/split".into()),
+            None,
+            Some(config::Action::SplitVertical),
+        ),
+        "name" => {
+            app.rename_return = Some(RenameReturn {
+                focus: line.return_focus,
+                selected: line.return_selected,
+                mode: line.return_mode,
+            });
+            (Some(app.start_focused_rename(snap)), None, None)
+        }
+        "help" => {
+            app.help = Some(help_lines(cfg, mod_bindings));
+            app.help_scroll = 0;
+            (Some("keyboard shortcuts (Esc/q close)".into()), None, None)
+        }
+        "handover" => (Some(app.toggle_handover(snap)), None, None),
+        "" => (
+            None,
+            Some("commands: handover split name help".into()),
+            None,
+        ),
+        other => (
+            None,
+            Some(format!(
+                "unknown verb /{other} \u{b7} handover split name help"
+            )),
+            None,
+        ),
+    }
 }
 
 
@@ -14457,16 +14574,16 @@ fn help_sections(
                     ],
                 ),
                 g(
-                    ": ask \u{b7} / command",
-                    ": ask agent (@ pick) \u{b7} / verbs split/name/help/handover",
+                    "? ask \u{b7} / commands",
+                    "? ask agent (@ pick) \u{b7} / commands Agent handover, rtui split/name/help",
                     &[
-                        e(":", ":", "ask agent line (@ picker)", ""),
-                        e("/", "/", "command line (split/name/help/handover)", ""),
+                        e("?", "?", "ask agent line (@ picker)", ""),
+                        e("/", "/", "commands picker (Agent first: handover; rtui split/name/help)", ""),
                     ],
                 ),
                 g(
                     "@ in ask line",
-                    "@ files/agents/spaces/panes/machines \u{b7} Tab/Enter chip \u{b7} Esc cancel",
+                    "@ files/agents/spaces/panes/machines \u{b7} Up/Down wrap \u{b7} Tab/Enter chip \u{b7} click \u{b7} Esc cancel",
                     &[],
                 ),
                 g(
@@ -14818,7 +14935,7 @@ fn help_lines(
 }
 
 /// Centered keyboard-shortcut help overlay (#152), drawn last
-/// so it sits over every pane. Esc/q/? or a click closes it;
+/// so it sits over every pane. Esc/q or a click closes it;
 /// j/k scrolls when the list is taller than the frame.
 /// Which-key: visible only after the configured pause, so
 /// fast typists never see it. Derived from help_sections
@@ -15009,7 +15126,7 @@ fn draw_help(f: &mut Frame, cfg: &config::Config, lines: &[String], scroll: u16)
         .collect();
     let block = Block::default()
         .borders(Borders::ALL)
-        .title(" keyboard shortcuts — Esc/q/? close, j/k scroll ")
+        .title(" keyboard shortcuts — Esc/q close, j/k scroll ")
         .border_style(Style::default().fg(color(&cfg.palette.accent)))
         .style(
             Style::default()
@@ -16420,9 +16537,9 @@ fn draw(
                     if narrow {
                         " @ pick\u{b7}Enter\u{b7}Esc".into()
                     } else if kind == AskKind::Ask {
-                        " : ask\u{b7}@ pick\u{b7}Enter send\u{b7}Esc cancel".into()
+                        " ? ask\u{b7}@ pick\u{b7}Enter send\u{b7}Esc cancel".into()
                     } else {
-                        " / command\u{b7}Tab complete\u{b7}Enter run\u{b7}Esc cancel".into()
+                        " / commands\u{b7}Up/Down\u{b7}Enter run\u{b7}Esc cancel".into()
                     },
                 )
             } else if app.sharing.guest.is_some() {
@@ -16489,7 +16606,7 @@ fn draw(
                     if narrow {
                         " Esc close\u{b7}j/k".into()
                     } else {
-                        " Esc/q/? close\u{b7}j/k scroll".into()
+                        " Esc/q close\u{b7}j/k scroll".into()
                     },
                 )
             } else if app.menu.is_some() {
@@ -16545,7 +16662,7 @@ fn draw(
                     if narrow {
                         format!(" watch\u{b7}{pretty} o hand back")
                     } else {
-                        format!(" agent writer\u{b7}watch only\u{b7}{pretty} o hand back\u{b7}: ask")
+                        format!(" agent writer\u{b7}watch only\u{b7}{pretty} o hand back\u{b7}? ask")
                     },
                 )
             } else if app.prefix_pending {
@@ -16669,7 +16786,7 @@ fn draw(
                         format!(" i/Enter type\u{b7}j/k\u{b7}Tab focus\u{b7}{pretty}?")
                     } else {
                         format!(
-                            " i type\u{b7}: ask\u{b7}/ command\u{b7}j/k\u{b7}{pretty}? help"
+                            " i type\u{b7}? ask\u{b7}/ commands\u{b7}j/k\u{b7}{pretty}? help"
                         )
                     },
                 )
@@ -19537,11 +19654,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             }
                             continue;
                         }
-                        // Ask/command line (refs #526):
+                        // Ask/commands line (refs #526):
                         // while open it owns every key;
                         // nothing leaks to the pane.
-                        // Esc dismisses the @ picker
+                        // Esc dismisses the picker
                         // first, then cancels the line.
+                        // Up/Down move picker selection
+                        // (wrap), Tab completes, Enter
+                        // chips (@) or runs selected (/).
                         if app.ask_line.is_some() {
                             ask_refresh_picker(&mut app, &snap);
                             let picker_open = app
@@ -19549,7 +19669,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 .as_ref()
                                 .is_some_and(|l| {
                                     !l.picker_dismissed
-                                        && l.at_token().is_some()
+                                        && l.picker_query.is_some()
                                         && !l.picker_cache.is_empty()
                                 });
                             let mut close_msg: Option<String> = None;
@@ -19563,11 +19683,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             l.picker_cache.clear();
                                         }
                                         keep_msg = Some(
-                                            "@ picker closed \u{b7} Esc cancels line".into(),
+                                            "picker closed \u{b7} Esc cancels line".into(),
                                         );
                                     } else {
                                         close_msg = Some(
-                                            "ask/command cancelled \u{b7} nothing sent".into(),
+                                            "ask/commands cancelled \u{b7} nothing sent".into(),
                                         );
                                     }
                                 }
@@ -19577,13 +19697,63 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     let chip = app.ask_line.as_ref().and_then(|l| {
                                         l.picker_cache.get(l.picker_sel).cloned()
                                     });
+                                    let is_command = app
+                                        .ask_line
+                                        .as_ref()
+                                        .is_some_and(|l| l.kind == AskKind::Command);
                                     if let Some(chip) = chip {
-                                        keep_msg = Some(format!(
-                                            "chip {}",
-                                            chip.identity
-                                        ));
-                                        if let Some(l) = &mut app.ask_line {
-                                            l.replace_at_token(chip);
+                                        if is_command && key.code == KeyCode::Tab {
+                                            // Tab completes the
+                                            // selected verb; Enter
+                                            // then runs it.
+                                            let verb = chip
+                                                .token
+                                                .trim_start_matches('/')
+                                                .to_string();
+                                            if let Some(l) = &mut app.ask_line {
+                                                l.text = format!("{verb} ");
+                                                l.cursor =
+                                                    l.text.chars().count();
+                                                l.picker_query = None;
+                                            }
+                                            keep_msg =
+                                                Some(format!("/{verb}"));
+                                        } else if is_command {
+                                            // Enter runs the
+                                            // selected verb.
+                                            let verb = chip
+                                                .token
+                                                .trim_start_matches('/')
+                                                .to_string();
+                                            let line = app
+                                                .ask_line
+                                                .clone()
+                                                .unwrap();
+                                            app.ask_history
+                                                .push(format!("/{verb}"));
+                                            let (close, keep, action) =
+                                                run_command_verb(
+                                                    &mut app,
+                                                    &snap,
+                                                    &args.cfg,
+                                                    &args.cfg.resolve_mod_hotkeys(&watcher.hotkeys).0,
+                                                    &line,
+                                                    &verb,
+                                                );
+                                            if let Some(a) = action {
+                                                pending_actions
+                                                    .push_back(a);
+                                            }
+                                            close_msg = close;
+                                            keep_msg = keep;
+                                        } else {
+                                            keep_msg = Some(format!(
+                                                "chip {}",
+                                                chip.identity
+                                            ));
+                                            if let Some(l) = &mut app.ask_line {
+                                                l.replace_at_token(chip);
+                                            }
                                         }
                                     }
                                 }
@@ -19599,7 +19769,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         let cur = l.text.trim().to_string();
                                         let hits: Vec<&str> = ASK_VERBS
                                             .iter()
-                                            .map(|(v, _)| *v)
+                                            .map(|(v, _, _)| *v)
                                             .filter(|v| v.starts_with(&cur))
                                             .collect();
                                         if hits.len() == 1 {
@@ -19613,7 +19783,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     keep_msg = Some(match completed {
                                         Some(v) => format!("/{v}"),
                                         None => {
-                                            "verbs: split name help handover".into()
+                                            "commands: handover split name help".into()
                                         }
                                     });
                                 }
@@ -19826,62 +19996,26 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                 .next()
                                                 .unwrap_or("")
                                                 .to_lowercase();
-                                            match verb.as_str() {
-                                                "split" => {
-                                                    app.ask_history
-                                                        .push(full);
-                                                    pending_actions
-                                                        .push_back(config::Action::SplitVertical);
-                                                    close_msg = Some(
-                                                        "/split".into(),
-                                                    );
-                                                }
-                                                "name" => {
-                                                    app.ask_history
-                                                        .push(full);
-                                                    app.rename_return =
-                                                        Some(RenameReturn {
-                                                            focus: line
-                                                                .return_focus,
-                                                            selected: line
-                                                                .return_selected,
-                                                            mode: line
-                                                                .return_mode,
-                                                        });
-                                                    close_msg = Some(
-                                                        app.start_focused_rename(&snap),
-                                                    );
-                                                }
-                                                "help" => {
-                                                    app.ask_history
-                                                        .push(full);
-                                                    app.help = Some(
-                                                        help_lines(
-                                                            &args.cfg,
-                                                            &args.cfg.resolve_mod_hotkeys(&watcher.hotkeys).0,
-                                                        ),
-                                                    );
-                                                    app.help_scroll = 0;
-                                                    close_msg = Some(
-                                                        "keyboard shortcuts (Esc/q/? close)".into(),
-                                                    );
-                                                }
-                                                "handover" => {
-                                                    app.ask_history
-                                                        .push(full);
-                                                    close_msg = Some(app.toggle_handover(&snap));
-                                                }
-                                                "" => {
-                                                    keep_msg = Some(
-                                                        "verbs: split name help handover".into(),
-                                                    );
-                                                }
-                                                other => {
-                                                    keep_msg = Some(format!(
-                                                        "unknown verb /{other} \u{b7} split name help handover"
-                                                    ));
-                                                }
+                                            if ASK_VERBS
+                                                .iter()
+                                                .any(|(v, _, _)| *v == verb)
+                                            {
+                                                app.ask_history.push(full);
                                             }
+                                            let (close, keep, action) =
+                                                run_command_verb(
+                                                    &mut app,
+                                                    &snap,
+                                                    &args.cfg,
+                                                    &args.cfg.resolve_mod_hotkeys(&watcher.hotkeys).0,
+                                                    &line,
+                                                    &verb,
+                                                );
+                                            if let Some(a) = action {
+                                                pending_actions.push_back(a);
+                                            }
+                                            close_msg = close;
+                                            keep_msg = keep;
                                         }
                                     }
                                 }
@@ -20645,7 +20779,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 continue;
                             }
                         }
-                        // Help overlay is modal (#152): Esc/q/?
+                        // Help overlay is modal (#152): Esc/q
                         // (or prefix+? again) closes it without
                         // quitting or typing into the pane, j/k
                         // scrolls, every other key is swallowed.
@@ -20700,8 +20834,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     match key.code {
                                         KeyCode::Esc
                                         | KeyCode::Enter
-                                        | KeyCode::Char('q')
-                                        | KeyCode::Char('?') => {
+                                        | KeyCode::Char('q') => {
                                             app.help = None;
                                             app.enter_command(&snap);
                                             app.mode_before_prefix = None;
@@ -21555,7 +21688,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         ));
                                         app.help_scroll = 0;
                                         last_action = Some(
-                                            "keyboard shortcuts (Esc/q/? close)"
+                                            "keyboard shortcuts (Esc/q close)"
                                                 .into(),
                                         );
                                     }
@@ -23844,22 +23977,30 @@ report_issue_effects(&args, &snap),
                                         .or(Some(format!("copied machine id {key} (OSC 52)")));
                                     }
                                 }
-                                // Ask/command line (refs
-                                // #526): : asks an agent,
-                                // / runs rtui verbs. User
-                                // bindings dispatch earlier
-                                // and win over these.
-                                KeyCode::Char(':') => {
+                                // Ask/commands line (refs
+                                // #526): ? asks an agent,
+                                // / opens the agent-action
+                                // commands picker, : is free.
+                                // User keys.json bindings
+                                // dispatch earlier and win.
+                                KeyCode::Char('?') => {
                                     ask_open(&mut app, &snap, AskKind::Ask);
                                     last_action = Some(
-                                        ": ask \u{b7} @ pick agent/file \u{b7} Enter send \u{b7} Esc cancel".into(),
+                                        "? ask \u{b7} @ pick agent/file \u{b7} Enter send \u{b7} Esc cancel".into(),
                                     );
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                KeyCode::Char(':') => {
+                                    last_action = Some(format!(
+                                        ": is free \u{b7} ? ask agent \u{b7} / commands \u{b7} {} ? help",
+                                        prefix_label(&args.cfg.prefix)
+                                    ));
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 KeyCode::Char('/') => {
                                     ask_open(&mut app, &snap, AskKind::Command);
                                     last_action = Some(
-                                        "/ command \u{b7} split name help handover \u{b7} Esc cancel".into(),
+                                        "/ commands \u{b7} Agent first \u{b7} Up/Down \u{b7} Enter run \u{b7} Esc cancel".into(),
                                     );
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
@@ -24162,7 +24303,7 @@ report_issue_effects(&args, &snap),
                                 }
                                 _ => {
                                     last_action = Some(
-                                        if app.handover(&snap) { "HANDOVER: typing held \u{b7} watch only \u{b7} prefix+o hand back \u{b7} : ask".into() } else { unknown_command_hint(&key, &args.cfg) },
+                                        if app.handover(&snap) { "HANDOVER: typing held \u{b7} watch only \u{b7} prefix+o hand back \u{b7} ? ask".into() } else { unknown_command_hint(&key, &args.cfg) },
                                     );
                                 }
                             }
@@ -24462,18 +24603,50 @@ report_issue_effects(&args, &snap),
                                     && mouse.row >= rect.y
                                     && mouse.row < rect.y + rect.height;
                                 if let Some(chip) = chip_at {
-                                    last_action = Some(format!(
-                                        "chip {}",
-                                        chip.identity
-                                    ));
-                                    if let Some(l) = &mut app.ask_line {
-                                        l.replace_at_token(chip);
+                                    let is_command = app
+                                        .ask_line
+                                        .as_ref()
+                                        .is_some_and(|l| l.kind == AskKind::Command);
+                                    if is_command {
+                                        // Click a / row runs it.
+                                        let verb = chip
+                                            .token
+                                            .trim_start_matches('/')
+                                            .to_string();
+                                        let line =
+                                            app.ask_line.clone().unwrap();
+                                        app.ask_history
+                                            .push(format!("/{verb}"));
+                                        let (close, keep, action) =
+                                            run_command_verb(
+                                                &mut app,
+                                                &snap,
+                                                &args.cfg,
+                                                &args.cfg.resolve_mod_hotkeys(&watcher.hotkeys).0,
+                                                &line,
+                                                &verb,
+                                            );
+                                        if let Some(a) = action {
+                                            pending_actions.push_back(a);
+                                        }
+                                        if close.is_some() {
+                                            ask_close_return(&mut app, &snap);
+                                        }
+                                        last_action = close.or(keep);
+                                    } else {
+                                        last_action = Some(format!(
+                                            "chip {}",
+                                            chip.identity
+                                        ));
+                                        if let Some(l) = &mut app.ask_line {
+                                            l.replace_at_token(chip);
+                                        }
+                                        ask_refresh_picker(&mut app, &snap);
                                     }
-                                    ask_refresh_picker(&mut app, &snap);
                                 } else if !inside {
                                     ask_close_return(&mut app, &snap);
                                     last_action = Some(
-                                        "ask/command cancelled \u{b7} nothing sent".into(),
+                                        "ask/commands cancelled \u{b7} nothing sent".into(),
                                     );
                                 }
                             }
@@ -28314,12 +28487,28 @@ mod tests {
         assert_eq!(app.ask_line.as_ref().unwrap().kind.thing(), "ask");
         ask_close_return(&mut app, &snap);
         assert!(app.typing(&snap), "returns to TYPE");
-        // Help teaches : ask / command; verbs minimal.
+        // Help teaches ? ask / commands; : free, plain ?
+        // is ask not help (help: /help, prefix+?, menu).
         let cfg = config::Config::default();
         let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
-        assert!(help.contains(": ask"), "{help}");
-        assert!(help.contains("/ command"), "{help}");
+        assert!(help.contains("? ask"), "{help}");
+        assert!(help.contains("/ commands"), "{help}");
+        assert!(!help.contains(": ask"), "{help}");
+        assert_eq!(AskKind::Ask.sigil(), '?');
         assert_eq!(ASK_VERBS.len(), 4);
+        // / picker: Agent group first (handover real),
+        // rtui second, fuzzy filter, no /space/delegate.
+        let verbs = command_picker_entries("");
+        assert_eq!(verbs[0].token, "/handover");
+        assert_eq!(verbs[0].kind, AskChipKind::VerbAgent);
+        assert!(verbs[1..]
+            .iter()
+            .all(|c| c.kind == AskChipKind::VerbRtui));
+        assert_eq!(command_picker_entries("han")[0].token, "/handover");
+        assert_eq!(command_picker_entries("hel")[0].token, "/help");
+        assert!(command_picker_entries("space").is_empty());
+        assert!(command_picker_entries("delegate").is_empty());
+        assert!(verbs.len() <= 8);
     }
 
     #[test]
@@ -31485,7 +31674,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(frame.contains("keyboard shortcuts"), "{frame}");
-        assert!(frame.contains("Esc/q/? close"), "{frame}");
+        assert!(frame.contains("Esc/q close"), "{frame}");
         assert!(frame.contains("Mode / move (COMMAND)"), "{frame}");
         // Status hint names the configured prefix too.
         assert!(frame.contains("^B? help") || frame.contains("keyboard"), "{frame}");
