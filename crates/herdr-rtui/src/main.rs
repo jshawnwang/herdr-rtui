@@ -10,7 +10,7 @@
 //! unknown key hints and never leaks). Sidebar/picker/
 //! help/menu are COMMAND. Navigation/close land COMMAND;
 //! spawn/picker landing for typing lands TYPE; rename
-//! returns to the previous mode. Smart Esc, lock-as-TYPE
+//! returns to the previous mode. Smart Esc: TYPE shell prompt Esc=COMMAND, program/full-screen/unknown Esc to program, pill shows rule. Lock-as-TYPE
 //! variant, and HANDOVER are later #525 slices. Ctrl+g
 //! toggles the existing locked gate, prefix+q quits.
 //! While TYPE in the draft fallback, typing edits a line
@@ -263,7 +263,7 @@ KEYS: modal TYPE/COMMAND (refs #525 slice 1): start
 COMMAND (pill: COMMAND · i or click pane to type;
 "start_mode": "type" is the escape hatch). i/Enter or
 click inside a pane -> TYPE: plain typing reaches the
-program unchanged (Tab/Esc are the program's). Click
+program unchanged (Tab is the program's; Smart Esc shell prompt COMMAND, else program). Click
 outside a pane or press the prefix -> COMMAND: plain
 keys drive rtui (j/k select, Tab cycles focus, r refresh),
 an unknown key hints and never leaks to the pane.
@@ -5899,6 +5899,8 @@ fn demo_new_terminal_in(
         space: space_name,
         space_id,
         read_error: None,
+            foreground_name: None,
+            foreground_is_root: false,
     });
     snap.terminals.len() - 1
 }
@@ -14081,6 +14083,51 @@ fn mode_pill(mode: InputMode, thing: &str) -> String {
     format!("{} \u{b7} {thing}", mode.label())
 }
 
+/// Smart Esc rule (refs #525): (label, esc_to_command).
+/// Only a known shell in the foreground, not alternate
+/// screen, with a prompt-looking last line earns
+/// Esc=COMMAND. Full-screen/known program/unknown/ssh/
+/// nested/agent: Esc to program, never steal. Limits:
+/// tcsh vi-mode Esc, ssh remote shell, and agent TUIs
+/// can fool foreground/prompt signals; pill shows rule.
+fn smart_esc_rule(t: Option<&hc::Entry>, alt_screen: bool) -> (String, bool) {
+    let fg = t.and_then(|t| t.foreground_name.as_deref())
+        .map(|n| n.rsplit('/').next().unwrap_or(n).trim_start_matches('-').to_lowercase())
+        .filter(|n| !n.is_empty());
+    let shell = matches!(fg.as_deref(),
+        Some("sh"|"bash"|"zsh"|"tcsh"|"csh"|"fish"|"dash"|"ksh"|"ash"));
+    if shell && !alt_screen {
+        let prompt = t.map(|t| t.output.iter().rev()
+            .find(|l| !l.trim().is_empty())
+            .map(|l| {
+                let l = l.trim_end();
+                l.ends_with(['$', '#', '%', '>', '\u{276f}'])
+                    || l.ends_with("$ ") || l.contains("@") && l.ends_with(['$', '#', '%'])
+            }).unwrap_or(false)).unwrap_or(false);
+        // Root shell foreground is itself strong prompt
+        // evidence even before output poll catches up.
+        if prompt || t.is_some_and(|t| t.foreground_is_root) {
+            return ("shell".into(), true);
+        }
+    }
+    let label = match fg.as_deref() {
+        Some("vim"|"nvim"|"vi"|"less"|"more"|"man"|"top"|"htop"|"tmux"|"ssh"|"emacs"|"nano") =>
+            fg.clone().unwrap(),
+        Some(name) if alt_screen => name.to_string(),
+        _ => "program".into(),
+    };
+    (label, false)
+}
+
+fn smart_esc_thing(t: Option<&hc::Entry>, alt_screen: bool) -> String {
+    let (label, to_command) = smart_esc_rule(t, alt_screen);
+    if to_command {
+        format!("{label} \u{b7} Esc=COMMAND")
+    } else {
+        format!("{label} \u{b7} Esc={label}")
+    }
+}
+
 /// The focused thing named in the pill for the base
 /// regions (overlays name themselves in the status
 /// computation).
@@ -14603,7 +14650,8 @@ fn help_sections(
             vec![
                 g("typing", "plain keys unchanged to program (live attach); draft in demo/fallback", &[]),
                 g("Ctrl+A/E/U/K/W", "line editing (also arrows, Home/End)", &[]),
-                g("Tab / Shift-Tab / Esc", "to the program (raw attach; keys fallback)", &[]),
+                g("Tab / Shift-Tab", "to the program (raw attach; keys fallback)", &[]),
+                g("Esc", "shell prompt COMMAND; vim/less/unknown Esc=program (pill shows rule)", &[e("esc", "Esc", "shell prompt COMMAND; vim/less/unknown Esc=program (pill shows rule)", "smart_esc")]),
                 g("prefix/click out", "back to COMMAND", &[]),
                 g("Locked", "Ctrl+g: only Ctrl+g intercepted, all else reserved", &[]),
                 g("kitty images", "attached pane only; outer terminal needs kitty + unicode placeholders", &[]),
@@ -14758,6 +14806,7 @@ fn which_key_entries(
             a,
             config::Action::ModeType
                 | config::Action::ModeCommand
+                | config::Action::SmartEsc
                 | config::Action::StackNext
                 | config::Action::StackPrev
                 | config::Action::TabNext
@@ -16477,7 +16526,10 @@ fn draw(
             } else if app.typing(snap) {
                 (
                     InputMode::Type,
-                    thing.clone(),
+                    smart_esc_thing(
+                        snap.terminals.get(app.selected),
+                        attach_grid.is_some_and(|g| g.alternate_screen()),
+                    ),
                     if geo.status_bar.width < 70 {
                         format!(" raw\u{b7}{pretty} COMMAND")
                     } else if narrow {
@@ -21184,6 +21236,30 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     last_action = Some("COMMAND".into());
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
+                                config::Action::SmartEsc => {
+                                    let alt = attach_state.as_ref()
+                                        .is_some_and(|(_, g)| g.alternate_screen());
+                                    let (label, to_command) = smart_esc_rule(
+                                        snap.terminals.get(app.selected), alt);
+                                    if app.typing(&snap) && to_command {
+                                        app.enter_command(&snap);
+                                        last_action = Some("COMMAND \u{b7} Esc shell prompt".into());
+                                    } else if app.typing(&snap) {
+                                        if let Some((handle, grid)) = &mut attach_state {
+                                            grid.reset_scroll();
+                                            handle.send(vec![27]);
+                                        } else {
+                                            last_action = Some(dispatch_program_keys(
+                                                &snap, &app, vec!["esc".into()], &send_tx));
+                                        }
+                                        if last_action.is_none() {
+                                            last_action = Some(format!("Esc={label}"));
+                                        }
+                                    } else {
+                                        last_action = Some("COMMAND: smart_esc needs TYPE (i type)".into());
+                                    }
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
                                 config::Action::Unfocus => {
                                     let was_zoomed = app.zoom.is_some();
                                     app.unfocus_to(args.cfg.sidebar_visible, layout.mod_shown());
@@ -23403,6 +23479,19 @@ report_issue_effects(&args, &snap),
                                 last_action = Some(msg);
                             }
                             watcher.set_data(herdr_data(&snap, &app, &args));
+                        } else if attach_focused
+                            && key.code == KeyCode::Esc
+                            && key.modifiers.is_empty()
+                            && smart_esc_rule(
+                                snap.terminals.get(app.selected),
+                                attach_state.as_ref().is_some_and(|(_, g)| g.alternate_screen()),
+                            ).1
+                        {
+                            // Smart Esc (#525): shell prompt
+                            // only; program Esc never stolen.
+                            app.enter_command(&snap);
+                            last_action = Some("COMMAND \u{b7} Esc shell prompt".into());
+                            watcher.set_data(herdr_data(&snap, &app, &args));
                         } else if attach_focused {
                             // Raw keys (#287): every unbound key
                             // is the program's — vim hjkl/i/Esc/
@@ -23427,6 +23516,12 @@ report_issue_effects(&args, &snap),
                                 // not inserted into the draft.
                                 // Reserved honestly until raw
                                 // attach can deliver them.
+                                KeyCode::Esc if smart_esc_rule(
+                                    snap.terminals.get(app.selected), false).1 => {
+                                    app.enter_command(&snap);
+                                    last_action = Some("COMMAND \u{b7} Esc shell prompt".into());
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
                                 KeyCode::Tab
                                 | KeyCode::BackTab
                                 | KeyCode::Esc
@@ -27993,6 +28088,37 @@ mod tests {
 
 
     #[test]
+    fn smart_esc_rule_525() {
+        let mut t = entry("t1 shell", "t1");
+        t.foreground_name = Some("sh".into());
+        t.foreground_is_root = true;
+        t.output = vec!["$ ".into()];
+        assert_eq!(smart_esc_rule(Some(&t), false), ("shell".into(), true));
+        assert_eq!(smart_esc_thing(Some(&t), false), "shell \u{b7} Esc=COMMAND");
+        assert_eq!(smart_esc_rule(Some(&t), true).1, false, "alt screen never steals");
+        t.foreground_name = Some("vim".into());
+        t.foreground_is_root = false;
+        assert_eq!(smart_esc_thing(Some(&t), true), "vim \u{b7} Esc=vim");
+        t.foreground_name = Some("ssh".into());
+        assert_eq!(smart_esc_rule(Some(&t), false), ("ssh".into(), false));
+        t.foreground_name = Some("claude".into());
+        assert_eq!(smart_esc_rule(Some(&t), false), ("program".into(), false));
+        t.foreground_name = None;
+        assert_eq!(smart_esc_rule(Some(&t), false).1, false);
+        assert_eq!(smart_esc_rule(None, false).1, false);
+        // Nested shell with prompt, not root: still shell.
+        t.foreground_name = Some("-bash".into());
+        t.output = vec!["user@host:~$".into()];
+        assert_eq!(smart_esc_rule(Some(&t), false).1, true);
+        // Shell foreground but no prompt/root evidence: unsure passes.
+        t.output = vec!["running...".into()];
+        assert_eq!(smart_esc_rule(Some(&t), false).1, false);
+        let help = help_lines(&config::Config::default(), &std::collections::BTreeMap::new()).join("\n");
+        assert!(help.contains("shell prompt COMMAND"), "{help}");
+        assert_eq!(config::action_for_command("smart_esc"), config::Action::SmartEsc);
+    }
+
+    #[test]
     fn ask_command_picker_526() {
         let snap = hc::demo_snapshot("demo");
         // Agent heuristic + master: claude/codex agents,
@@ -28740,6 +28866,8 @@ mod tests {
             space: None,
         space_id: None,
         read_error: None,
+            foreground_name: None,
+            foreground_is_root: false,
         }
     }
 
@@ -30824,6 +30952,8 @@ mod tests {
                 space: None,
         space_id: None,
         read_error: None,
+            foreground_name: None,
+            foreground_is_root: false,
             }],
             machines: vec![],
             socket: None,
@@ -32861,6 +32991,8 @@ mod tests {
             space: None,
             space_id: None,
             read_error: None,
+            foreground_name: None,
+            foreground_is_root: false,
         }];
         let nodes = machine_nodes(&snap);
         let remote = nodes.iter().find(|n| n.id == "build-box").unwrap();

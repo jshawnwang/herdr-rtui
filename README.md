@@ -697,7 +697,7 @@ space master (selected agent, else first agent in the space)
 or a picked `@agent`; no agent or unknown `@` sends nothing.
 File chips are path references only. The pill always reads
 `TYPE · <thing>` or `COMMAND · <thing>`. In TYPE,
-Tab/Shift-Tab/Esc/Up/Down go to the program; in COMMAND plain Tab
+Tab/Shift-Tab/Up/Down go to the program; Smart Esc: TYPE shell prompt Esc=COMMAND, vim/less/full-screen/unknown/ssh/nested/agent Esc to program, pill `TYPE · shell · Esc=COMMAND` vs `TYPE · vim · Esc=vim` (detection limits: tcsh vi-mode, ssh shell, agent TUI can fool it; unsure passes Esc); in COMMAND plain Tab
 cycles focus. `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc` move focus
 in COMMAND, `prefix+Enter` enters TYPE, `Ctrl+g` toggles locked,
 prefix pause shows which-key, `prefix+z` zoom,

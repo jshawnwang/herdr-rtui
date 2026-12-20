@@ -210,6 +210,11 @@ pub enum Action {
     /// `mode_command`; the prefix and click-out are the
     /// built-in routes.
     ModeCommand,
+    /// Smart Esc (refs #525): shell prompt -> COMMAND,
+    /// program/full-screen/unknown -> Esc to program.
+    /// Bindable as `smart_esc`; plain Esc in TYPE is the
+    /// built-in route.
+    SmartEsc,
     /// Literal prefix to the Pane (`prefix+prefix`): raw
     /// bytes when attached, honest no-delivery in fallback.
     SendPrefix,
@@ -470,6 +475,7 @@ impl Action {
             Action::LockedToggle => "locked_toggle".into(),
             Action::ModeType => "mode_type".into(),
             Action::ModeCommand => "mode_command".into(),
+            Action::SmartEsc => "smart_esc".into(),
             Action::SendPrefix => "send_prefix".into(),
             Action::ToggleSidebar => "toggle_sidebar".into(),
             Action::Help => "help".into(),
@@ -552,6 +558,7 @@ pub fn action_for_command(cmd: &str) -> Action {
         "locked_toggle" | "locked.toggle" => Action::LockedToggle,
         "mode_type" | "mode.type" => Action::ModeType,
         "mode_command" | "mode.command" => Action::ModeCommand,
+        "smart_esc" | "smart.esc" => Action::SmartEsc,
         "send_prefix" | "prefix.send" => Action::SendPrefix,
         "toggle_sidebar" | "sidebar.toggle" => Action::ToggleSidebar,
         "help" => Action::Help,
@@ -4566,7 +4573,7 @@ impl Config {
         let _ = writeln!(out, "  [Locked]");
         let _ = writeln!(
             out,
-            "    ctrl+g -> locked_toggle (core, essential; only chord intercepted while locked)\n    i / enter (COMMAND) -> mode_type (core; click pane too)\n    prefix / click outside pane -> mode_command (core; mode_type/mode_command bindable in keys.json)"
+            "    ctrl+g -> locked_toggle (core, essential; only chord intercepted while locked)\n    i / enter (COMMAND) -> mode_type (core; click pane too)\n    prefix / click outside pane -> mode_command (core; mode_type/mode_command/smart_esc bindable in keys.json)\n    esc (TYPE shell prompt) -> smart_esc COMMAND; program/full-screen/unknown Esc to program"
         );
         if !self.report.bindings_ignored.is_empty() {
             let _ = writeln!(out, "  [Ignored / unknown / unsupported]");
