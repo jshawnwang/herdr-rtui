@@ -5270,6 +5270,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "quickjs")]
     #[test]
     fn bundle_binding_queues_op_and_rejects_clearly() {
         // herdr.bundle (#537) queues op "bundle" for the host
