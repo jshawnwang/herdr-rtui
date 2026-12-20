@@ -232,6 +232,9 @@ loopback, sha256, extract tar.gz jail, read/write/stat/
 list/mkdir/copy/rename/remove, flip/swap/chmod; paths
 jailed to absolute params.root, demo/check/snapshot
 reject; no upstream equivalent, no generic fetch/fs);
+headless `herdr-rtui --run-mod <path> -- <args>` calls
+`globalThis.herdrCliMain(args)` -> {code,output}, bundle+exec
+live, hc/worktree/llmComplete reject named headless;
 `herdr.exec(command, args?, {cwd?, on?, timeout?})` is
 upstream-shaped (#353): argv only, real env, resolves
 `{code,stdout,stderr,truncated}`, 8 MiB/stream, timeout
