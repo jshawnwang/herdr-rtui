@@ -29184,7 +29184,9 @@ mod tests {
         app.bookmarks.insert(("box".into(), "/srv/x".into()));
         let spaces = app.spaces(&snap);
         let tmp = spaces.iter().find(|sp| sp.id.dir.as_deref() == Some("/tmp")).unwrap();
-        assert!(tmp.bookmark && !tmp.unavailable && tmp.terminals == 1);
+        // /tmp exists on Unix; on Windows a local Unix-abs
+        // bookmark is honestly unavailable (refs #539).
+        assert!(tmp.bookmark && tmp.unavailable == cfg!(windows) && tmp.terminals == 1);
         let gone = spaces.iter().find(|sp| sp.id.dir.as_deref() == Some("/tmp/gone-497")).unwrap();
         assert!(gone.bookmark && gone.unavailable && gone.terminals == 0);
         let boxsp = spaces.iter().find(|sp| sp.id.machine == "box").unwrap();
