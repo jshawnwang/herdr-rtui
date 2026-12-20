@@ -29208,8 +29208,15 @@ mod tests {
         let spaces = app.spaces(&snap);
         let vi = spaces.iter().position(|sp| sp.id.dir.as_deref() == Some("/var")).unwrap();
         let (msg, _) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(vi));
-        assert!(msg.unwrap().contains("starting shell"));
-        assert_eq!(app.bookmark_spawn.unwrap().dir.as_deref(), Some("/var"));
+        // /var exists on Unix (spawn queues); on Windows
+        // it is unavailable and queues nothing (#539).
+        if cfg!(windows) {
+            assert!(msg.unwrap().contains("unavailable"));
+            assert!(app.bookmark_spawn.is_none());
+        } else {
+            assert!(msg.unwrap().contains("starting shell"));
+            assert_eq!(app.bookmark_spawn.unwrap().dir.as_deref(), Some("/var"));
+        }
     }
 
     #[test]
