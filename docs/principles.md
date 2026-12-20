@@ -125,6 +125,10 @@ Not replacing your shell — borrowing the attitude:
 - **List-first, short labels:** a mod pane earns its columns the same way chrome does.
 - **Text-first evidence:** what a mod shows should be readable as text, not only as pixels.
 
+![paint-clock mod docked: smooth analog clock with per-hand colours, digital time, kitty/braille auto](assets/example-paint-clock-kitty.png)
+
+> paint-clock, real Rio run, dev 0.2.11-pr521-12191202: kitty true pixels when the terminal answers the kitty probe, braille fallback at the same cells otherwise.
+
 ## Honesty
 
 - **Shipped, picked, and UNVERIFIED are labelled plainly** — on this page and everywhere else. A design direction is never written as if it already works.

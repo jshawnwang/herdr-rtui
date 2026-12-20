@@ -187,7 +187,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
   </section>
   <section id="mods" data-pane="mods">
     <h2>Mods</h2>
-    <p>Mods 是 JavaScript：從 <code>"herdr"</code> import 即時終端機、用 <code>"ratatui-shell"</code> builders 建 UI、編輯時熱重載。這頁右邊 dock 的時鐘對應兩個內建 mods — <code>paint-clock</code>（PathBuilder、每支針不同顏色）與 <code>braille-clock</code>（braille 文字列）。</p>
+    <p>Mods 是 JavaScript：從 <code>"herdr"</code> import 即時終端機、用 <code>"ratatui-shell"</code> builders 建 UI、編輯時熱重載。這頁右邊 dock 的時鐘對應兩個內建 mods — <code>paint-clock</code>（PathBuilder、每支針不同顏色；kitty 終端機真像素，否則 braille fallback — dock 對應 kitty 畫面）與 <code>braille-clock</code>（braille 文字列）。</p>
     <img class="preview" src="assets/gallery/braille-clock.png" alt="braille-clock mod">
     <pre><button class="copy" type="button" data-copied="已複製" data-failed="複製失敗">複製</button><code>import { terminals, source } from "herdr";
 import { v_flex, paragraph, table, button } from "ratatui-shell";
@@ -227,9 +227,10 @@ export default v_flex(
       </select>
     </div>
     <strong id="clock-title" data-paint="paint clock" data-braille=" local time ">paint clock</strong>
-    <pre class="clock" id="clock-face" aria-hidden="true"></pre>
+    <canvas id="clock-canvas" width="240" height="240" style="width:100%;max-width:240px;height:auto;background:#0e131f;border-radius:10px" aria-hidden="true"></canvas>
+    <pre class="clock" id="clock-face" aria-hidden="true" style="display:none"></pre>
     <div class="digital" id="clock-digital"></div>
-    <div class="muted" id="clock-meta" data-ticks="PathBuilder clock · ticks " data-local=""></div>
+    <div class="muted" id="clock-meta" data-ticks="kitty/braille auto · ticks " data-local=""></div>
     <button id="clock-refresh" type="button">重新整理</button>
     <button id="clock-close" type="button">關閉</button>
   </aside>
@@ -341,7 +342,17 @@ hand(g,h*30,10,'#00d4ff');hand(g,m*6,15,'#00d4ff');hand(g,s*6,17,'#00d4ff');
 plot(g,19.5,19.5,'#00d4ff');
 titleEl.textContent=titleEl.dataset.braille;metaEl.textContent=metaEl.dataset.local;
 }
-clockEl.innerHTML=render(g);
+var cv=document.getElementById('clock-canvas');
+if(mode==='paint'){clockEl.style.display='none';cv.style.display='';
+var x=cv.getContext('2d');x.clearRect(0,0,240,240);
+x.strokeStyle='#8fa3bf';x.lineWidth=3;x.beginPath();x.arc(120,120,104,0,7);x.stroke();
+for(var i2=0;i2<12;i2++){var t2=i2*Math.PI/6;x.strokeStyle='#e8ecf4';x.lineWidth=4;x.beginPath();
+x.moveTo(120+92*Math.sin(t2),120-92*Math.cos(t2));x.lineTo(120+104*Math.sin(t2),120-104*Math.cos(t2));x.stroke();}
+function hd(deg,len,col,w){var t3=deg*Math.PI/180;x.strokeStyle=col;x.lineWidth=w;x.lineCap='round';
+x.beginPath();x.moveTo(120,120);x.lineTo(120+len*Math.sin(t3),120-len*Math.cos(t3));x.stroke();}
+hd(h*30,58,'#ffc440',9);hd(m*6,82,'#00d4ff',7);hd(s*6,96,'#ff5555',4);
+x.fillStyle='#e8ecf4';x.beginPath();x.arc(120,120,6,0,7);x.fill();
+}else{cv.style.display='none';clockEl.style.display='';clockEl.innerHTML=render(g);}
 digEl.textContent=pad(now.getHours())+':'+pad(now.getMinutes())+':'+pad(now.getSeconds());
 digEl.style.color=mode==='paint'?'inherit':'#39ff14';
 digEl.style.paddingLeft=mode==='paint'?'0':'6ch';}
