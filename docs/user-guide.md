@@ -1196,7 +1196,9 @@ Host modules:
   maxBytes?, timeoutMs?}` → `{path, bytes, sha256, cached}`;
   https only, http only on loopback 127.0.0.1/localhost/
   [::1] for tests/local mirror, redirects re-validated so
-  https never downgrades off loopback, size cap default
+  https never downgrades off loopback, proxy env honoured
+  (`HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY`, loopback
+  bypass, unparsable proxy named), size cap default
   256 MiB / hard 1 GiB, streamed to `dest.part` and
   atomically renamed only after the sha256 matches, an
   on-disk dest that already matches returns `cached:true`
