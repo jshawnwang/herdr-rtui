@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Wrapper agent detection (refs #533): a known agent behind a wrapper process (shell/script/node/python) is identified from the pane's local process subtree (descendant + cmdline) and labelled for ask routing/master, the `@` picker, and the HANDOVER pill; settings `"knownAgents": ["my-agent"]` adds custom names. Plain shells and unknown children are never guessed (an agent name as a plain argument does not match); remote panes are not scanned. Docs EN/繁中 parity. UNVERIFIED: cross-machine process visibility, non-Linux cmdline (comm only), agent kinds beyond known/custom names.
+
 ## 0.2.11 — 2026-12-20
 
 ### Changed

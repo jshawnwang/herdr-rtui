@@ -699,7 +699,7 @@ agent and `/` runs rtui verbs (`split`/`name`/`help`/`handover`): `@` opens a gr
 Machines, fuzzy, Tab/Enter/click chips, Esc cancels, history
 Up/Down, returns to previous mode). Asks go labelled to the
 space master (selected agent, else first agent in the space)
-or a picked `@agent`; no agent or unknown `@` sends nothing.
+or a picked `@agent`; no agent or unknown `@` sends nothing. Agent detection (refs #533) also looks behind wrapper processes: a known agent in the pane's local process subtree (descendant + cmdline, e.g. shell/script/node/python wrapping it) is identified by label for ask routing, the `@` picker, and the HANDOVER pill; add custom names with settings `"knownAgents": ["my-agent"]`. Plain shells and unknown children are never guessed; remote panes are not scanned (their pids are not local).
 File chips are path references only. The pill always reads
 `TYPE · <thing>`, `COMMAND · <thing>`, or `HANDOVER · <agent>`.
 `prefix+o` (or `/handover`, menu) toggles HANDOVER: one writer per
