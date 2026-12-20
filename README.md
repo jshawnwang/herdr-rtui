@@ -581,6 +581,13 @@ reject, failures are named `herdr.bundle: <action>: ...`,
 ops serialise process-wide, and demo/`--check`/`--snapshot`
 reject without touching network or disk. Components come
 from the mod's own config — nothing is hardcoded.
+Headless lifecycle: `herdr-rtui --run-mod <path> -- <args>`
+(no TTY/hc/demo) calls `globalThis.herdrCliMain(args)` and
+pumps `herdr.bundle` + `herdr.exec` live (`herdr.hc`/
+worktree/llmComplete reject named headless); it prints the
+returned `{code, output}` and exits with that code (throw
+= 1, missing entry = 2), so a bundle launcher needs no
+external runtime for doctor/upgrade/rollback/uninstall.
 `herdr.exec(command, args?, {cwd?, on?,
 timeout?})` is the upstream-shaped program runner (#353):
 argv only (no host shell interpolation), real user

@@ -555,6 +555,13 @@ bundle `params.root` 並 jail 在其中（symlink 逃逸拒絕）；
 `herdr.bundle: <action>: ...` 命名、ops 全 process
 serialise，demo/`--check`/`--snapshot` 拒絕且不碰網路或
 磁碟。Components 來自 mod 自己的 config——沒有 hardcode。
+Headless lifecycle：`herdr-rtui --run-mod <path> -- <args>`
+（無 TTY/hc/demo）呼叫 `globalThis.herdrCliMain(args)`，
+`herdr.bundle` + `herdr.exec` live（`herdr.hc`/worktree/
+llmComplete 以 headless 名義拒絕）；印出回傳的
+`{code, output}` 並以該 code exit（throw = 1、缺 entry
+= 2），bundle launcher 不靠外部 runtime 就能做
+doctor/upgrade/rollback/uninstall。
 `herdr.exec(command, args?, {cwd?,
 on?, timeout?})` 是上游形狀的程式執行 binding（#353）：
 只用 argv（host 不做 shell interpolation）、繼承真實使用者
