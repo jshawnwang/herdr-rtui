@@ -508,6 +508,58 @@ fn resolve_redirect(action: &str, current: &str, location: &str) -> Result<Strin
     Ok(next)
 }
 
+/// Proxy from environment, like curl/git: corporate networks
+/// often only egress via HTTP(S)_PROXY, and a direct TLS
+/// attempt there fails with a confusing UnknownIssuer from
+/// the intercepting proxy. Honour HTTPS_PROXY/HTTP_PROXY/
+/// ALL_PROXY (either case), NO_PROXY suffix list, and never
+/// proxy loopback. An unparsable proxy env is a named error,
+/// not a silent direct fallback.
+fn proxy_for(
+    action: &str,
+    url: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<ureq::Proxy>, String> {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("https", ""));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if let Some(stripped) = authority.strip_prefix('[') {
+        stripped.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    }
+    .to_ascii_lowercase();
+    if matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") {
+        return Ok(None);
+    }
+    if let Some(no_proxy) = env("NO_PROXY").or_else(|| env("no_proxy")) {
+        for entry in no_proxy.split(',') {
+            let entry = entry.trim().trim_start_matches('.').to_ascii_lowercase();
+            if entry == "*"
+                || (!entry.is_empty() && (host == entry || host.ends_with(&format!(".{entry}"))))
+            {
+                return Ok(None);
+            }
+        }
+    }
+    let names: &[&str] = if scheme == "https" {
+        &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+    } else {
+        &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+    };
+    for name in names {
+        if let Some(raw) = env(name).filter(|v| !v.trim().is_empty()) {
+            let raw = raw.trim();
+            return ureq::Proxy::new(raw).map(Some).map_err(|e| {
+                err(
+                    action,
+                    format!("{name} proxy {raw:?} unparsable: {e} — fix or unset it"),
+                )
+            });
+        }
+    }
+    Ok(None)
+}
+
 fn do_fetch(req: &Request) -> Result<Value, String> {
     let action = "fetch";
     let p = &req.params;
@@ -592,7 +644,14 @@ fn do_fetch(req: &Request) -> Result<Value, String> {
                         format!("timed out after {timeout_ms} ms fetching {current_url}"),
                     )
                 })?;
+            let proxy = proxy_for(action, &current_url, &|name| std::env::var(name).ok())?;
             let agent: ureq::Agent = ureq::Agent::config_builder()
+                .proxy(proxy)
+                .tls_config(
+                    ureq::tls::TlsConfig::builder()
+                        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                        .build(),
+                )
                 .timeout_global(Some(remaining))
                 .http_status_as_error(false)
                 .max_redirects(0)
@@ -1660,6 +1719,33 @@ mod tests {
         let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         gz.write_all(&tar_bytes).unwrap();
         gz.finish().unwrap()
+    }
+
+    #[test]
+    fn proxy_env_honoured_no_proxy_and_loopback_bypass() {
+        let env = |name: &str| match name {
+            "HTTPS_PROXY" => Some("http://proxy.example:8080".to_string()),
+            "NO_PROXY" => Some(".internal.example, exact.example".to_string()),
+            _ => None,
+        };
+        assert!(proxy_for("fetch", "https://github.com/x", &env)
+            .unwrap()
+            .is_some());
+        assert!(proxy_for("fetch", "https://a.internal.example/x", &env)
+            .unwrap()
+            .is_none());
+        assert!(proxy_for("fetch", "https://exact.example/x", &env)
+            .unwrap()
+            .is_none());
+        assert!(proxy_for("fetch", "http://127.0.0.1:9/x", &env)
+            .unwrap()
+            .is_none());
+        let bad = |name: &str| match name {
+            "HTTPS_PROXY" => Some("::not a proxy".to_string()),
+            _ => None,
+        };
+        let e = proxy_for("fetch", "https://github.com/x", &bad).unwrap_err();
+        assert!(e.contains("HTTPS_PROXY"), "{e}");
     }
 
     #[test]
