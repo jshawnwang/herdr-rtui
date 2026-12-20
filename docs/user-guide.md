@@ -1055,6 +1055,7 @@ Host modules:
   `gitDiff(path?)`, `hc(args[])` / `hc(method, params, {timeoutMs})`,
   `worktree(action, params, {timeoutMs})`,
   `llmComplete(params, {timeoutMs})`,
+  `bundle(action, params, {timeoutMs})` (rtui-only, below),
   `exec(command, args?, {cwd?, on?, timeout?})`,
   `notify({title, body})`, `setBadge(text)`,
   `xWindowCapture({windowId})` / `xWindowStop()` (rtui-only, below),
@@ -1185,7 +1186,61 @@ Host modules:
   JSON. Demo/`--check`/`--snapshot`, missing config, and
   unset key env reject clearly; nothing is faked (`mock`
   only when explicitly configured). Non-streaming; timeout
-  caps at 300 s (streaming is #222). Git runs hardened (driver overrides,
+  caps at 300 s (streaming is #222). `bundle(action, params,
+  {timeoutMs})` is the typed bundle self-upgrade binding
+  (refs #537, rtui extension — upstream has no equivalent,
+  so mods using it do not run unmodified upstream): a
+  trusted mod upgrades a local bundle directory with no
+  external runtime and no `curl`/`tar`/`sha256sum`
+  programs. Actions: `fetch` (`{root, url, dest, sha256?,
+  maxBytes?, timeoutMs?}` → `{path, bytes, sha256, cached}`;
+  https only, http only on loopback 127.0.0.1/localhost/
+  [::1] for tests/local mirror, redirects re-validated so
+  https never downgrades off loopback, proxy env honoured
+  (`HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY`, loopback
+  bypass, unparsable proxy named), size cap default
+  256 MiB / hard 1 GiB, streamed to `dest.part` and
+  atomically renamed only after the sha256 matches, an
+  on-disk dest that already matches returns `cached:true`
+  with no download), `sha256` (`{root, path}`), `extract`
+  (`{root, archive, dest, maxBytes?, maxFiles?}` →
+  `{files, bytes, top}`; `tar.gz` only, absolute/`..`/
+  symlink/hardlink/device/fifo entries refuse by name,
+  setuid bits stripped, exec bits kept, caps default
+  1 GiB / 20000 files), `read` (UTF-8, default cap 1 MiB,
+  hard 8 MiB), `write` (atomic tmp+rename, 1 MiB cap,
+  optional `mode`), `stat` (`{exists, kind, bytes}`, `"."`
+  allowed, missing root stats as missing), `list` (sorted,
+  ≤1000), `mkdir`, `copy` (`{from, to, exclude?}` top-level
+  exclude names, symlinks refuse, dest must not exist),
+  `rename` (dest must not exist), `remove` (recursive,
+  refuses the root itself), `flip` (`{staging, current,
+  previous}` → `{hadCurrent}`; staging validated before
+  anything moves, old current becomes previous, failure
+  restores), `swap` (`{a, b}` rollback), `chmod`
+  (`{path, mode}`, unix). Every params object carries an
+  absolute bundle `root` (created for write-ish actions,
+  never the filesystem root); all other paths are relative
+  and jailed to it — absolute, `..`, and symlink-ancestor
+  escapes refuse. Unknown actions/params reject, every
+  failure is named `herdr.bundle: <action>: ...`, ops
+  serialise process-wide, fetch timeout defaults 300 s and
+  clamps at 600 s, and demo/`--check`/`--snapshot` reject
+  without touching network or disk. There is still no
+  generic fetch/fs: components and layout come from the
+  mod's own config, nothing is hardcoded host-side.
+  Headless CLI mods: `herdr-rtui --run-mod <path> -- <args>`
+  (refs #537, rtui extension) loads an ES module with
+  relative imports, no TTY/hc/demo, and calls
+  `globalThis.herdrCliMain(args)`; it may return
+  `{code, output}`, a string, a number, or a Promise of
+  those. `herdr.bundle` + `herdr.exec` are live;
+  `herdr.hc`/`worktree`/`llmComplete` reject named
+  `headless --run-mod: herdr.<op> unavailable`. Output
+  prints to stdout, exit code is the returned code
+  (throw = 1, missing `herdrCliMain` = 2, 30 min cap).
+  The mod still needs a default export (a plain string
+  tree is enough). Git runs hardened (driver overrides,
   hooks/fsmonitor neutralised), so checkout smudge filters
   do not run in worker worktrees. `notify()`
   queues without a click gesture (async completions can

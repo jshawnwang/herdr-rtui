@@ -322,6 +322,7 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("exec", Category::Approximated, "upstream shape: argv only, real env, {code,stdout,stderr} + truncated flag, 8 MiB/stream cap, timeout 30s default/600s cap, max 4 concurrent; options.on rejected (#71), demo/snapshot/check reject (#353)"),
     ("hc", Category::Supported, "argv form execs discovered hc like upstream (30s, 8MiB/stream, check runs real; demo/snapshot reject); typed form is an rtui extension"),
     ("worktree", Category::Approximated, "typed create/list/remove/collect only; repo host-derived from selected terminal cwd, path/branch from job/worker slugs, per-action timeout + 256 KiB result caps, rejects in demo/snapshot"),
+    ("bundle", Category::Supported, "rtui-only typed bundle self-upgrade primitives (#537): fetch https-only + sha256 + extract tar.gz jail + flip/swap, paths jailed to params.root, rejects in demo/snapshot/check; no upstream equivalent"),
     ("llmComplete", Category::Approximated, "typed configured provider/model only (OpenAI-compatible/Anthropic/mock), keys host-side via api_key_env, budgets + allowlist, structured value + usage/cost, rejects in demo/snapshot; no generic fetch, non-streaming (#222)"),
     ("readTextFile", Category::Approximated, "guarded read under workdir/config roots, 64 KiB cap, promise of text"),
     ("workdir", Category::Supported, "selected terminal cwd (or labelled process cwd; demo fixture)"),
