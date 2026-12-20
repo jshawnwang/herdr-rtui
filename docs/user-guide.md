@@ -1228,7 +1228,19 @@ Host modules:
   clamps at 600 s, and demo/`--check`/`--snapshot` reject
   without touching network or disk. There is still no
   generic fetch/fs: components and layout come from the
-  mod's own config, nothing is hardcoded host-side. Git runs hardened (driver overrides,
+  mod's own config, nothing is hardcoded host-side.
+  Headless CLI mods: `herdr-rtui --run-mod <path> -- <args>`
+  (refs #537, rtui extension) loads an ES module with
+  relative imports, no TTY/hc/demo, and calls
+  `globalThis.herdrCliMain(args)`; it may return
+  `{code, output}`, a string, a number, or a Promise of
+  those. `herdr.bundle` + `herdr.exec` are live;
+  `herdr.hc`/`worktree`/`llmComplete` reject named
+  `headless --run-mod: herdr.<op> unavailable`. Output
+  prints to stdout, exit code is the returned code
+  (throw = 1, missing `herdrCliMain` = 2, 30 min cap).
+  The mod still needs a default export (a plain string
+  tree is enough). Git runs hardened (driver overrides,
   hooks/fsmonitor neutralised), so checkout smudge filters
   do not run in worker worktrees. `notify()`
   queues without a click gesture (async completions can

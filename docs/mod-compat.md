@@ -601,6 +601,7 @@ Upstream semantics: known-command arg validation throws synchronously; dispatch 
 |---|---|---|
 | `xWindowCapture({windowId})` / `xWindowStop()` | rtui-only | gesture-bound X11 window capture over the selected pane via Rio (refs #468); timer/render/load throw; non-Rio outer terminal = honest status, no fake |
 | `bundle(action, params, {timeoutMs})` | rtui-only | typed native bundle self-upgrade primitives (refs #537): fetch (https only, http loopback only, size cap, sha256, cache), sha256, extract tar.gz path-jail, read/write/stat/list/mkdir/copy/rename/remove, flip/swap/chmod; all paths jailed to params.root, unknown action/param reject, demo/check/snapshot reject. No upstream equivalent — mods using it do not run unmodified upstream (compat cost) |
+| `--run-mod <path> -- <args>` / `globalThis.herdrCliMain(args)` | rtui-only | headless QuickJS CLI entry (refs #537): no TTY/hc/demo, bundle+exec live, hc/worktree/llmComplete reject named headless, {code,output} exit code. No upstream equivalent |
 | `action("key:j")` etc. | rtui-only | focused-mod plain keys j/k/arrows/Enter/Esc dispatch to `key:j`/`key:k`/`key:up`/`key:down`/`key:enter`/`key:esc` handlers when no Input is focused (refs #468) |
 
 
