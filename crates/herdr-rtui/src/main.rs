@@ -8407,7 +8407,7 @@ fn terminal_dir(t: &hc::Entry) -> Option<&str> {
         .as_deref()
         .or(t.cwd.as_deref())
         .filter(|d| {
-            std::path::Path::new(d).is_absolute()
+            hc::is_abs_dir(d)
                 && !d.chars().any(char::is_control)
         })
 }
@@ -22516,7 +22516,7 @@ report_issue_effects(&args, &snap),
                                             .as_ref()
                                             .and_then(|t| t.root_cwd.clone().or_else(|| t.cwd.clone()))
                                             .filter(|c| {
-                                                std::path::Path::new(c).is_absolute()
+                                                hc::is_abs_dir(c)
                                                     && !c.chars().any(|ch| ch.is_control())
                                             });
                                         // Cross-machine origin:
@@ -23239,8 +23239,7 @@ report_issue_effects(&args, &snap),
                                                                 origin.as_ref()
                                                                     .and_then(|t| t.root_cwd.clone().or_else(|| t.cwd.clone()))
                                                                     .filter(|c| {
-                                                                        std::path::Path::new(c)
-                                                                            .is_absolute()
+                                                                        hc::is_abs_dir(c)
                                                                             && !c.chars().any(|ch| {
                                                                                 ch.is_control()
                                                                             })
@@ -29321,7 +29320,9 @@ mod tests {
         app.bookmarks.insert(("box".into(), "/srv/x".into()));
         let spaces = app.spaces(&snap);
         let tmp = spaces.iter().find(|sp| sp.id.dir.as_deref() == Some("/tmp")).unwrap();
-        assert!(tmp.bookmark && !tmp.unavailable && tmp.terminals == 1);
+        // /tmp exists on Unix; on Windows a local Unix-abs
+        // bookmark is honestly unavailable (refs #539).
+        assert!(tmp.bookmark && tmp.unavailable == cfg!(windows) && tmp.terminals == 1);
         let gone = spaces.iter().find(|sp| sp.id.dir.as_deref() == Some("/tmp/gone-497")).unwrap();
         assert!(gone.bookmark && gone.unavailable && gone.terminals == 0);
         let boxsp = spaces.iter().find(|sp| sp.id.machine == "box").unwrap();
@@ -29343,8 +29344,15 @@ mod tests {
         let spaces = app.spaces(&snap);
         let vi = spaces.iter().position(|sp| sp.id.dir.as_deref() == Some("/var")).unwrap();
         let (msg, _) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(vi));
-        assert!(msg.unwrap().contains("starting shell"));
-        assert_eq!(app.bookmark_spawn.unwrap().dir.as_deref(), Some("/var"));
+        // /var exists on Unix (spawn queues); on Windows
+        // it is unavailable and queues nothing (#539).
+        if cfg!(windows) {
+            assert!(msg.unwrap().contains("unavailable"));
+            assert!(app.bookmark_spawn.is_none());
+        } else {
+            assert!(msg.unwrap().contains("starting shell"));
+            assert_eq!(app.bookmark_spawn.unwrap().dir.as_deref(), Some("/var"));
+        }
     }
 
     #[test]
