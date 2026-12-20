@@ -11,6 +11,12 @@ serde.workspace = true
 serde_json.workspace = true
 # Host llmComplete HTTP (typed op only; keys host-side).
 ureq = { version = "3", features = ["rustls", "json"] }
+# Host bundle op (refs #537): sha256 verify, tar.gz extract
+# with a path jail. Pure Rust, musl-static friendly; flate2's
+# default rust_backend (miniz_oxide) is already in the lock.
+sha2 = "0.10"
+flate2 = "1"
+tar = "0.4"
 
 [features]
 default = ["quickjs"]

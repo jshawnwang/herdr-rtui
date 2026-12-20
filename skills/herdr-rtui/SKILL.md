@@ -226,6 +226,12 @@ confirm-gated removal, capped summaries, demo rejects);
 (configured provider/model + allowlist, keys host-side via
 api_key_env, budgets, structured value + usage/cost, demo/
 no-key rejects, non-streaming #222, no generic fetch);
+`herdr.bundle(action, params, {timeoutMs})` is rtui-only
+typed bundle self-upgrade (#537: fetch https-only/http
+loopback, sha256, extract tar.gz jail, read/write/stat/
+list/mkdir/copy/rename/remove, flip/swap/chmod; paths
+jailed to absolute params.root, demo/check/snapshot
+reject; no upstream equivalent, no generic fetch/fs);
 `herdr.exec(command, args?, {cwd?, on?, timeout?})` is
 upstream-shaped (#353): argv only, real env, resolves
 `{code,stdout,stderr,truncated}`, 8 MiB/stream, timeout

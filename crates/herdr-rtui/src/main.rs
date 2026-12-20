@@ -5811,6 +5811,24 @@ fn execute_host_request(job: &HostRequestJob) -> Result<String, String> {
             ratatui_shell::llm::execute(&job.request.params, &ctx)?;
         return cap_host_result("llmComplete", &result);
     }
+    if job.request.op == "bundle" {
+        // Same demo/live gate as exec (also enforced in JS
+        // and in bundle::execute): demo never fetches or
+        // writes a bundle. No 256 KiB result cap — bundle
+        // read has its own 8 MiB hard cap host-side.
+        if !job.live {
+            return Err(
+                "herdr.bundle is not available in demo (no live hc)"
+                    .into(),
+            );
+        }
+        let ctx = ratatui_shell::bundle::BundleContext {
+            live: job.live,
+        };
+        let result =
+            ratatui_shell::bundle::execute(&job.request.params, &ctx)?;
+        return Ok(result.to_string());
+    }
     if job.request.op != "hc" {
         return Err(format!(
             "herdr.{}: unknown host request op",

@@ -536,7 +536,25 @@ OpenAI-compatible / Anthropic / 明確設定的 `mock`，金鑰
 經 `api_key_env` 留在 host 端（永不進 mod JS），host
 budgets（calls/tokens/cost/concurrency），structured
 `value` + usage/cost，demo/無金鑰清楚拒絕，非串流
-（#222）。沒有通用 fetch。`herdr.exec(command, args?, {cwd?,
+（#222）。沒有通用 fetch：唯一的下載原語是 typed
+`herdr.bundle(action, params, {timeoutMs})` host op（refs
+#537，rtui 擴充——upstream 無對應，使用它的 mod 無法未修改
+直接在 upstream 跑），讓 trusted mod 不靠外部 runtime、
+也不靠 `curl`/`tar`/`sha256sum` 程式就能自我升級本機
+bundle 目錄：`fetch`（僅 https，http 僅 loopback 供
+測試/本機 mirror；size cap 預設 256 MiB、sha256 驗證、
+磁碟上 artifact 已符合時走 cache）、`sha256`、`extract`
+（`tar.gz` path jail——absolute/`..`/link entries 拒絕、
+保留 exec bits）、`read`/`write`（atomic）、
+`stat`/`list`/`mkdir`/`copy`/`rename`/`remove`、`flip`
+（staging → current、舊 current → previous、失敗還原）、
+`swap`（rollback）與 `chmod`。所有路徑都相對於絕對路徑的
+bundle `params.root` 並 jail 在其中（symlink 逃逸拒絕）；
+未知 action/param 拒絕、失敗以
+`herdr.bundle: <action>: ...` 命名、ops 全 process
+serialise，demo/`--check`/`--snapshot` 拒絕且不碰網路或
+磁碟。Components 來自 mod 自己的 config——沒有 hardcode。
+`herdr.exec(command, args?, {cwd?,
 on?, timeout?})` 是上游形狀的程式執行 binding（#353）：
 只用 argv（host 不做 shell interpolation）、繼承真實使用者
 環境、resolve `{code, stdout, stderr, truncated}`（包含

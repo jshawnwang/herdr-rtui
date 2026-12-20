@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- Native bundle host APIs (refs #537): typed `herdr.bundle(action, params, {timeoutMs})` for trusted mods (rtui extension, no upstream equivalent — compat cost stated in mod-compat EN/繁中) so a QuickJS mod can self-upgrade a local bundle directory with no external runtime and no curl/tar/sha256sum: fetch (https only, http loopback only for tests/local mirror, redirects re-validated, size cap 256 MiB default/1 GiB hard, sha256 verify, cache/delta on matching on-disk artifact, `.part` + atomic rename), sha256, extract tar.gz with path jail (absolute/`..`/link/device entries refuse, setuid stripped, exec bits kept, caps), read/write (atomic), stat/list/mkdir/copy/rename/remove, flip (staging→current, old→previous, restore on failure), swap (rollback), chmod. All paths jailed to absolute `params.root`; unknown action/param reject; named failures; ops serialise; demo/check/snapshot reject. Docs EN/繁中 parity (README, mod-compat) + user guide. UNVERIFIED: real dev-artifact download + GUI/real-machine run (fake loopback server + in-test tar.gz fixtures only), Windows/macOS runtime.
+
 ## 0.2.11 — 2026-12-20
 
 ### Changed
