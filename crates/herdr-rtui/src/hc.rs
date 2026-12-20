@@ -111,6 +111,11 @@ pub struct Entry {
     /// Clearing writes an empty label value, which hc
     /// removes (verified hc 0.1.23).
     pub name_override: Option<String>,
+    /// Foreground process name from hc `foreground.name`
+    /// (refs #525 Smart Esc), basename only, when reported.
+    pub foreground_name: Option<String>,
+    /// Foreground process is the terminal root process.
+    pub foreground_is_root: bool,
 }
 
 /// hc terminal label keys carrying space identity (#459).
@@ -556,10 +561,20 @@ fn entry_from(v: &Value) -> Entry {
         });
     let name_override = label_get(NAME_LABEL)
         .filter(|n| valid_space_name(n));
+    let foreground_name = v.get("foreground")
+        .and_then(|fg| fg.get("name"))
+        .and_then(Value::as_str)
+        .map(|n| n.rsplit('/').next().unwrap_or(n).trim().trim_start_matches('-').to_string())
+        .filter(|n| !n.is_empty() && !n.chars().any(char::is_control))
+        .map(|n| truncate_chars(&n, 64));
+    let foreground_is_root = root_pid.is_some() && v.get("foreground")
+        .and_then(|fg| fg.get("pid")).and_then(Value::as_u64) == root_pid;
     Entry {
         space,
         space_id,
         name_override,
+        foreground_name,
+        foreground_is_root,
         label: truncate_chars(&label, 256),
         detail: truncate_chars(&detail, 256),
         address: truncate_chars(&address, 256),
@@ -632,6 +647,8 @@ fn machine_entry_from(v: &Value) -> Entry {
         space: None,
         space_id: None,
         read_error: None,
+        foreground_name: None,
+        foreground_is_root: false,
     }
 }
 
@@ -1283,6 +1300,8 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                 space: Some("herdr-rtui".into()),
                 space_id: None,
                 read_error: None,
+        foreground_name: None,
+        foreground_is_root: false,
             },
             Entry {
                 label: "t2 codex".into(),
@@ -1300,6 +1319,8 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                 space: Some("herdr-rtui".into()),
                 space_id: None,
                 read_error: None,
+        foreground_name: None,
+        foreground_is_root: false,
             },
             Entry {
                 label: "t3 shell".into(),
@@ -1317,6 +1338,8 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                 space: Some("scratch".into()),
                 space_id: None,
                 read_error: None,
+        foreground_name: None,
+        foreground_is_root: false,
             },
         ],
         machines: vec![Entry {
@@ -1332,6 +1355,8 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
             space: None,
             space_id: None,
             read_error: None,
+        foreground_name: None,
+        foreground_is_root: false,
         }],
         socket: None,
         diagnostic: vec![reason.to_string()],
@@ -2131,6 +2156,8 @@ pub fn starting_entry(
         space: space_name,
         space_id,
         read_error: None,
+        foreground_name: None,
+        foreground_is_root: false,
     }
 }
 
