@@ -8271,7 +8271,7 @@ fn terminal_dir(t: &hc::Entry) -> Option<&str> {
         .as_deref()
         .or(t.cwd.as_deref())
         .filter(|d| {
-            std::path::Path::new(d).is_absolute()
+            hc::is_abs_dir(d)
                 && !d.chars().any(char::is_control)
         })
 }
@@ -22380,7 +22380,7 @@ report_issue_effects(&args, &snap),
                                             .as_ref()
                                             .and_then(|t| t.root_cwd.clone().or_else(|| t.cwd.clone()))
                                             .filter(|c| {
-                                                std::path::Path::new(c).is_absolute()
+                                                hc::is_abs_dir(c)
                                                     && !c.chars().any(|ch| ch.is_control())
                                             });
                                         // Cross-machine origin:
@@ -23103,8 +23103,7 @@ report_issue_effects(&args, &snap),
                                                                 origin.as_ref()
                                                                     .and_then(|t| t.root_cwd.clone().or_else(|| t.cwd.clone()))
                                                                     .filter(|c| {
-                                                                        std::path::Path::new(c)
-                                                                            .is_absolute()
+                                                                        hc::is_abs_dir(c)
                                                                             && !c.chars().any(|ch| {
                                                                                 ch.is_control()
                                                                             })
