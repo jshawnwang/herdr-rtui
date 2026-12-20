@@ -664,7 +664,7 @@ Ask 帶標籤送到 space master（選取的 agent，否則 space 內第一個
 agent）或挑選的 `@agent`；沒有 agent 或未知 `@` 不送任何東西。
 File chip 只是路徑參照。Pill 永遠是
 `TYPE · <thing>` 或 `COMMAND · <thing>`。TYPE 裡
-Tab/Shift-Tab/Esc/Up/Down 進到程式；COMMAND 裡 plain Tab 循環 focus。
+Tab/Shift-Tab/Up/Down 進到程式；Smart Esc：TYPE shell prompt Esc=COMMAND，vim/less/全螢幕/未知/ssh/巢狀/agent Esc 給程式，pill `TYPE · shell · Esc=COMMAND` 對 `TYPE · vim · Esc=vim`（限制：tcsh vi-mode、ssh shell、agent TUI 可能騙過偵測；不確定把 Esc 給程式）；COMMAND 裡 plain Tab 循環 focus。
 `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc` 在 COMMAND 移動 focus，
 `prefix+Enter` 進入 TYPE，
 `Ctrl+g` 切換 locked、prefix 停頓顯示 which-key、`prefix+z` zoom、`prefix+Shift+s` stack 開/關（預設開，見下），`prefix+m` 開啟 mod picker
