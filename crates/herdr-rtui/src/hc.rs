@@ -893,6 +893,19 @@ pub fn rpc_call(
     rpc_exchange(&mut stream, &mut reader, 1, method, params, timeout)
 }
 
+/// Non-Unix stub (refs #535): hc transport is a Unix socket, so
+/// sharing/hello RPC callers get the same honest error shape as
+/// `herdr.hc` instead of a Windows compile failure (E0425).
+#[cfg(not(unix))]
+pub fn rpc_call(
+    _path: &PathBuf,
+    _method: &str,
+    _params: Value,
+    _timeout_ms: u64,
+) -> Result<Value, String> {
+    Err("hc Unix-socket transport not available on this platform".into())
+}
+
 /// Decode a `terminal.read` result (`{text, complete, how}` in the
 /// schema) into lines, defensively.
 #[allow(dead_code)]
