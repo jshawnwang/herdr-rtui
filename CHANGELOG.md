@@ -4,6 +4,8 @@
 
 ### Fixed
 - Windows build (refs #539): `hc::rpc_call` was `#[cfg(unix)]`-only while sharing/hello callers in `main.rs` were ungated, so `x86_64-pc-windows-msvc` failed to compile (E0425 x4) and v0.2.11 shipped without a Windows archive. Added a `#[cfg(not(unix))]` stub returning the honest `hc Unix-socket transport not available on this platform` error; all callers already handle `Err`. UNVERIFIED: Windows live-hc/sharing (transport unavailable there) until full-matrix CI + human run.
+### Changed
+- Download page: 'Latest stable' points at v0.2.11 (EN/繁中, refs #535); dev stamp example rolls to 0.2.12-pr538.
 
 ## 0.2.11 — 2026-12-20
 
