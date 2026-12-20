@@ -662,13 +662,18 @@ prefix 或點 pane 外面回到 COMMAND。Sidebar/picker/help/menu 都是
 COMMAND，每個 pane 記住自己的模式，導航/關閉落在 COMMAND，
 spawn/picker 落在 pane 時進 TYPE，rename 回到先前模式，
 COMMAND 未知鍵只給提示、不漏進 pane。COMMAND 裡 `:` 問 agent、
-`/` 跑 rtui 動詞（`split`/`name`/`help`/`handover` 提示）：`@`
+`/` 跑 rtui 動詞（`split`/`name`/`help`/`handover`）：`@`
 開啟分組 picker（Files/Agents/Spaces/Panes/Machines，模糊搜尋、
 Tab/Enter/點擊 chip、Esc 取消、Up/Down 歷史、回到先前模式）。
 Ask 帶標籤送到 space master（選取的 agent，否則 space 內第一個
 agent）或挑選的 `@agent`；沒有 agent 或未知 `@` 不送任何東西。
 File chip 只是路徑參照。Pill 永遠是
-`TYPE · <thing>` 或 `COMMAND · <thing>`。TYPE 裡
+`TYPE · <thing>`、`COMMAND · <thing>` 或 `HANDOVER · <agent>`。
+`prefix+o`（或 `/handover`、menu）切換 HANDOVER：每個 pane 一個
+writer，agent writer 可見，人類打字/貼上/program-mouse 被扣住、
+永遠不注入，點裡面只看不搶，明確 `prefix+o` 交回 TYPE 人類
+writer；ask 不是接管。延後：agent 接管請求/同意、secret prompt
+自動交回、summary capture、跨機 hc 強制、lock。TYPE 裡
 Tab/Shift-Tab/Up/Down 進到程式；Smart Esc：TYPE shell prompt Esc=COMMAND，vim/less/全螢幕/未知/ssh/巢狀/agent Esc 給程式，pill `TYPE · shell · Esc=COMMAND` 對 `TYPE · vim · Esc=vim`（限制：tcsh vi-mode、ssh shell、agent TUI 可能騙過偵測；不確定把 Esc 給程式）；COMMAND 裡 plain Tab 循環 focus。
 `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc` 在 COMMAND 移動 focus，
 `prefix+Enter` 進入 TYPE，

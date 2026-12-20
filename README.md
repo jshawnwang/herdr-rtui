@@ -695,14 +695,19 @@ COMMAND. Sidebar/picker/help/menu are COMMAND, each pane remembers
 its mode, navigation/close land COMMAND, spawn/picker landing in a
 pane lands TYPE, rename returns to the previous mode, and an unknown
 COMMAND key hints instead of leaking. In COMMAND, `:` asks an
-agent and `/` runs rtui verbs (`split`/`name`/`help`/`handover`
-hint): `@` opens a grouped picker (Files/Agents/Spaces/Panes/
+agent and `/` runs rtui verbs (`split`/`name`/`help`/`handover`): `@` opens a grouped picker (Files/Agents/Spaces/Panes/
 Machines, fuzzy, Tab/Enter/click chips, Esc cancels, history
 Up/Down, returns to previous mode). Asks go labelled to the
 space master (selected agent, else first agent in the space)
 or a picked `@agent`; no agent or unknown `@` sends nothing.
 File chips are path references only. The pill always reads
-`TYPE · <thing>` or `COMMAND · <thing>`. In TYPE,
+`TYPE · <thing>`, `COMMAND · <thing>`, or `HANDOVER · <agent>`.
+`prefix+o` (or `/handover`, menu) toggles HANDOVER: one writer per
+pane, agent writer visible, human typing/paste/program-mouse held
+and never injected, click inside watch-only, explicit hand-back
+`prefix+o` returns TYPE human writer; ask is not takeover.
+Deferred: agent takeover-request/consent, secret-prompt auto
+hand-back, summary capture, cross-machine hc enforcement, lock. In TYPE,
 Tab/Shift-Tab/Up/Down go to the program; Smart Esc: TYPE shell prompt Esc=COMMAND, vim/less/full-screen/unknown/ssh/nested/agent Esc to program, pill `TYPE · shell · Esc=COMMAND` vs `TYPE · vim · Esc=vim` (detection limits: tcsh vi-mode, ssh shell, agent TUI can fool it; unsure passes Esc); in COMMAND plain Tab
 cycles focus. `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc` move focus
 in COMMAND, `prefix+Enter` enters TYPE, `Ctrl+g` toggles locked,
