@@ -125,6 +125,10 @@ Sidebar = 清單，東西住在哪裡。Tabs = 組合，你現在怎麼安排它
 - **List-first、短標籤：**mod pane 跟 chrome 一樣，要證明自己值得那些欄寬。
 - **Text-first 證據：**mod 顯示的東西應該能以文字讀懂，不只是像素。
 
+![paint-clock mod docked：平滑類比時鐘、每支針不同顏色、數位時間、kitty/braille auto](assets/example-paint-clock-kitty.png)
+
+> paint-clock，真實 Rio 執行，dev 0.2.11-pr521-12191202：終端機回應 kitty probe 時真像素，否則同 cells braille fallback。
+
 ## 誠實
 
 - **已出貨、已選定、UNVERIFIED 都明說** — 在這一頁，也在其他所有地方。設計方向永遠不會被寫得像已經能用。

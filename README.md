@@ -60,6 +60,12 @@ cropped. Not demo data.
 Kitty picture in a pane, same dev build in the Rio fork, real
 herdr-core. Status bar cropped.
 
+![paint-clock mod docked: smooth analog clock with per-hand colours, digital time, kitty/braille auto](assets/example-paint-clock-kitty.png)
+
+paint-clock, real Rio run, dev 0.2.11-pr521-12191202: kitty true
+pixels when the terminal answers the kitty probe, braille fallback
+at the same cells otherwise.
+
 Watch it run: [herdr-rtui on asciinema](https://asciinema.org/a/jU0Owq3fmGNrTTSh)
 (recorded 2026-12-19 against a real hc-live dev build, PR #510).
 

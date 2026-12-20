@@ -57,6 +57,11 @@ not supported；不會有東西被默默丟棄）。除了 UI／渲染層之外�
 Pane 裡的 kitty 圖片，同一 dev build 在 Rio fork 裡、真實
 herdr-core。status bar 已裁切。
 
+![paint-clock mod docked：平滑類比時鐘、每支針不同顏色、數位時間、kitty/braille auto](assets/example-paint-clock-kitty.png)
+
+paint-clock，真實 Rio 執行，dev 0.2.11-pr521-12191202：終端機
+回應 kitty probe 時真像素，否則同 cells braille fallback。
+
 看它實際運行：[asciinema 上的 herdr-rtui](https://asciinema.org/a/jU0Owq3fmGNrTTSh)
 （2026-12-19 對真實 hc-live dev build 錄製，PR #510）。
 

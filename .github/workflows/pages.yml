@@ -47,7 +47,7 @@ jobs:
           cp docs/index.html docs/index.zh-TW.html docs/gallery.html docs/try.html docs/architecture.html docs/architecture.zh-TW.html _site/
           # Principles page: Markdown source, HTML built here, never committed (refs #502)
           python3 scripts/build-principles.py _site
-          cp assets/logo.png assets/logo-icon.png assets/preview.gif assets/preview.png assets/layout-spaces-live.png assets/example-kitty-pane.png _site/assets/
+          cp assets/logo.png assets/logo-icon.png assets/preview.gif assets/preview.png assets/layout-spaces-live.png assets/example-kitty-pane.png assets/example-paint-clock-kitty.png _site/assets/
           cp assets/gallery/*.png _site/assets/gallery/
           # Same-origin aarch64-musl tarball for unkernel try page
           # (GitHub release assets have no CORS for browser fetch).
