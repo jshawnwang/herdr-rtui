@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Download page: 'Latest stable' points at v0.2.11 (EN/繁中, refs #535); dev stamp example rolls to 0.2.12-pr538.
+
 ## 0.2.11 — 2026-12-20
 
 ### Changed
