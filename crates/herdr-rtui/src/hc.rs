@@ -116,6 +116,17 @@ pub struct Entry {
     pub foreground_name: Option<String>,
     /// Foreground process is the terminal root process.
     pub foreground_is_root: bool,
+    /// Root process id from the record `pid` (refs #533),
+    /// when reported. Local process-tree agent detection
+    /// walks descendants of this pid; remote panes skip it.
+    pub root_pid: Option<u64>,
+    /// Foreground process id from `foreground.pid`.
+    pub foreground_pid: Option<u64>,
+    /// Agent program detected behind a wrapper process
+    /// (refs #533): filled by host enrichment from the
+    /// local process tree + cmdline, never by hc decode.
+    /// None = no known agent found (never guessed).
+    pub agent_name: Option<String>,
 }
 
 /// hc terminal label keys carrying space identity (#459).
@@ -567,14 +578,18 @@ fn entry_from(v: &Value) -> Entry {
         .map(|n| n.rsplit('/').next().unwrap_or(n).trim().trim_start_matches('-').to_string())
         .filter(|n| !n.is_empty() && !n.chars().any(char::is_control))
         .map(|n| truncate_chars(&n, 64));
-    let foreground_is_root = root_pid.is_some() && v.get("foreground")
-        .and_then(|fg| fg.get("pid")).and_then(Value::as_u64) == root_pid;
+    let foreground_pid = v.get("foreground")
+        .and_then(|fg| fg.get("pid")).and_then(Value::as_u64);
+    let foreground_is_root = root_pid.is_some() && foreground_pid == root_pid;
     Entry {
         space,
         space_id,
         name_override,
         foreground_name,
         foreground_is_root,
+        root_pid,
+        foreground_pid,
+        agent_name: None,
         label: truncate_chars(&label, 256),
         detail: truncate_chars(&detail, 256),
         address: truncate_chars(&address, 256),
@@ -649,6 +664,9 @@ fn machine_entry_from(v: &Value) -> Entry {
         read_error: None,
         foreground_name: None,
         foreground_is_root: false,
+        root_pid: None,
+        foreground_pid: None,
+        agent_name: None,
     }
 }
 
@@ -1302,6 +1320,9 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                 read_error: None,
         foreground_name: None,
         foreground_is_root: false,
+        root_pid: None,
+        foreground_pid: None,
+        agent_name: None,
             },
             Entry {
                 label: "t2 codex".into(),
@@ -1321,6 +1342,9 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                 read_error: None,
         foreground_name: None,
         foreground_is_root: false,
+        root_pid: None,
+        foreground_pid: None,
+        agent_name: None,
             },
             Entry {
                 label: "t3 shell".into(),
@@ -1340,6 +1364,9 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                 read_error: None,
         foreground_name: None,
         foreground_is_root: false,
+        root_pid: None,
+        foreground_pid: None,
+        agent_name: None,
             },
         ],
         machines: vec![Entry {
@@ -1357,6 +1384,9 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
             read_error: None,
         foreground_name: None,
         foreground_is_root: false,
+        root_pid: None,
+        foreground_pid: None,
+        agent_name: None,
         }],
         socket: None,
         diagnostic: vec![reason.to_string()],
@@ -2158,6 +2188,9 @@ pub fn starting_entry(
         read_error: None,
         foreground_name: None,
         foreground_is_root: false,
+        root_pid: None,
+        foreground_pid: None,
+        agent_name: None,
     }
 }
 
