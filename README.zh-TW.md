@@ -543,6 +543,7 @@ budgets（calls/tokens/cost/concurrency），structured
 也不靠 `curl`/`tar`/`sha256sum` 程式就能自我升級本機
 bundle 目錄：`fetch`（僅 https，http 僅 loopback 供
 測試/本機 mirror；size cap 預設 256 MiB、sha256 驗證、
+proxy env（`HTTPS_PROXY`/`NO_PROXY`，loopback bypass）、
 磁碟上 artifact 已符合時走 cache）、`sha256`、`extract`
 （`tar.gz` path jail——absolute/`..`/link entries 拒絕、
 保留 exec bits）、`read`/`write`（atomic）、

@@ -567,7 +567,8 @@ using it do not run unmodified upstream), which lets a
 trusted mod self-upgrade a local bundle directory with no
 external runtime and no `curl`/`tar`/`sha256sum` programs:
 `fetch` (https only, http only on loopback for tests/local
-mirror; size cap default 256 MiB, sha256 verify, cached
+mirror; size cap default 256 MiB, sha256 verify, proxy env honoured
+(`HTTPS_PROXY`/`NO_PROXY`, loopback bypass), cached
 when the on-disk artifact already matches), `sha256`,
 `extract` (`tar.gz` with a path jail — absolute/`..`/link
 entries refuse, exec bits kept), `read`/`write` (atomic),
