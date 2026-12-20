@@ -3829,6 +3829,106 @@ impl ModSession {
         }
     }
 
+    /// Start headless CLI entry (refs #537): call
+    /// `globalThis.herdrCliMain(args)` once, store settlement in
+    /// `__rtui_cli`. Missing/non-function is recorded, not thrown
+    /// into extract, so host can exit 2 named.
+    fn start_cli(&mut self, args: &[String]) -> Result<(), String> {
+        if let Some(e) = &self.poisoned {
+            return Err(e.clone());
+        }
+        self.begin_entry(TICK_BUDGET);
+        let args_json = serde_json::to_string(args)
+            .map_err(|e| format!("--run-mod: args: {e}"))?;
+        self.eval_unit(&format!(
+            r#"globalThis.__rtui_cli = {{ done: false, missing: false, code: 0, output: "", error: null }};
+            (() => {{
+              const main = globalThis.herdrCliMain;
+              if (typeof main !== "function") {{
+                globalThis.__rtui_cli.done = true;
+                globalThis.__rtui_cli.missing = true;
+                return;
+              }}
+              const settle = (v) => {{
+                const c = globalThis.__rtui_cli;
+                if (typeof v === "number") c.code = v;
+                else if (typeof v === "string") c.output = v;
+                else if (v && typeof v === "object") {{
+                  if (typeof v.code === "number") c.code = v.code;
+                  if (typeof v.output === "string") c.output = v.output;
+                  else if (v.output !== undefined && v.output !== null)
+                    c.output = String(v.output);
+                }} else if (v !== undefined && v !== null) c.output = String(v);
+                c.done = true;
+              }};
+              const fail = (e) => {{
+                const c = globalThis.__rtui_cli;
+                c.error = String(e && e.message ? e.message : e)
+                  + ((e && e.stack) ? "\n" + e.stack : "");
+                c.done = true;
+              }};
+              try {{
+                const r = main({args_json});
+                if (r && typeof r.then === "function") r.then(settle, fail);
+                else settle(r);
+              }} catch (e) {{ fail(e); }}
+            }})();"#
+        ))?;
+        let (_jobs, job_error) = self.pump_jobs();
+        self.refresh_status_cache();
+        if let Some(e) = job_error {
+            // Settlement handler records JS errors; a job error here
+            // is only fatal if cli never settled.
+            if self.cli_result()?.is_none() {
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// Poll headless CLI settlement. None = still running.
+    /// Some(Err) = missing herdrCliMain (host exit 2) or throw
+    /// (host exit 1; message prefixed to distinguish).
+    fn cli_result(&mut self) -> Result<Option<Result<(i32, String), String>>, String> {
+        self.begin_entry(TICK_BUDGET);
+        let json = self.eval_string(
+            "JSON.stringify(globalThis.__rtui_cli || {done:false})",
+        )?;
+        #[derive(serde::Deserialize)]
+        struct CliEnvelope {
+            #[serde(default)]
+            done: bool,
+            #[serde(default)]
+            missing: bool,
+            #[serde(default)]
+            code: f64,
+            #[serde(default)]
+            output: String,
+            #[serde(default)]
+            error: Option<String>,
+        }
+        let env: CliEnvelope = serde_json::from_str(&json)
+            .map_err(|e| format!("--run-mod: result: {e}"))?;
+        if !env.done {
+            return Ok(None);
+        }
+        if env.missing {
+            return Ok(Some(Err(
+                "missing:mod does not set globalThis.herdrCliMain(args)                  (headless --run-mod entry)"
+                    .into(),
+            )));
+        }
+        if let Some(e) = env.error {
+            return Ok(Some(Err(format!("throw:{e}"))));
+        }
+        let code = if env.code.is_finite() {
+            env.code.trunc().clamp(0.0, 255.0) as i32
+        } else {
+            1
+        };
+        Ok(Some(Ok((code, env.output))))
+    }
+
     /// Swap the `herdr` snapshot and re-render, preserving module
     /// state and timers (render-function / pending mods only;
     /// static mods are re-evaluated by the watcher instead).
@@ -4255,6 +4355,30 @@ impl ModWatcher {
         }
         let _ = (id, result);
         false
+    }
+
+    /// Start headless CLI entry `herdrCliMain(args)` (refs #537).
+    pub fn start_cli(&mut self, args: &[String]) -> Result<(), String> {
+        #[cfg(feature = "quickjs")]
+        if let Some(session) = &mut self.session {
+            return session.start_cli(args);
+        }
+        let _ = args;
+        Err("--run-mod: QuickJS not compiled in this build              (--no-default-features); use a QuickJS build"
+            .into())
+    }
+
+    /// Poll headless CLI settlement; see session `cli_result`.
+    pub fn cli_result(
+        &mut self,
+    ) -> Result<Option<Result<(i32, String), String>>, String> {
+        #[cfg(feature = "quickjs")]
+        if let Some(session) = &mut self.session {
+            return session.cli_result();
+        }
+        Ok(Some(Err(
+            "missing:--run-mod: QuickJS not compiled in this build".into(),
+        )))
     }
 
     /// Hot-reload if a watched file changed, else tick timers
@@ -5082,6 +5206,70 @@ mod tests {
     }
 
     #[cfg(feature = "quickjs")]
+    #[test]
+    fn cli_main_settles_code_output_throw_and_missing() {
+        // Headless --run-mod entry (refs #537): herdrCliMain
+        // args/code/output, host request queueing, throw and
+        // missing-main are distinct settlements.
+        let dir = temp_dir("cli-main");
+        std::fs::write(
+            dir.join("helper.js"),
+            "export const helper = 'from-helper';\n",
+        )
+        .unwrap();
+        let p = dir.join("cli.js");
+        std::fs::write(&p, concat!(
+            "import { helper } from \"./helper.js\";\n",
+            "globalThis.herdrCliMain = async (args) => {\n",
+            "  const r = await herdr.bundle('stat', {root: '/tmp/b', path: '.'});\n",
+            "  if (args[0] === 'throw') throw new Error('boom-cli');\n",
+            "  return { code: args[0] === 'fail' ? 7 : 0,\n",
+            "    output: 'args=' + args.join(',') + ' ' + helper + ' exists=' + r.exists };\n",
+            "};\n",
+            "export default 'cli';\n",
+        )).unwrap();
+        let live = HerdrData {
+            live: true,
+            source: "headless --run-mod (test)".into(),
+            ..Default::default()
+        };
+        let mut w =
+            ModWatcher::new_with_host_requests(p.clone(), live.clone()).unwrap();
+        w.start_cli(&["ok".into(), "x".into()]).unwrap();
+        let reqs = w.take_requests();
+        assert_eq!(reqs.len(), 1, "{reqs:?}");
+        assert_eq!(reqs[0].op, "bundle");
+        assert!(w.deliver(
+            reqs[0].id,
+            Ok("{\"exists\":true,\"kind\":\"dir\",\"bytes\":0}".into()),
+        ));
+        w.tick_after(Duration::from_millis(10));
+        assert_eq!(
+            w.cli_result().unwrap(),
+            Some(Ok((0, "args=ok,x from-helper exists=true".into())))
+        );
+        // Throw settles as throw:, missing as missing:.
+        let mut w2 =
+            ModWatcher::new_with_host_requests(p.clone(), live.clone()).unwrap();
+        w2.start_cli(&["throw".into()]).unwrap();
+        let reqs = w2.take_requests();
+        assert!(w2.deliver(reqs[0].id, Ok("{\"exists\":true}".into())));
+        w2.tick_after(Duration::from_millis(10));
+        match w2.cli_result().unwrap() {
+            Some(Err(e)) => assert!(e.starts_with("throw:boom-cli"), "{e}"),
+            other => panic!("expected throw, got {other:?}"),
+        }
+        let p3 = dir.join("nomain.js");
+        std::fs::write(&p3, "export default 'x';\n").unwrap();
+        let mut w3 =
+            ModWatcher::new_with_host_requests(p3, live).unwrap();
+        w3.start_cli(&[]).unwrap();
+        match w3.cli_result().unwrap() {
+            Some(Err(e)) => assert!(e.starts_with("missing:"), "{e}"),
+            other => panic!("expected missing, got {other:?}"),
+        }
+    }
+
     #[test]
     fn bundle_binding_queues_op_and_rejects_clearly() {
         // herdr.bundle (#537) queues op "bundle" for the host
