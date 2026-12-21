@@ -342,7 +342,7 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("watchFolder", Category::NotSupported, "use setInterval polling of snapshot data"),
     ("terminalRows", Category::NotSupported, "use pty_pane / terminal output lines"),
     ("setWindowTitle", Category::Approximated, "no-op"),
-    ("setBadge", Category::Approximated, "status-bar badge slot, not a dock icon (refs #355): text capped at 4 cells, control chars stripped, last call wins, owner close clears, click opens/focuses the owning mod, semantic glyphs coloured (! amber, × red, ●/✓ green, ○ dim)"),
+    ("setBadge", Category::Approximated, "status-bar badge slot, not a dock icon (refs #355): text capped at 4 cells, control chars stripped, last call wins, owner close clears (pinned mods retain their badge on the pinned button across hide/switch/off, refs #557), click opens/focuses the owning mod, semantic glyphs coloured (! amber, × red, ●/✓ green, ○ dim)"),
     ("setAgentOrder", Category::Approximated, "no-op; sidebar order is host-owned"),
     ("window", Category::Approximated, "always null"),
     ("layouts", Category::Approximated, "always []"),

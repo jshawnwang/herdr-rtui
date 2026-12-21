@@ -192,6 +192,16 @@ MODS:
                     exits with its code (throw = 1, missing
                     herdrCliMain = 2, 30 min cap). For bundle
                     lifecycle CLIs with no external runtime
+  --pinned-mod <name|path>
+                    pin a mod button in the status bar, left
+                    of the ≡ menu (refs #557; repeatable, cap
+                    4 shown, overflow named in the menu).
+                    Icon/ascii/label from mod.json; click or
+                    prefix+m toggles the dock (one dock mod
+                    runs at a time; hidden keeps running so
+                    its badge stays live). Or settings
+                    "pinned_mods": ["clock", {"mod":"files",
+                    "icon":"F","ascii":"fil","label":"Files"}]
   --list-mods       list bundled mods (next to the binary)
                     + installed mods (rtui home; app home
                     import-only), grouped, with entry, exit
@@ -327,7 +337,10 @@ native selection happens). Drag a pane separator to resize (sidebar /
 mod dock, saved to settings.json); [ ] and { } resize from
 the keyboard. No mod pane by default: prefix+m opens a mod
 docked by its manifest place/size (right split by default),
-None or re-selecting it closes it. Mod hot-reloads on save.
+None or re-selecting it closes it. With pinned mods
+(--pinned-mod / settings "pinned_mods") prefix+m toggles
+the first pinned dock instead and the picker lives in the
+≡ menu; pinned buttons sit left of ≡ with icon+badge. Mod hot-reloads on save.
 
 EXAMPLES:
   herdr-rtui --demo
@@ -367,6 +380,9 @@ fn print_text(text: &str) {
 #[derive(Default)]
 struct Args {
     mod_path: Option<PathBuf>,
+    /// `--pinned-mod` references (refs #557), merged into
+    /// cfg.pinned_mods after config load.
+    pinned_cli: Vec<String>,
     demo: bool,
     check: bool,
     debug: bool,
@@ -406,6 +422,39 @@ impl Args {
     /// search, and if nothing exists anywhere the embedded
     /// example mod is used instead of crashing on a missing
     /// `mods/example/mod.js` (the npm-install-from-any-cwd case).
+    /// Pinned mod active at startup (refs #557): the
+    /// remembered active one, else (first run) the first
+    /// with `show` true, else the first. None when no
+    /// pinned mods, remembered off, or the remembered
+    /// name is no longer pinned. Explicit `--mod` wins
+    /// over pinned at startup (see initial_layout).
+    fn pinned_initial(&self) -> Option<&config::PinnedMod> {
+        if self.cfg.pinned_mods.is_empty() {
+            return None;
+        }
+        match &self.cfg.pinned_state {
+            Some(state) => state
+                .active
+                .as_ref()
+                .and_then(|name| self.cfg.pinned_mods.iter().find(|p| &p.name == name)),
+            None => self
+                .cfg
+                .pinned_mods
+                .iter()
+                .find(|p| p.show)
+                .or_else(|| self.cfg.pinned_mods.first()),
+        }
+    }
+
+    /// Whether the startup pinned dock is visible: the
+    /// remembered visibility, else the entry's `show`.
+    fn pinned_initial_visible(&self) -> bool {
+        match &self.cfg.pinned_state {
+            Some(state) => state.visible,
+            None => self.pinned_initial().map_or(false, |p| p.show),
+        }
+    }
+
     fn mod_source(&self) -> ModSource {
         let exe = config::exe_dir();
         let named = |name: &str| {
@@ -421,6 +470,17 @@ impl Args {
                 }
             }
             return ModSource::File(p.clone());
+        }
+        // Pinned startup (refs #557): the active pinned
+        // mod is the dock watcher, shown or hidden-running.
+        // A missing pinned file falls through to the
+        // default/embedded watcher; the button warns.
+        if let Some(pinned) = self.pinned_initial() {
+            if let Some(path) = &pinned.path {
+                if path.exists() {
+                    return ModSource::File(path.clone());
+                }
+            }
         }
         if let Some(p) = &self.cfg.default_mod {
             if p.exists() {
@@ -454,6 +514,31 @@ impl Args {
     /// place/size (saved `mod_sizes` wins). A merely
     /// discovered installed mod stays closed until picked.
     fn initial_layout(&self) -> LayoutState {
+        // Pinned startup (refs #557) decides the dock
+        // unless an explicit --mod was given: remembered
+        // active+visible docks, remembered hidden stays
+        // hidden-running (badge live), remembered off
+        // stays off even with a settings default mod.
+        if self.mod_path.is_none() && !self.cfg.pinned_mods.is_empty() {
+            return match self.pinned_initial() {
+                Some(pinned) if self.pinned_initial_visible() => match &pinned.path {
+                    Some(path) if path.exists() => {
+                        let manifest = config::manifest_for_entry(path);
+                        if manifest.overlay.is_some() {
+                            LayoutState::from_cfg(&self.cfg)
+                        } else {
+                            LayoutState::docked(&self.cfg, &pinned.name, &manifest)
+                        }
+                    }
+                    _ => LayoutState::from_cfg(&self.cfg),
+                },
+                Some(pinned) => LayoutState {
+                    mod_name: Some(pinned.name.clone()),
+                    ..LayoutState::from_cfg(&self.cfg)
+                },
+                None => LayoutState::from_cfg(&self.cfg),
+            };
+        }
         let enabled = self.mod_path.is_some() || self.cfg.default_mod_explicit;
         if !enabled {
             return LayoutState::from_cfg(&self.cfg);
@@ -587,6 +672,9 @@ impl Args {
                 .and_then(|x| x.as_bool())
                 .unwrap_or(false),
             title: v.get("title").and_then(|x| x.as_str()).map(str::to_string),
+            icon: v.get("icon").and_then(|x| x.as_str()).map(str::to_string),
+            ascii: v.get("ascii").and_then(|x| x.as_str()).map(str::to_string),
+            label: v.get("label").and_then(|x| x.as_str()).map(str::to_string),
             overlay: Some(overlay),
             manifest_error: None,
         })
@@ -658,6 +746,7 @@ impl Args {
 fn parse_args() -> Result<Option<Args>, String> {
     let mut a = Args {
         mod_path: None,
+        pinned_cli: Vec::new(),
         demo: false,
         check: false,
         debug: false,
@@ -732,6 +821,10 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--mod" => {
                 a.mod_path = Some(PathBuf::from(it.next().ok_or("--mod needs a path")?));
             }
+            "--pinned-mod" => {
+                a.pinned_cli
+                    .push(it.next().ok_or("--pinned-mod needs a mod name or path")?);
+            }
             "--config" => {
                 a.overrides.config_file =
                     Some(PathBuf::from(it.next().ok_or("--config needs a path")?));
@@ -786,6 +879,9 @@ fn parse_args() -> Result<Option<Args>, String> {
         }
     }
     a.cfg = config::Config::load(&a.overrides);
+    for spec in a.pinned_cli.clone() {
+        a.cfg.add_pinned_mod(&spec, None, None, None, true);
+    }
     Ok(Some(a))
 }
 
@@ -3021,6 +3117,12 @@ enum ChromeKind {
     /// Mod status-bar badge (refs #355): click opens /
     /// focuses the owning mod.
     ModBadge,
+    /// Pinned mod button (refs #557): index into
+    /// cfg.pinned_mods; click switches/hides its dock.
+    PinnedMod(usize),
+    /// Pinned overflow `+N` (refs #557): menu names the
+    /// pinned mods that do not fit / are past the cap.
+    PinnedOverflow,
     ReportIssue,
     /// Menu-only: DBG overlay toggle (refs #470).
     DebugOverlay,
@@ -3277,6 +3379,16 @@ struct App {
     /// closing/erroring the owner clears it. Session-only;
     /// never persisted, never outlives the app.
     badge: Option<ModBadge>,
+    /// Pinned mods (refs #557): active pinned name (its
+    /// dock may be shown or hidden-running), remembered
+    /// visibility, per-pinned retained badge text (hide /
+    /// switch / picker-None never clear it), and per-pinned
+    /// last switch error (button warns). Session state;
+    /// active+visible persist to settings on change.
+    pinned_active: Option<String>,
+    pinned_visible: bool,
+    pinned_badges: std::collections::BTreeMap<String, String>,
+    pinned_errors: std::collections::BTreeMap<String, String>,
     /// #163 flags: prefix one-shot pending, and locked
     /// (only Ctrl+g intercepted; every other key incl. the
     /// prefix is reserved for the program until raw attach).
@@ -3373,6 +3485,10 @@ impl Default for App {
             pointer: None,
             pressed_chrome: None,
             badge: None,
+            pinned_active: None,
+            pinned_visible: false,
+            pinned_badges: Default::default(),
+            pinned_errors: Default::default(),
             prefix_pending: false,
             prefix_since: None,
             zoom: None,
@@ -3390,6 +3506,52 @@ impl Default for App {
 }
 
 impl App {
+    /// Seed pinned state from config at startup (refs
+    /// #557): remembered active/visible, else first-run
+    /// first `show` pinned active+shown. An explicit
+    /// `--mod` dock wins startup, so the caller passes
+    /// `explicit_mod` to leave pinned inactive then (the
+    /// buttons still show; clicking switches).
+    fn seed_pinned(&mut self, cfg: &config::Config, explicit_mod: bool) {
+        self.pinned_active = None;
+        self.pinned_visible = false;
+        if cfg.pinned_mods.is_empty() || explicit_mod {
+            return;
+        }
+        match &cfg.pinned_state {
+            Some(state) => {
+                if let Some(name) = &state.active {
+                    if cfg.pinned_mods.iter().any(|p| &p.name == name) {
+                        self.pinned_active = Some(name.clone());
+                        self.pinned_visible = state.visible;
+                    }
+                }
+            }
+            None => {
+                if let Some(first) = cfg
+                    .pinned_mods
+                    .iter()
+                    .find(|p| p.show)
+                    .or_else(|| cfg.pinned_mods.first())
+                {
+                    self.pinned_active = Some(first.name.clone());
+                    self.pinned_visible = first.show;
+                }
+            }
+        }
+        // Missing pinned file: button warns from the start.
+        for pinned in &cfg.pinned_mods {
+            let missing = match &pinned.path {
+                Some(path) => !path.exists(),
+                None => true,
+            };
+            if missing {
+                self.pinned_errors
+                    .insert(pinned.name.clone(), format!("{} not found", pinned.mod_ref));
+            }
+        }
+    }
+
     fn clamp(&mut self, count: usize) {
         if count == 0 {
             self.selected = 0;
@@ -10946,11 +11108,21 @@ fn badge_layout(
     if width < 20 {
         return None;
     }
+    // A pinned owner's badge rides its button (refs
+    // #557), never the single slot.
+    if badge.owner == BadgeOwner::Dock && cfg.pinned_mods.iter().any(|p| p.name == badge.mod_name) {
+        return None;
+    }
     let display = badge_display(&badge.text, cfg.icons);
     let cells = display_width(&display);
     let icons = status_icon_span(cfg, width);
-    // CM slot (3) + icon cluster + badge + one gap space.
-    let x = (width as usize).checked_sub(3 + icons + cells + 1)?;
+    // Left of the pinned block when present, else one gap
+    // left of the icon cluster / CM slot (refs #355).
+    let right = pinned_layout(cfg, app, width)
+        .first()
+        .map(|b| b. x)
+        .unwrap_or_else(|| (width as usize).saturating_sub(3 + icons));
+    let x = right.checked_sub( cells + 1)?;
     if x < 12 {
         return None;
     }
@@ -11033,6 +11205,225 @@ fn badge_hint(badge: &ModBadge, cfg: &config::Config) -> String {
             "{} badge {display} \u{00b7} click opens",
             badge.mod_name
         ),
+    }
+}
+
+/// Route one `setBadge` effect (refs #355 + #557): a
+/// pinned dock mod's badge lands on its pinned button and
+/// is retained across hide/switch/off — only that mod
+/// clearing it (or setting a new one) changes it. Any
+/// other mod keeps the single #355 slot, last call wins.
+/// An explicit clear from a non-pinned mod clears only
+/// the single slot, never a pinned badge.
+fn apply_set_badge(
+    app: &mut App,
+    cfg: &config::Config,
+    owner: BadgeOwner,
+    mod_name: String,
+    hotkey: Option<String>,
+    text: Option<&str>,
+) {
+    let clean = text.and_then(sanitize_badge);
+    let pinned = owner == BadgeOwner::Dock && cfg.pinned_mods.iter().any(|p| p.name == mod_name);
+    if pinned {
+        match clean {
+            // Clear mark = icon only on the button.
+            Some(t) if t != "\u{25cb}" => {
+                app.pinned_badges.insert(mod_name, t);
+            }
+            _ => {
+                app.pinned_badges.remove(&mod_name);
+            }
+        }
+        return;
+    }
+    app.badge = clean.map(|text| ModBadge {
+        text,
+        owner,
+        mod_name,
+        hotkey,
+    });
+}
+
+/// Pinned button text (refs #557): glyph + badge suffix.
+/// Error wins over badge (`!`); clear/absent badge is the
+/// glyph alone. Badge kept first when capping width: the
+/// glyph shortens before the badge ever drops.
+fn pinned_button_text(cfg: &config::Config, app: &App, pinned: &config::PinnedMod) -> String {
+    let suffix = if app.pinned_errors.contains_key(&pinned.name) {
+        "!".to_string()
+    } else {
+        match app.pinned_badges.get(&pinned.name) {
+            Some(badge) => badge_display(badge, cfg.icons),
+            None => String::new(),
+        }
+    };
+    let mut glyph = pinned.glyph(cfg.icons);
+    while display_width(&glyph) + display_width(&suffix) > 8 && glyph.chars().count() > 1 {
+        glyph.pop();
+    }
+    format!("{glyph}{suffix}")
+}
+
+/// Warning badge (refs #557): `!`/`⚠` anywhere in the
+/// badge, or a switch error — amber/red wins over the
+/// active/hidden colour.
+fn pinned_warning(app: &App, pinned: &config::PinnedMod) -> bool {
+    app.pinned_errors.contains_key(&pinned.name)
+        || app
+            .pinned_badges
+            .get(&pinned.name)
+            .is_some_and(|b| b.contains('!') || b.contains('\u{26a0}'))
+}
+
+/// One laid-out pinned button: pinned index (None = the
+/// `+N` overflow button), x offset in the status bar,
+/// cells, and the exact text drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PinnedButton {
+    idx: Option<usize>,
+    x: usize,
+    cells: usize,
+    text: String,
+}
+
+/// Pinned buttons geometry (refs #557): a block ending
+/// one gap left of the menu cluster (or CM slot when the
+/// cluster is off/narrow), buttons in config order with
+/// one gap between. Status segments shrink first (the
+/// reserve accounts for the block); buttons that cannot
+/// fit collapse into a `+N` overflow button naming the
+/// rest in its tooltip/menu row — badge text is never
+/// truncated to fit. Empty when the bar is too narrow
+/// for even `+N` (menu rows still name every pinned mod).
+fn pinned_layout(cfg: &config::Config, app: &App, width: u16) -> Vec<PinnedButton> {
+    if cfg.pinned_mods.is_empty() || !cfg.show_status_bar || width < 24 {
+        return Vec::new();
+    }
+    let width = width as usize;
+    let icons = status_icon_span(cfg, width as u16);
+    // Right edge: one gap before the menu cluster / CM.
+    let right = width.saturating_sub(3 + icons + 1);
+    // Keep the mode pill readable: buttons start no
+    // earlier than column 14 (segments yield the rest).
+    let left_min = 14usize;
+    if right <= left_min {
+        return Vec::new();
+    }
+    let avail = right - left_min;
+    let texts: Vec<String> = cfg
+        .pinned_mods
+        .iter()
+        .map(|p| pinned_button_text(cfg, app, p))
+        .collect();
+    let overflow_total = cfg.pinned_overflow.len();
+    let total: usize =
+        texts.iter().map(|t| display_width(t)).sum::<usize>() + texts.len().saturating_sub(1);
+    let mut placed: Vec<(Option<usize>, String)> = Vec::new();
+    if total <= avail && overflow_total == 0 {
+        placed = texts
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| (Some(i), t))
+            .collect();
+    } else {
+        // Greedy in order, always leaving room for `+N`.
+        let mut used = 0usize;
+        for (i, text) in texts.iter().enumerate() {
+            let w = display_width(text);
+            let gap = usize::from(!placed.is_empty());
+            let hidden_after = texts.len() - i - 1 + overflow_total;
+            let plus = format!("+{hidden_after}");
+            let reserve = if hidden_after > 0 {
+                1 + display_width(&plus)
+            } else {
+                0
+            };
+            if used + gap + w + reserve <= avail {
+                used += gap + w;
+                placed.push((Some(i), text.clone()));
+            } else {
+                break;
+            }
+        }
+        let hidden = texts.len() - placed.len() + overflow_total;
+        if hidden > 0 {
+            let plus = format!("+{hidden}");
+            let gap = usize::from(!placed.is_empty());
+            if used + gap + display_width(&plus) <= avail {
+                placed.push((None, plus));
+            } else if placed.is_empty() {
+                return Vec::new();
+            }
+        }
+    }
+    let block: usize = placed.iter().map(|(_, t)| display_width(t)).sum::<usize>()
+        + placed.len().saturating_sub(1);
+    let mut x = right - block;
+    placed
+        .into_iter()
+        .map(|(idx, text)| {
+            let cells = display_width(&text);
+            let button = PinnedButton {
+                idx,
+                x,
+                cells,
+                text,
+            };
+            x += cells + 1;
+            button
+        })
+        .collect()
+}
+
+/// Names behind the `+N` overflow button (refs #557):
+/// pinned mods that did not fit at this width, plus the
+/// over-cap config entries. Honest naming, never silent.
+fn pinned_overflow_names(cfg: &config::Config, app: &App, width: u16) -> Vec<String> {
+    let placed: Vec<usize> = pinned_layout(cfg, app, width)
+        .iter()
+        .filter_map(|b| b.idx)
+        .collect();
+    let mut names: Vec<String> = cfg
+        .pinned_mods
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !placed.contains(i))
+        .map(|(_, p)| p.display_label().to_string())
+        .collect();
+    names.extend(cfg.pinned_overflow.iter().cloned());
+    names
+}
+
+/// Pinned hover/menu hint (refs #557): state + badge +
+/// the toggle route. First pinned names the actual
+/// shortcut; the rest are click/menu (or a user
+/// `pinned_mod` binding, named in help).
+fn pinned_hint(cfg: &config::Config, app: &App, idx: usize) -> String {
+    let pinned = &cfg.pinned_mods[idx];
+    let state = if app.pinned_active.as_deref() == Some(pinned.name.as_str()) {
+        if app.pinned_visible {
+            "shown"
+        } else {
+            "hidden, running"
+        }
+    } else {
+        "click to switch"
+    };
+    let badge = match app.pinned_errors.get(&pinned.name) {
+        Some(e) => format!(" \u{b7} {e}"),
+        None => match app.pinned_badges.get(&pinned.name) {
+            Some(b) => format!(" \u{b7} badge {}", badge_display(b, cfg.icons)),
+            None => String::new(),
+        },
+    };
+    if idx == 0 {
+        format!(
+            "{state}{badge} \u{b7} {} m toggles",
+            prefix_short_label(&cfg.prefix)
+        )
+    } else {
+        format!("{state}{badge}")
     }
 }
 
@@ -13220,6 +13611,8 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         ChromeKind::DebugOverlay => "D",
         ChromeKind::Cm
         | ChromeKind::ModBadge
+        | ChromeKind::PinnedMod(_)
+        | ChromeKind::PinnedOverflow
         | ChromeKind::ReportIssue
         | ChromeKind::ModeType
         | ChromeKind::ModeCommand
@@ -13626,6 +14019,35 @@ fn chrome_targets(
                 enabled: true,
             });
         }
+        // Pinned mod buttons (refs #557): left of the
+        // menu cluster, icon+badge, tooltip names the mod
+        // + state + shortcut. click_bar=off returns no
+        // targets above (buttons still render, keyboard
+        // and menu still toggle).
+        for button in pinned_layout(cfg, app, geo.status_bar.width) {
+            let (kind, label, hint) = match button.idx {
+                Some(idx) => (
+                    ChromeKind::PinnedMod(idx),
+                    format!("{} dock", cfg.pinned_mods[idx].display_label()),
+                    pinned_hint(cfg, app, idx),
+                ),
+                None => (
+                    ChromeKind::PinnedOverflow,
+                    "pinned overflow".to_string(),
+                    pinned_overflow_names(cfg, app, geo.status_bar.width).join(", "),
+                ),
+            };
+            out.push(ChromeTarget {
+                kind,
+                x: geo.status_bar.x + button.x as u16,
+                y: geo.status_bar.y,
+                w: button.cells as u16,
+                glyph: button.text,
+                label,
+                hint,
+                enabled: true,
+            });
+        }
     }
     out
 }
@@ -13724,7 +14146,13 @@ fn status_chrome_reserve(
     width: u16,
 ) -> usize {
     let base = 4 + status_icon_span(cfg, width);
-    base + badge_layout(cfg, app, width)
+    // Pinned block (refs #557) reserves its cells + gap;
+    // segments shrink, buttons/badges never truncate.
+    let pinned = pinned_layout(cfg, app, width);
+    let pinned_cells = match (pinned.first(), pinned.last()) {
+        (Some(first), Some(last)) => last.x + last.cells - first.x + 1,
+        _ => 0,
+    };    base + pinned_cells + badge_layout(cfg, app, width)
         .map(|(_, cells, _)| cells + 1)
         .unwrap_or(0)
 }
@@ -13911,11 +14339,17 @@ fn menu_items(
             ChromeKind::ToggleSidebar,
             true,
         ),
-        ("mod picker".into(), format!("{prefix} m"), ChromeKind::ModPicker, true),
+        ("mod picker".into(),
+            if cfg.pinned_mods.is_empty() { format!("{prefix} m")
+            } else {
+                "menu".into()
+            }, ChromeKind::ModPicker, true,),
         (
             "close mod".into(),
-            if layout.mod_shown() {
+            if layout.mod_shown() && cfg.pinned_mods.is_empty() {
                 format!("{prefix} m \u{2192} None")
+            } else if layout.mod_shown() {
+                "picker \u{2192} None".into()
             } else {
                 "no mod shown".into()
             },
@@ -13950,6 +14384,48 @@ fn menu_items(
         ("report issue".into(), "".into(), ChromeKind::ReportIssue, true),
         ("quit".into(), format!("{prefix} q"), ChromeKind::Quit, true),
     ];
+    // Pinned mods (refs #557): every pinned mod is a menu
+    // row (keyboard route at any width / click_bar=off),
+    // overflow named, never silently dropped.
+    // Right after mod picker / close mod, not past quit:
+    // the menu clips on short terminals.
+    let mut at = items
+        .iter()
+        .position(|(_, _, kind, _)| *kind == ChromeKind::CloseMod)
+        .map(|i| i + 1)
+        .unwrap_or(items.len());
+    for (idx, pinned) in cfg.pinned_mods.iter().enumerate() {
+        let badge = app
+            .pinned_badges
+            .get(&pinned.name)
+            .map(|b| format!(" badge {}", badge_display(b, cfg.icons)))
+            .unwrap_or_default();
+        items.insert(
+            at,
+            (
+                format!("pinned: {}{badge}", pinned.display_label()),
+                pinned_hint(cfg, app, idx),
+                ChromeKind::PinnedMod(idx),
+                true,
+            ),
+        );
+        at += 1;
+    }
+    if !cfg.pinned_overflow.is_empty() {
+        items.insert(
+            at,
+            (
+                format!(
+                    "+{} pinned overflow: {}",
+                    cfg.pinned_overflow.len(),
+                    cfg.pinned_overflow.join(", ")
+                ),
+                format!("cap {} shown", config::PINNED_MOD_CAP),
+                ChromeKind::PinnedOverflow,
+                false,
+            ),
+        );
+    }
     // Mod badge (refs #355): keyboard route to the badge
     // owner, and where the badge is named when the bar is
     // too narrow / click_bar=off for a clickable slot.
@@ -15387,7 +15863,14 @@ fn draw_menu(
         .enumerate()
         .map(|(i, (label, hint, kind, enabled))| {
             // Badge row glyph is the badge itself (#355).
-            let glyph = if *kind == ChromeKind::ModBadge {
+            let glyph = if let ChromeKind::PinnedMod(idx) = kind {
+                cfg.pinned_mods
+                    .get(*idx)
+                    .map(|p| pinned_button_text(cfg, app, p))
+                    .unwrap_or_default()
+            } else if *kind == ChromeKind::PinnedOverflow {
+                format!("+{}", cfg.pinned_overflow.len())
+            } else if *kind == ChromeKind::ModBadge {
                 app.badge
                     .as_ref()
                     .map(|b| badge_display(&b.text, cfg.icons))
@@ -16004,9 +16487,21 @@ fn help_sections(
                 g("o", "HANDOVER agent writer / hand back TYPE (watch only)", &[
                     e("prefix+o", "o", "HANDOVER toggle agent writer", "handover"),
                 ]),
-                g("m", "mod picker (re-select or none turns mod off)", &[
-                    e("prefix+m", "m", "mod picker (re-select or none turns mod off)", "mod_picker"),
-                ]),
+                g("m",
+                    if cfg.pinned_mods.is_empty() { "mod picker (re-select or none turns mod off)"
+                    } else {
+                        "pinned mod dock show/hide (picker in menu)"
+                    }, &[
+                    e("prefix+m", "m",
+                        if cfg.pinned_mods.is_empty() { "mod picker (re-select or none turns mod off)"
+                        } else {
+                            "pinned mod dock show/hide (picker in menu)"
+                        },
+                        if cfg.pinned_mods.is_empty() { "mod_picker"
+                        } else {
+                            "pinned_mod"
+                        },
+                    )],),
                 g("z", "zoom focused surface (toggle)", &[
                     e("prefix+z", "z", "zoom focused surface (toggle)", "zoom_toggle"),
                 ]),
@@ -17949,20 +18444,21 @@ fn draw(
                 (
                     base_mode,
                     thing.clone(),
+                if base_mode == InputMode::Command {
+                    format!(" zoom\u{b7}{pretty} z back{type_route}")
+                } else {
+                    format!(" zoom\u{b7}{pretty} z back\u{b7}{pretty} COMMAND")
+                },
+            )
+        } else if stack_active(app, snap) && app.focused() {
+            (
+                base_mode,
+                thing.clone(),
+                if narrow {
                     if base_mode == InputMode::Command {
-                        format!(" zoom\u{b7}{pretty} z back{type_route}")
+                        format!(" stack\u{b7}i type\u{b7}{pretty} j/k\u{b7}Shift+s split")
                     } else {
-                        format!(" zoom\u{b7}{pretty} z back\u{b7}{pretty} COMMAND")
-                    },
-                )
-            } else if stack_active(app, snap) && app.focused() {
-                (
-                    base_mode,
-                    thing.clone(),
-                    if narrow {
-                        if base_mode == InputMode::Command {
-                            format!(" stack\u{b7}i type\u{b7}{pretty} j/k\u{b7}Shift+s split")
-                        } else {
+
                             format!(" stack\u{b7}{pretty} j/k\u{b7}Shift+s split")
                         }
                     } else if base_mode == InputMode::Command {
@@ -18035,15 +18531,13 @@ fn draw(
                     if app.selected_machine.is_some() {
                         if narrow {
                             " j/k\u{b7}Enter new\u{b7}y\u{b7}f\u{b7}m".into()
-                        } else {
-                            " j/k machine\u{b7}Enter new\u{b7}y copy\u{b7}f focus\u{b7}h/l fold\u{b7}m next".into()
-                        }
-                    } else if geo.status_bar.width < 70 {
-                        format!(" i type\u{b7}j/k\u{b7}{pretty}?")
-                    } else if narrow {
-                        format!(" i/Enter type\u{b7}j/k\u{b7}Tab focus\u{b7}{pretty}?")
                     } else {
-                        format!(
+                        " j/k machine\u{b7}Enter new\u{b7}y copy\u{b7}f focus\u{b7}h/l fold\u{b7}m next".into()
+                    }
+                } else if geo.status_bar.width < 70 {                        format!(" i type\u{b7}j/k\u{b7}{pretty}?")
+                } else if narrow {
+                    format!(" i/Enter type\u{b7}j/k\u{b7}Tab focus\u{b7}{pretty}?")
+                } else {                        format!(
                             " i type\u{b7}?ask\u{b7}/commands\u{b7}j/k\u{b7}{pretty}? help"
                         )
                     },
@@ -18273,6 +18767,61 @@ fn draw(
                 slot,
             );
         }
+        // Pinned mod buttons (refs #557): left of the
+        // menu cluster, icon+badge, no brackets. Colour:
+        // warning amber/red wins, active+shown accent
+        // pill, active+hidden accent text, inactive dim;
+        // hover halo / press accent like other chrome.
+        // Rendered in every click_bar mode.
+        for button in pinned_layout(cfg, app, geo.status_bar.width) {
+            let kind = match button.idx {
+                Some(idx) => ChromeKind::PinnedMod(idx),
+                None => ChromeKind::PinnedOverflow,
+            };
+            let accent = color(&cfg.palette.accent);
+            let mut style = match button.idx {
+                Some(idx) => {
+                    let pinned = &cfg.pinned_mods[idx];
+                    if pinned_warning(app, pinned) {
+                        status_style(StatusKind::Blocked, cfg)
+                            .bg(chrome)
+                            .add_modifier(Modifier::BOLD)
+                    } else if app.pinned_active.as_deref() == Some(pinned.name.as_str())
+                        && app.pinned_visible
+                    {
+                        Style::default()
+                            .fg(fg_on(accent))
+                            .bg(accent)
+                            .add_modifier(Modifier::BOLD)
+                    } else if app.pinned_active.as_deref() == Some(pinned.name.as_str()) {
+                        Style::default().fg(accent).bg(chrome)
+                    } else {
+                        Style::default()
+                            .fg(blend_color(accent, color(&cfg.palette.dim), 0.45))
+                            .bg(chrome)
+                    }
+                }
+                None => Style::default().fg(color(&cfg.palette.dim)).bg(chrome),
+            };
+            if app.pressed_chrome == Some(kind) {
+                style = Style::default()
+                    .fg(fg_on(accent))
+                    .bg(accent)
+                    .add_modifier(Modifier::BOLD);
+            } else if app.hover_chrome == Some(kind) {
+                style = style.bg(chrome_halo(kind, cfg));
+            }
+            let slot = ratatui::layout::Rect {
+                x: geo.status_bar.x + button.x as u16,
+                width: button.cells as u16,
+                ..geo.status_bar
+            };
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(button.text, style)))
+                    .style(Style::default().bg(chrome)),
+                slot,
+            );
+        }
         // Status-bar chrome icons (refs #446): ≡ + ◀ touch
         // left of the CM slot, colour = clickable.
         let targets: Vec<ChromeTarget> = chrome_targets(f.area(), cfg, app, snap, layout)
@@ -18439,6 +18988,7 @@ fn snapshot(args: &Args) -> Result<(), String> {
     app.apply_space_fold_cfg(&args.cfg, &snap);
     app.apply_stack_cfg(&args.cfg);
     app.debug.open = args.cfg.debug_overlay;
+    app.seed_pinned(&args.cfg, args.mod_path.is_some());
     let layout = args.initial_layout();
     app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown(), args.cfg.start_mode, snap.terminals.get(app.selected).map(|t| t.address.clone()));
     refresh_output(&mut snap, app.selected);
@@ -18483,10 +19033,7 @@ fn snapshot(args: &Args) -> Result<(), String> {
         );
         for (source, effect) in badge_effects {
             if let ratatui_shell::HostEffect::SetBadge(text) = effect {
-                app.badge = text
-                    .as_deref()
-                    .and_then(sanitize_badge)
-                    .map(|clean| {
+
                         let (owner, mod_name, hotkeys) = match &source {
                             Some(id) => (
                                 BadgeOwner::Overlay(id.clone()),
@@ -18509,15 +19056,13 @@ fn snapshot(args: &Args) -> Result<(), String> {
                                 watcher.hotkeys.clone(),
                             ),
                         };
-                        ModBadge {
-                            text: clean,
+                apply_set_badge(
+                    &mut app,
+                    &args.cfg,
                             owner,
-                            mod_name,
-                            hotkey: hotkeys.first().map(|(key, _)| {
-                                pretty_mod_hotkey(key, &args.cfg)
-                            }),
-                        }
-                    });
+                            mod_name, hotkeys.first().map(|(key, _)|
+                                pretty_mod_hotkey(key, &args.cfg)),
+                    text.as_deref(),);
             }
         }
     }
@@ -18847,6 +19392,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             }
         }
     }
+    app.seed_pinned(&args.cfg, args.mod_path.is_some());
     let mut layout = args.initial_layout();
     app.start_focus_pref(args.cfg.sidebar_visible, snap.terminals.len(), args.cfg.start_focus, args.cfg.start_locked, layout.mod_shown(), args.cfg.start_mode, snap.terminals.get(app.selected).map(|t| t.address.clone()));
     refresh_output(&mut snap, app.selected);
@@ -18857,7 +19403,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
     // (picker Shift+S) declaring an overlay: both open
     // floating over the default frame (#192).
     let explicit_overlay = args.explicit_overlay().or_else(|| {
-        if args.mod_path.is_some() {
+        if args.mod_path.is_some() || !args.cfg.pinned_mods.is_empty() {
             return None;
         }
         let name = args
@@ -19317,6 +19863,170 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         // program keeps running. Returns (status message,
         // quit requested) — every caller must break on quit
         // (cx.quit()).
+        // Persist pinned active/visible (refs #557),
+        // preserving other settings keys; failure is
+        // reported, never claimed saved.
+        macro_rules! pinned_persist {
+            () => {{
+                match args
+                    .cfg
+                    .persist_pinned_mod_state(app.pinned_active.as_deref(), app.pinned_visible)
+                {
+                    Ok(_) => String::new(),
+                    Err(e) => format!(" (pinned state not saved: {e})"),
+                }
+            }};
+        }
+        // Toggle/switch a pinned mod (refs #557): click
+        // active+shown hides (keeps running, badge live),
+        // active+hidden shows, other switches+shows and
+        // stops the previous dock mod. Failure keeps the
+        // previous state/badge and warns on the button.
+        macro_rules! pinned_toggle {
+            ($idx:expr) => {{
+                app.menu = None;
+                app.picker = None;
+                if let Some(pinned) =
+                    args.cfg.pinned_mods.get($idx).cloned()
+                {
+                    let is_active = app.pinned_active.as_deref()
+                        == Some(pinned.name.as_str());
+                    if is_active && layout.mod_shown() {
+                        // Hide: dock unrendered, watcher keeps
+                        // polling (badge stays live).
+                        layout.mod_dock = ModDock::Hidden;
+                        layout.mod_size = 0;
+                        app.pinned_visible = false;
+                        if app.focus_pane == FocusPane::Mod {
+                            app.land_command(&snap);
+                            if snap.terminals.is_empty() {
+                                app.focus_pane = FocusPane::Sidebar;
+                            }
+                        } else {
+                            app.enter_command(&snap);
+                        }
+                        let saved = pinned_persist!();
+                        last_action = Some(format!(
+                            "pinned {} hidden (still running, badge stays) \u{2014} click its button to show{saved}",
+                            pinned.display_label()
+                        ));
+                    } else {
+                        // Show or switch: validate first so a
+                        // failure keeps the previous dock.
+                        let entry = pinned.path.as_ref().and_then(|path| {
+                            if !path.exists() {
+                                return None;
+                            }
+                            let manifest =
+                                config::manifest_for_entry(path);
+                            Some(config::ModInfo {
+                                name: pinned.name.clone(),
+                                main: Some(path.clone()),
+                                ..manifest
+                            })
+                        });
+                        match entry {
+                            None => {
+                                app.pinned_errors.insert(
+                                    pinned.name.clone(),
+                                    format!("{} not found", pinned.mod_ref),
+                                );
+                                last_action = Some(format!(
+                                    "pinned {} failed: {} not found \u{2014} previous dock kept",
+                                    pinned.display_label(),
+                                    pinned.mod_ref
+                                ));
+                            }
+                            Some(entry) if entry.overlay.is_some() => {
+                                app.pinned_errors.insert(
+                                    pinned.name.clone(),
+                                    "overlay mod, not a dock mod".into(),
+                                );
+                                last_action = Some(format!(
+                                    "pinned {} is an overlay mod \u{2014} pinned buttons need a dock mod; open it from the picker",
+                                    pinned.display_label()
+                                ));
+                            }
+                            Some(entry) => {
+                                let already = is_active
+                                    && layout.mod_name.as_deref()
+                                        == Some(pinned.name.as_str())
+                                    && mod_short_name(&watcher.path)
+                                        == pinned.name;
+                                let switched = if already {
+                                    Ok(pinned.name.clone())
+                                } else {
+                                    switch_mod(
+                                        &mut watcher,
+                                        &entry,
+                                        herdr_data(&snap, &app, &args),
+                                    )
+                                };
+                                match switched {
+                                    Ok(name) => {
+                                        args.mod_path = entry.main.clone();
+                                        let sidebar_width =
+                                            layout.sidebar_width;
+                                        layout = LayoutState::docked(
+                                            &args.cfg, &name, &entry,
+                                        );
+                                        layout.sidebar_width =
+                                            sidebar_width;
+                                        app.pinned_active =
+                                            Some(name.clone());
+                                        app.pinned_visible =
+                                            layout.mod_shown();
+                                        app.pinned_errors
+                                            .remove(&pinned.name);
+                                        app.enter_command(&snap);
+                                        if entry.focusable
+                                            && layout.mod_shown()
+                                        {
+                                            app.focus_pane =
+                                                FocusPane::Mod;
+                                        } else if app.focus_pane
+                                            == FocusPane::Mod
+                                            && !layout.mod_shown()
+                                        {
+                                            app.land_command(&snap);
+                                            if snap.terminals.is_empty() {
+                                                app.focus_pane =
+                                                    FocusPane::Sidebar;
+                                            }
+                                        }
+                                        let saved = pinned_persist!();
+                                        last_action = Some(if layout
+                                            .mod_shown()
+                                        {
+                                            format!(
+                                                "pinned {} shown{saved}",
+                                                pinned.display_label()
+                                            )
+                                        } else {
+                                            format!(
+                                                "pinned {} active (no pane: manifest place none){saved}",
+                                                pinned.display_label()
+                                            )
+                                        });
+                                    }
+                                    Err(e) => {
+                                        app.pinned_errors.insert(
+                                            pinned.name.clone(),
+                                            e.clone(),
+                                        );
+                                        last_action = Some(format!(
+                                            "pinned {} failed: {e} \u{2014} previous dock kept",
+                                            pinned.display_label()
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                watcher.set_data(herdr_data(&snap, &app, &args));
+            }};
+        }
         macro_rules! handle_effects {
             ($effects:expr) => {{
                 let mut msgs: Vec<String> = Vec::new();
@@ -19365,6 +20075,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 None => {
                                     if layout.mod_dock
                                         != ModDock::Hidden
+                                        || app.pinned_active.is_some()
                                     {
                                         let name = layout
                                             .mod_name
@@ -19375,6 +20086,16 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                 )
                                             });
                                         layout.close_mod();
+                                        // Pinned self-close turns
+                                        // it off (remembered);
+                                        // badge retained (#557).
+                                        if app.pinned_active.as_deref()
+                                            == Some(name.as_str())
+                                        {
+                                            app.pinned_active = None;
+                                            app.pinned_visible = false;
+                                            let _ = pinned_persist!();
+                                        }
                                         app.picker = None;
                                         if app.focus_pane
                                             == FocusPane::Mod
@@ -19414,19 +20135,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             }
                         }
                         ratatui_shell::HostEffect::SetBadge(text) => {
-                            // Last call wins across mods
-                            // (upstream); owner tracked so
-                            // closing/erroring the owner
-                            // clears it (#355). An explicit
-                            // clear from any mod clears, also
-                            // upstream. Sanitized + capped
-                            // here; empty after cleaning is
-                            // a clear, never a crash.
-                            match text
-                                .as_deref()
-                                .and_then(sanitize_badge)
-                            {
-                                Some(clean) => {
+                            // Pinned owner: badge rides its
+                            // button, retained across hide /
+                            // switch / off (refs #557). Other
+                            // mods: single #355 slot, last
+                            // call wins, owner death clears.
                                     let (owner, mod_name, hotkeys) =
                                         match &source {
                                             Some(id) => (
@@ -19459,25 +20172,19 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                         mod_short_name(
                                                             &watcher.path,
                                                         )
-                                                    }),
-                                                watcher.hotkeys.clone(),
-                                            ),
-                                        };
-                                    app.badge = Some(ModBadge {
-                                        text: clean,
-                                        owner,
-                                        mod_name,
-                                        hotkey: hotkeys
-                                            .first()
-                                            .map(|(key, _)| {
-                                                pretty_mod_hotkey(
-                                                    key, &args.cfg,
-                                                )
                                             }),
-                                    });
-                                }
-                                None => app.badge = None,
-                            }
+                                        watcher.hotkeys.clone(),
+                                    ),
+                                };
+                            apply_set_badge(
+                                &mut app,
+                                &args.cfg,
+                                owner,
+                                mod_name,
+                                hotkeys.first().map(|(key, _)| {
+                                    pretty_mod_hotkey(key, &args.cfg)                                    }),
+                                text.as_deref(),
+                            );
                         }
                         ratatui_shell::HostEffect::XWindowCapture { window_id } => {
                             // Gesture-bound in JS (refs #468);
@@ -19547,33 +20254,56 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     .mod_name
                     .clone()
                     .unwrap_or_else(|| mod_short_name(&watcher.path));
-                layout.close_mod();
+                // Pinned active dock (refs #557): closing
+                // hides it (keeps running, badge live,
+                // remembered); picker None turns it off.
+                if app.pinned_active.as_deref() == Some(name.as_str()) &&                layout.mod_shown() {
+                    layout.mod_dock = ModDock::Hidden;
+                    layout.mod_size = 0;
+                    app.pinned_visible = false;
                 app.picker = None;
                 if app.focus_pane == FocusPane::Mod {
                     app.land_command(&snap);
                     if snap.terminals.is_empty() {
                         app.focus_pane = FocusPane::Sidebar;
+                        }
+                    } else {
+                        app.enter_command(&snap);
                     }
+                    let saved = pinned_persist!();
+                    last_action = Some(format!(
+                        "pinned {name} hidden ({}) \u{2014} click its button to show{saved}",
+                        $why
+                    ));
+                    watcher.set_data(herdr_data(&snap, &app, &args));
                 } else {
-                    app.enter_command(&snap);
+                    layout.close_mod();
+                    app.picker = None;
+                    if app.focus_pane == FocusPane::Mod {
+                        app.land_command(&snap);
+                        if snap.terminals.is_empty() {
+                            app.focus_pane = FocusPane::Sidebar;
+                        }
+                    } else {                    app.enter_command(&snap);
+                    }
+                    let default_note = if args.cfg.default_mod_explicit
+                        && args
+                            .cfg
+                            .default_mod
+                            .as_deref()
+                            .is_some_and(|d| mod_short_name(d) == name)
+                    {
+                        " \u{00b7} default mod: returns on restart (Shift+S on none clears)"
+                    } else {
+                        ""
+                    };
+                    last_action = Some(format!(
+                        "mod off: {name} ({}){default_note} \u{2014} {} m picker",
+                        $why,
+                        prefix_label(&args.cfg.prefix)
+                    ));
+                    watcher.set_data(herdr_data(&snap, &app, &args));
                 }
-                let default_note = if args.cfg.default_mod_explicit
-                    && args
-                        .cfg
-                        .default_mod
-                        .as_deref()
-                        .is_some_and(|d| mod_short_name(d) == name)
-                {
-                    " \u{00b7} default mod: returns on restart (Shift+S on none clears)"
-                } else {
-                    ""
-                };
-                last_action = Some(format!(
-                    "mod off: {name} ({}){default_note} \u{2014} {} m picker",
-                    $why,
-                    prefix_label(&args.cfg.prefix)
-                ));
-                watcher.set_data(herdr_data(&snap, &app, &args));
             }};
         }
         // Execute an M1 chrome click (refs #301): select
@@ -19718,11 +20448,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     }
                     ChromeKind::Refresh => pending_actions
                         .push_back(config::Action::Refresh),
-                    ChromeKind::ReportIssue => pending_actions
-                        .push_back(config::Action::ReportIssue),
-                    ChromeKind::Quit => {
-                        pending_actions.push_back(config::Action::Quit)
+                    ChromeKind::ReportIssue => {
+                        pending_actions.push_back(config::Action::ReportIssue)
                     }
+                    ChromeKind::Quit => pending_actions
+                        .push_back(config::Action::Quit),
                     ChromeKind::ModeType => pending_actions
                         .push_back(config::Action::ModeType),
                     ChromeKind::ModeCommand => pending_actions
@@ -19757,6 +20487,30 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             "shares: j/k, x revoke, e extend 1h, p host pointer, Esc close"
                                 .into(),
                         );
+                    }
+                    ChromeKind::PinnedMod(idx) => {
+                        pinned_toggle!(idx);
+                    }
+                    ChromeKind::PinnedOverflow => {
+                        // Naming route: open the menu, where
+                        // every pinned mod has a row.
+                        app.picker = None;
+                        app.menu = Some(0);
+                        last_action = Some(format!(
+                            "pinned overflow: {} \u{2014} pick from the menu",
+                            args.cfg
+                                .pinned_overflow
+                                .iter()
+                                .cloned()
+                                .chain(
+                                    args.cfg
+                                        .pinned_mods
+                                        .iter()
+                                        .map(|p| p.display_label().to_string())
+                                )
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
                     }
                     ChromeKind::ModBadge => {
                         app.menu = None;
@@ -19804,6 +20558,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         macro_rules! turn_off_all {
             () => {{
                 let mut off: Vec<String> = Vec::new();
+                // Hidden pinned active is running too:
+                // picker None turns it off, remembered,
+                // badge retained on its button (#557).
+                if layout.mod_dock == ModDock::Hidden {
+                    if let Some(name) = app.pinned_active.clone() {
+                        off.push(name);
+                    }
+                }
                 if layout.mod_dock != ModDock::Hidden {
                     off.push(
                         layout
@@ -19814,6 +20576,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     layout.close_mod();
                 }
                 off.extend(overlays.close_all());
+                let pinned_saved = if !args.cfg.pinned_mods.is_empty() {
+                    app.pinned_active = None;
+                    app.pinned_visible = false;
+                    pinned_persist!()
+                } else {
+                    String::new()
+                };
                 persist_kept!();
                 app.picker = None;
                 if app.focus_pane == FocusPane::Mod {
@@ -19829,11 +20598,16 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         "mods already off \u{2014} {} m picker",
                         prefix_label(&args.cfg.prefix)
                     )
-                } else {
+                } else if args.cfg.pinned_mods.is_empty() {
                     format!(
                         "mods off: {} \u{2014} {} m picker",
                         off.join(", "),
                         prefix_label(&args.cfg.prefix)
+                    )
+                } else {
+                    format!(
+                        "mods off: {} \u{2014} pinned buttons stay; click one to reopen{pinned_saved}",
+                        off.join(", ")
                     )
                 });
                 watcher.set_data(herdr_data(&snap, &app, &args));
@@ -19912,6 +20686,22 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 if snap.terminals.is_empty() {
                                     app.focus_pane = FocusPane::Sidebar;
                                 }
+                            }
+                            // Pinned state follows the dock
+                            // (refs #557): choosing a pinned
+                            // mod activates it; choosing any
+                            // other dock mod deactivates
+                            // pinned (badges retained).
+                            if !args.cfg.pinned_mods.is_empty() {
+                                if args.cfg.pinned_mods.iter().any(|p| p.name == name) {
+                                    app.pinned_active = Some(name.clone());
+                                    app.pinned_visible = layout.mod_shown();
+                                    app.pinned_errors.remove(&name);
+                                } else {
+                                    app.pinned_active = None;
+                                    app.pinned_visible = false;
+                                }
+                                let _ = pinned_persist!();
                             }
                             last_action = Some(format!(
                                 "mod: {} ({}; {} m picker)",
@@ -20164,8 +20954,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             app.sync_input_draft(&snap);
             // Turned-off mod is truly off: no timers/hot-reload
             // until re-opened (watcher stays loaded for instant
-            // re-open, but does not run).
-            if layout.mod_dock != ModDock::Hidden {
+            // re-open, but does not run). Exception (refs
+            // #557): a hidden active pinned mod keeps running
+            // so its button badge stays live.
+            if layout.mod_dock != ModDock::Hidden
+                || (app.pinned_active.is_some()
+                    && app.pinned_active.as_deref() == layout.mod_name.as_deref()) {
                 watcher.poll();
             }
             {
@@ -20298,7 +21092,15 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             (o.id.clone(), o.watcher.last_error.is_some())
                         })
                         .collect();
-                    if !badge_owner_alive(
+                    // Pinned badges are retained (refs
+                    // #557): hide/switch/off never clear.
+                    let pinned_owner = badge.owner == BadgeOwner::Dock
+                        && args
+                            .cfg
+                            .pinned_mods
+                            .iter()
+                            .any(|p| p.name == badge.mod_name);                    if !pinned_owner
+                        && !badge_owner_alive(
                         badge,
                         layout.mod_dock == ModDock::Hidden,
                         layout.mod_name.as_deref(),
@@ -20652,19 +21454,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 let tint = match color(&args.cfg.palette.foreground) {
                     Color::Rgb(r, g, b) => (r, g, b),
                     _ => (200, 200, 200),
+                    };
+                    let frame =
+                        mod_gfx.prepare(&trees, cell_px, tint, args.cfg.mod_graphics, canvas_kitty);
+                    pending_uploads.extend(&frame.uploads);
+                    frame
+                } else {
+                    mod_graphics::FrameImages::default()
                 };
-                let frame = mod_gfx.prepare(
-                    &trees,
-                    cell_px,
-                    tint,
-                    args.cfg.mod_graphics,
-                    canvas_kitty,
-                );
-                pending_uploads.extend(&frame.uploads);
-                frame
-            } else {
-                mod_graphics::FrameImages::default()
-            };
             // Hover grace expiry (refs #486) before any
             // tooltip image/draw this turn.
             app.expire_hover_grace(std::time::Instant::now());
@@ -22238,10 +23035,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             args.cfg.layout_name.as_deref(),
                                         )
                                         .or_else(|| {
-                                            config::builtin_prefix_action(
+                                            config::builtin_prefix_action_pinned(
                                                 &chord,
                                                 args.cfg.hotkeys_enabled,
                                                 &args.cfg.hotkey_remap,
+                                                !args.cfg.pinned_mods.is_empty(),
                                             )
                                         })
                                         .or_else(|| mod_bindings.get(&chord).cloned());
@@ -22428,10 +23226,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                 args.cfg.layout_name.as_deref(),
                                             )
                                             .or_else(|| {
-                                                config::builtin_prefix_action(
+                                                config::builtin_prefix_action_pinned(
                                                     c,
                                                     args.cfg.hotkeys_enabled,
                                                     &args.cfg.hotkey_remap,
+                                                    !args.cfg.pinned_mods.is_empty(),
                                                 )
                                             })
                                             .or_else(|| mod_bindings.get(c).cloned())
@@ -22768,11 +23567,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                 .unwrap_or_default()
                                         ));
                                     } else if app.handover(&snap) {
-                                        last_action = Some("HANDOVER: watch only \u{b7} prefix+o hand back".into());
-                                    } else {
                                         last_action = Some(
-                                            "TYPE: no pane to type in".into(),
+                                            "HANDOVER: watch only \u{b7} prefix+o hand back".into(),
                                         );
+                                    } else {
+                                        last_action = Some("TYPE: no pane to type in".into());
                                     }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
@@ -23096,11 +23895,15 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 config::Action::CloseMod => {
                                     if layout.mod_shown() {
                                         close_mod!("closed");
-                                    } else {
+                                    } else if args.cfg.pinned_mods.is_empty() {
                                         last_action = Some(format!(
                                             "no mod shown \u{2014} {} m picker",
                                             prefix_label(&args.cfg.prefix)
                                         ));
+                                    } else {
+                                        last_action = Some(
+                                            "no mod shown \u{2014} click a pinned button or use the menu picker".into(),
+                                        );
                                     }
                                 }
                                 config::Action::PanePicker => {
@@ -23199,15 +24002,20 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             app.tab_label()
                                         ));
                                     } else {
-                                        last_action = Some(
-                                            "last tab \u{2014} cannot close"
-                                                .into(),
-                                        );
+                                        last_action = Some("last tab \u{2014} cannot close".into());
                                     }
                                     let _ = args.cfg.persist_pinned_tabs(&app.pinned_tabs());
-                                    watcher.set_data(herdr_data(
-                                        &snap, &app, &args,
-                                    ));
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                config::Action::PinnedMod => {
+                                    if args.cfg.pinned_mods.is_empty() {
+                                        last_action = Some(
+                                            "no pinned mods configured \u{2014} settings pinned_mods or --pinned-mod"
+                                                .into(),
+                                        );
+                                    } else {
+                                        pinned_toggle!(0);
+                                    }
                                 }
                                 config::Action::ModPicker => {
                                     app.debug.open = false;
@@ -23335,6 +24143,25 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                             }
                                                         }
                                                     }
+                                                    if let Some((name, _)) = &entry {
+                                                        if !args.cfg.pinned_mods.is_empty() {
+                                                            if args
+                                                                .cfg
+                                                                .pinned_mods
+                                                                .iter()
+                                                                .any(|p| &p.name == name)
+                                                            {
+                                                                app.pinned_active =
+                                                                    Some(name.clone());
+                                                                app.pinned_visible =
+                                                                    layout.mod_shown();
+                                                            } else {
+                                                                app.pinned_active = None;
+                                                                app.pinned_visible = false;
+                                                            }
+                                                            let _ = pinned_persist!();
+                                                        }
+                                                    }
                                                     let look_errors = args
                                                         .cfg
                                                         .apply_layout_look(&info);
@@ -23378,6 +24205,29 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 config::Action::ReloadConfig => {
                                     args.cfg =
                                         config::Config::load(&args.overrides);
+                                    // CLI pinned mods survive a
+                                    // reload (refs #557); session
+                                    // active/badges reconcile to
+                                    // the new pinned list.
+                                    for spec in args.pinned_cli.clone() {
+                                        args.cfg.add_pinned_mod(&spec, None, None, None, true);
+                                    }
+                                    let names: Vec<String> = args
+                                        .cfg
+                                        .pinned_mods
+                                        .iter()
+                                        .map(|p| p.name.clone())
+                                        .collect();
+                                    app.pinned_badges.retain(|n, _| names.contains(n));
+                                    app.pinned_errors.retain(|n, _| names.contains(n));
+                                    if app
+                                        .pinned_active
+                                        .as_ref()
+                                        .is_some_and(|n| !names.contains(n))
+                                    {
+                                        app.pinned_active = None;
+                                        app.pinned_visible = false;
+                                    }
                                     app.apply_space_fold_cfg(&args.cfg, &snap);
                                     // Reload moves only the
                                     // default for new tabs
@@ -24052,16 +24902,18 @@ report_issue_effects(&args, &snap),
                                                             };
                                                             let _ = tx.send(msg);
                                                         });
+                                                        }
+                                                    } else {
+                                                        demo_echo(&mut snap, app.selected, &line);
+                                                        watcher.set_data(herdr_data(
+                                                            &snap, &app, &args,
+                                                        ));
                                                     }
-                                                } else {
-                                                    demo_echo(&mut snap, app.selected, &line);
-                                                    watcher.set_data(herdr_data(&snap, &app, &args));
                                                 }
                                             }
                                         }
                                     }
                                     }
-                                }
                                 config::Action::Mod(name) => {
                                     // Mod-registered named
                                     // action (herdr.action):
@@ -25903,25 +26755,21 @@ report_issue_effects(&args, &snap),
                             _ => {}
                         }
                     }
-                    Event::Mouse(mouse) if app.help.is_some() => {
+                    Event::Mouse(mouse) if app.help.is_some() =>
                         match mouse.kind {
                             MouseEventKind::Down(MouseButton::Left) => {
                                 app.help = None;
                                 app.enter_command(&snap);
                                 app.mode_before_prefix = None;
                                 last_action = Some("help closed".into());
-                            }
-                            MouseEventKind::ScrollDown => {
-                                app.help_scroll =
-                                    app.help_scroll.saturating_add(3);
-                            }
-                            MouseEventKind::ScrollUp => {
-                                app.help_scroll =
-                                    app.help_scroll.saturating_sub(3);
-                            }
-                            _ => {}
                         }
-                    }
+                        MouseEventKind::ScrollDown => {
+                            app.help_scroll = app.help_scroll.saturating_add(3);                    }
+                        MouseEventKind::ScrollUp => {
+                            app.help_scroll = app.help_scroll.saturating_sub(3);
+                        }
+                        _ => {}
+                    },
                     // Ask/command mouse (refs #526):
                     // click a picker row chips it,
                     // click outside cancels the line,
@@ -26061,24 +26909,21 @@ report_issue_effects(&args, &snap),
                             .then(|| (mouse.row - rect.y - 1) as usize)
                             .filter(|i| *i < 3);
                         match mouse.kind {
-                            MouseEventKind::Down(MouseButton::Left) => {
+                            MouseEventKind::Down(MouseButton::Left) =>
                                 match row {
                                     Some(i) => {
                                         app.name_picker = None;
                                         last_action = Some(
                                             app.activate_name_picker(&snap, i),
                                         );
-                                    }
-                                    None => {
-                                        app.name_picker = None;
-                                        app.rename_return = None;
-                                        app.mode_before_prefix = None;
-                                        app.enter_command(&snap);
-                                        last_action =
-                                            Some("name picker closed".into());
-                                    }
                                 }
-                            }
+                                None => {
+                                    app.name_picker = None;
+                                    app.rename_return = None;
+                                    app.mode_before_prefix = None;
+                                    app.enter_command(&snap);
+                                    last_action = Some("name picker closed".into());                            }
+                            },
                             MouseEventKind::Moved
                             | MouseEventKind::Drag(MouseButton::Left) => {
                                 if let Some(i) = row {
@@ -26117,7 +26962,7 @@ report_issue_effects(&args, &snap),
                             .then(|| (mouse.row - rect.y - 1) as usize)
                             .filter(|i| *i < items.len());
                         match mouse.kind {
-                            MouseEventKind::Down(MouseButton::Left) => {
+                            MouseEventKind::Down(MouseButton::Left) =>
                                 match row {
                                     Some(i) => {
                                         let (label, hint, kind, enabled) =
@@ -26126,20 +26971,16 @@ report_issue_effects(&args, &snap),
                                         if enabled {
                                             chrome_execute!(kind);
                                         } else {
-                                            app.enter_command(&snap);
-                                            last_action = Some(format!(
-                                                "{label}: {hint}"
-                                            ));
-                                        }
-                                    }
-                                    None => {
-                                        app.menu = None;
                                         app.enter_command(&snap);
                                         last_action =
-                                            Some("menu closed".into());
+                                            Some(format!("{label}: {hint}"));
                                     }
                                 }
-                            }
+                                None => {
+                                    app.menu = None;
+                                    app.enter_command(&snap);
+                                    last_action = Some("menu closed".into());                            }
+                            },
                             MouseEventKind::Moved
                             | MouseEventKind::Drag(MouseButton::Left) => {
                                 if let Some(i) = row {
@@ -26218,9 +27059,8 @@ report_issue_effects(&args, &snap),
                                         .map(|b| b.area)
                                         .unwrap_or(
                                             ratatui::layout::Rect::new(
-                                                0, 0, 100, 30,
+                                                0, 0, 100, 30)
                                             ),
-                                        ),
                                     &args.cfg,
                                     &app,
                                     &snap,
@@ -27543,11 +28383,10 @@ mod tests {
         assert!(!tc.iter().any(|t| t.kind == ChromeKind::Refresh));
         assert!(tc.iter().any(|t| t.kind == ChromeKind::Menu));
         // ASCII escape hatch covers every glyph.
-        let ascii = config::Config { icons: config::IconSet::Ascii, ..cfg.clone() };
-        let ta = chrome_targets(frame, &ascii, &app, &snap, &layout);
-        let glyph = |k: ChromeKind| {
-            ta.iter().find(|t| t.kind == k).unwrap().glyph.clone()
+        let ascii = config::Config { icons: config::IconSet::Ascii, ..cfg.clone()
         };
+        let ta = chrome_targets(frame, &ascii, &app, &snap, &layout);
+        let glyph = |k: ChromeKind| ta.iter().find(|t| t.kind == k).unwrap().glyph.clone();
         assert_eq!(glyph(ChromeKind::ClosePane(0)), "x");
         assert_eq!(glyph(ChromeKind::ZoomPane(0)), "^");
         assert_eq!(glyph(ChromeKind::Menu), " = ");
@@ -27761,10 +28600,12 @@ mod tests {
         assert_eq!(hover(&app, close.x, close.y + 1),
             Some(ChromeKind::ClosePane(0)), "drift 1 down hovers");
         assert_eq!(hover(&app, close.x + 1, close.y),
-            Some(ChromeKind::ClosePane(0)), "drift 1 right hovers");
-        assert_ne!(hover(&app, close.x, close.y + 2),
             Some(ChromeKind::ClosePane(0)),
-            "2 rows away is not the close hover zone");
+            "drift 1 right hovers"
+        );
+        assert_ne!(
+            hover(&app, close.x, close.y + 2),
+            Some(ChromeKind::ClosePane(0)),            "2 rows away is not the close hover zone");
         // Wide targets hover exact only (status menu is
         // a 3-cell touch slot; the row above is pane).
         let menu = targets.iter()
@@ -27879,10 +28720,12 @@ mod tests {
         let shown = t0 + ms(HOVER_TOOLTIP_DELAY_MS);
         assert_eq!(box_at(&boxed, rect.x + 1,
             rect.y + rect.height - 1, shown, false),
-            Some(ChromeKind::ClosePane(0)), "box interior bridges");
-        assert_eq!(box_at(&boxed, close.x, close.y + 1, shown, false),
             Some(ChromeKind::ClosePane(0)),
-            "drift 1 down onto the box keeps the tooltip");
+            "box interior bridges"
+        );
+        assert_eq!(
+            box_at(&boxed, close.x, close.y + 1, shown, false),
+            Some(ChromeKind::ClosePane(0)),            "drift 1 down onto the box keeps the tooltip");
         assert_eq!(box_at(&boxed, rect.x + 1, rect.y + 1, t0, false),
             None, "no box before the dwell");
         assert_eq!(box_at(&boxed, rect.x + 1, rect.y + 1, shown, true),
@@ -27909,10 +28752,12 @@ mod tests {
             "zoom close flush at right edge: {zclose:?}");
         zoomed.hover_chrome = Some(zclose.kind);
         assert_eq!(hover(&zoomed, zclose.x, zclose.y + 1),
-            Some(zclose.kind), "zoom drift 1 down hovers");
-        assert_eq!(hover(&zoomed, zclose.x - 1, zclose.y),
             Some(zclose.kind),
-            "zoom gap tie keeps current, neighbour not stolen");
+            "zoom drift 1 down hovers"
+        );
+        assert_eq!(
+            hover(&zoomed, zclose.x - 1, zclose.y),
+            Some(zclose.kind),            "zoom gap tie keeps current, neighbour not stolen");
         let zclicked = chrome_at(frame, &cfg, &zoomed, &snap,
             &layout, zclose.x - 1, zclose.y);
         assert!(zclicked.is_none()
@@ -28421,6 +29266,175 @@ mod tests {
         // Hotkey pretty-print names the configured prefix.
         assert_eq!(pretty_mod_hotkey("prefix+.", &cfg), "Ctrl+B .");
         assert_eq!(pretty_mod_hotkey("ctrl+.", &cfg), "ctrl+.");
+    }
+
+    fn pinned_cfg() -> config::Config {
+        let mk = |name: &str, icon: &str, ascii: &str| config::PinnedMod {
+            name: name.into(),
+            mod_ref: name.into(),
+            path: None,
+            icon: Some(icon.into()),
+            ascii: Some(ascii.into()),
+            label: Some(name.into()),
+            show: true,
+        };
+        config::Config {
+            pinned_mods: vec![mk("clock", "C", "clk"), mk("files", "F", "fil")],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn pinned_layout_widths_ascii_and_overflow() {
+        // Refs #557: buttons left of the menu cluster at
+        // 60/80/100, icon+badge, ascii labels, +N overflow
+        // naming the rest, click_bar=off still laid out.
+        let cfg = pinned_cfg();
+        let mut app = App::default();
+        app.pinned_active = Some("clock".into());
+        app.pinned_visible = false;
+        app.pinned_badges.insert("clock".into(), "3".into());
+        app.pinned_badges.insert("files".into(), "!2".into());
+        for width in [60u16, 80, 100] {
+            let buttons = pinned_layout(&cfg, &app, width);
+            assert_eq!(buttons.len(), 2, "{width}: {buttons:?}");
+            assert_eq!(buttons[0].text, "C3");
+            assert_eq!(buttons[1].text, "!".replace('!', "F") + "!2");
+            let last = buttons.last().unwrap();
+            assert!(
+                last.x + last.cells < width as usize - 3,
+                "{width}: left of cluster/CM"
+            );
+            assert!(buttons[0].x >= 14, "{width}: pill room");
+        }
+        let ascii = config::Config {
+            icons: config::IconSet::Ascii,
+            ..cfg.clone()
+        };
+        let buttons = pinned_layout(&ascii, &app, 80);
+        assert_eq!(buttons[0].text, "clk3");
+        assert_eq!(buttons[1].text, "fil!2");
+        // Clear badge = icon only; error = warning suffix.
+        app.pinned_badges.remove("clock");
+        assert_eq!(pinned_layout(&cfg, &app, 80)[0].text, "C");
+        app.pinned_errors.insert("clock".into(), "not found".into());
+        assert_eq!(pinned_layout(&cfg, &app, 80)[0].text, "C!");
+        assert!(pinned_warning(&app, &cfg.pinned_mods[0]));
+        app.pinned_errors.clear();
+        // Over-cap entries collapse into +N, named.
+        let mut cfg2 = cfg.clone();
+        cfg2.pinned_overflow = vec!["extra-one".into()];
+        let buttons = pinned_layout(&cfg2, &app, 80);
+        assert_eq!(buttons.last().unwrap().text, "+1");
+        assert_eq!(
+            pinned_overflow_names(&cfg2, &app, 80),
+            ["extra-one".to_string()]
+        );
+        // click_bar=off: buttons render (layout exists),
+        // no chrome targets.
+        let off = config::Config {
+            click_bar: config::ClickBar::Off,
+            ..cfg.clone()
+        };
+        assert_eq!(pinned_layout(&off, &app, 80).len(), 2);
+        let snap = hc::demo_snapshot("demo");
+        let layout = LayoutState::from_cfg(&off);
+        assert!(chrome_targets(
+            ratatui::layout::Rect::new(0, 0, 80, 24),
+            &off,
+            &app,
+            &snap,
+            &layout
+        )
+        .is_empty());
+        // Menu rows name every pinned mod + overflow.
+        let items = menu_items(&cfg2, &app, &snap, &layout);
+        assert!(items
+            .iter()
+            .any(|(l, _, k, _)| { l.contains("pinned: clock") && *k == ChromeKind::PinnedMod(0) }));
+        assert!(items.iter().any(|(l, _, k, e)| {
+            l.contains("extra-one") && *k == ChromeKind::PinnedOverflow && !e
+        }));
+        // Hint: first pinned names the actual shortcut.
+        assert!(pinned_hint(&cfg, &app, 0).contains("m toggles"));
+        assert!(pinned_hint(&cfg, &app, 0).contains("hidden"));
+    }
+
+    #[test]
+    fn pinned_badge_retention_and_routing() {
+        // Refs #557: pinned setBadge lands on its button
+        // and survives hide/switch/off (only its own clear
+        // removes it); non-pinned keeps the single slot.
+        let cfg = pinned_cfg();
+        let mut app = App::default();
+        apply_set_badge(
+            &mut app,
+            &cfg,
+            BadgeOwner::Dock,
+            "clock".into(),
+            None,
+            Some("3"),
+        );
+        apply_set_badge(
+            &mut app,
+            &cfg,
+            BadgeOwner::Dock,
+            "files".into(),
+            None,
+            Some("!2"),
+        );
+        assert_eq!(app.pinned_badges.get("clock").unwrap(), "3");
+        assert_eq!(app.pinned_badges.get("files").unwrap(), "!2");
+        assert!(app.badge.is_none());
+        // Non-pinned badge + clear never touches pinned.
+        apply_set_badge(
+            &mut app,
+            &cfg,
+            BadgeOwner::Dock,
+            "other".into(),
+            None,
+            Some("●"),
+        );
+        assert_eq!(app.badge.as_ref().unwrap().mod_name, "other");
+        apply_set_badge(&mut app, &cfg, BadgeOwner::Dock, "other".into(), None, None);
+        assert!(app.badge.is_none());
+        assert_eq!(app.pinned_badges.len(), 2);
+        // Own clear (empty / ○) = icon only for that one.
+        apply_set_badge(
+            &mut app,
+            &cfg,
+            BadgeOwner::Dock,
+            "clock".into(),
+            None,
+            Some("○"),
+        );
+        assert!(!app.pinned_badges.contains_key("clock"));
+        assert_eq!(app.pinned_badges.get("files").unwrap(), "!2");
+        // Seed: first-run first shown; remembered off;
+        // remembered hidden.
+        let mut app = App::default();
+        app.seed_pinned(&cfg, false);
+        assert_eq!(app.pinned_active.as_deref(), Some("clock"));
+        assert!(app.pinned_visible);
+        let off = config::Config {
+            pinned_state: Some(config::PinnedModState {
+                active: None,
+                visible: false,
+            }),
+            ..cfg.clone()
+        };
+        app.seed_pinned(&off, false);
+        assert_eq!(app.pinned_active, None);
+        let hidden = config::Config {
+            pinned_state: Some(config::PinnedModState {
+                active: Some("files".into()),
+                visible: false,
+            }),
+            ..cfg.clone()
+        };
+        app.seed_pinned(&hidden, false);
+        assert_eq!(app.pinned_active.as_deref(), Some("files"));
+        assert!(!app.pinned_visible);
     }
 
     #[test]
@@ -32786,6 +33800,7 @@ mod tests {
         cfg.report.errors.push("theme \"nope\" not found".into());
         let args = Args {
             mod_path: Some(PathBuf::from("../../mods/example-json/mod.js")),
+            pinned_cli: Vec::new(),
             demo: true,
             check: true,
             debug: false,
@@ -32818,6 +33833,7 @@ mod tests {
         ));
         let args = Args {
             mod_path: Some(PathBuf::from("../../mods/example-json/mod.js")),
+            pinned_cli: Vec::new(),
             demo: false,
             check: true,
             debug: false,
@@ -32848,6 +33864,7 @@ mod tests {
         // --snapshot evaluate once, never wait for timers.
         let args = Args {
             mod_path: Some(PathBuf::from("../../mods/example-async/mod.js")),
+            pinned_cli: Vec::new(),
             demo: true,
             check: true,
             debug: false,
@@ -32897,6 +33914,7 @@ mod tests {
         cfg.default_mod = Some(example.clone());
         let args = Args {
             mod_path: None,
+            pinned_cli: Vec::new(),
             demo: true,
             check: true,
             debug: false,
@@ -32922,6 +33940,7 @@ mod tests {
             mod_path: Some(example),
             ..Args {
                 mod_path: None,
+                pinned_cli: Vec::new(),
                 demo: true,
                 check: true,
                 debug: false,
@@ -33033,6 +34052,7 @@ mod tests {
         // home, and never includes terminal output.
         let args = Args {
             mod_path: Some(PathBuf::from("mods/report-issue/mod.js")),
+            pinned_cli: Vec::new(),
             demo: false,
             check: false,
             debug: false,
@@ -33774,11 +34794,11 @@ mod tests {
         assert_eq!(data.prefix_label, "Ctrl+A");
         let titles: Vec<&str> =
             data.help_sections.iter().map(|s| s.title.as_str()).collect();
-        assert!(titles.contains(&"Prefix: Ctrl+A COMMAND, then"), "{titles:?}");
         assert!(
-            !titles.iter().any(|t| t.contains("Ctrl+B")),
+titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
             "{titles:?}"
         );
+        assert!(!titles.iter().any(|t| t.contains("Ctrl+B")), "{titles:?}");
     }
     #[test]
     fn resize_hit_test_and_clamps() {

@@ -472,7 +472,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `Ctrl+C` (TYPE, no selection) | Interrupt the program (raw ETX attached; `terminal.keys` ctrl+c fallback); with a selection, Ctrl+C copies instead |
 | `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (Pane) | The program's own editing keys when attached; draft-line editing in demo/fallback |
 | `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix; rows are dynamic — binding overrides, settings remap/disable, and `hotkeys: false` replace the default claim instead of contradicting it. Built in, works with no mod open; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
-| `Ctrl+B m` (`prefix+m`) / click docked mod title | Mod picker (#175/#195): modal overlay listing a `(none — close mod)` row first, then bundled (mods next to the binary) + installed (rtui home) mods grouped, current marked `●`; type to filter, `j`/`k` (filter empty) or arrows move, `Enter`/click opens the mod without restart: overlay-declaring mods (`overlay:{...}`, e.g. braille-clock — renamed from example-clock, old name still works as an alias in picker search, `--mod`, and settings) float as overlays (#192), other mods dock by manifest `place`/`size` (right split at `size` columns by default; `bottom`/`left`/`top` dock on that side, `main` replaces the main area for layout presets, `none` shows no pane). Choosing None or re-selecting the current dock mod closes the dock and restores the full-width terminal; open overlay windows stay. Opening a non-focusable mod does not steal typing; a focusable mod takes Focus=Mod. `prefix+h`/`l` moves terminal ↔ right dock. `Esc` cancels, `Shift+S` saves highlighted mod as settings default (on None: clears the saved default). Opening is session-only otherwise; load failure keeps the old mod and shows the error. Never lists cwd mods (#120) or herdr-app home mods (#132 import-only); installed shadows bundled by name |
+| `Ctrl+B m` (`prefix+m`) / click docked mod title | With pinned mods configured, `prefix+m` toggles the first pinned dock and the picker lives in the `≡` menu (refs #557, see pinned mods below); otherwise mod picker (#175/#195): modal overlay listing a `(none — close mod)` row first, then bundled (mods next to the binary) + installed (rtui home) mods grouped, current marked `●`; type to filter, `j`/`k` (filter empty) or arrows move, `Enter`/click opens the mod without restart: overlay-declaring mods (`overlay:{...}`, e.g. braille-clock — renamed from example-clock, old name still works as an alias in picker search, `--mod`, and settings) float as overlays (#192), other mods dock by manifest `place`/`size` (right split at `size` columns by default; `bottom`/`left`/`top` dock on that side, `main` replaces the main area for layout presets, `none` shows no pane). Choosing None or re-selecting the current dock mod closes the dock and restores the full-width terminal; open overlay windows stay. Opening a non-focusable mod does not steal typing; a focusable mod takes Focus=Mod. `prefix+h`/`l` moves terminal ↔ right dock. `Esc` cancels, `Shift+S` saves highlighted mod as settings default (on None: clears the saved default). Opening is session-only otherwise; load failure keeps the old mod and shows the error. Never lists cwd mods (#120) or herdr-app home mods (#132 import-only); installed shadows bundled by name |
 | `Ctrl+B L` (`prefix+shift+l`) | Switch layout (#194/#195): cycles the six bundled presets + rtui-home `layouts/*.json` (`main` first, then alphabetical, wrapping; rtui-home shadows a preset of the same name), applying the root theme/colors and switching to the referenced mod docked by its manifest `place`/`size` without restart — layout presets are `place: main` and fill the main area, a layout referencing a `place: right` mod opens its right dock, and a layout with no referenced mod is look-only (the current dock is left as-is). Session-only — settings.json is never rewritten, restart/reload returns to the settings layout/mod. Load failure (broken layout JSON, missing/broken mod) keeps the old layout/mod/dock/palette and reports in the status bar. `prefix+l` stays spatial focus-right (#163); plain Ctrl+L stays with the program. Upstream parity: `layout.switch` in your keys.json (e.g. upstream's `ctrl-shift-l`) does the same, `layout.switch:<name>` / `{command:"layout.switch",args:{name:"board"}}` switches to a named layout; hr ships no chord defaults. Never reads cwd layouts or the herdr-app home (#120/#132) |
 | `Ctrl+B b` (`prefix+b`) | Hide/show the left machine/space/pane sidebar; the terminal pane takes the full width. Built in, keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
 | `Esc` (Mod) | Back to the sidebar; Esc never quits — in the sidebar it clears machine focus / active space; in TYPE Smart Esc: shell prompt Esc=COMMAND, vim/less/unknown Esc to program (pill shows rule; tcsh vi-mode/ssh/agent can fool detection), `prefix+Esc` always backs out |
@@ -799,9 +799,11 @@ auto-run or silently resolved. A mod directory needs `main.js`
 (upstream canonical; wins if both exist) or legacy `mod.js`,
 and/or `mod.json`
 (`place`, `size`, `focusable`, `palette`, `link_handlers`, `overlay`).
-Enabling a mod: only the `--mod` flag or a `mod` setting (name or
-path) opens one at startup, docked by its manifest `place`/`size`
-(#195); with neither, no mod pane shows. The picker (`prefix+m`) and
+Enabling a mod: only the `--mod` flag, a `mod` setting (name or
+path), or a pinned mod (`--pinned-mod` / `pinned_mods`, refs
+#557) opens one at startup, docked by its manifest `place`/`size`
+(#195); with none, no mod pane shows. The picker (`prefix+m`, or
+the `≡` menu when pinned mods are configured) and
 layout switching (`prefix+L`) enable mods at runtime. A merely
 discovered installed mod never auto-opens — discovery only feeds the
 picker and `--check`. Named mods resolve in `mods/` next to the
@@ -818,8 +820,8 @@ Install a mod: `herdr-rtui --install-mod <path|name> [--force]`
 copies a mod directory, a single `.js` file, or a bundled mod name
 into `<rtui_home>/mods/<name>/` after validating it loads;
 `herdr-rtui --list-mods` lists bundled + installed mods grouped
-with their entry file — the same discovery as the `prefix+m`
-mod picker. In the TUI, `prefix+m` switches mods without
+with their entry file — the same discovery as the mod
+picker. In the TUI, the picker switches mods without
 restart; `Shift+S` in the picker saves the highlighted mod as
 the settings default, otherwise switching is session-only.
 
@@ -1268,7 +1270,11 @@ Host modules:
   refs #355): the text is the mod's icon/label (`"!"`,
   `"3"`, `"●"`), `null`/`""` clears, last call wins across
   mods, and closing, switching away from, or erroring the
-  owning mod clears it (another mod closing does not). It
+  owning mod clears it (another mod closing does not).
+  Exception (refs #557): a pinned mod's badge rides its
+  pinned button (below) and is retained across hide,
+  switch, and picker-None — only that mod clearing it
+  (`null`/`""`/`"○"`) removes it. It
   does not outlive the app — set it when the mod starts
   and when the text changes, not on every render. Known
   glyphs get semantic colour (`!`/`⇅` amber, `×` red,
@@ -1291,6 +1297,47 @@ Host modules:
   the badge and eats detail text instead of pushing the
   chrome icons or CM slot. See `mods/example-badge/`
   (click or `prefix+.` cycles ○ -> ● -> ! -> cleared).
+  Pinned mods (refs #557): `--pinned-mod <name|path>`
+  (repeatable) or settings `"pinned_mods"` — an array of
+  mod names/paths or `{mod, icon, ascii, label, show}`
+  objects — pins up to 4 icon+badge buttons in the status
+  bar immediately left of the `≡` menu (no word label;
+  hover/tooltip names `<label> dock`, state, badge, and
+  the shortcut). `icon`/`ascii`/`label` come from the
+  mod's `mod.json` manifest fields when present, config
+  object fields win, else `◆` (ascii `M`); `"icons":
+  "ascii"` shows the ascii label (e.g. `clk3`). Entries
+  past the cap of 4 are named in `--check` and a `≡` menu
+  overflow row, never silently dropped; invalid entries
+  are reported and skipped; a missing mod still gets a
+  button with a `!` warning. Click a pinned button to
+  switch the one running dock mod to it (the previous
+  dock mod stops; overlay mods are unchanged); click the
+  active shown one to hide the dock — it keeps running
+  hidden so its badge/warning stays live, focus returns
+  to the pane; click it again to show; click another
+  while hidden to switch+show. Closing the pinned dock
+  (`×`/`close_mod`/picker re-select) also hides it;
+  picker None turns it off. Active+visible persist in
+  settings `pinned_mod_state` per machine: first run the
+  first pinned with `show` not false is active+shown
+  (`"show": false` starts hidden-running), remembered
+  hidden/off is honoured on restart, buttons always
+  show. `prefix+m` toggles the first pinned mod when
+  pinned mods are configured (the picker stays in the
+  `≡` menu; bind `pinned_mod`/`pinned.mod` in keys.json
+  to move it, a user `mod_picker` binding also wins);
+  with none configured `prefix+m` is the picker as
+  before. At 60/80/100 columns status segments shrink
+  first and badges are kept; buttons that cannot fit
+  collapse into a `+N` overflow button whose tooltip and
+  menu rows name the rest. `"click_bar": "off"` keeps
+  the buttons visible but not clickable (keyboard/menu
+  still toggle); `"show_status_bar": false` hides the
+  buttons entirely (keyboard/menu still work). A switch
+  failure (missing file, load error, overlay-declaring
+  mod) keeps the previous dock and badge and warns on
+  the button.
   Data is the host's current hc snapshot,
   refreshed on load, hot reload, selection/focus change, output
   polls, live events, and manual refresh. `terminals()` entries:

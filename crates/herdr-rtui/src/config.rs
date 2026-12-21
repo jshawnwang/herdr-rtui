@@ -229,8 +229,13 @@ pub enum Action {
     /// Copy prefilled report-issue URL + open it in browser.
     ReportIssue,
     /// Open the TUI mod picker overlay (#175, core
-    /// `prefix+m`): switch mods without restart.
+    /// `prefix+m` when no pinned mods are configured):
+    /// switch mods without restart.
     ModPicker,
+    /// Toggle the first pinned mod dock (refs #557, core
+    /// `prefix+m` when pinned mods are configured;
+    /// bindable as `pinned_mod` in keys.json).
+    PinnedMod,
     /// Open the click-bar menu (#301 M1 chrome,
     /// `prefix+=`): same actions as the clickable bar.
     Menu,
@@ -487,6 +492,7 @@ impl Action {
             Action::ReloadConfig => "reload_config".into(),
             Action::ReportIssue => "report_issue".into(),
             Action::ModPicker => "mod_picker".into(),
+            Action::PinnedMod => "pinned_mod".into(),
             Action::Menu => "menu".into(),
             Action::ZoomToggle => "zoom_toggle".into(),
             Action::StackToggle => "stack_toggle".into(),
@@ -571,6 +577,7 @@ pub fn action_for_command(cmd: &str) -> Action {
         "reload_config" | "reload" => Action::ReloadConfig,
         "report_issue" | "report.issue" => Action::ReportIssue,
         "mod_picker" | "mod.picker" | "mods.picker" => Action::ModPicker,
+        "pinned_mod" | "pinned.mod" | "pinned_mod_toggle" => Action::PinnedMod,
         "menu" | "app.menu" => Action::Menu,
         "zoom_toggle" | "zoom.toggle" => Action::ZoomToggle,
         "stack_toggle" | "stack.toggle" => Action::StackToggle,
@@ -785,6 +792,32 @@ pub fn builtin_prefix_action(
     hotkeys_enabled: bool,
     remap: &std::collections::BTreeMap<String, String>,
 ) -> Option<Action> {
+    builtin_prefix_action_pinned(chord, hotkeys_enabled, remap, false)
+}
+
+/// Core prefix table with pinned mods configured (refs
+/// #557): `prefix+m` toggles the first pinned mod instead
+/// of opening the picker (picker stays in the menu), unless
+/// a settings remap claims `prefix+m` — a user binding for
+/// `mod_picker` or `pinned_mod` always wins.
+pub fn builtin_prefix_action_pinned(
+    chord: &Chord,
+    hotkeys_enabled: bool,
+    remap: &std::collections::BTreeMap<String, String>,
+    pinned: bool,
+) -> Option<Action> {
+    if pinned
+        && chord.prefix
+        && !chord.ctrl
+        && !chord.alt
+        && !chord.cmd
+        && !chord.shift
+        && chord.key == "m"
+        && hotkeys_enabled
+        && remap_value(remap, chord).is_none()
+    {
+        return Some(Action::PinnedMod);
+    }
     // prefix+ctrl+r = redraw (ctrl+l would steal program keys,
     // prefix+l is focus-right, prefix+shift+r reloads config).
     if chord.prefix && chord.ctrl && !chord.alt && !chord.cmd && !chord.shift
@@ -836,7 +869,9 @@ pub fn builtin_prefix_action(
         "," if !chord.shift => Some(Action::SpaceRename),
         "x" if !chord.shift => Some(Action::CloseTab),
         "x" if chord.shift => Some(Action::CloseTabKill(usize::MAX)),
-        // #175: prefix+m opens the mod picker. Plain `m` in
+        // #175: prefix+m opens the mod picker (or toggles
+        // the first pinned mod, refs #557 — see
+        // builtin_prefix_action_pinned). Plain `m` in
         // the sidebar stays select-machine; only the prefix
         // sequence is claimed here.
         "o" if !chord.shift => Some(Action::Handover),
@@ -1518,11 +1553,75 @@ pub struct ModInfo {
     /// Manifest `title` (upstream field; host overlay frame
     /// and picker label).
     pub title: Option<String>,
+    /// Manifest `icon` (refs #557): pinned-button glyph
+    /// (one symbol, e.g. an emoji); config wins over it.
+    pub icon: Option<String>,
+    /// Manifest `ascii` (refs #557): pinned-button label
+    /// under `"icons": "ascii"` (short word, e.g. `clk`).
+    pub ascii: Option<String>,
+    /// Manifest `label` (refs #557): pinned-button hover
+    /// name; falls back to `title`, then the mod name.
+    pub label: Option<String>,
     /// Manifest `overlay:{...}` host-open defaults (#192).
     /// A mod with this opens as an overlay from the picker /
     /// explicit `--mod`, not in the mod strip.
     pub overlay: Option<OverlaySpec>,
     pub manifest_error: Option<String>,
+}
+
+/// How many pinned mod buttons the status bar shows
+/// (refs #557): space is expensive, so the cap is small;
+/// entries past it are named as overflow (config report +
+/// menu row), never silently dropped.
+pub const PINNED_MOD_CAP: usize = 4;
+
+/// One pinned mod (refs #557): a permanent status-bar
+/// button left of the menu, icon + badge, click toggles
+/// its dock. From settings `pinned_mods` (string name/path
+/// or `{mod, icon, ascii, label, show}`) or `--pinned-mod`.
+/// Only one dock mod runs at a time; a hidden active pinned
+/// mod keeps running so its badge stays live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedMod {
+    /// Short mod name (identity for state/badge/dedupe).
+    pub name: String,
+    /// As configured: a mod name or a path.
+    pub mod_ref: String,
+    /// Resolved entry file, when found. None = not
+    /// installed where we can see; the button still shows
+    /// with a warning and clicking names the problem.
+    pub path: Option<PathBuf>,
+    pub icon: Option<String>,
+    pub ascii: Option<String>,
+    pub label: Option<String>,
+    /// First run: the first pinned mod with `show` true
+    /// starts active + shown (default true).
+    pub show: bool,
+}
+
+impl PinnedMod {
+    /// Hover name: config/manifest label, else mod name.
+    pub fn display_label(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.name)
+    }
+    /// Button glyph before the badge: ascii label under
+    /// ascii icons, else the icon, else the mod diamond.
+    pub fn glyph(&self, icons: IconSet) -> String {
+        match icons {
+            IconSet::Ascii => self.ascii.clone().unwrap_or_else(|| "M".into()),
+            IconSet::Unicode => self.icon.clone().unwrap_or_else(|| "\u{25c6}".into()),
+        }
+    }
+}
+
+/// Remembered pinned dock state (settings
+/// `pinned_mod_state`, refs #557): which pinned mod is
+/// active (None = turned off, remembered) and whether its
+/// dock is visible. Absent key = first run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PinnedModState {
+    pub active: Option<String>,
+    pub visible: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1850,6 +1949,15 @@ pub struct Config {
     /// bookmark shows as a space row; click/Enter spawns
     /// there; removing never kills a pane.
     pub bookmarks: Vec<(String, String)>,
+    /// Pinned mods from settings `pinned_mods` /
+    /// `--pinned-mod` (refs #557), capped at
+    /// `PINNED_MOD_CAP` shown buttons.
+    pub pinned_mods: Vec<PinnedMod>,
+    /// Pinned entries past the cap, by name: named in the
+    /// config report and the menu, never silently dropped.
+    pub pinned_overflow: Vec<String>,
+    /// Remembered pinned state; None = first run.
+    pub pinned_state: Option<PinnedModState>,
     pub report: Report,
 }
 
@@ -1911,6 +2019,9 @@ impl Default for Config {
             folded_spaces: Vec::new(),
             space_names: Vec::new(),
             bookmarks: Vec::new(),
+            pinned_mods: Vec::new(),
+            pinned_overflow: Vec::new(),
+            pinned_state: None,
             report: Report::default(),
         }
     }
@@ -2036,7 +2147,9 @@ const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
     "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "paint_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
-    "layout_version", "start_focus", "start_locked", "start_mode", "knownAgents", "known_agents", "overlay_windows", "pinned_tabs", "layout_tabs", "folded_spaces", "space_names", "bookmarks",
+    "layout_version", "start_focus", "start_locked", "start_mode", "knownAgents", "known_agents", "overlay_windows", "pinned_tabs",
+    "pinned_mods",
+    "pinned_mod_state", "layout_tabs", "folded_spaces", "space_names", "bookmarks",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
 const RECOGNIZED_KEYS: &[&str] = &[
@@ -2116,6 +2229,96 @@ fn merge_into(dst: &mut Map<String, Value>, src: Map<String, Value>) {
     }
 }
 
+/// Clean a pinned icon/ascii/label value (refs #557):
+/// trimmed, no control chars, capped in chars. Empty or
+/// dirty = None (the default glyph/label shows instead).
+fn clean_pinned_text(value: Option<&str>, max_chars: usize) -> Option<String> {
+    let v = value?.trim();
+    if v.is_empty() || v.chars().any(char::is_control) {
+        return None;
+    }
+    Some(v.chars().take(max_chars).collect())
+}
+
+/// Short name for a pinned mod reference (refs #557): a
+/// bare name is itself (canonicalized); a path to
+/// `<name>/mod.js|main.js` is `<name>`; any other path is
+/// its file stem. Never empty for a non-empty reference.
+pub fn pinned_mod_name(mod_ref: &str) -> String {
+    let path = Path::new(mod_ref);
+    let is_path = mod_ref.contains('/') || mod_ref.contains('\\') || path.extension().is_some();
+    if !is_path {
+        return canonical_mod_name(mod_ref.trim()).to_string();
+    }
+    let file = path.file_name().map(|f| f.to_string_lossy().into_owned());
+    if matches!(file.as_deref(), Some("mod.js") | Some("main.js")) {
+        if let Some(dir) = path.parent().and_then(|d| d.file_name()) {
+            return canonical_mod_name(&dir.to_string_lossy()).to_string();
+        }
+    }
+    path.file_stem()
+        .map(|f| canonical_mod_name(&f.to_string_lossy()).to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| mod_ref.trim().to_string())
+}
+
+/// Resolve one pinned reference to an entry file + manifest
+/// identity (refs #557). A path is used as-is (`~/` expands
+/// against $HOME; relative paths stay relative to the
+/// process cwd only because the user wrote them that way in
+/// their own settings — named mods never search the cwd,
+/// #120). A bare name resolves like `--mod <name>`.
+fn resolve_pinned_mod(
+    mod_ref: &str,
+    icon: Option<String>,
+    ascii: Option<String>,
+    label: Option<String>,
+    show: bool,
+    rtui_home: &Path,
+) -> PinnedMod {
+    let name = pinned_mod_name(mod_ref);
+    let path = Path::new(mod_ref);
+    let is_path = mod_ref.contains('/') || mod_ref.contains('\\') || path.extension().is_some();
+    let resolved = if is_path {
+        let expanded = if let Some(rest) = mod_ref.strip_prefix("~/") {
+            std::env::var_os("HOME")
+                .filter(|h| Path::new(h).is_absolute())
+                .map(|home| PathBuf::from(home).join(rest))
+                .unwrap_or_else(|| PathBuf::from(mod_ref))
+        } else {
+            PathBuf::from(mod_ref)
+        };
+        // A directory reference means its entry file.
+        if expanded.is_dir() {
+            mod_entry(&expanded).or(Some(expanded))
+        } else {
+            Some(expanded)
+        }
+    } else {
+        resolve_named_mod(mod_ref.trim(), exe_dir().as_deref(), rtui_home)
+    };
+    // Manifest identity fills what config did not set;
+    // config object fields always win (refs #557).
+    let manifest = resolved.as_deref().map(manifest_for_entry);
+    let (m_icon, m_ascii, m_label) = match &manifest {
+        Some(m) => (
+            m.icon.clone(),
+            m.ascii.clone(),
+            m.label.clone().or_else(|| m.title.clone()),
+        ),
+        None => (None, None, None),
+    };
+    PinnedMod {
+        name,
+        mod_ref: mod_ref.trim().to_string(),
+        path: resolved,
+        icon: icon.or(m_icon),
+        ascii: ascii.or(m_ascii),
+        label: label.or(m_label),
+        show,
+    }
+}
+
 fn discover_mods(home: &Path) -> Vec<ModInfo> {
     discover_mods_in(home, ModSourceKind::Installed)
 }
@@ -2172,6 +2375,10 @@ fn apply_manifest(info: &mut ModInfo, manifest: &Path) {
                 info.size = v.get("size").and_then(|x| x.as_f64());
                 info.focusable = v.get("focusable").and_then(|x| x.as_bool()).unwrap_or(false);
                 info.title = v.get("title").and_then(|x| x.as_str()).map(str::to_string);
+                // Pinned-button identity (refs #557).
+                info.icon = clean_pinned_text(v.get("icon").and_then(|x| x.as_str()), 4);
+                info.ascii = clean_pinned_text(v.get("ascii").and_then(|x| x.as_str()), 8);
+                info.label = clean_pinned_text(v.get("label").and_then(|x| x.as_str()), 32);
                 // #192: overlay defaults are parsed and
                 // reported, never silently ignored; a bad
                 // overlay object is a manifest error.
@@ -2698,43 +2905,47 @@ pub fn install_mod(
                 "{}: no mod.js or main.js in this directory — not a mod",
                 resolved.display()
             )
-        })?;
-        let name = resolved
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let entry_name = entry
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "mod.js".into());
-        (name, Some(resolved.clone()), entry, entry_name)
-    } else if resolved.is_file()
-        && resolved.extension().is_some_and(|e| e == "js")
-    {
-        let stem = resolved
-            .file_stem()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if MOD_ENTRIES.contains(&resolved.file_name().unwrap_or_default().to_string_lossy().as_ref())
-        {
-            // .../<name>/mod.js: install the whole directory
-            // (helpers + mod.json ride along).
-            let dir = resolved.parent().map(Path::to_path_buf).ok_or_else(|| {
-                format!("{}: no parent directory", resolved.display())
             })?;
-            let name = dir
+            let name = resolved
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let entry_name = resolved
+            let entry_name = entry
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "mod.js".into());
-            (name, Some(dir), resolved.clone(), entry_name)
+            (name, Some(resolved.clone()), entry, entry_name)
+        } else if resolved.is_file() && resolved.extension().is_some_and(|e| e == "js") {
+            let stem = resolved
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if MOD_ENTRIES.contains(
+                &resolved
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .as_ref(),
+            ) {
+                // .../<name>/mod.js: install the whole directory
+                // (helpers + mod.json ride along).
+                let dir = resolved
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .ok_or_else(|| format!("{}: no parent directory", resolved.display()))?;
+                let name = dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let entry_name = resolved
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "mod.js".into());            (name, Some(dir), resolved.clone(), entry_name)
+            } else {
+                (stem, None, resolved.clone(), "mod.js".into())
+            }
         } else {
-            (stem, None, resolved.clone(), "mod.js".into())
-        }
-    } else {
+
         return Err(format!(
             "{}: expected a mod directory or a .js file",
             resolved.display()
@@ -3470,6 +3681,82 @@ impl Config {
                     }
                 }
                 None => self.report.errors.push("pinned_tabs must be an array; ignored".into()),
+            }
+        }
+
+        // Pinned mods (refs #557): ["name-or-path", {mod,
+        // icon, ascii, label, show}]. Bad entries reported
+        // + skipped; duplicates skipped by name; past the
+        // cap the names land in pinned_overflow (named in
+        // the report + menu), never silently dropped.
+        if let Some(v) = settings.get("pinned_mods") {
+            match v.as_array() {
+                Some(rows) => {
+                    for row in rows {
+                        let parsed = match row {
+                            Value::String(m) if !m.trim().is_empty() => {
+                                Some((m.clone(), None, None, None, true))
+                            }
+                            Value::Object(o) => o
+                                .get("mod")
+                                .and_then(|x| x.as_str())
+                                .filter(|m| !m.trim().is_empty())
+                                .map(|m| {
+                                    (
+                                        m.to_string(),
+                                        clean_pinned_text(
+                                            o.get("icon").and_then(|x| x.as_str()),
+                                            4,
+                                        ),
+                                        clean_pinned_text(
+                                            o.get("ascii").and_then(|x| x.as_str()),
+                                            8,
+                                        ),
+                                        clean_pinned_text(
+                                            o.get("label").and_then(|x| x.as_str()),
+                                            32,
+                                        ),
+                                        o.get("show").and_then(|x| x.as_bool()).unwrap_or(true),
+                                    )
+                                }),
+                            _ => None,
+                        };
+                        match parsed {
+                            Some((m, icon, ascii, label, show)) => {
+                                self.add_pinned_mod(&m, icon, ascii, label, show);
+                            }
+                            None => self.report.errors.push(
+                                "pinned_mods entry must be a mod name/path string or {mod,icon,ascii,label,show}; skipped"
+                                    .into(),
+                            ),
+                        }
+                    }
+                }
+                None => self.report.errors.push("pinned_mods must be an array; ignored".into()),
+            }
+        }
+        // Remembered pinned state (refs #557):
+        // {active: name|null, visible: bool}. A bad shape is
+        // reported and treated as first run, never fatal.
+        if let Some(v) = settings.get("pinned_mod_state") {
+            let state = (|| {
+                let o = v.as_object()?;
+                let active = match o.get("active") {
+                    Some(Value::Null) | None => None,
+                    Some(Value::String(name)) if !name.trim().is_empty() => {
+                        Some(canonical_mod_name(name.trim()).to_string())
+                    }
+                    Some(_) => return None,
+                };
+                let visible = o.get("visible").and_then(|x| x.as_bool()).unwrap_or(true);
+                Some(PinnedModState { active, visible })
+            })();
+            match state {
+                Some(st) => self.pinned_state = Some(st),
+                None => self
+                    .report
+                    .errors
+                    .push("pinned_mod_state must be {active,visible}; treated as first run".into()),
             }
         }
         // Persisted tabs/layouts (refs #497 slice 3).
@@ -4397,7 +4684,56 @@ impl Config {
         self.persist_settings(&[("overlay_windows", Value::Array(rows))])
     }
 
-    /// Persist pinned tabs (slice 2) into
+    /// Add one pinned mod (settings or `--pinned-mod`,
+    /// refs #557): dedupe by short name (first wins, the
+    /// duplicate is reported), cap at `PINNED_MOD_CAP`
+    /// shown — past the cap the name is recorded as
+    /// overflow and reported, never silently dropped.
+    pub fn add_pinned_mod(
+        &mut self,
+        mod_ref: &str,
+        icon: Option<String>,
+        ascii: Option<String>,
+        label: Option<String>,
+        show: bool,
+    ) {
+        let name = pinned_mod_name(mod_ref);
+        if self.pinned_mods.iter().any(|p| p.name == name)
+            || self.pinned_overflow.iter().any(|n| n == &name)
+        {
+            self.report.errors.push(format!(
+                "pinned_mods: {name} pinned twice; keeping the first"
+            ));
+            return;
+        }
+        if self.pinned_mods.len() >= PINNED_MOD_CAP {
+            self.report.errors.push(format!(
+                "pinned_mods: cap is {PINNED_MOD_CAP} shown; {name} is overflow (menu names it, raise by unpinning another)"));
+            self.pinned_overflow.push(name);
+            return;
+        }
+        let pinned = resolve_pinned_mod(mod_ref, icon, ascii, label, show, &self.rtui_home.clone());
+        if pinned.path.is_none() {
+            self.report.errors.push(format!(
+                "pinned_mods: {} not found (bundled/installed); button shows a warning",
+                pinned.name
+            ));
+        }
+        self.pinned_mods.push(pinned);
+    }
+
+    /// Persist pinned dock state (refs #557) into settings
+    /// `pinned_mod_state`, preserving every other key.
+    pub fn persist_pinned_mod_state(
+        &self,
+        active: Option<&str>,
+        visible: bool,
+    ) -> Result<PathBuf, String> {
+        self.persist_settings(&[(
+            "pinned_mod_state",
+            serde_json::json!({"active": active, "visible": visible}),
+        )])
+    }    /// Persist pinned tabs (slice 2) into
     /// settings `pinned_tabs`, preserving every other key.
     pub fn persist_pinned_tabs(&self, pins: &[PinnedTab]) -> Result<PathBuf, String> {
         let rows: Vec<Value> = pins.iter().map(|p| serde_json::json!({
@@ -4509,7 +4845,8 @@ impl Config {
         for spec in CORE_PREFIX_SPECS {
             let chord = parse_chord(spec).unwrap();
             let essential = essential_prefix_action(&chord);
-            let core = builtin_prefix_action(&chord, self.hotkeys_enabled, &self.hotkey_remap);
+            let core = builtin_prefix_action_pinned(&chord, self.hotkeys_enabled, &self.hotkey_remap,
+                !self.pinned_mods.is_empty(),);
             let user = self.lookup_binding_any(&chord);
             let row = if let Some(u) = user {
                 if u.action == Action::Disabled {
@@ -4688,6 +5025,26 @@ impl Config {
             self.palette.border,
             self.palette.focus
         );
+        if !self.pinned_mods.is_empty() || !self.pinned_overflow.is_empty() {
+            let _ = writeln!(
+                out,
+                "config: pinned_mods [{}] overflow [{}] state {}",
+                self.pinned_mods
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                self.pinned_overflow.join(", "),
+                match &self.pinned_state {
+                    Some(st) => format!(
+                        "active={} visible={}",
+                        st.active.as_deref().unwrap_or("none"),
+                        st.visible
+                    ),
+                    None => "first-run".into(),
+                }
+            );
+        }
         if !self.report.applied.is_empty() {
             let _ = writeln!(out, "config applied: {}", self.report.applied.join(", "));
         }
@@ -4756,6 +5113,94 @@ mod tests {
         assert!(cfg.report.errors.is_empty(), "{:?}", cfg.report.errors);
         assert!(cfg.default_mod.is_none(), "{:?}", cfg.default_mod);
         assert!(cfg.report_text().contains("config: theme"));
+    }
+
+    #[test]
+    fn pinned_mods_parse_cap_overflow_and_state() {
+        // Refs #557: string + object entries, manifest
+        // identity, config wins, cap 4 with named overflow,
+        // invalid skipped+reported, state round-trip.
+        let rtui = tmp("pinned");
+        write(
+            &rtui.join("mods/clock/main.js"),
+            "export default v_flex([])",
+        );
+        write(
+            &rtui.join("mods/clock/mod.json"),
+            r#"{"place":"right","icon":"C","ascii":"clk","label":"Clock"}"#,
+        );
+        write(
+            &rtui.join("settings.json"),
+            r#"{"theme":"ink","pinned_mods":["clock",{"mod":"files","icon":"F","ascii":"fil","label":"Files","show":false},"a-one","b-two","c-three",42,{"icon":"x"}],"pinned_mod_state":{"active":null,"visible":false}}"#,
+        );
+        let over = Overrides {
+            app_home: Some(tmp("pinned-app")),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        };
+        let cfg = Config::load(&over);
+        let names: Vec<&str> = cfg.pinned_mods.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["clock", "files", "a-one", "b-two"]);
+        assert_eq!(cfg.pinned_overflow, ["c-three"]);
+        // Manifest identity for clock; config wins for files.
+        assert_eq!(cfg.pinned_mods[0].glyph(IconSet::Unicode), "C");
+        assert_eq!(cfg.pinned_mods[0].glyph(IconSet::Ascii), "clk");
+        assert_eq!(cfg.pinned_mods[0].display_label(), "Clock");
+        assert_eq!(cfg.pinned_mods[1].glyph(IconSet::Ascii), "fil");
+        assert!(!cfg.pinned_mods[1].show);
+        // Missing mods still get buttons; errors name them.
+        assert!(cfg.report.errors.iter().any(|e| e.contains("c-three")));
+        assert!(cfg
+            .report
+            .errors
+            .iter()
+            .any(|e| e.contains("files not found")));
+        assert!(cfg
+            .report
+            .errors
+            .iter()
+            .any(|e| e.contains("entry must be")));
+        // Remembered off.
+        let state = cfg.pinned_state.as_ref().unwrap();
+        assert_eq!(state.active, None);
+        assert!(!state.visible);
+        assert!(cfg.report_text().contains("pinned_mods [clock"));
+        // Persist preserves other keys.
+        cfg.persist_pinned_mod_state(Some("clock"), false).unwrap();
+        let text = fs::read_to_string(rtui.join("settings.json")).unwrap();
+        assert!(text.contains("\"theme\": \"ink\""), "{text}");
+        let cfg2 = Config::load(&over);
+        assert_eq!(
+            cfg2.pinned_state.as_ref().unwrap().active.as_deref(),
+            Some("clock")
+        );
+        assert!(!cfg2.pinned_state.as_ref().unwrap().visible);
+    }
+
+    #[test]
+    fn pinned_prefix_m_and_action_names() {
+        // Refs #557: prefix+m toggles first pinned only
+        // when pinned configured; remap/hotkeys-off win;
+        // keys.json spellings resolve.
+        let chord = parse_chord("prefix+m").unwrap();
+        let none = Default::default();
+        assert_eq!(
+            builtin_prefix_action_pinned(&chord, true, &none, true),
+            Some(Action::PinnedMod)
+        );
+        assert_eq!(
+            builtin_prefix_action_pinned(&chord, true, &none, false),
+            Some(Action::ModPicker)
+        );
+        assert_eq!(
+            builtin_prefix_action_pinned(&chord, false, &none, true),
+            None
+        );
+        assert_eq!(action_for_command("pinned_mod"), Action::PinnedMod);
+        assert_eq!(action_for_command("pinned.mod"), Action::PinnedMod);
+        assert_eq!(Action::PinnedMod.name(), "pinned_mod");
+        assert_eq!(pinned_mod_name("mods/clock/mod.js"), "clock");
+        assert_eq!(pinned_mod_name("clock"), "clock");
     }
 
     #[test]
