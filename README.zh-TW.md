@@ -760,8 +760,8 @@ shell 設定——hc 報告 root process 的 cwd，tcsh/bash 相同）；
 前景子程式內部的 `cd` 不會移動它。側邊欄標籤是 fish 風格
 （`~/p/h/src`：父目錄縮寫、最後一層完整、`~` 只用於本機
 home）；hover 該列會在狀態提示顯示完整路徑。同一 machine
-內的 space 依最近使用排序，只在 focus 改變時重排，不因
-status 改變；摺疊的 space 保留數量，marker 帶裡面最差的
+內的 space 依 dir 穩定字母排序，不因 focus 或 status
+改變重排；摺疊的 space 保留數量，marker 帶裡面最差的
 status 顏色。`prefix+n` 為目前 focus 的東西命名（只是顯示
 標籤，identity 永遠不變，也不建立任何東西）：側邊欄 space
 列（點它，或用 `s` 切換過去）改 space 標籤，依 machine+dir

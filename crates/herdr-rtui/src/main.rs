@@ -2910,16 +2910,10 @@ struct App {
     /// config reload never resurrects a fold the user
     /// just opened.
     folded_loaded: bool,
-    /// Space recency (refs #497): sidebar order inside a
-    /// machine is recent first, changing on focus
-    /// (selection change) only — never on status change.
-    /// Session-only; first-seen order until focus moves.
-    space_recency: std::collections::BTreeMap<SpaceId, u64>,
-    space_recency_seq: u64,
     /// Custom space display labels (refs #497):
     /// (machine, exact dir) -> label, from settings
-    /// `space_names`. Display only; identity, fold,
-    /// recency and cd behaviour never read this.
+    /// `space_names`. Display only; identity, fold
+    /// and cd behaviour never read this.
     space_names: std::collections::BTreeMap<(String, String), String>,
     /// Bookmark dirs (refs #497 slice 2): (machine,
     /// exact dir) from settings `bookmarks`. Empty
@@ -3094,8 +3088,6 @@ impl Default for App {
             seen_selected: None,
             folded_spaces: Default::default(),
             folded_loaded: false,
-            space_recency: Default::default(),
-            space_recency_seq: 0,
             space_names: Default::default(),
             bookmarks: Default::default(),
             bookmark_spawn: None,
@@ -3509,21 +3501,24 @@ impl App {
                 }
             }
         }
-        if !self.space_recency.is_empty() {
-            // Machine rank = first appearance; stable sort
-            // keeps first-seen order inside equal recency.
+        // Stable alphabetical order inside a machine
+        // (refs #548, supersedes recent-first): by exact
+        // dir (legacy: label), case-insensitive; focus
+        // and status never reorder. Machine rank = first
+        // appearance. Bookmarks sort in the same order.
+        {
             let mut rank: std::collections::BTreeMap<String, usize> =
                 Default::default();
             for sp in &spaces {
                 let n = rank.len();
                 rank.entry(sp.id.machine.clone()).or_insert(n);
             }
-            let recency = &self.space_recency;
-            spaces.sort_by_key(|sp| {
-                (
-                    rank[&sp.id.machine],
-                    std::cmp::Reverse(recency.get(&sp.id).copied().unwrap_or(0)),
-                )
+            spaces.sort_by(|a, b| {
+                rank[&a.id.machine].cmp(&rank[&b.id.machine]).then_with(|| {
+                    let ka = a.id.dir.as_deref().unwrap_or(&a.name).to_lowercase();
+                    let kb = b.id.dir.as_deref().unwrap_or(&b.name).to_lowercase();
+                    ka.cmp(&kb)
+                })
             });
         }
         spaces
@@ -3570,11 +3565,6 @@ impl App {
         }
         if let Some(t) = snap.terminals.get(self.selected) {
             let id = terminal_space_id(snap, t);
-            // Recent-first (refs #497): focus change is
-            // the only thing that reorders spaces.
-            self.space_recency_seq += 1;
-            let seq = self.space_recency_seq;
-            self.space_recency.insert(id.clone(), seq);
             if self.active_space.as_ref().is_some_and(|a| a != &id) {
                 self.active_space = Some(id);
             }
@@ -29702,7 +29692,7 @@ mod tests {
     }
 
     #[test]
-    fn space_recent_first_on_focus_only_497() {
+    fn space_stable_alphabetical_548() {
         let mut a = entry("t1 a", "t1");
         a.cwd = Some("/tmp/aaa".into());
         let mut b = entry("t2 b", "t2");
@@ -29712,19 +29702,15 @@ mod tests {
         snap.machines = Vec::new();
         let mut app = App::default();
         app.selected = 0;
-        // First-seen order until focus moves.
+        // Alphabetical, stable: focus/status never reorder.
         assert_eq!(app.spaces(&snap)[0].name, "/t/aaa");
-        app.sync_active_space(&snap); // first selection: no bump
-        assert_eq!(app.spaces(&snap)[0].name, "/t/aaa");
-        // Status change never reorders.
         snap.terminals[1].status = Some("blocked".into());
-        assert_eq!(app.spaces(&snap)[0].name, "/t/aaa");
-        // Focus change moves its space first.
         app.selected = 1;
         app.sync_active_space(&snap);
-        assert_eq!(app.spaces(&snap)[0].name, "/t/bbb");
-        app.selected = 0;
-        app.sync_active_space(&snap);
+        assert_eq!(app.spaces(&snap)[0].name, "/t/aaa");
+        assert_eq!(app.spaces(&snap)[1].name, "/t/bbb");
+        // Reverse input order: same alphabetical output.
+        snap.terminals.reverse();
         assert_eq!(app.spaces(&snap)[0].name, "/t/aaa");
     }
 
