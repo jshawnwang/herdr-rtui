@@ -560,7 +560,35 @@ OpenAI-compatible / Anthropic / explicit `mock`, keys
 host-side via `api_key_env` (never in mod JS), host budgets
 (calls/tokens/cost/concurrency), structured `value` +
 usage/cost, demo/no-key clear reject, non-streaming (#222).
-No generic fetch. `herdr.exec(command, args?, {cwd?, on?,
+No generic fetch: the only download primitive is the typed
+`herdr.bundle(action, params, {timeoutMs})` host op (refs
+#537, rtui extension — upstream has no equivalent, so mods
+using it do not run unmodified upstream), which lets a
+trusted mod self-upgrade a local bundle directory with no
+external runtime and no `curl`/`tar`/`sha256sum` programs:
+`fetch` (https only, http only on loopback for tests/local
+mirror; size cap default 256 MiB, sha256 verify, proxy env honoured
+(`HTTPS_PROXY`/`NO_PROXY`, loopback bypass), cached
+when the on-disk artifact already matches), `sha256`,
+`extract` (`tar.gz` with a path jail — absolute/`..`/link
+entries refuse, exec bits kept), `read`/`write` (atomic),
+`stat`/`list`/`mkdir`/`copy`/`rename`/`remove`, `flip`
+(staging → current, old current → previous, restore on
+failure), `swap` (rollback) and `chmod`. Every path is
+relative to the absolute bundle `params.root` and jailed
+to it (symlink escapes refuse); unknown actions/params
+reject, failures are named `herdr.bundle: <action>: ...`,
+ops serialise process-wide, and demo/`--check`/`--snapshot`
+reject without touching network or disk. Components come
+from the mod's own config — nothing is hardcoded.
+Headless lifecycle: `herdr-rtui --run-mod <path> -- <args>`
+(no TTY/hc/demo) calls `globalThis.herdrCliMain(args)` and
+pumps `herdr.bundle` + `herdr.exec` live (`herdr.hc`/
+worktree/llmComplete reject named headless); it prints the
+returned `{code, output}` and exits with that code (throw
+= 1, missing entry = 2), so a bundle launcher needs no
+external runtime for doctor/upgrade/rollback/uninstall.
+`herdr.exec(command, args?, {cwd?, on?,
 timeout?})` is the upstream-shaped program runner (#353):
 argv only (no host shell interpolation), real user
 environment, resolves `{code, stdout, stderr, truncated}`
