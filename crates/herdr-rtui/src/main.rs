@@ -130,6 +130,8 @@ USAGE:
   herdr-rtui --install-mod <path|name> [--force] [--dry-run]
                                     install a mod, exit
   herdr-rtui --list-mods            list bundled + installed mods, exit
+  herdr-rtui --run-mod <path> -- <args>
+                                    headless QuickJS CLI entry, exit
 
 RUN:
   --mod <path|name> mod.js to render, or a bundled/installed mod
@@ -176,6 +178,17 @@ MODS:
                     review and exit; no validation (the entry
                     never runs) and nothing is copied.
                     Dry-run untrusted mods first
+  --run-mod <path>  headless CLI mod (refs #537, rtui extension):
+                    no TTY, no hc, no demo. Loads the ES module
+                    (relative imports work), calls
+                    globalThis.herdrCliMain(args) with the args
+                    after --, pumps herdr.bundle + herdr.exec
+                    host ops live (herdr.hc/worktree/llmComplete
+                    reject named headless), prints the returned
+                    {code, output} / string / number output and
+                    exits with its code (throw = 1, missing
+                    herdrCliMain = 2, 30 min cap). For bundle
+                    lifecycle CLIs with no external runtime
   --list-mods       list bundled mods (next to the binary)
                     + installed mods (rtui home; app home
                     import-only), grouped, with entry, exit
@@ -322,6 +335,7 @@ EXAMPLES:
   herdr-rtui --mod mods/files-diff/mod.js       # files + git diff of workdir
   herdr-rtui --install-mod ./my-mod            # install, then --mod my-mod
   herdr-rtui --list-mods                       # what is installed
+  herdr-rtui --run-mod ./cli.js -- doctor      # headless CLI mod
   herdr-rtui --theme ink --session work
   convert-mod herdr-app-mod.js -o converted.js  # audit + convert
 
@@ -355,6 +369,10 @@ struct Args {
     join_invite: Option<String>,
     install_mod: Option<PathBuf>,
     list_mods: bool,
+    /// --run-mod <path> -- <args>: headless QuickJS CLI entry
+    /// (refs #537), no TTY/hc/demo.
+    run_mod: Option<PathBuf>,
+    run_args: Vec<String>,
     x_window: Option<u32>,
     force: bool,
     dry_run: bool,
@@ -641,6 +659,8 @@ fn parse_args() -> Result<Option<Args>, String> {
         join_invite: None,
         install_mod: None,
         list_mods: false,
+        run_mod: None,
+        run_args: Vec::new(),
         x_window: None,
         force: false,
         dry_run: false,
@@ -676,6 +696,20 @@ fn parse_args() -> Result<Option<Args>, String> {
                 ));
             }
             "--list-mods" => a.list_mods = true,
+            "--run-mod" => {
+                a.run_mod = Some(PathBuf::from(
+                    it.next().ok_or("--run-mod needs a mod path")?,
+                ));
+            }
+            "--" => {
+                if a.run_mod.is_none() {
+                    return Err(
+                        "-- <args> only applies after --run-mod <path>"
+                            .into(),
+                    );
+                }
+                a.run_args.extend(it.by_ref());
+            }
             "--force" => a.force = true,
             "--dry-run" => a.dry_run = true,
             "--demo" => a.demo = true,
@@ -6083,6 +6117,24 @@ fn execute_host_request(job: &HostRequestJob) -> Result<String, String> {
             ratatui_shell::llm::execute(&job.request.params, &ctx)?;
         return cap_host_result("llmComplete", &result);
     }
+    if job.request.op == "bundle" {
+        // Same demo/live gate as exec (also enforced in JS
+        // and in bundle::execute): demo never fetches or
+        // writes a bundle. No 256 KiB result cap — bundle
+        // read has its own 8 MiB hard cap host-side.
+        if !job.live {
+            return Err(
+                "herdr.bundle is not available in demo (no live hc)"
+                    .into(),
+            );
+        }
+        let ctx = ratatui_shell::bundle::BundleContext {
+            live: job.live,
+        };
+        let result =
+            ratatui_shell::bundle::execute(&job.request.params, &ctx)?;
+        return Ok(result.to_string());
+    }
     if job.request.op != "hc" {
         return Err(format!(
             "herdr.{}: unknown host request op",
@@ -6919,6 +6971,90 @@ fn events_label<'a>(snap: &hc::Snapshot, feed_state: Option<&'a str>) -> &'a str
         "events: demo"
     } else {
         feed_state.unwrap_or("events: connecting…")
+    }
+}
+
+/// `--run-mod <path> -- <args>` (refs #537): headless QuickJS
+/// CLI entry. Explicit live mode for bundle/exec only — no
+/// TTY, no hc socket, no demo data. hc/worktree/llmComplete
+/// reject named; demo/check/snapshot gates unchanged.
+fn run_mod_cmd(args: &Args, path: &std::path::Path) -> Result<(), String> {
+    if args.demo || args.check || args.snapshot {
+        return Err(
+            "--run-mod cannot combine with --demo/--check/--snapshot"
+                .into(),
+        );
+    }
+    let data = HerdrData {
+        source: "headless --run-mod (no hc)".into(),
+        live: true,
+        workdir: std::env::current_dir()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned()),
+        workdir_source: "process cwd (headless --run-mod)".into(),
+        home: config::user_home().to_string_lossy().into_owned(),
+        ..HerdrData::default()
+    };
+    let mut watcher =
+        ModWatcher::new_with_host_requests(path.to_path_buf(), data)
+            .map_err(|e| format!("--run-mod {}: {e}", path.display()))?;
+    watcher
+        .start_cli(&args.run_args)
+        .map_err(|e| format!("--run-mod {}: {e}", path.display()))?;
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(30 * 60);
+    loop {
+        for req in watcher.take_requests() {
+            let result = if matches!(req.op.as_str(), "bundle" | "exec") {
+                execute_host_request(&HostRequestJob {
+                    target: RequestTarget::Dock {
+                        generation: watcher.generation(),
+                    },
+                    request: req.clone(),
+                    socket: None,
+                    live: true,
+                    workdir: std::env::current_dir().ok(),
+                    worktree_root: worktree_root(&args.cfg),
+                    llm_config_path: llm_config_path(),
+                    hc_binary: None,
+                    checking: false,
+                })
+            } else {
+                Err(format!(
+                    "headless --run-mod: herdr.{} unavailable                      (only herdr.bundle + herdr.exec are live headless)",
+                    req.op
+                ))
+            };
+            watcher.deliver(req.id, result);
+        }
+        watcher.tick();
+        match watcher.cli_result()? {
+            Some(Ok((code, output))) => {
+                if !output.is_empty() {
+                    print_text(&output);
+                }
+                if code != 0 {
+                    std::process::exit(code);
+                }
+                return Ok(());
+            }
+            Some(Err(e)) => {
+                if let Some(msg) = e.strip_prefix("missing:") {
+                    eprintln!("herdr-rtui: --run-mod {}: {msg}", path.display());
+                    std::process::exit(2);
+                }
+                let msg = e.strip_prefix("throw:").unwrap_or(&e);
+                return Err(format!("--run-mod {}: {msg}", path.display()));
+            }
+            None => {}
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "--run-mod {}: timed out after 30 min waiting for                  herdrCliMain to settle",
+                path.display()
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 
@@ -8546,7 +8682,7 @@ fn terminal_dir(t: &hc::Entry) -> Option<&str> {
         .as_deref()
         .or(t.cwd.as_deref())
         .filter(|d| {
-            std::path::Path::new(d).is_absolute()
+            hc::is_abs_dir(d)
                 && !d.chars().any(char::is_control)
         })
 }
@@ -22655,7 +22791,7 @@ report_issue_effects(&args, &snap),
                                             .as_ref()
                                             .and_then(|t| t.root_cwd.clone().or_else(|| t.cwd.clone()))
                                             .filter(|c| {
-                                                std::path::Path::new(c).is_absolute()
+                                                hc::is_abs_dir(c)
                                                     && !c.chars().any(|ch| ch.is_control())
                                             });
                                         // Cross-machine origin:
@@ -23378,8 +23514,7 @@ report_issue_effects(&args, &snap),
                                                                 origin.as_ref()
                                                                     .and_then(|t| t.root_cwd.clone().or_else(|| t.cwd.clone()))
                                                                     .filter(|c| {
-                                                                        std::path::Path::new(c)
-                                                                            .is_absolute()
+                                                                        hc::is_abs_dir(c)
                                                                             && !c.chars().any(|ch| {
                                                                                 ch.is_control()
                                                                             })
@@ -29503,7 +29638,9 @@ mod tests {
         app.bookmarks.insert(("box".into(), "/srv/x".into()));
         let spaces = app.spaces(&snap);
         let tmp = spaces.iter().find(|sp| sp.id.dir.as_deref() == Some("/tmp")).unwrap();
-        assert!(tmp.bookmark && !tmp.unavailable && tmp.terminals == 1);
+        // /tmp exists on Unix; on Windows a local Unix-abs
+        // bookmark is honestly unavailable (refs #539).
+        assert!(tmp.bookmark && tmp.unavailable == cfg!(windows) && tmp.terminals == 1);
         let gone = spaces.iter().find(|sp| sp.id.dir.as_deref() == Some("/tmp/gone-497")).unwrap();
         assert!(gone.bookmark && gone.unavailable && gone.terminals == 0);
         let boxsp = spaces.iter().find(|sp| sp.id.machine == "box").unwrap();
@@ -29525,8 +29662,15 @@ mod tests {
         let spaces = app.spaces(&snap);
         let vi = spaces.iter().position(|sp| sp.id.dir.as_deref() == Some("/var")).unwrap();
         let (msg, _) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(vi));
-        assert!(msg.unwrap().contains("starting shell"));
-        assert_eq!(app.bookmark_spawn.unwrap().dir.as_deref(), Some("/var"));
+        // /var exists on Unix (spawn queues); on Windows
+        // it is unavailable and queues nothing (#539).
+        if cfg!(windows) {
+            assert!(msg.unwrap().contains("unavailable"));
+            assert!(app.bookmark_spawn.is_none());
+        } else {
+            assert!(msg.unwrap().contains("starting shell"));
+            assert_eq!(app.bookmark_spawn.unwrap().dir.as_deref(), Some("/var"));
+        }
     }
 
     #[test]
@@ -31132,6 +31276,8 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            run_mod: None,
+            run_args: Vec::new(),
             x_window: None,
             force: false,
             dry_run: false,
@@ -31162,6 +31308,8 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            run_mod: None,
+            run_args: Vec::new(),
             x_window: None,
             force: false,
             dry_run: false,
@@ -31190,6 +31338,8 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            run_mod: None,
+            run_args: Vec::new(),
             x_window: None,
             force: false,
             dry_run: false,
@@ -31237,6 +31387,8 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            run_mod: None,
+            run_args: Vec::new(),
             x_window: None,
             force: false,
             dry_run: false,
@@ -31260,6 +31412,8 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            run_mod: None,
+            run_args: Vec::new(),
             x_window: None,
             force: false,
             dry_run: false,
@@ -31369,6 +31523,8 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            run_mod: None,
+            run_args: Vec::new(),
             x_window: None,
             force: false,
             dry_run: false,
@@ -34023,6 +34179,8 @@ fn main() {
         Err("--force and --dry-run only apply to --install-mod".to_string())
     } else if let Some(src) = &args.install_mod {
         install_mod_cmd(&args, src)
+    } else if let Some(path) = &args.run_mod {
+        run_mod_cmd(&args, path)
     } else if args.list_mods {
         list_mods_cmd(&args)
     } else if args.snapshot {
