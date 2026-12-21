@@ -1507,12 +1507,13 @@ fn ask_agent_identity(snap: &hc::Snapshot, t: &hc::Entry) -> String {
 /// group wins (selected first, then snapshot order);
 /// only when no main-group agent exists does another
 /// worktree's agent answer, so a helper never silently
-/// becomes master while a master is present. Non-repo
-/// space: selected agent, else first agent. None = no
-/// agent there; the ask is refused, never broadcast.
-/// Master-exit / only-helper behaviour is flagged for
-/// review; agent-made provenance (slice 2) will exclude
-/// helpers from candidacy entirely.
+/// becomes master while a master is present. An agent in
+/// an agent-made worktree (provenance marker, refs #553)
+/// is a helper and is never master candidacy: if only
+/// helpers exist, there is no master and the ask is
+/// refused honestly. Non-repo space: selected agent, else
+/// first agent. None = no agent there; the ask is
+/// refused, never broadcast.
 fn ask_master<'a>(
     app: &App,
     snap: &'a hc::Snapshot,
@@ -1523,6 +1524,9 @@ fn ask_master<'a>(
         terminal_git(snap, t).is_some_and(|git| git.main_worktree)
     };
     if shown.repo.is_some() {
+        let is_helper = |t: &hc::Entry| {
+            terminal_git(snap, t).is_some_and(|git| git.agent_made)
+        };
         if let Some(t) = snap.terminals.get(app.selected) {
             if in_space(t) && ask_is_agent(t) && in_main_group(t) {
                 return Some(t);
@@ -1535,6 +1539,17 @@ fn ask_master<'a>(
         {
             return Some(t);
         }
+        // No main-group master: a human/unknown worktree
+        // agent may answer, an agent-made helper never does.
+        if let Some(t) = snap.terminals.get(app.selected) {
+            if in_space(t) && ask_is_agent(t) && !is_helper(t) {
+                return Some(t);
+            }
+        }
+        return snap
+            .terminals
+            .iter()
+            .find(|t| in_space(t) && ask_is_agent(t) && !is_helper(t));
     }
     if let Some(t) = snap.terminals.get(app.selected) {
         if in_space(t) && ask_is_agent(t) {
@@ -2139,6 +2154,7 @@ fn ask_resolve_token(
 /// rather than faked.
 const ASK_VERBS: &[(&str, AskChipKind, &str)] = &[
     ("handover", AskChipKind::VerbAgent, "HANDOVER toggle agent writer (prefix+o)"),
+    ("helper", AskChipKind::VerbAgent, "spawn helper agent in agent worktree (/helper <name>)"),
     ("split", AskChipKind::VerbRtui, "split pane beside (lands TYPE)"),
     ("name", AskChipKind::VerbRtui, "name focused thing"),
     ("help", AskChipKind::VerbRtui, "keyboard help (/help, prefix+?, menu)"),
@@ -3114,6 +3130,7 @@ struct App {
     /// `sync_active_space` (refs #402): a selection
     /// change moves the shown space with it.
     seen_selected: Option<String>,
+    seen_selected_space: Option<SpaceId>,
     /// Folded sidebar spaces (refs #311/#349): terminal
     /// rows hidden, count + worst status stay on the
     /// space row. Dir spaces (refs #497) are remembered
@@ -3141,6 +3158,10 @@ struct App {
     /// Empty bookmark clicked/Entered: main loop spawns
     /// a pane there (sidebar_click cannot spawn).
     bookmark_spawn: Option<SpaceId>,
+    /// `/helper <name>` (refs #553): main loop creates the
+    /// agent-made worktree and spawns the helper pane
+    /// (name, agent program, repo workdir).
+    helper_spawn: Option<(String, String, PathBuf)>,
     /// Mouse close warning (refs #497): tab idx, dies,
     /// survives. Cancel is default (Enter/Esc).
     close_warn: Option<(usize, Vec<String>, Vec<String>)>,
@@ -3304,12 +3325,14 @@ impl Default for App {
             folded_machines: Default::default(),
             active_space: None,
             seen_selected: None,
+            seen_selected_space: None,
             folded_spaces: Default::default(),
             folded_groups: Default::default(),
             folded_loaded: false,
             space_names: Default::default(),
             bookmarks: Default::default(),
             bookmark_spawn: None,
+            helper_spawn: None,
             close_warn: None,
             picker_new_pane: false,
             drag_pane: None,
@@ -3775,7 +3798,14 @@ impl App {
             .terminals
             .get(self.selected)
             .map(|t| t.address.clone());
-        if cur == self.seen_selected {
+        // cd across spaces/groups (refs #553): the selected
+        // pane's derived space can change without selection
+        // moving; active space must follow it.
+        let cur_space = snap
+            .terminals
+            .get(self.selected)
+            .map(|t| terminal_space_id(snap, t));
+        if cur == self.seen_selected && cur_space == self.seen_selected_space {
             return;
         }
         if self.pin_unavailable(snap).is_some() {
@@ -3785,11 +3815,11 @@ impl App {
         }
         let first = self.seen_selected.is_none();
         self.seen_selected = cur;
+        self.seen_selected_space = cur_space.clone();
         if first {
             return;
         }
-        if let Some(t) = snap.terminals.get(self.selected) {
-            let id = terminal_space_id(snap, t);
+        if let Some(id) = cur_space {
             if self.active_space.as_ref().is_some_and(|a| a != &id) {
                 self.active_space = Some(id);
             }
@@ -15178,15 +15208,74 @@ fn run_command_verb(
             (Some("keyboard shortcuts (Esc/q close)".into()), None, None)
         }
         "handover" => (Some(app.toggle_handover(snap)), None, None),
+        "helper" => {
+            // `/helper <name>` (refs #553): create an
+            // agent-made worktree and spawn a helper agent
+            // (same program as the repo master) labelled
+            // helper-<name>, never master. The main loop
+            // does the git + spawn work off-thread.
+            let name = line
+                .text
+                .trim()
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .to_lowercase();
+            let slug_ok = !name.is_empty()
+                && name.len() <= 32
+                && !name.ends_with('-')
+                && name.bytes().enumerate().all(|(i, b)| {
+                    b.is_ascii_lowercase()
+                        || b.is_ascii_digit()
+                        || (b == b'-' && i > 0)
+                });
+            if !slug_ok {
+                return (
+                    None,
+                    Some("usage: /helper <name> (slug a-z0-9-)".into()),
+                    None,
+                );
+            }
+            let Some(master) = ask_master(app, snap) else {
+                return (
+                    None,
+                    Some(
+                        "helper: no master agent in this space to copy"
+                            .into(),
+                    ),
+                    None,
+                );
+            };
+            let agent = master
+                .agent_name
+                .clone()
+                .unwrap_or_else(|| ask_agent_label(master));
+            let workdir = terminal_dir(master)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| ask_base_dir(app, snap));
+            if !snap.live {
+                return (
+                    None,
+                    Some("helper: not available in demo (no live hc)".into()),
+                    None,
+                );
+            }
+            app.helper_spawn = Some((name.clone(), agent, workdir));
+            (
+                Some(format!("helper-{name}: creating agent worktree\u{2026}")),
+                None,
+                None,
+            )
+        }
         "" => (
             None,
-            Some("commands: handover split name help".into()),
+            Some("commands: handover helper split name help".into()),
             None,
         ),
         other => (
             None,
             Some(format!(
-                "unknown verb /{other} \u{b7} handover split name help"
+                "unknown verb /{other} \u{b7} handover helper split name help"
             )),
             None,
         ),
@@ -15678,7 +15767,7 @@ fn help_sections(
     // Teach the agent marker in the active icon set
     // (refs #551): `◆` unicode, `@` ascii.
     let ask_what = format!(
-        "?ask agent (@ pick; {} = agent pane, colour = status) \u{b7} /commands Agent handover, rtui split/name/help",
+        "?ask agent (@ pick; {} = agent pane, colour = status) \u{b7} /commands Agent handover/helper, rtui split/name/help",
         agent_marker(cfg.icons)
     );
     vec![
@@ -20005,6 +20094,55 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         // immediately stolen back.
         let mut prev_mod_input: Option<String> = None;
         loop {
+        // `/helper <name>` (refs #553): create the
+        // agent-made worktree + spawn the helper pane on a
+        // thread; the result lands as a status message.
+        if let Some((name, agent, workdir)) = app.helper_spawn.take() {
+            let tx = send_tx.clone();
+            let root = worktree_root(&args.cfg);
+            let hc_path = args.cfg.hc_path.clone();
+            let core = args.cfg.core.clone();
+            let socket = args.cfg.socket.clone();
+            let session = args.cfg.session.clone();
+            std::thread::spawn(move || {
+                let ctx = ratatui_shell::worktree::WorktreeContext {
+                    workdir,
+                    root,
+                    live: true,
+                };
+                let params = serde_json::json!({
+                    "action": "create",
+                    "params": { "name": name },
+                })
+                .to_string();
+                let msg = match ratatui_shell::worktree::execute(&params, &ctx) {
+                    Ok(result) => {
+                        let path = result["path"].as_str().unwrap_or_default();
+                        let label = format!("helper-{name}");
+                        match hc::spawn_terminal_cmd(
+                            hc_path.as_deref(),
+                            core.as_deref(),
+                            socket.as_deref(),
+                            session.as_deref(),
+                            &label,
+                            None,
+                            Some(path),
+                            std::slice::from_ref(&agent),
+                            &[(hc::NAME_LABEL, &label)],
+                        ) {
+                            Ok(()) => format!(
+                                "{label} spawned in agent/{name} \u{b7} helper, never master"
+                            ),
+                            Err(e) => format!(
+                                "helper-{name} worktree ready, spawn failed: {e}"
+                            ),
+                        }
+                    }
+                    Err(e) => format!("helper-{name} failed: {e}"),
+                };
+                let _ = tx.send(msg);
+            });
+        }
             poll_pending_spawns!();
             // #104: at the loop top, make the live input draft belong to
             // the selected terminal before anything is drawn or handled.
@@ -20939,7 +21077,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     keep_msg = Some(match completed {
                                         Some(v) => format!("/{v}"),
                                         None => {
-                                            "commands: handover split name help".into()
+                                            "commands: handover helper split name help".into()
                                         }
                                     });
                                 }
@@ -29750,17 +29888,19 @@ mod tests {
         assert!(!help.contains("/ commands"), "{help}");
         assert!(!help.contains(": ask"), "{help}");
         assert_eq!(AskKind::Ask.sigil(), '?');
-        assert_eq!(ASK_VERBS.len(), 4);
-        // / picker: Agent group first (handover real),
-        // rtui second, fuzzy filter, no /space/delegate.
+        assert_eq!(ASK_VERBS.len(), 5);
+        // / picker: Agent group first (handover + helper
+        // real), rtui second, fuzzy filter, no /space.
         let verbs = command_picker_entries("");
         assert_eq!(verbs[0].token, "/handover");
         assert_eq!(verbs[0].kind, AskChipKind::VerbAgent);
-        assert!(verbs[1..]
+        assert_eq!(verbs[1].token, "/helper");
+        assert_eq!(verbs[1].kind, AskChipKind::VerbAgent);
+        assert!(verbs[2..]
             .iter()
             .all(|c| c.kind == AskChipKind::VerbRtui));
         assert_eq!(command_picker_entries("han")[0].token, "/handover");
-        assert_eq!(command_picker_entries("hel")[0].token, "/help");
+        assert_eq!(command_picker_entries("hel")[0].token, "/helper");
         assert!(command_picker_entries("space").is_empty());
         assert!(command_picker_entries("delegate").is_empty());
         assert!(verbs.len() <= 8);
