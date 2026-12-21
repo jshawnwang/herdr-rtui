@@ -729,7 +729,7 @@ commands picker (Agent first: `handover`; rtui: `split`/`name`/
 opens a grouped picker (Files/Agents/Spaces/Panes/Machines,
 fuzzy, Up/Down wrap, Tab completes/chips, Enter runs selected
 or chips, click/wheel, Esc cancels, max 8 rows, no underline,
-returns to previous mode). Help: `/help`, `prefix+?`, menu. The `?ask` overlay names source → target before Enter (`?ask shell12 → ◆shell34·t9 · @ pick · Enter send`; no agent: `?ask shell12 → no agent in this space`), delivery carries both ends (`[ask · shell12·t4 → shell34·t9 · ~/proj · human] …`), and the toast names both panes (`ask sent shell12 → shell34`). Asks go to the
+returns to previous mode). Help: `/help`, `prefix+?`, menu. The `?ask` overlay names source → target before Enter (`?ask shell12 → ◆shell34·t9 · @ pick · Enter send`; no agent: `?ask shell12 → no agent in this space`), delivery carries the origin only (`[ask · shell12·t4 · ~/proj · human] …` — the receiving agent is the dest), and the toast names both panes (`ask sent shell12 → shell34`). Asks go to the
 space master (selected agent, else first agent in the space)
 or a picked `@agent`; no agent or unknown `@` sends nothing. Agent detection (refs #533) also looks behind wrapper processes: a known agent in the pane's local process subtree (descendant + cmdline, e.g. shell/script/node/python wrapping it) is identified by label for ask routing, the `@` picker, and the HANDOVER pill; add custom names with settings `"knownAgents": ["my-agent"]`. Plain shells and unknown children are never guessed; remote panes are not scanned (their pids are not local).
 File chips are path references only. The pill always reads

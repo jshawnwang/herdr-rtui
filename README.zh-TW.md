@@ -694,7 +694,7 @@ COMMAND 未知鍵只給提示、不漏進 pane。COMMAND 裡 `?` 問 agent
 （Files/Agents/Spaces/Panes/Machines，模糊搜尋、Up/Down wrap、
 Tab 補完/chip、Enter 執行選取或 chip、點擊/wheel、Esc 取消、
 最多 8 列、無底線、回到先前模式）。Help：`/help`、`prefix+?`、menu。
-`?ask` overlay 在 Enter 前顯示來源 → 目標（`?ask shell12 → ◆shell34·t9 · @ pick · Enter send`；沒有 agent：`?ask shell12 → no agent in this space`），送達文字帶兩端身分（`[ask · shell12·t4 → shell34·t9 · ~/proj · human] …`），toast 顯示兩個 pane（`ask sent shell12 → shell34`）。Ask 送到 space master（選取的 agent，否則 space 內第一個
+`?ask` overlay 在 Enter 前顯示來源 → 目標（`?ask shell12 → ◆shell34·t9 · @ pick · Enter send`；沒有 agent：`?ask shell12 → no agent in this space`），送達文字只帶來源身分（`[ask · shell12·t4 · ~/proj · human] …`——接收的 agent 就是 dest），toast 顯示兩個 pane（`ask sent shell12 → shell34`）。Ask 送到 space master（選取的 agent，否則 space 內第一個
 agent）或挑選的 `@agent`；沒有 agent 或未知 `@` 不送任何東西。Agent 偵測（refs #533）也會看 wrapper process 後面：pane 本機 process subtree 裡的已知 agent（descendant + cmdline，例如 shell/script/node/python 包住它）會以 label 識別，用於 ask 路由、`@` picker 與 HANDOVER pill；自訂名稱用 settings `"knownAgents": ["my-agent"]`。Plain shell 與未知 child 永遠不猜；remote pane 不掃描（pid 不是本機的）。
 File chip 只是路徑參照。Pill 永遠是
 `TYPE · <thing>`、`COMMAND · <thing>` 或 `HANDOVER · <agent>`。
