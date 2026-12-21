@@ -237,6 +237,22 @@ joined = "".join(frames)
 check("pane stays in alpha during child cd", "~/p/alpha" in joined)
 check("no /tmp space from child", "/tmp" not in joined.replace("cd /tmp", ""))
 
+# Nested interactive shell cd moves pane (#546 A):
+# bash -i foreground pid != root, cd back to alpha.
+frames = run_tui([
+    lambda: hc("send", "a2", "bash -i"),
+    1.0,
+    lambda: hc("send", "a2", f"cd {ALPHA}"),
+    1.5,
+])
+rec = get("a2")
+fg = rec.get("foreground") or {}
+check("bash -i foreground pid != root or shell argv",
+      fg.get("pid") != rec.get("pid") or "bash" in str(fg.get("argv")), str(fg))
+check("nested bash cd moves pane to alpha", "~/p/alpha" in "".join(frames))
+hc("send", "a2", "exit")
+time.sleep(0.5)
+
 # Hover the first space row: full path in status hint.
 # Tab row (0) + machine row (1) + space row (2) -> y=3 (1-based).
 frames = run_tui([b"\x1b[<35;5;3M"])
