@@ -813,8 +813,8 @@ internal `cd` does not move it. The sidebar label is
 fish-style (`~/p/h/src`: parents abbreviated, last dir
 full, `~` only for the local home); hovering the row shows
 the full path in the status hint. Spaces inside a machine
-are recent-first, reordering on focus only, never on
-status change; a folded space keeps its count and its
+are stable alphabetical by dir, never reordering
+on focus or status change; a folded space keeps its count and its
 marker takes the worst status color inside. `prefix+n`
 names the focused thing (display label only, identity
 never changes, nothing is created): sidebar space row
