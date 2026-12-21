@@ -9,6 +9,7 @@
 - Windows build (refs #539): `hc::rpc_call` was `#[cfg(unix)]`-only while sharing/hello callers in `main.rs` were ungated, so `x86_64-pc-windows-msvc` failed to compile (E0425 x4) and v0.2.11 shipped without a Windows archive. Added a `#[cfg(not(unix))]` stub returning the honest `hc Unix-socket transport not available on this platform` error; all callers already handle `Err`. Full-matrix then showed Windows Build PASS but 7 unit tests failing on Unix-path assumptions (`Path::is_absolute("/tmp/...")` is false on Windows); `hc::is_abs_dir` now accepts Unix-absolute dirs as absolute identity (remote Unix dir from a Windows client), used by space identity + spawn cwd. UNVERIFIED: Windows live-hc/sharing (transport unavailable there) until human run.
 ### Changed
 - Download page: 'Latest stable' points at v0.2.11 (EN/繁中, refs #535); dev stamp example rolls to 0.2.12-pr538.
+- Wrapper agent detection (refs #533): a known agent behind a wrapper process (shell/script/node/python) is identified from the pane's local process subtree (descendant + cmdline) and labelled for ask routing/master, the `@` picker, and the HANDOVER pill; settings `"knownAgents": ["my-agent"]` adds custom names. Plain shells and unknown children are never guessed (an agent name as a plain argument does not match); remote panes are not scanned. Docs EN/繁中 parity. UNVERIFIED: cross-machine process visibility, non-Linux cmdline (comm only), agent kinds beyond known/custom names.
 
 ## 0.2.11 — 2026-12-20
 

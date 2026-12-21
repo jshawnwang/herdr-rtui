@@ -692,7 +692,7 @@ COMMAND 未知鍵只給提示、不漏進 pane。COMMAND 裡 `:` 問 agent、
 開啟分組 picker（Files/Agents/Spaces/Panes/Machines，模糊搜尋、
 Tab/Enter/點擊 chip、Esc 取消、Up/Down 歷史、回到先前模式）。
 Ask 帶標籤送到 space master（選取的 agent，否則 space 內第一個
-agent）或挑選的 `@agent`；沒有 agent 或未知 `@` 不送任何東西。
+agent）或挑選的 `@agent`；沒有 agent 或未知 `@` 不送任何東西。Agent 偵測（refs #533）也會看 wrapper process 後面：pane 本機 process subtree 裡的已知 agent（descendant + cmdline，例如 shell/script/node/python 包住它）會以 label 識別，用於 ask 路由、`@` picker 與 HANDOVER pill；自訂名稱用 settings `"knownAgents": ["my-agent"]`。Plain shell 與未知 child 永遠不猜；remote pane 不掃描（pid 不是本機的）。
 File chip 只是路徑參照。Pill 永遠是
 `TYPE · <thing>`、`COMMAND · <thing>` 或 `HANDOVER · <agent>`。
 `prefix+o`（或 `/handover`、menu）切換 HANDOVER：每個 pane 一個
