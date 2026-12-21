@@ -35,7 +35,7 @@ description: GUI 很好，但我們是 CLI 派的。終端機優先，mod 驅動
 
 ## 版面 [已出貨]
 
-版面模型（[refs #497](https://github.com/jshawnwang/herdr-rtui/issues/497)）以小切片逐步落地。Slice 1–2 已出貨：space 身分、cd 跟隨、fish 標籤、摺疊、recent 排序、命名、bookmark dir。下面其餘部分在出貨前標記 [已選定 · 實作中]。
+版面模型（[refs #497](https://github.com/jshawnwang/herdr-rtui/issues/497)）以小切片逐步落地。Slice 1–2 已出貨：space 身分、cd 跟隨、fish 標籤、摺疊、穩定字母排序、命名、bookmark dir。下面其餘部分在出貨前標記 [已選定 · 實作中]。
 
 ```
 Pane  = 真實的東西。一個 terminal、一台 machine、
@@ -58,7 +58,7 @@ Main  = 單 pane layout，跟隨 sidebar 選擇，
 - **Space 的身分是 machine + exact dir。**[已出貨]不是 git root，不跨 machine 合併。`~/project` 和 `~/project/src` 是不同的 space。
 - **cd 會移動 pane** 到新的 space。算數的 cwd 是擁有 pane 的 root process；前景子程序自己內部的 `cd` 不會移動它。不需要任何 shell 設定。[已出貨] 在各 shell 與 remote machine 上驗證之前，標記為 [UNVERIFIED 未驗證]。
 - **Space 可摺疊。**[已出貨] 摺疊依 machine + dir 記住；摺疊的列仍顯示數量與最差狀態。[已出貨] 空的 space 是 bookmark dir：可自由加刪，刪 bookmark 永遠不殺 pane，開啟空 bookmark 會在該 dir 開一個 pane。
-- **Space 標籤保持短** [已出貨] — fish 風格 `~/p/h/src`，上層目錄縮寫、最後一層完整，hover 顯示完整路徑。同一台 machine 內 sidebar 依最近使用排序，只因 focus 改變，不因狀態改變。
+- **Space 標籤保持短** [已出貨] — fish 風格 `~/p/h/src`，上層目錄縮寫、最後一層完整，hover 顯示完整路徑。同一台 machine 內 sidebar 依 dir 穩定字母排序，不因 focus 或狀態改變。
 - **同一個 pane 可以出現在兩個 layout** [已選定 · 實作中]，但同一 layout 只出現一次。Layout 裡的 pane 可以混 machine。所有 tab 與 layout 都持久化；pane 不見了就留下誠實的 unavailable slot — 只能移除，永遠不默默替換、不自動重生。
 - **用 picker + drag 建 layout。**[已選定 · 實作中]拖 pane 進來：邊緣 = split、中央 = swap、拖到 tab = move，放開前有 ghost preview。Esc 取消。Move to other tab 只移動；第二個參照來自 pin 或加入既有 pane。
 - **關閉語意** [已選定 · 實作中]：關 tab 殺它未共享的 pane，與其他 layout 共享的 pane 存活。Pane 的 × 到處都殺；remove-from-layout 是另一個 menu 動作。滑鼠關閉只在多 pane 或 busy 的 kill 時警告；hotkey 關閉直接執行。滑鼠把關，hotkey 信任。

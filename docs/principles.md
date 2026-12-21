@@ -35,7 +35,7 @@ These are the design principles behind herdr-rtui. Match upstream at the boundar
 
 ## Layout [shipped]
 
-The layout model ([refs #497](https://github.com/jshawnwang/herdr-rtui/issues/497)) lands in small slices. Slices 1–2 are shipped: space identity, cd-follow, fish labels, fold, recent order, naming, bookmark dirs. The rest below is labelled [picked · in implementation] until it ships.
+The layout model ([refs #497](https://github.com/jshawnwang/herdr-rtui/issues/497)) lands in small slices. Slices 1–2 are shipped: space identity, cd-follow, fish labels, fold, stable alphabetical order, naming, bookmark dirs. The rest below is labelled [picked · in implementation] until it ships.
 
 ```
 Pane  = the real thing. One terminal, one machine,
@@ -58,7 +58,7 @@ Main  = single-pane layout, follows sidebar selection,
 - **Space identity is machine + exact dir.** [shipped] Not git root, not merged across machines. `~/project` and `~/project/src` are different spaces.
 - **cd moves the pane** to the new space. The cwd that counts is the root process that owns the pane; a foreground child's internal `cd` does not move it. No shell config is needed. [shipped] [UNVERIFIED] on every shell and remote machine until verified there.
 - **Spaces fold.** [shipped] Fold is remembered per machine + dir; a folded row still shows its count and worst status. [shipped] Empty spaces are bookmark dirs: add or remove freely, removing a bookmark never kills a pane, and opening an empty bookmark spawns a pane there.
-- **Space labels stay short** [shipped] — fish-style `~/p/h/src`, parents abbreviated, last dir full, hover shows the full path. Sidebar order inside a machine is recent first, changing on focus only, never on status change.
+- **Space labels stay short** [shipped] — fish-style `~/p/h/src`, parents abbreviated, last dir full, hover shows the full path. Sidebar order inside a machine is stable alphabetical by dir, never reordering on focus or status change.
 - **One pane may show in two layouts** [picked · in implementation], but once per layout. Panes in a layout may mix machines. All tabs and layouts persist; a gone pane leaves an honest unavailable slot — remove only, never silently replaced, no auto-respawn.
 - **Build a layout by picker + drag.** [picked · in implementation] Dragging a pane in: edge = split, centre = swap, tab = move, with a ghost preview before you release. Esc cancels. Move-to-other-tab moves only; a second reference comes from pinning or adding an existing pane.
 - **Close semantics** [picked · in implementation]: closing a tab kills its unshared panes, a pane shared with another layout survives. A pane's × kills it everywhere; remove-from-layout is a separate menu action. Mouse close warns only for a multi-pane or busy kill; hotkey close is direct. Mouse guards, hotkey trusts.
