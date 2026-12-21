@@ -269,10 +269,10 @@ pane = TYPE (plain typing unchanged to program), prefix/click outside
 = COMMAND, navigation/close COMMAND, spawn/picker TYPE, rename returns
 previous mode, unknown COMMAND key hints/no leak, pill always
 `TYPE · <thing>`/`COMMAND · <thing>`, `mode_type`/`mode_command`
-bindable, `"start_mode": "type"` escape hatch. COMMAND `? ask`
+bindable, `"start_mode": "type"` escape hatch. COMMAND `?ask`
 (@ grouped picker Files/Agents/Spaces/Panes/Machines, chips,
 labelled delivery to space master or @agent, unknown @ sends
-nothing, file path refs only; `:` free) and `/ commands`
+nothing, file path refs only; `:` free) and `/commands`
 agent-action picker (Agent handover first, rtui split/name/help,
 Up/Down wrap, Tab complete, Enter/click run, no underline),
 Esc cancel, history, return previous mode (refs #526).
