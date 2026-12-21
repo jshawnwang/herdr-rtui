@@ -520,15 +520,21 @@ rtui 擴充。
 （最內層優先），`.cursor_pointer()` pointer-over 時塗 host
 hover highlight（cells 無 OS cursor 形狀）。
 `herdr.worktree(action, params, {timeoutMs})` 是同形狀的
-worker worktree binding——只允許 `create` / `list` /
-`remove` / `collect`，repo 由 host 從選取終端機的 cwd
-衍生，路徑／branch 由驗證過的 job/worker slug 組成，位於
-settings `worktrees.directory`（否則
-`<rtui_home>/worktrees`）之下，有 per-action timeout 上限，
-移除需確認（預設 `ask`、dirty 需明確 force、刪 branch
-只用 `git branch -d`、prune 只做 dry-run），collect 只回
-有上限的摘要、永不回 patch 文字；demo/`--check`/
-`--snapshot` 時與 `hc` 一樣清楚拒絕。
+worktree binding——只允許 `create` / `list` / `remove` /
+`collect`，repo 由 host 從選取終端機的 cwd 衍生。
+Agent 建的 helper 用 `params.name`：路徑
+`<worktrees.directory>/<repo-slug>-<hash8>/agent/<name>`、
+branch `agent/<name>`、provenance marker 放在 gitdir
+（建立者決定壽命，refs #553；plain `git worktree add`
+= 不明來源、當人建、永遠不自動移除）。舊的 job/worker
+形式仍可用。COMMAND 裡 `/helper <name>` 會建立一個並
+spawn helper agent（master 的程式、標籤 `helper-<name>`、
+永遠不是 master）。移除有 guard：需確認（預設 `ask`）、
+dirty 或未 collect 的 commit 會留著並警告、直到 collect
+記錄 head、明確 force 可覆寫、刪 branch 只用
+`git branch -d`、prune 只做 dry-run；collect 只回有上限
+的摘要、永不回 patch 文字；demo/`--check`/`--snapshot`
+時與 `hc` 一樣清楚拒絕。
 `herdr.llmComplete(params, {timeoutMs})` 是 typed LLM
 binding：只允許已設定的 provider/model（herdr-cm config
 `~/.config/herdr-cm/config.toml`，強制 `models.allow`），
