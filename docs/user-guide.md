@@ -446,8 +446,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | Key / action | What it does |
 | --- | --- |
 | `i` / `Enter`, click pane | **TYPE** in the selected pane (COMMAND only): plain typing reaches the program unchanged. Start mode is COMMAND; first-run pill reads `COMMAND · i or click pane to type`. Prefix or click outside the pane returns to **COMMAND**; sidebar/picker/help/menu are COMMAND, each pane remembers its mode, navigation/close land COMMAND, spawn/picker landing in a pane lands TYPE, rename returns to the previous mode, unknown COMMAND keys hint and never leak. `mode_type`/`mode_command` are bindable; `"start_mode": "type"` is the pre-modal start escape hatch |
-| `?` / `/` (COMMAND) | `? ask` opens the ask line (`:` is free, hints `? ask`; TYPE `?`/`:` untouched, user keys.json binding wins), `/ commands` opens the agent-action commands picker (refs #526): Agent group first (`handover` real), rtui second (`split`/`name`/`help`), no `/space`, delegate/review omitted until real. Esc cancels (picker first), Up/Down picker selection (wrap; history when no picker), Tab completes/chips, Enter runs selected verb or chips `@`, click row runs/chips, wheel moves selection, fast-typed verb + Enter still works, returns to previous mode, pill `COMMAND · ask`/`COMMAND · commands`, no underline (colour/cursor only). Help home: `/help`, `prefix+?`, menu; plain `?` is ask not help. `@` picker groups Files/Agents/Spaces/Panes/Machines (fuzzy, max 8 rows, click works); chips show `label · agent · space` / `name · file · space` before Enter. `@file`, `@src/main.rs`, `@./`, `@../`, `@~/`, `@/abs`, `@.`/`@..`/`@~`, optional `:line`/`-end` range; path reference only, no content read/upload. Ask delivery is labelled `[ask · <space> · human] …` to the space master (selected agent pane, else first agent in the shown space — no registry in this slice) or a picked `@agent`; no agent, unknown, or ambiguous `@` sends nothing and says so. `/handover` toggles agent writer (same as `prefix+o`); unknown verb hints the list. HANDOVER (refs #525): `prefix+o`/`/handover`/menu toggles agent writer, pill `HANDOVER · <agent>`, per-pane remembered, human typing/paste/program-mouse held never injected, click inside watch-only, hand-back `prefix+o` TYPE; ask is not takeover. Deferred agent request/consent, secret auto hand-back, summary capture, cross-machine hc enforcement, lock |
-| `Tab` / `Shift-Tab` | Cycle focus in COMMAND; in TYPE, Tab/Shift-Tab/Up/Down go to the program; Smart Esc shell prompt Esc=COMMAND, program/full-screen/unknown Esc to program, pill shows rule. Start focus region is Pane when a terminal exists, Sidebar when none; start mode is COMMAND unless `start_mode: "type"` or `start_locked` |
+| `?` / `/` (COMMAND) | `? ask` opens the ask line (`:` is free, hints `? ask`; TYPE `?`/`:` untouched, user keys.json binding wins), `/ commands` opens the agent-action commands picker (refs #526): Agent group first (`handover` real), rtui second (`split`/`name`/`help`), no `/space`, delegate/review omitted until real. Esc cancels (picker first), Up/Down picker selection (wrap; history when no picker), Tab completes/chips, Enter runs selected verb or chips `@`, click row runs/chips, wheel moves selection, fast-typed verb + Enter still works, returns to previous mode, pill `COMMAND · ask`/`COMMAND · commands`, no underline (colour/cursor only). Help home: `/help`, `prefix+?`, menu; plain `?` is ask not help. `@` picker groups Files/Agents/Spaces/Panes/Machines (fuzzy, max 8 rows, click works); chips show `label · agent · space` / `name · file · space` before Enter. `@file`, `@src/main.rs`, `@./`, `@../`, `@~/`, `@/abs`, `@.`/`@..`/`@~`, optional `:line`/`-end` range; path reference only, no content read/upload. Ask delivery is labelled `[ask · <space> · human] …` to the space master (selected agent pane, else first agent in the shown space — no registry in this slice) or a picked `@agent`; no agent, unknown, or ambiguous `@` sends nothing and says so. Agent detection (refs #533): known agent in title/foreground or behind a wrapper in the local process subtree; `knownAgents` custom names; plain/unknown never guessed, remote not scanned. `/handover` toggles agent writer (same as `prefix+o`); unknown verb hints the list. HANDOVER (refs #525): `prefix+o`/`/handover`/menu toggles agent writer, pill `HANDOVER · <agent>`, per-pane remembered, human typing/paste/program-mouse held never injected, click inside watch-only, hand-back `prefix+o` TYPE; ask is not takeover. Deferred agent request/consent, secret auto hand-back, summary capture, cross-machine hc enforcement, lock || `Tab` / `Shift-Tab` | Cycle focus in COMMAND; in TYPE, Tab/Shift-Tab/Up/Down go to the program; Smart Esc shell prompt Esc=COMMAND, program/full-screen/unknown Esc to program, pill shows rule. Start focus region is Pane when a terminal exists, Sidebar when none; start mode is COMMAND unless `start_mode: "type"` or `start_locked` |
 | `prefix+Tab` / `prefix+Shift+Tab`, `prefix+h/j/k/l`, `prefix+Esc`, `prefix+Enter` | Prefix enters COMMAND first: cycle focus, spatial focus, unfocus (COMMAND), TYPE in pane. Precedence: user keys.json > core > mod |
 | `prefix+r` / `prefix+Ctrl+r` | Refresh now (any focus) / force full redraw |
 | `prefix+z` | Zoom focused surface full-screen (toggle; terminal zoom shows only the focused terminal, not both split panes); tab/space switch exits; `prefix+Tab`/plain Tab (COMMAND) and `prefix+Esc`/Esc (from Mod) exit zoom instead of focusing an invisible pane, while `prefix+hjkl` switches the zoomed split pane in place (stays zoomed) |
@@ -1055,6 +1054,7 @@ Host modules:
   `gitDiff(path?)`, `hc(args[])` / `hc(method, params, {timeoutMs})`,
   `worktree(action, params, {timeoutMs})`,
   `llmComplete(params, {timeoutMs})`,
+  `bundle(action, params, {timeoutMs})` (rtui-only, below),
   `exec(command, args?, {cwd?, on?, timeout?})`,
   `notify({title, body})`, `setBadge(text)`,
   `xWindowCapture({windowId})` / `xWindowStop()` (rtui-only, below),
@@ -1185,7 +1185,61 @@ Host modules:
   JSON. Demo/`--check`/`--snapshot`, missing config, and
   unset key env reject clearly; nothing is faked (`mock`
   only when explicitly configured). Non-streaming; timeout
-  caps at 300 s (streaming is #222). Git runs hardened (driver overrides,
+  caps at 300 s (streaming is #222). `bundle(action, params,
+  {timeoutMs})` is the typed bundle self-upgrade binding
+  (refs #537, rtui extension — upstream has no equivalent,
+  so mods using it do not run unmodified upstream): a
+  trusted mod upgrades a local bundle directory with no
+  external runtime and no `curl`/`tar`/`sha256sum`
+  programs. Actions: `fetch` (`{root, url, dest, sha256?,
+  maxBytes?, timeoutMs?}` → `{path, bytes, sha256, cached}`;
+  https only, http only on loopback 127.0.0.1/localhost/
+  [::1] for tests/local mirror, redirects re-validated so
+  https never downgrades off loopback, proxy env honoured
+  (`HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY`, loopback
+  bypass, unparsable proxy named), size cap default
+  256 MiB / hard 1 GiB, streamed to `dest.part` and
+  atomically renamed only after the sha256 matches, an
+  on-disk dest that already matches returns `cached:true`
+  with no download), `sha256` (`{root, path}`), `extract`
+  (`{root, archive, dest, maxBytes?, maxFiles?}` →
+  `{files, bytes, top}`; `tar.gz` only, absolute/`..`/
+  symlink/hardlink/device/fifo entries refuse by name,
+  setuid bits stripped, exec bits kept, caps default
+  1 GiB / 20000 files), `read` (UTF-8, default cap 1 MiB,
+  hard 8 MiB), `write` (atomic tmp+rename, 1 MiB cap,
+  optional `mode`), `stat` (`{exists, kind, bytes}`, `"."`
+  allowed, missing root stats as missing), `list` (sorted,
+  ≤1000), `mkdir`, `copy` (`{from, to, exclude?}` top-level
+  exclude names, symlinks refuse, dest must not exist),
+  `rename` (dest must not exist), `remove` (recursive,
+  refuses the root itself), `flip` (`{staging, current,
+  previous}` → `{hadCurrent}`; staging validated before
+  anything moves, old current becomes previous, failure
+  restores), `swap` (`{a, b}` rollback), `chmod`
+  (`{path, mode}`, unix). Every params object carries an
+  absolute bundle `root` (created for write-ish actions,
+  never the filesystem root); all other paths are relative
+  and jailed to it — absolute, `..`, and symlink-ancestor
+  escapes refuse. Unknown actions/params reject, every
+  failure is named `herdr.bundle: <action>: ...`, ops
+  serialise process-wide, fetch timeout defaults 300 s and
+  clamps at 600 s, and demo/`--check`/`--snapshot` reject
+  without touching network or disk. There is still no
+  generic fetch/fs: components and layout come from the
+  mod's own config, nothing is hardcoded host-side.
+  Headless CLI mods: `herdr-rtui --run-mod <path> -- <args>`
+  (refs #537, rtui extension) loads an ES module with
+  relative imports, no TTY/hc/demo, and calls
+  `globalThis.herdrCliMain(args)`; it may return
+  `{code, output}`, a string, a number, or a Promise of
+  those. `herdr.bundle` + `herdr.exec` are live;
+  `herdr.hc`/`worktree`/`llmComplete` reject named
+  `headless --run-mod: herdr.<op> unavailable`. Output
+  prints to stdout, exit code is the returned code
+  (throw = 1, missing `herdrCliMain` = 2, 30 min cap).
+  The mod still needs a default export (a plain string
+  tree is enough). Git runs hardened (driver overrides,
   hooks/fsmonitor neutralised), so checkout smudge filters
   do not run in worker worktrees. `notify()`
   queues without a click gesture (async completions can
