@@ -40,7 +40,9 @@ The layout model ([refs #497](https://github.com/jshawnwang/herdr-rtui/issues/49
 ```
 Pane  = the real thing. One terminal, one machine,
         root-process cwd.
-Space = machine + exact dir. Derived, not a container.
+Space = machine + repo (exact dir outside git).
+        Derived, not a container; worktrees are
+        `↳ branch` groups inside the repo space.
 Tab   = a view. 1 pane = pin, many panes = layout,
         stack = a kind of layout (tab mode toggle).
 Main  = single-pane layout, follows sidebar selection,
@@ -55,7 +57,7 @@ Main  = single-pane layout, follows sidebar selection,
 
 > Kitty picture in a pane, same dev build in the Rio fork, real herdr-core. Status bar cropped.
 
-- **Space identity is machine + exact dir.** [shipped] Not git root, not merged across machines. `~/project` and `~/project/src` are different spaces.
+- **Space identity is machine + repo.** [picked · in implementation, refs #553] Inside a git repository the space is the repo (git common dir): every worktree and subdir is one space, worktrees are `↳ branch` groups inside it (ascii `>`), panes shifted one level under their group. A second clone is a different space, a submodule is its own, and outside git the space stays machine + exact dir (refs #497). Not merged across machines; remote or unknown git state falls back to exact dir, never guessed. One master per repo space, helpers per worktree; creator decides lifetime — human-made worktrees stay, agent-made are helper sandboxes (collect, remove if clean, keep + warn if dirty/unpushed), unknown provenance is treated human-made and never auto-deleted.
 - **cd moves the pane** to the new space. The cwd that counts is the root process that owns the pane; a foreground child's internal `cd` does not move it. No shell config is needed. [shipped] [UNVERIFIED] on every shell and remote machine until verified there.
 - **Spaces fold.** [shipped] Fold is remembered per machine + dir; a folded row still shows its count and worst status. [shipped] Empty spaces are bookmark dirs: add or remove freely, removing a bookmark never kills a pane, and opening an empty bookmark spawns a pane there.
 - **Space labels stay short** [shipped] — fish-style `~/p/h/src`, parents abbreviated, last dir full, hover shows the full path. Sidebar order inside a machine is stable alphabetical by dir, never reordering on focus or status change.
