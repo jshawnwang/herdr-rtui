@@ -2181,12 +2181,20 @@ fn command_picker_entries(query: &str) -> Vec<AskChip> {
             })
         })
         .collect();
-    // Group order wins over score: Agent first, then
-    // rtui; inside a group best fuzzy, then table order.
+    // Exact typed verb wins (refs #553: `/help` must not
+    // run `/helper`); otherwise group order wins over
+    // score: Agent first, then rtui; inside a group best
+    // fuzzy, then table order.
+    let exact = query.trim().split_whitespace().next().unwrap_or("");
     scored.sort_by(|a, b| {
+        let ea = usize::from(a.2.token.trim_start_matches('/') != exact);
+        let eb = usize::from(b.2.token.trim_start_matches('/') != exact);
         let ga = usize::from(a.2.kind == AskChipKind::VerbRtui);
         let gb = usize::from(b.2.kind == AskChipKind::VerbRtui);
-        ga.cmp(&gb).then(b.1.cmp(&a.1)).then(a.0.cmp(&b.0))
+        ea.cmp(&eb)
+            .then(ga.cmp(&gb))
+            .then(b.1.cmp(&a.1))
+            .then(a.0.cmp(&b.0))
     });
     scored.into_iter().take(8).map(|(_, _, c)| c).collect()
 }
@@ -29901,6 +29909,7 @@ mod tests {
             .all(|c| c.kind == AskChipKind::VerbRtui));
         assert_eq!(command_picker_entries("han")[0].token, "/handover");
         assert_eq!(command_picker_entries("hel")[0].token, "/helper");
+        assert_eq!(command_picker_entries("help")[0].token, "/help");
         assert!(command_picker_entries("space").is_empty());
         assert!(command_picker_entries("delegate").is_empty());
         assert!(verbs.len() <= 8);
