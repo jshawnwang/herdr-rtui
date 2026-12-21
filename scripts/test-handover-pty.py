@@ -124,7 +124,7 @@ check("typing held hint", "typing held" in joined or "watch only" in joined, joi
 check("held typing not executed", "zzz525" not in joined, joined[-300:])
 click_frames = run_tui([b"\x02o", click_in, b"echo click-held525\r", 1.0])
 check("click watch-only stays HANDOVER", "HANDOVER" in "".join(click_frames) and "click-held525" not in "".join(click_frames), "".join(click_frames)[-260:])
-ask_frames = run_tui([b"\x02o", b":@cl", b"\t", b"hello-handover525\r", 1.5])
+ask_frames = run_tui([b"\x02o", b"?@cl", b"\t", b"hello-handover525\r", 1.5])
 check("ask unchanged reaches pane", "hello-handover525" in "".join(ask_frames) and "HANDOVER" in "".join(ask_frames), "".join(ask_frames)[-300:])
 check("hand-back TYPE typing works", "human writer" in joined and "TYPE" in joined, joined[-600:])
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real-hc PTY evidence for : ask / / command @ picker (#526).
+"""Real-hc PTY evidence for ? ask / / commands picker (#526).
 
 Usage:
   python3 scripts/test-ask-command-pty.py <rtui-bin> <hc-bin>
@@ -41,6 +41,7 @@ ENV = {
     "SHELL": "/bin/sh",
 }
 FAIL = []
+RAW = []
 
 
 def check(name, ok, detail=""):
@@ -85,6 +86,7 @@ def run_tui(sends, cols=100, settle=0.9):
         drain(0.2)
     drain(0.8)
     frames = [strip(out)]
+    RAW.append(out)
     out = b""
     for data in sends:
         if isinstance(data, (int, float)):
@@ -93,6 +95,7 @@ def run_tui(sends, cols=100, settle=0.9):
             os.write(master, data)
             drain(settle)
         frames.append(strip(out))
+        RAW.append(out)
         out = b""
     if proc.poll() is None:
         os.write(master, b"\x02q")
@@ -110,52 +113,114 @@ for name in ("claude", "shell"):
     check(f"seed {name}", r.returncode == 0, r.stderr.strip())
 time.sleep(1.5)
 
-# Picker + pill readable at 60/80/100.
+# Picker + pill readable at 60/80/100; no underline attr.
 for cols in (60, 80, 100):
-    frames = run_tui([b":@cl", 0.6], cols=cols)
+    RAW.clear()
+    frames = run_tui([b"?@cl", 0.6], cols=cols)
     joined = "".join(frames)
     check(f"ask picker {cols} cols",
           "COMMAND" in joined and "ask" in joined and "@claude" in joined,
           joined[-260:])
+    check(f"no underline {cols} cols",
+          b"\x1b[4m" not in b"".join(RAW) and b";4m" not in b"".join(RAW))
 
-# Chip via Tab, ask reaches agent pane labelled.
-frames = run_tui([b":@cl", b"\t", b"hello-ask526\r", 1.5])
+# Chip via Tab, ask reaches agent pane labelled (?@agent direct).
+frames = run_tui([b"?@cl", b"\t", b"hello-ask526\r", 1.5])
 joined = "".join(frames)
 check("chip identity shown", "agent" in joined, joined[-300:])
 check("ask labelled reaches pane",
       "ask" in joined and "hello-ask526" in joined, joined[-300:])
 
-# Default master ask (no @): first/selected agent.
-frames = run_tui([b":master-ask526\r", 1.5])
+# Default master ask (no @).
+frames = run_tui([b"?master-ask526\r", 1.5])
+check("master ask reaches pane", "master-ask526" in "".join(frames))
+
+# : is free, hint teaches ? ask (no ask line opens).
+frames = run_tui([b":", 0.6])
 joined = "".join(frames)
-check("master ask reaches pane", "master-ask526" in joined, joined[-300:])
+check(": free hint ? ask", "is free" in joined and "? ask" in joined,
+      joined[-300:])
 
 # Unknown @ errors, nothing sent, Esc cancels.
-frames = run_tui([b":@nope-xyz hi\r", b"\x1b"])
+frames = run_tui([b"?@nope-xyz hi\r", b"\x1b"])
 joined = "".join(frames)
 check("unknown @ errors", "unknown" in joined and "nope" in joined, joined[-300:])
 
-# Esc cancels with no leak to shell.
-frames = run_tui([b":echo leaked526", b"\x1b", 0.6])
+# Esc cancels with no leak; @file:120 token stays valid shape.
+frames = run_tui([b"?echo leaked526", b"\x1b", 0.6])
 check("esc cancel no leak", "leaked526" not in frames[-1], frames[-1][-220:])
+frames = run_tui([b"?@main.rs:120 check\r", 1.5])
+check("@file:120 ask sent", "main.rs:120" in "".join(frames))
 
-# /help verb runs, Esc closes help.
+# TYPE ? and : untouched reach the program.
+frames = run_tui([b"i", b"echo type-q526?:ok\r", 1.2])
+check("TYPE ?/: untouched", "type-q526?:ok" in "".join(frames))
+
+# / picker: Agent group first (handover), rtui second, max rows.
+for cols in (60, 80, 100):
+    frames = run_tui([b"/", 0.6], cols=cols)
+    joined = "".join(frames)
+    check(f"/ picker groups {cols} cols",
+          "Agent" in joined and "/handover" in joined
+          and "rtui" in joined and "/split" in joined
+          and "/help" in joined and "commands" in joined,
+          joined[-320:])
+
+# Up/Down selection moves (wrap) + Enter runs selected:
+# Down x3 from handover -> help; Enter opens help.
+frames = run_tui([b"/", b"\x1b[B", b"\x1b[B", b"\x1b[B", b"\r", 0.8])
+joined = "".join(frames)
+check("/ Down selection + Enter runs help",
+      "> /help" in joined and "keyboard shortcuts" in joined, joined[-320:])
+# Up wraps from handover -> help; Enter runs it.
+frames = run_tui([b"/", b"\x1b[A", b"\r", 0.8])
+joined = "".join(frames)
+check("/ Up wrap + Enter runs help",
+      "> /help" in joined and "keyboard shortcuts" in joined, joined[-320:])
+# @ picker Up/Down selection moves too.
+frames = run_tui([b"?@", b"\x1b[B", 0.6])
+joined = "".join(frames)
+check("@ Down selection moves", "> @" in joined, joined[-320:])
+
+# Fuzzy filter + Tab completes selected verb, Enter runs it.
+frames = run_tui([b"/han", b"\t", b"\r", 0.8])
+joined = "".join(frames)
+check("/ filter Tab complete + Enter handover",
+      "HANDOVER" in joined, joined[-320:])
+# Hand back via typed /handover (fast type still works).
+frames = run_tui([b"/handover\r", 0.8])
+check("/handover typed hand-back", "TYPE" in "".join(frames))
+
+# Click / picker help row runs it (100x30 geometry:
+# overlay x14 y20, help row y27 0-based -> SGR 21;28).
+frames = run_tui([b"/", b"\x1b[<0;21;28M\x1b[<0;21;28m", 0.8])
+check("/ click row runs help", "keyboard shortcuts" in "".join(frames),
+      "".join(frames)[-320:])
+# Wheel moves / selection.
+frames = run_tui([b"/", b"\x1b[<65;20;24M", 0.6])
+check("/ wheel selection", "> /split" in "".join(frames),
+      "".join(frames)[-320:])
+
+# /help typed + prefix+? help; plain ? is ask not help.
 frames = run_tui([b"/help\r", 0.8, b"\x1b"])
 joined = "".join(frames)
-check("/help verb", "ask" in joined and "command" in joined, joined[-300:])
+check("/help verb", "? ask" in joined and "/ commands" in joined, joined[-300:])
+frames = run_tui([b"\x02?", 0.8, b"\x1b"])
+check("prefix+? help", "keyboard shortcuts" in "".join(frames))
 
-# Unknown verb hints.
-frames = run_tui([b"/bogus\r", b"\x1b"])
-joined = "".join(frames)
-check("unknown verb hints", "unknown verb" in joined, joined[-300:])
+# Unknown verb hints; /space does not exist.
+frames = run_tui([b"/bogus\r", b"\x1b\x1b"])
+check("unknown verb hints", "unknown verb" in "".join(frames))
+frames = run_tui([b"/space\r", 0.6, b"\x1b\x1b"])
+check("no /space", "unknown verb /space" in "".join(frames),
+      "".join(frames)[-300:])
 
-# /split verb spawns (lands TYPE, typing reaches shell).
+# /split typed spawns (lands TYPE, typing reaches shell).
 frames = run_tui([b"/split\r", 1.8, b"echo split526-ok\r", 1.2])
-joined = "".join(frames)
-check("/split verb", "split526-ok" in joined, joined[-300:])
+check("/split verb", "split526-ok" in "".join(frames))
 
-# File chip: @main picker shows file identity.
-frames = run_tui([b":@main", 0.6, b"\x1b\x1b"])
+# File chip picker.
+frames = run_tui([b"?@main", 0.6, b"\x1b\x1b"])
 joined = "".join(frames)
 check("file picker", "@main.rs" in joined and "file" in joined, joined[-300:])
 

@@ -269,13 +269,16 @@ pane = TYPE (plain typing unchanged to program), prefix/click outside
 = COMMAND, navigation/close COMMAND, spawn/picker TYPE, rename returns
 previous mode, unknown COMMAND key hints/no leak, pill always
 `TYPE · <thing>`/`COMMAND · <thing>`, `mode_type`/`mode_command`
-bindable, `"start_mode": "type"` escape hatch. COMMAND `: ask`
+bindable, `"start_mode": "type"` escape hatch. COMMAND `? ask`
 (@ grouped picker Files/Agents/Spaces/Panes/Machines, chips,
 labelled delivery to space master or @agent, unknown @ sends
-nothing, file path refs only) and `/ command`
-(split/name/help/handover), Esc cancel, history, return
+nothing, file path refs only; `:` free) and `/ commands`
+agent-action picker (Agent handover first, rtui split/name/help,
+Up/Down wrap, Tab complete, Enter/click run, no underline),
+Esc cancel, history, return previous mode (refs #526).
+Help: /help, prefix+?, menu. `j`/`k`/arrows select
+in COMMAND, `prefix+Esc` unfocus COMMAND (Smart Esc: TYPE shell prompt Esc=COMMAND, program/full-screen/unknown Esc to program, pill shows rule, `smart_esc` bindable; HANDOVER `prefix+o` agent writer pill, typing held/watch-only, hand-back TYPE, `handover` bindable; agent behind wrapper detected via local descendant+cmdline, `knownAgents` custom, plain/unknown never guessed, remote not scanned), `prefix+m` mod picker (bundled+installed, filter, Enter opens docked by place/size, None/re-select closes, Shift+S set default), `prefix+L` (`prefix+shift+l`) cycle layout (bundled presets + rtui-home layouts, referenced mod docked by place — presets place:main fill main; session-only; `prefix+l` focus-right, plain Ctrl+L is the program's), `r` refresh, `Ctrl+B q` (`prefix+q`) quits; plain `q` does not.No raw keystrokes; no attach/VT streaming yet. Live sidebar updates
 previous mode (refs #526). `j`/`k`/arrows select
-in COMMAND, `prefix+Esc` unfocus COMMAND (Smart Esc: TYPE shell prompt Esc=COMMAND, program/full-screen/unknown Esc to program, pill shows rule, `smart_esc` bindable; HANDOVER `prefix+o` agent writer pill, typing held/watch-only, hand-back TYPE, `handover` bindable; agent behind wrapper detected via local descendant+cmdline, settings `knownAgents` custom names, plain shell/unknown never guessed, remote not scanned), `prefix+m` mod picker (bundled+installed, filter, Enter opens docked by place/size, None/re-select closes, Shift+S set default), `prefix+L` (`prefix+shift+l`) cycle layout (bundled presets + rtui-home layouts, referenced mod docked by place — presets place:main fill main; session-only; `prefix+l` focus-right, plain Ctrl+L is the program's), `r` refresh, `Ctrl+B q` (`prefix+q`) quits; plain `q` does not.
 No raw keystrokes; no attach/VT streaming yet. Live sidebar updates
 via `events.subscribe` when connected; demo never subscribes.
 

@@ -137,38 +137,38 @@ for name, argv in seeds:
 time.sleep(2)
 
 # Picker identifies wrapper agent by label, not pane title.
-frames = run_tui([b":@cl", 0.8, b"\t", 0.8, b"\x1b"])
+frames = run_tui([b"?@cl", 0.8, b"\t", 0.8, b"\x1b"])
 joined = "".join(frames)
 check("wrapper agent in @ picker",
       "wrapped" in joined and "agent" in joined, joined[-600:])
 
 # Custom knownAgents child identified.
-frames = run_tui([b":@myh", 0.8, b"\t", 0.8, b"\x1b"])
+frames = run_tui([b"?@myh", 0.8, b"\t", 0.8, b"\x1b"])
 joined = "".join(frames)
 check("custom knownAgents in @ picker",
       "custompane" in joined and "agent" in joined, joined[-300:])
 
 # Unknown child is a pane, never an agent.
-frames = run_tui([b":@unknownpane hi533\r", 0.8, b"\x1b"])
+frames = run_tui([b"?@unknownpane hi533\r", 0.8, b"\x1b"])
 joined = "".join(frames)
 check("unknown child not agent",
       "unknown" in joined and "GOT-" not in joined, joined[-300:])
 
 # Plain shell is a pane, never an agent.
-frames = run_tui([b":@plainpane hi533\r", 0.8, b"\x1b"])
+frames = run_tui([b"?@plainpane hi533\r", 0.8, b"\x1b"])
 joined = "".join(frames)
 check("plain shell not agent",
       "unknown" in joined and "GOT-" not in joined, joined[-300:])
 
 # Master ask (current `:` sigil) routes labelled to the
 # wrapper agent child, which echoes it back.
-frames = run_tui([b":hello-wrapper533\r", 2.0])
+frames = run_tui([b"?hello-wrapper533\r", 2.0])
 joined = "".join(frames)
 check("master ask reaches wrapper agent",
       "GOT-" in joined and "hello-wrapper533" in joined, joined[-600:])
 
 # Direct @claude ask routes to the wrapped pane.
-frames = run_tui([b":@claude direct533\r", 2.0])
+frames = run_tui([b"?@claude direct533\r", 2.0])
 joined = "".join(frames)
 check("direct @claude ask reaches wrapper agent",
       "GOT-" in joined and "direct533" in joined, joined[-600:])
