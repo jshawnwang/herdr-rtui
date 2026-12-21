@@ -47,6 +47,9 @@
 
 mod attach;
 mod config;
+// Repo-space recognition (refs #553): git common-dir
+// identity + worktree group labels, cached per cwd.
+mod git_space;
 // Pane kitty graphics (refs #456): placeholder renderer.
 mod graphics;
 // Mod svg()/image() rasterize + upload (refs #465).
@@ -1595,22 +1598,68 @@ fn ask_agent_identity(snap: &hc::Snapshot, t: &hc::Entry) -> String {
     )
 }
 
-/// Space master for this slice: the selected pane if it
-/// is an agent in the shown space, else the first agent
-/// pane in the shown space (snapshot order). None = no
-/// agent there; the ask is refused, never broadcast.
+/// Space master for this slice: one master per repo
+/// space (refs #553) — an agent in the main worktree
+/// group wins (selected first, then snapshot order);
+/// only when no main-group agent exists does another
+/// worktree's agent answer, so a helper never silently
+/// becomes master while a master is present. An agent in
+/// an agent-made worktree (provenance marker, refs #553)
+/// is a helper and is never master candidacy: if only
+/// helpers exist, there is no master and the ask is
+/// refused honestly. Non-repo space: selected agent, else
+/// first agent. None = no agent there; the ask is
+/// refused, never broadcast.
 fn ask_master<'a>(
     app: &App,
     snap: &'a hc::Snapshot,
 ) -> Option<&'a hc::Entry> {
     let shown = app.shown_space(snap)?;
     let in_space = |t: &hc::Entry| terminal_space_id(snap, t) == shown;
+    let in_main_group = |t: &hc::Entry| {
+        terminal_git(snap, t).is_some_and(|git| git.main_worktree)
+    };
+    if shown.repo.is_some() {
+        let is_helper = |t: &hc::Entry| {
+            terminal_git(snap, t).is_some_and(|git| git.agent_made)
+        };
+        if let Some(t) = snap.terminals.get(app.selected) {
+            if in_space(t) && ask_is_agent(t) && in_main_group(t) {
+                return Some(t);
+            }
+        }
+        if let Some(t) = snap
+            .terminals
+            .iter()
+            .find(|t| in_space(t) && ask_is_agent(t) && in_main_group(t))
+        {
+            return Some(t);
+        }
+        // No main-group master: a human/unknown worktree
+        // agent may answer, an agent-made helper never does.
+        if let Some(t) = snap.terminals.get(app.selected) {
+            if in_space(t) && ask_is_agent(t) && !is_helper(t) {
+                return Some(t);
+            }
+        }
+        return snap
+            .terminals
+            .iter()
+            .find(|t| in_space(t) && ask_is_agent(t) && !is_helper(t));
+    }
     if let Some(t) = snap.terminals.get(app.selected) {
         if in_space(t) && ask_is_agent(t) {
             return Some(t);
         }
     }
     snap.terminals.iter().find(|t| in_space(t) && ask_is_agent(t))
+}
+
+/// Origin group label for ask identity (refs #553):
+/// the worktree branch group the source pane sits in,
+/// when it is in a repo space.
+fn ask_origin_group(snap: &hc::Snapshot, t: &hc::Entry) -> Option<String> {
+    terminal_git(snap, t).map(|git| git.group_label)
 }
 
 /// Pane display name for identity text (refs #551):
@@ -1706,8 +1755,13 @@ fn ask_overlay_title(
     cfg: &config::Config,
     width: usize,
 ) -> String {
+    // Origin identity includes its worktree group when
+    // in a repo space (refs #553): `shell12/fix-x`.
     let source = ask_source(line, snap)
-        .map(pane_display_name)
+        .map(|t| match ask_origin_group(snap, t) {
+            Some(group) => format!("{}/{group}", pane_display_name(t)),
+            None => pane_display_name(t),
+        })
         .unwrap_or_else(|| "pane".into());
     let Some(target) = ask_target(app, snap, line) else {
         return format!(
@@ -1751,17 +1805,24 @@ fn ask_overlay_title(
 /// only, e.g. `[ask · shell12·t4 · ~/proj · human]
 /// <question>` — the receiving agent is the dest and
 /// is answering, so no `→ target` in the delivered
-/// text. Dest stays in the overlay + sent toast.
+/// text. Dest stays in the overlay + sent toast. When
+/// the origin is in a worktree, the space segment gains
+/// its branch group (refs #553): `~/proj/fix-x`.
 fn ask_delivered_text(
+    snap: &hc::Snapshot,
     source: Option<&hc::Entry>,
     space_label: &str,
     question: &str,
 ) -> String {
-    let source = source
+    let source_id = source
         .map(pane_identity)
         .unwrap_or_else(|| "pane".into());
+    let space_label = match source.and_then(|t| ask_origin_group(snap, t)) {
+        Some(group) => format!("{space_label}/{group}"),
+        None => space_label.to_string(),
+    };
     format!(
-        "[ask \u{b7} {source} \u{b7} {space_label} \u{b7} human] {question}"
+        "[ask \u{b7} {source_id} \u{b7} {space_label} \u{b7} human] {question}"
     )
 }
 
@@ -2189,6 +2250,7 @@ fn ask_resolve_token(
 /// rather than faked.
 const ASK_VERBS: &[(&str, AskChipKind, &str)] = &[
     ("handover", AskChipKind::VerbAgent, "HANDOVER toggle agent writer (prefix+o)"),
+    ("helper", AskChipKind::VerbAgent, "spawn helper agent in agent worktree (/helper <name>)"),
     ("split", AskChipKind::VerbRtui, "split pane beside (lands TYPE)"),
     ("name", AskChipKind::VerbRtui, "name focused thing"),
     ("help", AskChipKind::VerbRtui, "keyboard help (/help, prefix+?, menu)"),
@@ -2215,12 +2277,20 @@ fn command_picker_entries(query: &str) -> Vec<AskChip> {
             })
         })
         .collect();
-    // Group order wins over score: Agent first, then
-    // rtui; inside a group best fuzzy, then table order.
+    // Exact typed verb wins (refs #553: `/help` must not
+    // run `/helper`); otherwise group order wins over
+    // score: Agent first, then rtui; inside a group best
+    // fuzzy, then table order.
+    let exact = query.trim().split_whitespace().next().unwrap_or("");
     scored.sort_by(|a, b| {
+        let ea = usize::from(a.2.token.trim_start_matches('/') != exact);
+        let eb = usize::from(b.2.token.trim_start_matches('/') != exact);
         let ga = usize::from(a.2.kind == AskChipKind::VerbRtui);
         let gb = usize::from(b.2.kind == AskChipKind::VerbRtui);
-        ga.cmp(&gb).then(b.1.cmp(&a.1)).then(a.0.cmp(&b.0))
+        ea.cmp(&eb)
+            .then(ga.cmp(&gb))
+            .then(b.1.cmp(&a.1))
+            .then(a.0.cmp(&b.0))
     });
     scored.into_iter().take(8).map(|(_, _, c)| c).collect()
 }
@@ -3170,12 +3240,17 @@ struct App {
     /// `sync_active_space` (refs #402): a selection
     /// change moves the shown space with it.
     seen_selected: Option<String>,
+    seen_selected_space: Option<SpaceId>,
     /// Folded sidebar spaces (refs #311/#349): terminal
     /// rows hidden, count + worst status stay on the
     /// space row. Dir spaces (refs #497) are remembered
     /// per machine+dir in settings `folded_spaces`;
     /// legacy no-dir spaces fold session-only.
     folded_spaces: std::collections::BTreeSet<SpaceId>,
+    /// Folded worktree groups (refs #553): (repo space,
+    /// worktree root) — pane rows hidden, count + `◆n`
+    /// stay on the `↳` row. Session-only.
+    folded_groups: std::collections::BTreeSet<(SpaceId, String)>,
     /// Saved folds loaded from cfg once (startup), so a
     /// config reload never resurrects a fold the user
     /// just opened.
@@ -3193,6 +3268,10 @@ struct App {
     /// Empty bookmark clicked/Entered: main loop spawns
     /// a pane there (sidebar_click cannot spawn).
     bookmark_spawn: Option<SpaceId>,
+    /// `/helper <name>` (refs #553): main loop creates the
+    /// agent-made worktree and spawns the helper pane
+    /// (name, agent program, repo workdir).
+    helper_spawn: Option<(String, String, PathBuf)>,
     /// Mouse close warning (refs #497): tab idx, dies,
     /// survives. Cancel is default (Enter/Esc).
     close_warn: Option<(usize, Vec<String>, Vec<String>)>,
@@ -3366,11 +3445,14 @@ impl Default for App {
             folded_machines: Default::default(),
             active_space: None,
             seen_selected: None,
+            seen_selected_space: None,
             folded_spaces: Default::default(),
+            folded_groups: Default::default(),
             folded_loaded: false,
             space_names: Default::default(),
             bookmarks: Default::default(),
             bookmark_spawn: None,
+            helper_spawn: None,
             close_warn: None,
             picker_new_pane: false,
             drag_pane: None,
@@ -3788,8 +3870,10 @@ impl App {
         if !self.bookmarks.is_empty() {
             let nodes = machine_nodes(snap);
             for (machine, dir) in &self.bookmarks {
-                let home = (machine == "local").then(local_home).flatten();
-                let id = SpaceId::dir(machine, dir, &fish_label(dir, home));
+                // A bookmarked dir inside a repo is the repo
+                // space (refs #553): it matches the derived
+                // repo row instead of adding a second row.
+                let id = dir_space_id(machine, dir);
                 let unavailable = if machine == "local" {
                     !std::path::Path::new(dir).is_dir()
                 } else {
@@ -3808,6 +3892,7 @@ impl App {
                         status: None,
                         bookmark: true,
                         unavailable,
+                        groups: Vec::new(),
                     }),
                 }
             }
@@ -3834,10 +3919,11 @@ impl App {
             }
         }
         // Stable alphabetical order inside a machine
-        // (refs #548, supersedes recent-first): by exact
-        // dir (legacy: label), case-insensitive; focus
-        // and status never reorder. Machine rank = first
-        // appearance. Bookmarks sort in the same order.
+        // (refs #548/#553, supersedes recent-first):
+        // alphabetical by repo/space name, then identity,
+        // case-insensitive; focus and status never reorder.
+        // Machine rank = first appearance. Bookmarks sort
+        // in the same order.
         {
             let mut rank: std::collections::BTreeMap<String, usize> =
                 Default::default();
@@ -3847,9 +3933,14 @@ impl App {
             }
             spaces.sort_by(|a, b| {
                 rank[&a.id.machine].cmp(&rank[&b.id.machine]).then_with(|| {
-                    let ka = a.id.dir.as_deref().unwrap_or(&a.name).to_lowercase();
-                    let kb = b.id.dir.as_deref().unwrap_or(&b.name).to_lowercase();
-                    ka.cmp(&kb)
+                    a.id.name
+                        .to_lowercase()
+                        .cmp(&b.id.name.to_lowercase())
+                        .then_with(|| {
+                            a.id.identity()
+                                .to_lowercase()
+                                .cmp(&b.id.identity().to_lowercase())
+                        })
                 })
             });
         }
@@ -3882,7 +3973,14 @@ impl App {
             .terminals
             .get(self.selected)
             .map(|t| t.address.clone());
-        if cur == self.seen_selected {
+        // cd across spaces/groups (refs #553): the selected
+        // pane's derived space can change without selection
+        // moving; active space must follow it.
+        let cur_space = snap
+            .terminals
+            .get(self.selected)
+            .map(|t| terminal_space_id(snap, t));
+        if cur == self.seen_selected && cur_space == self.seen_selected_space {
             return;
         }
         if self.pin_unavailable(snap).is_some() {
@@ -3892,11 +3990,11 @@ impl App {
         }
         let first = self.seen_selected.is_none();
         self.seen_selected = cur;
+        self.seen_selected_space = cur_space.clone();
         if first {
             return;
         }
-        if let Some(t) = snap.terminals.get(self.selected) {
-            let id = terminal_space_id(snap, t);
+        if let Some(id) = cur_space {
             if self.active_space.as_ref().is_some_and(|a| a != &id) {
                 self.active_space = Some(id);
             }
@@ -3905,6 +4003,71 @@ impl App {
     /// Is this sidebar space folded (terminal rows hidden)?
     fn is_folded(&self, id: &SpaceId) -> bool {
         self.folded_spaces.contains(id)
+    }
+    /// Is this worktree group folded (refs #553)?
+    fn is_group_folded(&self, id: &SpaceId, key: &str) -> bool {
+        self.folded_groups
+            .contains(&(id.clone(), key.to_string()))
+    }
+    /// Toggle one worktree group's fold (refs #553):
+    /// no space switch, no selection change. Returns
+    /// (label, terminal count, folded now).
+    fn toggle_group_fold(
+        &mut self,
+        snap: &hc::Snapshot,
+        id: &SpaceId,
+        key: &str,
+    ) -> Option<(String, usize, bool)> {
+        let group = self
+            .spaces(snap)
+            .into_iter()
+            .find(|sp| &sp.id == id)?
+            .groups
+            .into_iter()
+            .find(|g| g.key == key)?;
+        let fold_key = (id.clone(), key.to_string());
+        let folded = if self.folded_groups.remove(&fold_key) {
+            false
+        } else {
+            self.folded_groups.insert(fold_key);
+            true
+        };
+        Some((group.label, group.terminals, folded))
+    }
+    /// Selected pane's worktree group (refs #553), when
+    /// it sits in a repo space.
+    fn selected_group(
+        &self,
+        snap: &hc::Snapshot,
+    ) -> Option<(SpaceId, GroupInfo)> {
+        let t = snap.terminals.get(self.selected)?;
+        let git = terminal_git(snap, t)?;
+        let id = terminal_space_id(snap, t);
+        let group = self
+            .spaces(snap)
+            .into_iter()
+            .find(|sp| sp.id == id)?
+            .groups
+            .into_iter()
+            .find(|g| g.key == git.worktree_root)?;
+        Some((id, group))
+    }
+    /// `h`/`l` group step (refs #553): fold/unfold the
+    /// selected pane's worktree group. Returns (label,
+    /// count, changed).
+    fn set_selected_group_fold(
+        &mut self,
+        snap: &hc::Snapshot,
+        fold: bool,
+    ) -> Option<(String, usize, bool)> {
+        let (id, group) = self.selected_group(snap)?;
+        let key = (id, group.key.clone());
+        let changed = if fold {
+            self.folded_groups.insert(key)
+        } else {
+            self.folded_groups.remove(&key)
+        };
+        Some((group.label, group.terminals, changed))
     }
     /// Toggle bookmark for a dir space (refs #497
     /// slice 2). Returns Some(now bookmarked), None for
@@ -3947,20 +4110,32 @@ impl App {
         self.space_fold = cfg.space_fold;
         if !self.folded_loaded {
             self.folded_loaded = true;
+            // Persisted exact-dir keys migrate to the repo
+            // space (refs #553): a saved dir inside a repo
+            // keys by the repo representative dir, so folds,
+            // names and bookmarks land on the repo space
+            // instead of orphaning. Two old names for one
+            // repo conflict — the first saved wins (flagged
+            // for review); folds/bookmarks dedupe in their
+            // sets. Pinned/layout tabs key by pane address,
+            // so they need no migration.
             for (machine, dir, name) in &cfg.space_names {
-                self.space_names
-                    .insert((machine.clone(), dir.clone()), name.clone());
+                let id = dir_space_id(machine, dir);
+                let key = (
+                    machine.clone(),
+                    id.dir.clone().unwrap_or_else(|| dir.clone()),
+                );
+                self.space_names.entry(key).or_insert_with(|| name.clone());
             }
-            for b in &cfg.bookmarks {
-                self.bookmarks.insert(b.clone());
+            for (machine, dir) in &cfg.bookmarks {
+                let id = dir_space_id(machine, dir);
+                self.bookmarks.insert((
+                    machine.clone(),
+                    id.dir.clone().unwrap_or_else(|| dir.clone()),
+                ));
             }
             for (machine, dir) in &cfg.folded_spaces {
-                let home = (machine == "local").then(local_home).flatten();
-                self.folded_spaces.insert(SpaceId::dir(
-                    machine,
-                    dir,
-                    &fish_label(dir, home),
-                ));
+                self.folded_spaces.insert(dir_space_id(machine, dir));
             }
         }
         if let Some(keep) = self.shown_space(snap) {
@@ -4552,13 +4727,36 @@ impl App {
             if respect_fold && (self.is_machine_folded(&sp.id.machine) || self.is_folded(&sp.id)) {
                 continue;
             }
-            out.extend(
-                snap.terminals
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, t)| terminal_space_id(snap, t) == sp.id)
-                    .map(|(i, _)| i),
-            );
+            if sp.groups.is_empty() {
+                out.extend(
+                    snap.terminals
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, t)| terminal_space_id(snap, t) == sp.id)
+                        .map(|(i, _)| i),
+                );
+            } else {
+                // Repo space (refs #553): j/k follows the
+                // sidebar — group order, folded groups
+                // skipped when folds are respected.
+                for group in &sp.groups {
+                    if respect_fold && self.is_group_folded(&sp.id, &group.key) {
+                        continue;
+                    }
+                    out.extend(
+                        snap.terminals
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, t)| {
+                                terminal_space_id(snap, t) == sp.id
+                                    && terminal_git(snap, t).is_some_and(|git| {
+                                        git.worktree_root == group.key
+                                    })
+                            })
+                            .map(|(i, _)| i),
+                    );
+                }
+            }
         }
         out
     }
@@ -8668,20 +8866,27 @@ fn terminal_space(t: &hc::Entry) -> String {
     "main".to_string()
 }
 
-/// Machine-qualified space identity (refs #497,
-/// superseding the #459 space-instance shape): a space
-/// is machine + exact root dir, derived — `cd` moves the
-/// pane, subdirs are different spaces, the same dir on
-/// another machine is a different space. `name` is the
-/// fish-style display label (`~/p/h/src`); identity is
-/// the dir itself, so fold / active / recency keys are
-/// machine+dir. A terminal with no known dir (demo, old
-/// hc) falls back to machine + legacy name, `dir: None`.
+/// Machine-qualified space identity (refs #497, repo
+/// spaces refs #553): a space is machine + repo when the
+/// pane dir is inside a git repository (identity = git
+/// common dir; every worktree/subdir of the repo is one
+/// space, branch groups inside it), else machine + exact
+/// root dir, derived — `cd` moves the pane, the same dir
+/// on another machine is a different space. `name` is the
+/// fish-style display label (`~/p/herdr-rtui`); `dir` is
+/// the representative dir (repo root / exact dir) used for
+/// bookmark spawn, hover and persisted keys. A terminal
+/// with no known dir (demo, old hc) falls back to machine
+/// + legacy name, `dir: None`. Remote/unknown git state
+/// falls back to exact dir, never guessed.
 #[derive(Debug, Clone)]
 struct SpaceId {
     machine: String,
     name: String,
     dir: Option<String>,
+    /// Git common dir when this is a repo space (refs
+    /// #553); identity then ignores the exact pane dir.
+    repo: Option<String>,
 }
 
 impl SpaceId {
@@ -8690,6 +8895,7 @@ impl SpaceId {
             machine: machine.to_string(),
             name: name.to_string(),
             dir: None,
+            repo: None,
         }
     }
     fn dir(machine: &str, dir: &str, label: &str) -> Self {
@@ -8697,11 +8903,36 @@ impl SpaceId {
             machine: machine.to_string(),
             name: label.to_string(),
             dir: Some(dir.to_string()),
+            repo: None,
         }
     }
-    /// Identity half: exact dir, else legacy name.
+    fn repo(machine: &str, git: &git_space::GitSpace, label: &str) -> Self {
+        SpaceId {
+            machine: machine.to_string(),
+            name: label.to_string(),
+            dir: Some(git.repo_dir.clone()),
+            repo: Some(git.common_dir.clone()),
+        }
+    }
+    /// Identity half: repo common dir, else exact dir,
+    /// else legacy name.
     fn identity(&self) -> &str {
-        self.dir.as_deref().unwrap_or(&self.name)
+        self.repo
+            .as_deref()
+            .or(self.dir.as_deref())
+            .unwrap_or(&self.name)
+    }
+    /// Identity kind, so a repo/dir/legacy identity with
+    /// the same string never collide: legacy 0, dir 1,
+    /// repo 2.
+    fn kind(&self) -> u8 {
+        if self.repo.is_some() {
+            2
+        } else if self.dir.is_some() {
+            1
+        } else {
+            0
+        }
     }
     /// `machine/name` — the mod-facing `active_space` and
     /// the `space_colors` override key form.
@@ -8728,7 +8959,7 @@ impl SpaceId {
 impl PartialEq for SpaceId {
     fn eq(&self, other: &Self) -> bool {
         self.machine == other.machine && self.identity() == other.identity()
-            && self.dir.is_some() == other.dir.is_some()
+            && self.kind() == other.kind()
     }
 }
 impl Eq for SpaceId {}
@@ -8739,14 +8970,14 @@ impl PartialOrd for SpaceId {
 }
 impl Ord for SpaceId {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        (&self.machine, self.dir.is_some(), self.identity())
-            .cmp(&(&other.machine, other.dir.is_some(), other.identity()))
+        (&self.machine, self.kind(), self.identity())
+            .cmp(&(&other.machine, other.kind(), other.identity()))
     }
 }
 impl std::hash::Hash for SpaceId {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.machine.hash(state);
-        self.dir.is_some().hash(state);
+        self.kind().hash(state);
         self.identity().hash(state);
     }
 }
@@ -9117,12 +9348,55 @@ fn fish_label(dir: &str, home: Option<&str>) -> String {
     }
 }
 
+/// Git facts for a terminal's dir (refs #553): local
+/// machine only — a remote dir is not ours to stat, so
+/// remote panes keep exact-dir spaces (honest fallback,
+/// never guessed). Cached per cwd in `git_space`.
+fn terminal_git(snap: &hc::Snapshot, t: &hc::Entry) -> Option<git_space::GitSpace> {
+    if terminal_machine_id(snap, t) != "local" {
+        return None;
+    }
+    git_space::detect_cached(terminal_dir(t)?)
+}
+
+/// Space label for a repo: fish label of the repo dir,
+/// with a bare repo's `.git` suffix dropped (`proj.git`
+/// reads as the repo `proj`).
+fn repo_label(git: &git_space::GitSpace, home: Option<&str>) -> String {
+    let label = fish_label(&git.repo_dir, home);
+    if git.bare {
+        label.strip_suffix(".git").unwrap_or(&label).to_string()
+    } else {
+        label
+    }
+}
+
+/// Resolve a persisted/bookmark exact dir to its space
+/// (refs #553 migration): a dir inside a repo resolves to
+/// the repo space, so old exact-dir keys land on the repo
+/// space instead of orphaning. Local only, like
+/// `terminal_git`.
+fn dir_space_id(machine: &str, dir: &str) -> SpaceId {
+    let home = (machine == "local").then(local_home).flatten();
+    if machine == "local" {
+        if let Some(git) = git_space::detect_cached(dir) {
+            return SpaceId::repo(machine, &git, &repo_label(&git, home));
+        }
+    }
+    SpaceId::dir(machine, dir, &fish_label(dir, home))
+}
+
 fn terminal_space_id(snap: &hc::Snapshot, t: &hc::Entry) -> SpaceId {
     let machine = terminal_machine_id(snap, t);
     match terminal_dir(t) {
         Some(dir) => {
             let home = (machine == "local").then(local_home).flatten();
-            SpaceId::dir(&machine, dir, &fish_label(dir, home))
+            match terminal_git(snap, t) {
+                Some(git) => {
+                    SpaceId::repo(&machine, &git, &repo_label(&git, home))
+                }
+                None => SpaceId::dir(&machine, dir, &fish_label(dir, home)),
+            }
         }
         None => SpaceId::new(&machine, &terminal_space(t)),
     }
@@ -9490,6 +9764,27 @@ fn machine_nodes(snap: &hc::Snapshot) -> Vec<MachineInfo> {
     nodes
 }
 
+/// One worktree branch group inside a repo space (refs
+/// #553): panes whose dir is in the same worktree. Only
+/// groups with panes exist — an empty worktree gets no
+/// row (space is expensive; flagged for review).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct GroupInfo {
+    /// Worktree root: the group identity / fold key.
+    key: String,
+    /// Branch label (`main`, `fix-x`, `detached <sha>`,
+    /// `bare`).
+    label: String,
+    terminals: usize,
+    /// Agent panes inside (refs #551 folded `◆n`).
+    agents: usize,
+    /// Aggregate: blocked > working > idle (None if empty).
+    status: Option<String>,
+    /// Main worktree group sorts first; the rest are
+    /// alphabetical by label (stable, refs #548 spirit).
+    main: bool,
+}
+
 /// One space row in the left sidebar (#110, refs #349).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SpaceInfo {
@@ -9505,6 +9800,9 @@ struct SpaceInfo {
     /// Bookmark target gone: local dir missing or
     /// machine not listed. Honest row, remove works.
     unavailable: bool,
+    /// Worktree groups (refs #553); empty for non-repo
+    /// spaces, whose panes sit directly under the space.
+    groups: Vec<GroupInfo>,
 }
 
 /// Spaces in hierarchy order: machine order first, then
@@ -9519,6 +9817,7 @@ fn spaces_of(snap: &hc::Snapshot) -> Vec<SpaceInfo> {
             if id.machine != node.id {
                 continue;
             }
+            let is_repo = id.repo.is_some();
             let pos = match out.iter().position(|sp| sp.id == id) {
                 Some(i) => i,
                 None => {
@@ -9530,6 +9829,7 @@ fn spaces_of(snap: &hc::Snapshot) -> Vec<SpaceInfo> {
                         status: None,
                         bookmark: false,
                         unavailable: false,
+                        groups: Vec::new(),
                     });
                     out.len() - 1
                 }
@@ -9541,7 +9841,54 @@ fn spaces_of(snap: &hc::Snapshot) -> Vec<SpaceInfo> {
             if status_rank(t.status.as_deref()) > status_rank(out[pos].status.as_deref()) {
                 out[pos].status = t.status.clone();
             }
+            // Worktree group (refs #553): panes in the same
+            // worktree share a `↳ branch` row.
+            if is_repo {
+                if let Some(git) = terminal_git(snap, t) {
+                    let gpos = match out[pos]
+                        .groups
+                        .iter()
+                        .position(|g| g.key == git.worktree_root)
+                    {
+                        Some(i) => i,
+                        None => {
+                            out[pos].groups.push(GroupInfo {
+                                key: git.worktree_root.clone(),
+                                label: git.group_label.clone(),
+                                terminals: 0,
+                                agents: 0,
+                                status: None,
+                                main: git.main_worktree,
+                            });
+                            out[pos].groups.len() - 1
+                        }
+                    };
+                    let group = &mut out[pos].groups[gpos];
+                    // Branch label follows the worktree: a
+                    // checkout in any pane renames the group.
+                    group.label = git.group_label.clone();
+                    group.terminals += 1;
+                    if ask_is_agent(t) {
+                        group.agents += 1;
+                    }
+                    if status_rank(t.status.as_deref())
+                        > status_rank(group.status.as_deref())
+                    {
+                        group.status = t.status.clone();
+                    }
+                }
+            }
         }
+    }
+    // Stable group order: main worktree first, then branch
+    // label alphabetical; focus/status never reorder.
+    for sp in &mut out {
+        sp.groups.sort_by(|a, b| {
+            b.main
+                .cmp(&a.main)
+                .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
+                .then_with(|| a.key.cmp(&b.key))
+        });
     }
     if out.is_empty() {
         out.push(SpaceInfo {
@@ -9552,6 +9899,7 @@ fn spaces_of(snap: &hc::Snapshot) -> Vec<SpaceInfo> {
             status: None,
             bookmark: false,
             unavailable: false,
+            groups: Vec::new(),
         });
     }
     out
@@ -9566,6 +9914,9 @@ enum SidebarRow {
     Machine(usize),
     MachineDetail,
     Space(usize),
+    /// Worktree branch group (refs #553): (space index,
+    /// group index into that space's groups).
+    Group(usize, usize),
     Terminal(usize),
     /// `(no terminals)` at the given indent (2 = empty
     /// machine, 4 = empty space).
@@ -9601,17 +9952,40 @@ fn sidebar_rows(snap: &hc::Snapshot, app: &App) -> Vec<SidebarRow> {
             if app.is_folded(&sp.id) {
                 continue;
             }
-            let nested: Vec<usize> = snap
-                .terminals
-                .iter()
-                .enumerate()
-                .filter(|(_, t)| terminal_space_id(snap, t) == sp.id)
-                .map(|(i, _)| i)
-                .collect();
-            if nested.is_empty() {
-                rows.push(SidebarRow::Empty(4));
+            if sp.groups.is_empty() {
+                let nested: Vec<usize> = snap
+                    .terminals
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| terminal_space_id(snap, t) == sp.id)
+                    .map(|(i, _)| i)
+                    .collect();
+                if nested.is_empty() {
+                    rows.push(SidebarRow::Empty(4));
+                }
+                rows.extend(nested.into_iter().map(SidebarRow::Terminal));
+            } else {
+                // Repo space (refs #553): `↳ branch` group
+                // rows, panes shifted one level under them.
+                for (gi, group) in sp.groups.iter().enumerate() {
+                    rows.push(SidebarRow::Group(si, gi));
+                    if app.is_group_folded(&sp.id, &group.key) {
+                        continue;
+                    }
+                    rows.extend(
+                        snap.terminals
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, t)| {
+                                terminal_space_id(snap, t) == sp.id
+                                    && terminal_git(snap, t).is_some_and(|git| {
+                                        git.worktree_root == group.key
+                                    })
+                            })
+                            .map(|(i, _)| SidebarRow::Terminal(i)),
+                    );
+                }
             }
-            rows.extend(nested.into_iter().map(SidebarRow::Terminal));
         }
     }
     rows
@@ -9720,6 +10094,11 @@ enum SidebarHit {
     /// Space-row fold marker (`▾`/`▸` zone): toggle fold
     /// only, no switch (refs #311 A).
     SpaceMarker(usize),
+    /// Worktree group-row name (refs #553): unfold +
+    /// select its first pane.
+    Group(usize, usize),
+    /// Worktree group `↳` zone: toggle group fold only.
+    GroupMarker(usize, usize),
     Terminal(usize),
     /// Machine-row name: select, or fold when already
     /// selected and expanded (refs #349).
@@ -9793,6 +10172,14 @@ fn pane_at(
                 (FocusPane::Sidebar, Some(SidebarHit::SpaceMarker(*i)))
             }
             Some(SidebarRow::Space(i)) => (FocusPane::Sidebar, Some(SidebarHit::Space(*i))),
+            // Group marker zone: the two cells after the
+            // 4-cell group indent, where draw puts `↳ `.
+            Some(SidebarRow::Group(si, gi)) if x >= inner_x + 4 && x < inner_x + 6 => {
+                (FocusPane::Sidebar, Some(SidebarHit::GroupMarker(*si, *gi)))
+            }
+            Some(SidebarRow::Group(si, gi)) => {
+                (FocusPane::Sidebar, Some(SidebarHit::Group(*si, *gi)))
+            }
             Some(SidebarRow::Terminal(i)) => {
                 (FocusPane::Sidebar, Some(SidebarHit::Terminal(*i)))
             }
@@ -9931,6 +10318,63 @@ fn sidebar_click(
                 ),
                 None => (None, false),
             }
+        }
+        SidebarHit::GroupMarker(si, gi) => {
+            let Some(sp) = app.spaces(snap).get(si).cloned() else {
+                return (None, false);
+            };
+            let Some(group) = sp.groups.get(gi).cloned() else {
+                return (None, false);
+            };
+            match app.toggle_group_fold(snap, &sp.id, &group.key) {
+                Some((label, count, true)) => (
+                    Some(format!(
+                        "worktree {label} folded ({count} terminal{} hidden)",
+                        plural(count)
+                    )),
+                    false,
+                ),
+                Some((label, count, false)) => (
+                    Some(format!(
+                        "worktree {label} unfolded ({count} terminal{})",
+                        plural(count)
+                    )),
+                    false,
+                ),
+                None => (None, false),
+            }
+        }
+        SidebarHit::Group(si, gi) => {
+            let Some(sp) = app.spaces(snap).get(si).cloned() else {
+                return (None, false);
+            };
+            let Some(group) = sp.groups.get(gi).cloned() else {
+                return (None, false);
+            };
+            // Unfold and land on the group's first pane.
+            app.folded_groups
+                .remove(&(sp.id.clone(), group.key.clone()));
+            app.active_space = Some(sp.id.clone());
+            app.selected_space_row = None;
+            app.selected_machine = None;
+            app.sidebar_scroll = None;
+            if let Some(i) = snap.terminals.iter().position(|t| {
+                terminal_space_id(snap, t) == sp.id
+                    && terminal_git(snap, t)
+                        .is_some_and(|git| git.worktree_root == group.key)
+            }) {
+                app.selected = i;
+                app.enter_command(snap);
+            }
+            (
+                Some(format!(
+                    "worktree {} ({count} terminal{})",
+                    group.label,
+                    plural(group.terminals),
+                    count = group.terminals
+                )),
+                true,
+            )
         }
         SidebarHit::Terminal(i) => {
             app.selected = i;
@@ -11315,6 +11759,48 @@ fn machine_row_line(
         }
     }
     Line::from(spans)
+}
+
+/// Worktree group icon (refs #553, picked): `↳`
+/// sub-group, ascii `>`; one icon per sidebar line.
+fn group_marker(cfg: &config::Config) -> &'static str {
+    match cfg.icons {
+        config::IconSet::Unicode => "\u{21b3} ",
+        config::IconSet::Ascii => "> ",
+    }
+}
+
+/// `    ↳ branch` / folded `    ↳ branch (count) ◆n` —
+/// one icon (the group marker), indented under its repo
+/// space (refs #553). Label dimmer than the space name;
+/// marker takes the aggregate status color when something
+/// inside is blocked/working, else dim.
+fn group_row_line(
+    group: &GroupInfo,
+    folded: bool,
+    width: usize,
+    cfg: &config::Config,
+) -> Line<'static> {
+    let dim = Style::default().fg(color(&cfg.palette.dim));
+    let marker_style = match status_kind(group.status.as_deref()) {
+        Some(kind @ (StatusKind::Blocked | StatusKind::Working)) => {
+            status_style(kind, cfg)
+        }
+        _ => dim,
+    };
+    let marker_style = pulse_style(
+        marker_style,
+        cfg,
+        group.status.as_deref() == Some("blocked"),
+    );
+    let budget = width.saturating_sub(6);
+    let suffix =
+        count_suffix(group.terminals, group.agents, folded, cfg.icons);
+    Line::from(vec![
+        Span::styled("    ", dim),
+        Span::styled(group_marker(cfg), marker_style),
+        Span::styled(fit_label(&group.label, &suffix, budget), dim),
+    ])
 }
 
 /// `  ▾ name` / folded `  ▸ name (count)` — one icon (the fold marker),
@@ -15211,15 +15697,74 @@ fn run_command_verb(
             (Some("keyboard shortcuts (Esc/q close)".into()), None, None)
         }
         "handover" => (Some(app.toggle_handover(snap)), None, None),
+        "helper" => {
+            // `/helper <name>` (refs #553): create an
+            // agent-made worktree and spawn a helper agent
+            // (same program as the repo master) labelled
+            // helper-<name>, never master. The main loop
+            // does the git + spawn work off-thread.
+            let name = line
+                .text
+                .trim()
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .to_lowercase();
+            let slug_ok = !name.is_empty()
+                && name.len() <= 32
+                && !name.ends_with('-')
+                && name.bytes().enumerate().all(|(i, b)| {
+                    b.is_ascii_lowercase()
+                        || b.is_ascii_digit()
+                        || (b == b'-' && i > 0)
+                });
+            if !slug_ok {
+                return (
+                    None,
+                    Some("usage: /helper <name> (slug a-z0-9-)".into()),
+                    None,
+                );
+            }
+            let Some(master) = ask_master(app, snap) else {
+                return (
+                    None,
+                    Some(
+                        "helper: no master agent in this space to copy"
+                            .into(),
+                    ),
+                    None,
+                );
+            };
+            let agent = master
+                .agent_name
+                .clone()
+                .unwrap_or_else(|| ask_agent_label(master));
+            let workdir = terminal_dir(master)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| ask_base_dir(app, snap));
+            if !snap.live {
+                return (
+                    None,
+                    Some("helper: not available in demo (no live hc)".into()),
+                    None,
+                );
+            }
+            app.helper_spawn = Some((name.clone(), agent, workdir));
+            (
+                Some(format!("helper-{name}: creating agent worktree\u{2026}")),
+                None,
+                None,
+            )
+        }
         "" => (
             None,
-            Some("commands: handover split name help".into()),
+            Some("commands: handover helper split name help".into()),
             None,
         ),
         other => (
             None,
             Some(format!(
-                "unknown verb /{other} \u{b7} handover split name help"
+                "unknown verb /{other} \u{b7} handover helper split name help"
             )),
             None,
         ),
@@ -15718,7 +16263,7 @@ fn help_sections(
     // Teach the agent marker in the active icon set
     // (refs #551): `◆` unicode, `@` ascii.
     let ask_what = format!(
-        "?ask agent (@ pick; {} = agent pane, colour = status) \u{b7} /commands Agent handover, rtui split/name/help",
+        "?ask agent (@ pick; {} = agent pane, colour = status) \u{b7} /commands Agent handover/helper, rtui split/name/help",
         agent_marker(cfg.icons)
     );
     vec![
@@ -16897,6 +17442,17 @@ fn draw(
                 ),
                 dim_style,
             )),
+            SidebarRow::Group(si, gi) => {
+                let spaces = app.spaces(snap);
+                let sp = &spaces[si];
+                let group = &sp.groups[gi];
+                group_row_line(
+                    group,
+                    app.is_group_folded(&sp.id, &group.key),
+                    sidebar_text_width,
+                    cfg,
+                )
+            }
             SidebarRow::Terminal(i) => {
                 let t = &snap.terminals[i];
                 let style = if i == app.selected {
@@ -16904,10 +17460,17 @@ fn draw(
                 } else {
                     Style::default().fg(color(&cfg.palette.foreground))
                 };
-                // Name-first, indent 4 under its space:
+                // Name-first, indent 4 under its space (6
+                // under a worktree group, refs #553):
                 // status icon is the line's one icon,
                 // detail never eats the name.
-                let budget = sidebar_text_width.saturating_sub(6);
+                let indent = if terminal_git(snap, t).is_some() {
+                    "      "
+                } else {
+                    "    "
+                };
+                let budget =
+                    sidebar_text_width.saturating_sub(indent.len() + 2);
                 let editing = app.space_rename.as_ref().filter(|r| {
                     matches!(&r.target, RenameTarget::Pane(a) if a == &t.address)
                 });
@@ -16922,7 +17485,7 @@ fn draw(
                     None => terminal_row_text(t, budget),
                 };
                 sidebar_status_line(
-                    "    ",
+                    indent,
                     status_kind(t.status.as_deref()),
                     ask_is_agent(t),
                     &text,
@@ -20334,6 +20897,55 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         // immediately stolen back.
         let mut prev_mod_input: Option<String> = None;
         loop {
+        // `/helper <name>` (refs #553): create the
+        // agent-made worktree + spawn the helper pane on a
+        // thread; the result lands as a status message.
+        if let Some((name, agent, workdir)) = app.helper_spawn.take() {
+            let tx = send_tx.clone();
+            let root = worktree_root(&args.cfg);
+            let hc_path = args.cfg.hc_path.clone();
+            let core = args.cfg.core.clone();
+            let socket = args.cfg.socket.clone();
+            let session = args.cfg.session.clone();
+            std::thread::spawn(move || {
+                let ctx = ratatui_shell::worktree::WorktreeContext {
+                    workdir,
+                    root,
+                    live: true,
+                };
+                let params = serde_json::json!({
+                    "action": "create",
+                    "params": { "name": name },
+                })
+                .to_string();
+                let msg = match ratatui_shell::worktree::execute(&params, &ctx) {
+                    Ok(result) => {
+                        let path = result["path"].as_str().unwrap_or_default();
+                        let label = format!("helper-{name}");
+                        match hc::spawn_terminal_cmd(
+                            hc_path.as_deref(),
+                            core.as_deref(),
+                            socket.as_deref(),
+                            session.as_deref(),
+                            &label,
+                            None,
+                            Some(path),
+                            std::slice::from_ref(&agent),
+                            &[(hc::NAME_LABEL, &label)],
+                        ) {
+                            Ok(()) => format!(
+                                "{label} spawned in agent/{name} \u{b7} helper, never master"
+                            ),
+                            Err(e) => format!(
+                                "helper-{name} worktree ready, spawn failed: {e}"
+                            ),
+                        }
+                    }
+                    Err(e) => format!("helper-{name} failed: {e}"),
+                };
+                let _ = tx.send(msg);
+            });
+        }
             poll_pending_spawns!();
             // #104: at the loop top, make the live input draft belong to
             // the selected terminal before anything is drawn or handled.
@@ -21275,7 +21887,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     keep_msg = Some(match completed {
                                         Some(v) => format!("/{v}"),
                                         None => {
-                                            "commands: handover split name help".into()
+                                            "commands: handover helper split name help".into()
                                         }
                                     });
                                 }
@@ -21432,6 +22044,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                     });
                                                 let msg_text =
                                                     ask_delivered_text(
+                                                        &snap,
                                                         source_entry,
                                                         &space_label,
                                                         line.text.trim(),
@@ -25623,6 +26236,23 @@ report_issue_effects(&args, &snap),
                                                 )
                                             });
                                         }
+                                    } else if app.selected_group(&snap).is_some_and(
+                                        |(id, group)| {
+                                            !app.is_group_folded(&id, &group.key)
+                                                && !app.is_folded(&id)
+                                        },
+                                    ) {
+                                        // h folds the worktree group
+                                        // first, then the space
+                                        // (refs #553).
+                                        if let Some((label, count, _)) =
+                                            app.set_selected_group_fold(&snap, true)
+                                        {
+                                            last_action = Some(format!(
+                                                "worktree {label} folded ({count} terminal{} hidden \u{2014} l unfolds)",
+                                                if count == 1 { "" } else { "s" }
+                                            ));
+                                        }
                                     } else if let Some((id, count, _, changed)) =
                                         app.set_selected_space_fold(&snap, true)
                                     {
@@ -25657,6 +26287,20 @@ report_issue_effects(&args, &snap),
                                                     "machine {label} already unfolded (h folds)"
                                                 )
                                             });
+                                        }
+                                    } else if app.selected_group(&snap).is_some_and(
+                                        |(id, group)| {
+                                            app.is_group_folded(&id, &group.key)
+                                                && !app.is_folded(&id)
+                                        },
+                                    ) {
+                                        if let Some((label, count, _)) =
+                                            app.set_selected_group_fold(&snap, false)
+                                        {
+                                            last_action = Some(format!(
+                                                "worktree {label} unfolded ({count} terminal{})",
+                                                if count == 1 { "" } else { "s" }
+                                            ));
                                         }
                                     } else if let Some((id, count, _, changed)) =
                                         app.set_selected_space_fold(&snap, false)
@@ -30271,17 +30915,20 @@ mod tests {
         assert!(!help.contains("/ commands"), "{help}");
         assert!(!help.contains(": ask"), "{help}");
         assert_eq!(AskKind::Ask.sigil(), '?');
-        assert_eq!(ASK_VERBS.len(), 4);
-        // / picker: Agent group first (handover real),
-        // rtui second, fuzzy filter, no /space/delegate.
+        assert_eq!(ASK_VERBS.len(), 5);
+        // / picker: Agent group first (handover + helper
+        // real), rtui second, fuzzy filter, no /space.
         let verbs = command_picker_entries("");
         assert_eq!(verbs[0].token, "/handover");
         assert_eq!(verbs[0].kind, AskChipKind::VerbAgent);
-        assert!(verbs[1..]
+        assert_eq!(verbs[1].token, "/helper");
+        assert_eq!(verbs[1].kind, AskChipKind::VerbAgent);
+        assert!(verbs[2..]
             .iter()
             .all(|c| c.kind == AskChipKind::VerbRtui));
         assert_eq!(command_picker_entries("han")[0].token, "/handover");
-        assert_eq!(command_picker_entries("hel")[0].token, "/help");
+        assert_eq!(command_picker_entries("hel")[0].token, "/helper");
+        assert_eq!(command_picker_entries("help")[0].token, "/help");
         assert!(command_picker_entries("space").is_empty());
         assert!(command_picker_entries("delegate").is_empty());
         assert!(verbs.len() <= 8);
@@ -30430,7 +31077,7 @@ mod tests {
         target.address = "t9".into();
         target.agent_name = Some("claude".into());
         assert_eq!(
-            ask_delivered_text(Some(&source), "~/proj", "why?"),
+            ask_delivered_text(&snap, Some(&source), "~/proj", "why?"),
             "[ask \u{b7} shell12\u{b7}t4 \u{b7} ~/proj \u{b7} human] why?"
         );
         assert_eq!(
@@ -31249,6 +31896,157 @@ mod tests {
         assert_eq!(fish_label("/srv/proj", None), "/s/proj");
         // Home prefix must be a path boundary.
         assert_eq!(fish_label("/home/ux/proj", home), "/h/u/proj");
+    }
+
+    #[test]
+    fn repo_space_worktree_groups_553() {
+        // Fixture repo + linked worktree (pure-fs .git
+        // shapes; detection never forks git).
+        let base = std::env::temp_dir().join(format!(
+            "rtui-repo-space-553-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("proj");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        let admin = repo.join(".git/worktrees/fix");
+        std::fs::create_dir_all(&admin).unwrap();
+        std::fs::write(admin.join("HEAD"), "ref: refs/heads/fix-x\n").unwrap();
+        std::fs::write(admin.join("commondir"), "../..\n").unwrap();
+        let wt = base.join("proj-fix");
+        std::fs::create_dir_all(&wt).unwrap();
+        std::fs::write(wt.join(".git"), format!("gitdir: {}\n", admin.display()))
+            .unwrap();
+        let notes = base.join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+
+        let mut master = entry("t1 claude", "t1");
+        master.cwd = Some(repo.to_string_lossy().into_owned());
+        master.agent_name = Some("claude".into());
+        let mut shell = entry("t2 shell", "t2");
+        shell.cwd = Some(repo.join("src").to_string_lossy().into_owned());
+        let mut helper = entry("t3 codex", "t3");
+        helper.cwd = Some(wt.to_string_lossy().into_owned());
+        helper.agent_name = Some("codex".into());
+        let mut plain = entry("t4 shell", "t4");
+        plain.cwd = Some(notes.to_string_lossy().into_owned());
+        let mut snap = hc::demo_snapshot("test");
+        snap.terminals = vec![master, shell, helper, plain];
+        snap.machines = Vec::new();
+
+        // Two worktrees + a subdir = one repo space with
+        // main/fix-x groups; non-git dir stays exact-dir.
+        let spaces = spaces_of(&snap);
+        assert_eq!(spaces.len(), 2, "{spaces:?}");
+        let proj = spaces.iter().find(|sp| sp.id.repo.is_some()).unwrap();
+        assert_eq!(proj.terminals, 3);
+        assert_eq!(proj.agents, 2);
+        assert_eq!(proj.groups.len(), 2);
+        assert_eq!(proj.groups[0].label, "main");
+        assert_eq!(proj.groups[0].terminals, 2);
+        assert_eq!(proj.groups[1].label, "fix-x");
+        assert_eq!(proj.groups[1].agents, 1);
+        let plain_sp = spaces.iter().find(|sp| sp.id.repo.is_none()).unwrap();
+        assert!(plain_sp.groups.is_empty());
+
+        // Sidebar rows: space, group, panes, group, pane.
+        let mut app = App::default();
+        let rows = sidebar_rows(&snap, &app);
+        let proj_idx = app
+            .spaces(&snap)
+            .iter()
+            .position(|sp| sp.id.repo.is_some())
+            .unwrap();
+        let pos = rows
+            .iter()
+            .position(|r| *r == SidebarRow::Space(proj_idx))
+            .unwrap();
+        assert_eq!(
+            &rows[pos..pos + 6],
+            &[
+                SidebarRow::Space(proj_idx),
+                SidebarRow::Group(proj_idx, 0),
+                SidebarRow::Terminal(0),
+                SidebarRow::Terminal(1),
+                SidebarRow::Group(proj_idx, 1),
+                SidebarRow::Terminal(2),
+            ]
+        );
+        // Group row text, unicode + ascii, folded count.
+        let line_text = |line: &Line| -> String {
+            line.spans.iter().map(|sp| sp.content.as_ref()).collect()
+        };
+        let cfg = config::Config::default();
+        assert_eq!(
+            line_text(&group_row_line(&proj.groups[1], false, 20, &cfg)),
+            "    \u{21b3} fix-x"
+        );
+        assert_eq!(
+            line_text(&group_row_line(&proj.groups[1], true, 20, &cfg)),
+            "    \u{21b3} fix-x (1) \u{25c6}1"
+        );
+        let mut ascii = cfg.clone();
+        ascii.icons = config::IconSet::Ascii;
+        assert_eq!(
+            line_text(&group_row_line(&proj.groups[1], true, 20, &ascii)),
+            "    > fix-x (1) @1"
+        );
+        // Folded group hides its panes from rows + j/k.
+        app.toggle_group_fold(&snap, &proj.id, &proj.groups[1].key);
+        assert!(!sidebar_rows(&snap, &app).contains(&SidebarRow::Terminal(2)));
+        assert!(!app.visible_terminals(&snap).contains(&2));
+        app.toggle_group_fold(&snap, &proj.id, &proj.groups[1].key);
+
+        // Ask default = repo master (main group), even
+        // when the helper pane is selected; overlay and
+        // delivered text carry the origin group.
+        app.selected = 2;
+        app.active_space = Some(proj.id.clone());
+        assert_eq!(
+            ask_master(&app, &snap).map(|t| t.address.as_str()),
+            Some("t1")
+        );
+        let line = AskLine::new(
+            AskKind::Ask, FocusPane::Pane, 2, InputMode::Command,
+        );
+        let title = ask_overlay_title(&app, &snap, &line, &cfg, 72);
+        assert!(title.contains("codex/fix-x"), "{title}");
+        assert!(title.contains("\u{25c6}claude\u{b7}t1"), "{title}");
+        assert_eq!(
+            ask_delivered_text(
+                &snap,
+                Some(&snap.terminals[2]),
+                "proj",
+                "why?"
+            ),
+            "[ask \u{b7} codex\u{b7}t3 \u{b7} proj/fix-x \u{b7} human] why?"
+        );
+
+        // Persisted exact-dir keys migrate to the repo
+        // space: fold + name + bookmark saved against the
+        // linked worktree dir land on the repo space.
+        let mut cfg2 = config::Config::default();
+        cfg2.folded_spaces =
+            vec![("local".into(), wt.to_string_lossy().into_owned())];
+        cfg2.space_names = vec![(
+            "local".into(),
+            wt.to_string_lossy().into_owned(),
+            "myproj".into(),
+        )];
+        cfg2.bookmarks =
+            vec![("local".into(), wt.to_string_lossy().into_owned())];
+        let mut app2 = App::default();
+        app2.selected = 3; // plain pane: shown space stays
+        app2.apply_space_fold_cfg(&cfg2, &snap);
+        assert!(app2.is_folded(&proj.id), "fold migrated");
+        let spaces2 = app2.spaces(&snap);
+        let proj2 = spaces2.iter().find(|sp| sp.id.repo.is_some()).unwrap();
+        assert_eq!(proj2.name, "myproj", "name migrated");
+        assert!(proj2.bookmark, "bookmark migrated");
+        assert_eq!(spaces2.len(), 2, "no orphan exact-dir row");
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -35272,6 +36070,7 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
             status: Some("blocked".into()),
             bookmark: false,
             unavailable: false,
+            groups: Vec::new(),
         };
         let line = space_row_line_rename(&sp, false, true, 20, &cfg, None);
         assert_eq!(text(&line), "  \u{25be} api");
