@@ -1816,6 +1816,11 @@ pub struct Config {
     pub start_locked: bool,
     /// Settings `start_mode`: command (default) or type.
     pub start_mode: StartMode,
+    /// Settings `knownAgents` (refs #533): extra agent
+    /// program names for wrapper/descendant detection,
+    /// beyond the built-in known list. Basenames,
+    /// lowercased, deduped. Empty = built-ins only.
+    pub known_agents: Vec<String>,
     /// Mod hotkeys disabled by config (`hotkeys: false` or
     /// `hotkeys: {"disable": [...]}` / remap entries).
     pub hotkeys_enabled: bool,
@@ -1896,6 +1901,7 @@ impl Default for Config {
             start_focus: StartFocus::Pane,
             start_locked: false,
             start_mode: StartMode::Command,
+            known_agents: Vec::new(),
             hotkeys_enabled: true,
             hotkey_remap: BTreeMap::new(),
             mods: Vec::new(),
@@ -2030,7 +2036,7 @@ const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
     "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "paint_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
-    "layout_version", "start_focus", "start_locked", "start_mode", "overlay_windows", "pinned_tabs", "layout_tabs", "folded_spaces", "space_names", "bookmarks",
+    "layout_version", "start_focus", "start_locked", "start_mode", "knownAgents", "known_agents", "overlay_windows", "pinned_tabs", "layout_tabs", "folded_spaces", "space_names", "bookmarks",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
 const RECOGNIZED_KEYS: &[&str] = &[
@@ -3999,6 +4005,40 @@ impl Config {
                 }
             }
         }
+        // knownAgents (refs #533): extra agent program
+        // names, e.g. ["my-agent", "/opt/bin/helper"].
+        // Basename + lowercase, deduped, capped; bad
+        // entries reported, never guessed.
+        for key in ["knownAgents", "known_agents"] {
+            if let Some(v) = settings.get(key) {
+                match v.as_array() {
+                    Some(items) => {
+                        for item in items {
+                            match item.as_str() {
+                                Some(name) => {
+                                    let base = name.rsplit('/').next().unwrap_or(name)
+                                        .trim().trim_start_matches('-').to_lowercase();
+                                    if !base.is_empty()
+                                        && !base.chars().any(char::is_control)
+                                        && base.len() <= 64
+                                        && !self.known_agents.contains(&base)
+                                        && self.known_agents.len() < 64
+                                    {
+                                        self.known_agents.push(base);
+                                    }
+                                }
+                                None => self.report.errors.push(format!(
+                                    "{key} entries must be strings; ignoring {item}"
+                                )),
+                            }
+                        }
+                    }
+                    None => self.report.errors.push(format!(
+                        "{key} must be an array of agent program names; ignoring"
+                    )),
+                }
+            }
+        }
         match settings.get("hotkeys") {
             Some(Value::Bool(b)) => self.hotkeys_enabled = *b,
             Some(Value::Object(map)) => {
@@ -5037,6 +5077,24 @@ mod tests {
         let cfg = Config::load(&over);
         assert_eq!(cfg.icons, IconSet::Unicode);
         assert!(cfg.report.errors.iter().any(|e| e.contains("icons")));
+    }
+
+    #[test]
+    fn known_agents_config_533() {
+        assert!(Config::default().known_agents.is_empty());
+        let app = tmp("knownagents-app");
+        let rtui = tmp("knownagents-rtui");
+        write(&rtui.join("settings.json"),
+            r#"{"knownAgents":["MyHelper","/opt/bin/Helper-Two","myhelper",3]}"#);
+        let over = Overrides {
+            app_home: Some(app.clone()),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        };
+        let cfg = Config::load(&over);
+        assert_eq!(cfg.known_agents, vec!["myhelper", "helper-two"]);
+        assert!(!cfg.report.unknown.contains(&"knownAgents".to_string()));
+        assert!(cfg.report.errors.iter().any(|e| e.contains("knownAgents")));
     }
 
     #[test]

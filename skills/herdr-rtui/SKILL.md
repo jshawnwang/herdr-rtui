@@ -278,6 +278,8 @@ Up/Down wrap, Tab complete, Enter/click run, no underline),
 Esc cancel, history, return previous mode (refs #526).
 Help: /help, prefix+?, menu. `j`/`k`/arrows select
 in COMMAND, `prefix+Esc` unfocus COMMAND (Smart Esc: TYPE shell prompt Esc=COMMAND, program/full-screen/unknown Esc to program, pill shows rule, `smart_esc` bindable; HANDOVER `prefix+o` agent writer pill, typing held/watch-only, hand-back TYPE, `handover` bindable; agent behind wrapper detected via local descendant+cmdline, `knownAgents` custom, plain/unknown never guessed, remote not scanned), `prefix+m` mod picker (bundled+installed, filter, Enter opens docked by place/size, None/re-select closes, Shift+S set default), `prefix+L` (`prefix+shift+l`) cycle layout (bundled presets + rtui-home layouts, referenced mod docked by place — presets place:main fill main; session-only; `prefix+l` focus-right, plain Ctrl+L is the program's), `r` refresh, `Ctrl+B q` (`prefix+q`) quits; plain `q` does not.No raw keystrokes; no attach/VT streaming yet. Live sidebar updates
+previous mode (refs #526). `j`/`k`/arrows select
+No raw keystrokes; no attach/VT streaming yet. Live sidebar updates
 via `events.subscribe` when connected; demo never subscribes.
 
 ## Safety / privacy

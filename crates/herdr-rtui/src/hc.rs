@@ -116,6 +116,17 @@ pub struct Entry {
     pub foreground_name: Option<String>,
     /// Foreground process is the terminal root process.
     pub foreground_is_root: bool,
+    /// Root process id from the record `pid` (refs #533),
+    /// when reported. Local process-tree agent detection
+    /// walks descendants of this pid; remote panes skip it.
+    pub root_pid: Option<u64>,
+    /// Foreground process id from `foreground.pid`.
+    pub foreground_pid: Option<u64>,
+    /// Agent program detected behind a wrapper process
+    /// (refs #533): filled by host enrichment from the
+    /// local process tree + cmdline, never by hc decode.
+    /// None = no known agent found (never guessed).
+    pub agent_name: Option<String>,
 }
 
 /// hc terminal label keys carrying space identity (#459).
@@ -567,14 +578,18 @@ fn entry_from(v: &Value) -> Entry {
         .map(|n| n.rsplit('/').next().unwrap_or(n).trim().trim_start_matches('-').to_string())
         .filter(|n| !n.is_empty() && !n.chars().any(char::is_control))
         .map(|n| truncate_chars(&n, 64));
-    let foreground_is_root = root_pid.is_some() && v.get("foreground")
-        .and_then(|fg| fg.get("pid")).and_then(Value::as_u64) == root_pid;
+    let foreground_pid = v.get("foreground")
+        .and_then(|fg| fg.get("pid")).and_then(Value::as_u64);
+    let foreground_is_root = root_pid.is_some() && foreground_pid == root_pid;
     Entry {
         space,
         space_id,
         name_override,
         foreground_name,
         foreground_is_root,
+        root_pid,
+        foreground_pid,
+        agent_name: None,
         label: truncate_chars(&label, 256),
         detail: truncate_chars(&detail, 256),
         address: truncate_chars(&address, 256),
@@ -649,6 +664,9 @@ fn machine_entry_from(v: &Value) -> Entry {
         read_error: None,
         foreground_name: None,
         foreground_is_root: false,
+        root_pid: None,
+        foreground_pid: None,
+        agent_name: None,
     }
 }
 
@@ -891,6 +909,19 @@ pub fn rpc_call(
     let mut reader =
         LineReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     rpc_exchange(&mut stream, &mut reader, 1, method, params, timeout)
+}
+
+/// Non-Unix stub (refs #535): hc transport is a Unix socket, so
+/// sharing/hello RPC callers get the same honest error shape as
+/// `herdr.hc` instead of a Windows compile failure (E0425).
+#[cfg(not(unix))]
+pub fn rpc_call(
+    _path: &PathBuf,
+    _method: &str,
+    _params: Value,
+    _timeout_ms: u64,
+) -> Result<Value, String> {
+    Err("hc Unix-socket transport not available on this platform".into())
 }
 
 /// Decode a `terminal.read` result (`{text, complete, how}` in the
@@ -1302,6 +1333,9 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                 read_error: None,
         foreground_name: None,
         foreground_is_root: false,
+        root_pid: None,
+        foreground_pid: None,
+        agent_name: None,
             },
             Entry {
                 label: "t2 codex".into(),
@@ -1321,6 +1355,9 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                 read_error: None,
         foreground_name: None,
         foreground_is_root: false,
+        root_pid: None,
+        foreground_pid: None,
+        agent_name: None,
             },
             Entry {
                 label: "t3 shell".into(),
@@ -1340,6 +1377,9 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
                 read_error: None,
         foreground_name: None,
         foreground_is_root: false,
+        root_pid: None,
+        foreground_pid: None,
+        agent_name: None,
             },
         ],
         machines: vec![Entry {
@@ -1357,6 +1397,9 @@ pub fn demo_snapshot(reason: &str) -> Snapshot {
             read_error: None,
         foreground_name: None,
         foreground_is_root: false,
+        root_pid: None,
+        foreground_pid: None,
+        agent_name: None,
         }],
         socket: None,
         diagnostic: vec![reason.to_string()],
@@ -2078,13 +2121,21 @@ fn launch_args(shell: &str) -> Vec<String> {
 /// (#78 new pane; #427 stack pane inherits the origin
 /// pane's cwd). A non-absolute or control-char cwd is
 /// dropped, never passed through.
+/// Absolute dir on either family: native absolute, or
+/// Unix-absolute (`/tmp/proj`) — a remote Unix machine's
+/// dir viewed/spawned from a Windows client is still an
+/// absolute identity, never relative (refs #539).
+pub fn is_abs_dir(d: &str) -> bool {
+    Path::new(d).is_absolute() || d.starts_with('/')
+}
+
 fn new_terminal_args(name: &str, shell: &str, cwd: Option<&str>) -> Vec<String> {
     let mut args: Vec<String> = ["run", "--bg", "--name", name]
         .iter()
         .map(|s| s.to_string())
         .collect();
     if let Some(cwd) = cwd.filter(|c| {
-        Path::new(c).is_absolute() && !c.chars().any(|ch| ch.is_control())
+        is_abs_dir(c) && !c.chars().any(|ch| ch.is_control())
     }) {
         args.push("--cwd".into());
         args.push(cwd.to_string());
@@ -2158,6 +2209,9 @@ pub fn starting_entry(
         read_error: None,
         foreground_name: None,
         foreground_is_root: false,
+        root_pid: None,
+        foreground_pid: None,
+        agent_name: None,
     }
 }
 
