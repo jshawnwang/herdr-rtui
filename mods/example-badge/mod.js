@@ -7,7 +7,8 @@
 // hover names the mod, the badge, and the hotkey.
 // Semantic glyphs are coloured (! amber, ● green, ○ dim);
 // setBadge(null) clears; last call wins across mods;
-// closing this mod clears its badge.
+// closing this mod clears its badge (a pinned mod's
+// badge is retained on its pinned button, refs #557).
 // Run: cargo run -p herdr-rtui -- --mod mods/example-badge/mod.js
 import { action, setBadge } from "herdr";
 import { v_flex, text, paragraph, button } from "ratatui-shell";
