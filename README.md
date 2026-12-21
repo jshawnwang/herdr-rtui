@@ -723,7 +723,7 @@ COMMAND. Sidebar/picker/help/menu are COMMAND, each pane remembers
 its mode, navigation/close land COMMAND, spawn/picker landing in a
 pane lands TYPE, rename returns to the previous mode, and an unknown
 COMMAND key hints instead of leaking. In COMMAND, `?` asks an
-agent (`:` is free, hints `? ask`) and `/` opens the agent-action
+agent (`:` is free, hints `?ask`) and `/` opens the agent-action
 commands picker (Agent first: `handover`; rtui: `split`/`name`/
 `help`; no `/space`, delegate/review omitted until real): `@`
 opens a grouped picker (Files/Agents/Spaces/Panes/Machines,
