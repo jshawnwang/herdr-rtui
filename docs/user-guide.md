@@ -1150,10 +1150,18 @@ Host modules:
   environment and permissions, like upstream; only install
   mods you trust. `child_process` stays unsupported.
   `worktree(action, params, {timeoutMs})` is the typed
-  worker-worktree binding: `create` (`{job, worker, base?}`),
-  `list` (`{}`), `remove` (`{job, worker, cleanup?,
-  confirm?, force?, deleteBranch?}`), `collect` (`{job,
-  worker, base?}`) only. The repo is host-derived from the
+  worktree binding: `create` (`{name, base?}` agent helper,
+  or `{job, worker, base?}`), `list` (`{}`), `remove`
+  (`{name|job+worker, cleanup?, confirm?, force?,
+  deleteBranch?}`), `collect` (`{name|job+worker, base?}`)
+  only. Agent helpers live at
+  `<root>/<repo-slug>-<hash8>/agent/<name>` on branch
+  `agent/<name>` with a provenance marker in the gitdir
+  (refs #553); unknown provenance is treated human-made
+  and agent remove refuses it. `/helper <name>` creates
+  one and spawns a helper agent labelled `helper-<name>`.
+  Guarded remove keeps + warns on dirty or uncollected
+  commits until collect records the head. The repo is host-derived from the
   selected terminal's cwd captured at submit (a `repo`
   param rejects); path is
   `<root>/<repo-slug>-<hash8>/<job>/<worker>` and branch

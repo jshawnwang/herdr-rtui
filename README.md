@@ -544,15 +544,23 @@ captures the style closure and paints it pointer-over
 highlight pointer-over (no OS cursor shape in cells).
 Mods are trusted code, not sandboxed — same as upstream.
 `herdr.worktree(action, params, {timeoutMs})` is the same
-shape for worker worktrees — `create` / `list` / `remove` /
+shape for worktrees — `create` / `list` / `remove` /
 `collect` only, repo host-derived from the selected
-terminal's cwd, path/branch from validated job/worker
-slugs under settings `worktrees.directory` (else
-`<rtui_home>/worktrees`), per-action timeout caps, removal
-confirm-gated (`ask` default, dirty needs explicit force,
-branch deletion `git branch -d` only, prune dry-run only),
-collect returns capped summaries, never patch text; it
-rejects in demo/`--check`/`--snapshot` like `hc`.
+terminal's cwd. Agent-made helpers take `params.name`:
+path `<worktrees.directory>/<repo-slug>-<hash8>/agent/<name>`,
+branch `agent/<name>`, provenance marker in the gitdir
+(creator decides lifetime, refs #553; plain
+`git worktree add` = unknown provenance, treated
+human-made, never auto-removed). The older job/worker form
+still works. `/helper <name>` in COMMAND creates one and
+spawns a helper agent (master's program, labelled
+`helper-<name>`, never master). Removal is guarded:
+confirm-gated (`ask` default), dirty or uncollected
+commits keep + warn until collect records the head,
+explicit force overrides, branch deletion `git branch -d`
+only, prune dry-run only; collect returns capped
+summaries, never patch text; it rejects in
+demo/`--check`/`--snapshot` like `hc`.
 `herdr.llmComplete(params, {timeoutMs})` is the typed LLM
 binding: configured provider/model only (herdr-cm config
 `~/.config/herdr-cm/config.toml`, `models.allow` enforced),
