@@ -1,21 +1,31 @@
 //! Typed worktree host op (`herdr.worktree(action, params,
-//! opts?)`): create/list/remove/collect for herdr-cm worker
-//! fan-out. This op itself is typed-only (no shell string):
-//! the host derives the repo
-//! from the workdir captured at submit (selected terminal cwd,
-//! else process cwd — a mod-supplied `repo` param is rejected),
-//! derives the path/branch from validated job/worker slugs,
-//! and runs only fixed hardened git commands (see
-//! [`crate::workspace`]: driver overrides, hooks/fsmonitor
+//! opts?)`): create/list/remove/collect. Two naming forms
+//! (refs #553): agent-made helper worktrees take
+//! `params.name` (layout `<root>/<repo-slug>-<hash8>/agent/<name>`
+//! on branch `agent/<name>`), and the older herdr-cm fan-out
+//! form takes `params.job` + `params.worker` (layout
+//! `…/<job>/<worker>` on branch `herdr-cm/<job>/<worker>`).
+//! This op itself is typed-only (no shell string): the host
+//! derives the repo from the workdir captured at submit
+//! (selected terminal cwd, else process cwd — a mod-supplied
+//! `repo` param is rejected), derives the path/branch from
+//! validated slugs, and runs only fixed hardened git commands
+//! (see [`crate::workspace`]: driver overrides, hooks/fsmonitor
 //! neutralised, env allowlist, deadline + output caps).
 //!
-//! Layout: `<root>/<repo-slug>-<hash8>/<job>/<worker>` on
-//! branch `herdr-cm/<job>/<worker>`. Root is the host's
-//! (settings `worktrees.directory`, else `<rtui_home>/worktrees`).
-//! Removal is conservative: cleanup `keep` no-ops, `ask`
-//! (default) needs `confirm: true`, dirty needs explicit
-//! `force: true`, locked worktrees refuse, branch deletion is
-//! `git branch -d` only (never `-D`), and prune is dry-run
+//! Creator decides lifetime (refs #553): create writes a
+//! provenance marker (`rtui-provenance.json` in the worktree
+//! gitdir, never in the work tree) recording creator `agent`.
+//! A worktree made by plain `git worktree add` has no marker:
+//! provenance `unknown`, treated human-made, and the agent
+//! lifecycle remove refuses it — never auto-deleted. Root is
+//! the host's (settings `worktrees.directory`, else
+//! `<rtui_home>/worktrees`). Removal is conservative: cleanup
+//! `keep` no-ops, `ask` (default) needs `confirm: true`, dirty
+//! needs explicit `force: true`, an agent worktree with
+//! uncollected commits is kept with a warning until collect
+//! records its head, locked worktrees refuse, branch deletion
+//! is `git branch -d` only (never `-D`), and prune is dry-run
 //! only. Results are capped structured data — collect returns
 //! counts/subjects/paths, never patch text.
 
@@ -59,6 +69,8 @@ enum Cleanup {
 #[derive(Debug, Clone)]
 struct Request {
     action: String,
+    /// Agent-made helper name (refs #553); xor job+worker.
+    name: Option<String>,
     job: Option<String>,
     worker: Option<String>,
     base: Option<String>,
@@ -140,12 +152,13 @@ fn validate_request(params_json: &str) -> Result<Request, String> {
         .as_object()
         .ok_or("herdr.worktree: params must be an object")?;
     let allowed: &[&str] = match action.as_str() {
-        "create" => &["job", "worker", "base"],
+        "create" => &["name", "job", "worker", "base"],
         "list" => &[],
         "remove" => &[
-            "job", "worker", "cleanup", "confirm", "force", "deleteBranch",
+            "name", "job", "worker", "cleanup", "confirm", "force",
+            "deleteBranch",
         ],
-        "collect" => &["job", "worker", "base"],
+        "collect" => &["name", "job", "worker", "base"],
         _ => unreachable!("allowlist checked above"),
     };
     for key in obj.keys() {
@@ -185,12 +198,19 @@ fn validate_request(params_json: &str) -> Result<Request, String> {
             }
         }
     };
+    let name = slug("name")?;
     let job = slug("job")?;
     let worker = slug("worker")?;
-    if action != "list" && (job.is_none() || worker.is_none()) {
-        return Err(format!(
-            "herdr.worktree({action}): params.job and params.worker are required"
-        ));
+    if action != "list" {
+        // Exactly one naming form (refs #553): agent helper
+        // `name`, or herdr-cm `job` + `worker`.
+        let agent_form = name.is_some() && job.is_none() && worker.is_none();
+        let cm_form = name.is_none() && job.is_some() && worker.is_some();
+        if !agent_form && !cm_form {
+            return Err(format!(
+                "herdr.worktree({action}): give params.name (agent                  helper) or params.job + params.worker, not both"
+            ));
+        }
     }
     let base = match obj.get("base") {
         None => None,
@@ -237,6 +257,7 @@ fn validate_request(params_json: &str) -> Result<Request, String> {
     );
     Ok(Request {
         action,
+        name,
         job,
         worker,
         base,
@@ -290,6 +311,72 @@ fn parse_branch(branch: &str) -> Option<(String, String)> {
         return None;
     }
     Some((job.to_string(), worker.to_string()))
+}
+
+/// Agent-made helper branch (refs #553): `agent/<name>`.
+fn agent_branch_name(name: &str) -> String {
+    format!("agent/{name}")
+}
+
+/// Helper name parsed back out of an `agent/<name>` branch.
+fn parse_agent_branch(branch: &str) -> Option<String> {
+    let name = branch.strip_prefix("agent/")?;
+    valid_slug(name).then(|| name.to_string())
+}
+
+/// Provenance marker file inside a worktree's gitdir (refs
+/// #553): `rtui-provenance.json`. In the gitdir, never the
+/// work tree, so it cannot dirty the helper's checkout.
+const PROVENANCE_FILE: &str = "rtui-provenance.json";
+
+/// Gitdir of a linked worktree, from its `.git` file.
+/// None for the main worktree / unknown shapes.
+fn worktree_gitdir(path: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(path.join(".git")).ok()?;
+    let line = text.lines().next()?.trim();
+    let gitdir = line.strip_prefix("gitdir:")?.trim();
+    if gitdir.is_empty() {
+        return None;
+    }
+    let gitdir = PathBuf::from(gitdir);
+    Some(if gitdir.is_absolute() {
+        gitdir
+    } else {
+        path.join(gitdir)
+    })
+}
+
+/// Read the provenance marker, when present and parseable.
+fn read_provenance(path: &Path) -> Option<Value> {
+    let gitdir = worktree_gitdir(path)?;
+    let text = std::fs::read_to_string(gitdir.join(PROVENANCE_FILE)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// True when the marker proves rtui created this worktree
+/// for an agent helper. No marker = unknown provenance =
+/// treated human-made, never auto-deleted (refs #553).
+fn provenance_is_agent(path: &Path) -> bool {
+    read_provenance(path)
+        .and_then(|v| v.get("creator").and_then(|c| c.as_str()).map(|c| c == "agent"))
+        .unwrap_or(false)
+}
+
+/// Write/refresh the provenance marker. Best-effort is not
+/// enough for create: a failed marker would make the new
+/// worktree look human-made, so create reports the error.
+fn write_provenance(path: &Path, marker: &Value) -> Result<(), String> {
+    let gitdir = worktree_gitdir(path).ok_or_else(|| {
+        format!(
+            "herdr.worktree: cannot find gitdir for {} to record              provenance",
+            path.display()
+        )
+    })?;
+    std::fs::write(
+        gitdir.join(PROVENANCE_FILE),
+        serde_json::to_string(marker).unwrap_or_default(),
+    )
+    .map_err(|e| format!("herdr.worktree: cannot write provenance marker: {e}"))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -511,6 +598,33 @@ impl Host {
         self.repo_root.join(job).join(worker)
     }
 
+    /// (branch, path) for either naming form (refs #553).
+    fn target_for(&self, req: &Request) -> (String, PathBuf) {
+        match &req.name {
+            Some(name) => (
+                agent_branch_name(name),
+                self.repo_root.join("agent").join(name),
+            ),
+            None => {
+                let job = req.job.as_deref().unwrap_or_default();
+                let worker = req.worker.as_deref().unwrap_or_default();
+                (branch_name(job, worker), self.target(job, worker))
+            }
+        }
+    }
+
+    /// Identity fields every result carries: `name` for the
+    /// agent form, `job`/`worker` for the cm form.
+    fn identity_json(&self, req: &Request) -> Value {
+        match &req.name {
+            Some(name) => json!({ "name": name }),
+            None => json!({
+                "job": req.job.as_deref().unwrap_or_default(),
+                "worker": req.worker.as_deref().unwrap_or_default(),
+            }),
+        }
+    }
+
     /// Resolve a validated base ref to a commit SHA.
     fn resolve_base(&self, base: &str) -> Result<String, String> {
         let spec = format!("{base}^{{commit}}");
@@ -562,30 +676,40 @@ impl Host {
     }
 
     fn create(&self, req: &Request) -> Result<Value, String> {
-        let (job, worker) = (
-            req.job.as_deref().unwrap_or_default(),
-            req.worker.as_deref().unwrap_or_default(),
-        );
-        let branch = branch_name(job, worker);
-        let path = self.target(job, worker);
+        let (branch, path) = self.target_for(req);
         let base = req.base.as_deref().unwrap_or("HEAD");
         let base_sha = self.resolve_base(base)?;
         let entries = self.entries()?;
         for entry in &entries {
             if paths_equal(Path::new(&entry.path), &path) {
                 if entry.branch.as_deref() == Some(branch.as_str()) {
-                    // Idempotent: same path + branch already there.
-                    return Ok(json!({
+                    // Idempotent: same path + branch already
+                    // there. Provenance is whatever the marker
+                    // proves — an unmarked lookalike (plain
+                    // `git worktree add`) stays unknown and is
+                    // never adopted as agent-made.
+                    let mut result = json!({
                         "action": "create",
                         "created": false,
                         "existing": true,
-                        "job": job, "worker": worker,
                         "branch": branch,
                         "path": entry.path,
                         "repo": self.repo.to_string_lossy(),
                         "base": base, "baseSha": base_sha,
                         "head": entry.head,
-                    }));
+                        "provenance": if provenance_is_agent(&path) {
+                            "agent"
+                        } else {
+                            "unknown"
+                        },
+                    });
+                    if let (Some(obj), Some(id)) = (
+                        result.as_object_mut(),
+                        self.identity_json(req).as_object(),
+                    ) {
+                        obj.extend(id.clone());
+                    }
+                    return Ok(result);
                 }
                 return Err(format!(
                     "herdr.worktree(create): {} is already a worktree on {} \
@@ -637,17 +761,41 @@ impl Host {
             true,
             "git worktree add",
         )?;
-        Ok(json!({
+        // Provenance marker (refs #553): creator decides
+        // lifetime, and this is the honest record of it.
+        write_provenance(
+            &path,
+            &json!({
+                "creator": "agent",
+                "name": req.name,
+                "job": req.job,
+                "worker": req.worker,
+                "branch": branch,
+                "base": base,
+                "baseSha": base_sha,
+            }),
+        )?;
+        let mut result = json!({
             "action": "create",
             "created": true,
             "existing": false,
-            "job": job, "worker": worker,
             "branch": branch,
             "path": path_s,
             "repo": self.repo.to_string_lossy(),
             "base": base, "baseSha": base_sha,
             "head": base_sha,
-        }))
+            "provenance": "agent",
+            // Helper label for the pane that spawns here:
+            // labelled helper, never master (refs #553).
+            "helperLabel": req.name.as_ref().map(|n| format!("helper-{n}")),
+        });
+        if let (Some(obj), Some(id)) = (
+            result.as_object_mut(),
+            self.identity_json(req).as_object(),
+        ) {
+            obj.extend(id.clone());
+        }
+        Ok(result)
     }
 
     fn list(&self) -> Result<Value, String> {
@@ -664,6 +812,8 @@ impl Host {
                     "reason": reason,
                 }));
             }
+            let agent_name =
+                entry.branch.as_deref().and_then(parse_agent_branch);
             rows.push(json!({
                 "path": entry.path,
                 "branch": entry.branch,
@@ -677,6 +827,15 @@ impl Host {
                 "herdrCm": parsed.is_some() || under_root,
                 "job": parsed.as_ref().map(|(j, _)| j.clone()),
                 "worker": parsed.as_ref().map(|(_, w)| w.clone()),
+                // Agent-made helper (refs #553): name from
+                // the branch, provenance from the marker.
+                // Unknown = treated human-made.
+                "name": agent_name,
+                "provenance": if provenance_is_agent(Path::new(&entry.path)) {
+                    "agent"
+                } else {
+                    "unknown"
+                },
             }));
         }
         let entries_truncated = rows.len() > LIST_CAP;
@@ -736,6 +895,7 @@ impl Host {
                 "for-each-ref",
                 "--format=%(refname:short)%09%(objectname)",
                 "refs/heads/herdr-cm/",
+                "refs/heads/agent/",
             ],
             false,
             "git for-each-ref",
@@ -758,6 +918,7 @@ impl Host {
                 "branch": branch, "head": sha,
                 "job": parsed.as_ref().map(|(j, _)| j.clone()),
                 "worker": parsed.as_ref().map(|(_, w)| w.clone()),
+                "name": parse_agent_branch(branch),
             }));
         }
 
@@ -835,13 +996,127 @@ impl Host {
         }
     }
 
+    /// Warning when an agent worktree holds commits beyond
+    /// the fork point that collect has not recorded (refs
+    /// #553). None = nothing uncollected (no commits, or the
+    /// collected head is still the head).
+    fn uncollected_warning(&self, path: &Path) -> Option<String> {
+        let head = self
+            .git_ok(path, &["rev-parse", "HEAD"], false, "git rev-parse")
+            .ok()?
+            .stdout
+            .trim()
+            .to_string();
+        let collected = read_provenance(path)
+            .and_then(|v| {
+                v.get("collectedHead")
+                    .and_then(|h| h.as_str())
+                    .map(|h| h.to_string())
+            });
+        if collected.as_deref() == Some(head.as_str()) {
+            return None;
+        }
+        let repo_head = self
+            .git_ok(&self.repo, &["rev-parse", "HEAD"], false, "git rev-parse")
+            .ok()?
+            .stdout
+            .trim()
+            .to_string();
+        let base = self
+            .git(path, &["merge-base", &head, &repo_head], false)
+            .ok()?;
+        let base_sha = base.stdout.trim().to_string();
+        if !base.success || base_sha.is_empty() || base_sha == head {
+            // No fork point or no commits beyond it: when the
+            // base cannot be proven, warn rather than guess.
+            return if base_sha == head {
+                None
+            } else {
+                Some(
+                    "cannot prove the fork point; treating commits                      as uncollected"
+                        .into(),
+                )
+            };
+        }
+        let ahead: u64 = self
+            .git_ok(
+                path,
+                &["rev-list", "--count", &format!("{base_sha}..{head}")],
+                false,
+                "git rev-list",
+            )
+            .ok()?
+            .stdout
+            .trim()
+            .parse()
+            .unwrap_or(0);
+        (ahead > 0).then(|| {
+            format!(
+                "{ahead} commit(s) not collected yet — kept so the                  master can collect diff/evidence first"
+            )
+        })
+    }
+
+    /// Warning when deleting this agent branch would drop
+    /// unpushed commits (refs #553): no upstream and commits
+    /// ahead of the fork point, or ahead of its upstream.
+    fn unpushed_branch_warning(&self, path: &Path) -> Option<String> {
+        let head = self
+            .git_ok(path, &["rev-parse", "HEAD"], false, "git rev-parse")
+            .ok()?
+            .stdout
+            .trim()
+            .to_string();
+        let upstream = self
+            .git(
+                path,
+                &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+                false,
+            )
+            .ok()
+            .filter(|r| r.success)
+            .map(|r| r.stdout.trim().to_string())
+            .filter(|name| !name.is_empty());
+        let count_ahead = |base: &str| -> u64 {
+            self.git_ok(
+                path,
+                &["rev-list", "--count", &format!("{base}..{head}")],
+                false,
+                "git rev-list",
+            )
+            .ok()
+            .and_then(|r| r.stdout.trim().parse().ok())
+            .unwrap_or(0)
+        };
+        let ahead = match &upstream {
+            Some(up) => count_ahead(up),
+            None => {
+                let repo_head = self
+                    .git_ok(&self.repo, &["rev-parse", "HEAD"], false, "git rev-parse")
+                    .ok()?
+                    .stdout
+                    .trim()
+                    .to_string();
+                let base = self
+                    .git(path, &["merge-base", &head, &repo_head], false)
+                    .ok()?;
+                let base_sha = base.stdout.trim().to_string();
+                if !base.success || base_sha.is_empty() || base_sha == head {
+                    0
+                } else {
+                    count_ahead(&base_sha)
+                }
+            }
+        };
+        (ahead > 0).then(|| {
+            format!(
+                "{ahead} unpushed commit(s) on the agent branch —                  kept so they are not silently deleted"
+            )
+        })
+    }
+
     fn remove(&self, req: &Request) -> Result<Value, String> {
-        let (job, worker) = (
-            req.job.as_deref().unwrap_or_default(),
-            req.worker.as_deref().unwrap_or_default(),
-        );
-        let branch = branch_name(job, worker);
-        let path = self.target(job, worker);
+        let (branch, path) = self.target_for(req);
         let path_s = path.to_string_lossy().into_owned();
         let entries = self.entries()?;
         let entry = entries
@@ -850,7 +1125,6 @@ impl Host {
         let exists = path.exists();
         let mut result = json!({
             "action": "remove",
-            "job": job, "worker": worker,
             "branch": branch,
             "path": path_s,
             "repo": self.repo.to_string_lossy(),
@@ -862,6 +1136,18 @@ impl Host {
             "removed": false,
             "forced": false,
             "needsConfirm": false,
+        });
+
+        if let (Some(obj), Some(id)) = (
+            result.as_object_mut(),
+            self.identity_json(req).as_object(),
+        ) {
+            obj.extend(id.clone());
+        }
+        result["provenance"] = json!(if provenance_is_agent(&path) {
+            "agent"
+        } else {
+            "unknown"
         });
 
         if req.cleanup == Cleanup::Keep {
@@ -897,6 +1183,17 @@ impl Host {
             }
         }
 
+        // Creator decides lifetime (refs #553): the agent
+        // lifecycle only removes worktrees it provably made.
+        // Unknown provenance (plain `git worktree add`, or a
+        // lookalike branch/path) is treated human-made and
+        // refused here — a human removes it manually.
+        if req.name.is_some() && entry.is_some() && !provenance_is_agent(&path) {
+            return Err(format!(
+                "herdr.worktree(remove): {path_s} has unknown provenance (no rtui marker) — treated human-made, never auto-removed; remove it manually if intended"
+            ));
+        }
+
         let needs_confirm = |result: &mut Value, reason: &str| {
             result["needsConfirm"] = json!(true);
             result["reason"] = json!(reason);
@@ -920,6 +1217,42 @@ impl Host {
 
         match entry {
             Some(_) if exists => {
+                // Guarded remove (refs #553): an agent helper
+                // with commits the master has not collected
+                // is kept with a visible warning. Collect
+                // records the head in the marker; a head that
+                // moved since collect is uncollected again.
+                // Explicit force:true overrides, never silent.
+                if req.name.is_some() && !req.force {
+                    if let Some(warning) = self.uncollected_warning(&path) {
+                        result["warning"] = json!(warning);
+                        result["kept"] = json!(true);
+                        needs_confirm(
+                            &mut result,
+                            "agent worktree has uncollected commits;                              collect first, or force: true to remove anyway",
+                        );
+                        result["hint"] = json!(
+                            "call collect, then remove; the branch is                              kept unless deleteBranch, and branch                              deletion is `branch -d` only"
+                        );
+                        return Ok(result);
+                    }
+                }
+                if req.name.is_some() && req.delete_branch && !req.force {
+                    // Unpushed guard (refs #553): deleting the
+                    // branch is the destructive step; a branch
+                    // with no upstream and commits ahead of the
+                    // fork point is kept + warned even when
+                    // collected, unless force is explicit.
+                    if let Some(warning) = self.unpushed_branch_warning(&path) {
+                        result["warning"] = json!(warning);
+                        result["kept"] = json!(true);
+                        needs_confirm(
+                            &mut result,
+                            "agent branch has unpushed commits; push/merge                              first, remove without deleteBranch, or                              force: true",
+                        );
+                        return Ok(result);
+                    }
+                }
                 let dirty = self.dirty(&path)?;
                 if !dirty.is_empty() && !req.force {
                     result["dirty"] = json!(true);
@@ -1006,12 +1339,7 @@ impl Host {
     }
 
     fn collect(&self, req: &Request) -> Result<Value, String> {
-        let (job, worker) = (
-            req.job.as_deref().unwrap_or_default(),
-            req.worker.as_deref().unwrap_or_default(),
-        );
-        let branch = branch_name(job, worker);
-        let path = self.target(job, worker);
+        let (branch, path) = self.target_for(req);
         let entries = self.entries()?;
         let entry = entries
             .iter()
@@ -1149,16 +1477,60 @@ impl Host {
             "git diff --numstat HEAD",
         )?;
 
-        Ok(json!({
+        // Upstream/unpushed (refs #553): an agent branch
+        // usually has no upstream; commits ahead of base
+        // with no upstream count as unpushed evidence.
+        let upstream_run = self.git(
+            &path,
+            &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+            false,
+        )?;
+        let upstream = if upstream_run.success {
+            let name = upstream_run.stdout.trim().to_string();
+            (!name.is_empty()).then_some(name)
+        } else {
+            None
+        };
+        let ahead_upstream: Option<u64> = match &upstream {
+            Some(up) => self
+                .git_ok(
+                    &path,
+                    &["rev-list", "--count", &format!("{up}..{head}")],
+                    false,
+                    "git rev-list upstream",
+                )
+                .ok()
+                .and_then(|r| r.stdout.trim().parse().ok()),
+            None => None,
+        };
+        let unpushed = ahead_upstream.unwrap_or(ahead);
+        // Record the collected head in the marker (refs
+        // #553): guarded remove compares against it. Only
+        // when a marker exists — collect never adopts an
+        // unknown-provenance worktree as agent-made.
+        let provenance = if provenance_is_agent(&path) {
+            if let Some(mut marker) = read_provenance(&path) {
+                marker["collectedHead"] = json!(head);
+                let _ = write_provenance(&path, &marker);
+            }
+            "agent"
+        } else {
+            "unknown"
+        };
+        let mut result = json!({
             "action": "collect",
-            "job": job, "worker": worker,
             "branch": branch,
+            "provenance": provenance,
+            "collected": true,
             "path": path.to_string_lossy(),
             "repo": self.repo.to_string_lossy(),
             "head": head,
             "base": base_label,
             "baseSha": base_sha,
             "ahead": ahead,
+            "upstream": upstream,
+            "aheadUpstream": ahead_upstream,
+            "unpushed": unpushed,
             "commits": commits,
             "commitsTruncated": commits_truncated,
             "dirty": !dirty.is_empty(),
@@ -1169,7 +1541,14 @@ impl Host {
                 .to_json(committed.stdout_truncated),
             "workingTreeDiff": parse_numstat_z(&working.stdout)
                 .to_json(working.stdout_truncated),
-        }))
+        });
+        if let (Some(obj), Some(id)) = (
+            result.as_object_mut(),
+            self.identity_json(req).as_object(),
+        ) {
+            obj.extend(id.clone());
+        }
+        Ok(result)
     }
 }
 
@@ -1528,6 +1907,150 @@ mod tests {
         .unwrap();
         assert_eq!(keep["kept"], true, "{keep}");
         assert!(wt4.exists());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Agent-made lifecycle (refs #553): name form creates
+    /// under agent/ with provenance marker; uncollected
+    /// commits keep + warn; collect records the head; dirty
+    /// keeps; clean removes; unknown provenance (plain git
+    /// worktree add lookalike) refuses and stays.
+    #[test]
+    fn agent_worktree_lifecycle_553() {
+        let base = std::env::temp_dir().join(format!(
+            "rtui-agent-wt-553-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("repo");
+        let root = base.join("root");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(["-c", "user.email=t@example.com", "-c", "user.name=t"])
+                .args(args)
+                .output()
+        };
+        if !matches!(git(&repo, &["init", "-q", "-b", "main"]),
+                     Ok(out) if out.status.success()) {
+            let _ = std::fs::remove_dir_all(&base);
+            return;
+        }
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        assert!(git(&repo, &["add", "."]).unwrap().status.success());
+        assert!(git(&repo, &["commit", "-qm", "init"]).unwrap().status.success());
+        let ctx = WorktreeContext {
+            workdir: repo.clone(),
+            root: root.clone(),
+            live: true,
+        };
+        let run = |params: &str| execute(params, &ctx);
+
+        // Validation: both forms together reject.
+        assert!(validate_request(
+            r#"{"action":"create","params":{"name":"x","job":"j","worker":"w"}}"#
+        )
+        .is_err());
+        assert!(validate_request(
+            r#"{"action":"create","params":{"name":"Fix_X"}}"#
+        )
+        .is_err());
+
+        let created =
+            run(r#"{"action":"create","params":{"name":"fix-x"}}"#).unwrap();
+        assert_eq!(created["created"], true, "{created}");
+        assert_eq!(created["branch"], "agent/fix-x");
+        assert_eq!(created["provenance"], "agent");
+        assert_eq!(created["helperLabel"], "helper-fix-x");
+        let wt = PathBuf::from(created["path"].as_str().unwrap());
+        assert!(wt.ends_with("agent/fix-x"), "{wt:?}");
+        assert!(provenance_is_agent(&wt));
+
+        // Helper commits; remove before collect keeps + warns.
+        std::fs::write(wt.join("b.txt"), "helper\n").unwrap();
+        assert!(git(&wt, &["add", "."]).unwrap().status.success());
+        assert!(git(&wt, &["commit", "-qm", "helper change"]).unwrap().status.success());
+        let kept = run(
+            r#"{"action":"remove","params":{"name":"fix-x","cleanup":"remove"}}"#,
+        )
+        .unwrap();
+        assert_eq!(kept["removed"], false, "{kept}");
+        assert_eq!(kept["needsConfirm"], true, "{kept}");
+        assert!(kept["warning"].as_str().unwrap().contains("not collected"));
+        assert!(wt.exists());
+
+        // Collect records evidence + head; dirty still keeps.
+        let collected =
+            run(r#"{"action":"collect","params":{"name":"fix-x"}}"#).unwrap();
+        assert_eq!(collected["ahead"], 1, "{collected}");
+        assert_eq!(collected["provenance"], "agent");
+        assert_eq!(collected["name"], "fix-x");
+        assert_eq!(collected["upstream"], serde_json::Value::Null);
+        assert_eq!(collected["unpushed"], 1, "{collected}");
+        std::fs::write(wt.join("dirty.txt"), "wip\n").unwrap();
+        let dirty = run(
+            r#"{"action":"remove","params":{"name":"fix-x","cleanup":"remove"}}"#,
+        )
+        .unwrap();
+        assert_eq!(dirty["removed"], false, "{dirty}");
+        assert_eq!(dirty["dirty"], true, "{dirty}");
+        assert!(wt.exists());
+        std::fs::remove_file(wt.join("dirty.txt")).unwrap();
+
+        // Clean + collected removes; branch kept (no
+        // deleteBranch), then branch -d refuses unmerged.
+        let removed = run(
+            r#"{"action":"remove","params":{"name":"fix-x","cleanup":"remove"}}"#,
+        )
+        .unwrap();
+        assert_eq!(removed["removed"], true, "{removed}");
+        assert!(!wt.exists());
+        let listed = run(r#"{"action":"list","params":{}}"#).unwrap();
+        assert!(listed["orphanBranches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["branch"] == "agent/fix-x" && b["name"] == "fix-x"),
+            "{listed}");
+
+        // Unknown provenance: plain git worktree add at the
+        // agent path/branch shape is never auto-removed.
+        let human = base.join("human-wt");
+        assert!(git(&repo, &["worktree", "add", "-q",
+                              human.to_str().unwrap(), "-b", "human-branch"])
+            .unwrap()
+            .status
+            .success());
+        // Lookalike: agent branch + path under root, no marker.
+        let lookalike_parent = root.join(repo_dir_name(&repo)).join("agent");
+        std::fs::create_dir_all(&lookalike_parent).unwrap();
+        let lookalike = lookalike_parent.join("sneaky");
+        assert!(git(&repo, &["worktree", "add", "-q",
+                              lookalike.to_str().unwrap(), "-b", "agent/sneaky"])
+            .unwrap()
+            .status
+            .success());
+        assert!(!provenance_is_agent(&lookalike));
+        let err = run(
+            r#"{"action":"remove","params":{"name":"sneaky","cleanup":"remove","force":true}}"#,
+        )
+        .unwrap_err();
+        assert!(err.contains("unknown provenance"), "{err}");
+        assert!(lookalike.exists(), "unknown worktree stays");
+        assert!(human.exists(), "human worktree untouched");
+        let listed = run(r#"{"action":"list","params":{}}"#).unwrap();
+        let sneaky = listed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["branch"] == "agent/sneaky")
+            .unwrap()
+            .clone();
+        assert_eq!(sneaky["provenance"], "unknown", "{sneaky}");
+        assert_eq!(sneaky["name"], "sneaky");
 
         let _ = std::fs::remove_dir_all(&base);
     }

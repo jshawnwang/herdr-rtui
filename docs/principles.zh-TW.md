@@ -40,7 +40,9 @@ description: GUI 很好，但我們是 CLI 派的。終端機優先，mod 驅動
 ```
 Pane  = 真實的東西。一個 terminal、一台 machine、
         root process 的 cwd。
-Space = machine + exact dir。自動推導，不是容器。
+Space = machine + repo（git 外是 exact dir）。
+        自動推導，不是容器；worktree 是 repo space
+        裡的 `↳ branch` group。
 Tab   = 一個 view。1 個 pane = pin，多個 = layout，
         stack 是 layout 的一種（tab mode toggle）。
 Main  = 單 pane layout，跟隨 sidebar 選擇，
@@ -55,7 +57,7 @@ Main  = 單 pane layout，跟隨 sidebar 選擇，
 
 > Pane 裡的 kitty 圖片，同一 dev build 在 Rio fork 裡、真實 herdr-core。status bar 已裁切。
 
-- **Space 的身分是 machine + exact dir。**[已出貨]不是 git root，不跨 machine 合併。`~/project` 和 `~/project/src` 是不同的 space。
+- **Space 的身分是 machine + repo。**[已選定 · 實作中，refs #553] 在 git repo 裡，space 就是 repo（git common dir）：每個 worktree 和 subdir 是同一個 space，worktree 是裡面的 `↳ branch` group（ascii `>`），pane 在 group 下再縮一層。第二個 clone 是不同 space，submodule 是自己的，git 外維持 machine + exact dir（refs #497）。不跨 machine 合併；remote 或不明 git 狀態退回 exact dir，永遠不猜。一個 repo space 一個 master，每個 worktree 有 helper；建立者決定壽命 — 人建的 worktree 留著，agent 建的是 helper sandbox（collect、乾淨就移除、dirty/unpushed 就留著並警告），不明來源當人建、永遠不自動刪除。
 - **cd 會移動 pane** 到新的 space。算數的 cwd 是擁有 pane 的 root process；前景子程序自己內部的 `cd` 不會移動它。不需要任何 shell 設定。[已出貨] 在各 shell 與 remote machine 上驗證之前，標記為 [UNVERIFIED 未驗證]。
 - **Space 可摺疊。**[已出貨] 摺疊依 machine + dir 記住；摺疊的列仍顯示數量與最差狀態。[已出貨] 空的 space 是 bookmark dir：可自由加刪，刪 bookmark 永遠不殺 pane，開啟空 bookmark 會在該 dir 開一個 pane。
 - **Space 標籤保持短** [已出貨] — fish 風格 `~/p/h/src`，上層目錄縮寫、最後一層完整，hover 顯示完整路徑。同一台 machine 內 sidebar 依 dir 穩定字母排序，不因 focus 或狀態改變。
