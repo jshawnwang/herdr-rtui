@@ -955,7 +955,7 @@
   },
   "herdr.setBadge": {
    "class": "approximated",
-   "note": "status-bar slot, 4-cell cap, semantic colour; not dock icon"
+   "note": "status-bar slot, 4-cell cap, semantic colour; not dock icon; pinned mods retain badge on pinned button (refs #557)"
   },
   "herdr.setShared": {
    "class": "approximated",
