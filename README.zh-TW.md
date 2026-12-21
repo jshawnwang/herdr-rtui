@@ -83,7 +83,7 @@ approximated / not supported
 的 `convert-mod` 工具、herdr-app 風格設定、舊版 prefix 熱鍵、
 滑鼠選取複製、六種版面預設、檔案 + git diff 檢視器、應用內
 changelog 檢視器、每個 space 的識別色（依名稱決定、固定不變，
-`"space_color": "off"` 可關閉）、精簡的彩色狀態符號（`●` live/working、`!` blocked、
+`"space_color": "off"` 可關閉）、精簡的彩色狀態符號（側邊欄/stack 標題列 `◆` = agent pane，顏色 = 狀態——綠 live/working、琥珀脈動 blocked、暗 idle、紅 error，ascii `@`；plain shell 保留 `●` live/working、`!` blocked、
 `○` idle/demo、`✓` done、`×` error、`?` unknown——到處都是
 icon + color，有空間時再加上狀態文字；字型缺字形時可用
 "icons": "ascii"`；同一格的一圖示動態——working 旋轉、blocked
@@ -694,7 +694,7 @@ COMMAND 未知鍵只給提示、不漏進 pane。COMMAND 裡 `?` 問 agent
 （Files/Agents/Spaces/Panes/Machines，模糊搜尋、Up/Down wrap、
 Tab 補完/chip、Enter 執行選取或 chip、點擊/wheel、Esc 取消、
 最多 8 列、無底線、回到先前模式）。Help：`/help`、`prefix+?`、menu。
-Ask 帶標籤送到 space master（選取的 agent，否則 space 內第一個
+`?ask` overlay 在 Enter 前顯示來源 → 目標（`?ask shell12 → ◆shell34·t9 · @ pick · Enter send`；沒有 agent：`?ask shell12 → no agent in this space`），送達文字只帶來源身分（`[ask · shell12·t4 · ~/proj · human] …`——接收的 agent 就是 dest），toast 顯示兩個 pane（`ask sent shell12 → shell34`）。Ask 送到 space master（選取的 agent，否則 space 內第一個
 agent）或挑選的 `@agent`；沒有 agent 或未知 `@` 不送任何東西。Agent 偵測（refs #533）也會看 wrapper process 後面：pane 本機 process subtree 裡的已知 agent（descendant + cmdline，例如 shell/script/node/python 包住它）會以 label 識別，用於 ask 路由、`@` picker 與 HANDOVER pill；自訂名稱用 settings `"knownAgents": ["my-agent"]`。Plain shell 與未知 child 永遠不猜；remote pane 不掃描（pid 不是本機的）。
 File chip 只是路徑參照。Pill 永遠是
 `TYPE · <thing>`、`COMMAND · <thing>` 或 `HANDOVER · <agent>`。
@@ -718,8 +718,8 @@ paste 防護吞掉送出 Enter、文字堆在同一行時的救援；
 Ctrl+C 中斷程式，有選取時複製優先）、
 Ctrl+B q（`prefix+q`）離開；單獨 q 不離開。點 pane 裡面進入 TYPE
 （第一下點擊不會送進程式）；點外面（包括側邊欄列）是 COMMAND。側邊欄是階層結構——machine -> spaces -> 所有
-pane（`▾ local` / `  ▾ herdr-rtui` / `    ● claude`；
-摺疊列保留數量，如 `▸ alpha (2)`），每行一個圖示，顏色負責
+pane（`▾ local` / `  ▾ herdr-rtui` / `    ◆ claude`；
+摺疊列保留數量，agent 數 > 0 時再加 `◆n`，如 `▸ ~/proj (12) ◆2`，ascii `@2`），每行一個圖示，顏色負責
 machine/space
 身分與彙總狀態。側邊欄 pane 列只為 working/blocked 保留狀態
 文字——live/idle/done/error/unknown 在側邊欄只有圖示+顏色

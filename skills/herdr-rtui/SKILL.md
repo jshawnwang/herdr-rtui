@@ -271,8 +271,11 @@ previous mode, unknown COMMAND key hints/no leak, pill always
 `TYPE · <thing>`/`COMMAND · <thing>`, `mode_type`/`mode_command`
 bindable, `"start_mode": "type"` escape hatch. COMMAND `?ask`
 (@ grouped picker Files/Agents/Spaces/Panes/Machines, chips,
-labelled delivery to space master or @agent, unknown @ sends
-nothing, file path refs only; `:` free) and `/commands`
+overlay shows source → target before Enter, delivery
+`[ask · origin·id · space · human] …` (origin only) to space
+master or @agent, toast names both panes, unknown @ sends
+nothing, file path refs only; `:` free; sidebar/stack title
+`◆` = agent pane, ascii `@`, colour = status, folded `◆n`) and `/commands`
 agent-action picker (Agent handover first, rtui split/name/help,
 Up/Down wrap, Tab complete, Enter/click run, no underline),
 Esc cancel, history, return previous mode (refs #526).

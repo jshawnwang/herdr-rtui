@@ -397,19 +397,20 @@ def check_frame_nonsense(snap, label):
         report("FAIL", f"frame/real-tabs[{label}]",
                f"tab bar is labels, not real tabs: {bar.strip()[:70]}")
 
-    # Agent status symbols + hierarchy (refs #349):
-    # working/blocked symbols visible in the sidebar
-    # (names not ellipsized away by [status] text), one
-    # icon per line: machine/space lines carry only the
-    # fold marker (no @, no aggregate status symbol),
-    # pane lines only their status icon.
-    if "● claude" in snap and "! codex" in snap \
+    # Agent marker + hierarchy (refs #349/#551): agent
+    # panes show ◆ in the sidebar icon cell (colour =
+    # status), plain shell keeps its symbol, names not
+    # ellipsized away, one icon per line: machine/space
+    # lines carry only the fold marker (no @, no
+    # aggregate status symbol).
+    if "◆ claude" in snap and "◆ codex" in snap \
+            and "○ shell" in snap \
             and "\u25be local" in snap and "local (3)" not in snap \
             and "○ shell idle" not in snap \
             and "@ local" not in snap and "@ this machine" not in snap \
             and "[working]" not in snap:
         report("PASS", f"frame/status-machines[{label}]",
-               "status symbols + machine hierarchy row visible, names fit")
+               "agent ◆ + shell symbol + machine hierarchy row visible, names fit")
     else:
         report("FAIL", f"frame/status-machines[{label}]",
                "status badge or machine hierarchy row missing from frame")
@@ -420,7 +421,7 @@ def check_frame_nonsense(snap, label):
     # below and no terminals section.
     order = [snap.find(x) for x in
              ("\u25be local", "\u25be herdr-rtui",
-              "● claude", "! codex", "\u25be scratch", "○ shell")]
+              "◆ claude", "◆ codex", "\u25be scratch", "○ shell")]
     if (all(i >= 0 for i in order) and order == sorted(order)
             and "machines —" not in snap
             and "— terminals" not in snap):
