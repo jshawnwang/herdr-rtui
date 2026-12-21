@@ -226,6 +226,15 @@ confirm-gated removal, capped summaries, demo rejects);
 (configured provider/model + allowlist, keys host-side via
 api_key_env, budgets, structured value + usage/cost, demo/
 no-key rejects, non-streaming #222, no generic fetch);
+`herdr.bundle(action, params, {timeoutMs})` is rtui-only
+typed bundle self-upgrade (#537: fetch https-only/http
+loopback, sha256, extract tar.gz jail, read/write/stat/
+list/mkdir/copy/rename/remove, flip/swap/chmod; paths
+jailed to absolute params.root, demo/check/snapshot
+reject; no upstream equivalent, no generic fetch/fs);
+headless `herdr-rtui --run-mod <path> -- <args>` calls
+`globalThis.herdrCliMain(args)` -> {code,output}, bundle+exec
+live, hc/worktree/llmComplete reject named headless;
 `herdr.exec(command, args?, {cwd?, on?, timeout?})` is
 upstream-shaped (#353): argv only, real env, resolves
 `{code,stdout,stderr,truncated}`, 8 MiB/stream, timeout
@@ -268,8 +277,7 @@ agent-action picker (Agent handover first, rtui split/name/help,
 Up/Down wrap, Tab complete, Enter/click run, no underline),
 Esc cancel, history, return previous mode (refs #526).
 Help: /help, prefix+?, menu. `j`/`k`/arrows select
-in COMMAND, `prefix+Esc` unfocus COMMAND (Smart Esc: TYPE shell prompt Esc=COMMAND, program/full-screen/unknown Esc to program, pill shows rule, `smart_esc` bindable; HANDOVER `prefix+o` agent writer pill, typing held/watch-only, hand-back TYPE, `handover` bindable), `prefix+m` mod picker (bundled+installed, filter, Enter opens docked by place/size, None/re-select closes, Shift+S set default), `prefix+L` (`prefix+shift+l`) cycle layout (bundled presets + rtui-home layouts, referenced mod docked by place — presets place:main fill main; session-only; `prefix+l` focus-right, plain Ctrl+L is the program's), `r` refresh, `Ctrl+B q` (`prefix+q`) quits; plain `q` does not.
-No raw keystrokes; no attach/VT streaming yet. Live sidebar updates
+in COMMAND, `prefix+Esc` unfocus COMMAND (Smart Esc: TYPE shell prompt Esc=COMMAND, program/full-screen/unknown Esc to program, pill shows rule, `smart_esc` bindable; HANDOVER `prefix+o` agent writer pill, typing held/watch-only, hand-back TYPE, `handover` bindable; agent behind wrapper detected via local descendant+cmdline, `knownAgents` custom, plain/unknown never guessed, remote not scanned), `prefix+m` mod picker (bundled+installed, filter, Enter opens docked by place/size, None/re-select closes, Shift+S set default), `prefix+L` (`prefix+shift+l`) cycle layout (bundled presets + rtui-home layouts, referenced mod docked by place — presets place:main fill main; session-only; `prefix+l` focus-right, plain Ctrl+L is the program's), `r` refresh, `Ctrl+B q` (`prefix+q`) quits; plain `q` does not.No raw keystrokes; no attach/VT streaming yet. Live sidebar updates
 via `events.subscribe` when connected; demo never subscribes.
 
 ## Safety / privacy
