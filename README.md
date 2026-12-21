@@ -87,7 +87,7 @@ not supported, herdr-app-like
 config, legacy prefix hotkeys, mouse select-and-copy, six layout
 presets, a files + git-diff viewer, an in-app changelog viewer, a
 per-space identity colors (deterministic hue per space,
-`"space_color": "off"` to disable), compact colored status symbols (`●` live/working, `!` blocked,
+`"space_color": "off"` to disable), compact colored status symbols (`◆` = agent pane in the sidebar/stack title list, colour = status — green live/working, amber pulsing blocked, dim idle, red error, ascii `@`; plain shells keep `●` live/working, `!` blocked,
 `○` idle/demo, `✓` done, `×` error, `?` unknown — icon + color
 everywhere, plus the status word where there is room;
 "icons": "ascii"` for fonts without the shapes; one-icon motion
@@ -729,7 +729,7 @@ commands picker (Agent first: `handover`; rtui: `split`/`name`/
 opens a grouped picker (Files/Agents/Spaces/Panes/Machines,
 fuzzy, Up/Down wrap, Tab completes/chips, Enter runs selected
 or chips, click/wheel, Esc cancels, max 8 rows, no underline,
-returns to previous mode). Help: `/help`, `prefix+?`, menu. Asks go labelled to the
+returns to previous mode). Help: `/help`, `prefix+?`, menu. The `?ask` overlay names source → target before Enter (`?ask shell12 → ◆shell34·t9 · @ pick · Enter send`; no agent: `?ask shell12 → no agent in this space`), delivery carries both ends (`[ask · shell12·t4 → shell34·t9 · ~/proj · human] …`), and the toast names both panes (`ask sent shell12 → shell34`). Asks go to the
 space master (selected agent, else first agent in the space)
 or a picked `@agent`; no agent or unknown `@` sends nothing. Agent detection (refs #533) also looks behind wrapper processes: a known agent in the pane's local process subtree (descendant + cmdline, e.g. shell/script/node/python wrapping it) is identified by label for ask routing, the `@` picker, and the HANDOVER pill; add custom names with settings `"knownAgents": ["my-agent"]`. Plain shells and unknown children are never guessed; remote panes are not scanned (their pids are not local).
 File chips are path references only. The pill always reads
@@ -761,8 +761,9 @@ submit Enter and lines piled onto one input line; Ctrl+C
 interrupts the program, copy wins with a selection),
 Ctrl+B q (`prefix+q`) quits; plain q does not. Mouse click inside a pane enters TYPE (first click is not sent to the program); click outside, including a sidebar row, is COMMAND.
 The sidebar is a hierarchy — machine -> spaces -> all panes
-(`▾ local` / `  ▾ ~/p/herdr-rtui` / `    ● claude`; folded
-rows keep their count, `▸ alpha (2)`), one icon per line
+(`▾ local` / `  ▾ ~/p/herdr-rtui` / `    ◆ claude`; folded
+rows keep their count plus the agent count when > 0,
+`▸ ~/proj (12) ◆2`, ascii `@2`), one icon per line
 with color carrying machine/space identity. Sidebar pane
 rows keep the status word only for working/blocked —
 live/idle/done/error/unknown are icon+color only there
