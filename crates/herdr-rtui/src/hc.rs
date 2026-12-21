@@ -477,6 +477,44 @@ fn socket_candidates_traced_from(
 }
 
 #[allow(dead_code)]
+/// Known interactive shells, single source (refs #546).
+pub const SHELLS: &[&str] = &[
+    "sh", "bash", "zsh", "tcsh", "csh", "fish", "dash", "ksh", "nu", "ash",
+];
+
+/// Shell-like argv guard: known shell name (login
+/// `-tcsh` ok, path ok) and no `-c`/`--command`/script
+/// argument. Flags like -i/-l/--login are shell-like;
+/// a bare non-flag arg is a script, rejected.
+pub fn foreground_is_interactive_shell(fg: &Value) -> bool {
+    let argv: Vec<String> = fg.get("argv").and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let name = argv.first().map(|a| a.as_str())
+        .or_else(|| fg.get("name").and_then(Value::as_str))
+        .map(|n| n.rsplit('/').next().unwrap_or(n).trim_start_matches('-').to_lowercase());
+    if !name.as_deref().is_some_and(|n| SHELLS.contains(&n)) {
+        return false;
+    }
+    // No argv evidence: name alone is not shell-like
+    // proof for a non-root foreground.
+    if argv.is_empty() {
+        return false;
+    }
+    for arg in &argv[1..] {
+        if arg == "-c" || arg == "--command" || arg.starts_with("--command=")
+            || (arg.starts_with('-') && !arg.starts_with("--")
+                && arg[1..].contains('c') && arg.len() > 1
+                && arg[1..].chars().all(|c| c.is_ascii_alphabetic())) {
+            return false;
+        }
+        if !arg.starts_with('-') {
+            return false; // script / file argument
+        }
+    }
+    true
+}
+
 fn entry_from(v: &Value) -> Entry {
     let get = |keys: &[&str]| -> Option<String> {
         keys.iter().find_map(|k| match v.get(*k) {
@@ -523,15 +561,19 @@ fn entry_from(v: &Value) -> Entry {
         });
     let cwd = get(&["cwd", "working_directory", "workdir"])
         .map(|c| truncate_chars(&c, 4096));
-    // Root cwd (refs #497): only when the foreground
-    // process IS the root process (pid equality). A
-    // foreground child's cwd is deliberately not read
-    // here — it would move the pane's space on a child
-    // cd and move it back on exit.
+    // Root cwd (refs #497, #546 picked A): foreground
+    // cwd when foreground IS root (pid equal) OR is a
+    // known interactive shell with shell-like argv
+    // regardless of pid — interactive shells fork a
+    // subshell (foreground pid = root+4), so equality
+    // alone left panes stuck at launch cwd. Nested
+    // interactive shell cd moves the pane (documented);
+    // `sh -c`/script/non-shell foreground never does.
     let root_pid = v.get("pid").and_then(Value::as_u64);
-    let root_cwd = match (root_pid, v.get("foreground")) {
-        (Some(pid), Some(fg))
-            if fg.get("pid").and_then(Value::as_u64) == Some(pid) =>
+    let root_cwd = match v.get("foreground") {
+        Some(fg) if fg.get("pid").and_then(Value::as_u64) == root_pid
+            && root_pid.is_some()
+            || foreground_is_interactive_shell(fg) =>
         {
             fg.get("cwd")
                 .and_then(Value::as_str)
@@ -4210,6 +4252,29 @@ use std::io::{BufReader, Write};
             "foreground": {"pid": 100, "cwd": ""},
         }));
         assert_eq!(e.root_cwd, None);
+        // #546 matrix: interactive shell subshell
+        // (pid != root) moves; nested shell moves;
+        // sh -c / script / non-shell stay.
+        for (argv, want) in [
+            (vec!["bash", "-i"], true),
+            (vec!["-tcsh"], true),
+            (vec!["/bin/zsh", "-l"], true),
+            (vec!["fish"], true),
+            (vec!["nu"], true),
+            (vec!["sh", "-c", "cd /x"], false),
+            (vec!["bash", "--command", "cd /x"], false),
+            (vec!["bash", "script.sh"], false),
+            (vec!["make"], false),
+            (vec!["vim", "file"], false),
+        ] {
+            let e = entry_from(&json!({
+                "address": "t1", "cwd": "/launch", "pid": 100,
+                "foreground": {"pid": 104, "name": argv[0],
+                               "argv": argv, "cwd": "/moved"},
+            }));
+            assert_eq!(e.root_cwd.as_deref(),
+                if want { Some("/moved") } else { None }, "{argv:?}");
+        }
     }
 
     #[test]
