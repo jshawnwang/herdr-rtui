@@ -294,7 +294,7 @@ Classes: **same** = upstream shape/behaviour; **approximated** = works with docu
 | `run` (function) | approximated | 32 | 37/82 upstream commands mapped (same/approx per docs/mod-compat.md run table, refs #424); known arg validation sync throw, dispatch async toast on failure; unsupported/unknown honest toast; refresh is rtui extension |
 | `sendFeedback` (function) | unsupported |  | absent from herdr module |
 | `setAgentOrder` (function) | approximated | 2 | no-op stub; sidebar order host-owned |
-| `setBadge` (function) | approximated |  | status-bar slot, 4-cell cap, semantic colour; not dock icon |
+| `setBadge` (function) | approximated |  | status-bar slot, 4-cell cap, semantic colour; not dock icon; pinned mods retain badge on pinned button (refs #557) |
 | `setShared` (function) | approximated | 19 | in-memory, re-renders this mod |
 | `setWindowTitle` (function) | approximated |  | no-op stub |
 | `settings` (function) | approximated | 8 | only {prefix} |
