@@ -323,6 +323,12 @@ display only, empty clears); prefix+Shift+N opens the
 name picker (space/pane/tab); prefix+Shift+B bookmarks
 the space dir (empty bookmark click/Enter spawns there,
 remove never kills); prefix+, renames the current space.
+Space stack (refs #556): click a space name, or ~ in
+COMMAND, to stack that space's live panes as titles with
+one expanded (view-only, nothing persisted; ~ again exits
+restoring tab+pane; TYPE ~ is the program's). Only the
+▾/▸ icon folds. Alt+Up/Down + prefix+j/k cycle, title
+click expands, prefix+c spawns in the space dir.
 Mouse click inside a pane types there; click outside
 (sidebar/chrome/empty) is COMMAND and selects/acts; coloured chrome symbols are clickable (tab + / ×,
 merged-row/pane-header stack, | split beside, - split below,
@@ -3205,6 +3211,19 @@ impl DebugState {
     }
 }
 
+/// Space stack state (refs #556): which space is
+/// stacked, the expanded pane last seen (so `cd` out /
+/// close of the expanded pane can land on a neighbour
+/// instead of exiting), and the exact return point.
+#[derive(Debug, Clone)]
+struct SpaceStackState {
+    space: SpaceId,
+    expanded_address: String,
+    expanded_pos: usize,
+    return_tab: usize,
+    return_address: Option<String>,
+}
+
 #[derive(Debug)]
 struct App {
     /// Real tabs (#97), default one `main` tab. The fields
@@ -3408,6 +3427,17 @@ struct App {
     /// (settings `stack_default`, refs #427). Per-tab
     /// toggles never write back here; restart re-reads it.
     stack_default: bool,
+    /// Space stack (refs #556): view-only stack of one
+    /// space's live panes, over the current tab. Session
+    /// only, never persisted; exit restores the exact
+    /// tab + pane captured on entry. The tab's split
+    /// tree and `stack` flag are untouched underneath.
+    space_stack: Option<SpaceStackState>,
+    /// Last selected pane address per space (refs #556):
+    /// entering a space stack expands the pane you were
+    /// on, else this, else the first sidebar member.
+    /// Session-only, like folds.
+    space_last_used: std::collections::BTreeMap<SpaceId, String>,
     locked: bool,
     /// Inline space rename in progress (refs #459).
     /// While Some, plain typing edits the name and never
@@ -3421,10 +3451,9 @@ struct App {
     /// Add: existing panes + new; Move: other tabs + new tab.
     pane_picker: Option<(bool, usize)>,
     /// Last sidebar space-name click, for double-click
-    /// rename (refs #459). Single click keeps its exact
-    /// switch/fold meaning; a second click on the same
-    /// space within the window starts the rename instead
-    /// of toggling the fold back.
+    /// rename (refs #459). Single click enters the space
+    /// stack (refs #556); a second click on the same
+    /// space within the window starts the rename.
     last_space_click: Option<(SpaceId, std::time::Instant)>,
     /// DBG overlay (refs #470), session-only.
     debug: DebugState,
@@ -3494,6 +3523,8 @@ impl Default for App {
             zoom: None,
             stack: false,
             stack_default: true,
+            space_stack: None,
+            space_last_used: Default::default(),
             locked: false,
             space_rename: None,
             name_picker: None,
@@ -3969,6 +4000,12 @@ impl App {
     /// Unavailable pin: selection is only the fallback
     /// index, shown space stays the pin's.
     fn sync_active_space(&mut self, snap: &hc::Snapshot) {
+        // Space stack live membership (refs #556): cd in
+        // joins, cd out / close leaves, selecting a pane
+        // outside exits. Runs before the seen-selection
+        // early return: membership can change while the
+        // selection index stands still.
+        reconcile_space_stack(self, snap);
         let cur = snap
             .terminals
             .get(self.selected)
@@ -3980,6 +4017,12 @@ impl App {
             .terminals
             .get(self.selected)
             .map(|t| terminal_space_id(snap, t));
+        // Last-used pane per space (refs #556 entry pick).
+        if let (Some(addr), Some(id)) = (&cur, &cur_space) {
+            if !addr.is_empty() {
+                self.space_last_used.insert(id.clone(), addr.clone());
+            }
+        }
         if cur == self.seen_selected && cur_space == self.seen_selected_space {
             return;
         }
@@ -4238,26 +4281,6 @@ impl App {
         }
         Some(id.clone())
     }
-    /// Space-row name click (refs #311 B): clicking the
-    /// shown/active space while expanded folds it;
-    /// clicking a folded or inactive space switches to it
-    /// and unfolds it. Returns (count, folded now) —
-    /// folded now means this click folded, not switched.
-    fn click_space_name(&mut self, snap: &hc::Snapshot, id: &SpaceId) -> Option<(usize, bool)> {
-        let count = self
-            .spaces(snap)
-            .iter()
-            .find(|sp| &sp.id == id)
-            .map(|sp| sp.terminals)?;
-        if self.shown_space(snap).as_ref() == Some(id) && !self.is_folded(id) {
-            self.folded_spaces.insert(id.clone());
-            self.sidebar_scroll = None;
-            self.pin_scroll_to_space(snap, id);
-            return Some((count, true));
-        }
-        self.select_space(snap, id)?;
-        Some((count, false))
-    }
     /// Start inline rename of a space (refs #459): switch
     /// to it and unfold it + its machine so the row being
     /// edited is visible, name pre-selected when fresh
@@ -4417,6 +4440,11 @@ impl App {
     /// caller checks `picker_new_pane`.
     fn activate_pane_picker(&mut self, snap: &hc::Snapshot, sel: usize) -> String {
         let Some((move_mode, _)) = self.pane_picker.take() else { return String::new() };
+        if self.space_stack.is_some() {
+            // View-only (refs #556): adding/moving a pane
+            // would mutate a tab layout; `~` exits first.
+            return space_stack_view_only_refusal();
+        }
         if move_mode {
             let Some(addr) = self.selected_address(snap) else {
                 return "no pane to move".into();
@@ -4526,6 +4554,11 @@ impl App {
     /// splits beside target, centre swaps with target,
     /// once per layout. Returns message.
     fn drop_drag(&mut self, snap: &hc::Snapshot, addr: &str, target: &str, zone: &str) -> String {
+        if self.space_stack.is_some() {
+            // View-only (refs #556): edge split / centre
+            // swap would mutate the tab layout.
+            return space_stack_view_only_refusal();
+        }
         if addr == target {
             return "drag cancelled \u{2014} same pane".into();
         }
@@ -6920,11 +6953,196 @@ fn pane_rects(
     (out.len() >= 2).then_some(out)
 }
 
-/// Terminal indices of the active tab's split tree, in
-/// tree order, when the selected terminal is one of them.
-/// None: no tree, a leaf no longer resolves, or selection
-/// is outside the tree (shown alone; typing target first).
+/// Live panes of one space in sidebar order (refs
+/// #556): repo spaces list worktree groups main-first
+/// then branch-alphabetical, panes in snapshot order
+/// inside a group; folds never hide a member. Derived
+/// per call, so `cd` in joins and `cd` out / close
+/// leaves with no stored membership to stale.
+fn space_member_indices(
+    app: &App,
+    snap: &hc::Snapshot,
+    id: &SpaceId,
+) -> Vec<usize> {
+    app.visible_terminals_fold(snap, false)
+        .into_iter()
+        .filter(|&i| terminal_space_id(snap, &snap.terminals[i]) == *id)
+        .collect()
+}
+
+/// Enter the space stack for `id` (refs #556): expanded
+/// is the pane you were on if it is in the space, else
+/// the space's last-used pane, else the first sidebar
+/// member. Entering from another space stack keeps the
+/// original return point; re-entering the same space is
+/// a no-op (never a fold). None: no live panes (empty
+/// bookmark spawn is the caller's route).
+fn enter_space_stack(
+    app: &mut App,
+    snap: &hc::Snapshot,
+    id: &SpaceId,
+) -> Option<String> {
+    let members = space_member_indices(app, snap, id);
+    if members.is_empty() {
+        return None;
+    }
+    let count = members.len();
+    if app
+        .space_stack
+        .as_ref()
+        .is_some_and(|st| &st.space == id)
+    {
+        return Some(format!(
+            "space {} stack ({count} terminal{}) \u{2014} ~ exits",
+            id.label(),
+            if count == 1 { "" } else { "s" }
+        ));
+    }
+    let expanded = if members.contains(&app.selected) {
+        app.selected
+    } else if let Some(addr) = app.space_last_used.get(id) {
+        members
+            .iter()
+            .copied()
+            .find(|&i| snap.terminals[i].address == *addr)
+            .unwrap_or(members[0])
+    } else {
+        members[0]
+    };
+    let (return_tab, return_address) = match &app.space_stack {
+        Some(st) => (st.return_tab, st.return_address.clone()),
+        None => (
+            app.active_tab,
+            snap.terminals
+                .get(app.selected)
+                .map(|t| t.address.clone()),
+        ),
+    };
+    app.active_space = Some(id.clone());
+    app.selected_space_row = Some(id.clone());
+    app.selected_machine = None;
+    app.folded_spaces.remove(id);
+    app.folded_machines.remove(&id.machine);
+    app.accordion_apply(snap, id);
+    app.sidebar_scroll = None;
+    app.selected = expanded;
+    app.space_stack = Some(SpaceStackState {
+        space: id.clone(),
+        expanded_address: snap.terminals[expanded].address.clone(),
+        expanded_pos: members
+            .iter()
+            .position(|&i| i == expanded)
+            .unwrap_or(0),
+        return_tab,
+        return_address,
+    });
+    app.land_command(snap);
+    Some(format!(
+        "space {} stack ({count} terminal{}) \u{2014} Alt+Up/Down cycle, i type, ~ exits",
+        id.label(),
+        if count == 1 { "" } else { "s" }
+    ))
+}
+
+/// Exit the space stack (refs #556), restoring the
+/// exact tab + pane captured on entry. The tab never
+/// changed underneath (view-only overlay), so restoring
+/// is re-selecting the return pane in COMMAND; a return
+/// pane that closed meanwhile leaves selection on the
+/// expanded pane. None: not space-stacked.
+fn exit_space_stack(app: &mut App, snap: &hc::Snapshot) -> Option<String> {
+    let st = app.space_stack.take()?;
+    if st.return_tab == app.active_tab {
+        if let Some(addr) = &st.return_address {
+            if let Some(i) = snap
+                .terminals
+                .iter()
+                .position(|t| &t.address == addr)
+            {
+                app.selected = i;
+            }
+        }
+    }
+    app.sidebar_scroll = None;
+    app.land_command(snap);
+    Some(format!("space {} stack off", st.space.label()))
+}
+
+/// `~` in COMMAND (refs #556): enter the current pane's
+/// space stack, or exit when already stacked. In TYPE
+/// `~` never reaches here — it is the program's key.
+fn toggle_space_stack(app: &mut App, snap: &hc::Snapshot) -> String {
+    if app.space_stack.is_some() {
+        return exit_space_stack(app, snap).unwrap_or_default();
+    }
+    let Some(t) = snap.terminals.get(app.selected) else {
+        return "~: no pane".into();
+    };
+    let id = terminal_space_id(snap, t);
+    enter_space_stack(app, snap, &id)
+        .unwrap_or_else(|| format!("space {}: no live panes to stack", id.label()))
+}
+
+/// Live-membership reconcile (refs #556), run each loop
+/// from `sync_active_space`: members derive from the
+/// snapshot, so this only fixes the expanded pane.
+/// Expanded `cd`-ed out or closed: land on the member
+/// at its old position (COMMAND — typing target changed
+/// under the user). Selection moved to a pane outside
+/// while the expanded pane is still a member: the user
+/// navigated away, exit to it. Space emptied: exit,
+/// restoring the return pane.
+fn reconcile_space_stack(app: &mut App, snap: &hc::Snapshot) {
+    let Some(st) = app.space_stack.clone() else {
+        return;
+    };
+    let members = space_member_indices(app, snap, &st.space);
+    if members.is_empty() {
+        exit_space_stack(app, snap);
+        return;
+    }
+    if let Some(pos) = members.iter().position(|&i| i == app.selected) {
+        if let Some(cur) = &mut app.space_stack {
+            cur.expanded_address =
+                snap.terminals[app.selected].address.clone();
+            cur.expanded_pos = pos;
+        }
+        return;
+    }
+    let expanded_still_member = members
+        .iter()
+        .any(|&i| snap.terminals[i].address == st.expanded_address);
+    if expanded_still_member {
+        // Navigated outside (sidebar/tab/Alt/spawn):
+        // exit, keeping the pane the user picked.
+        app.space_stack = None;
+        return;
+    }
+    // Expanded left the space or closed: neighbour at
+    // the old position, clamped.
+    let pos = st.expanded_pos.min(members.len() - 1);
+    app.selected = members[pos];
+    if let Some(cur) = &mut app.space_stack {
+        cur.expanded_address =
+            snap.terminals[app.selected].address.clone();
+        cur.expanded_pos = pos;
+    }
+    app.sidebar_scroll = None;
+    app.land_command(snap);
+}
+
+/// Stack member indices in display order, when the
+/// selected terminal is one of them. Space stack
+/// (refs #556) members are the space's live panes
+/// (1 pane included: zero title rows); otherwise the
+/// active tab's split tree in tree order (2+ only).
+/// None: no tree, a leaf no longer resolves, or
+/// selection is outside (shown alone; typing first).
 fn stack_indices(app: &App, snap: &hc::Snapshot) -> Option<Vec<usize>> {
+    if let Some(st) = &app.space_stack {
+        let members = space_member_indices(app, snap, &st.space);
+        return members.contains(&app.selected).then_some(members);
+    }
     let tree = app.split.as_ref()?;
     let selected = snap.terminals.get(app.selected)?;
     if !tree.contains(&selected.address) {
@@ -6947,7 +7165,9 @@ fn stack_indices(app: &App, snap: &hc::Snapshot) -> Option<Vec<usize>> {
 /// tree shows that terminal alone and the pill must not
 /// claim Stack for it.
 fn stack_active(app: &App, snap: &hc::Snapshot) -> bool {
-    app.stack && app.zoom.is_none() && stack_indices(app, snap).is_some()
+    (app.stack || app.space_stack.is_some())
+        && app.zoom.is_none()
+        && stack_indices(app, snap).is_some()
 }
 
 /// Stack geometry (refs #351): one-line title rows for
@@ -6975,7 +7195,7 @@ fn stack_layout(
     snap: &hc::Snapshot,
     output: ratatui::layout::Rect,
 ) -> Option<StackLayout> {
-    if !app.stack || app.zoom.is_some() {
+    if (!app.stack && app.space_stack.is_none()) || app.zoom.is_some() {
         return None;
     }
     if output.width < 8 || output.height < 5 {
@@ -7042,6 +7262,11 @@ fn stack_layout(
 /// selection outside a 2+ tree names the route back
 /// instead of stacking a tree the typing target is not in.
 fn toggle_stack(app: &mut App, snap: &hc::Snapshot, prefix: &str) -> String {
+    // Space stack (refs #556) sits over the tab stack:
+    // the toggle exits it first, tab flag untouched.
+    if app.space_stack.is_some() {
+        return exit_space_stack(app, snap).unwrap_or_default();
+    }
     let count = app.split.as_ref().map_or(1, |t| t.pane_count());
     if count >= 2 && stack_indices(app, snap).is_none() {
         return format!(
@@ -7106,6 +7331,9 @@ fn cycle_stack(app: &mut App, snap: &hc::Snapshot, forward: bool) -> Option<Stri
         return None;
     }
     let indices = stack_indices(app, snap)?;
+    if indices.len() < 2 {
+        return None;
+    }
     let pos = indices.iter().position(|i| *i == app.selected)?;
     let n = indices.len();
     let next = if forward {
@@ -10088,8 +10316,8 @@ fn sidebar_inner_height(geo: &Geometry, app: &App) -> usize {
 /// What a sidebar click selected (#71).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidebarHit {
-    /// Space-row name: switch, or fold when already the
-    /// shown space (refs #311 B).
+    /// Space-row name: enter that space's stack
+    /// (refs #556; supersedes #311 B name-click fold).
     Space(usize),
     /// Space-row fold marker (`▾`/`▸` zone): toggle fold
     /// only, no switch (refs #311 A).
@@ -10261,8 +10489,8 @@ fn sidebar_click(
             app.selected_space_row = Some(sp.id.clone());
             // Double-click rename (refs #459): a second
             // click on the same space within 450 ms starts
-            // the inline rename instead of toggling the
-            // fold back. Single click is unchanged.
+            // the inline rename. First click enters the
+            // space stack (refs #556).
             let now = std::time::Instant::now();
             let double = app.last_space_click.as_ref().is_some_and(|(id, t)| {
                 id == &sp.id && now.duration_since(*t) <= std::time::Duration::from_millis(450)
@@ -10293,30 +10521,25 @@ fn sidebar_click(
                         false,
                     );
                 }
+                app.space_stack = None;
                 app.bookmark_spawn = Some(sp.id.clone());
                 return (
                     Some(format!("bookmark {}: starting shell\u{2026}", sp.id.label())),
                     true,
                 );
             }
-            match app.click_space_name(snap, &sp.id) {
-                Some((count, true)) => (
+            // Name click enters the space stack (refs
+            // #556); only the ▾/▸ icon folds. Another
+            // space's name stacks that space instead.
+            match enter_space_stack(app, snap, &sp.id) {
+                Some(msg) => (Some(msg), true),
+                None => (
                     Some(format!(
-                        "space {} folded ({count} terminal{} hidden \u{2014} click {unfold_marker} or l to unfold)",
-                        sp.id.label(),
-                        plural(count)
+                        "space {}: no live panes to stack",
+                        sp.id.label()
                     )),
                     false,
                 ),
-                Some((count, false)) => (
-                    Some(format!(
-                        "space {} ({count} terminal{})",
-                        sp.id.label(),
-                        plural(count)
-                    )),
-                    true,
-                ),
-                None => (None, false),
             }
         }
         SidebarHit::GroupMarker(si, gi) => {
@@ -12618,7 +12841,10 @@ fn alt_direction_action(dir: AltDir) -> config::Action {
 /// instead of being stolen for a no-op (refs #452).
 fn alt_direction_can_switch(dir: AltDir, app: &App, snap: &hc::Snapshot) -> bool {
     match dir {
-        AltDir::StackNext | AltDir::StackPrev => stack_active(app, snap),
+        AltDir::StackNext | AltDir::StackPrev => {
+            stack_active(app, snap)
+                && stack_indices(app, snap).is_some_and(|v| v.len() >= 2)
+        }
         AltDir::TabNext | AltDir::TabPrev => app.tabs.len() >= 2,
         AltDir::SpaceNext | AltDir::SpacePrev => {
             app.spaces_in_machine(snap, &app.current_machine(snap)).len() >= 2
@@ -12647,7 +12873,7 @@ enum AltOutcome {
 fn alt_pass_reason(dir: AltDir, app: &App, _snap: &hc::Snapshot) -> &'static str {
     match dir {
         AltDir::StackNext | AltDir::StackPrev => {
-            if !app.stack {
+            if !app.stack && app.space_stack.is_none() {
                 "stack off"
             } else if app.zoom.is_some() {
                 "zoomed"
@@ -12779,6 +13005,7 @@ fn apply_direction_action(
         config::Action::StackNext => cycle_stack(app, snap, true),
         config::Action::StackPrev => cycle_stack(app, snap, false),
         config::Action::TabNext | config::Action::TabPrev => {
+            exit_space_stack(app, snap);
             if !app.cycle_tab(*action == config::Action::TabNext, snap) {
                 return None;
             }
@@ -12787,6 +13014,7 @@ fn apply_direction_action(
             Some(app.tab_label())
         }
         config::Action::SpaceNext | config::Action::SpacePrev => {
+            exit_space_stack(app, snap);
             let id = app.cycle_space(snap, *action == config::Action::SpaceNext)?;
             // Landing outside a pin tab leaves it, like
             // the blocked jump (refs #452).
@@ -12798,6 +13026,7 @@ fn apply_direction_action(
             Some(format!("space {}\u{b7}{}", id.machine, id.name))
         }
         config::Action::MachineNext | config::Action::MachinePrev => {
+            exit_space_stack(app, snap);
             let id = app.cycle_machine_direction(
                 snap,
                 *action == config::Action::MachineNext,
@@ -13478,6 +13707,17 @@ fn close_nothing_hint(mod_shown: bool, prefix: &str) -> String {
 /// is the current terminal-pane area (None when a mod
 /// fills the main area); `prefix` is the configured
 /// chord's display name, never hard-coded.
+/// Space stack is view-only (refs #556): explicit
+/// split beside/below (keys, menu, chrome buttons,
+/// drag edge, pane picker, mod pane.split) is refused
+/// with feedback naming the `~` exit — never a silent
+/// tab split-tree mutation. `prefix+c` stays the spawn
+/// door (joins the stack expanded, tree untouched).
+fn space_stack_view_only_refusal() -> String {
+    "split refused \u{2014} space stack view-only; ~ exits, then split"
+        .into()
+}
+
 fn split_refusal(
     app: &App,
     target: &str,
@@ -13486,6 +13726,9 @@ fn split_refusal(
     bordered: bool,
     prefix: &str,
 ) -> Option<String> {
+    if app.space_stack.is_some() {
+        return Some(space_stack_view_only_refusal());
+    }
     let mut tree = match &app.split {
         Some(tree) => {
             if !tree.contains(target) {
@@ -13861,17 +14104,21 @@ fn chrome_targets(
                 ChromeKind::StackPane(idx),
                 x,
                 y,
-                if app.stack && app.zoom.is_none() {
+                if app.space_stack.is_some() {
+                    "exit space stack"
+                } else if app.stack && app.zoom.is_none() {
                     "split view"
                 } else {
                     "stack view"
                 },
-                if outside_tree {
+                if app.space_stack.is_some() {
+                    "~ exits".into()
+                } else if outside_tree {
                     "select a split pane first".into()
                 } else {
                     format!("{prefix} Shift+s")
                 },
-                !outside_tree,
+                app.space_stack.is_some() || !outside_tree,
             );
             // Flag only current/focused pane.
             let pin_shown = idx == app.selected
@@ -14211,7 +14458,7 @@ fn menu_items(
         ),
         (
             "new tab".into(),
-            if app.stack {
+            if app.stack || app.space_stack.is_some() {
                 "menu".into()
             } else {
                 format!("{prefix} c")
@@ -14220,8 +14467,14 @@ fn menu_items(
             true,
         ),
         (
-            "new pane in stack".into(),
-            if !app.stack {
+            if app.space_stack.is_some() {
+                "new pane in space stack".into()
+            } else {
+                "new pane in stack".into()
+            },
+            if app.space_stack.is_some() {
+                format!("{prefix} c")
+            } else if !app.stack {
                 format!("stack off \u{2014} {prefix} Shift+s")
             } else if !in_tree_or_single {
                 "select a split pane first".into()
@@ -14229,7 +14482,7 @@ fn menu_items(
                 format!("{prefix} c")
             },
             ChromeKind::NewStackPane(sel),
-            app.stack && in_tree_or_single,
+            app.space_stack.is_some() || (app.stack && in_tree_or_single),
         ),
         (
             "name focused (space/pane)".into(),
@@ -14286,12 +14539,16 @@ fn menu_items(
             true,
         ),
         (
-            if app.stack && app.zoom.is_none() {
+            if app.space_stack.is_some() {
+                "exit space stack".into()
+            } else if app.stack && app.zoom.is_none() {
                 "split view".into()
             } else {
                 "stack view".into()
             },
-            if app.split.as_ref().is_some_and(|t| {
+            if app.space_stack.is_some() {
+                "~ exits".into()
+            } else if app.split.as_ref().is_some_and(|t| {
                 t.pane_count() >= 2 && !t.contains(&address)
             }) {
                 "select a split pane first".into()
@@ -14299,9 +14556,10 @@ fn menu_items(
                 format!("{prefix} Shift+s")
             },
             ChromeKind::StackPane(sel),
-            !app.split.as_ref().is_some_and(|t| {
-                t.pane_count() >= 2 && !t.contains(&address)
-            }),
+            app.space_stack.is_some()
+                || !app.split.as_ref().is_some_and(|t| {
+                    t.pane_count() >= 2 && !t.contains(&address)
+                }),
         ),
         (
             if app.tabs[app.active_tab].pin.is_some() {
@@ -16292,6 +16550,11 @@ fn help_sections(
                     &[],
                 ),
                 g(
+                    "~ / click space name",
+                    "space stack: that space's panes as titles, one expanded (~ again exits; TYPE ~ is program's; icon folds only)",
+                    &[e("~", "~", "space stack enter/exit (COMMAND)", "")],
+                ),
+                g(
                     "click pane / outside",
                     "click inside TYPE · click outside COMMAND",
                     &[],
@@ -16585,7 +16848,7 @@ fn help_sections(
                 g("wheel in sidebar", "scroll machine/space/pane list", &[]),
                 g(
                     "click row",
-                    "select COMMAND; click again folds; double-click space renames; marker folds only",
+                    "pane select COMMAND; space name stacks its panes; double-click space renames; marker folds only",
                     &[],
                 ),
             ],
@@ -18444,26 +18707,42 @@ fn draw(
                 (
                     base_mode,
                     thing.clone(),
-                if base_mode == InputMode::Command {
-                    format!(" zoom\u{b7}{pretty} z back{type_route}")
-                } else {
-                    format!(" zoom\u{b7}{pretty} z back\u{b7}{pretty} COMMAND")
-                },
-            )
-        } else if stack_active(app, snap) && app.focused() {
-            (
-                base_mode,
-                thing.clone(),
-                if narrow {
                     if base_mode == InputMode::Command {
-                        format!(" stack\u{b7}i type\u{b7}{pretty} j/k\u{b7}Shift+s split")
+                        format!(" zoom\u{b7}{pretty} z back{type_route}")
                     } else {
-
+                        format!(" zoom\u{b7}{pretty} z back\u{b7}{pretty} COMMAND")
+                    },
+                )
+            } else if stack_active(app, snap) && app.focused() {
+                let space_stack = app.space_stack.is_some();
+                (
+                    base_mode,
+                    thing.clone(),
+                    if narrow {
+                        if base_mode == InputMode::Command {
+                            if space_stack {
+                                format!(" space stack\u{b7}i type\u{b7}{pretty} j/k\u{b7}~ exit")
+                            } else {
+                                format!(" stack\u{b7}i type\u{b7}{pretty} j/k\u{b7}Shift+s split")
+                            }
+                        } else if space_stack {
+                            format!(" space stack\u{b7}{pretty} j/k\u{b7}click out COMMAND, ~ exit")
+                        } else {
                             format!(" stack\u{b7}{pretty} j/k\u{b7}Shift+s split")
                         }
                     } else if base_mode == InputMode::Command {
+                        if space_stack {
+                            format!(
+                                " space stack\u{b7}i or click title to type\u{b7}{pretty} j/k cycle\u{b7}~ exit"
+                            )
+                        } else {
+                            format!(
+                                " stack\u{b7}i or click title to type\u{b7}{pretty} j/k cycle\u{b7}{pretty} Shift+s split view"
+                            )
+                        }
+                    } else if space_stack {
                         format!(
-                            " stack\u{b7}i or click title to type\u{b7}{pretty} j/k cycle\u{b7}{pretty} Shift+s split view"
+                            " space stack\u{b7}{pretty} j/k cycle\u{b7}click title\u{b7}click out COMMAND, ~ exit"
                         )
                     } else {
                         format!(
@@ -23832,8 +24111,16 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             "zoom {} \u{2014} {} z back{}",
                                             app.focus_pane.label(),
                                             prefix_label(&args.cfg.prefix),
-                                            if app.stack { " to stack" } else { "" }
+                                            if app.space_stack.is_some() {
+                                                " to space stack"
+                                            } else if app.stack {
+                                                " to stack"
+                                            } else {
+                                                ""
+                                            }
                                         )
+                                    } else if app.space_stack.is_some() {
+                                        "zoom off \u{00b7} space stack".into()
                                     } else if stack_active(&app, &snap) {
                                         "zoom off \u{00b7} stack view".into()
                                     } else { "zoom off".into() });
@@ -24561,8 +24848,26 @@ report_issue_effects(&args, &snap),
                                     // shows it below its origin.
                                     // Menu/mod NewTab is always
                                     // a real tab.
+                                    // Space stack (refs #556):
+                                    // prefix+c / new-pane-in-
+                                    // stack spawns in the
+                                    // space's directory and
+                                    // joins expanded — no tab,
+                                    // no split-tree change
+                                    // (view-only).
+                                    let space_stack_spawn =
+                                        app.space_stack.is_some()
+                                            && matches!(
+                                                action,
+                                                config::Action::NewTabOrStackPane
+                                                    | config::Action::NewStackPane
+                                            );
                                     let (stack_pane, is_new_tab) =
-                                        stack_pane_route(&action, app.stack);
+                                        if space_stack_spawn {
+                                            (false, false)
+                                        } else {
+                                            stack_pane_route(&action, app.stack)
+                                        };
                                     if stack_pane {
                                         app.stack = true;
                                     }
@@ -24658,7 +24963,9 @@ report_issue_effects(&args, &snap),
                                         format!(
                                             "{what}: {} \u{b7} TYPE{}",
                                             snap.terminals[idx].label,
-                                            if app.stack && dir.is_some() {
+                                            if space_stack_spawn {
+                                                " \u{00b7} space stack"
+                                            } else if app.stack && dir.is_some() {
                                                 " \u{00b7} stacked"
                                             } else {
                                                 ""
@@ -24699,6 +25006,22 @@ report_issue_effects(&args, &snap),
                                                 hc::is_abs_dir(c)
                                                     && !c.chars().any(|ch| ch.is_control())
                                             });
+                                        // Space stack spawn lands
+                                        // in the space's own dir
+                                        // (refs #556), not the
+                                        // expanded pane's subdir.
+                                        let origin_cwd = if space_stack_spawn {
+                                            app.space_stack
+                                                .as_ref()
+                                                .and_then(|st| st.space.dir.clone())
+                                                .filter(|c| {
+                                                    hc::is_abs_dir(c)
+                                                        && !c.chars().any(|ch| ch.is_control())
+                                                })
+                                                .or(origin_cwd)
+                                        } else {
+                                            origin_cwd
+                                        };
                                         // Cross-machine origin:
                                         // spawn on its machine
                                         // (--on), never locally
@@ -24762,7 +25085,9 @@ report_issue_effects(&args, &snap),
                                                 &space_name,
                                             ),
                                         );
-                                        let what = if is_new_tab {
+                                        let what = if space_stack_spawn {
+                                            "new pane in space stack"
+                                        } else if is_new_tab {
                                             "new tab"
                                         } else if stack_pane {
                                             "new pane in stack"
@@ -24808,8 +25133,18 @@ report_issue_effects(&args, &snap),
                                                 &sname,
                                             );
                                         }
-                                        let demo_cwd =
-                                            origin.as_ref().and_then(|t| t.root_cwd.clone().or_else(|| t.cwd.clone()));
+                                        let demo_cwd = if space_stack_spawn {
+                                            app.space_stack
+                                                .as_ref()
+                                                .and_then(|st| st.space.dir.clone())
+                                                .or_else(|| {
+                                                    origin.as_ref().and_then(|t| {
+                                                        t.root_cwd.clone().or_else(|| t.cwd.clone())
+                                                    })
+                                                })
+                                        } else {
+                                            origin.as_ref().and_then(|t| t.root_cwd.clone().or_else(|| t.cwd.clone()))
+                                        };
                                         let demo_machine =
                                             origin_spawn_machine(&snap, origin.as_ref());
                                         let idx = demo_new_terminal_in(
@@ -24823,7 +25158,9 @@ report_issue_effects(&args, &snap),
                                             &mut app,
                                             &snap,
                                             idx,
-                                            if is_new_tab {
+                                            if space_stack_spawn {
+                                                "new demo pane in space stack"
+                                            } else if is_new_tab {
                                                 "new demo tab"
                                             } else if stack_pane {
                                                 "new demo pane in stack"
@@ -25351,6 +25688,21 @@ report_issue_effects(&args, &snap),
                                                         && !matches!(place.as_deref(), Some("tab" | "right" | "down")));
                                                 if bad_place {
                                                     msg = Some(fail(&cmd, "needs direction/place right|down (tab for terminal.open)".into()));
+                                                } else if split_dir.is_some()
+                                                    && app.space_stack.is_some()
+                                                {
+                                                    // View-only (refs
+                                                    // #556): mod
+                                                    // pane.split /
+                                                    // split-placed
+                                                    // terminal.open
+                                                    // must not mutate
+                                                    // the tab tree
+                                                    // while stacked.
+                                                    msg = Some(fail(
+                                                        &cmd,
+                                                        space_stack_view_only_refusal(),
+                                                    ));
                                                 } else if has("pane") && get_s("pane")
                                                     .and_then(|id| resolve_term(&snap, &id))
                                                     .is_none() {
@@ -26104,6 +26456,7 @@ report_issue_effects(&args, &snap),
                                 KeyCode::Char('s') => {
                                     // #110/#452: cycle spaces
                                     // within current machine.
+                                    exit_space_stack(&mut app, &snap);
                                     if let Some(id) = app.cycle_space(&snap, true) {
                                         app.enter_command(&snap);
                                         refresh_output(&mut snap, app.selected);
@@ -26186,6 +26539,22 @@ report_issue_effects(&args, &snap),
                                     last_action = Some(
                                         "/commands \u{b7} Agent first \u{b7} Up/Down \u{b7} Enter run \u{b7} Esc cancel".into(),
                                     );
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
+                                // Space stack (refs #556):
+                                // ~ in COMMAND enters/exits
+                                // the current pane's space
+                                // stack. TYPE never reaches
+                                // this match — ~ stays the
+                                // program's key there. User
+                                // keys.json bindings win
+                                // earlier, like ? and /.
+                                KeyCode::Char('~') => {
+                                    last_action = Some(toggle_space_stack(
+                                        &mut app, &snap,
+                                    ));
+                                    refresh_output(&mut snap, app.selected);
+                                    refresh_split_output(&mut snap, &app);
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 // Modal TYPE route (refs #525):
@@ -27404,7 +27773,17 @@ report_issue_effects(&args, &snap),
                                             args.cfg.click_bar
                                                 != config::ClickBar::Off,
                                         )
-                                        .is_some_and(|i| app.switch_tab(i, &snap))
+                                        .is_some_and(|i| {
+                                            // Tab click exits the
+                                            // space stack first
+                                            // (refs #556), restoring
+                                            // the return pane so
+                                            // this tab saves it.
+                                            if i != app.active_tab {
+                                                exit_space_stack(&mut app, &snap);
+                                            }
+                                            app.switch_tab(i, &snap)
+                                        })
                                     {
                                         // Click a tab (#97): switch,
                                         // keeping each tab's own
@@ -33177,9 +33556,9 @@ mod tests {
 
     #[test]
     fn sidebar_space_click_marker_vs_name_311() {
-        // refs #311 A: marker zone = first two inner cells;
-        // B: name click folds the shown space, switches to
-        // (and unfolds) any other.
+        // refs #311 A: marker zone folds only. Name click
+        // enters the space stack (refs #556, supersedes
+        // #311 B name-click fold).
         let cfg = config::Config::default();
         let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
         let layout = LayoutState { sidebar_width: 28, mod_dock: ModDock::Hidden, mod_size: 0, mod_name: None };
@@ -33242,22 +33621,25 @@ mod tests {
         let snap = hc::demo_snapshot("demo");
         let mut app = App::default();
         // Shown space is herdr-rtui (selected t1): name
-        // click folds it, selection/pane kept.
+        // click enters its stack, never folds (refs #556).
         let (msg, refresh) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(0));
-        assert!(app.is_folded(&SpaceId::new("local", "herdr-rtui")));
+        assert!(!app.is_folded(&SpaceId::new("local", "herdr-rtui")));
         assert_eq!(app.selected, 0);
-        assert!(!refresh);
-        assert!(msg.unwrap().contains("folded (2 terminals hidden"), "honest fold message");
+        assert!(refresh);
+        assert!(msg.unwrap().contains("space herdr-rtui stack (2 terminals)"));
+        assert_eq!(
+            app.space_stack.as_ref().map(|st| st.space.name.as_str()),
+            Some("herdr-rtui")
+        );
         // Name click again (slow click, not double):
-        // folded -> unfold + switch. #459 double-click
-        // rename is asserted below.
+        // still stacked, still not folded.
         app.last_space_click = None;
         let (msg, refresh) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(0));
         assert!(!app.is_folded(&SpaceId::new("local", "herdr-rtui")));
         assert!(refresh);
-        assert!(msg.unwrap().contains("space herdr-rtui (2 terminals)"));
+        assert!(msg.unwrap().contains("space herdr-rtui stack (2 terminals)"));
         // #459: immediate second click on same space =
-        // double-click rename, not fold toggle.
+        // double-click rename (first click entered stack).
         let (msg, _) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(0));
         assert!(msg.unwrap().contains("rename space"));
         assert_eq!(
@@ -33266,20 +33648,225 @@ mod tests {
         );
         app.space_rename = None;
         app.last_space_click = None;
-        // Inactive space name click switches + selects.
+        // Another space's name stacks that space instead,
+        // keeping the original return pane (t1).
         sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(1));
         assert_eq!(app.selected, 2);
         assert_eq!(
             app.shown_space(&snap).map(|id| id.name).as_deref(),
             Some("scratch")
         );
-        // Marker click on the other space folds only it.
+        assert_eq!(
+            app.space_stack
+                .as_ref()
+                .and_then(|st| st.return_address.as_deref()),
+            Some("t1")
+        );
+        // Marker click on the other space folds only it,
+        // never enters/leaves a stack.
         sidebar_click(&mut app, &snap, &cfg, SidebarHit::SpaceMarker(0));
         assert!(app.is_folded(&SpaceId::new("local", "herdr-rtui")));
         assert_eq!(app.selected, 2, "marker never switches");
         assert_eq!(
-            app.shown_space(&snap).map(|id| id.name).as_deref(),
+            app.space_stack.as_ref().map(|st| st.space.name.as_str()),
             Some("scratch")
+        );
+    }
+
+    #[test]
+    fn space_stack_members_cycle_join_leave_exit_556() {
+        // refs #556: members = space's live panes in
+        // sidebar order (not tab tree), ~ toggles, cycle
+        // wraps, cd in joins / cd out + close leave,
+        // exit restores exact tab+pane, 1-pane zero
+        // title rows, large space +N more, zoom returns.
+        let mk = |addr: &str, dir: &str| {
+            let mut e = entry(&format!("{addr} shell"), addr);
+            e.cwd = Some(dir.into());
+            e.root_cwd = Some(dir.into());
+            e
+        };
+        let mut snap = hc::Snapshot {
+            source: "hc connected (test)".into(),
+            live: true,
+            terminals: vec![
+                mk("t1", "/tmp/alpha"),
+                mk("t2", "/tmp/beta"),
+                mk("t3", "/tmp/alpha"),
+                mk("t4", "/tmp/alpha"),
+                mk("t5", "/tmp/gamma"),
+            ],
+            machines: Vec::new(),
+            socket: None,
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        };
+        let alpha = terminal_space_id(&snap, &snap.terminals[0]);
+        let mut app = App {
+            selected: 1,
+            focus_pane: FocusPane::Pane,
+            ..Default::default()
+        };
+        app.tabs.push(TabState::new("two"));
+        app.active_tab = 1;
+        // Enter alpha from beta pane: last-used wins over
+        // first; return point is beta pane on tab 1.
+        app.space_last_used.insert(alpha.clone(), "t4".into());
+        let msg = enter_space_stack(&mut app, &snap, &alpha).unwrap();
+        assert!(msg.contains("stack (3 terminals)"), "{msg}");
+        assert_eq!(app.selected, 3, "last-used expanded");
+        assert_eq!(
+            space_member_indices(&app, &snap, &alpha),
+            vec![0, 2, 3],
+            "sidebar order, beta/gamma excluded"
+        );
+        let output = ratatui::layout::Rect::new(0, 0, 100, 24);
+        let stack = stack_layout(&app, &snap, output).unwrap();
+        assert_eq!(
+            stack.titles.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            vec![0, 2]
+        );
+        assert_eq!(stack.expanded.0, 3);
+        // Cycle wraps both ways (Alt+Up/Down, prefix+j/k).
+        cycle_stack(&mut app, &snap, true);
+        assert_eq!(app.selected, 0, "wrap to first");
+        cycle_stack(&mut app, &snap, false);
+        assert_eq!(app.selected, 3, "wrap back");
+        // Zoom full-screen, back to space stack.
+        app.zoom = Some(FocusPane::Pane);
+        assert!(stack_layout(&app, &snap, output).is_none());
+        app.zoom = None;
+        assert!(stack_active(&app, &snap));
+        // cd in joins: gamma pane cds into alpha.
+        snap.terminals[4].root_cwd = Some("/tmp/alpha".into());
+        snap.terminals[4].cwd = Some("/tmp/alpha".into());
+        assert_eq!(space_member_indices(&app, &snap, &alpha), vec![0, 2, 3, 4]);
+        // cd out of a collapsed pane leaves.
+        snap.terminals[4].root_cwd = Some("/tmp/gamma".into());
+        snap.terminals[4].cwd = Some("/tmp/gamma".into());
+        assert_eq!(space_member_indices(&app, &snap, &alpha), vec![0, 2, 3]);
+        // cd out of the expanded pane: neighbour at its
+        // old position expands, stack stays.
+        app.sync_active_space(&snap);
+        snap.terminals[3].root_cwd = Some("/tmp/beta".into());
+        snap.terminals[3].cwd = Some("/tmp/beta".into());
+        app.sync_active_space(&snap);
+        assert!(app.space_stack.is_some(), "expanded cd-out keeps stack");
+        assert_eq!(app.selected, 2, "neighbour expanded");
+        // Close the expanded pane: neighbour expands.
+        snap.terminals.remove(2);
+        app.sync_active_space(&snap);
+        assert!(app.space_stack.is_some());
+        assert_eq!(
+            snap.terminals[app.selected].address, "t1",
+            "close neighbour expanded"
+        );
+        // Selecting a pane outside exits to it.
+        app.selected = 1;
+        app.sync_active_space(&snap);
+        assert!(app.space_stack.is_none(), "outside pick exits");
+        assert_eq!(app.selected, 1);
+        // ~ enters current pane's space, ~ again exits
+        // restoring the exact return tab + pane.
+        app.selected = 0;
+        let msg = toggle_space_stack(&mut app, &snap);
+        assert!(msg.contains("stack (1 terminal)"), "{msg}");
+        // 1-pane space: zero title rows, expanded full.
+        let stack = stack_layout(&app, &snap, output).unwrap();
+        assert!(stack.titles.is_empty() && stack.more.is_none());
+        assert_eq!(stack.expanded.1, output);
+        assert!(cycle_stack(&mut app, &snap, true).is_none(), "1 pane no cycle");
+        cycle_stack(&mut app, &snap, true);
+        app.selected = 0;
+        toggle_space_stack(&mut app, &snap);
+        assert!(app.space_stack.is_none());
+        assert_eq!(app.active_tab, 1, "return tab restored");
+        assert_eq!(app.selected, 0, "return pane restored");
+        // Large space: half-height cap + honest +N more.
+        let mut big = snap.clone();
+        big.terminals = (1..=8)
+            .map(|i| mk(&format!("t{i}"), "/tmp/alpha"))
+            .collect();
+        let mut app = App {
+            selected: 0,
+            focus_pane: FocusPane::Pane,
+            ..Default::default()
+        };
+        enter_space_stack(&mut app, &big, &alpha).unwrap();
+        let small = ratatui::layout::Rect::new(0, 0, 80, 12);
+        let stack = stack_layout(&app, &big, small).unwrap();
+        assert_eq!(stack.titles.len(), 5);
+        assert_eq!(stack.more.map(|(_, n)| n), Some(2), "7 collapsed - 5");
+        assert_eq!(stack.expanded.1.height, 6, "expanded keeps half");
+        // Help names ~ + name click; marker folds only.
+        let cfg = config::Config::default();
+        let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
+        assert!(help.contains("~ / click space name"), "{help}");
+        assert!(help.contains("marker folds only"), "{help}");
+        assert!(!help.contains("click again folds"), "{help}");
+    }
+
+    #[test]
+    fn space_stack_split_refused_view_only_556() {
+        // refs #556 blocker: explicit split beside/below
+        // while space-stacked must not silently mutate
+        // the tab split tree. Refused with feedback
+        // naming the `~` exit (keys/menu/chrome share
+        // split_refusal; drag edge + pane picker guard
+        // too); after exit the same split is allowed.
+        let mk = |addr: &str| {
+            let mut e = entry(&format!("{addr} shell"), addr);
+            e.cwd = Some("/tmp/alpha".into());
+            e.root_cwd = Some("/tmp/alpha".into());
+            e
+        };
+        let snap = hc::Snapshot {
+            source: "hc connected (test)".into(),
+            live: true,
+            terminals: vec![mk("t1"), mk("t2"), mk("t3")],
+            machines: Vec::new(),
+            socket: None,
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        };
+        let alpha = terminal_space_id(&snap, &snap.terminals[0]);
+        let mut app = App {
+            selected: 0,
+            focus_pane: FocusPane::Pane,
+            split: Some(PaneTree::pair("t1", SplitDir::Vertical, "t2")),
+            ..Default::default()
+        };
+        enter_space_stack(&mut app, &snap, &alpha).unwrap();
+        let area = ratatui::layout::Rect::new(0, 0, 100, 28);
+        for dir in [SplitDir::Vertical, SplitDir::Horizontal] {
+            let msg = split_refusal(&app, "t1", dir, Some(area), true, "Ctrl+B")
+                .expect("split refused while space-stacked");
+            assert!(msg.contains("view-only"), "{msg}");
+            assert!(msg.contains("~ exits"), "{msg}");
+        }
+        assert_eq!(
+            app.split.as_ref().unwrap().terminals(),
+            vec!["t1".to_string(), "t2".to_string()],
+            "tree untouched"
+        );
+        let msg = app.drop_drag(&snap, "t3", "t1", "right");
+        assert!(msg.contains("~ exits"), "{msg}");
+        app.pane_picker = Some((false, 3));
+        let msg = app.activate_pane_picker(&snap, 3);
+        assert!(msg.contains("~ exits"), "{msg}");
+        assert_eq!(
+            app.split.as_ref().unwrap().terminals(),
+            vec!["t1".to_string(), "t2".to_string()],
+            "drag/picker left tree untouched"
+        );
+        // After `~` exit the same split is allowed again.
+        toggle_space_stack(&mut app, &snap);
+        assert!(app.space_stack.is_none());
+        assert_eq!(
+            split_refusal(&app, "t1", SplitDir::Vertical, Some(area), true, "Ctrl+B"),
+            None
         );
     }
 
