@@ -8,7 +8,7 @@ Pane titles are NOT agent names: a wrapper script launches a
 fake known agent child in `agentpane`; `plainpane` is a plain
 shell in the same space. Only the wrapper pane may show `◆`.
 Ask from the plain pane must name origin -> target in the
-overlay, the delivered text, and the sent toast.
+overlay and the sent toast; delivered text is origin only.
 """
 import fcntl
 import os
@@ -161,14 +161,15 @@ check("ask overlay source -> target",
 check("ask sent toast names both panes",
       "ask sent plainpane → agentpane" in joined, joined[-800:])
 
-# Delivered text in the agent pane carries both ends with
-# short pane ids.
+# Delivered text in the agent pane carries the origin only
+# (name + short pane id, no dest).
 r = hc("read", "agentpane", "--lines", "50")
 delivered = r.stdout + r.stderr
-check("delivered ask origin -> target with ids",
+check("delivered ask origin only with id",
       re.search(
-          r"\[ask · plainpane·t\d+ → agentpane·t\d+ · [^]]+ · human\] hello551",
-          delivered) is not None,
+          r"\[ask · plainpane·t\d+ · [^]]+ · human\] hello551",
+          delivered) is not None
+      and "→ agentpane" not in delivered,
       delivered[-600:])
 
 # Folded space row shows the agent count; expanded does not.
