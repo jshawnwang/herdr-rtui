@@ -1517,6 +1517,177 @@ fn ask_master<'a>(
     snap.terminals.iter().find(|t| in_space(t) && ask_is_agent(t))
 }
 
+/// Pane display name for identity text (refs #551):
+/// custom name wins, else the pane title name, else the
+/// address. Never the agent program label — identity is
+/// the pane the user sees in the sidebar (`shell34`),
+/// even when a wrapper hides the agent behind it.
+fn pane_display_name(t: &hc::Entry) -> String {
+    if let Some(custom) = t.name_override.as_deref() {
+        let custom = custom.trim();
+        if !custom.is_empty() {
+            return custom.to_string();
+        }
+    }
+    let title = pane_title_name(t).trim();
+    if !title.is_empty() {
+        return title.to_string();
+    }
+    t.address.clone()
+}
+
+/// `shell34·t9`: display name + short pane id, the one
+/// pane identity ask shows at both ends (refs #551).
+/// No duplicated id when the name already is the id.
+fn pane_identity(t: &hc::Entry) -> String {
+    let name = pane_display_name(t);
+    let short = pane_short_id(&t.address);
+    if short.is_empty() || name == short {
+        name
+    } else {
+        format!("{name}\u{b7}{short}")
+    }
+}
+
+/// Ask source pane: where `?` was opened
+/// (`AskLine.return_selected`, refs #551).
+fn ask_source<'a>(line: &AskLine, snap: &'a hc::Snapshot) -> Option<&'a hc::Entry> {
+    snap.terminals.get(line.return_selected)
+}
+
+/// Ask target pane before Enter (refs #551): the first
+/// `@agent` token in the line (picked chip, or a typed
+/// token naming exactly one agent pane — the same
+/// resolution submit uses), else the default space
+/// agent (`ask_master`). None = no agent in this space.
+fn ask_target<'a>(
+    app: &App,
+    snap: &'a hc::Snapshot,
+    line: &AskLine,
+) -> Option<&'a hc::Entry> {
+    for token in ask_at_tokens(&line.text) {
+        if let Some(chip) = line.chips.iter().find(|c| c.token == token) {
+            if chip.kind == AskChipKind::Agent {
+                if let Some(addr) = chip.target.as_deref() {
+                    if let Some(t) =
+                        snap.terminals.iter().find(|t| t.address == addr)
+                    {
+                        return Some(t);
+                    }
+                }
+            }
+            continue;
+        }
+        // Typed token, not chipped: an exact, unambiguous
+        // agent name routes there on submit, so the
+        // overlay names it too. Ambiguous/unknown/file
+        // tokens never claim a target here.
+        let query = token.trim_start_matches('@');
+        let mut matches = snap.terminals.iter().filter(|t| {
+            ask_is_agent(t)
+                && (ask_agent_label(t).eq_ignore_ascii_case(query)
+                    || pane_title_name(t).eq_ignore_ascii_case(query)
+                    || t.agent_name
+                        .as_deref()
+                        .is_some_and(|a| a.eq_ignore_ascii_case(query)))
+        });
+        if let (Some(t), None) = (matches.next(), matches.next()) {
+            return Some(t);
+        }
+    }
+    ask_master(app, snap)
+}
+
+/// `?ask` overlay title (refs #551): source → target
+/// before Enter, e.g. `?ask shell12 → ◆shell34·t9 ·
+/// @ pick · Enter send`; no agent says so. Hints yield
+/// before identity at narrow widths; names cap only
+/// when identity alone still cannot fit.
+fn ask_overlay_title(
+    app: &App,
+    snap: &hc::Snapshot,
+    line: &AskLine,
+    cfg: &config::Config,
+    width: usize,
+) -> String {
+    let source = ask_source(line, snap)
+        .map(pane_display_name)
+        .unwrap_or_else(|| "pane".into());
+    let Some(target) = ask_target(app, snap, line) else {
+        return format!(
+            " ?ask {source} \u{2192} no agent in this space "
+        );
+    };
+    let marker = agent_marker(cfg.icons);
+    let target_id = pane_identity(target);
+    let full = format!(
+        " ?ask {source} \u{2192} {marker}{target_id} \u{b7} @ pick \u{b7} Enter send "
+    );
+    if display_width(&full) <= width {
+        return full;
+    }
+    let plain = format!(" ?ask {source} \u{2192} {marker}{target_id} ");
+    if display_width(&plain) <= width {
+        return plain;
+    }
+    // Cap both names so the short id survives.
+    let short = pane_short_id(&target.address);
+    let fixed = display_width(" ?ask  \u{2192}  ")
+        + display_width(marker)
+        + if short.is_empty() {
+            0
+        } else {
+            1 + display_width(short)
+        };
+    let cap = width.saturating_sub(fixed) / 2;
+    let source = ellipsize(&source, cap.max(1));
+    let target_name = ellipsize(&pane_display_name(target), cap.max(1));
+    if short.is_empty() || target_name == short {
+        format!(" ?ask {source} \u{2192} {marker}{target_name} ")
+    } else {
+        format!(
+            " ?ask {source} \u{2192} {marker}{target_name}\u{b7}{short} "
+        )
+    }
+}
+
+/// Delivered ask text (refs #551): both ends with short
+/// pane ids, e.g. `[ask · shell12·t4 → shell34·t9 ·
+/// ~/proj · human] <question>`.
+fn ask_delivered_text(
+    source: Option<&hc::Entry>,
+    target: Option<&hc::Entry>,
+    target_address: &str,
+    space_label: &str,
+    question: &str,
+) -> String {
+    let source = source
+        .map(pane_identity)
+        .unwrap_or_else(|| "pane".into());
+    let target = target
+        .map(pane_identity)
+        .unwrap_or_else(|| target_address.to_string());
+    format!(
+        "[ask \u{b7} {source} \u{2192} {target} \u{b7} {space_label} \u{b7} human] {question}"
+    )
+}
+
+/// Sent toast (refs #551): `ask sent shell12 → shell34`
+/// — pane names, not only an address.
+fn ask_sent_toast(
+    source: Option<&hc::Entry>,
+    target: Option<&hc::Entry>,
+    target_address: &str,
+) -> String {
+    let source = source
+        .map(pane_display_name)
+        .unwrap_or_else(|| "pane".into());
+    let target = target
+        .map(pane_display_name)
+        .unwrap_or_else(|| target_address.to_string());
+    format!("ask sent {source} \u{2192} {target}")
+}
+
 /// HANDOVER writer label: selected agent, else space
 /// master heuristic, else honest pane name. No registry.
 fn handover_writer_label(app: &App, snap: &hc::Snapshot) -> String {
@@ -3268,6 +3439,7 @@ impl App {
                     id: machine.clone(),
                     entry: None,
                     terminals: 0,
+                    agents: 0,
                     status: None,
                     state: MachineState::Unknown,
                     local: false,
@@ -3473,6 +3645,7 @@ impl App {
                         name: id.name.clone(),
                         id,
                         terminals: 0,
+                        agents: 0,
                         status: None,
                         bookmark: true,
                         unavailable,
@@ -8469,6 +8642,8 @@ struct MachineInfo {
     /// None = synthesized local / terminal-derived.
     entry: Option<usize>,
     terminals: usize,
+    /// Agent panes inside (refs #551 folded `◆n`).
+    agents: usize,
     /// Aggregate: blocked > working > idle (None if empty).
     status: Option<String>,
     state: MachineState,
@@ -9101,6 +9276,7 @@ fn machine_nodes(snap: &hc::Snapshot) -> Vec<MachineInfo> {
         label: local_label,
         entry: local_entry,
         terminals: 0,
+        agents: 0,
         status: None,
         state: MachineState::Local,
         local: true,
@@ -9119,6 +9295,7 @@ fn machine_nodes(snap: &hc::Snapshot) -> Vec<MachineInfo> {
             label: m.label.clone(),
             entry: Some(i),
             terminals: 0,
+            agents: 0,
             status: None,
             state: machine_state(m),
             local: false,
@@ -9132,6 +9309,7 @@ fn machine_nodes(snap: &hc::Snapshot) -> Vec<MachineInfo> {
                 id,
                 entry: None,
                 terminals: 0,
+                agents: 0,
                 status: None,
                 state: MachineState::Unknown,
                 local: false,
@@ -9142,6 +9320,9 @@ fn machine_nodes(snap: &hc::Snapshot) -> Vec<MachineInfo> {
         let id = terminal_machine_id(snap, t);
         if let Some(node) = nodes.iter_mut().find(|n| n.id == id) {
             node.terminals += 1;
+            if ask_is_agent(t) {
+                node.agents += 1;
+            }
             if status_rank(t.status.as_deref()) > status_rank(node.status.as_deref()) {
                 node.status = t.status.clone();
             }
@@ -9156,6 +9337,8 @@ struct SpaceInfo {
     id: SpaceId,
     name: String,
     terminals: usize,
+    /// Agent panes inside (refs #551 folded `◆n`).
+    agents: usize,
     /// Aggregate: blocked > working > idle (None if empty).
     status: Option<String>,
     /// Saved bookmark dir (refs #497 slice 2).
@@ -9184,6 +9367,7 @@ fn spaces_of(snap: &hc::Snapshot) -> Vec<SpaceInfo> {
                         name: id.name.clone(),
                         id,
                         terminals: 0,
+                        agents: 0,
                         status: None,
                         bookmark: false,
                         unavailable: false,
@@ -9192,6 +9376,9 @@ fn spaces_of(snap: &hc::Snapshot) -> Vec<SpaceInfo> {
                 }
             };
             out[pos].terminals += 1;
+            if ask_is_agent(t) {
+                out[pos].agents += 1;
+            }
             if status_rank(t.status.as_deref()) > status_rank(out[pos].status.as_deref()) {
                 out[pos].status = t.status.clone();
             }
@@ -9202,6 +9389,7 @@ fn spaces_of(snap: &hc::Snapshot) -> Vec<SpaceInfo> {
             id: SpaceId::new("local", "main"),
             name: "main".into(),
             terminals: 0,
+            agents: 0,
             status: None,
             bookmark: false,
             unavailable: false,
@@ -9818,6 +10006,17 @@ fn status_kind(status: Option<&str>) -> Option<StatusKind> {
     }
 }
 
+/// Agent pane marker (refs #551, design C): `◆`
+/// replaces the status symbol in the sidebar / stack
+/// title icon cell (ascii `@`); colour carries status.
+/// Pane header / status bar keep their symbols.
+fn agent_marker(icons: config::IconSet) -> &'static str {
+    match icons {
+        config::IconSet::Unicode => "\u{25c6}",
+        config::IconSet::Ascii => "@",
+    }
+}
+
 fn status_symbol(kind: StatusKind, icons: config::IconSet) -> &'static str {
     use config::IconSet::{Ascii, Unicode};
     match (kind, icons) {
@@ -9978,6 +10177,31 @@ fn status_span(kind: StatusKind, cfg: &config::Config) -> Span<'static> {
     Span::styled(motion_symbol(kind, cfg, phase), style)
 }
 
+/// Sidebar / stack-title icon cell (refs #551): an
+/// agent pane shows `◆` (ascii `@`) replacing the
+/// status symbol — colour carries status (green
+/// live/working, amber pulsing blocked, dim
+/// idle/unknown, red error), and a working agent keeps
+/// `◆`, the spinner never replaces it. Plain shells
+/// keep their symbols + spinner. None = no icon cell
+/// (plain pane, no reported status).
+fn pane_icon_span(
+    kind: Option<StatusKind>,
+    agent: bool,
+    cfg: &config::Config,
+) -> Option<Span<'static>> {
+    if agent {
+        let kind = kind.unwrap_or(StatusKind::Idle);
+        let style = pulse_style(
+            status_style(kind, cfg),
+            cfg,
+            kind == StatusKind::Blocked,
+        );
+        return Some(Span::styled(agent_marker(cfg.icons), style));
+    }
+    kind.map(|kind| status_span(kind, cfg))
+}
+
 /// Plain status word paired with the icon+color wherever
 /// there is room (#314); tight slots keep icon+color only.
 /// Same word in sidebar, pane title, and status bar.
@@ -10005,13 +10229,46 @@ fn sidebar_word_allowed(kind: StatusKind) -> bool {
 /// Machine/space count label (space audit 6): `(n)` only
 /// when folded — expanded rows already list their panes,
 /// so the count is redundant; folded rows keep it because
-/// the panes are hidden.
-fn count_label(name: &str, count: usize, folded: bool) -> String {
-    if folded {
-        format!("{name} ({count})")
-    } else {
-        name.to_string()
+/// the panes are hidden. Folded rows also carry the
+/// agent count suffix when > 0 (refs #551):
+/// `~/proj (12) ◆2` (ascii `@2`); expanded rows and
+/// zero agents show no suffix.
+fn count_suffix(
+    count: usize,
+    agents: usize,
+    folded: bool,
+    icons: config::IconSet,
+) -> String {
+    if !folded {
+        return String::new();
     }
+    if agents > 0 {
+        format!(" ({count}) {}{agents}", agent_marker(icons))
+    } else {
+        format!(" ({count})")
+    }
+}
+
+fn count_label(
+    name: &str,
+    count: usize,
+    agents: usize,
+    folded: bool,
+    icons: config::IconSet,
+) -> String {
+    format!("{name}{}", count_suffix(count, agents, folded, icons))
+}
+
+/// Fit `name + suffix` into `budget` cells: the suffix
+/// (folded count / `◆n` / bookmark) stays whole, the
+/// name ellipsizes — a long space name must not hide
+/// the agent count on a folded row (refs #551).
+fn fit_label(name: &str, suffix: &str, budget: usize) -> String {
+    if display_width(name) + display_width(suffix) <= budget {
+        return format!("{name}{suffix}");
+    }
+    let name_budget = budget.saturating_sub(display_width(suffix));
+    format!("{}{suffix}", ellipsize(name, name_budget))
 }
 
 /// herdr-cm (CodeMode) bottom-status indicator: a fixed
@@ -10494,15 +10751,17 @@ fn terminal_row_text(t: &hc::Entry, budget: usize) -> String {
 /// Sidebar row with a colored status symbol: prefix + symbol
 /// + ellipsized rest, total never over `width` cells, so a
 /// long label can hide neither the symbol nor the border.
+/// Agent panes show `◆` in the symbol cell (refs #551).
 fn sidebar_status_line(
     prefix: &str,
     kind: Option<StatusKind>,
+    agent: bool,
     rest: &str,
     width: usize,
     style: Style,
     cfg: &config::Config,
 ) -> Line<'static> {
-    let Some(kind) = kind else {
+    let Some(mut sym) = pane_icon_span(kind, agent, cfg) else {
         let text = ellipsize(&format!("{prefix}{rest}"), width);
         // Selected row: highlight fills the full inner width
         // (no > marker; fill + bold is the cue).
@@ -10514,15 +10773,15 @@ fn sidebar_status_line(
         return Line::from(Span::styled(text, style));
     };
     let budget = width.saturating_sub(display_width(prefix) + 2);
-    let mut sym = status_span(kind, cfg);
     if let Some(bg) = style.bg {
         sym.style = sym.style.bg(bg);
     }
     // Icon+color+word where the word fits whole (#314)
     // and the kind earns a sidebar word (working/blocked
     // only); otherwise icon+color only, name ellipsized.
-    let word = status_word(kind);
-    let show_word = sidebar_word_allowed(kind)
+    // Agent `◆` keeps the same word policy (refs #551).
+    let word = kind.map(status_word).unwrap_or("");
+    let show_word = kind.is_some_and(sidebar_word_allowed)
         && display_width(rest) + 1 + display_width(word) <= budget;
     let mut spans = vec![
         Span::styled(prefix.to_string(), style),
@@ -10530,7 +10789,10 @@ fn sidebar_status_line(
         Span::styled(format!(" {}", ellipsize(rest, budget)), style),
     ];
     if show_word {
-        let mut w = Span::styled(format!(" {word}"), status_style(kind, cfg));
+        let mut w = Span::styled(
+            format!(" {word}"),
+            status_style(kind.unwrap_or(StatusKind::Idle), cfg),
+        );
         if let Some(bg) = style.bg {
             w.style = w.style.bg(bg);
         }
@@ -10646,7 +10908,11 @@ fn machine_row_line(
     let mut spans = vec![
         Span::styled(fold_marker(folded, cfg), marker_style),
         Span::styled(
-            ellipsize(&count_label(&node.label, node.terminals, folded), budget),
+            fit_label(
+                &node.label,
+                &count_suffix(node.terminals, node.agents, folded, cfg.icons),
+                budget,
+            ),
             name_style,
         ),
     ];
@@ -10731,16 +10997,19 @@ fn space_row_line_rename(
             } else {
                 ""
             };
-            let label = format!(
+            let suffix = format!(
                 "{}{suffix}",
-                count_label(&sp.name, sp.terminals, folded)
+                count_suffix(sp.terminals, sp.agents, folded, cfg.icons)
             );
             let style = if sp.unavailable {
                 Style::default().fg(color(&cfg.palette.dim))
             } else {
                 name_style
             };
-            spans.push(Span::styled(ellipsize(&label, budget), style));
+            spans.push(Span::styled(
+                fit_label(&sp.name, &suffix, budget),
+                style,
+            ));
         }
     }
     Line::from(spans)
@@ -14311,7 +14580,6 @@ fn draw_ask_line(
     snap: &hc::Snapshot,
 ) {
     let Some(line) = &app.ask_line else { return };
-    let _ = snap;
     let rect = ask_line_rect(f.area(), line);
     if rect.width < 16 || rect.height < 3 {
         return;
@@ -14390,14 +14658,19 @@ fn draw_ask_line(
             }
         }
     }
+    // Ask title names source → target before Enter
+    // (refs #551); commands keep their hint title.
     let title = match line.kind {
-        AskKind::Ask => " ?ask \u{b7} @ pick \u{b7} Up/Down \u{b7} Enter send \u{b7} Esc cancel ",
-        AskKind::Command => " /commands \u{b7} Up/Down \u{b7} Tab complete \u{b7} Enter run \u{b7} Esc cancel ",
+        AskKind::Ask => ask_overlay_title(app, snap, line, cfg, inner_w),
+        AskKind::Command => {
+            " /commands \u{b7} Up/Down \u{b7} Tab complete \u{b7} Enter run \u{b7} Esc cancel "
+                .to_string()
+        }
     };
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(accent))
-        .title(ellipsize(title, inner_w))
+        .title(ellipsize(&title, inner_w))
         .style(
             Style::default()
                 .fg(color(&cfg.palette.foreground))
@@ -14961,6 +15234,12 @@ fn help_sections(
     let g = |key: &str, what: &str, entries: &[HelpEntry]| {
         help_group(cfg, mod_bindings, key, what, entries)
     };
+    // Teach the agent marker in the active icon set
+    // (refs #551): `◆` unicode, `@` ascii.
+    let ask_what = format!(
+        "?ask agent (@ pick; {} = agent pane, colour = status) \u{b7} /commands Agent handover, rtui split/name/help",
+        agent_marker(cfg.icons)
+    );
     vec![
         section(
             "Mode / move (COMMAND)".into(),
@@ -14975,7 +15254,7 @@ fn help_sections(
                 ),
                 g(
                     "?ask \u{b7} /commands",
-                    "?ask agent (@ pick) \u{b7} /commands Agent handover, rtui split/name/help",
+                    &ask_what,
                     &[
                         e("?", "?", "ask agent line (@ picker)", ""),
                         e("/", "/", "commands picker (Agent first: handover; rtui split/name/help)", ""),
@@ -16152,6 +16431,7 @@ fn draw(
                 sidebar_status_line(
                     "    ",
                     status_kind(t.status.as_deref()),
+                    ask_is_agent(t),
                     &text,
                     sidebar_text_width,
                     if editing.is_some() {
@@ -16351,7 +16631,11 @@ fn draw(
                 let mut spans = vec![
                     Span::styled(format!("{marker} "), base),
                     {
-                        let mut sym = status_span(kind, cfg);
+                        // Agent title rows show `◆`
+                        // (refs #551); shells unchanged.
+                        let agent = term.is_some_and(ask_is_agent);
+                        let mut sym = pane_icon_span(Some(kind), agent, cfg)
+                            .unwrap_or_else(|| status_span(kind, cfg));
                         sym.style = sym.style.bg(base.bg.unwrap());
                         sym
                     },
@@ -16484,6 +16768,18 @@ fn draw(
             } else {
                 10
             };
+            // Stack title list icon cell (refs #551): an
+            // agent shows `◆` there even with no reported
+            // status; reserve its cells in the budget.
+            let in_stack = is_selected && stack_active(app, snap);
+            let suffix_w = if kind.is_none()
+                && in_stack
+                && term.is_some_and(ask_is_agent)
+            {
+                suffix_w + 2
+            } else {
+                suffix_w
+            };
             let show_word = kind.is_some()
                 && id_w + display_width(label) + suffix_w + word_w + 4 + chrome_w
                     <= area.width as usize;
@@ -16497,7 +16793,6 @@ fn draw(
             // icon/color/word + name/address, named once,
             // header icons on the same row. Don't show
             // useless duplicated information.
-            let in_stack = is_selected && stack_active(app, snap);
             let mut title_spans = if in_stack {
                 let marker = match cfg.icons {
                     config::IconSet::Unicode => "\u{25be} ",
@@ -16522,8 +16817,10 @@ fn draw(
                     ));
                     spans.push(Span::raw(" "));
                 }
-                if let Some(k) = kind {
-                    spans.push(status_span(k, cfg));
+                if let Some(sym) =
+                    pane_icon_span(kind, term.is_some_and(ask_is_agent), cfg)
+                {
+                    spans.push(sym);
                     spans.push(Span::raw(" "));
                 }
                 spans.push(Span::styled(
@@ -20325,10 +20622,37 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                     .unwrap_or_else(|| {
                                                         "main".into()
                                                     });
-                                                let msg_text = format!(
-                                                    "[ask \u{b7} {space_label} \u{b7} human] {}",
-                                                    line.text.trim()
-                                                );
+                                                // Origin → target
+                                                // identity (refs
+                                                // #551) in the
+                                                // delivered text
+                                                // and the toast.
+                                                let source_entry =
+                                                    ask_source(&line, &snap);
+                                                let target_entry = snap
+                                                    .terminals
+                                                    .iter()
+                                                    .find(|t| {
+                                                        t.address == address
+                                                    });
+                                                let msg_text =
+                                                    ask_delivered_text(
+                                                        source_entry,
+                                                        target_entry,
+                                                        &address,
+                                                        &space_label,
+                                                        line.text.trim(),
+                                                    );
+                                                let sent_toast =
+                                                    ask_sent_toast(
+                                                        source_entry,
+                                                        target_entry,
+                                                        &address,
+                                                    );
+                                                let route_label = sent_toast
+                                                    .strip_prefix("ask sent ")
+                                                    .unwrap_or(&sent_toast)
+                                                    .to_string();
                                                 app.ask_history.push(full);
                                                 for chip in &resolved {
                                                     app.ask_recent.retain(
@@ -20351,7 +20675,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                         std::thread::spawn(
                                                             move || {
                                                                 let m = match hc::send_line(&socket, &addr, &msg_text) {
-                                                                    Ok(()) => format!("ask sent to {addr}"),
+                                                                    Ok(()) => sent_toast,
                                                                     Err(e) => format!("ask failed: {e}"),
                                                                 };
                                                                 let _ = tx.send(m);
@@ -20359,7 +20683,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                         );
                                                         close_msg = Some(
                                                             format!(
-                                                                "ask sending to {address}\u{2026}"
+                                                                "ask sending {route_label}\u{2026}"
                                                             ),
                                                         );
                                                     } else {
@@ -20383,7 +20707,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                         );
                                                     }
                                                     close_msg = Some(format!(
-                                                        "ask echoed to {address} (demo, not sent)"
+                                                        "ask echoed {route_label} (demo, not sent)"
                                                     ));
                                                 }
                                             }
@@ -28954,6 +29278,228 @@ mod tests {
     }
 
     #[test]
+    fn agent_marker_551() {
+        let cfg = config::Config::default();
+        let ascii = config::Config {
+            icons: config::IconSet::Ascii,
+            ..cfg.clone()
+        };
+        // Icon cell: agent `◆` (ascii `@`), colour =
+        // status; working agent never spins away, plain
+        // shell keeps symbol + spinner.
+        set_motion_phase(1);
+        let working = pane_icon_span(Some(StatusKind::Working), true, &cfg).unwrap();
+        assert_eq!(working.content, "\u{25c6}");
+        assert_eq!(working.style.fg, status_style(StatusKind::Working, &cfg).fg);
+        let shell_working =
+            pane_icon_span(Some(StatusKind::Working), false, &cfg).unwrap();
+        assert_ne!(shell_working.content, "\u{25c6}");
+        assert_ne!(shell_working.content, "\u{25cf}", "shell still spins");
+        set_motion_phase(0);
+        for (kind, style_kind) in [
+            (StatusKind::Live, StatusKind::Live),
+            (StatusKind::Blocked, StatusKind::Blocked),
+            (StatusKind::Idle, StatusKind::Idle),
+            (StatusKind::Error, StatusKind::Error),
+        ] {
+            let span = pane_icon_span(Some(kind), true, &cfg).unwrap();
+            assert_eq!(span.content, "\u{25c6}", "{kind:?}");
+            assert_eq!(span.style.fg, status_style(style_kind, &cfg).fg, "{kind:?}");
+        }
+        let no_status = pane_icon_span(None, true, &cfg).unwrap();
+        assert_eq!(no_status.content, "\u{25c6}");
+        assert_eq!(no_status.style.fg, status_style(StatusKind::Idle, &cfg).fg);
+        assert!(pane_icon_span(None, false, &cfg).is_none());
+        assert_eq!(
+            pane_icon_span(Some(StatusKind::Idle), true, &ascii).unwrap().content,
+            "@"
+        );
+        assert_eq!(
+            pane_icon_span(Some(StatusKind::Idle), false, &cfg).unwrap().content,
+            "\u{25cb}",
+            "plain shell unchanged"
+        );
+        // Pane header / status bar symbols unchanged:
+        // they still draw through status_span.
+        assert_eq!(status_span(StatusKind::Working, &cfg).content, "\u{25cf}");
+        assert_eq!(status_span(StatusKind::Blocked, &cfg).content, "!");
+        // Sidebar rows: word still shows when it fits
+        // whole; custom name kept, only the icon changes.
+        let text = |line: &Line| {
+            line.spans.iter().map(|sp| sp.content.as_ref()).collect::<String>()
+        };
+        let row = |kind, agent, name, cfg: &config::Config| {
+            text(&sidebar_status_line(
+                "    ", kind, agent, name, 16, Style::default(), cfg,
+            ))
+        };
+        assert_eq!(row(Some(StatusKind::Working), true, "a1", &cfg), "    \u{25c6} a1 working");
+        assert_eq!(row(Some(StatusKind::Blocked), true, "a1", &cfg), "    \u{25c6} a1 blocked");
+        assert_eq!(row(Some(StatusKind::Idle), true, "a1", &cfg), "    \u{25c6} a1");
+        assert_eq!(row(Some(StatusKind::Working), true, "a1", &ascii), "    @ a1 working");
+        let mut snap = hc::demo_snapshot("demo");
+        snap.terminals[0].name_override = Some("myname".into());
+        assert_eq!(terminal_row_text(&snap.terminals[0], 16), "myname");
+        assert_eq!(
+            row(Some(StatusKind::Working), true, "myname", &cfg),
+            "    \u{25c6} myname"
+        );
+        // Folded count suffix: `◆n` only folded + >0.
+        assert_eq!(
+            count_label("~/proj", 12, 2, true, cfg.icons),
+            "~/proj (12) \u{25c6}2"
+        );
+        assert_eq!(count_label("~/proj", 12, 2, true, ascii.icons), "~/proj (12) @2");
+        assert_eq!(count_label("~/proj", 12, 2, false, cfg.icons), "~/proj");
+        assert_eq!(count_label("~/proj", 12, 0, true, cfg.icons), "~/proj (12)");
+        let fitted = fit_label("~/proj", " (12) \u{25c6}2", 13);
+        assert!(fitted.contains("\u{25c6}2"), "{fitted}");
+        assert!(display_width(&fitted) <= 13, "{fitted}");
+        // Agent counts plumbed into machine/space rows.
+        let snap = hc::demo_snapshot("demo");
+        let nodes = machine_nodes(&snap);
+        assert_eq!((nodes[0].terminals, nodes[0].agents), (3, 2));
+        let spaces = spaces_of(&snap);
+        let agents_of = |name: &str| {
+            spaces.iter().find(|sp| sp.name == name).map(|sp| sp.agents)
+        };
+        assert_eq!(agents_of("herdr-rtui"), Some(2));
+        assert_eq!(agents_of("scratch"), Some(0));
+        let sp = spaces.iter().find(|sp| sp.name == "herdr-rtui").unwrap();
+        assert!(text(&space_row_line_rename(sp, true, false, 20, &cfg, None))
+            .contains("(2) \u{25c6}2"));
+        assert!(!text(&space_row_line_rename(sp, false, false, 20, &cfg, None))
+            .contains("\u{25c6}"));
+        assert!(text(&machine_row_line(&nodes[0], true, 20, Style::default(), &cfg))
+            .contains("(3) \u{25c6}2"));
+        assert!(!text(&machine_row_line(&nodes[0], false, 20, Style::default(), &cfg))
+            .contains("\u{25c6}"));
+        // Ask overlay: source → default target, @agent
+        // chip updates it, no-agent wording, ascii,
+        // narrow width keeps identity whole.
+        let mut app = App::default();
+        app.selected = 2;
+        app.active_space = Some(terminal_space_id(&snap, &snap.terminals[0]));
+        let mut line = AskLine::new(
+            AskKind::Ask, FocusPane::Pane, 2, InputMode::Command,
+        );
+        assert_eq!(
+            ask_overlay_title(&app, &snap, &line, &cfg, 72),
+            " ?ask shell \u{2192} \u{25c6}claude\u{b7}t1 \u{b7} @ pick \u{b7} Enter send "
+        );
+        line.text = "@codex hi".into();
+        line.chips.push(AskChip {
+            kind: AskChipKind::Agent,
+            token: "@codex".into(),
+            identity: ask_agent_identity(&snap, &snap.terminals[1]),
+            target: Some("t2".into()),
+        });
+        assert!(ask_overlay_title(&app, &snap, &line, &cfg, 72)
+            .contains("\u{25c6}codex\u{b7}t2"));
+        line.chips.clear();
+        assert!(ask_overlay_title(&app, &snap, &line, &cfg, 72)
+            .contains("\u{25c6}codex\u{b7}t2"), "typed @agent updates target");
+        line.text.clear();
+        assert!(ask_overlay_title(&app, &snap, &line, &ascii, 72)
+            .contains("@claude\u{b7}t1"));
+        let narrow = ask_overlay_title(&app, &snap, &line, &cfg, 40);
+        assert!(narrow.contains("shell \u{2192} \u{25c6}claude\u{b7}t1"), "{narrow}");
+        assert!(display_width(&narrow) <= 40, "{narrow}");
+        app.active_space = None;
+        assert_eq!(
+            ask_overlay_title(&app, &snap, &line, &cfg, 72),
+            " ?ask shell \u{2192} no agent in this space "
+        );
+        // Delivered text + toast: exact picked shape.
+        let mut source = snap.terminals[2].clone();
+        source.label = "t4 shell12".into();
+        source.address = "t4".into();
+        let mut target = snap.terminals[0].clone();
+        target.label = "t9 shell34".into();
+        target.address = "t9".into();
+        target.agent_name = Some("claude".into());
+        assert_eq!(
+            ask_delivered_text(Some(&source), Some(&target), "t9", "~/proj", "why?"),
+            "[ask \u{b7} shell12\u{b7}t4 \u{2192} shell34\u{b7}t9 \u{b7} ~/proj \u{b7} human] why?"
+        );
+        assert_eq!(
+            ask_sent_toast(Some(&source), Some(&target), "t9"),
+            "ask sent shell12 \u{2192} shell34"
+        );
+        // Help teaches the marker in the active icon set.
+        let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
+        assert!(help.contains("\u{25c6} = agent pane"), "{help}");
+        let help_ascii =
+            help_lines(&ascii, &std::collections::BTreeMap::new()).join("\n");
+        assert!(help_ascii.contains("@ = agent pane"), "{help_ascii}");
+        // Frames at 60/80/100, sidebar width 17 (default):
+        // agent rows `◆`, shell row unchanged, stack
+        // title list `◆`, folded `◆n`, expanded none.
+        assert_eq!(cfg.sidebar_width, 17);
+        let mod_path = std::env::temp_dir().join(format!(
+            "herdr-rtui-agent551-test-{}.js",
+            std::process::id()
+        ));
+        std::fs::write(&mod_path, r#"export default {"type":"text","text":"hi"};"#)
+            .unwrap();
+        let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+        let frame = |app: &App, cfg: &config::Config, width: u16| -> String {
+            let mut term =
+                Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+            let mut hitboxes = Vec::new();
+            let layout = LayoutState::from_cfg(cfg);
+            term.draw(|f| {
+                let _ = draw(f, &snap, &watcher, &mut hitboxes, None, app, "events: demo", cfg, None, &layout, &mut overlay::OverlayStack::default(), None, &mod_graphics::FrameImages::default(), ratatui_shell::FALLBACK_CELL_PX);
+            })
+            .unwrap();
+            let buf = term.backend().buffer();
+            (0..buf.area.height)
+                .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        for width in [60u16, 80, 100] {
+            let all = frame(&App::default(), &cfg, width);
+            assert!(all.contains("\u{25c6} claude"), "{width}:\n{all}");
+            assert!(all.contains("\u{25c6} codex"), "{width}:\n{all}");
+            assert!(all.contains("\u{25cb} shell"), "{width}:\n{all}");
+            assert!(!all.contains("\u{25c6}2"), "{width} expanded no count:\n{all}");
+        }
+        // Stack title list: collapsed agent title row.
+        let mut stacked = App::default();
+        stacked.stack = true;
+        stacked.split = Some(PaneTree::pair("t1", SplitDir::Vertical, "t2"));
+        let all = frame(&stacked, &cfg, 80);
+        assert!(all.contains("\u{25b8} \u{25c6} codex"), "stack title:\n{all}");
+        // Split pane headers keep status symbols.
+        let mut split = App::default();
+        split.split = Some(PaneTree::pair("t1", SplitDir::Vertical, "t2"));
+        let all = frame(&split, &cfg, 80);
+        assert!(all.contains("t1 claude \u{25cf}"), "pane header:\n{all}");
+        assert!(all.contains("t2 codex !"), "pane header:\n{all}");
+        let all_ascii = frame(&App::default(), &ascii, 80);
+        assert!(all_ascii.contains("@ claude"), "ascii:\n{all_ascii}");
+        assert!(all_ascii.contains("o shell"), "ascii:\n{all_ascii}");
+        let mut folded = App::default();
+        folded
+            .folded_spaces
+            .insert(terminal_space_id(&snap, &snap.terminals[0]));
+        let all = frame(&folded, &cfg, 80);
+        assert!(all.contains("(2) \u{25c6}2"), "folded space:\n{all}");
+        let mut folded_machine = App::default();
+        folded_machine.folded_machines.insert("local".into());
+        let all = frame(&folded_machine, &cfg, 80);
+        assert!(all.contains("(3) \u{25c6}2"), "folded machine:\n{all}");
+        let mut folded_zero = App::default();
+        folded_zero
+            .folded_spaces
+            .insert(terminal_space_id(&snap, &snap.terminals[2]));
+        let all = frame(&folded_zero, &cfg, 80);
+        assert!(all.contains("scratch (1)"), "folded zero:\n{all}");
+        assert!(!all.contains("\u{25c6}0"), "zero agents no suffix:\n{all}");
+    }
+
+    #[test]
     fn which_key_delay_entries_and_fit() {
         let cfg = config::Config::default();
         let mut app = App::default();
@@ -33634,7 +34180,7 @@ mod tests {
             line.spans.iter().map(|sp| sp.content.as_ref()).collect::<String>()
         };
         let row = |kind, name| {
-            text(&sidebar_status_line("    ", Some(kind), name, 16, Style::default(), &cfg))
+            text(&sidebar_status_line("    ", Some(kind), false, name, 16, Style::default(), &cfg))
         };
         assert_eq!(row(StatusKind::Live, "a1"), "    \u{25cf} a1");
         assert_eq!(row(StatusKind::Idle, "a1"), "    \u{25cb} a1");
@@ -33644,9 +34190,9 @@ mod tests {
         // sidebar, icon+color still pop (known tradeoff).
         assert_eq!(row(StatusKind::Blocked, "claude"), "    ! claude");
         // Space audit 6: count only when folded.
-        assert_eq!(count_label("alpha", 2, false), "alpha");
-        assert_eq!(count_label("alpha", 2, true), "alpha (2)");
-        assert_eq!(count_label("local", 0, true), "local (0)");
+        assert_eq!(count_label("alpha", 2, 1, false, cfg.icons), "alpha");
+        assert_eq!(count_label("alpha", 2, 0, true, cfg.icons), "alpha (2)");
+        assert_eq!(count_label("local", 0, 0, true, cfg.icons), "local (0)");
         // Default sidebar width 17 (22 -> 17, item 5).
         assert_eq!(cfg.sidebar_width, 17);
     }
@@ -33666,6 +34212,7 @@ mod tests {
             label: label.into(),
             entry: Some(0),
             terminals,
+            agents: 0,
             status: None,
             state,
             local: id == "local",
@@ -33704,6 +34251,7 @@ mod tests {
             id: SpaceId::new("box", "api"),
             name: "api".into(),
             terminals: 1,
+            agents: 0,
             status: Some("blocked".into()),
             bookmark: false,
             unavailable: false,
@@ -33854,8 +34402,9 @@ mod tests {
             // Sidebar at default 17: icon+color, word only
             // where it fits whole for working/blocked —
             // claude/codex names leave no room (audit 5).
-            assert!(all.contains("● claude"), "{width} sidebar:\n{all}");
-            assert!(all.contains("! codex"), "{width} sidebar:\n{all}");
+            assert!(all.contains("\u{25c6} claude"), "{width} sidebar:\n{all}");
+            assert!(all.contains("\u{25c6} codex"), "{width} sidebar:\n{all}");
+            assert!(all.contains("\u{25cb} shell"), "{width} shell row unchanged:\n{all}");
             assert!(!all.contains("○ shell idle"), "{width} sidebar:\n{all}");
             // Status: pill + short hints + count fit whole.
             let status = lines.last().unwrap();
@@ -33882,7 +34431,9 @@ mod tests {
         assert!(lines[0].contains("o demo"), "ascii marker: {}", lines[0]);
         assert!(lines[0].contains("S | - ^ x"), "ascii merged icons: {}", lines[0]);
         assert!(all.contains("t1"), "ascii pill:\n{all}");
-        assert!(all.contains("* claude"), "ascii sidebar:\n{all}");
+        assert!(all.contains("@ claude"), "ascii sidebar:\n{all}");
+        assert!(all.contains("@ codex"), "ascii sidebar:\n{all}");
+        assert!(all.contains("o shell"), "ascii shell row:\n{all}");
         assert!(!all.contains('●') && !all.contains('○'), "no unicode symbols:\n{all}");
         // Geometry identical across icon sets (hue/shape only).
         let uni = frame(&cfg, 80);
