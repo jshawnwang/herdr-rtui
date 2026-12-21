@@ -3726,11 +3726,11 @@ impl App {
             }
         }
         // Stable alphabetical order inside a machine
-        // (refs #548, supersedes recent-first): by space
-        // identity (repo common dir / exact dir / legacy
-        // label), case-insensitive; focus and status never
-        // reorder. Machine rank = first appearance.
-        // Bookmarks sort in the same order.
+        // (refs #548/#553, supersedes recent-first):
+        // alphabetical by repo/space name, then identity,
+        // case-insensitive; focus and status never reorder.
+        // Machine rank = first appearance. Bookmarks sort
+        // in the same order.
         {
             let mut rank: std::collections::BTreeMap<String, usize> =
                 Default::default();
@@ -3740,9 +3740,14 @@ impl App {
             }
             spaces.sort_by(|a, b| {
                 rank[&a.id.machine].cmp(&rank[&b.id.machine]).then_with(|| {
-                    let ka = a.id.identity().to_lowercase();
-                    let kb = b.id.identity().to_lowercase();
-                    ka.cmp(&kb)
+                    a.id.name
+                        .to_lowercase()
+                        .cmp(&b.id.name.to_lowercase())
+                        .then_with(|| {
+                            a.id.identity()
+                                .to_lowercase()
+                                .cmp(&b.id.identity().to_lowercase())
+                        })
                 })
             });
         }
