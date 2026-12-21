@@ -272,7 +272,7 @@ previous mode, unknown COMMAND key hints/no leak, pill always
 bindable, `"start_mode": "type"` escape hatch. COMMAND `?ask`
 (@ grouped picker Files/Agents/Spaces/Panes/Machines, chips,
 overlay shows source → target before Enter, delivery
-`[ask · origin·id → target·id · space · human] …` to space
+`[ask · origin·id · space · human] …` (origin only) to space
 master or @agent, toast names both panes, unknown @ sends
 nothing, file path refs only; `:` free; sidebar/stack title
 `◆` = agent pane, ascii `@`, colour = status, folded `◆n`) and `/commands`
