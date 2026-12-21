@@ -802,15 +802,25 @@ Vocabulary: a pane is a real terminal on a machine; a
 tab is a pin (one pane) or a layout (many panes); stack
 is a tab mode; main is the single-pane tab beside the
 green ball, following the sidebar. A space is machine +
-exact dir, derived (refs #497,
-superseding the #459 space-instance shape): panes whose
-root process (the shell/agent owning the pane) sits in the
-same dir on the same machine are one space; a subdir is a
-different space, and the same dir on another machine is a
-different space. `cd` at the prompt moves the pane to its
-new space (no shell config needed — hc reports the root
+repo, derived (refs #553; outside git, machine + exact
+dir, refs #497): panes whose root process (the
+shell/agent owning the pane) sits anywhere in the same
+git repository on the same machine are one space —
+worktrees are `↳ branch` groups inside it (ascii `>`),
+panes shifted one level under their group, one master
+agent per repo space and helpers per worktree. A second
+clone is a different space, a submodule is its own, and
+the same repo on another machine is a different space.
+`cd` at the prompt moves the pane (into a subdir or a
+sibling worktree it stays in the space and the group
+follows; no shell config needed — hc reports the root
 process cwd; tcsh/bash alike); a foreground child's
-internal `cd` does not move it. The sidebar label is
+internal `cd` does not move it. Remote or unknown git
+state falls back to exact dir, never guessed. Creator
+decides worktree lifetime: human-made stays until you
+remove it, agent-made is a helper sandbox (collect,
+remove if clean, keep + warn if dirty/unpushed), unknown
+provenance is treated human-made and never auto-deleted. The sidebar label is
 fish-style (`~/p/h/src`: parents abbreviated, last dir
 full, `~` only for the local home); hovering the row shows
 the full path in the status hint. Spaces inside a machine

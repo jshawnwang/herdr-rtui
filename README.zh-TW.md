@@ -751,13 +751,22 @@ remap/disable 的 action（`stack.next/prev`、`tab.next/prev`、
 詞彙：pane 是 machine 上的真實終端機；tab 是 pin（一個
 pane）或 layout（多個 pane）；stack 是 tab mode；main
 是綠球旁的單 pane tab，跟隨 sidebar。Space = machine +
-exact dir，自動推導（refs #497，取代
-#459 的 space-instance 形狀）：root process（擁有 pane 的
-shell/agent）在同一台 machine、同一個 dir 的 pane 是同一個
-space；子目錄是不同 space，同一 dir 在另一台 machine 也是
-不同 space。在 prompt `cd` 會把 pane 移到新 space（不需
-shell 設定——hc 報告 root process 的 cwd，tcsh/bash 相同）；
-前景子程式內部的 `cd` 不會移動它。側邊欄標籤是 fish 風格
+repo，自動推導（refs #553；git 外是 machine + exact
+dir，refs #497）：root process（擁有 pane 的
+shell/agent）在同一台 machine、同一個 git repo 裡任何
+位置的 pane 是同一個 space — worktree 是裡面的
+`↳ branch` group（ascii `>`），pane 在 group 下再縮一層，
+一個 repo space 一個 master agent、每個 worktree 有
+helper。第二個 clone 是不同 space，submodule 是自己的，
+同一 repo 在另一台 machine 也是不同 space。在 prompt
+`cd` 會移動 pane（進子目錄或 sibling worktree 仍在同一
+space，group 跟著走；不需 shell 設定——hc 報告 root
+process 的 cwd，tcsh/bash 相同）；前景子程式內部的 `cd`
+不會移動它。Remote 或不明 git 狀態退回 exact dir，永遠
+不猜。建立者決定 worktree 壽命：人建的留到你移除，
+agent 建的是 helper sandbox（collect、乾淨就移除、
+dirty/unpushed 就留著並警告），不明來源當人建、永遠不
+自動刪除。側邊欄標籤是 fish 風格
 （`~/p/h/src`：父目錄縮寫、最後一層完整、`~` 只用於本機
 home）；hover 該列會在狀態提示顯示完整路徑。同一 machine
 內的 space 依 dir 穩定字母排序，不因 focus 或 status
