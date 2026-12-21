@@ -60,6 +60,7 @@ Main  = 單 pane layout，跟隨 sidebar 選擇，
 - **Space 的身分是 machine + repo。**[已選定 · 實作中，refs #553] 在 git repo 裡，space 就是 repo（git common dir）：每個 worktree 和 subdir 是同一個 space，worktree 是裡面的 `↳ branch` group（ascii `>`），pane 在 group 下再縮一層。第二個 clone 是不同 space，submodule 是自己的，git 外維持 machine + exact dir（refs #497）。不跨 machine 合併；remote 或不明 git 狀態退回 exact dir，永遠不猜。一個 repo space 一個 master，每個 worktree 有 helper；建立者決定壽命 — 人建的 worktree 留著，agent 建的是 helper sandbox（collect、乾淨就移除、dirty/unpushed 就留著並警告），不明來源當人建、永遠不自動刪除。
 - **cd 會移動 pane** 到新的 space。算數的 cwd 是擁有 pane 的 root process；前景子程序自己內部的 `cd` 不會移動它。不需要任何 shell 設定。[已出貨] 在各 shell 與 remote machine 上驗證之前，標記為 [UNVERIFIED 未驗證]。
 - **Space 可摺疊。**[已出貨] 摺疊依 machine + dir 記住；摺疊的列仍顯示數量與最差狀態。[已出貨] 空的 space 是 bookmark dir：可自由加刪，刪 bookmark 永遠不殺 pane，開啟空 bookmark 會在該 dir 開一個 pane。
+- **只有圖示摺疊；名稱進 stack。**[本 slice，refs #556] 點擊 space 名稱（或 COMMAND 按 `~`；TYPE 裡 `~` 是程式的）進入該 space live pane 的 view-only stack——標題列、一個展開、不保存任何東西，離開回到原本的 tab + pane。`cd`/spawn 進來加入、`cd` 出去/關閉離開；repo space 把 worktree pane 一起 stack。stack 中明確 split 會被拒絕（view-only；先按 `~` 離開，再在 tab 裡 split）——絕不默默改版面。
 - **Space 標籤保持短** [已出貨] — fish 風格 `~/p/h/src`，上層目錄縮寫、最後一層完整，hover 顯示完整路徑。同一台 machine 內 sidebar 依 dir 穩定字母排序，不因 focus 或狀態改變。
 - **同一個 pane 可以出現在兩個 layout** [已選定 · 實作中]，但同一 layout 只出現一次。Layout 裡的 pane 可以混 machine。所有 tab 與 layout 都持久化；pane 不見了就留下誠實的 unavailable slot — 只能移除，永遠不默默替換、不自動重生。
 - **用 picker + drag 建 layout。**[已選定 · 實作中]拖 pane 進來：邊緣 = split、中央 = swap、拖到 tab = move，放開前有 ghost preview。Esc 取消。Move to other tab 只移動；第二個參照來自 pin 或加入既有 pane。
