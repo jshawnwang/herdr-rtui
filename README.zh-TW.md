@@ -688,7 +688,7 @@ prefix 或點 pane 外面回到 COMMAND。Sidebar/picker/help/menu 都是
 COMMAND，每個 pane 記住自己的模式，導航/關閉落在 COMMAND，
 spawn/picker 落在 pane 時進 TYPE，rename 回到先前模式，
 COMMAND 未知鍵只給提示、不漏進 pane。COMMAND 裡 `?` 問 agent
-（`:` 空著，提示 `? ask`）、`/` 開 agent-action commands picker
+（`:` 空著，提示 `?ask`）、`/` 開 agent-action commands picker
 （Agent 在前：`handover`；rtui：`split`/`name`/`help`；沒有
 `/space`，delegate/review 未成真前省略）：`@` 開啟分組 picker
 （Files/Agents/Spaces/Panes/Machines，模糊搜尋、Up/Down wrap、

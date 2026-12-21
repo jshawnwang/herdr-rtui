@@ -6,7 +6,7 @@ This drives the real TUI in a PTY at a fixed 100x30 with demo data
 only -- no live hc, no auto-launch, no user config -- and sends a
 fixed key script (refs #525/#526): start COMMAND,
 unknown key hint, i TYPE, plain typing, prefix
-COMMAND, ? ask @ picker chip, Esc cancel, / picker, /help,
+COMMAND, ?ask @ picker chip, Esc cancel, / picker, /help,
 Esc close, Ctrl+B q quit.
 
 If the `asciinema` CLI is available it does the recording; otherwise
@@ -41,7 +41,7 @@ KEY_SCRIPT = [
     (1.6, b"i", "i enters TYPE"),
     (2.4, b"hello", "plain typing in TYPE"),
     (3.2, b"\x02\x1b", "prefix returns COMMAND"),
-    (4.0, b"?@cl", "? ask @ picker"),
+    (4.0, b"?@cl", "?ask @ picker"),
     (4.8, b"\t", "Tab chips @claude"),
     (5.6, b"\x1b", "Esc cancels ask line"),
     (6.4, b"/help\r", "/help verb"),

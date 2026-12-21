@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real-hc PTY evidence for ? ask / / commands picker (#526).
+"""Real-hc PTY evidence for ?ask / /commands picker (#526).
 
 Usage:
   python3 scripts/test-ask-command-pty.py <rtui-bin> <hc-bin>
@@ -14,6 +14,7 @@ import pty
 import re
 import select
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -89,7 +90,12 @@ def run_tui(sends, cols=100, settle=0.9):
     RAW.append(out)
     out = b""
     for data in sends:
-        if isinstance(data, (int, float)):
+        if isinstance(data, tuple) and data[0] == "resize":
+            fcntl.ioctl(master, termios.TIOCSWINSZ,
+                        struct.pack("HHHH", 30, data[1], 0, 0))
+            os.kill(proc.pid, signal.SIGWINCH)
+            drain(settle)
+        elif isinstance(data, (int, float)):
             drain(data)
         else:
             os.write(master, data)
@@ -135,10 +141,10 @@ check("ask labelled reaches pane",
 frames = run_tui([b"?master-ask526\r", 1.5])
 check("master ask reaches pane", "master-ask526" in "".join(frames))
 
-# : is free, hint teaches ? ask (no ask line opens).
+# : is free, hint teaches ?ask (no ask line opens).
 frames = run_tui([b":", 0.6])
 joined = "".join(frames)
-check(": free hint ? ask", "is free" in joined and "? ask" in joined,
+check(": free hint ?ask", "is free" in joined and "?ask" in joined,
       joined[-300:])
 
 # Unknown @ errors, nothing sent, Esc cancels.
@@ -164,6 +170,28 @@ for cols in (60, 80, 100):
           "Agent" in joined and "/handover" in joined
           and "rtui" in joined and "/split" in joined
           and "/help" in joined and "commands" in joined,
+          joined[-320:])
+
+# No space after sigil in input/header/pill (refs #526):
+# /handover and ?question glued at 60/80/100.
+for cols in (60, 80, 100):
+    RAW.clear()
+    frames = run_tui([b"/handover", ("resize", cols - 2), ("resize", cols), b"\x1b"], cols=cols)
+    joined = "".join(frames)
+    raw = b"".join(RAW)
+    check(f"/handover glued {cols} cols",
+          re.search(rb"/(\x1b\[[0-9;]*m)*handover", raw)
+          and not re.search(rb"/ +(\x1b\[[0-9;]*m)*handover", raw)
+          and "/ commands" not in joined,
+          joined[-320:])
+    RAW.clear()
+    frames = run_tui([b"?question", ("resize", cols - 2), ("resize", cols), b"\x1b"], cols=cols)
+    joined = "".join(frames)
+    raw = b"".join(RAW)
+    check(f"?question glued {cols} cols",
+          re.search(rb"\?(\x1b\[[0-9;]*m)*question", raw)
+          and not re.search(rb"\? +(\x1b\[[0-9;]*m)*question", raw)
+          and "? ask" not in joined,
           joined[-320:])
 
 # Up/Down selection moves (wrap) + Enter runs selected:
@@ -204,15 +232,19 @@ check("/ wheel selection", "> /split" in "".join(frames),
 # /help typed + prefix+? help; plain ? is ask not help.
 frames = run_tui([b"/help\r", 0.8, b"\x1b"])
 joined = "".join(frames)
-check("/help verb", "? ask" in joined and "/ commands" in joined, joined[-300:])
+check("/help verb", "?ask" in joined and "/commands" in joined, joined[-300:])
 frames = run_tui([b"\x02?", 0.8, b"\x1b"])
 check("prefix+? help", "keyboard shortcuts" in "".join(frames))
 
 # Unknown verb hints; /space does not exist.
-frames = run_tui([b"/bogus\r", b"\x1b\x1b"])
-check("unknown verb hints", "unknown verb" in "".join(frames))
-frames = run_tui([b"/space\r", 0.6, b"\x1b\x1b"])
-check("no /space", "unknown verb /space" in "".join(frames),
+# Prefix first: help-close may return TYPE, verb line is COMMAND.
+frames = run_tui([b"\x02j", b"/bogus\r", b"\x1b\x1b"])
+# Diff frames may drop unchanged cells ("unknow  verb").
+check("unknown verb hints", "verb /bogus" in "".join(frames)
+      and "handover split" in "".join(frames))
+frames = run_tui([b"\x02j", b"/space\r", 0.6, b"\x1b\x1b"])
+check("no /space", "/space" in "".join(frames)
+      and "handover split" in "".join(frames),
       "".join(frames)[-300:])
 
 # /split typed spawns (lands TYPE, typing reaches shell).

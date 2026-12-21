@@ -11615,7 +11615,7 @@ fn unknown_command_hint(
             other => format!("{other:?}").to_lowercase(),
         });
     format!(
-        "COMMAND: no binding for {label} \u{2014} i type \u{b7} ? ask \u{b7} / commands \u{b7} {} ? help",
+        "COMMAND: no binding for {label} \u{2014} i type \u{b7} ?ask \u{b7} /commands \u{b7} {} ? help",
         prefix_label(&cfg.prefix)
     )
 }
@@ -14326,16 +14326,16 @@ fn draw_ask_line(
     let inner_w = rect.width.saturating_sub(2) as usize;
     let before: String = line.text.chars().take(line.cursor).collect();
     let after: String = line.text.chars().skip(line.cursor).collect();
-    // No underline on ? ask / / commands lines (refs
-    // #526): colour + block cursor only.
-    let prompt = format!("{} {before}\u{2588}{after}", line.kind.sigil());
+    // No underline, no space after sigil on ?ask /
+    // /commands lines (refs #526): /handover and
+    // ?question render glued, colour + block cursor only.
     let mut lines: Vec<Line> = vec![Line::from(vec![
         Span::styled(
-            format!("{} ", line.kind.sigil()),
+            line.kind.sigil().to_string(),
             Style::default().fg(accent).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            ellipsize(&format!("{before}\u{2588}{after}"), inner_w.saturating_sub(2)),
+            ellipsize(&format!("{before}\u{2588}{after}"), inner_w.saturating_sub(1)),
             normal,
         ),
     ])];
@@ -14391,8 +14391,8 @@ fn draw_ask_line(
         }
     }
     let title = match line.kind {
-        AskKind::Ask => " ? ask \u{b7} @ pick \u{b7} Up/Down \u{b7} Enter send \u{b7} Esc cancel ",
-        AskKind::Command => " / commands \u{b7} Up/Down \u{b7} Tab complete \u{b7} Enter run \u{b7} Esc cancel ",
+        AskKind::Ask => " ?ask \u{b7} @ pick \u{b7} Up/Down \u{b7} Enter send \u{b7} Esc cancel ",
+        AskKind::Command => " /commands \u{b7} Up/Down \u{b7} Tab complete \u{b7} Enter run \u{b7} Esc cancel ",
     };
     let block = Block::default()
         .borders(Borders::ALL)
@@ -14974,8 +14974,8 @@ fn help_sections(
                     ],
                 ),
                 g(
-                    "? ask \u{b7} / commands",
-                    "? ask agent (@ pick) \u{b7} / commands Agent handover, rtui split/name/help",
+                    "?ask \u{b7} /commands",
+                    "?ask agent (@ pick) \u{b7} /commands Agent handover, rtui split/name/help",
                     &[
                         e("?", "?", "ask agent line (@ picker)", ""),
                         e("/", "/", "commands picker (Agent first: handover; rtui split/name/help)", ""),
@@ -16937,9 +16937,9 @@ fn draw(
                     if narrow {
                         " @ pick\u{b7}Enter\u{b7}Esc".into()
                     } else if kind == AskKind::Ask {
-                        " ? ask\u{b7}@ pick\u{b7}Enter send\u{b7}Esc cancel".into()
+                        " ?ask\u{b7}@ pick\u{b7}Enter send\u{b7}Esc cancel".into()
                     } else {
-                        " / commands\u{b7}Up/Down\u{b7}Enter run\u{b7}Esc cancel".into()
+                        " /commands\u{b7}Up/Down\u{b7}Enter run\u{b7}Esc cancel".into()
                     },
                 )
             } else if app.sharing.guest.is_some() {
@@ -17062,7 +17062,7 @@ fn draw(
                     if narrow {
                         format!(" watch\u{b7}{pretty} o hand back")
                     } else {
-                        format!(" agent writer\u{b7}watch only\u{b7}{pretty} o hand back\u{b7}? ask")
+                        format!(" agent writer\u{b7}watch only\u{b7}{pretty} o hand back\u{b7}?ask")
                     },
                 )
             } else if app.prefix_pending {
@@ -17186,7 +17186,7 @@ fn draw(
                         format!(" i/Enter type\u{b7}j/k\u{b7}Tab focus\u{b7}{pretty}?")
                     } else {
                         format!(
-                            " i type\u{b7}? ask\u{b7}/ commands\u{b7}j/k\u{b7}{pretty}? help"
+                            " i type\u{b7}?ask\u{b7}/commands\u{b7}j/k\u{b7}{pretty}? help"
                         )
                     },
                 )
@@ -24377,21 +24377,21 @@ report_issue_effects(&args, &snap),
                                     }
                                 }
                                 // Ask/commands line (refs
-                                // #526): ? asks an agent,
+                                // #526): ?asks an agent,
                                 // / opens the agent-action
-                                // commands picker, : is free.
+                                //commands picker, : is free.
                                 // User keys.json bindings
                                 // dispatch earlier and win.
                                 KeyCode::Char('?') => {
                                     ask_open(&mut app, &snap, AskKind::Ask);
                                     last_action = Some(
-                                        "? ask \u{b7} @ pick agent/file \u{b7} Enter send \u{b7} Esc cancel".into(),
+                                        "?ask \u{b7} @ pick agent/file \u{b7} Enter send \u{b7} Esc cancel".into(),
                                     );
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 KeyCode::Char(':') => {
                                     last_action = Some(format!(
-                                        ": is free \u{b7} ? ask agent \u{b7} / commands \u{b7} {} ? help",
+                                        ": is free \u{b7} ?ask agent \u{b7} /commands \u{b7} {} ? help",
                                         prefix_label(&args.cfg.prefix)
                                     ));
                                     watcher.set_data(herdr_data(&snap, &app, &args));
@@ -24399,7 +24399,7 @@ report_issue_effects(&args, &snap),
                                 KeyCode::Char('/') => {
                                     ask_open(&mut app, &snap, AskKind::Command);
                                     last_action = Some(
-                                        "/ commands \u{b7} Agent first \u{b7} Up/Down \u{b7} Enter run \u{b7} Esc cancel".into(),
+                                        "/commands \u{b7} Agent first \u{b7} Up/Down \u{b7} Enter run \u{b7} Esc cancel".into(),
                                     );
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
@@ -24702,7 +24702,7 @@ report_issue_effects(&args, &snap),
                                 }
                                 _ => {
                                     last_action = Some(
-                                        if app.handover(&snap) { "HANDOVER: typing held \u{b7} watch only \u{b7} prefix+o hand back \u{b7} ? ask".into() } else { unknown_command_hint(&key, &args.cfg) },
+                                        if app.handover(&snap) { "HANDOVER: typing held \u{b7} watch only \u{b7} prefix+o hand back \u{b7} ?ask".into() } else { unknown_command_hint(&key, &args.cfg) },
                                     );
                                 }
                             }
@@ -28926,12 +28926,15 @@ mod tests {
         assert_eq!(app.ask_line.as_ref().unwrap().kind.thing(), "ask");
         ask_close_return(&mut app, &snap);
         assert!(app.typing(&snap), "returns to TYPE");
-        // Help teaches ? ask / commands; : free, plain ?
+        // Help teaches ?ask /commands; : free, plain ?
         // is ask not help (help: /help, prefix+?, menu).
         let cfg = config::Config::default();
         let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
-        assert!(help.contains("? ask"), "{help}");
-        assert!(help.contains("/ commands"), "{help}");
+        assert!(help.contains("?ask"), "{help}");
+        assert!(help.contains("/commands"), "{help}");
+        // No space after sigil anywhere (refs #526).
+        assert!(!help.contains("? ask"), "{help}");
+        assert!(!help.contains("/ commands"), "{help}");
         assert!(!help.contains(": ask"), "{help}");
         assert_eq!(AskKind::Ask.sigil(), '?');
         assert_eq!(ASK_VERBS.len(), 4);
