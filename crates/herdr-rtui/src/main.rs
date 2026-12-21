@@ -130,6 +130,8 @@ USAGE:
   herdr-rtui --install-mod <path|name> [--force] [--dry-run]
                                     install a mod, exit
   herdr-rtui --list-mods            list bundled + installed mods, exit
+  herdr-rtui --run-mod <path> -- <args>
+                                    headless QuickJS CLI entry, exit
 
 RUN:
   --mod <path|name> mod.js to render, or a bundled/installed mod
@@ -176,6 +178,17 @@ MODS:
                     review and exit; no validation (the entry
                     never runs) and nothing is copied.
                     Dry-run untrusted mods first
+  --run-mod <path>  headless CLI mod (refs #537, rtui extension):
+                    no TTY, no hc, no demo. Loads the ES module
+                    (relative imports work), calls
+                    globalThis.herdrCliMain(args) with the args
+                    after --, pumps herdr.bundle + herdr.exec
+                    host ops live (herdr.hc/worktree/llmComplete
+                    reject named headless), prints the returned
+                    {code, output} / string / number output and
+                    exits with its code (throw = 1, missing
+                    herdrCliMain = 2, 30 min cap). For bundle
+                    lifecycle CLIs with no external runtime
   --list-mods       list bundled mods (next to the binary)
                     + installed mods (rtui home; app home
                     import-only), grouped, with entry, exit
@@ -326,6 +339,7 @@ EXAMPLES:
   herdr-rtui --mod mods/files-diff/mod.js       # files + git diff of workdir
   herdr-rtui --install-mod ./my-mod            # install, then --mod my-mod
   herdr-rtui --list-mods                       # what is installed
+  herdr-rtui --run-mod ./cli.js -- doctor      # headless CLI mod
   herdr-rtui --theme ink --session work
   convert-mod herdr-app-mod.js -o converted.js  # audit + convert
 
@@ -359,6 +373,10 @@ struct Args {
     join_invite: Option<String>,
     install_mod: Option<PathBuf>,
     list_mods: bool,
+    /// --run-mod <path> -- <args>: headless QuickJS CLI entry
+    /// (refs #537), no TTY/hc/demo.
+    run_mod: Option<PathBuf>,
+    run_args: Vec<String>,
     x_window: Option<u32>,
     force: bool,
     dry_run: bool,
@@ -603,11 +621,13 @@ impl Args {
 
     /// Plain probe: --check / --snapshot. Never launches hc.
     fn snapshot(&self) -> hc::Snapshot {
-        hc::snapshot_with(
+        let mut snap = hc::snapshot_with(
             self.demo,
             self.cfg.socket.as_deref(),
             self.cfg.session.as_deref(),
-        )
+        );
+        enrich_agent_detection(&mut snap, &self.cfg.known_agents);
+        snap
     }
     /// TUI snapshot: auto-launches hc once per process when no
     /// socket answers (issue #33, refs #478: server start
@@ -615,7 +635,7 @@ impl Args {
     /// `attempted` is owned by run_tui so refresh/reconnect
     /// cannot spawn repeatedly.
     fn snapshot_auto(&self, attempted: &mut bool) -> (hc::Snapshot, Option<hc::FirstShell>) {
-        hc::snapshot_with_auto_launch(
+        let (mut snap, first) = hc::snapshot_with_auto_launch(
             self.demo,
             self.cfg.socket.as_deref(),
             self.cfg.session.as_deref(),
@@ -626,7 +646,9 @@ impl Args {
                 core_source: self.cfg.core_source.clone(),
             },
             attempted,
-        )
+        );
+        enrich_agent_detection(&mut snap, &self.cfg.known_agents);
+        (snap, first)
     }
 }
 
@@ -641,6 +663,8 @@ fn parse_args() -> Result<Option<Args>, String> {
         join_invite: None,
         install_mod: None,
         list_mods: false,
+        run_mod: None,
+        run_args: Vec::new(),
         x_window: None,
         force: false,
         dry_run: false,
@@ -676,6 +700,20 @@ fn parse_args() -> Result<Option<Args>, String> {
                 ));
             }
             "--list-mods" => a.list_mods = true,
+            "--run-mod" => {
+                a.run_mod = Some(PathBuf::from(
+                    it.next().ok_or("--run-mod needs a mod path")?,
+                ));
+            }
+            "--" => {
+                if a.run_mod.is_none() {
+                    return Err(
+                        "-- <args> only applies after --run-mod <path>"
+                            .into(),
+                    );
+                }
+                a.run_args.extend(it.by_ref());
+            }
             "--force" => a.force = true,
             "--dry-run" => a.dry_run = true,
             "--demo" => a.demo = true,
@@ -1166,19 +1204,264 @@ fn ask_fuzzy(query: &str, candidate: &str) -> Option<i64> {
     None
 }
 
+/// Built-in known agent program names (refs #526/#533).
+/// Settings `knownAgents` adds more; detection never
+/// guesses beyond these names.
+const KNOWN_AGENTS: &[&str] = &[
+    "claude", "codex", "opencode", "gemini", "aider", "cursor",
+    "copilot", "bronco", "amp", "goose", "crush", "agent",
+];
+
+/// Normalize a program token to a matchable basename:
+/// strip path, login `-`, script extension, lowercase.
+fn agent_program_base(token: &str) -> String {
+    let base = token.rsplit('/').next().unwrap_or(token)
+        .trim().trim_start_matches('-').to_lowercase();
+    for ext in [".js", ".mjs", ".cjs", ".py", ".sh", ".exe"] {
+        if let Some(stripped) = base.strip_suffix(ext) {
+            return stripped.to_string();
+        }
+    }
+    base
+}
+
+/// Does a program basename name a known agent (built-in
+/// or `knownAgents`)? Exact, or `<agent>-…` variant.
+fn agent_name_matches(base: &str, known: &[String]) -> Option<String> {
+    if base.is_empty() {
+        return None;
+    }
+    for a in KNOWN_AGENTS {
+        if base == *a || base.starts_with(&format!("{a}-")) {
+            return Some(base.to_string());
+        }
+    }
+    for a in known {
+        if base == a || base.starts_with(&format!("{a}-")) {
+            return Some(base.to_string());
+        }
+    }
+    None
+}
+
+/// Agent named by one process cmdline (refs #533), if
+/// any. Only argv0, an `env`/runner prefix target, or an
+/// interpreter's script argument counts — an agent name
+/// appearing as a plain argument (`grep claude`) never
+/// matches. Wrapper interpreters (node/python/sh/…)
+/// running an agent script match by the script basename.
+fn agent_from_cmdline(argv: &[String], known: &[String]) -> Option<String> {
+    let mut i = 0;
+    // Skip `env [flags] [VAR=value …]` prefixes.
+    while argv.get(i).map(|a| agent_program_base(a)).as_deref() == Some("env") {
+        i += 1;
+        while argv.get(i).is_some_and(|a| {
+            a.starts_with('-') || (a.contains('=') && !a.starts_with('/'))
+        }) {
+            i += 1;
+        }
+    }
+    let argv0 = agent_program_base(argv.get(i)?);
+    if let Some(found) = agent_name_matches(&argv0, known) {
+        return Some(found);
+    }
+    const INTERPRETERS: &[&str] = &[
+        "node", "deno", "bun", "python", "python3", "sh", "bash",
+        "zsh", "tcsh", "csh", "fish", "perl", "ruby",
+    ];
+    const RUNNERS: &[&str] = &["npx", "bunx", "pnpx"];
+    if INTERPRETERS.contains(&argv0.as_str()) || RUNNERS.contains(&argv0.as_str()) {
+        // First non-flag argument is the script/package.
+        for arg in &argv[i + 1..] {
+            if arg.starts_with('-') {
+                continue;
+            }
+            // Package specs may carry @version; compare the
+            // name part (scoped @scope/name keeps its name).
+            let spec = arg.rsplit('/').next().unwrap_or(arg);
+            let spec = spec.split('@').next().unwrap_or(spec);
+            return agent_name_matches(&agent_program_base(spec), known);
+        }
+    }
+    None
+}
+
+/// One local process: parent pid + comm basename.
+#[derive(Debug, Clone)]
+struct ProcInfo {
+    ppid: u64,
+    comm: String,
+}
+
+/// Local process table (pid -> info). Linux reads /proc
+/// stat files (comm + ppid only; cmdline is read later
+/// for descendants only). Other Unix falls back to `ps`.
+/// Empty on failure: detection then finds nothing and
+/// never guesses.
+fn local_process_table() -> std::collections::HashMap<u64, ProcInfo> {
+    let mut table = std::collections::HashMap::new();
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(entries) = std::fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(pid) = name.to_str().and_then(|n| n.parse::<u64>().ok())
+                else { continue };
+                let Ok(stat) = std::fs::read_to_string(entry.path().join("stat"))
+                else { continue };
+                // stat: pid (comm) state ppid …; comm may
+                // contain spaces/parens, so split at last ')'.
+                let Some(open) = stat.find('(') else { continue };
+                let Some(close) = stat.rfind(')') else { continue };
+                let comm = stat[open + 1..close].to_string();
+                let mut fields = stat[close + 1..].split_whitespace();
+                let _state = fields.next();
+                let Some(ppid) = fields.next().and_then(|f| f.parse::<u64>().ok())
+                else { continue };
+                table.insert(pid, ProcInfo { ppid, comm });
+            }
+        }
+        return table;
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        if let Ok(out) = std::process::Command::new("ps")
+            .args(["-axo", "pid=,ppid=,comm="])
+            .output()
+        {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let mut parts = line.split_whitespace();
+                let (Some(pid), Some(ppid), Some(comm)) = (
+                    parts.next().and_then(|p| p.parse::<u64>().ok()),
+                    parts.next().and_then(|p| p.parse::<u64>().ok()),
+                    parts.next(),
+                ) else { continue };
+                table.insert(pid, ProcInfo {
+                    ppid,
+                    comm: agent_program_base(comm),
+                });
+            }
+        }
+        return table;
+    }
+    #[allow(unreachable_code)]
+    table
+}
+
+/// Cmdline argv for one pid (Linux /proc; else empty —
+/// comm matching still applies on other platforms).
+fn process_cmdline(pid: u64) -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+            return raw.split(|b| *b == 0)
+                .filter(|a| !a.is_empty())
+                .map(|a| String::from_utf8_lossy(a).into_owned())
+                .collect();
+        }
+    }
+    let _ = pid;
+    Vec::new()
+}
+
+/// Known agent in the process subtree rooted at `roots`
+/// (refs #533): the root/foreground process itself, or
+/// any descendant behind a wrapper (shell/script/node/
+/// python/…). Breadth-first, depth- and count-capped.
+/// Plain shell and unknown children find nothing.
+fn agent_in_subtree(
+    table: &std::collections::HashMap<u64, ProcInfo>,
+    roots: &[u64],
+    known: &[String],
+    cmdline: &dyn Fn(u64) -> Vec<String>,
+) -> Option<String> {
+    let mut children: std::collections::HashMap<u64, Vec<u64>> =
+        std::collections::HashMap::new();
+    for (pid, info) in table {
+        children.entry(info.ppid).or_default().push(*pid);
+    }
+    let mut queue: std::collections::VecDeque<(u64, usize)> =
+        roots.iter().map(|r| (*r, 0)).collect();
+    let mut seen = std::collections::HashSet::new();
+    while let Some((pid, depth)) = queue.pop_front() {
+        if !seen.insert(pid) || seen.len() > 512 {
+            continue;
+        }
+        if let Some(info) = table.get(&pid) {
+            if let Some(found) =
+                agent_name_matches(&agent_program_base(&info.comm), known)
+            {
+                return Some(found);
+            }
+        }
+        if let Some(found) = agent_from_cmdline(&cmdline(pid), known) {
+            return Some(found);
+        }
+        if depth < 12 {
+            if let Some(kids) = children.get(&pid) {
+                for kid in kids {
+                    queue.push_back((*kid, depth + 1));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Fill `agent_name` for local panes by walking each
+/// pane root/foreground process subtree (refs #533).
+/// Remote panes are skipped: their pids are not local,
+/// so cross-machine wrapper detection stays UNVERIFIED
+/// rather than guessed.
+fn enrich_agent_detection(snap: &mut hc::Snapshot, known: &[String]) {
+    if !snap.live {
+        return;
+    }
+    let roots: Vec<(usize, Vec<u64>)> = snap.terminals.iter().enumerate()
+        .filter(|(_, t)| {
+            t.machine.as_deref().is_none_or(|m| m == "local")
+                && !t.address.contains('/')
+        })
+        .filter_map(|(i, t)| {
+            let mut pids = Vec::new();
+            if let Some(pid) = t.root_pid { pids.push(pid); }
+            if let Some(pid) = t.foreground_pid {
+                if !pids.contains(&pid) { pids.push(pid); }
+            }
+            (!pids.is_empty()).then_some((i, pids))
+        })
+        .collect();
+    if roots.is_empty() {
+        return;
+    }
+    let table = local_process_table();
+    if table.is_empty() {
+        return;
+    }
+    for (i, pids) in roots {
+        snap.terminals[i].agent_name =
+            agent_in_subtree(&table, &pids, known, &process_cmdline);
+    }
+}
+
 /// Is this terminal an agent pane (vs a plain shell)?
-/// No master registry in this slice: known agent program
-/// names, or a working/blocked status on a non-shell
-/// name. Documented honestly; real agent kinds beyond
-/// this heuristic are UNVERIFIED.
+/// No master registry: a detected agent behind a
+/// wrapper (refs #533), a known agent program name
+/// (pane title or foreground), or a working/blocked
+/// status on a non-shell name. Documented honestly;
+/// unknown wrappers are never guessed.
 fn ask_is_agent(t: &hc::Entry) -> bool {
+    if t.agent_name.is_some() {
+        return true;
+    }
+    if let Some(fg) = t.foreground_name.as_deref() {
+        if agent_name_matches(&agent_program_base(fg), &[]).is_some() {
+            return true;
+        }
+    }
     let name = pane_title_name(t).to_lowercase();
     let first = name.split_whitespace().next().unwrap_or("");
-    const AGENTS: &[&str] = &[
-        "claude", "codex", "opencode", "gemini", "aider", "cursor",
-        "copilot", "bronco", "amp", "goose", "crush", "agent",
-    ];
-    if AGENTS.iter().any(|a| first == *a || first.starts_with(&format!("{a}-"))) {
+    if agent_name_matches(first, &[]).is_some() {
         return true;
     }
     const SHELLS: &[&str] = &[
@@ -1189,10 +1472,29 @@ fn ask_is_agent(t: &hc::Entry) -> bool {
         && matches!(t.status.as_deref(), Some("working") | Some("blocked"))
 }
 
+/// Agent display label: the detected agent program when
+/// the pane title is a wrapper/shell/address, else the
+/// pane title the user already knows.
+fn ask_agent_label(t: &hc::Entry) -> String {
+    if let Some(agent) = t.agent_name.as_deref() {
+        let title = pane_title_name(t);
+        let first = title.split_whitespace().next().unwrap_or("")
+            .to_lowercase();
+        const WRAPPERS: &[&str] = &[
+            "shell", "sh", "bash", "zsh", "tcsh", "csh", "fish",
+            "nu", "node", "python", "python3", "terminal", "",
+        ];
+        if WRAPPERS.contains(&first.as_str()) || title == t.address {
+            return agent.to_string();
+        }
+    }
+    pane_title_name(t).to_string()
+}
+
 fn ask_agent_identity(snap: &hc::Snapshot, t: &hc::Entry) -> String {
     format!(
         "{} \u{b7} agent \u{b7} {}",
-        pane_title_name(t),
+        ask_agent_label(t),
         terminal_space_id(snap, t).label()
     )
 }
@@ -1220,11 +1522,11 @@ fn ask_master<'a>(
 fn handover_writer_label(app: &App, snap: &hc::Snapshot) -> String {
     if let Some(t) = snap.terminals.get(app.selected) {
         if ask_is_agent(t) {
-            return pane_title_name(t).to_string();
+            return t.agent_name.clone().unwrap_or_else(|| ask_agent_label(t));
         }
     }
     if let Some(t) = ask_master(app, snap) {
-        return pane_title_name(t).to_string();
+        return t.agent_name.clone().unwrap_or_else(|| ask_agent_label(t));
     }
     snap.terminals.get(app.selected)
         .map(|t| pane_title_name(t).to_string())
@@ -1421,7 +1723,8 @@ fn ask_picker_entries(
                     identity: ask_agent_identity(snap, t),
                     target: Some(t.address.clone()),
                 },
-                pane_title_name(t),
+                &format!("{} {}", ask_agent_label(t),
+                    t.agent_name.as_deref().unwrap_or("")),
             );
         }
     }
@@ -1542,7 +1845,10 @@ fn ask_resolve_token(
         .iter()
         .filter(|t| {
             ask_is_agent(t)
-                && pane_title_name(t).eq_ignore_ascii_case(query)
+                && (ask_agent_label(t).eq_ignore_ascii_case(query)
+                    || pane_title_name(t).eq_ignore_ascii_case(query)
+                    || t.agent_name.as_deref()
+                        .is_some_and(|a| a.eq_ignore_ascii_case(query)))
         })
         .collect();
     if agents.len() > 1 {
@@ -5856,6 +6162,24 @@ fn execute_host_request(job: &HostRequestJob) -> Result<String, String> {
             ratatui_shell::llm::execute(&job.request.params, &ctx)?;
         return cap_host_result("llmComplete", &result);
     }
+    if job.request.op == "bundle" {
+        // Same demo/live gate as exec (also enforced in JS
+        // and in bundle::execute): demo never fetches or
+        // writes a bundle. No 256 KiB result cap — bundle
+        // read has its own 8 MiB hard cap host-side.
+        if !job.live {
+            return Err(
+                "herdr.bundle is not available in demo (no live hc)"
+                    .into(),
+            );
+        }
+        let ctx = ratatui_shell::bundle::BundleContext {
+            live: job.live,
+        };
+        let result =
+            ratatui_shell::bundle::execute(&job.request.params, &ctx)?;
+        return Ok(result.to_string());
+    }
     if job.request.op != "hc" {
         return Err(format!(
             "herdr.{}: unknown host request op",
@@ -6001,6 +6325,9 @@ fn demo_new_terminal_in(
         read_error: None,
             foreground_name: None,
             foreground_is_root: false,
+            root_pid: None,
+            foreground_pid: None,
+            agent_name: None,
     });
     snap.terminals.len() - 1
 }
@@ -6689,6 +7016,90 @@ fn events_label<'a>(snap: &hc::Snapshot, feed_state: Option<&'a str>) -> &'a str
         "events: demo"
     } else {
         feed_state.unwrap_or("events: connecting…")
+    }
+}
+
+/// `--run-mod <path> -- <args>` (refs #537): headless QuickJS
+/// CLI entry. Explicit live mode for bundle/exec only — no
+/// TTY, no hc socket, no demo data. hc/worktree/llmComplete
+/// reject named; demo/check/snapshot gates unchanged.
+fn run_mod_cmd(args: &Args, path: &std::path::Path) -> Result<(), String> {
+    if args.demo || args.check || args.snapshot {
+        return Err(
+            "--run-mod cannot combine with --demo/--check/--snapshot"
+                .into(),
+        );
+    }
+    let data = HerdrData {
+        source: "headless --run-mod (no hc)".into(),
+        live: true,
+        workdir: std::env::current_dir()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned()),
+        workdir_source: "process cwd (headless --run-mod)".into(),
+        home: config::user_home().to_string_lossy().into_owned(),
+        ..HerdrData::default()
+    };
+    let mut watcher =
+        ModWatcher::new_with_host_requests(path.to_path_buf(), data)
+            .map_err(|e| format!("--run-mod {}: {e}", path.display()))?;
+    watcher
+        .start_cli(&args.run_args)
+        .map_err(|e| format!("--run-mod {}: {e}", path.display()))?;
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_secs(30 * 60);
+    loop {
+        for req in watcher.take_requests() {
+            let result = if matches!(req.op.as_str(), "bundle" | "exec") {
+                execute_host_request(&HostRequestJob {
+                    target: RequestTarget::Dock {
+                        generation: watcher.generation(),
+                    },
+                    request: req.clone(),
+                    socket: None,
+                    live: true,
+                    workdir: std::env::current_dir().ok(),
+                    worktree_root: worktree_root(&args.cfg),
+                    llm_config_path: llm_config_path(),
+                    hc_binary: None,
+                    checking: false,
+                })
+            } else {
+                Err(format!(
+                    "headless --run-mod: herdr.{} unavailable                      (only herdr.bundle + herdr.exec are live headless)",
+                    req.op
+                ))
+            };
+            watcher.deliver(req.id, result);
+        }
+        watcher.tick();
+        match watcher.cli_result()? {
+            Some(Ok((code, output))) => {
+                if !output.is_empty() {
+                    print_text(&output);
+                }
+                if code != 0 {
+                    std::process::exit(code);
+                }
+                return Ok(());
+            }
+            Some(Err(e)) => {
+                if let Some(msg) = e.strip_prefix("missing:") {
+                    eprintln!("herdr-rtui: --run-mod {}: {msg}", path.display());
+                    std::process::exit(2);
+                }
+                let msg = e.strip_prefix("throw:").unwrap_or(&e);
+                return Err(format!("--run-mod {}: {msg}", path.display()));
+            }
+            None => {}
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "--run-mod {}: timed out after 30 min waiting for                  herdrCliMain to settle",
+                path.display()
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
 
@@ -8316,7 +8727,7 @@ fn terminal_dir(t: &hc::Entry) -> Option<&str> {
         .as_deref()
         .or(t.cwd.as_deref())
         .filter(|d| {
-            std::path::Path::new(d).is_absolute()
+            hc::is_abs_dir(d)
                 && !d.chars().any(char::is_control)
         })
 }
@@ -22513,7 +22924,7 @@ report_issue_effects(&args, &snap),
                                             .as_ref()
                                             .and_then(|t| t.root_cwd.clone().or_else(|| t.cwd.clone()))
                                             .filter(|c| {
-                                                std::path::Path::new(c).is_absolute()
+                                                hc::is_abs_dir(c)
                                                     && !c.chars().any(|ch| ch.is_control())
                                             });
                                         // Cross-machine origin:
@@ -23236,8 +23647,7 @@ report_issue_effects(&args, &snap),
                                                                 origin.as_ref()
                                                                     .and_then(|t| t.root_cwd.clone().or_else(|| t.cwd.clone()))
                                                                     .filter(|c| {
-                                                                        std::path::Path::new(c)
-                                                                            .is_absolute()
+                                                                        hc::is_abs_dir(c)
                                                                             && !c.chars().any(|ch| {
                                                                                 ch.is_control()
                                                                             })
@@ -28412,6 +28822,46 @@ mod tests {
         assert!(items.iter().any(|(l,_,k,e)| l.contains("HANDOVER") && matches!(k, ChromeKind::Handover) && *e));
     }
 
+#[test]
+    fn wrapper_agent_detection_533() {
+        // Cmdline shapes: direct, interpreter script, env
+        // prefix, runner; plain argument never matches.
+        let known = vec!["myhelper".to_string()];
+        let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(agent_from_cmdline(&argv(&["/usr/bin/claude"]), &known).as_deref(), Some("claude"));
+        assert_eq!(agent_from_cmdline(&argv(&["node", "/opt/x/codex.js"]), &known).as_deref(), Some("codex"));
+        assert_eq!(agent_from_cmdline(&argv(&["python3", "-u", "myhelper.py"]), &known).as_deref(), Some("myhelper"));
+        assert_eq!(agent_from_cmdline(&argv(&["env", "A=1", "claude"]), &known).as_deref(), Some("claude"));
+        assert_eq!(agent_from_cmdline(&argv(&["npx", "opencode@1"]), &known).as_deref(), Some("opencode"));
+        assert_eq!(agent_from_cmdline(&argv(&["grep", "claude"]), &known), None);
+        assert_eq!(agent_from_cmdline(&argv(&["sh", "wrapper.sh"]), &known), None);
+        assert_eq!(agent_from_cmdline(&argv(&["node", "server.js"]), &known), None);
+        // Subtree: root shell -> wrapper -> agent child.
+        let mut table = std::collections::HashMap::new();
+        let mut add = |pid, ppid, comm: &str| {
+            table.insert(pid, ProcInfo { ppid, comm: comm.into() });
+        };
+        add(10, 1, "sh"); add(11, 10, "sh"); add(12, 11, "sh");
+        add(20, 1, "sh"); add(21, 20, "sleep");
+        add(30, 1, "sh");
+        let cmdline = |pid: u64| match pid {
+            11 => argv(&["sh", "wrapper.sh"]),
+            12 => argv(&["sh", "/tmp/bin/claude"]),
+            21 => argv(&["sleep", "600"]),
+            _ => argv(&["sh"]),
+        };
+        assert_eq!(agent_in_subtree(&table, &[10], &known, &cmdline).as_deref(), Some("claude"));
+        assert_eq!(agent_in_subtree(&table, &[20], &known, &cmdline), None, "unknown child");
+        assert_eq!(agent_in_subtree(&table, &[30], &known, &cmdline), None, "plain shell");
+        // Detected agent drives is_agent + label even when
+        // the pane title is the wrapper shell.
+        let mut snap = hc::demo_snapshot("demo");
+        snap.terminals[2].agent_name = Some("claude".into());
+        assert!(ask_is_agent(&snap.terminals[2]));
+        assert_eq!(ask_agent_label(&snap.terminals[2]), "claude");
+        assert!(ask_agent_identity(&snap, &snap.terminals[2]).contains("claude \u{b7} agent"));
+    }
+
     #[test]
     fn ask_command_picker_526() {
         let snap = hc::demo_snapshot("demo");
@@ -29178,6 +29628,9 @@ mod tests {
         read_error: None,
             foreground_name: None,
             foreground_is_root: false,
+            root_pid: None,
+            foreground_pid: None,
+            agent_name: None,
         }
     }
 
@@ -29374,7 +29827,9 @@ mod tests {
         app.bookmarks.insert(("box".into(), "/srv/x".into()));
         let spaces = app.spaces(&snap);
         let tmp = spaces.iter().find(|sp| sp.id.dir.as_deref() == Some("/tmp")).unwrap();
-        assert!(tmp.bookmark && !tmp.unavailable && tmp.terminals == 1);
+        // /tmp exists on Unix; on Windows a local Unix-abs
+        // bookmark is honestly unavailable (refs #539).
+        assert!(tmp.bookmark && tmp.unavailable == cfg!(windows) && tmp.terminals == 1);
         let gone = spaces.iter().find(|sp| sp.id.dir.as_deref() == Some("/tmp/gone-497")).unwrap();
         assert!(gone.bookmark && gone.unavailable && gone.terminals == 0);
         let boxsp = spaces.iter().find(|sp| sp.id.machine == "box").unwrap();
@@ -29396,8 +29851,15 @@ mod tests {
         let spaces = app.spaces(&snap);
         let vi = spaces.iter().position(|sp| sp.id.dir.as_deref() == Some("/var")).unwrap();
         let (msg, _) = sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(vi));
-        assert!(msg.unwrap().contains("starting shell"));
-        assert_eq!(app.bookmark_spawn.unwrap().dir.as_deref(), Some("/var"));
+        // /var exists on Unix (spawn queues); on Windows
+        // it is unavailable and queues nothing (#539).
+        if cfg!(windows) {
+            assert!(msg.unwrap().contains("unavailable"));
+            assert!(app.bookmark_spawn.is_none());
+        } else {
+            assert!(msg.unwrap().contains("starting shell"));
+            assert_eq!(app.bookmark_spawn.unwrap().dir.as_deref(), Some("/var"));
+        }
     }
 
     #[test]
@@ -31003,6 +31465,8 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            run_mod: None,
+            run_args: Vec::new(),
             x_window: None,
             force: false,
             dry_run: false,
@@ -31033,6 +31497,8 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            run_mod: None,
+            run_args: Vec::new(),
             x_window: None,
             force: false,
             dry_run: false,
@@ -31061,6 +31527,8 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            run_mod: None,
+            run_args: Vec::new(),
             x_window: None,
             force: false,
             dry_run: false,
@@ -31108,6 +31576,8 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            run_mod: None,
+            run_args: Vec::new(),
             x_window: None,
             force: false,
             dry_run: false,
@@ -31131,6 +31601,8 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            run_mod: None,
+            run_args: Vec::new(),
             x_window: None,
             force: false,
             dry_run: false,
@@ -31240,6 +31712,8 @@ mod tests {
             join_invite: None,
             install_mod: None,
             list_mods: false,
+            run_mod: None,
+            run_args: Vec::new(),
             x_window: None,
             force: false,
             dry_run: false,
@@ -31264,6 +31738,9 @@ mod tests {
         read_error: None,
             foreground_name: None,
             foreground_is_root: false,
+            root_pid: None,
+            foreground_pid: None,
+            agent_name: None,
             }],
             machines: vec![],
             socket: None,
@@ -33303,6 +33780,9 @@ mod tests {
             read_error: None,
             foreground_name: None,
             foreground_is_root: false,
+            root_pid: None,
+            foreground_pid: None,
+            agent_name: None,
         }];
         let nodes = machine_nodes(&snap);
         let remote = nodes.iter().find(|n| n.id == "build-box").unwrap();
@@ -33888,6 +34368,8 @@ fn main() {
         Err("--force and --dry-run only apply to --install-mod".to_string())
     } else if let Some(src) = &args.install_mod {
         install_mod_cmd(&args, src)
+    } else if let Some(path) = &args.run_mod {
+        run_mod_cmd(&args, path)
     } else if args.list_mods {
         list_mods_cmd(&args)
     } else if args.snapshot {
