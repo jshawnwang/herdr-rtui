@@ -32,6 +32,7 @@ pub mod workspace;
 pub mod exec;
 pub mod llm;
 pub mod worktree;
+pub mod bundle;
 pub mod loader;
 pub mod render;
 
