@@ -14684,8 +14684,7 @@ fn smart_esc_rule(t: Option<&hc::Entry>, alt_screen: bool) -> (String, bool) {
     let fg = t.and_then(|t| t.foreground_name.as_deref())
         .map(|n| n.rsplit('/').next().unwrap_or(n).trim_start_matches('-').to_lowercase())
         .filter(|n| !n.is_empty());
-    let shell = matches!(fg.as_deref(),
-        Some("sh"|"bash"|"zsh"|"tcsh"|"csh"|"fish"|"dash"|"ksh"|"ash"));
+    let shell = fg.as_deref().is_some_and(|n| hc::SHELLS.contains(&n));
     if shell && !alt_screen {
         let prompt = t.map(|t| t.output.iter().rev()
             .find(|l| !l.trim().is_empty())

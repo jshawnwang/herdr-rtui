@@ -788,7 +788,7 @@ hc）保持舊分組（record space，否則 cwd 資料夾，否則
 限制：rtui 啟動（或重啟）時若前景子程式正在跑，pane 先依
 啟動 dir 分組，直到 root shell 回到前景；root agent 在其
 tool 子程式執行期間自己 `cd`，要等子程式結束才更新；真實
-tcsh 與 remote machine 的 root cwd 尚未驗證（UNVERIFIED）。
+tcsh 與 remote machine 的 root cwd 尚未驗證（UNVERIFIED）。互動 shell 在前景時即使 pid 與 root 不同（subshell/wrapper）也算，`cd` 即時移動 pane；巢狀互動 shell 的 `cd` 也會移動，`sh -c`、script 與非 shell 子程序永遠不會。
 從跨 machine 的 pane 建立新 pane 會留在該 machine：
 `prefix+c`、split、新 tab、選單、側邊欄
 machine 列 Enter，以及 `herdr.run` spawn 路徑都繼承來源

@@ -861,7 +861,11 @@ rtui starts (or restarts) while a foreground child runs,
 the pane groups by its launch dir until the root shell is
 foreground again; a root agent that `cd`s itself while its
 tool child runs is stale until the child exits; real tcsh
-and remote-machine root cwd are UNVERIFIED.
+and remote-machine root cwd are UNVERIFIED. Interactive
+shell foreground counts even when its pid differs from
+the root (subshell/wrapper), so `cd` moves the pane
+live; a nested interactive shell's `cd` also moves it,
+while `sh -c`, scripts, and non-shell children never do.
 Creating from a cross-machine pane stays on that machine:
 `prefix+c`, splits, new tab, menu, sidebar
 machine-row Enter, and `herdr.run` spawn paths inherit the
