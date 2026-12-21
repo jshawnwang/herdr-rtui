@@ -790,11 +790,24 @@ sidebar is 17 cells wide (was 22; a saved `sidebar_width`
 still wins, resize or remove it for the new default)
 and aggregate status; the local machine is synthesized when
 hc lists none, and the same space name on two machines is two
-spaces. Click the `▾`/`▸` marker (or `h`/`l` in Sidebar
-focus) to fold/unfold a machine or space — its rows hide,
-count stays, the marker turns amber when something inside
-needs you — click a name to select/switch, and click the
-current one again to fold it. `m` switches machine (`j`/`k` its panes, `Enter` TYPE;
+spaces. Only the `▾`/`▸` marker folds (or `h`/`l` in Sidebar
+focus) — its rows hide, count stays, the marker turns amber
+when something inside needs you. Clicking a space name
+enters that space's stack (refs #556): its live panes as
+title rows with one expanded, view-only and nothing
+persisted — `~` in COMMAND is the keyboard door for the
+current pane's space (`~` again exits, restoring the exact
+tab + pane; in TYPE `~` stays the program's key),
+`Alt+↑`/`Alt+↓` and `prefix+j`/`k` cycle, clicking a title
+expands it, `cd`/spawn in joins and `cd` out/close leaves,
+a repo space stacks all its worktree panes, a 1-pane space
+shows no title row, large spaces cap titles at half height
+with `+N more`, and `prefix+c` spawns in the space's
+directory joining expanded; explicit split beside/below while
+stacked is refused (view-only — `~` exits, then split in the
+tab). Double-click a space name still
+renames; an empty bookmark click still spawns there.
+`m` switches machine (`j`/`k` its panes, `Enter` TYPE;
 `Alt+Shift+1..9` direct), `f` focuses it by folding the others. The mouse wheel over the
 sidebar scrolls the list when it is too long (title shows
 `↑`/`↓`); `"space_fold": "accordion"` in settings.json keeps
