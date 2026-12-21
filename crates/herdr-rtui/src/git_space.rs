@@ -45,6 +45,11 @@ pub struct GitSpace {
     pub main_worktree: bool,
     /// True when the dir is inside a bare repository.
     pub bare: bool,
+    /// True when the provenance marker proves rtui created
+    /// this worktree for an agent helper (refs #553): the
+    /// helper is labelled helper and never becomes master.
+    /// No marker = unknown provenance, treated human-made.
+    pub agent_made: bool,
 }
 
 static CACHE: Mutex<Option<HashMap<String, (Instant, Option<GitSpace>)>>> =
@@ -177,6 +182,13 @@ fn finish(
     } else {
         head_label(&Path::new(&gitdir_canon).join("HEAD"))?
     };
+    // Provenance marker (refs #553): written by the
+    // worktree host op into the gitdir on agent create.
+    let agent_made = std::fs::read_to_string(
+        Path::new(&gitdir_canon).join("rtui-provenance.json"),
+    )
+    .map(|text| text.contains("\"creator\"") && text.contains("\"agent\""))
+    .unwrap_or(false);
     Some(GitSpace {
         common_dir,
         worktree_root,
@@ -184,6 +196,7 @@ fn finish(
         group_label,
         main_worktree,
         bare,
+        agent_made,
     })
 }
 
