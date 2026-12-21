@@ -106,7 +106,15 @@ on the clicked/focused pane —
 status-bar only `≡` menu / `◀` sidebar as 3-cell touch targets
 (help/refresh/mod picker live in the `≡` menu, keyboard unchanged), CM opens the menu; a mod can set its own status-bar
 badge icon with `setBadge(text)` (semantic colour, click focuses
-the mod, hover names mod + hotkey); chrome icons rest dim and
+the mod, hover names mod + hotkey); pinned mods
+(`--pinned-mod <name|path>` repeatable, or settings
+`"pinned_mods": ["clock", {"mod":"files","icon":"F","ascii":"fil","label":"Files"}]`,
+cap 4 shown, overflow named in the menu) sit as icon+badge
+buttons left of `≡` — click switches the one running dock mod,
+click the active one hides it (it keeps running hidden so its
+badge/warning stays live), `prefix+m` toggles the first pinned
+(picker moves to the `≡` menu; bindable `pinned_mod`), hidden/
+active remembered in settings, first run shown; chrome icons rest dim and
 hover X-style — vivid colour (close `×` red on hover only), halo
 into the padding cells, heavier glyph (`×`→`✕`, `|`→`┃`, `-`→`━`,
 `+`→`✚`, `≡`→`☰`), press brighter, disabled dim with the reason —
@@ -748,7 +756,9 @@ prefix pause shows which-key, `prefix+z` zoom,
 `prefix+m` opens the mod picker (bundled + installed mods,
 type to filter, Enter opens the mod docked by its manifest
 `place`/`size` — right split by default; the None row or
-re-selecting the current mod closes it),
+re-selecting the current mod closes it; with pinned mods
+configured `prefix+m` toggles the first pinned dock instead
+and the picker lives in the `≡` menu),
 `prefix+L` (`prefix+shift+l`) cycles layouts (six bundled
 presets + rtui-home `layouts/*.json`, root look + referenced
 mod docked by its place — layout presets are `place: main`

@@ -98,7 +98,13 @@ pane-id 在合併圖示左邊，split pane 則保留在標題左上，點擊複�
 ——分割作用在被點/聚焦的 pane——狀態列只有 `≡` 選單 / `◀` 側邊欄
 3-cell touch targets（說明/重新整理/mod 選擇器在 `≡` 選單裡，鍵盤不變），CM 開啟選單；
 mod 可用 `setBadge(text)` 設定自己的狀態列 badge 圖示
-（語意顏色、點擊聚焦該 mod、hover 顯示 mod 名稱 + 快捷鍵）；
+（語意顏色、點擊聚焦該 mod、hover 顯示 mod 名稱 + 快捷鍵）；釘選 mod
+（`--pinned-mod <name|path>` 可重複，或設定
+`"pinned_mods": ["clock", {"mod":"files","icon":"F","ascii":"fil","label":"Files"}]`，
+最多顯示 4 個，超出者在選單中具名）以圖示+badge 按鈕位於 `≡` 左邊——
+點擊切換唯一執行中的 dock mod，點擊作用中者將其隱藏（隱藏時仍執行，
+badge/警告保持即時），`prefix+m` 切換第一個釘選 mod（選擇器移到 `≡`
+選單；可綁定 `pinned_mod`），隱藏/作用中狀態記在設定裡，首次執行顯示；
 chrome 圖示平時轉淡、hover 時 X-style——鮮明顏色（關閉 `×` 只在
 hover 時變紅）、光暈延伸到 padding 格、較粗字形（`×`→`✕`、
 `|`→`┃`、`-`→`━`、`+`→`✚`、`≡`→`☰`）、按下更亮、停用轉淡並說明原因
@@ -707,7 +713,7 @@ Tab/Shift-Tab/Up/Down 進到程式；Smart Esc：TYPE shell prompt Esc=COMMAND�
 `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc` 在 COMMAND 移動 focus，
 `prefix+Enter` 進入 TYPE，
 `Ctrl+g` 切換 locked、prefix 停頓顯示 which-key、`prefix+z` zoom、`prefix+Shift+s` stack 開/關（預設開，見下），`prefix+m` 開啟 mod picker
-（bundled + installed mods，打字篩選，Enter 依 manifest `place`/`size` 開啟 mod 並 dock——預設右側分割；None 列或重選目前 mod 則關閉），
+（bundled + installed mods，打字篩選，Enter 依 manifest `place`/`size` 開啟 mod 並 dock——預設右側分割；None 列或重選目前 mod 則關閉；有釘選 mod 時 `prefix+m` 改為切換第一個釘選 dock，選擇器在 `≡` 選單裡），
 `prefix+L`（`prefix+shift+l`）循環切換 layout（六個 bundled
 preset + rtui home 的 `layouts/*.json`，root look + 引用的
 mod 依其 place dock——layout preset 是 `place: main`，填滿
