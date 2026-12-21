@@ -722,14 +722,10 @@ unchanged to the program), prefix or click outside returns to
 COMMAND. Sidebar/picker/help/menu are COMMAND, each pane remembers
 its mode, navigation/close land COMMAND, spawn/picker landing in a
 pane lands TYPE, rename returns to the previous mode, and an unknown
-COMMAND key hints instead of leaking. In COMMAND, `?` asks an
-agent (`:` is free, hints `? ask`) and `/` opens the agent-action
-commands picker (Agent first: `handover`; rtui: `split`/`name`/
-`help`; no `/space`, delegate/review omitted until real): `@`
-opens a grouped picker (Files/Agents/Spaces/Panes/Machines,
-fuzzy, Up/Down wrap, Tab completes/chips, Enter runs selected
-or chips, click/wheel, Esc cancels, max 8 rows, no underline,
-returns to previous mode). Help: `/help`, `prefix+?`, menu. Asks go labelled to the
+COMMAND key hints instead of leaking. In COMMAND, `:` asks an
+agent and `/` runs rtui verbs (`split`/`name`/`help`/`handover`): `@` opens a grouped picker (Files/Agents/Spaces/Panes/
+Machines, fuzzy, Tab/Enter/click chips, Esc cancels, history
+Up/Down, returns to previous mode). Asks go labelled to the
 space master (selected agent, else first agent in the space)
 or a picked `@agent`; no agent or unknown `@` sends nothing. Agent detection (refs #533) also looks behind wrapper processes: a known agent in the pane's local process subtree (descendant + cmdline, e.g. shell/script/node/python wrapping it) is identified by label for ask routing, the `@` picker, and the HANDOVER pill; add custom names with settings `"knownAgents": ["my-agent"]`. Plain shells and unknown children are never guessed; remote panes are not scanned (their pids are not local).
 File chips are path references only. The pill always reads
@@ -861,7 +857,11 @@ rtui starts (or restarts) while a foreground child runs,
 the pane groups by its launch dir until the root shell is
 foreground again; a root agent that `cd`s itself while its
 tool child runs is stale until the child exits; real tcsh
-and remote-machine root cwd are UNVERIFIED.
+and remote-machine root cwd are UNVERIFIED. Interactive
+shell foreground counts even when its pid differs from
+the root (subshell/wrapper), so `cd` moves the pane
+live; a nested interactive shell's `cd` also moves it,
+while `sh -c`, scripts, and non-shell children never do.
 Creating from a cross-machine pane stays on that machine:
 `prefix+c`, splits, new tab, menu, sidebar
 machine-row Enter, and `herdr.run` spawn paths inherit the
