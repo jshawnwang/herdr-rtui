@@ -687,10 +687,13 @@ poll 每個顯示中 mod pane 指名的終端機；第一幀在第一次 poll
 prefix 或點 pane 外面回到 COMMAND。Sidebar/picker/help/menu 都是
 COMMAND，每個 pane 記住自己的模式，導航/關閉落在 COMMAND，
 spawn/picker 落在 pane 時進 TYPE，rename 回到先前模式，
-COMMAND 未知鍵只給提示、不漏進 pane。COMMAND 裡 `:` 問 agent、
-`/` 跑 rtui 動詞（`split`/`name`/`help`/`handover`）：`@`
-開啟分組 picker（Files/Agents/Spaces/Panes/Machines，模糊搜尋、
-Tab/Enter/點擊 chip、Esc 取消、Up/Down 歷史、回到先前模式）。
+COMMAND 未知鍵只給提示、不漏進 pane。COMMAND 裡 `?` 問 agent
+（`:` 空著，提示 `? ask`）、`/` 開 agent-action commands picker
+（Agent 在前：`handover`；rtui：`split`/`name`/`help`；沒有
+`/space`，delegate/review 未成真前省略）：`@` 開啟分組 picker
+（Files/Agents/Spaces/Panes/Machines，模糊搜尋、Up/Down wrap、
+Tab 補完/chip、Enter 執行選取或 chip、點擊/wheel、Esc 取消、
+最多 8 列、無底線、回到先前模式）。Help：`/help`、`prefix+?`、menu。
 Ask 帶標籤送到 space master（選取的 agent，否則 space 內第一個
 agent）或挑選的 `@agent`；沒有 agent 或未知 `@` 不送任何東西。Agent 偵測（refs #533）也會看 wrapper process 後面：pane 本機 process subtree 裡的已知 agent（descendant + cmdline，例如 shell/script/node/python 包住它）會以 label 識別，用於 ask 路由、`@` picker 與 HANDOVER pill；自訂名稱用 settings `"knownAgents": ["my-agent"]`。Plain shell 與未知 child 永遠不猜；remote pane 不掃描（pid 不是本機的）。
 File chip 只是路徑參照。Pill 永遠是
