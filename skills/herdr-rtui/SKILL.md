@@ -284,6 +284,9 @@ nothing, file path refs only; `:` free; sidebar/stack title
 agent-action picker (Agent handover first, rtui split/name/help,
 Up/Down wrap, Tab complete, Enter/click run, no underline),
 Esc cancel, history, return previous mode (refs #526).
+Space stack (refs #556): click space name or COMMAND `~`
+stacks that space's live panes view-only (~ exits restoring
+tab+pane; TYPE `~` is program's; only `▾`/`▸` icon folds).
 Help: /help, prefix+?, menu. `j`/`k`/arrows select
 in COMMAND, `prefix+Esc` unfocus COMMAND (Smart Esc: TYPE shell prompt Esc=COMMAND, program/full-screen/unknown Esc to program, pill shows rule, `smart_esc` bindable; HANDOVER `prefix+o` agent writer pill, typing held/watch-only, hand-back TYPE, `handover` bindable; agent behind wrapper detected via local descendant+cmdline, `knownAgents` custom, plain/unknown never guessed, remote not scanned), `prefix+m` mod picker (bundled+installed, filter, Enter opens docked by place/size, None/re-select closes, Shift+S set default; with `--pinned-mod`/settings `pinned_mods` configured, up to 4 icon+badge buttons sit left of `≡`, click switches the one dock mod, click active hides it hidden-running with badge live, `prefix+m` toggles first pinned and picker lives in `≡` menu, bindable `pinned_mod`, active/visible persist in `pinned_mod_state`), `prefix+L` (`prefix+shift+l`) cycle layout (bundled presets + rtui-home layouts, referenced mod docked by place — presets place:main fill main; session-only; `prefix+l` focus-right, plain Ctrl+L is the program's), `r` refresh, `Ctrl+B q` (`prefix+q`) quits; plain `q` does not.No raw keystrokes; no attach/VT streaming yet. Live sidebar updates
 previous mode (refs #526). `j`/`k`/arrows select
