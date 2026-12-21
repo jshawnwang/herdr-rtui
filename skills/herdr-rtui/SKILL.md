@@ -218,10 +218,15 @@ is typed/allowlisted async (`terminal.run/wait/read/list`
 only, timeout + 256 KiB result caps, rejects in
 demo/check/snapshot and for other methods);
 `herdr.worktree(action, params, {timeoutMs})` is typed
-create/list/remove/collect for worker worktrees (repo
-host-derived from selected terminal cwd, slug path/branch
-under `worktrees.directory` else `<rtui_home>/worktrees`,
-confirm-gated removal, capped summaries, demo rejects);
+create/list/remove/collect for worktrees (repo host-derived
+from selected terminal cwd; agent helpers `params.name` at
+`<worktrees.directory>/<repo-slug>-<hash8>/agent/<name>` on
+branch `agent/<name>` with gitdir provenance marker, refs
+#553, unknown provenance treated human-made and never
+auto-removed; job/worker form unchanged; guarded remove
+keeps+warns dirty/uncollected, capped summaries, demo
+rejects); `/helper <name>` spawns a helper agent there,
+labelled helper, never master;
 `herdr.llmComplete(params, {timeoutMs})` is typed LLM
 (configured provider/model + allowlist, keys host-side via
 api_key_env, budgets, structured value + usage/cost, demo/
@@ -272,7 +277,7 @@ previous mode, unknown COMMAND key hints/no leak, pill always
 bindable, `"start_mode": "type"` escape hatch. COMMAND `?ask`
 (@ grouped picker Files/Agents/Spaces/Panes/Machines, chips,
 overlay shows source → target before Enter, delivery
-`[ask · origin·id · space · human] …` (origin only) to space
+`[ask · origin·id · space/group · human] …` (origin only, branch group when the origin is in a worktree) to space
 master or @agent, toast names both panes, unknown @ sends
 nothing, file path refs only; `:` free; sidebar/stack title
 `◆` = agent pane, ascii `@`, colour = status, folded `◆n`) and `/commands`
