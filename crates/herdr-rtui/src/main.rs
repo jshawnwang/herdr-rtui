@@ -1537,7 +1537,7 @@ fn pane_display_name(t: &hc::Entry) -> String {
 }
 
 /// `shell34·t9`: display name + short pane id, the one
-/// pane identity ask shows at both ends (refs #551).
+/// pane identity ask shows for origin/target (refs #551).
 /// No duplicated id when the name already is the id.
 fn pane_identity(t: &hc::Entry) -> String {
     let name = pane_display_name(t);
@@ -1651,24 +1651,21 @@ fn ask_overlay_title(
     }
 }
 
-/// Delivered ask text (refs #551): both ends with short
-/// pane ids, e.g. `[ask · shell12·t4 → shell34·t9 ·
-/// ~/proj · human] <question>`.
+/// Delivered ask text (refs #551, amended): origin
+/// only, e.g. `[ask · shell12·t4 · ~/proj · human]
+/// <question>` — the receiving agent is the dest and
+/// is answering, so no `→ target` in the delivered
+/// text. Dest stays in the overlay + sent toast.
 fn ask_delivered_text(
     source: Option<&hc::Entry>,
-    target: Option<&hc::Entry>,
-    target_address: &str,
     space_label: &str,
     question: &str,
 ) -> String {
     let source = source
         .map(pane_identity)
         .unwrap_or_else(|| "pane".into());
-    let target = target
-        .map(pane_identity)
-        .unwrap_or_else(|| target_address.to_string());
     format!(
-        "[ask \u{b7} {source} \u{2192} {target} \u{b7} {space_label} \u{b7} human] {question}"
+        "[ask \u{b7} {source} \u{b7} {space_label} \u{b7} human] {question}"
     )
 }
 
@@ -10249,6 +10246,7 @@ fn count_suffix(
     }
 }
 
+#[cfg(test)]
 fn count_label(
     name: &str,
     count: usize,
@@ -20638,8 +20636,6 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                 let msg_text =
                                                     ask_delivered_text(
                                                         source_entry,
-                                                        target_entry,
-                                                        &address,
                                                         &space_label,
                                                         line.text.trim(),
                                                     );
@@ -29410,7 +29406,8 @@ mod tests {
             ask_overlay_title(&app, &snap, &line, &cfg, 72),
             " ?ask shell \u{2192} no agent in this space "
         );
-        // Delivered text + toast: exact picked shape.
+        // Delivered text (origin only, amended) + toast
+        // (both panes): exact picked shapes.
         let mut source = snap.terminals[2].clone();
         source.label = "t4 shell12".into();
         source.address = "t4".into();
@@ -29419,8 +29416,8 @@ mod tests {
         target.address = "t9".into();
         target.agent_name = Some("claude".into());
         assert_eq!(
-            ask_delivered_text(Some(&source), Some(&target), "t9", "~/proj", "why?"),
-            "[ask \u{b7} shell12\u{b7}t4 \u{2192} shell34\u{b7}t9 \u{b7} ~/proj \u{b7} human] why?"
+            ask_delivered_text(Some(&source), "~/proj", "why?"),
+            "[ask \u{b7} shell12\u{b7}t4 \u{b7} ~/proj \u{b7} human] why?"
         );
         assert_eq!(
             ask_sent_toast(Some(&source), Some(&target), "t9"),
