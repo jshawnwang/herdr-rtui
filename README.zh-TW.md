@@ -109,7 +109,19 @@ badge/警告保持即時），`prefix+m` 切換第一個釘選 mod（選擇器�
 在聚焦的本機 pane cd 進設定目錄/子目錄時於狀態列顯示 badge——最長目錄勝出，
 其他符合者在 `≡` 選單具名，只顯示 badge（永不自動開啟，點擊或 `prefix+d`
 前不執行 mod 程式碼，`prefix+d` 只在有設定時才佔用），cd 出去 badge 消失且
-永不關閉已開啟的 dock，mod 缺失時 badge 顯示 `!` 且 `--check` 會報告；
+永不關閉已開啟的 dock，mod 缺失時 badge 顯示 `!` 且 `--check` 會報告；專案 mod
+（refs #582）住在專案本身裡——
+`<project>/.herdr-mods/<name>/mod.json` + `mod.js`，像
+`AGENTS.md` 一樣——cd 進去就顯示 badge（最近的 `.herdr-mods/`
+勝出，子目錄繼承，往上找停在 `$HOME`，依名稱第一個顯示 badge，
+其他在 `≡` 選單具名），只顯示 badge，cd/badge/hover/`--check`
+都不執行 mod 程式碼；第一次點擊或 `prefix+d` 會先問信任
+（**mod 不是沙箱化的**），允許會把專案目錄 + 整個 mod 目錄的
+內容 hash 記在 rtui home，任何檔案變更都會再問一次，
+拒絕也會被記住且 badge 保持安靜，可在 `≡` 選單撤銷信任，
+設定 `dir_mods` 的 badge 優先，名稱衝突標示 `(project)`，
+逃出專案目錄的 symlink 會被拒絕，
+`"project_mods": false` 完全停用探索；
 chrome 圖示平時轉淡、hover 時 X-style——鮮明顏色（關閉 `×` 只在
 hover 時變紅）、光暈延伸到 padding 格、較粗字形（`×`→`✕`、
 `|`→`┃`、`-`→`━`、`+`→`✚`、`≡`→`☰`）、按下更亮、停用轉淡並說明原因

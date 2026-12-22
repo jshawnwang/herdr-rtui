@@ -121,7 +121,20 @@ cd's into a configured dir/subdir — longest match wins, others
 named in the `≡` menu, badge only (never auto-open, no mod code
 until click or `prefix+d`, claimed only when configured), cd
 out removes the badge and never closes an open dock, a missing
-mod badges `!` and `--check` reports it; chrome icons rest dim and
+mod badges `!` and `--check` reports it; project mods
+(refs #582) live in the project itself —
+`<project>/.herdr-mods/<name>/mod.json` + `mod.js`, like
+`AGENTS.md` — and badge on cd-in (nearest `.herdr-mods/`
+wins, subdirs inherit, walk stops at `$HOME`, first by
+name badges, others in the `≡` menu), badge only with no
+mod code running on cd/badge/hover/`--check`; first click
+or `prefix+d` asks trust (**mods are not sandboxed**),
+allow remembers project dir + whole-directory content
+hash in the rtui home so any file change asks again,
+deny is remembered and quiet, revoke in the `≡` menu,
+settings `dir_mods` wins the badge, name collisions label
+`(project)`, symlink escapes are refused,
+`"project_mods": false` disables discovery; chrome icons rest dim and
 hover X-style — vivid colour (close `×` red on hover only), halo
 into the padding cells, heavier glyph (`×`→`✕`, `|`→`┃`, `-`→`━`,
 `+`→`✚`, `≡`→`☰`), press brighter, disabled dim with the reason —
