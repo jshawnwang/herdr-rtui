@@ -125,9 +125,10 @@ mod badges `!` and `--check` reports it; project mods
 (refs #582) live in the project itself —
 `<project>/.herdr-mods/<name>/mod.json` + `mod.js`, like
 `AGENTS.md` — and badge on cd-in (nearest `.herdr-mods/`
-wins, subdirs inherit, walk stops at `$HOME`, first by
-name badges, others in the `≡` menu), badge only with no
-mod code running on cd/badge/hover/`--check`; first click
+wins, subdirs inherit, walk stops at `$HOME`; the mod
+with `"primary": true` in its `mod.json` badges (refs
+#598), else first by name, others in the `≡` menu),
+badge only, no mod code running on cd/badge/hover/`--check`; first click
 or `prefix+d` asks trust (**mods are not sandboxed**),
 allow remembers project dir + whole-directory content
 hash in the rtui home so any file change asks again,
