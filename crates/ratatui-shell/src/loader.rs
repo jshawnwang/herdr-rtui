@@ -4165,7 +4165,13 @@ impl ModWatcher {
         {
             let session = self.session.as_ref()?;
             let due = session.next_due_ms?;
-            Some(Duration::from_millis(due.saturating_sub(session.now_ms)))
+            // The virtual clock only advances on tick; hosts
+            // that skip idle ticks (refs #564) still need the
+            // real time left, so count elapsed real time too.
+            let elapsed = session.last_real.elapsed().as_millis() as u64;
+            Some(Duration::from_millis(
+                due.saturating_sub(session.now_ms.saturating_add(elapsed)),
+            ))
         }
         #[cfg(not(feature = "quickjs"))]
         {
@@ -4385,14 +4391,50 @@ impl ModWatcher {
     /// with real elapsed time. Returns true if the tree changed
     /// (reloaded or re-rendered).
     pub fn poll(&mut self) -> bool {
+        if self.poll_mtime() {
+            return true;
+        }
+        self.tick()
+    }
+
+    /// Hot-reload check only (refs #564): stat the watched
+    /// files and reload when one changed, without entering JS
+    /// to tick timers. Hosts run this on a cadence instead of
+    /// every frame; timers tick via `tick` when due. Returns
+    /// true when a reload produced a new tree.
+    pub fn poll_mtime(&mut self) -> bool {
         let changed = self
             .seen
             .iter()
             .any(|(p, seen)| mtime(p) != *seen);
-        if changed {
-            return self.reload();
+        changed && self.reload()
+    }
+
+    /// A timer is due now (real time counted, refs #564), so
+    /// the host should `tick` this frame instead of skipping
+    /// the mod entirely while idle.
+    pub fn timer_due(&self) -> bool {
+        self.next_timer_in().is_some_and(|d| d.is_zero())
+    }
+
+    /// The host should tick this frame (refs #564): a timer
+    /// is due, a host request is outstanding, promise jobs
+    /// are queued, or an async module is still loading.
+    /// Otherwise idle frames skip JS entry entirely.
+    pub fn needs_tick(&self) -> bool {
+        if self.timer_due() || self.pending_requests() > 0 {
+            return true;
         }
-        self.tick()
+        #[cfg(feature = "quickjs")]
+        {
+            self.session.as_ref().is_some_and(|session| {
+                !session.module_done || session.runtime.is_job_pending()
+            })
+        }
+        #[cfg(not(feature = "quickjs"))]
+        {
+            false
+        }
     }
 
     /// Tick timers/promise jobs with real elapsed time since the
@@ -6113,6 +6155,50 @@ mod tests {
         assert!(w.tick_after(Duration::from_millis(1000)));
         assert_eq!(w.node.text.as_deref(), Some("ticks: 2"));
         assert!(w.last_error.is_none(), "{:?}", w.last_error);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn next_timer_in_counts_real_elapsed_564() {
+        // Idle hosts skip ticks (refs #564); the reported
+        // time-to-timer must still shrink in real time, or a
+        // clock mod would never become due.
+        let (dir, w) = async_watcher(
+            "async-timer-real-elapsed",
+            "setInterval(() => {}, 60000);\n\
+             export default () => text('x');",
+        );
+        let first = w.next_timer_in().unwrap();
+        assert!(first <= Duration::from_millis(60000));
+        std::thread::sleep(Duration::from_millis(30));
+        let later = w.next_timer_in().unwrap();
+        assert!(later < first, "{later:?} !< {first:?}");
+        assert!(!w.timer_due());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn poll_mtime_reloads_without_ticking_timers_564() {
+        // The mtime cadence check must not enter JS: a due
+        // timer stays unfired until the host ticks (refs #564).
+        let (dir, mut w) = async_watcher(
+            "async-poll-mtime",
+            "let ticks = 0;\n\
+             setInterval(() => { ticks++; }, 100);\n\
+             export default () => text('ticks: ' + ticks);",
+        );
+        assert!(!w.poll_mtime(), "unchanged file, no reload");
+        assert_eq!(w.node.text.as_deref(), Some("ticks: 0"));
+        std::thread::sleep(Duration::from_millis(1100));
+        std::fs::write(
+            dir.join("mod.js"),
+            "export default () => text('reloaded');",
+        )
+        .unwrap();
+        assert!(w.poll_mtime(), "changed file reloads");
+        assert_eq!(w.node.text.as_deref(), Some("reloaded"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
