@@ -1,0 +1,155 @@
+{
+  "edges": [
+    {
+      "from": "writer",
+      "label": "write",
+      "status": "unknown",
+      "to": "config"
+    },
+    {
+      "from": "config",
+      "label": "value",
+      "status": "bad",
+      "to": "sync"
+    },
+    {
+      "from": "input",
+      "label": "feed",
+      "status": "ok",
+      "to": "worker"
+    },
+    {
+      "from": "sync",
+      "label": "value",
+      "status": "bad",
+      "to": "worker"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "ev1",
+      "kind": "log",
+      "ref": "synthetic log line 40",
+      "time": "10:01:00"
+    },
+    {
+      "id": "ev2",
+      "kind": "log",
+      "ref": "synthetic log line 120",
+      "time": "10:01:19"
+    },
+    {
+      "id": "ev3",
+      "kind": "code",
+      "ref": "synthetic sync module, no validation",
+      "time": null
+    },
+    {
+      "id": "ev4",
+      "kind": "log",
+      "ref": "synthetic log line 160",
+      "time": "10:01:20"
+    }
+  ],
+  "meta": {
+    "confidence": "inferred",
+    "first_bad_time": "10:01:19",
+    "title": "Synthetic sample trace",
+    "verdict": "A stale config value reached the worker; who wrote it is not traced."
+  },
+  "nodes": [
+    {
+      "detail": "Input was healthy before the first bad time.",
+      "id": "input",
+      "kind": "source",
+      "label": "Input feed",
+      "status": "ok",
+      "summary": "arriving normally"
+    },
+    {
+      "detail": "The config value changed to a stale entry and stayed there.",
+      "id": "config",
+      "kind": "config",
+      "label": "Config value",
+      "status": "bad",
+      "summary": "stale value"
+    },
+    {
+      "detail": "The sync step copied the value without validating it.",
+      "id": "sync",
+      "kind": "step",
+      "label": "Sync step",
+      "status": "bad",
+      "summary": "no validation"
+    },
+    {
+      "detail": "Worker output went wrong after the stale value arrived.",
+      "id": "worker",
+      "kind": "service",
+      "label": "Worker",
+      "status": "bad",
+      "summary": "output wrong"
+    },
+    {
+      "detail": "Who wrote the stale config value is unknown.",
+      "id": "writer",
+      "kind": "actor",
+      "label": "Config writer",
+      "status": "unknown",
+      "summary": "not traced"
+    }
+  ],
+  "schema": "causal-graph/v1",
+  "steps": [
+    {
+      "claim": "Input feed is arriving normally before the first bad time.",
+      "confidence": "verified",
+      "evidence_ids": [
+        "ev1"
+      ],
+      "n": 1,
+      "ref": "input"
+    },
+    {
+      "claim": "Config value becomes stale at 10:01:19 and stays stale.",
+      "confidence": "verified",
+      "evidence_ids": [
+        "ev2"
+      ],
+      "n": 2,
+      "ref": "config"
+    },
+    {
+      "claim": "Sync step copies the stale value without validating it.",
+      "confidence": "verified",
+      "evidence_ids": [
+        "ev3"
+      ],
+      "n": 3,
+      "ref": "sync"
+    },
+    {
+      "claim": "Worker output goes wrong after the stale value arrives.",
+      "confidence": "inferred",
+      "evidence_ids": [
+        "ev4"
+      ],
+      "n": 4,
+      "ref": "worker"
+    },
+    {
+      "claim": "Who wrote the stale config value is not traced.",
+      "confidence": "unknown",
+      "evidence_ids": [],
+      "n": 5,
+      "ref": "writer"
+    }
+  ],
+  "unknowns": [
+    {
+      "next_check": "Enable write auditing and rerun to the first bad time.",
+      "question": "Who wrote the stale config value?",
+      "why_stopped": "Writer not identified in the available log."
+    }
+  ]
+}
