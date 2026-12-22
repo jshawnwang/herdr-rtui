@@ -954,6 +954,10 @@ fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
             ),
         }
     };
+    let report = {
+        let home = std::env::var("HOME").ok();
+        report_markdown(args, snap, home.as_deref())
+    };
     HerdrData {
         source: snap.source.clone(),
         live: snap.live,
@@ -965,14 +969,11 @@ fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
         focused: app.typing(snap),
         workdir,
         workdir_source,
-        report_markdown: {
-            let home = std::env::var("HOME").ok();
-            report_markdown(args, snap, home.as_deref())
-        },
-        report_url: {
-            let home = std::env::var("HOME").ok();
-            report_issue_url(&report_markdown(args, snap, home.as_deref()))
-        },
+        // Built once (refs #564): this used to run
+        // report_markdown twice per herdr_data, each
+        // re-resolving the mod path on disk.
+        report_markdown: report.clone(),
+        report_url: report_issue_url(&report),
         config_roots: [
             cfg.rtui_home.clone(),
             // herdr-cm config dir: panel readTextFile of the
@@ -1474,17 +1475,38 @@ fn process_cmdline(pid: u64) -> Vec<String> {
 /// any descendant behind a wrapper (shell/script/node/
 /// python/…). Breadth-first, depth- and count-capped.
 /// Plain shell and unknown children find nothing.
+#[cfg(test)]
 fn agent_in_subtree(
     table: &std::collections::HashMap<u64, ProcInfo>,
     roots: &[u64],
     known: &[String],
     cmdline: &dyn Fn(u64) -> Vec<String>,
 ) -> Option<String> {
+    let children = proc_children(table);
+    agent_in_subtree_with(table, &children, roots, known, cmdline)
+}
+
+/// Parent -> children index over a process table, built
+/// once per snapshot enrich (refs #564: rebuilding it per
+/// terminal made idle refresh O(terminals x processes)).
+fn proc_children(
+    table: &std::collections::HashMap<u64, ProcInfo>,
+) -> std::collections::HashMap<u64, Vec<u64>> {
     let mut children: std::collections::HashMap<u64, Vec<u64>> =
         std::collections::HashMap::new();
     for (pid, info) in table {
         children.entry(info.ppid).or_default().push(*pid);
     }
+    children
+}
+
+fn agent_in_subtree_with(
+    table: &std::collections::HashMap<u64, ProcInfo>,
+    children: &std::collections::HashMap<u64, Vec<u64>>,
+    roots: &[u64],
+    known: &[String],
+    cmdline: &dyn Fn(u64) -> Vec<String>,
+) -> Option<String> {
     let mut queue: std::collections::VecDeque<(u64, usize)> =
         roots.iter().map(|r| (*r, 0)).collect();
     let mut seen = std::collections::HashSet::new();
@@ -1539,13 +1561,85 @@ fn enrich_agent_detection(snap: &mut hc::Snapshot, known: &[String]) {
     if roots.is_empty() {
         return;
     }
+    // Cache per (root, foreground) pid pair for 1 s
+    // (refs #564): idle foreground events re-snapshot
+    // ~2/s, and each enrich walked /proc + every pane
+    // subtree. A new foreground pid (agent launched from
+    // the shell) is a new key, detected at once; an agent
+    // appearing under a running wrapper is picked up
+    // within the TTL. knownAgents changes clear it.
+    type AgentCache = std::collections::HashMap<
+        (u64, u64),
+        (std::time::Instant, Option<String>),
+    >;
+    static CACHE: std::sync::Mutex<Option<(Vec<String>, AgentCache)>> =
+        std::sync::Mutex::new(None);
+    const TTL: Duration = Duration::from_secs(1);
+    let now = std::time::Instant::now();
+    let mut misses: Vec<(usize, Vec<u64>, (u64, u64))> = Vec::new();
+    if let Ok(mut guard) = CACHE.lock() {
+        let (cached_known, cache) =
+            guard.get_or_insert_with(|| (known.to_vec(), AgentCache::new()));
+        if cached_known != known {
+            *cached_known = known.to_vec();
+            cache.clear();
+        }
+        if cache.len() > 1024 {
+            cache.retain(|_, (at, _)| now.duration_since(*at) < TTL);
+        }
+        for (i, pids) in &roots {
+            let key = (
+                pids.first().copied().unwrap_or(0),
+                pids.get(1).copied().unwrap_or(0),
+            );
+            match cache.get(&key) {
+                Some((at, found)) if now.duration_since(*at) < TTL => {
+                    snap.terminals[*i].agent_name = found.clone();
+                }
+                _ => misses.push((*i, pids.clone(), key)),
+            }
+        }
+    } else {
+        misses = roots
+            .iter()
+            .map(|(i, pids)| {
+                (
+                    *i,
+                    pids.clone(),
+                    (
+                        pids.first().copied().unwrap_or(0),
+                        pids.get(1).copied().unwrap_or(0),
+                    ),
+                )
+            })
+            .collect();
+    }
+    if misses.is_empty() {
+        return;
+    }
     let table = local_process_table();
     if table.is_empty() {
         return;
     }
-    for (i, pids) in roots {
-        snap.terminals[i].agent_name =
-            agent_in_subtree(&table, &pids, known, &process_cmdline);
+    let children = proc_children(&table);
+    let mut found_now: Vec<((u64, u64), Option<String>)> = Vec::new();
+    for (i, pids, key) in misses {
+        let found = agent_in_subtree_with(
+            &table,
+            &children,
+            &pids,
+            known,
+            &process_cmdline,
+        );
+        snap.terminals[i].agent_name = found.clone();
+        found_now.push((key, found));
+    }
+    if let Ok(mut guard) = CACHE.lock() {
+        if let Some((_, cache)) = guard.as_mut() {
+            for (key, found) in found_now {
+                cache.insert(key, (now, found));
+            }
+        }
     }
 }
 
@@ -10896,6 +10990,7 @@ fn motion_active(snap: &hc::Snapshot, cfg: &config::Config) -> bool {
 
 /// Event-loop wake for the next motion frame, only
 /// while motion is active (pause when nothing active).
+#[cfg(test)]
 fn motion_wake(snap: &hc::Snapshot, cfg: &config::Config) -> Option<Duration> {
     motion_active(snap, cfg).then_some(MOTION_FRAME)
 }
@@ -14837,47 +14932,91 @@ fn ripple_step(
     Some((kind, x, y, (age / 120).min(2) as u8))
 }
 
-/// Next animation wake (lift / tooltip / ripple step),
-/// for the event-loop poll timeout.
+/// Hover/ripple moments the drawn frame changes on its
+/// own (lift, tooltip dwell, grace expiry, ripple steps),
+/// past or future. The loop wakes for the next future one
+/// and redraws once when one passes (refs #564).
+fn hover_deadlines(
+    app: &App,
+    cfg: &config::Config,
+) -> Vec<std::time::Instant> {
+    let mut dues = Vec::new();
+    // Grace expiry is stability, not animation: wake
+    // for it even with motion off.
+    if let Some(left) = app.hover_left_at {
+        dues.push(left + Duration::from_millis(HOVER_GRACE_MS));
+    }
+    if cfg.motion {
+        if let Some((_, since)) = app.hover_since {
+            for ms in [HOVER_LIFT_MS, HOVER_TOOLTIP_DELAY_MS] {
+                dues.push(since + Duration::from_millis(ms));
+            }
+        }
+        if let Some((_, _, _, since)) = app.chrome_ripple {
+            for ms in [120, 240, RIPPLE_MS] {
+                dues.push(since + Duration::from_millis(ms));
+            }
+        }
+    }
+    dues
+}
+
 fn hover_wake_in(
     app: &App,
     cfg: &config::Config,
     now: std::time::Instant,
 ) -> Option<Duration> {
-    let mut wakes: Vec<Duration> = Vec::new();
-    // Grace expiry is stability, not animation: wake
-    // for it even with motion off.
-    if let Some(left) = app.hover_left_at {
-        let due = left + Duration::from_millis(HOVER_GRACE_MS);
-        if let Some(d) = due.checked_duration_since(now) {
-            if !d.is_zero() {
-                wakes.push(d);
-            }
-        }
+    hover_deadlines(app, cfg)
+        .into_iter()
+        .filter_map(|due| due.checked_duration_since(now))
+        .filter(|d| !d.is_zero())
+        .min()
+}
+
+/// A time-based frame change (hover lift/tooltip/grace,
+/// ripple step, which-key popup) is due: some deadline
+/// passed after the last draw (refs #564). Deadlines at
+/// or before the last draw are already on screen.
+fn time_deadline_dirty(
+    deadlines: &[std::time::Instant],
+    last_draw: Option<std::time::Instant>,
+    now: std::time::Instant,
+) -> bool {
+    deadlines.iter().any(|due| {
+        *due <= now && last_draw.is_none_or(|drawn| *due > drawn)
+    })
+}
+
+/// Foreground-only hc events coalesce to at most one
+/// re-snapshot per this interval (refs #564): hc emits
+/// them ~2/s while things change, and a root-shell `cd`
+/// (a foreground change) must still move its pane
+/// promptly, so the interval stays at the cd budget.
+/// Other event kinds refresh at once.
+const EVENT_REFRESH_MIN: Duration = Duration::from_millis(500);
+
+fn event_refresh_now(
+    last_refresh: Option<std::time::Instant>,
+    now: std::time::Instant,
+    foreground_only: bool,
+) -> bool {
+    if !foreground_only {
+        return true;
     }
-    if cfg.motion {
-        if let Some((_, since)) = app.hover_since {
-            for ms in [HOVER_LIFT_MS, HOVER_TOOLTIP_DELAY_MS] {
-                let due = since + Duration::from_millis(ms);
-                if let Some(d) = due.checked_duration_since(now) {
-                    if !d.is_zero() {
-                        wakes.push(d);
-                    }
-                }
-            }
-        }
-        if let Some((_, _, _, since)) = app.chrome_ripple {
-            for ms in [120, 240, RIPPLE_MS] {
-                let due = since + Duration::from_millis(ms);
-                if let Some(d) = due.checked_duration_since(now) {
-                    if !d.is_zero() {
-                        wakes.push(d);
-                    }
-                }
-            }
-        }
-    }
-    wakes.into_iter().min()
+    last_refresh
+        .is_none_or(|last| now.duration_since(last) >= EVENT_REFRESH_MIN)
+}
+
+/// Two snapshots show the same thing (refs #564): an
+/// event re-snapshot that changed nothing must not
+/// re-read outputs, rebuild mod data, or redraw.
+/// Diagnostics/stale are bookkeeping, not display.
+fn snapshot_same(a: &hc::Snapshot, b: &hc::Snapshot) -> bool {
+    a.live == b.live
+        && a.source == b.source
+        && a.socket == b.socket
+        && a.terminals == b.terminals
+        && a.machines == b.machines
 }
 
 /// Paint a halo/ring background on blank or border-line
@@ -15371,9 +15510,14 @@ fn draw_hover_tooltip(
 
 /// Sharing (refs #472): poll host shares + presence, guest
 /// pane text. Called each loop tick; internally cadenced.
-fn sharing_poll(app: &mut App, snap: &hc::Snapshot) {
+/// Returns true when
+/// what the UI shows changed, so the host redraws
+/// (refs #564: an unchanged poll must not dirty a frame).
+fn sharing_poll(app: &mut App, snap: &hc::Snapshot) -> bool {
+    let mut changed = false;
     if let Some(guest) = &mut app.sharing.guest {
         guest.poll(false);
+        changed = true;
     }
     // Host pointer publish (opt-in, refs #472): latest
     // mouse position, coalesced; core clamps to the grid.
@@ -15394,10 +15538,27 @@ fn sharing_poll(app: &mut App, snap: &hc::Snapshot) {
         }
     }
     if !snap.live || !app.sharing.due_poll() {
-        return;
+        return changed;
     }
     app.sharing.mark_poll();
-    let Some(socket) = snap.socket.clone() else { return };
+    let Some(socket) = snap.socket.clone() else { return changed };
+    let before = (
+        app.sharing.no_sharing,
+        app.sharing.shares.clone(),
+        app.sharing
+            .presence
+            .iter()
+            .map(|p| {
+                (
+                    p.share.clone(),
+                    p.terminal.clone(),
+                    p.label.clone(),
+                    p.x,
+                    p.y,
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
     match hc::rpc_call(&socket, "share.list", serde_json::json!({}), 800) {
         Ok(result) => {
             app.sharing.no_sharing = false;
@@ -15422,6 +15583,24 @@ fn sharing_poll(app: &mut App, snap: &hc::Snapshot) {
                 list.iter().filter_map(sharing::Presence::from_json).collect();
         }
     }
+    let after = (
+        app.sharing.no_sharing,
+        app.sharing.shares.clone(),
+        app.sharing
+            .presence
+            .iter()
+            .map(|p| {
+                (
+                    p.share.clone(),
+                    p.terminal.clone(),
+                    p.label.clone(),
+                    p.x,
+                    p.y,
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    changed || before != after
 }
 
 fn sharing_rpc(
@@ -16936,17 +17115,25 @@ fn which_key_visible(app: &App, cfg: &config::Config, now: std::time::Instant) -
 /// clamps to 5..=250 ms, so a long remaining time still wakes
 /// periodically, and the final wake lands on the deadline
 /// instead of up to ~250 ms after it.
-fn which_key_wake_in(app: &App, cfg: &config::Config, now: std::time::Instant)
-    -> Option<Duration>
-{
+fn which_key_deadline(
+    app: &App,
+    cfg: &config::Config,
+) -> Option<std::time::Instant> {
     if !cfg.which_key || !app.prefix_pending
         || app.picker.is_some() || app.help.is_some()
     {
         return None;
     }
     let since = app.prefix_since?;
-    let due = since + Duration::from_millis(cfg.which_key_delay_ms);
-    due.checked_duration_since(now).filter(|d| !d.is_zero())
+    Some(since + Duration::from_millis(cfg.which_key_delay_ms))
+}
+
+fn which_key_wake_in(app: &App, cfg: &config::Config, now: std::time::Instant)
+    -> Option<Duration>
+{
+    which_key_deadline(app, cfg)?
+        .checked_duration_since(now)
+        .filter(|d| !d.is_zero())
 }
 
 fn which_key_entries(
@@ -19910,8 +20097,16 @@ fn run_tui(mut args: Args) -> Result<(), String> {
 
     let result = (|| -> Result<(), String> {
         // Refresh snapshot + selected output + mod data together.
+        // Returns whether the snapshot changed. With
+        // `true`, an unchanged re-snapshot skips output
+        // re-reads + mod data rebuild (refs #564, event
+        // path); action paths pass false because app/cfg
+        // state the mod data carries may have changed.
         macro_rules! refresh_all {
-            () => {{
+            () => {
+                refresh_all!(false)
+            };
+            ($skip_unchanged:expr) => {{
                 // Keep last-good output across a re-snapshot
                 // (#74: live too — a fresh snapshot has empty
                 // output, and a failed read must not blank).
@@ -19981,35 +20176,35 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 // Refresh never starts a first shell: the
                 // attempt was spent at startup, so this is
                 // always None; discard defensively.
-                let (fresh, _first) = args.snapshot_auto(&mut auto_launch_attempted);
-                snap = fresh;
+                let (mut fresh, _first) = args.snapshot_auto(&mut auto_launch_attempted);
                 for extra in pending_extra {
-                    if !snap.terminals.iter().any(|t| t.address == extra.address) {
-                        snap.terminals.push(extra);
+                    if !fresh.terminals.iter().any(|t| t.address == extra.address) {
+                        fresh.terminals.push(extra);
                     }
                 }
-                if !snap.live {
+                if !fresh.live {
                     for (address, space, space_id) in demo_space {
-                        if let Some(t) = snap.terminals.iter_mut().find(|t| t.address == address) {
+                        if let Some(t) = fresh.terminals.iter_mut().find(|t| t.address == address) {
                             t.space = space;
                             t.space_id = space_id;
                         }
                     }
                     for extra in demo_extra {
-                        if !snap.terminals.iter().any(|t| t.address == extra.address) {
-                            snap.terminals.push(extra);
+                        if !fresh.terminals.iter().any(|t| t.address == extra.address) {
+                            fresh.terminals.push(extra);
                         }
                     }
                 }
+                let prev_selected = app.selected;
                 if let Some(address) = selected_address {
                     if let Some(i) =
-                        snap.terminals.iter().position(|t| t.address == address)
+                        fresh.terminals.iter().position(|t| t.address == address)
                     {
                         app.selected = i;
                     }
                 }
                 for (address, dir) in kept_root_cwd {
-                    if let Some(t) = snap
+                    if let Some(t) = fresh
                         .terminals
                         .iter_mut()
                         .find(|t| t.address == address)
@@ -20020,7 +20215,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     }
                 }
                 for (address, output, read_error) in kept_output {
-                    if let Some(t) = snap
+                    if let Some(t) = fresh
                         .terminals
                         .iter_mut()
                         .find(|t| t.address == address)
@@ -20031,21 +20226,33 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         }
                     }
                 }
-                app.clamp(snap.terminals.len());
-                if app
-                    .selected_machine
-                    .is_some_and(|i| i >= machine_nodes(&snap).len())
-                {
-                    app.selected_machine = None;
-                    if app.machine_focus {
-                        app.machine_focus = false;
-                        app.folded_machines.clear();
-                    }
+                let changed = !($skip_unchanged
+                    && app.selected == prev_selected
+                    && snapshot_same(&snap, &fresh));
+                // Keep stale bookkeeping across an unchanged
+                // swap: the feed state did not change either.
+                if !changed {
+                    fresh.stale = snap.stale;
                 }
-                refresh_output(&mut snap, app.selected);
-                refresh_split_output(&mut snap, &app);
-                watcher.set_data(herdr_data(&snap, &app, &args));
+                snap = fresh;
+                if changed {
+                    app.clamp(snap.terminals.len());
+                    if app
+                        .selected_machine
+                        .is_some_and(|i| i >= machine_nodes(&snap).len())
+                    {
+                        app.selected_machine = None;
+                        if app.machine_focus {
+                            app.machine_focus = false;
+                            app.folded_machines.clear();
+                        }
+                    }
+                    refresh_output(&mut snap, app.selected);
+                    refresh_split_output(&mut snap, &app);
+                    watcher.set_data(herdr_data(&snap, &app, &args));
+                }
                 ensure_feed!();
+                changed
             }};
         }
         // Spawn/stop the events thread to match the snapshot.
@@ -21175,11 +21382,32 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         // focus to the mod once — and prefix+Tab away is not
         // immediately stolen back.
         let mut prev_mod_input: Option<String> = None;
+        // Dirty-frame skip (refs #564): the loop still
+        // wakes for attach/input/timers, but draw + the
+        // per-frame derivations only run when something
+        // changed. Every mutation path below (input,
+        // attach data, hc events, read results, mod
+        // timers/effects, time deadlines) sets this.
+        let mut frame_dirty = true;
+        let mut last_draw_at: Option<std::time::Instant> = None;
+        // Mod hot-reload mtime stats on a cadence, not
+        // per frame (refs #564).
+        let mut next_mod_mtime_check = std::time::Instant::now();
+        let mut last_event_refresh: Option<std::time::Instant> = None;
+        let mut pending_event_refresh = false;
+        let mut motion_is_active = false;
+        let mut last_motion_phase: u64 = 0;
+        // Last input/attach-data moment: attach wake is
+        // 33 ms only while active, idle wakes at the
+        // 250 ms cap (refs #564; 30 wakes/s of loop
+        // bookkeeping alone cost ~1% at 80 panes).
+        let mut last_activity = std::time::Instant::now();
         loop {
         // `/helper <name>` (refs #553): create the
         // agent-made worktree + spawn the helper pane on a
         // thread; the result lands as a status message.
         if let Some((name, agent, workdir)) = app.helper_spawn.take() {
+            frame_dirty = true;
             let tx = send_tx.clone();
             let root = worktree_root(&args.cfg);
             let hc_path = args.cfg.hc_path.clone();
@@ -21225,23 +21453,48 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 let _ = tx.send(msg);
             });
         }
+            if !pending_spawns.is_empty() {
+                // Starting-shell elapsed line + listing poll.
+                frame_dirty = true;
+            }
             poll_pending_spawns!();
             // #104: at the loop top, make the live input draft belong to
             // the selected terminal before anything is drawn or handled.
-            app.sync_pin_tab_selection(&snap);
-            app.sync_active_space(&snap);
-            app.sync_input_draft(&snap);
+            // Only on a dirty frame (refs #564): selection /
+            // snapshot changes are what these sync, and both
+            // set frame_dirty when they happen.
+            if frame_dirty {
+                app.sync_pin_tab_selection(&snap);
+                app.sync_active_space(&snap);
+                app.sync_input_draft(&snap);
+            }
             // Turned-off mod is truly off: no timers/hot-reload
             // until re-opened (watcher stays loaded for instant
             // re-open, but does not run). Exception (refs
             // #557): a hidden active pinned mod keeps running
             // so its button badge stays live.
-            if layout.mod_dock != ModDock::Hidden
-                || (app.pinned_active.is_some()
-                    && app.pinned_active.as_deref() == layout.mod_name.as_deref()) {
-                watcher.poll();
+            // Idle (refs #564): mtime stats on a 500 ms
+            // cadence, JS tick only when a timer is due or
+            // a host request is outstanding.
+            let mod_mtime_due =
+                std::time::Instant::now() >= next_mod_mtime_check;
+            if mod_mtime_due {
+                next_mod_mtime_check = std::time::Instant::now()
+                    + Duration::from_millis(500);
             }
-            {
+            let mod_running = layout.mod_dock != ModDock::Hidden
+                || (app.pinned_active.is_some()
+                    && app.pinned_active.as_deref() == layout.mod_name.as_deref());
+            if mod_running {
+                if mod_mtime_due && watcher.poll_mtime() {
+                    frame_dirty = true;
+                }
+                if watcher.needs_tick() && watcher.tick()
+                {
+                    frame_dirty = true;
+                }
+            }
+            if frame_dirty {
                 let cur = if layout.mod_shown() {
                     watcher.node.focused_input_id()
                 } else {
@@ -21256,25 +21509,52 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             // (#192); queued self-close/open effects drain
             // here (timer openOverlay is gesture-dropped in
             // JS, self-close is allowed).
+            // Idle (refs #564): herdr_data is built only
+            // when an overlay needs a poll (dirty frame,
+            // timer due, mtime cadence) or a host request
+            // needs the workdir — never per frame.
             {
-                let data = herdr_data(&snap, &app, &args);
                 let mut effects: Vec<(Option<String>, ratatui_shell::HostEffect)> = watcher
                     .take_effects()
                     .into_iter()
                     .map(|e| (None::<String>, e))
                     .collect();
-                effects.extend(
-                    overlays
-                        .poll(&data)
-                        .into_iter()
-                        .map(|(id, e)| (Some(id), e)),
-                );
+                let dock_requests = watcher.take_requests();
+                let overlay_requests = overlays.take_requests();
+                let overlay_poll = !overlays.overlays.is_empty()
+                    && (frame_dirty || mod_mtime_due || overlays.timer_due());
+                // Snapshot data only on a dirty frame: a
+                // timer/mtime overlay poll reuses the data
+                // overlays already have (refs #564).
+                let data = ((overlay_poll && frame_dirty)
+                    || !dock_requests.is_empty()
+                    || !overlay_requests.is_empty())
+                .then(|| herdr_data(&snap, &app, &args));
+                if overlay_poll {
+                    let (fx, changed) =
+                        overlays.poll(data.as_ref(), mod_mtime_due);
+                    frame_dirty |= changed;
+                    effects.extend(
+                        fx.into_iter().map(|(id, e)| (Some(id), e)),
+                    );
+                } else {
+                    effects.extend(
+                        overlays
+                            .take_effects()
+                            .into_iter()
+                            .map(|(id, e)| (Some(id), e)),
+                    );
+                }
+                if !effects.is_empty() {
+                    frame_dirty = true;
+                }
                 let (msg, quit) = handle_effects!(effects);
                 if quit {
                     break;
                 }
                 if let Some(msg) = msg {
                     last_action = Some(msg);
+                    frame_dirty = true;
                 }
                 // Async host requests: dispatch queued herdr.hc
                 // calls (dock + overlays) to the bounded pool,
@@ -21282,16 +21562,20 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 // deliveries (generation moved on / overlay
                 // closed) are dropped, never settled into a
                 // fresh session.
+                let workdir = data
+                    .as_ref()
+                    .and_then(|d| d.workdir.clone())
+                    .map(PathBuf::from);
                 let dock_generation = watcher.generation();
                 let mut rejected: Vec<HostRequestDone> = Vec::new();
-                for req in watcher.take_requests() {
+                for req in dock_requests {
                     if let Err(done) = host_requests.submit(
                         RequestTarget::Dock {
                             generation: dock_generation,
                         },
                         req,
                         &snap,
-                        data.workdir.clone().map(PathBuf::from),
+                        workdir.clone(),
                         worktree_root(&args.cfg),
                         llm_config_path(),
                         hc_binary.clone(),
@@ -21299,9 +21583,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         rejected.push(done);
                     }
                 }
-                for (overlay_id, generation, req) in
-                    overlays.take_requests()
-                {
+                for (overlay_id, generation, req) in overlay_requests {
                     if let Err(done) = host_requests.submit(
                         RequestTarget::Overlay {
                             id: overlay_id,
@@ -21309,7 +21591,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         },
                         req,
                         &snap,
-                        data.workdir.clone().map(PathBuf::from),
+                        workdir.clone(),
                         worktree_root(&args.cfg),
                         llm_config_path(),
                         hc_binary.clone(),
@@ -21323,10 +21605,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         RequestTarget::Dock { generation }
                             if *generation == watcher.generation() =>
                         {
-                            watcher.deliver(done.id, done.result);
+                            frame_dirty |=
+                                watcher.deliver(done.id, done.result);
                         }
                         RequestTarget::Overlay { id, generation } => {
-                            overlays.deliver(
+                            frame_dirty |= overlays.deliver(
                                 id,
                                 *generation,
                                 done.id,
@@ -21348,45 +21631,55 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     .collect();
                 effects.extend(
                     overlays
-                        .poll(&data)
+                        .take_effects()
                         .into_iter()
                         .map(|(id, e)| (Some(id), e)),
                 );
+                if !effects.is_empty() {
+                    frame_dirty = true;
+                }
                 let (msg, quit) = handle_effects!(effects);
                 if quit {
                     break;
                 }
                 if let Some(msg) = msg {
                     last_action = Some(msg);
+                    frame_dirty = true;
                 }
                 // Badge owner lifecycle (#355): closing,
                 // switching, or erroring the owning mod
                 // clears the badge before the next draw;
                 // another mod closing never touches it.
-                if let Some(badge) = &app.badge {
-                    let overlay_state: Vec<(String, bool)> = overlays
-                        .overlays
-                        .iter()
-                        .map(|o| {
-                            (o.id.clone(), o.watcher.last_error.is_some())
-                        })
-                        .collect();
-                    // Pinned badges are retained (refs
-                    // #557): hide/switch/off never clear.
-                    let pinned_owner = badge.owner == BadgeOwner::Dock
-                        && args
-                            .cfg
-                            .pinned_mods
+                // Owner changes are dirty-frame events
+                // (refs #564), so idle frames skip this.
+                if frame_dirty {
+                    if let Some(badge) = &app.badge {
+                        let overlay_state: Vec<(String, bool)> = overlays
+                            .overlays
                             .iter()
-                            .any(|p| p.name == badge.mod_name);                    if !pinned_owner
-                        && !badge_owner_alive(
-                        badge,
-                        layout.mod_dock == ModDock::Hidden,
-                        layout.mod_name.as_deref(),
-                        watcher.last_error.is_some(),
-                        &overlay_state,
-                    ) {
-                        app.badge = None;
+                            .map(|o| {
+                                (o.id.clone(), o.watcher.last_error.is_some())
+                            })
+                            .collect();
+                        // Pinned badges are retained (refs
+                        // #557): hide/switch/off never clear.
+                        let pinned_owner = badge.owner == BadgeOwner::Dock
+                            && args
+                                .cfg
+                                .pinned_mods
+                                .iter()
+                                .any(|p| p.name == badge.mod_name);
+                        if !pinned_owner
+                            && !badge_owner_alive(
+                                badge,
+                                layout.mod_dock == ModDock::Hidden,
+                                layout.mod_name.as_deref(),
+                                watcher.last_error.is_some(),
+                                &overlay_state,
+                            )
+                        {
+                            app.badge = None;
+                        }
                     }
                 }
             }
@@ -21456,19 +21749,28 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     }
                 }
                 if changed {
+                    frame_dirty = true;
                     watcher.set_data(herdr_data(&snap, &app, &args));
                 }
             }
             // Drain live-update notifications; coalesce a burst
-            // into one re-snapshot per loop tick (~4/s max).
+            // into one re-snapshot. Foreground-only bursts
+            // coalesce to EVENT_REFRESH_MIN and an unchanged
+            // re-snapshot skips output/mod-data/draw
+            // (refs #564); other kinds refresh at once.
             let mut events_changed = false;
+            let mut foreground_only = true;
             while let Ok(ev) = events_rx.try_recv() {
                 match ev {
                     hc::LiveEvent::Subscribed => {
                         snap.stale = false;
                         feed_state = Some("events: live".into());
+                        frame_dirty = true;
                     }
                     hc::LiveEvent::Changed(kind) => {
+                        if kind != "foreground" {
+                            foreground_only = false;
+                        }
                         app.debug.last_event =
                             Some((kind, std::time::Instant::now()));
                         events_changed = true;
@@ -21479,20 +21781,49 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         snap.stale = true;
                         feed_state =
                             Some(format!("events: reconnecting ({e})"));
+                        frame_dirty = true;
                     }
                 }
             }
             if events_changed {
-                refresh_all!();
+                if event_refresh_now(
+                    last_event_refresh,
+                    std::time::Instant::now(),
+                    foreground_only,
+                ) {
+                    pending_event_refresh = false;
+                    last_event_refresh = Some(std::time::Instant::now());
+                    if refresh_all!(true) {
+                        frame_dirty = true;
+                    }
+                } else {
+                    pending_event_refresh = true;
+                }
+            } else if pending_event_refresh
+                && event_refresh_now(
+                    last_event_refresh,
+                    std::time::Instant::now(),
+                    true,
+                )
+            {
+                pending_event_refresh = false;
+                last_event_refresh = Some(std::time::Instant::now());
+                if refresh_all!(true) {
+                    frame_dirty = true;
+                }
             }
             // #104: a refresh above may have moved the selection to
-        // another terminal; re-sync so its draft is what is drawn
-        // and what Enter would submit.
-        app.sync_pin_tab_selection(&snap);
-        app.sync_active_space(&snap);
-        app.sync_input_draft(&snap);
-        while let Ok(msg) = send_rx.try_recv() {
+            // another terminal; re-sync so its draft is what is drawn
+            // and what Enter would submit. Dirty frames only
+            // (refs #564).
+            if frame_dirty {
+                app.sync_pin_tab_selection(&snap);
+                app.sync_active_space(&snap);
+                app.sync_input_draft(&snap);
+            }
+            while let Ok(msg) = send_rx.try_recv() {
                 last_action = Some(msg);
+                frame_dirty = true;
                 if refresh_output(&mut snap, app.selected) {
                     watcher.set_data(herdr_data(&snap, &app, &args));
                 }
@@ -21529,6 +21860,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             while let Ok(ev) = attach_rx.try_recv() {
                 match ev {
                     attach::AttachEvent::Data(address, bytes) => {
+                        frame_dirty = true;
+                        last_activity = std::time::Instant::now();
                         if attach_failed
                             .as_ref()
                             .is_some_and(|(a, _, _, _)| a == &address)
@@ -21613,6 +21946,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     + attach_backoff(attempts),
                                 attempts,
                             ));
+                            frame_dirty = true;
                             last_action = Some(format!(
                                 "attach unavailable for {address} ({reason}) \u{2014} polling + draft row"
                             ));
@@ -21620,6 +21954,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     }
                 }
             }
+            // Attach lifecycle derivation only when the
+            // frame is dirty or a retry is due (refs #564):
+            // selection/layout/size/snapshot changes are
+            // dirty events, so idle wakes skip it.
+            if frame_dirty
+                || attach_failed.as_ref().is_some_and(|(_, _, retry_at, _)| {
+                    std::time::Instant::now() >= *retry_at
+                })
             {
                 let frame_size = terminal.size().unwrap_or(ratatui::layout::Size {
                     width: 100,
@@ -21694,13 +22036,55 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     }
                 }
             }
-            set_motion_phase(if motion_active(&snap, &args.cfg) {
+            // Motion phase (refs #450/#564): recompute
+            // active only on dirty frames (status changes
+            // arrive via snapshot refresh); a phase step
+            // while working/blocked dirties the frame.
+            if frame_dirty {
+                motion_is_active = motion_active(&snap, &args.cfg);
+            }
+            let motion_phase_now = if motion_is_active {
                 (motion_start.elapsed().as_millis() as u64
                     / MOTION_FRAME.as_millis() as u64)
                     + 1
             } else {
                 0
-            });
+            };
+            if motion_phase_now != last_motion_phase {
+                last_motion_phase = motion_phase_now;
+                frame_dirty = true;
+            }
+            set_motion_phase(motion_phase_now);
+            // Time-based frame changes: hover lift/tooltip/
+            // grace, ripple steps, which-key popup.
+            {
+                let mut deadlines = hover_deadlines(&app, &args.cfg);
+                if let Some(due) = which_key_deadline(&app, &args.cfg) {
+                    deadlines.push(due);
+                }
+                if time_deadline_dirty(
+                    &deadlines,
+                    last_draw_at,
+                    std::time::Instant::now(),
+                ) {
+                    frame_dirty = true;
+                }
+            }
+            if sharing_poll(&mut app, &snap) {
+                frame_dirty = true;
+            }
+            // Debug overlay ages/counts stay honest at
+            // 4 fps while open, idle otherwise (refs #564).
+            if app.debug.open
+                && last_draw_at.is_none_or(|t| {
+                    t.elapsed() >= Duration::from_millis(250)
+                })
+            {
+                frame_dirty = true;
+            }
+            if frame_dirty {
+            frame_dirty = false;
+            last_draw_at = Some(std::time::Instant::now());
             watcher.refresh_asset_states();
             // Mod images (refs #465) + canvas pixels (refs
             // #513): rasterize/upload before draw,
@@ -21803,7 +22187,6 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 let _ = terminal.backend_mut().flush();
                 pending_uploads.clear();
             }
-            sharing_poll(&mut app, &snap);
             let draw_started = std::time::Instant::now();
             terminal
                 .draw(|f| {
@@ -21842,6 +22225,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             if !xwin_cli_tried {
                 xwin_cli_tried = true;
                 if let Some(xid) = args.x_window {
+                    frame_dirty = true;
                     last_action = Some(
                         match (outer_caps.rio_xwindow, app.selected_address(&snap)) {
                             (_, Some(address))
@@ -21909,7 +22293,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             // Persisted tabs/layouts (refs #497 slice 3):
             // write on change; unavailable slots sync.
             {
+                let terminals_before = snap.terminals.len();
                 app.sync_unavailable_slots(&mut snap);
+                if snap.terminals.len() != terminals_before {
+                    frame_dirty = true;
+                }
                 let tabs = app.layout_tabs(&snap);
                 if tabs != last_layout_persisted {
                     let _ = args.cfg.persist_layout_tabs(&tabs);
@@ -21917,12 +22305,37 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     last_layout_persisted = tabs;
                 }
             }
+            } // frame_dirty draw gate (refs #564)
             // Wake for the next mod timer deadline (bounded, so
             // input/clicks/PTY polling are never starved).
-            let poll_timeout = watcher
-                .next_timer_in()
-                .into_iter()
+            let poll_timeout = (if mod_running {
+                watcher.next_timer_in()
+            } else {
+                None
+            })
+            .into_iter()
                 .chain(overlays.next_timer_in())
+                // Coalesced foreground refresh deadline
+                // (refs #564).
+                .chain(
+                    (pending_event_refresh)
+                        .then(|| {
+                            last_event_refresh.and_then(|last| {
+                                (last + EVENT_REFRESH_MIN)
+                                    .checked_duration_since(
+                                        std::time::Instant::now(),
+                                    )
+                            })
+                        })
+                        .flatten(),
+                )
+                // Attach retry deadline (refs #564).
+                .chain(attach_failed.as_ref().and_then(
+                    |(_, _, retry_at, _)| {
+                        retry_at
+                            .checked_duration_since(std::time::Instant::now())
+                    },
+                ))
                 // Host-request deliveries land on mpsc; wake
                 // sooner while any are outstanding.
                 .chain(which_key_wake_in(
@@ -21940,16 +22353,21 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         .then_some(Duration::from_millis(25)),
                 )
                 // Attach stream bytes land on mpsc; wake at
-                // ~30 fps while attached so vim/less echo and
-                // cursor moves feel like a normal shell.
+                // ~30 fps while attached AND recently active
+                // so vim/less echo and cursor moves feel like
+                // a normal shell. Idle attached wakes at the
+                // 250 ms cap instead (refs #564): unsolicited
+                // pane output is at most 250 ms late, then
+                // the burst drains at 33 ms again.
                 .chain(
-                    attach_state
-                        .is_some()
-                        .then_some(Duration::from_millis(33)),
+                    (attach_state.is_some()
+                        && last_activity.elapsed()
+                            < Duration::from_secs(1))
+                    .then_some(Duration::from_millis(33)),
                 )
                 // Energy motion (#450): 8 fps wake only
                 // while working/blocked; paused otherwise.
-                .chain(motion_wake(&snap, &args.cfg))
+                .chain(motion_is_active.then_some(MOTION_FRAME))
                 .min()
                 .map(|d| d.clamp(Duration::from_millis(5), Duration::from_millis(250)))
                 .unwrap_or(Duration::from_millis(250));
@@ -21968,6 +22386,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 } else {
                     event::read().map_err(|e| e.to_string())?
                 };
+                frame_dirty = true;
+                last_activity = std::time::Instant::now();
                 // Any human key / click acknowledges CM⇅
                 // and clears the first-run mode hint
                 // (refs #525; synthetic F13 does not).
@@ -28026,7 +28446,7 @@ report_issue_effects(&args, &snap),
                                             ));
                                         }
                                     }
-                                    "refresh" => refresh_all!(),
+                                    "refresh" => { refresh_all!(); }
                                     "report_issue" => {
                                         last_action = execute_effects(
 &mut terminal,
@@ -28276,7 +28696,7 @@ report_issue_effects(&args, &snap),
                                             "close" => {
                                                 close_mod!("closed");
                                             }
-                                            "refresh" => refresh_all!(),
+                                            "refresh" => { refresh_all!(); }
                                             // Host-owned like
                                             // refresh/quit, so
                                             // the default mod's
@@ -36544,6 +36964,59 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
         assert!(!blocked.style.add_modifier.contains(Modifier::BOLD));
         set_motion_phase(0);
         assert_eq!(status_span(StatusKind::Working, &cfg).content, "\u{25cf}");
+    }
+
+    #[test]
+    fn idle_frame_skip_guards_564() {
+        // Time deadlines dirty a frame once, when they
+        // pass after the last draw — never repeatedly.
+        let t0 = std::time::Instant::now();
+        let due = t0 + Duration::from_millis(350);
+        assert!(!time_deadline_dirty(
+            &[due],
+            Some(t0),
+            t0 + Duration::from_millis(349)
+        ));
+        assert!(time_deadline_dirty(
+            &[due],
+            Some(t0),
+            t0 + Duration::from_millis(350)
+        ));
+        assert!(!time_deadline_dirty(
+            &[due],
+            Some(t0 + Duration::from_millis(400)),
+            t0 + Duration::from_millis(500)
+        ));
+        assert!(time_deadline_dirty(&[due], None, due));
+        // Foreground-only events coalesce to the cd
+        // budget; other kinds refresh at once.
+        assert!(event_refresh_now(None, t0, true));
+        assert!(!event_refresh_now(
+            Some(t0),
+            t0 + Duration::from_millis(499),
+            true
+        ));
+        assert!(event_refresh_now(
+            Some(t0),
+            t0 + Duration::from_millis(500),
+            true
+        ));
+        assert!(event_refresh_now(Some(t0), t0, false));
+        // Unchanged snapshot detection: display fields
+        // count, stale bookkeeping does not.
+        let snap = hc::demo_snapshot("demo");
+        let mut same = snap.clone();
+        same.stale = !same.stale;
+        assert!(snapshot_same(&snap, &same));
+        let mut moved = snap.clone();
+        moved.terminals[0].root_cwd = Some("/tmp/elsewhere".into());
+        assert!(!snapshot_same(&snap, &moved));
+        let mut status = snap.clone();
+        status.terminals[0].status = Some("working".into());
+        if snap.terminals[0].status.as_deref() == Some("working") {
+            status.terminals[0].status = Some("idle".into());
+        }
+        assert!(!snapshot_same(&snap, &status));
     }
 
     #[test]
