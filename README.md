@@ -114,7 +114,14 @@ buttons left of `≡` — click switches the one running dock mod,
 click the active one hides it (it keeps running hidden so its
 badge/warning stays live), `prefix+m` toggles the first pinned
 (picker moves to the `≡` menu; bindable `pinned_mod`), hidden/
-active remembered in settings, first run shown; chrome icons rest dim and
+active remembered in settings, first run shown; dir mods
+(settings `"dir_mods": [{"dir":"~/work/app","mod":"files"}]`,
+refs #576) badge the status bar when the focused local pane
+cd's into a configured dir/subdir — longest match wins, others
+named in the `≡` menu, badge only (never auto-open, no mod code
+until click or `prefix+d`, claimed only when configured), cd
+out removes the badge and never closes an open dock, a missing
+mod badges `!` and `--check` reports it; chrome icons rest dim and
 hover X-style — vivid colour (close `×` red on hover only), halo
 into the padding cells, heavier glyph (`×`→`✕`, `|`→`┃`, `-`→`━`,
 `+`→`✚`, `≡`→`☰`), press brighter, disabled dim with the reason —

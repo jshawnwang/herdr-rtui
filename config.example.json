@@ -19,6 +19,7 @@
   },
   "icons": "unicode",
   "pinned_mods": [],
+  "dir_mods": [],
   "click_bar": "full",
   "padding": 0,
   "prefix": "ctrl+b",
