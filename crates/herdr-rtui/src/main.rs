@@ -212,7 +212,21 @@ MODS:
                     bindable dir_mod). cd out removes the
                     badge, never closes an open dock; a
                     missing mod badges with ! and --check
-                    reports it (refs #576)
+                    reports it (refs #576). Project mods
+                    (refs #582): <project>/.herdr-mods/<name>/
+                    mod.json+mod.js badges when the focused
+                    local pane cd's into the project/subdir
+                    (nearest .herdr-mods/ wins, walk stops at
+                    $HOME) — badge only, no code runs on cd/
+                    badge/hover/--check; first click or
+                    prefix+d asks trust (mods are not
+                    sandboxed), allow remembers project dir +
+                    content hash in the rtui home, any file
+                    change asks again, deny is remembered and
+                    quiet, revoke in the ≡ menu; settings
+                    dir_mods wins the badge, name collisions
+                    label (project), symlink escapes refused,
+                    "project_mods": false disables discovery
   --list-mods       list bundled mods (next to the binary)
                     + installed mods (rtui home; app home
                     import-only), grouped, with entry, exit
@@ -358,8 +372,10 @@ None or re-selecting it closes it. With pinned mods
 (--pinned-mod / settings "pinned_mods") prefix+m toggles
 the first pinned dock instead and the picker lives in the
 ≡ menu; pinned buttons sit left of ≡ with icon+badge. Dir mods
-(settings "dir_mods") badge the focused pane's directory, click
-or prefix+d opens. Mod hot-reloads on save.
+(settings "dir_mods") and project mods (.herdr-mods/ in the
+project, trust prompt before first run) badge the focused
+pane's directory, click or prefix+d opens. Mod hot-reloads
+on save.
 
 EXAMPLES:
   herdr-rtui --demo
@@ -3102,6 +3118,7 @@ fn draw_picker(
                 match source {
                     config::ModSourceKind::Bundled => "Bundled",
                     config::ModSourceKind::Installed => "Installed",
+                    config::ModSourceKind::Project => "Project",
                 },
                 accent.add_modifier(Modifier::BOLD),
             ))),
@@ -3269,6 +3286,18 @@ enum ChromeKind {
     /// shows only for the longest match of the focused
     /// pane's dir; other matches are menu rows.
     DirMod(usize),
+    /// Project mod badge / menu row (refs #582): index
+    /// into the cached discovery for the focused pane;
+    /// click opens it through the trust gate. The badge
+    /// shows only for the first by name; others are menu
+    /// rows. `usize::MAX` = discovery-level refusal.
+    ProjectMod(usize),
+    /// Menu-only: forget a project mod's trust decision
+    /// (refs #582 revoke / re-ask path).
+    ProjectRevoke(usize),
+    /// Trust prompt buttons (refs #582).
+    TrustAllow,
+    TrustDeny,
     ReportIssue,
     /// Menu-only: DBG overlay toggle (refs #470).
     DebugOverlay,
@@ -3603,6 +3632,15 @@ struct App {
     /// stack (refs #556); a second click on the same
     /// space within the window starts the rename.
     last_space_click: Option<(SpaceId, std::time::Instant)>,
+    /// Project-mod discovery cache (refs #582): keyed by
+    /// focused pane cwd, so stat/hash runs on cwd/focus
+    /// change only, never per frame (idle CPU, #564).
+    /// Interior mutability: draw paths take `&App`.
+    project_cache:
+        std::cell::RefCell<Option<(String, config::ProjectDiscovery)>>,
+    /// Trust prompt (refs #582): the project mod awaiting
+    /// an allow/deny decision. Modal; no code has run.
+    trust_prompt: Option<config::ProjectMod>,
     /// DBG overlay (refs #470), session-only.
     debug: DebugState,
     /// Sharing host/guest UI (refs #472), session-only.
@@ -3680,6 +3718,8 @@ impl Default for App {
             name_picker: None,
             pane_picker: None,
             last_space_click: None,
+            project_cache: std::cell::RefCell::new(None),
+            trust_prompt: None,
             debug: DebugState::default(),
             sharing: sharing::State::default(),
         }
@@ -8113,6 +8153,7 @@ fn list_mods_cmd(args: &Args) -> Result<(), String> {
             match source {
                 config::ModSourceKind::Bundled => "bundled",
                 config::ModSourceKind::Installed => "installed",
+                config::ModSourceKind::Project => "project",
             },
             group.len()
         ));
@@ -8378,6 +8419,12 @@ fn check(args: &Args) -> Result<(), String> {
     let mut out = String::new();
     let _ = writeln!(out, "herdr-rtui {VERSION} --check");
     out.push_str(&args.cfg.report_text());
+    // Project mods (refs #582): discovery from the
+    // directory --check runs in, trust state named, no
+    // project code runs here.
+    if let Ok(cwd) = std::env::current_dir() {
+        out.push_str(&args.cfg.project_mods_report(&cwd));
+    }
     let (hotkeys, notes) = args.cfg.resolve_mod_hotkeys(&watcher.hotkeys);
     out.push_str(&args.cfg.effective_key_table(&hotkeys, &notes));
     let _ = writeln!(out, "hc: {}", snap.source);
@@ -11546,8 +11593,8 @@ fn badge_layout(
     // Left of the dir badge / pinned block when present,
     // else one gap left of the icon cluster / CM slot
     // (refs #355, #576).
-    let right = dir_badge_layout(cfg, app, snap, layout, width)
-        .map(|(x, _, _)| x)
+    let right = door_layout(cfg, app, snap, layout, width)
+        .map(|(x, _, _, _)| x)
         .or_else(|| pinned_layout(cfg, app, width).first().map(|b| b.x))
         .unwrap_or_else(|| (width as usize).saturating_sub(3 + icons));
     let x = right.checked_sub( cells + 1)?;
@@ -11925,25 +11972,174 @@ fn dir_badge_text(cfg: &config::Config, entry: &config::DirMod) -> String {
     format!("{glyph}{suffix}")
 }
 
-/// Dir badge geometry (refs #576): `(x, cells, text)`,
-/// one gap left of the pinned block / menu cluster, so
-/// essential chrome never moves and status segments
-/// shrink first (the reserve accounts for it). `None`
-/// when there is no winner or the bar is too narrow to
-/// keep the mode pill readable — the menu row and
-/// `prefix+d` still open it then, named honestly.
-fn dir_badge_layout(
+/// Project mods for the focused pane (refs #582),
+/// cached by cwd: discovery (stat + manifest parse +
+/// content hash) runs on cwd/focus change only, never
+/// per frame and never runs mod code. Focused local
+/// pane only, same rule as dir mods — a remote cwd is a
+/// remote path and must not badge a local project.
+fn project_mods_here(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+) -> config::ProjectDiscovery {
+    let cwd = if !cfg.project_mods || app.pin_unavailable(snap).is_some() {
+        None
+    } else {
+        snap.terminals.get(app.selected).and_then(|t| {
+            if terminal_machine_id(snap, t) != "local" {
+                None
+            } else {
+                terminal_dir(t).map(str::to_string)
+            }
+        })
+    };
+    let Some(cwd) = cwd else {
+        return config::ProjectDiscovery::default();
+    };
+    if let Some((key, found)) = app.project_cache.borrow().as_ref() {
+        if *key == cwd {
+            return found.clone();
+        }
+    }
+    let found = cfg.project_mods_for(&cwd);
+    *app.project_cache.borrow_mut() = Some((cwd, found.clone()));
+    found
+}
+
+/// Force re-discovery for the focused pane (refs #582):
+/// opening a project mod always re-stats + re-hashes, so
+/// a code change while sitting in the dir re-prompts
+/// instead of trusting the badge-time cache.
+fn project_mods_refresh(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+) -> config::ProjectDiscovery {
+    *app.project_cache.borrow_mut() = None;
+    project_mods_here(cfg, app, snap)
+}
+
+/// The one badge door for the focused pane (refs #576 +
+/// #582): a settings `dir_mods` match wins over project
+/// mods (user-declared beats repo-declared; project mods
+/// stay named in the ≡ menu). With no settings match,
+/// the first project mod by name badges, unless it is
+/// already the shown dock. A discovery-level refusal
+/// badges as a warning door so it is never silent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BadgeDoor {
+    Dir(usize),
+    Project(usize),
+    ProjectError,
+}
+
+impl BadgeDoor {
+    fn kind(self) -> ChromeKind {
+        match self {
+            BadgeDoor::Dir(idx) => ChromeKind::DirMod(idx),
+            BadgeDoor::Project(idx) => ChromeKind::ProjectMod(idx),
+            BadgeDoor::ProjectError => ChromeKind::ProjectMod(usize::MAX),
+        }
+    }
+}
+
+fn badge_door(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+) -> Option<BadgeDoor> {
+    if !dir_mod_matches(cfg, app, snap).is_empty() {
+        return dir_badge_winner(cfg, app, snap, layout).map(BadgeDoor::Dir);
+    }
+    let found = project_mods_here(cfg, app, snap);
+    if let Some(first) = found.mods.first() {
+        if layout.mod_shown()
+            && layout.mod_name.as_deref() == Some(first.identity().as_str())
+        {
+            return None;
+        }
+        return Some(BadgeDoor::Project(0));
+    }
+    if found.error.is_some() {
+        return Some(BadgeDoor::ProjectError);
+    }
+    None
+}
+
+/// Project badge text (refs #582): manifest glyph +
+/// lock marker while untrusted (`🔒` / ascii `L`),
+/// `!` on refusal, plain once trusted. Denied keeps
+/// the lock but draws dim (quiet). Glyph shortens
+/// before the marker ever drops.
+fn project_badge_text(
+    cfg: &config::Config,
+    entry: &config::ProjectMod,
+) -> String {
+    let suffix = if entry.error.is_some() {
+        "!"
+    } else if entry.trust == config::ProjectTrust::Allowed {
+        ""
+    } else if cfg.icons == config::IconSet::Ascii {
+        "L"
+    } else {
+        "\u{1f512}"
+    };
+    let mut glyph = entry.glyph(cfg.icons);
+    while display_width(&glyph) + display_width(suffix) > 8
+        && glyph.chars().count() > 1
+    {
+        glyph.pop();
+    }
+    format!("{glyph}{suffix}")
+}
+
+fn door_text(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    door: BadgeDoor,
+) -> String {
+    match door {
+        BadgeDoor::Dir(idx) => dir_badge_text(cfg, &cfg.dir_mods[idx]),
+        BadgeDoor::Project(idx) => {
+            let found = project_mods_here(cfg, app, snap);
+            found
+                .mods
+                .get(idx)
+                .map(|m| project_badge_text(cfg, m))
+                .unwrap_or_default()
+        }
+        BadgeDoor::ProjectError => {
+            if cfg.icons == config::IconSet::Ascii {
+                "M!".into()
+            } else {
+                "\u{25c6}!".into()
+            }
+        }
+    }
+}
+
+/// Badge door geometry (refs #576/#582): `(x, cells,
+/// text, door)`, one gap left of the pinned block /
+/// menu cluster, so essential chrome never moves and
+/// status segments shrink first (the reserve accounts
+/// for it). `None` when there is no door or the bar is
+/// too narrow to keep the mode pill readable — the
+/// menu row and `prefix+d` still open it then.
+fn door_layout(
     cfg: &config::Config,
     app: &App,
     snap: &hc::Snapshot,
     layout: &LayoutState,
     width: u16,
-) -> Option<(usize, usize, String)> {
+) -> Option<(usize, usize, String, BadgeDoor)> {
     if !cfg.show_status_bar || width < 24 {
         return None;
     }
-    let winner = dir_badge_winner(cfg, app, snap, layout)?;
-    let text = dir_badge_text(cfg, &cfg.dir_mods[winner]);
+    let door = badge_door(cfg, app, snap, layout)?;
+    let text = door_text(cfg, app, snap, door);
     let cells = display_width(&text);
     let icons = status_icon_span(cfg, width);
     let right = pinned_layout(cfg, app, width)
@@ -11954,7 +12150,22 @@ fn dir_badge_layout(
     if x < 12 {
         return None;
     }
-    Some((x, cells, text))
+    Some((x, cells, text, door))
+}
+
+/// Settings dir badge geometry only (refs #576 tests).
+#[cfg(test)]
+fn dir_badge_layout(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+    width: u16,
+) -> Option<(usize, usize, String)> {
+    match door_layout(cfg, app, snap, layout, width) {
+        Some((x, cells, text, BadgeDoor::Dir(_))) => Some((x, cells, text)),
+        _ => None,
+    }
 }
 
 /// Dir hover/menu hint (refs #576): names the mod, the
@@ -11973,6 +12184,47 @@ fn dir_hint(cfg: &config::Config, idx: usize) -> String {
             entry.dir,
             prefix_short_label(&cfg.prefix)
         )
+    }
+}
+
+/// Whether `prefix+d` is claimed by core right now
+/// (refs #576/#582): dir_mods configured (as before), or
+/// a project badge door matches the focused pane. With
+/// no door the chord stays free for mod hotkeys.
+fn dir_door_claimed(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+) -> bool {
+    if !cfg.dir_mods.is_empty() {
+        return true;
+    }
+    let found = project_mods_here(cfg, app, snap);
+    !found.mods.is_empty() || found.error.is_some()
+}
+
+/// Project hover/menu hint (refs #582): names the
+/// project dir + trust state + keyboard route. A
+/// refused/denied mod says so instead of promising
+/// an open.
+fn project_hint(cfg: &config::Config, entry: &config::ProjectMod) -> String {
+    let project = entry.project_dir.display();
+    if let Some(error) = &entry.error {
+        format!("project {project} \u{b7} {error}")
+    } else {
+        match entry.trust {
+            config::ProjectTrust::Allowed => format!(
+                "project {project} \u{b7} trusted \u{b7} click or {} d opens",
+                prefix_short_label(&cfg.prefix)
+            ),
+            config::ProjectTrust::Denied => format!(
+                "project {project} \u{b7} denied \u{b7} revoke trust in menu to re-ask"
+            ),
+            config::ProjectTrust::Untrusted => format!(
+                "project {project} \u{b7} untrusted \u{b7} click or {} d asks first",
+                prefix_short_label(&cfg.prefix)
+            ),
+        }
     }
 }
 
@@ -14191,6 +14443,7 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         ChromeKind::RemoveTabOnly => if ascii { "x" } else { "\u{00d7}" },
         ChromeKind::CloseTab(_)
         | ChromeKind::ClosePane(_)
+        | ChromeKind::ProjectRevoke(_)
         | ChromeKind::CloseMod => {
             if ascii { "x" } else { "\u{00d7}" }
         }
@@ -14227,6 +14480,9 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         | ChromeKind::PinnedMod(_)
         | ChromeKind::PinnedOverflow
         | ChromeKind::DirMod(_)
+        | ChromeKind::ProjectMod(_)
+        | ChromeKind::TrustAllow
+        | ChromeKind::TrustDeny
         | ChromeKind::ReportIssue
         | ChromeKind::ModeType
         | ChromeKind::ModeCommand
@@ -14273,6 +14529,36 @@ fn chrome_targets(
     snap: &hc::Snapshot,
     layout: &LayoutState,
 ) -> Vec<ChromeTarget> {
+    // Trust prompt is modal (refs #582): only its two
+    // buttons are clickable, in every click_bar mode.
+    if app.trust_prompt.is_some() {
+        let rect = trust_prompt_rect(frame);
+        if rect.width < 30 || rect.height < 7 {
+            return Vec::new();
+        }
+        return vec![
+            ChromeTarget {
+                kind: ChromeKind::TrustAllow,
+                x: rect.x + 2,
+                y: rect.y + 5,
+                w: 22,
+                glyph: "[y] Allow and remember".into(),
+                label: "allow project mod".into(),
+                hint: "y".into(),
+                enabled: true,
+            },
+            ChromeTarget {
+                kind: ChromeKind::TrustDeny,
+                x: rect.x + 27,
+                y: rect.y + 5,
+                w: 12,
+                glyph: "[n/Esc] Deny".into(),
+                label: "deny project mod".into(),
+                hint: "n / Esc".into(),
+                enabled: true,
+            },
+        ];
+    }
     if cfg.click_bar == config::ClickBar::Off || frame.width < 40 || frame.height < 5 {
         return Vec::new();
     }
@@ -14666,27 +14952,47 @@ fn chrome_targets(
                 enabled: true,
             });
         }
-        // Dir mod badge (refs #576): one badge for the
-        // longest dir match of the focused pane, left of
-        // the pinned block; hover names mod + dir + key,
-        // click opens. click_bar=off returns no targets
-        // above (badge still renders, prefix+d and the
-        // menu row still open it).
-        if let (Some(winner), Some((x, cells, text))) = (
-            dir_badge_winner(cfg, app, snap, layout),
-            dir_badge_layout(cfg, app, snap, layout, geo.status_bar.width),
-        ) {
+        // Dir/project badge door (refs #576/#582): one
+        // badge for the focused pane, left of the pinned
+        // block; hover names mod + dir + trust + key,
+        // click opens (project mods through the trust
+        // gate). click_bar=off returns no targets above
+        // (badge still renders, prefix+d and the menu
+        // row still open it).
+        if let Some((x, cells, text, door)) =
+            door_layout(cfg, app, snap, layout, geo.status_bar.width)
+        {
+            let (label, hint) = match door {
+                BadgeDoor::Dir(idx) => (
+                    format!("{} dir mod", cfg.dir_mods[idx].display_label()),
+                    dir_hint(cfg, idx),
+                ),
+                BadgeDoor::Project(idx) => {
+                    let found = project_mods_here(cfg, app, snap);
+                    match found.mods.get(idx) {
+                        Some(m) => (
+                            format!("{} project mod", m.display_label()),
+                            project_hint(cfg, m),
+                        ),
+                        None => ("project mod".into(), String::new()),
+                    }
+                }
+                BadgeDoor::ProjectError => {
+                    let found = project_mods_here(cfg, app, snap);
+                    (
+                        "project mods refused".into(),
+                        found.error.clone().unwrap_or_default(),
+                    )
+                }
+            };
             out.push(ChromeTarget {
-                kind: ChromeKind::DirMod(winner),
+                kind: door.kind(),
                 x: geo.status_bar.x + x as u16,
                 y: geo.status_bar.y,
                 w: cells as u16,
                 glyph: text,
-                label: format!(
-                    "{} dir mod",
-                    cfg.dir_mods[winner].display_label()
-                ),
-                hint: dir_hint(cfg, winner),
+                label,
+                hint,
                 enabled: true,
             });
         }
@@ -14800,8 +15106,8 @@ fn status_chrome_reserve(
     // Dir badge (refs #576) + setBadge slot reserve
     // their cells + one gap each; segments shrink.
     base + pinned_cells
-        + dir_badge_layout(cfg, app, snap, layout, width)
-            .map(|(_, cells, _)| cells + 1)
+        + door_layout(cfg, app, snap, layout, width)
+            .map(|(_, cells, _, _)| cells + 1)
             .unwrap_or(0)
         + badge_layout(cfg, app, snap, layout, width)
             .map(|(_, cells, _)| cells + 1)
@@ -15112,6 +15418,67 @@ fn menu_items(
                 ),
             );
             at += 1;
+        }
+    }
+    // Project mods (refs #582): every discovered mod is
+    // a menu row (the badge is one door, the rest are
+    // named here — also when a settings dir mod wins
+    // the badge), plus a revoke row for each remembered
+    // decision. Keyboard route at any width.
+    {
+        let found = project_mods_here(cfg, app, snap);
+        if !found.mods.is_empty() || found.error.is_some() {
+            let mut at = items
+                .iter()
+                .position(|(_, _, kind, _)| *kind == ChromeKind::CloseMod)
+                .map(|i| {
+                    i + 1
+                        + cfg.pinned_mods.len()
+                        + usize::from(!cfg.pinned_overflow.is_empty())
+                        + dir_mod_matches(cfg, app, snap).len()
+                })
+                .unwrap_or(items.len());
+            if let Some(error) = &found.error {
+                items.insert(
+                    at,
+                    (
+                        "project mods refused".into(),
+                        error.clone(),
+                        ChromeKind::ProjectMod(usize::MAX),
+                        true,
+                    ),
+                );
+                at += 1;
+            }
+            for (idx, entry) in found.mods.iter().enumerate() {
+                items.insert(
+                    at,
+                    (
+                        format!("project mod: {}", entry.display_label()),
+                        project_hint(cfg, entry),
+                        ChromeKind::ProjectMod(idx),
+                        true,
+                    ),
+                );
+                at += 1;
+                if entry.trust != config::ProjectTrust::Untrusted
+                    || entry.changed
+                {
+                    items.insert(
+                        at,
+                        (
+                            format!(
+                                "revoke trust: {}",
+                                entry.display_label()
+                            ),
+                            "forget decision; next open asks again".into(),
+                            ChromeKind::ProjectRevoke(idx),
+                            true,
+                        ),
+                    );
+                    at += 1;
+                }
+            }
         }
     }
     // Mod badge (refs #355): keyboard route to the badge
@@ -15689,7 +16056,7 @@ fn hover_tooltip_icon_name(kind: ChromeKind) -> &'static str {
         ChromeKind::StackPane(_) => "stack",
         ChromeKind::PinPane(_) | ChromeKind::PinTab(_) => "pin",
         ChromeKind::ToggleSidebar => "sidebar",
-        ChromeKind::ModPicker | ChromeKind::DirMod(_) => "mod-picker",
+        ChromeKind::ModPicker | ChromeKind::DirMod(_) | ChromeKind::ProjectMod(_) => "mod-picker",
         ChromeKind::Menu => "menu",
         ChromeKind::Help => "help",
         ChromeKind::Refresh => "refresh",
@@ -16601,6 +16968,84 @@ fn draw_name_picker(
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
+/// Trust prompt geometry (refs #582): centered, wide
+/// enough for the project path at 60 cols, buttons on
+/// the last inner row (chrome targets share this).
+fn trust_prompt_rect(frame: ratatui::layout::Rect) -> ratatui::layout::Rect {
+    let width = 66.min(frame.width.saturating_sub(4)).max(30.min(frame.width));
+    let height = 7.min(frame.height);
+    ratatui::layout::Rect {
+        x: frame.x + frame.width.saturating_sub(width) / 2,
+        y: frame.y + frame.height.saturating_sub(height) / 2,
+        width,
+        height,
+    }
+}
+
+/// Trust prompt overlay (refs #582): first open of a
+/// project mod asks, naming mod + project dir + the
+/// not-sandboxed fact. Deny is the safe default
+/// (Enter/Esc/n); allow remembers dir + content hash.
+fn draw_trust_prompt(f: &mut Frame, cfg: &config::Config, app: &App) {
+    let Some(entry) = &app.trust_prompt else { return };
+    let rect = trust_prompt_rect(f.area());
+    if rect.width < 30 || rect.height < 7 {
+        return;
+    }
+    let accent = color(&cfg.palette.accent);
+    let dim = Style::default().fg(color(&cfg.palette.dim));
+    let normal = Style::default().fg(color(&cfg.palette.foreground));
+    let inner_w = rect.width.saturating_sub(2) as usize;
+    let project = entry.project_dir.display().to_string();
+    let run = ellipsize(
+        &format!(
+            " Run project mod `{}` from {}?",
+            entry.display_label(),
+            project
+        ),
+        inner_w,
+    );
+    let detail = if entry.changed {
+        " Its files changed since your last decision.".to_string()
+    } else {
+        format!(
+            " Remembered for this dir + content hash ({}).",
+            entry
+                .hash
+                .as_deref()
+                .map(|h| &h[..8.min(h.len())])
+                .unwrap_or("-")
+        )
+    };
+    let lines = vec![
+        Line::from(Span::styled(run, normal.add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(
+            " Mods are not sandboxed: it can run commands.",
+            normal,
+        )),
+        Line::from(Span::styled(ellipsize(&detail, inner_w), dim)),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                " [y] Allow and remember",
+                Style::default().fg(accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("   [n/Esc] Deny", normal),
+        ]),
+    ];
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(accent))
+        .title(" project mod trust ")
+        .style(
+            Style::default()
+                .fg(color(&cfg.palette.foreground))
+                .bg(color(&cfg.palette.chrome)),
+        );
+    f.render_widget(Clear, rect);
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
 /// ≡ menu overlay (refs #301), anchored top-right under
 /// the tab bar. Rows: glyph, label, shortcut hint right;
 /// disabled rows dim. Drawn above panes, below help/picker.
@@ -16641,6 +17086,20 @@ fn draw_menu(
                     .get(*idx)
                     .map(|d| dir_badge_text(cfg, d))
                     .unwrap_or_default()
+            } else if let ChromeKind::ProjectMod(idx) = kind {
+                if *idx == usize::MAX {
+                    if cfg.icons == config::IconSet::Ascii {
+                        "M!".into()
+                    } else {
+                        "\u{25c6}!".into()
+                    }
+                } else {
+                    project_mods_here(cfg, app, snap)
+                        .mods
+                        .get(*idx)
+                        .map(|m| project_badge_text(cfg, m))
+                        .unwrap_or_default()
+                }
             } else if *kind == ChromeKind::ModBadge {
                 app.badge
                     .as_ref()
@@ -17278,14 +17737,16 @@ fn help_sections(
                             "pinned_mod"
                         },
                     )],),
-                // Dir mods (refs #576): prefix+d is claimed
-                // only when dir_mods are configured, so the
-                // help/which-key row exists only then.
-                if cfg.dir_mods.is_empty() {
+                // Dir/project mods (refs #576/#582):
+                // prefix+d is claimed only while a badge
+                // matches (or dir_mods are configured), so
+                // the help/which-key row exists only when
+                // either feature can badge.
+                if cfg.dir_mods.is_empty() && !cfg.project_mods {
                     Vec::new()
                 } else {
-                    g("d", "open dir mod for focused pane dir (badge click too)", &[
-                        e("prefix+d", "d", "open dir mod for focused pane dir", "dir_mod"),
+                    g("d", "open dir/project mod for focused pane dir (badge click too)", &[
+                        e("prefix+d", "d", "open dir/project mod for focused pane dir", "dir_mod"),
                     ])
                 },
                 g("z", "zoom focused surface (toggle)", &[
@@ -19639,21 +20100,38 @@ fn draw(
                 slot,
             );
         }
-        // Dir mod badge (refs #576): accent text on
-        // chrome (a door, not yet open — the shown dock
-        // earns the pill), warning amber when the mod is
-        // missing; hover halo / press accent like pinned
-        // buttons. Rendered in every click_bar mode.
-        if let (Some(winner), Some((x, cells, text))) = (
-            dir_badge_winner(cfg, app, snap, layout),
-            dir_badge_layout(cfg, app, snap, layout, geo.status_bar.width),
-        ) {
-            let kind = ChromeKind::DirMod(winner);
+        // Dir/project badge door (refs #576/#582): accent
+        // text on chrome (a door, not yet open — the shown
+        // dock earns the pill), warning amber when the mod
+        // is missing/refused, dim when a project mod was
+        // denied (badge stays but quiet); hover halo /
+        // press accent like pinned buttons. Rendered in
+        // every click_bar mode.
+        if let Some((x, cells, text, door)) =
+            door_layout(cfg, app, snap, layout, geo.status_bar.width)
+        {
+            let kind = door.kind();
             let accent = color(&cfg.palette.accent);
-            let mut style = if cfg.dir_mods[winner].missing() {
+            let (warning, quiet) = match door {
+                BadgeDoor::Dir(idx) => (cfg.dir_mods[idx].missing(), false),
+                BadgeDoor::Project(idx) => {
+                    let found = project_mods_here(cfg, app, snap);
+                    match found.mods.get(idx) {
+                        Some(m) => (
+                            m.error.is_some(),
+                            m.trust == config::ProjectTrust::Denied,
+                        ),
+                        None => (true, false),
+                    }
+                }
+                BadgeDoor::ProjectError => (true, false),
+            };
+            let mut style = if warning {
                 status_style(StatusKind::Blocked, cfg)
                     .bg(chrome)
                     .add_modifier(Modifier::BOLD)
+            } else if quiet {
+                Style::default().fg(color(&cfg.palette.dim)).bg(chrome)
             } else {
                 Style::default().fg(accent).bg(chrome)
                     .add_modifier(Modifier::BOLD)
@@ -19830,6 +20308,9 @@ fn draw(
             &overlays.names(),
         );
     }
+    // Trust prompt (refs #582): modal over everything;
+    // no project code has run while it is up.
+    draw_trust_prompt(f, cfg, app);
     selection_wrap
 }
 
@@ -21413,6 +21894,56 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     ChromeKind::DirMod(idx) => {
                         dir_open!(idx);
                     }
+                    ChromeKind::ProjectMod(idx) => {
+                        project_open!(idx);
+                    }
+                    ChromeKind::ProjectRevoke(idx) => {
+                        app.menu = None;
+                        let entry = project_mods_here(&args.cfg, &app, &snap)
+                            .mods
+                            .get(idx)
+                            .cloned();
+                        match entry {
+                            Some(entry) => {
+                                match config::revoke_project_trust(
+                                    &args.cfg.rtui_home,
+                                    &entry.project_dir,
+                                    &entry.name,
+                                ) {
+                                    Ok(true) => {
+                                        *app.project_cache.borrow_mut() =
+                                            None;
+                                        last_action = Some(format!(
+                                            "trust revoked: {} \u{2014} next open asks again",
+                                            entry.display_label()
+                                        ));
+                                    }
+                                    Ok(false) => {
+                                        last_action = Some(format!(
+                                            "no trust decision for {}",
+                                            entry.display_label()
+                                        ));
+                                    }
+                                    Err(e) => {
+                                        last_action = Some(format!(
+                                            "revoke trust failed: {e}"
+                                        ));
+                                    }
+                                }
+                            }
+                            None => {
+                                last_action = Some(
+                                    "no project mod for this pane".into(),
+                                );
+                            }
+                        }
+                    }
+                    ChromeKind::TrustAllow => {
+                        trust_decide!(true);
+                    }
+                    ChromeKind::TrustDeny => {
+                        trust_decide!(false);
+                    }
                     ChromeKind::ModBadge => {
                         app.menu = None;
                         if let Some(badge) = app.badge.clone() {
@@ -21708,6 +22239,198 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 ));
                             }
                         }
+                    }
+                }
+                watcher.set_data(herdr_data(&snap, &app, &args));
+            }};
+        }
+        // Open a fresh project mod entry (refs #582):
+        // refusal/denied/untrusted never run code; allowed
+        // reuses the picker route (overlay floats, dock by
+        // manifest, failure keeps the previous dock).
+        macro_rules! project_open_entry {
+            ($entry:expr) => {{
+                let entry: config::ProjectMod = $entry;
+                if let Some(error) = &entry.error {
+                    last_action = Some(format!(
+                        "project mod {} refused: {error} \u{2014} previous dock kept",
+                        entry.display_label()
+                    ));
+                } else if let Some(id) = overlays
+                    .overlays
+                    .iter()
+                    .find(|o| o.name == entry.identity())
+                    .map(|o| o.id.clone())
+                {
+                    overlays.raise(&id);
+                    last_action = Some(format!(
+                        "mod: {} (project {})",
+                        entry.display_label(),
+                        entry.project_dir.display()
+                    ));
+                } else if layout.mod_shown()
+                    && layout.mod_name.as_deref()
+                        == Some(entry.identity().as_str())
+                {
+                    app.focus_pane = FocusPane::Mod;
+                    last_action = Some(format!(
+                        "mod: {} (project {})",
+                        entry.display_label(),
+                        entry.project_dir.display()
+                    ));
+                } else if layout.mod_dock == ModDock::None
+                    && layout.mod_name.as_deref()
+                        == Some(entry.identity().as_str())
+                {
+                    last_action = Some(format!(
+                        "project mod {} already running (place none, no pane)",
+                        entry.display_label()
+                    ));
+                } else {
+                    match entry.trust {
+                        config::ProjectTrust::Allowed => {
+                            let mut info = entry.info.clone();
+                            info.name = entry.identity();
+                            info.main = entry.entry.clone();
+                            picker_choose!(info);
+                        }
+                        config::ProjectTrust::Denied => {
+                            last_action = Some(format!(
+                                "project mod {} denied \u{2014} revoke trust in the menu to re-ask",
+                                entry.display_label()
+                            ));
+                        }
+                        config::ProjectTrust::Untrusted => {
+                            last_action = Some(format!(
+                                "trust prompt: run project mod {} from {}? y allow, n deny",
+                                entry.display_label(),
+                                entry.project_dir.display()
+                            ));
+                            app.trust_prompt = Some(entry);
+                        }
+                    }
+                }
+            }};
+        }
+        // Open a project mod by badge/menu index (refs
+        // #582): re-discover first (fresh hash + trust),
+        // so a code change while sitting in the dir
+        // re-prompts instead of running on a stale allow.
+        macro_rules! project_open {
+            ($idx:expr) => {{
+                app.menu = None;
+                let idx: usize = $idx;
+                if idx == usize::MAX {
+                    let found = project_mods_refresh(&args.cfg, &app, &snap);
+                    last_action = Some(format!(
+                        "project mods refused: {}",
+                        found.error.as_deref().unwrap_or("discovery failed")
+                    ));
+                } else {
+                    let snapshot = project_mods_here(&args.cfg, &app, &snap)
+                        .mods
+                        .get(idx)
+                        .cloned();
+                    match snapshot {
+                        Some(before) => {
+                            let found = project_mods_refresh(
+                                &args.cfg, &app, &snap,
+                            );
+                            match found.mods.into_iter().find(|m| {
+                                m.name == before.name
+                                    && m.project_dir == before.project_dir
+                            }) {
+                                Some(entry) => {
+                                    project_open_entry!(entry);
+                                }
+                                None => {
+                                    last_action = Some(format!(
+                                        "project mod {} is gone \u{2014} badge refreshed",
+                                        before.display_label()
+                                    ));
+                                }
+                            }
+                        }
+                        None => {
+                            last_action = Some(
+                                "no project mod for this pane".into(),
+                            );
+                        }
+                    }
+                }
+                watcher.set_data(herdr_data(&snap, &app, &args));
+            }};
+        }
+        // Trust prompt decision (refs #582): allow records
+        // dir+hash then opens (re-checking the hash did
+        // not change under the prompt); deny records and
+        // stays quiet. A store failure is named, never
+        // silent — allow still opens this once, because
+        // the user just said yes to this exact code.
+        macro_rules! trust_decide {
+            ($allowed:expr) => {{
+                let allowed: bool = $allowed;
+                if let Some(entry) = app.trust_prompt.take() {
+                    let recorded = match &entry.hash {
+                        Some(hash) => config::record_project_trust(
+                            &args.cfg.rtui_home,
+                            &entry.project_dir,
+                            &entry.name,
+                            hash,
+                            allowed,
+                        )
+                        .map(|_| ())
+                        .map_err(|e| e),
+                        None => Err("no content hash".into()),
+                    };
+                    *app.project_cache.borrow_mut() = None;
+                    if allowed {
+                        let found = project_mods_refresh(
+                            &args.cfg, &app, &snap,
+                        );
+                        match found.mods.into_iter().find(|m| {
+                            m.name == entry.name
+                                && m.project_dir == entry.project_dir
+                        }) {
+                            Some(fresh) if fresh.hash == entry.hash => {
+                                let mut fresh = fresh;
+                                // The user allowed this exact
+                                // hash; open even if recording
+                                // it failed (named below).
+                                fresh.trust = config::ProjectTrust::Allowed;
+                                project_open_entry!(fresh);
+                                if let Err(e) = recorded {
+                                    last_action = Some(format!(
+                                        "{} \u{b7} trust not remembered: {e}",
+                                        last_action.take().unwrap_or_default()
+                                    ));
+                                }
+                            }
+                            Some(fresh) => {
+                                last_action = Some(format!(
+                                    "project mod {} changed under the prompt \u{2014} asking again",
+                                    fresh.display_label()
+                                ));
+                                app.trust_prompt = Some(fresh);
+                            }
+                            None => {
+                                last_action = Some(format!(
+                                    "project mod {} is gone \u{2014} nothing ran",
+                                    entry.display_label()
+                                ));
+                            }
+                        }
+                    } else {
+                        last_action = Some(match recorded {
+                            Ok(()) => format!(
+                                "project mod {} denied \u{2014} badge stays quiet; revoke trust in the menu to re-ask",
+                                entry.display_label()
+                            ),
+                            Err(e) => format!(
+                                "project mod {} denied (not remembered: {e})",
+                                entry.display_label()
+                            ),
+                        });
                     }
                 }
                 watcher.set_data(herdr_data(&snap, &app, &args));
@@ -24005,6 +24728,26 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             }
                             continue;
                         }
+                        // Trust prompt modal (refs #582):
+                        // y allows + remembers, n/Esc/Enter
+                        // denies (safe default). Nothing else
+                        // reaches the panes while it is up.
+                        if app.trust_prompt.is_some() {
+                            match key.code {
+                                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                                    trust_decide!(true);
+                                }
+                                KeyCode::Esc
+                                | KeyCode::Enter
+                                | KeyCode::Char('n')
+                                | KeyCode::Char('N')
+                                | KeyCode::Char('q') => {
+                                    trust_decide!(false);
+                                }
+                                _ => {}
+                            }
+                            continue;
+                        }
                         // Close warning modal (refs #497):
                         // Cancel default, y confirms.
                         if app.close_warn.is_some() {
@@ -24372,7 +25115,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                 args.cfg.hotkeys_enabled,
                                                 &args.cfg.hotkey_remap,
                                                 !args.cfg.pinned_mods.is_empty(),
-                                                !args.cfg.dir_mods.is_empty(),
+                                                dir_door_claimed(&args.cfg, &app, &snap),
                                             )
                                         })
                                         .or_else(|| mod_bindings.get(&chord).cloned());
@@ -24564,7 +25307,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                     args.cfg.hotkeys_enabled,
                                                     &args.cfg.hotkey_remap,
                                                     !args.cfg.pinned_mods.is_empty(),
-                                                    !args.cfg.dir_mods.is_empty(),
+                                                    dir_door_claimed(&args.cfg, &app, &snap),
                                                 )
                                             })
                                             .or_else(|| mod_bindings.get(c).cloned())
@@ -25360,34 +26103,51 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     }
                                 }
                                 config::Action::DirMod => {
-                                    // Refs #576: open the
-                                    // longest dir match for
-                                    // the focused pane; no
-                                    // match names the dirs
-                                    // honestly, never guesses.
-                                    if args.cfg.dir_mods.is_empty() {
-                                        last_action = Some(
-                                            "no dir mods configured \u{2014} settings dir_mods [{dir,mod}]"
-                                                .into(),
-                                        );
-                                    } else {
-                                        match dir_mod_matches(
-                                            &args.cfg, &app, &snap,
-                                        )
-                                        .first()
-                                        {
-                                            Some(&idx) => {
-                                                dir_open!(idx);
-                                            }
-                                            None => {
+                                    // Refs #576/#582: open the
+                                    // badge door for the focused
+                                    // pane — settings dir match
+                                    // wins, else first project
+                                    // mod through the trust gate;
+                                    // no door names both honestly.
+                                    match dir_mod_matches(
+                                        &args.cfg, &app, &snap,
+                                    )
+                                    .first()
+                                    {
+                                        Some(&idx) => {
+                                            dir_open!(idx);
+                                        }
+                                        None => {
+                                            let found = project_mods_here(
+                                                &args.cfg, &app, &snap,
+                                            );
+                                            if !found.mods.is_empty() {
+                                                project_open!(0);
+                                            } else if found.error.is_some() {
+                                                project_open!(usize::MAX);
+                                            } else if !args.cfg.project_mods
+                                                && args.cfg.dir_mods.is_empty()
+                                            {
+                                                last_action = Some(
+                                                    "no dir mods configured and project_mods off \u{2014} settings dir_mods [{dir,mod}]"
+                                                        .into(),
+                                                );
+                                            } else {
                                                 last_action = Some(format!(
-                                                    "no dir mod for this pane \u{2014} configured: {}",
-                                                    args.cfg
-                                                        .dir_mods
-                                                        .iter()
-                                                        .map(|d| d.dir.as_str())
-                                                        .collect::<Vec<_>>()
-                                                        .join(", ")
+                                                    "no dir/project mod for this pane{}",
+                                                    if args.cfg.dir_mods.is_empty() {
+                                                        String::new()
+                                                    } else {
+                                                        format!(
+                                                            " \u{2014} configured: {}",
+                                                            args.cfg
+                                                                .dir_mods
+                                                                .iter()
+                                                                .map(|d| d.dir.as_str())
+                                                                .collect::<Vec<_>>()
+                                                                .join(", ")
+                                                        )
+                                                    }
                                                 ));
                                             }
                                         }
@@ -25611,6 +26371,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     // keep their session flag.
                                     app.stack_default =
                                         args.cfg.stack_default;
+                                    // Project discovery re-runs
+                                    // after reload (refs #582):
+                                    // a .herdr-mods/ created
+                                    // while sitting in the dir
+                                    // appears here.
+                                    *app.project_cache.borrow_mut() = None;
                                     last_action = Some(format!(
                                         "config reloaded (theme {})",
                                         args.cfg.palette.name
@@ -31103,6 +31869,148 @@ mod tests {
         let frame = ratatui::layout::Rect::new(0, 0, 100, 24);
         assert!(chrome_targets(frame, &off, &app, &snap, &layout).is_empty());
         assert!(dir_badge_layout(&off, &app, &snap, &layout, 100).is_some());
+    }
+
+    #[test]
+    fn project_mod_badge_door_menu_and_trust_582() {
+        // Refs #582: subdir inherits the project badge
+        // (lock while untrusted), settings dir_mods wins
+        // the badge but project stays in the menu, denied
+        // is quiet with a revoke row, remote never badges,
+        // trust prompt buttons are the only chrome.
+        let base = std::env::temp_dir().join(format!(
+            "herdr-rtui-project582-main-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let project = base.join("work/app");
+        let rtui = base.join("rtui");
+        for (path, text) in [
+            (
+                project.join(".herdr-mods/wave/mod.json"),
+                r#"{"place":"right","icon":"W","ascii":"wav","label":"Wave"}"#,
+            ),
+            (
+                project.join(".herdr-mods/wave/mod.js"),
+                "export default v_flex([])",
+            ),
+            (
+                project.join(".herdr-mods/alpha/mod.js"),
+                "export default v_flex([])",
+            ),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        let cfg = config::Config {
+            rtui_home: rtui.clone(),
+            ..Default::default()
+        };
+        let layout = LayoutState::from_cfg(&cfg);
+        let mut snap = hc::demo_snapshot("demo");
+        snap.terminals[0].root_cwd =
+            Some(project.join("src").display().to_string());
+        snap.terminals[0].cwd = snap.terminals[0].root_cwd.clone();
+        let mut app = App::default();
+        app.selected = 0;
+        // First by name (alpha) badges, lock marker shown.
+        assert_eq!(
+            badge_door(&cfg, &app, &snap, &layout),
+            Some(BadgeDoor::Project(0))
+        );
+        for width in [60u16, 80, 100] {
+            let (_, _, text, door) =
+                door_layout(&cfg, &app, &snap, &layout, width).unwrap();
+            assert_eq!(door, BadgeDoor::Project(0), "{width}");
+            assert!(text.contains('\u{1f512}'), "{width}: {text}");
+            let frame = ratatui::layout::Rect::new(0, 0, width, 24);
+            let t = chrome_targets(frame, &cfg, &app, &snap, &layout)
+                .into_iter()
+                .find(|t| t.kind == ChromeKind::ProjectMod(0))
+                .unwrap_or_else(|| panic!("{width}: project target"));
+            assert!(t.label.contains("alpha"), "{}", t.label);
+            assert!(t.hint.contains("untrusted"), "{}", t.hint);
+        }
+        let ascii = config::Config {
+            icons: config::IconSet::Ascii,
+            ..cfg.clone()
+        };
+        let (_, _, text, _) =
+            door_layout(&ascii, &app, &snap, &layout, 80).unwrap();
+        assert!(text.ends_with('L'), "ascii lock: {text}");
+        // Menu names both project mods, no revoke yet.
+        let items = menu_items(&cfg, &app, &snap, &layout);
+        let rows: Vec<_> = items
+            .iter()
+            .filter(|(_, _, k, _)| {
+                matches!(
+                    k,
+                    ChromeKind::ProjectMod(_) | ChromeKind::ProjectRevoke(_)
+                )
+            })
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[0].0.contains("alpha") && rows[1].0.contains("Wave"));
+        // Settings dir_mods wins the badge; project rows stay.
+        let mut settings = cfg.clone();
+        settings.dir_mods = vec![config::DirMod {
+            dir: project.display().to_string(),
+            dir_path: std::fs::canonicalize(&project).unwrap(),
+            name: "files".into(),
+            mod_ref: "files".into(),
+            path: Some(std::path::PathBuf::from("/bin/sh")),
+            icon: Some("F".into()),
+            ascii: Some("fil".into()),
+            label: Some("files".into()),
+        }];
+        assert_eq!(
+            badge_door(&settings, &app, &snap, &layout),
+            Some(BadgeDoor::Dir(0))
+        );
+        assert!(menu_items(&settings, &app, &snap, &layout)
+            .iter()
+            .any(|(label, _, k, _)| {
+                label.contains("project mod:")
+                    && matches!(k, ChromeKind::ProjectMod(_))
+            }));
+        // Denied alpha: badge stays (quiet), revoke row appears.
+        let found = project_mods_here(&cfg, &app, &snap);
+        let alpha = &found.mods[0];
+        config::record_project_trust(
+            &rtui,
+            &alpha.project_dir,
+            &alpha.name,
+            alpha.hash.as_deref().unwrap(),
+            false,
+        )
+        .unwrap();
+        *app.project_cache.borrow_mut() = None;
+        assert_eq!(
+            badge_door(&cfg, &app, &snap, &layout),
+            Some(BadgeDoor::Project(0))
+        );
+        assert!(menu_items(&cfg, &app, &snap, &layout).iter().any(
+            |(label, _, k, _)| {
+                label.contains("revoke trust:")
+                    && matches!(k, ChromeKind::ProjectRevoke(0))
+            }
+        ));
+        // Remote pane never badges a local project.
+        snap.terminals[0].machine = Some("box".into());
+        snap.terminals[0].address = "box/t1".into();
+        assert_eq!(badge_door(&cfg, &app, &snap, &layout), None);
+        snap.terminals[0].machine = None;
+        snap.terminals[0].address = "t1".into();
+        // Trust prompt: only allow/deny chrome targets.
+        app.trust_prompt =
+            Some(project_mods_here(&cfg, &app, &snap).mods[1].clone());
+        let frame = ratatui::layout::Rect::new(0, 0, 80, 24);
+        let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+        assert_eq!(targets.len(), 2, "{targets:?}");
+        assert_eq!(targets[0].kind, ChromeKind::TrustAllow);
+        assert_eq!(targets[1].kind, ChromeKind::TrustDeny);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
