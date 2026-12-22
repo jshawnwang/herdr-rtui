@@ -87,7 +87,7 @@ not supported, herdr-app-like
 config, legacy prefix hotkeys, mouse select-and-copy, six layout
 presets, a files + git-diff viewer, an in-app changelog viewer, a
 per-space identity colors (deterministic hue per space,
-`"space_color": "off"` to disable), compact colored status symbols (`◆` = agent pane in the sidebar/stack title list, colour = status — green live/working, amber pulsing blocked, dim idle, red error, ascii `@`; plain shells keep `●` live/working, `!` blocked,
+`"space_color": "off"` to disable), compact colored status symbols (`◆` = agent pane in the sidebar/stack title list, colour = which agent — each agent gets its own hue from an 8-colour palette, stable across restarts, `"agent_colors": {"claude": "violet"}` to override; status is the word + vivid working / dim idle, amber pulsing blocked and red error override the identity colour, ascii `@`; plain shells keep `●` live/working, `!` blocked,
 `○` idle/demo, `✓` done, `×` error, `?` unknown — icon + color
 everywhere, plus the status word where there is room;
 "icons": "ascii"` for fonts without the shapes; one-icon motion
