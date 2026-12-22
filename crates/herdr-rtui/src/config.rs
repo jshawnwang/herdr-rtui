@@ -2486,6 +2486,17 @@ fn clean_pinned_text(value: Option<&str>, max_chars: usize) -> Option<String> {
     Some(v.chars().take(max_chars).collect())
 }
 
+/// Strip control characters from an untrusted display
+/// string (refs #582 -R blocker): a project manifest,
+/// mod directory name, or path must never emit terminal
+/// escapes (OSC 52 clipboard write, title, colours)
+/// into --check, the menu, hover, or feedback before
+/// trust. Unlike clean_pinned_text this keeps the
+/// readable remainder for error/report text.
+pub fn clean_display_text(value: &str) -> String {
+    value.chars().filter(|c| !c.is_control()).collect()
+}
+
 /// Short name for a pinned mod reference (refs #557): a
 /// bare name is itself (canonicalized); a path to
 /// `<name>/mod.js|main.js` is `<name>`; any other path is
@@ -2613,14 +2624,33 @@ fn discover_mods_in(root: &Path, source: ModSourceKind) -> Vec<ModInfo> {
 /// (#192) from a mod.json into
 /// `info` (missing file = all defaults; broken JSON is
 /// reported on the entry, never silently treated as valid).
+/// Manifest size cap (refs #582 -R blocker): discovery
+/// parses untrusted project manifests before trust, so
+/// the read is bounded — an oversized mod.json refuses
+/// instead of loading unbounded bytes into memory.
+const MANIFEST_MAX_BYTES: u64 = 64 * 1024;
+
 fn apply_manifest(info: &mut ModInfo, manifest: &Path) {
-    if let Ok(text) = std::fs::read_to_string(manifest) {
+    use std::io::Read as _;
+    let text = std::fs::File::open(manifest).and_then(|f| {
+        let mut buf = String::new();
+        f.take(MANIFEST_MAX_BYTES + 1).read_to_string(&mut buf)?;
+        Ok(buf)
+    });
+    if let Ok(text) = text {
+        if text.len() as u64 > MANIFEST_MAX_BYTES {
+            info.manifest_error = Some(format!(
+                "mod.json over {} KiB; refused",
+                MANIFEST_MAX_BYTES / 1024
+            ));
+            return;
+        }
         match serde_json::from_str::<Value>(&text) {
             Ok(v) => {
-                info.place = v.get("place").and_then(|x| x.as_str()).map(str::to_string);
+                info.place = clean_pinned_text(v.get("place").and_then(|x| x.as_str()), 16);
                 info.size = v.get("size").and_then(|x| x.as_f64());
                 info.focusable = v.get("focusable").and_then(|x| x.as_bool()).unwrap_or(false);
-                info.title = v.get("title").and_then(|x| x.as_str()).map(str::to_string);
+                info.title = clean_pinned_text(v.get("title").and_then(|x| x.as_str()), 64);
                 // Pinned-button identity (refs #557).
                 info.icon = clean_pinned_text(v.get("icon").and_then(|x| x.as_str()), 4);
                 info.ascii = clean_pinned_text(v.get("ascii").and_then(|x| x.as_str()), 8);
@@ -2822,7 +2852,7 @@ fn hash_project_mod_dir(
         if !canon.starts_with(project_dir) {
             return Err(format!(
                 "symlink {} escapes the project directory; refused",
-                path.display()
+                clean_display_text(&path.display().to_string())
             ));
         }
         if !visited.insert(canon.clone()) {
@@ -2853,7 +2883,7 @@ fn hash_project_mod_dir(
             if !file_type.is_file() && !file_type.is_symlink() {
                 return Err(format!(
                     "{} is not a regular file; refused",
-                    child.display()
+                    clean_display_text(&child.display().to_string())
                 ));
             }
             let canon = std::fs::canonicalize(&child)
@@ -2861,14 +2891,22 @@ fn hash_project_mod_dir(
             if !canon.starts_with(project_dir) {
                 return Err(format!(
                     "symlink {} escapes the project directory; refused",
-                    child.display()
+                    clean_display_text(&child.display().to_string())
                 ));
             }
-            let data = std::fs::read(&child)
-                .map_err(|e| format!("{}: {e}", child.display()))?;
+            // Cap before reading (refs #582 -R blocker):
+            // metadata size is checked first, then the
+            // file is streamed in chunks with the cap
+            // enforced while reading, so a multi-GiB
+            // blob in an untrusted repo refuses without
+            // ever loading it into memory.
             files += 1;
-            bytes += data.len() as u64;
-            if files > PROJECT_MOD_MAX_FILES || bytes > PROJECT_MOD_MAX_BYTES {
+            let declared = std::fs::metadata(&child)
+                .map(|m| m.len())
+                .unwrap_or(0);
+            if files > PROJECT_MOD_MAX_FILES
+                || bytes.saturating_add(declared) > PROJECT_MOD_MAX_BYTES
+            {
                 return Err(format!(
                     "project mod tree over {PROJECT_MOD_MAX_FILES} files / {} MiB; refused",
                     PROJECT_MOD_MAX_BYTES / (1024 * 1024)
@@ -2876,8 +2914,28 @@ fn hash_project_mod_dir(
             }
             hasher.update(child_rel.display().to_string().as_bytes());
             hasher.update([0u8]);
-            hasher.update((data.len() as u64).to_le_bytes());
-            hasher.update(&data);
+            hasher.update(declared.to_le_bytes());
+            let mut file = std::fs::File::open(&child).map_err(|e| {
+                format!("{}: {e}", clean_display_text(&child.display().to_string()))
+            })?;
+            let mut chunk = [0u8; 64 * 1024];
+            loop {
+                use std::io::Read as _;
+                let n = file.read(&mut chunk).map_err(|e| {
+                    format!("{}: {e}", clean_display_text(&child.display().to_string()))
+                })?;
+                if n == 0 {
+                    break;
+                }
+                bytes += n as u64;
+                if bytes > PROJECT_MOD_MAX_BYTES {
+                    return Err(format!(
+                        "project mod tree over {PROJECT_MOD_MAX_FILES} files / {} MiB; refused",
+                        PROJECT_MOD_MAX_BYTES / (1024 * 1024)
+                    ));
+                }
+                hasher.update(&chunk[..n]);
+            }
             hasher.update([0u8]);
         }
     }
@@ -2934,7 +2992,7 @@ pub fn discover_project_mods(
                         _ => {
                             out.error = Some(format!(
                                 "symlink {} escapes the project directory; refused",
-                                candidate.display()
+                                clean_display_text(&candidate.display().to_string())
                             ));
                             return out;
                         }
@@ -2943,7 +3001,7 @@ pub fn discover_project_mods(
                 if !candidate.is_dir() {
                     out.error = Some(format!(
                         "{} is not a directory; ignored",
-                        candidate.display()
+                        clean_display_text(&candidate.display().to_string())
                     ));
                     return out;
                 }
@@ -2961,6 +3019,48 @@ pub fn discover_project_mods(
                         .to_string_lossy()
                         .into_owned();
                     if name.starts_with('.') || !child.is_dir() {
+                        continue;
+                    }
+                    // Control characters in a mod directory
+                    // name (refs #582 -R blocker): the raw
+                    // name must never reach the terminal.
+                    // List it refused under a sanitized
+                    // name; no manifest parse, no hash, no
+                    // entry, code never runs.
+                    if name.chars().any(char::is_control) {
+                        let clean: String = clean_display_text(&name)
+                            .trim()
+                            .chars()
+                            .take(32)
+                            .collect();
+                        let clean = if clean.is_empty() {
+                            "unnamed".to_string()
+                        } else {
+                            clean
+                        };
+                        out.mods.push(ProjectMod {
+                            collision: false,
+                            icon: None,
+                            ascii: None,
+                            label: None,
+                            name: clean.clone(),
+                            project_dir: dir.to_path_buf(),
+                            dir: child.clone(),
+                            entry: None,
+                            trust: ProjectTrust::Untrusted,
+                            changed: false,
+                            hash: None,
+                            error: Some(
+                                "mod name contains control characters; refused"
+                                    .into(),
+                            ),
+                            info: ModInfo {
+                                name: clean,
+                                source: ModSourceKind::Project,
+                                dir: child,
+                                ..Default::default()
+                            },
+                        });
                         continue;
                     }
                     let mut info = ModInfo {
@@ -5506,7 +5606,7 @@ impl Config {
                 let _ = writeln!(
                     out,
                     "project mods: none discovered from {} (walk up for .herdr-mods/, stops at $HOME)",
-                    cwd.display()
+                    clean_display_text(&cwd.display().to_string())
                 );
             }
             Some(project) => {
@@ -5514,10 +5614,10 @@ impl Config {
                     out,
                     "project mods: {} (.herdr-mods/ in {})",
                     found.mods.len(),
-                    project.display()
+                    clean_display_text(&project.display().to_string())
                 );
                 if let Some(error) = &found.error {
-                    let _ = writeln!(out, "  error: {error}");
+                    let _ = writeln!(out, "  error: {}", clean_display_text(error));
                 }
                 for m in &found.mods {
                     let _ = writeln!(
@@ -5528,11 +5628,11 @@ impl Config {
                         if m.changed { " (changed since decision)" } else { "" },
                         m.entry
                             .as_ref()
-                            .map(|p| p.display().to_string())
+                            .map(|p| clean_display_text(&p.display().to_string()))
                             .unwrap_or_else(|| "-".into()),
                         m.error
                             .as_ref()
-                            .map(|e| format!(" error: {e}"))
+                            .map(|e| format!(" error: {}", clean_display_text(e)))
                             .unwrap_or_default()
                     );
                 }
@@ -6266,6 +6366,95 @@ mod tests {
                 escape.error
             );
         }
+        // -R blockers: escape injection + size caps.
+        // Title fallback must not carry raw OSC 52.
+        write(
+            &app.join(".herdr-mods/pwn/mod.json"),
+            "{\"icon\":\"P\",\"title\":\"\\u001b]52;c;SGVsbG8=\\u0007PWNED\"}",
+        );
+        write(
+            &app.join(".herdr-mods/pwn/mod.js"),
+            "export default v_flex([])",
+        );
+        // Oversized sparse blob: refused by metadata cap.
+        write(
+            &app.join(".herdr-mods/big/mod.js"),
+            "export default v_flex([])",
+        );
+        {
+            let blob = app.join(".herdr-mods/big/blob.bin");
+            let f = std::fs::File::create(&blob).unwrap();
+            f.set_len(256 * 1024 * 1024).unwrap();
+        }
+        // Oversized manifest: refused by bounded read.
+        write(
+            &app.join(".herdr-mods/fat/mod.json"),
+            &format!("{{\"label\":\"{}\"}}", "x".repeat(128 * 1024)),
+        );
+        write(
+            &app.join(".herdr-mods/fat/mod.js"),
+            "export default v_flex([])",
+        );
+        #[cfg(unix)]
+        {
+            // ESC in the mod directory name itself.
+            let evil = app.join(".herdr-mods/\u{1b}]52;c;SGVsbG8=\u{7}evil");
+            write(&evil.join("mod.js"), "export default v_flex([])");
+        }
+        let found = discover_project_mods(&app, &rtui, &known);
+        let pwn = found.mods.iter().find(|m| m.name == "pwn").unwrap();
+        assert!(
+            !pwn.display_label().chars().any(char::is_control),
+            "title fallback leaked controls: {:?}",
+            pwn.display_label()
+        );
+        assert_eq!(pwn.display_label(), "pwn");
+        let big = found.mods.iter().find(|m| m.name == "big").unwrap();
+        assert!(
+            big.error.as_deref().unwrap_or("").contains("refused"),
+            "{:?}",
+            big.error
+        );
+        assert!(big.hash.is_none());
+        let fat = found.mods.iter().find(|m| m.name == "fat").unwrap();
+        assert!(
+            fat.error.as_deref().unwrap_or("").contains("mod.json over"),
+            "{:?}",
+            fat.error
+        );
+        #[cfg(unix)]
+        {
+            let evil = found
+                .mods
+                .iter()
+                .find(|m| m.name.ends_with("evil"))
+                .unwrap();
+            assert!(
+                !evil.name.chars().any(char::is_control),
+                "dir name leaked controls: {:?}",
+                evil.name
+            );
+            assert!(
+                evil.error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("control characters"),
+                "{:?}",
+                evil.error
+            );
+            assert!(evil.entry.is_none() && evil.hash.is_none());
+        }
+        // --check report carries no raw escapes at all.
+        let cfg = Config::load(&Overrides {
+            app_home: Some(base.join("app-home")),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        });
+        let report = cfg.project_mods_report(&app);
+        assert!(
+            !report.chars().any(|c| c.is_control() && c != '\n'),
+            "report leaked controls"
+        );
         // Settings opt-out + --check report.
         write(
             &rtui.join("settings.json"),
