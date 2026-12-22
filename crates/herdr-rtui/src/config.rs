@@ -1595,6 +1595,12 @@ pub struct ModInfo {
     /// Manifest `label` (refs #557): pinned-button hover
     /// name; falls back to `title`, then the mod name.
     pub label: Option<String>,
+    /// Manifest `"primary": true` (refs #598): project
+    /// mods only — chooses the badge over first-by-name.
+    /// Boolean true only; any other value is ignored
+    /// (not primary, mod still loads). Parsed as data,
+    /// never executed; installed/bundled mods ignore it.
+    pub primary: bool,
     /// Manifest `overlay:{...}` host-open defaults (#192).
     /// A mod with this opens as an overlay from the picker /
     /// explicit `--mod`, not in the mod strip.
@@ -1758,6 +1764,13 @@ pub struct ProjectMod {
     /// project one is labelled `(project)` everywhere and
     /// gets a distinct dock identity, never shadowing it.
     pub collision: bool,
+    /// Manifest `"primary": true` (refs #598): this mod
+    /// claims the badge ahead of name order. Kept even
+    /// when refused later (symlink escape, caps) or
+    /// trust-denied, so the badge stays honest on it
+    /// instead of silently falling through. A broken
+    /// manifest cannot claim it (`primary` unreadable).
+    pub primary: bool,
     pub trust: ProjectTrust,
     /// A decision exists for this dir+mod but the content
     /// hash changed since: prompt again, naming the change.
@@ -2713,6 +2726,12 @@ fn apply_manifest(info: &mut ModInfo, manifest: &Path) {
                 info.icon = clean_pinned_text(v.get("icon").and_then(|x| x.as_str()), 4);
                 info.ascii = clean_pinned_text(v.get("ascii").and_then(|x| x.as_str()), 8);
                 info.label = clean_pinned_text(v.get("label").and_then(|x| x.as_str()), 32);
+                // Project-mod badge choice (refs #598):
+                // boolean true only. "yes"/1/false are
+                // ignored, not a manifest error — a typo
+                // must not refuse the whole mod.
+                info.primary =
+                    v.get("primary").and_then(|x| x.as_bool()) == Some(true);
                 // #192: overlay defaults are parsed and
                 // reported, never silently ignored; a bad
                 // overlay object is a manifest error.
@@ -3116,6 +3135,7 @@ pub fn discover_project_mods(
                         };
                         out.mods.push(ProjectMod {
                             collision: false,
+                            primary: false,
                             icon: None,
                             ascii: None,
                             label: None,
@@ -3185,6 +3205,7 @@ pub fn discover_project_mods(
                         (None, _) => (ProjectTrust::Untrusted, false),
                     };
                     out.mods.push(ProjectMod {
+                        primary: info.primary,
                         collision: known_names
                             .iter()
                             .any(|known| mod_name_is(known, &name)),
@@ -3205,9 +3226,15 @@ pub fn discover_project_mods(
                         info,
                     });
                 }
-                // First by name wins the badge: deterministic,
-                // never reorders under the user.
-                out.mods.sort_by(|a, b| a.name.cmp(&b.name));
+                // Badge order (refs #582/#598): primaries
+                // first, name order inside each group, so
+                // mods[0] is the badge and the menu follows
+                // the same order. No primary = first by
+                // name, as before. Deterministic, never
+                // reorders under the user.
+                out.mods.sort_by(|a, b| {
+                    b.primary.cmp(&a.primary).then(a.name.cmp(&b.name))
+                });
                 return out;
             }
             Err(_) => {
@@ -5729,12 +5756,30 @@ impl Config {
                 if let Some(error) = &found.error {
                     let _ = writeln!(out, "  error: {}", clean_display_text(error));
                 }
+                // Multiple primaries (refs #598): name the
+                // conflict and the deterministic winner
+                // instead of silently picking one.
+                let primaries: Vec<&str> = found
+                    .mods
+                    .iter()
+                    .filter(|m| m.primary)
+                    .map(|m| m.name.as_str())
+                    .collect();
+                if primaries.len() > 1 {
+                    let _ = writeln!(
+                        out,
+                        "  primary conflict: {} all declare \"primary\": true; {} wins the badge (first by name among primaries)",
+                        primaries.join(", "),
+                        primaries[0]
+                    );
+                }
                 for m in &found.mods {
                     let _ = writeln!(
                         out,
-                        "  {} trust={}{} entry={}{}",
+                        "  {} trust={}{}{} entry={}{}",
                         m.display_label(),
                         m.trust.label(),
+                        if m.primary { " primary" } else { "" },
                         if m.changed { " (changed since decision)" } else { "" },
                         m.entry
                             .as_ref()
@@ -6649,6 +6694,115 @@ mod tests {
         let report = cfg.project_mods_report(&app.join("src"));
         assert!(report.contains("project mods:"), "{report}");
         assert!(report.contains("trust=untrusted"), "{report}");
+    }
+
+    #[test]
+    fn project_mod_primary_flag_598() {
+        // Refs #598: "primary": true wins the badge over
+        // name order; no primary = first by name; several
+        // primaries = first by name among them + --check
+        // names the conflict; non-boolean primary is
+        // ignored (mod still loads); a refused/denied
+        // primary keeps the badge (no fall-through); a
+        // broken manifest cannot claim primary.
+        let base = tmp("project598");
+        let rtui = base.join("rtui");
+        let app = base.join("work/app");
+        let write_mod = |name: &str, manifest: Option<&str>| {
+            if let Some(m) = manifest {
+                write(&app.join(format!(".herdr-mods/{name}/mod.json")), m);
+            }
+            write(
+                &app.join(format!(".herdr-mods/{name}/mod.js")),
+                "export default v_flex([])",
+            );
+        };
+        write_mod("alpha", Some(r#"{"place":"right"}"#));
+        write_mod("wave", Some(r#"{"place":"right","primary":true}"#));
+        write_mod("zeta", Some(r#"{"primary":"yes"}"#));
+        let names = |found: &ProjectDiscovery| -> Vec<String> {
+            found.mods.iter().map(|m| m.name.clone()).collect()
+        };
+        // Primary beats name; "yes" ignored, zeta loads.
+        let found = discover_project_mods(&app, &rtui, &[]);
+        assert_eq!(names(&found), ["wave", "alpha", "zeta"]);
+        assert!(found.mods[0].primary && found.mods[0].error.is_none());
+        assert!(!found.mods[2].primary && found.mods[2].error.is_none());
+        // Denied primary stays first (badge quiet, no
+        // fall-through to alpha).
+        let project = found.project_dir.clone().unwrap();
+        let hash = found.mods[0].hash.clone().unwrap();
+        record_project_trust(&rtui, &project, "wave", &hash, false)
+            .unwrap();
+        let found = discover_project_mods(&app, &rtui, &[]);
+        assert_eq!(names(&found)[0], "wave");
+        assert_eq!(found.mods[0].trust, ProjectTrust::Denied);
+        revoke_project_trust(&rtui, &project, "wave").unwrap();
+        // Multiple primaries: first by name among them,
+        // --check names the conflict + winner.
+        write_mod("beta", Some(r#"{"primary":true}"#));
+        let found = discover_project_mods(&app, &rtui, &[]);
+        assert_eq!(names(&found), ["beta", "wave", "alpha", "zeta"]);
+        let cfg = Config::load(&Overrides {
+            app_home: Some(base.join("app-home")),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        });
+        let report = cfg.project_mods_report(&app);
+        assert!(
+            report.contains(
+                "primary conflict: beta, wave all declare"
+            ) && report.contains("beta wins the badge"),
+            "{report}"
+        );
+        assert!(report.contains("beta trust=untrusted primary"), "{report}");
+        // Refused primary (symlink escape after a readable
+        // manifest) keeps the badge slot with its error.
+        #[cfg(unix)]
+        {
+            write_mod("aaa-escape", Some(r#"{"primary":true}"#));
+            let outside = base.join("outside.js");
+            write(&outside, "export default v_flex([])");
+            let entry = app.join(".herdr-mods/aaa-escape/mod.js");
+            std::fs::remove_file(&entry).unwrap();
+            std::os::unix::fs::symlink(&outside, &entry).unwrap();
+            let found = discover_project_mods(&app, &rtui, &[]);
+            assert_eq!(names(&found)[0], "aaa-escape");
+            assert!(found.mods[0].primary);
+            assert!(
+                found.mods[0]
+                    .error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("escapes the project"),
+                "{:?}",
+                found.mods[0].error
+            );
+        }
+        // Broken manifest: primary unreadable, cannot
+        // claim the badge; --check says the error plainly.
+        write_mod("aaa-broken", Some("{nope"));
+        let found = discover_project_mods(&app, &rtui, &[]);
+        let broken =
+            found.mods.iter().find(|m| m.name == "aaa-broken").unwrap();
+        assert!(!broken.primary);
+        assert!(
+            broken.error.as_deref().unwrap_or("").contains("mod.json"),
+            "{:?}",
+            broken.error
+        );
+        assert_ne!(names(&found)[0], "aaa-broken");
+        // No primary anywhere: first by name, unchanged.
+        let plain = base.join("plain/app");
+        for name in ["wave", "alpha"] {
+            write(
+                &plain.join(format!(".herdr-mods/{name}/mod.js")),
+                "export default v_flex([])",
+            );
+        }
+        let found = discover_project_mods(&plain, &rtui, &[]);
+        assert_eq!(names(&found), ["alpha", "wave"]);
+        assert!(found.mods.iter().all(|m| !m.primary));
     }
 
     #[test]

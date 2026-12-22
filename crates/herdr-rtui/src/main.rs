@@ -217,9 +217,12 @@ MODS:
                     mod.json+mod.js badges when the focused
                     local pane cd's into the project/subdir
                     (nearest .herdr-mods/ wins, walk stops at
-                    $HOME) — badge only, no code runs on cd/
-                    badge/hover/--check; first click or
-                    prefix+d asks trust (mods are not
+                    $HOME; "primary": true in mod.json
+                    chooses the badge, else first by name,
+                    refs #598) — badge only, no code runs
+                    on cd/badge/hover/--check; first
+                    click or prefix+d asks trust (mods
+                    are not
                     sandboxed), allow remembers project dir +
                     content hash in the rtui home, any file
                     change asks again, deny is remembered and
@@ -710,6 +713,9 @@ impl Args {
             icon: v.get("icon").and_then(|x| x.as_str()).map(str::to_string),
             ascii: v.get("ascii").and_then(|x| x.as_str()).map(str::to_string),
             label: v.get("label").and_then(|x| x.as_str()).map(str::to_string),
+            // Explicit overlay mod, not a project mod:
+            // "primary" (#598) does not apply here.
+            primary: false,
             overlay: Some(overlay),
             manifest_error: None,
         })
@@ -12234,9 +12240,12 @@ fn project_mods_refresh(
 /// #582): a settings `dir_mods` match wins over project
 /// mods (user-declared beats repo-declared; project mods
 /// stay named in the ≡ menu). With no settings match,
-/// the first project mod by name badges, unless it is
-/// already the shown dock. A discovery-level refusal
-/// badges as a warning door so it is never silent.
+/// mods[0] badges — discovery orders primaries first
+/// (refs #598), then by name — unless it is already the
+/// shown dock. A refused/denied primary is still
+/// mods[0]: honest badge, no fall-through. A
+/// discovery-level refusal badges as a warning door so
+/// it is never silent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BadgeDoor {
     Dir(usize),
@@ -32239,6 +32248,124 @@ mod tests {
         assert_eq!(targets.len(), 2, "{targets:?}");
         assert_eq!(targets[0].kind, ChromeKind::TrustAllow);
         assert_eq!(targets[1].kind, ChromeKind::TrustDeny);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn project_mod_primary_badge_door_598() {
+        // Refs #598: the primary mod badges over name
+        // order at 60/80/100 + ascii, menu follows the
+        // same order, settings dir_mods still wins, and
+        // a denied primary keeps the door (no
+        // fall-through to alpha).
+        let base = std::env::temp_dir().join(format!(
+            "herdr-rtui-project598-main-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let project = base.join("work/app");
+        let rtui = base.join("rtui");
+        for (path, text) in [
+            (
+                project.join(".herdr-mods/wave/mod.json"),
+                r#"{"place":"right","icon":"W","ascii":"wav","label":"Wave","primary":true}"#,
+            ),
+            (
+                project.join(".herdr-mods/wave/mod.js"),
+                "export default v_flex([])",
+            ),
+            (
+                project.join(".herdr-mods/alpha/mod.json"),
+                r#"{"place":"right","icon":"A","ascii":"alp","label":"Alpha"}"#,
+            ),
+            (
+                project.join(".herdr-mods/alpha/mod.js"),
+                "export default v_flex([])",
+            ),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let cfg = config::Config {
+            rtui_home: rtui.clone(),
+            ..Default::default()
+        };
+        let layout = LayoutState::from_cfg(&cfg);
+        let mut snap = hc::demo_snapshot("demo");
+        snap.terminals[0].root_cwd =
+            Some(project.display().to_string());
+        snap.terminals[0].cwd = snap.terminals[0].root_cwd.clone();
+        let mut app = App::default();
+        app.selected = 0;
+        for width in [60u16, 80, 100] {
+            let (_, _, text, door) =
+                door_layout(&cfg, &app, &snap, &layout, width).unwrap();
+            assert_eq!(door, BadgeDoor::Project(0), "{width}");
+            assert!(text.starts_with('W'), "{width}: {text}");
+            let frame = ratatui::layout::Rect::new(0, 0, width, 24);
+            let t = chrome_targets(frame, &cfg, &app, &snap, &layout)
+                .into_iter()
+                .find(|t| t.kind == ChromeKind::ProjectMod(0))
+                .unwrap_or_else(|| panic!("{width}: primary target"));
+            assert!(t.label.contains("Wave"), "{width}: {}", t.label);
+        }
+        let ascii = config::Config {
+            icons: config::IconSet::Ascii,
+            ..cfg.clone()
+        };
+        let (_, _, text, _) =
+            door_layout(&ascii, &app, &snap, &layout, 80).unwrap();
+        assert_eq!(text, "wavL", "ascii primary badge");
+        // Menu order follows badge order: wave, then alpha.
+        let rows: Vec<String> = menu_items(&cfg, &app, &snap, &layout)
+            .into_iter()
+            .filter(|(_, _, k, _)| {
+                matches!(k, ChromeKind::ProjectMod(_))
+            })
+            .map(|(label, _, _, _)| label)
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[0].contains("Wave") && rows[1].contains("Alpha"),
+                "{rows:?}");
+        // Settings dir_mods still wins the badge.
+        let mut settings = cfg.clone();
+        settings.dir_mods = vec![config::DirMod {
+            dir: project.display().to_string(),
+            dir_path: std::fs::canonicalize(&project).unwrap(),
+            name: "files".into(),
+            mod_ref: "files".into(),
+            path: Some(std::path::PathBuf::from("/bin/sh")),
+            icon: Some("F".into()),
+            ascii: Some("fil".into()),
+            label: Some("files".into()),
+        }];
+        assert_eq!(
+            badge_door(&settings, &app, &snap, &layout),
+            Some(BadgeDoor::Dir(0))
+        );
+        // Denied primary keeps the door; alpha never badges.
+        let found = project_mods_here(&cfg, &app, &snap);
+        let wave = &found.mods[0];
+        assert_eq!(wave.name, "wave");
+        config::record_project_trust(
+            &rtui,
+            &wave.project_dir,
+            &wave.name,
+            wave.hash.as_deref().unwrap(),
+            false,
+        )
+        .unwrap();
+        *app.project_cache.borrow_mut() = None;
+        assert_eq!(
+            badge_door(&cfg, &app, &snap, &layout),
+            Some(BadgeDoor::Project(0))
+        );
+        let found = project_mods_here(&cfg, &app, &snap);
+        assert_eq!(found.mods[0].name, "wave");
+        assert_eq!(
+            found.mods[0].trust,
+            config::ProjectTrust::Denied
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
