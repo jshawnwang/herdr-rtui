@@ -11,6 +11,7 @@ This guide is for humans. Agents: run `herdr-rtui --skill`, or read
 
 ## Contents
 
+- [Our own features beside upstream's](#our-own-features-beside-upstreams)
 - [Install](#install)
 - [First run: demo vs real hc](#first-run-demo-vs-real-hc)
 - [Using the TUI](#using-the-tui)
@@ -59,6 +60,32 @@ Current release: **v0.2.11** (`herdr-rtui --version`). 38 mods ship in
 `mods/` (37 runnable + the converter fixture); each is
 snapshotted in CI, previewed in the gallery, and labelled
 for herdr-app support there and in `mods/README.md`.
+
+## Our own features beside upstream's
+
+herdr-app is our upstream and compatibility is the goal, so shared
+things are labelled shared — not claimed as ours. The rtui column is
+what this terminal client adds; each row points at the guide section
+that documents it. We do not run the herdr-app GUI, so upstream GUI
+behaviour is **UNVERIFIED** unless a source in this repo says
+otherwise (`docs/compat-test-report.md`, this guide); never read
+"no equivalent in in-repo upstream docs" as "upstream can't". The
+same table lives in `README.md` / `README.zh-TW.md` and in
+`herdr-rtui --skill` (`skills/herdr-rtui/SKILL.md`); keep all three
+in sync when a feature ships or changes (refs #595).
+
+| Feature | upstream (herdr-app / hc) | rtui (ours) |
+|---|---|---|
+| Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format; font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (settings table below), ASCII icon/motion escape hatches (`"icons": "ascii"`, `"motion": false`) — [Configuration](#configuration) |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` — [Mods](#mods), [herdr-app compat](#herdr-app-compat) |
+| Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour (#525/#526/#457/#592); no equivalent in in-repo upstream docs (GUI UNVERIFIED) — [Using the TUI](#using-the-tui), [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
+| Layout | layout presets + switch | tab = pin + layout, space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks (#497/#553/#556) — [Using the TUI](#using-the-tui), [Layouts](#layouts) |
+| Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) — [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
+| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) — [Mods](#mods) |
+| Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472) |
+| Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
+| Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
+| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 38 bundled mods (37 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
 
