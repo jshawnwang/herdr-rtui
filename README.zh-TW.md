@@ -83,7 +83,7 @@ approximated / not supported
 的 `convert-mod` 工具、herdr-app 風格設定、舊版 prefix 熱鍵、
 滑鼠選取複製、六種版面預設、檔案 + git diff 檢視器、應用內
 changelog 檢視器、每個 space 的識別色（依名稱決定、固定不變，
-`"space_color": "off"` 可關閉）、精簡的彩色狀態符號（側邊欄/stack 標題列 `◆` = agent pane，顏色 = 哪個 agent——每個 agent 從 8 色 palette 分到自己的色相、重啟不變，`"agent_colors": {"claude": "violet"}` 可覆寫；狀態看文字 + working 鮮明 / idle 暗，琥珀脈動 blocked 與紅 error 覆蓋識別色，ascii `@`；plain shell 保留 `●` live/working、`!` blocked、
+`"space_color": "off"` 可關閉）、精簡的彩色狀態符號（側邊欄/stack 標題列 `◆` = agent pane，顏色 = 哪個 agent——每個 agent 從 8 色 palette 分到自己的色相、重啟不變（已知 helper 在 agent-made worktree 內則用 master 色相的暗版；provenance 不明或沒有 master 時保留自己的顏色），`"agent_colors": {"claude": "violet"}` 可覆寫；狀態看文字 + working 鮮明 / idle 暗，琥珀脈動 blocked 與紅 error 覆蓋識別色，ascii `@`；plain shell 保留 `●` live/working、`!` blocked、
 `○` idle/demo、`✓` done、`×` error、`?` unknown——到處都是
 icon + color，有空間時再加上狀態文字；字型缺字形時可用
 "icons": "ascii"`；同一格的一圖示動態——working 旋轉、blocked
