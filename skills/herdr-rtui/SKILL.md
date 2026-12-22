@@ -414,7 +414,7 @@ rtui; see `docs/compat-test-report.md`.
   `[ask · origin·id · space/group · human] …` to space master or
   `@agent`, toast names both panes, unknown `@` sends nothing,
   file path refs only; `:` free. Sidebar/stack title `◆` = agent
-  pane, ascii `@`, colour = which agent (`agent_colors`, #592),
+  pane, ascii `@`, colour = which agent (`agent_colors`, #592); reach `◎` reading/`◉` co-working target in actor colour (hc reach_events, ascii o/*),
   folded `◆n`.
 - `/commands` agent-action picker: Agent handover first, rtui
   split/name/help, Up/Down wrap, Tab complete, Enter/click run,
