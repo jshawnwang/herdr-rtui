@@ -1,9 +1,15 @@
 package io.github.jshawnwang.herdrrtui
 
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
@@ -22,8 +28,10 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import com.termux.terminal.TerminalOutput
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
@@ -66,6 +74,12 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
     @Volatile private var hcStatus: String = "hc: starting…"
 
     private lateinit var terminalView: TerminalView
+    private lateinit var progressBar: ProgressBar
+    // Ghostty terminal callbacks (refs #575): shell pid + cwd per
+    // session, kept for status/debug; notification ids increase.
+    private val sessionPids = mutableMapOf<TerminalSession, Int>()
+    private val sessionCwds = mutableMapOf<TerminalSession, String?>()
+    private var nextNotificationId = 5750
     private lateinit var statusChip: TextView
     private lateinit var headerRow: LinearLayout
     private lateinit var sessionRow: LinearLayout
@@ -118,6 +132,9 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         rtuiSession = newRtuiSession()
         shellSession = newSession()
         selectTab(1) // herdr-rtui first; Inbox is a labelled placeholder.
+        // No notification permission prompt at launch: it is asked
+        // on demand when the first desktop notification arrives
+        // (see onDesktopNotification).
     }
 
     override fun onDestroy() {
@@ -543,7 +560,12 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         "About / licences\n" +
             "Android layer for herdr-rtui: same binary, config and mods; " +
             "this app is only the phone-shaped frame.\n" +
-            "Terminal emulator/view: Termux libraries, Apache-2.0.\n" +
+            "Terminal emulator/view: Ghostty terminal part " +
+            "(terminal-emulator + terminal-view AARs vendored pinned " +
+            "from jshawnwang/termux-app-ghostty@787b2498, " +
+            "libghostty-vt + Vulkan renderer), Apache-2.0 libraries, " +
+            "Ghostty MIT. No Termux app/bootstrap/pkg code. " +
+            "See android/README.md.\n" +
             "BusyBox (basic utilities, ash shell): GPL-2.0-only, separate " +
             "binary, never linked into herdr-rtui. Corresponding source: " +
             "the pinned upstream tarball plus android/busybox/ config and " +
@@ -556,6 +578,19 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         // No session tab layer: rtui owns tabs/panes, Shell is bottom nav.
+
+        // OSC progress reports (refs #575): thin bar above the
+        // surface, hidden until a program reports progress.
+        progressBar = ProgressBar(
+            this, null, android.R.attr.progressBarStyleHorizontal
+        ).apply {
+            max = 100
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(3)
+            )
+        }
+        column.addView(progressBar)
 
         terminalView = TerminalView(this, null).apply {
             setTerminalViewClient(this@MainActivity)
@@ -769,6 +804,11 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
 
     override fun shouldBackButtonBeMappedToEscape(): Boolean = false
     override fun shouldEnforceCharBasedInput(): Boolean = true
+    // Fork default (enable-ime-input=true): advertise a normal text
+    // editor so keyboards keep IME composition + candidates, which
+    // zh-TW input needs. Takes precedence over char-based input in
+    // TerminalView.onCreateInputConnection. Device UNVERIFIED.
+    override fun shouldUseImeInput(): Boolean = true
     override fun shouldUseCtrlSpaceWorkaround(): Boolean = false
     override fun isTerminalViewSelected(): Boolean = true
     override fun copyModeChanged(copyMode: Boolean) {}
@@ -804,6 +844,157 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
 
     override fun onTitleChanged(changedSession: TerminalSession) {
         runOnUiThread { updateStatus() }
+    }
+
+    // ---- Ghostty terminal callbacks (refs #575) -------------------------
+    // Semantics follow the fork's app client; only the terminal part
+    // is taken, so these land on this layer's own UI/clipboard.
+
+    override fun onWorkingDirectoryChanged(
+        session: TerminalSession, workingDirectory: String?
+    ) {
+        // Also consumed lazily via TerminalSession.getCwd() in the
+        // fork; kept here for status/debug, not shown as truth.
+        sessionCwds[session] = workingDirectory
+        Log.d("herdr-rtui", "cwd: $workingDirectory")
+    }
+
+    override fun onMouseShapeChanged(session: TerminalSession, shape: Int) {
+        runOnUiThread {
+            if (sessions.getOrNull(currentSession) == session) {
+                terminalView.setMouseShape(shape)
+            }
+        }
+    }
+
+    override fun onDesktopNotification(
+        session: TerminalSession, title: String?, body: String?
+    ) {
+        val cleanTitle = title?.trim()?.take(200).orEmpty()
+            .ifEmpty { "herdr-rtui" }
+        val cleanBody = body?.trim()?.take(500).orEmpty()
+        if (cleanBody.isEmpty()) return
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            // On-demand: ask only when a program actually notifies.
+            // This one is log-only; later ones post if granted.
+            // Denial never blocks the terminal.
+            Log.i("herdr-rtui", "notification (no permission): $cleanTitle: $cleanBody")
+            runOnUiThread {
+                requestPermissions(
+                    arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 575
+                )
+            }
+            return
+        }
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE)
+            as NotificationManager
+        manager.createNotificationChannel(
+            NotificationChannel(
+                "terminal", "Terminal", NotificationManager.IMPORTANCE_DEFAULT
+            )
+        )
+        val intent = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = Notification.Builder(this, "terminal")
+            .setSmallIcon(android.R.drawable.stat_notify_chat)
+            .setContentTitle(cleanTitle)
+            .setContentText(cleanBody)
+            .setStyle(Notification.BigTextStyle().bigText(cleanBody))
+            .setContentIntent(intent)
+            .setAutoCancel(true)
+            .build()
+        manager.notify(nextNotificationId++, notification)
+    }
+
+    override fun onProgressReport(
+        session: TerminalSession, state: Int, progress: Int
+    ) {
+        // OSC progress: 0=clear, 1=set, 2=error, 3=indeterminate.
+        runOnUiThread {
+            if (sessions.getOrNull(currentSession) != session) return@runOnUiThread
+            when (state) {
+                0 -> progressBar.visibility = View.GONE
+                3 -> {
+                    progressBar.isIndeterminate = true
+                    progressBar.visibility = View.VISIBLE
+                }
+                else -> {
+                    progressBar.isIndeterminate = progress < 0
+                    if (progress >= 0) {
+                        progressBar.progress = progress.coerceIn(0, 100)
+                    }
+                    progressBar.visibility = View.VISIBLE
+                }
+            }
+            progressBar.contentDescription =
+                "terminal progress state $state value $progress"
+        }
+    }
+
+    override fun onOscClipboard(
+        session: TerminalSession, location: Int,
+        mimeTypes: Array<String>?, data: Array<ByteArray>?, clear: Boolean
+    ): Int {
+        // Text only in this layer; other MIME types are honestly
+        // UNSUPPORTED, never fake-stored. Return codes are
+        // TerminalOutput.OSC_CLIPBOARD_RESULT_* from the fork.
+        if (sessions.getOrNull(currentSession) != session) {
+            return TerminalOutput.OSC_CLIPBOARD_RESULT_DENIED
+        }
+        if (location != 0) return TerminalOutput.OSC_CLIPBOARD_RESULT_UNSUPPORTED
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE)
+            as ClipboardManager
+        if (clear) {
+            clipboard.clearPrimaryClip()
+            return TerminalOutput.OSC_CLIPBOARD_RESULT_SUCCESS
+        }
+        if (mimeTypes == null || data == null || mimeTypes.size != data.size) {
+            return TerminalOutput.OSC_CLIPBOARD_RESULT_INVALID_DATA
+        }
+        var text: String? = null
+        for (i in mimeTypes.indices) {
+            val mime = mimeTypes[i].lowercase().substringBefore(';').trim()
+            if (data[i].size > 64 * 1024 * 1024) {
+                return TerminalOutput.OSC_CLIPBOARD_RESULT_INVALID_DATA
+            }
+            if (mime == "text/plain" || mime.startsWith("text/")) {
+                val decoded = runCatching {
+                    String(data[i], Charsets.UTF_8)
+                }.getOrNull() ?: return TerminalOutput.OSC_CLIPBOARD_RESULT_INVALID_DATA
+                if (text == null) text = decoded
+            } else {
+                return TerminalOutput.OSC_CLIPBOARD_RESULT_UNSUPPORTED
+            }
+        }
+        val value = text ?: return TerminalOutput.OSC_CLIPBOARD_RESULT_UNSUPPORTED
+        clipboard.setPrimaryClip(ClipData.newPlainText("herdr-rtui", value))
+        return TerminalOutput.OSC_CLIPBOARD_RESULT_SUCCESS
+    }
+
+    override fun onOscClipboardRead(
+        session: TerminalSession, location: Int, mimeType: String?
+    ): ByteArray? {
+        // Write-only OSC clipboard (refs #575): a program running in
+        // the terminal must not silently read the user's clipboard.
+        // There is no consent prompt in this layer yet, so reads are
+        // denied (null = unavailable, per fork semantics) until a
+        // consent flow exists. Writes stay text-only, current
+        // session only (onOscClipboard above). User-initiated paste
+        // (onPasteTextFromClipboard) is unaffected.
+        Log.i("herdr-rtui", "OSC clipboard read denied (write-only)")
+        return null
+    }
+
+    override fun setTerminalShellPid(session: TerminalSession, pid: Int) {
+        sessionPids[session] = pid
+        Log.d("herdr-rtui", "shell pid: $pid")
     }
 
     override fun onSessionFinished(finishedSession: TerminalSession) {
