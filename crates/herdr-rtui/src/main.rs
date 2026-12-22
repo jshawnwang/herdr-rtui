@@ -1475,6 +1475,7 @@ fn process_cmdline(pid: u64) -> Vec<String> {
 /// any descendant behind a wrapper (shell/script/node/
 /// python/…). Breadth-first, depth- and count-capped.
 /// Plain shell and unknown children find nothing.
+#[cfg(test)]
 fn agent_in_subtree(
     table: &std::collections::HashMap<u64, ProcInfo>,
     roots: &[u64],
@@ -10989,6 +10990,7 @@ fn motion_active(snap: &hc::Snapshot, cfg: &config::Config) -> bool {
 
 /// Event-loop wake for the next motion frame, only
 /// while motion is active (pause when nothing active).
+#[cfg(test)]
 fn motion_wake(snap: &hc::Snapshot, cfg: &config::Config) -> Option<Duration> {
     motion_active(snap, cfg).then_some(MOTION_FRAME)
 }
@@ -28431,7 +28433,7 @@ report_issue_effects(&args, &snap),
                                             ));
                                         }
                                     }
-                                    "refresh" => refresh_all!(),
+                                    "refresh" => { refresh_all!(); }
                                     "report_issue" => {
                                         last_action = execute_effects(
 &mut terminal,
@@ -28681,7 +28683,7 @@ report_issue_effects(&args, &snap),
                                             "close" => {
                                                 close_mod!("closed");
                                             }
-                                            "refresh" => refresh_all!(),
+                                            "refresh" => { refresh_all!(); }
                                             // Host-owned like
                                             // refresh/quit, so
                                             // the default mod's

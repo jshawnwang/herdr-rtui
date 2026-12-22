@@ -1036,7 +1036,7 @@ mod tests {
             .clone()
             .expect("Close button action");
         assert!(stack.watcher_mut(&id).unwrap().click(&action));
-        let effects = stack.poll(&HerdrData::default());
+        let (effects, _) = stack.poll(Some(&HerdrData::default()), true);
         assert_eq!(
             effects,
             vec![(id.clone(), ratatui_shell::HostEffect::CloseSelf)]
