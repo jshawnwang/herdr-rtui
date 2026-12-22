@@ -133,7 +133,9 @@ from the tiny `example-button` / `example-toggle` /
 `example-progress` / `example-input`), each snapshotted in CI, previewed in the
 gallery, and labelled there and in `mods/README.md` for
 herdr-app support (yes = code-compatible, GUI unverified;
-partial = herdr-cm only; no = rtui-only). The `causal-graph` mod is a read-only causal stepper for `causal-graph/v1` JSON with Mermaid flowchart export (copyable text) and subset import from workdir `.mmd` files. Mod text fields
+partial = herdr-cm only; no = rtui-only). The `causal-graph` mod is a read-only causal stepper for `causal-graph/v1` JSON with Mermaid flowchart export (copyable text) and subset import from workdir `.mmd` files (try it: copy
+`mods/causal-graph/example.mmd` to `causal-graph.mmd` in a
+terminal's workdir). Mod text fields
 are real: `InputState`/`Input` (single-line) and
 `TextareaState`/`Textarea` (multiline, Enter = newline,
 Ctrl+Enter submits) type with explicit focus
