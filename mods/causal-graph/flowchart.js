@@ -275,6 +275,19 @@ export function flowchartSvg(g, selectedRef, sourceLabel) {
     const sel = n.id === selectedRef;
     const sw = sel ? 3.5 : 2;
     const diamond = isDiamond(n);
+    if (sel) {
+      // Selected ring outside the node (refs #573):
+      // unmistakable next to status-colour borders.
+      if (diamond) {
+        out.push(`<polygon points="${p.cx},${p.y - 7} ${p.x + p.w + 7},${p.y + p.h / 2} ` +
+          `${p.cx},${p.y + p.h + 7} ${p.x - 7},${p.y + p.h / 2}" fill="none" ` +
+          `stroke="${INK}" stroke-width="2"/>`);
+      } else {
+        out.push(`<rect x="${p.x - 6}" y="${p.y - 6}" width="${p.w + 12}" ` +
+          `height="${p.h + 12}" rx="12" fill="none" stroke="${INK}" ` +
+          `stroke-width="2"/>`);
+      }
+    }
     if (diamond) {
       out.push(`<polygon points="${p.cx},${p.y} ${p.x + p.w},${p.y + p.h / 2} ` +
         `${p.cx},${p.y + p.h} ${p.x},${p.y + p.h / 2}" fill="${st.fill}" ` +
@@ -321,5 +334,15 @@ export function flowchartSvg(g, selectedRef, sourceLabel) {
   out.push("<!--hr-font-fallback-->", ...strokeLayer,
     "<!--/hr-font-fallback-->");
   out.push("</svg>");
-  return { svg: out.join("\n"), width, height, fallback, title: esc(title) };
+  // Click regions (refs #573): normalized node rects over
+  // the SVG content; host maps them through the
+  // letterbox. Diamond hit area is its bounding box.
+  const regions = nodes.map((n) => {
+    const p = pos.get(n.id);
+    return { id: n.id, x: p.x / width, y: p.y / height,
+      w: p.w / width, h: p.h / height,
+      active: n.id === selectedRef };
+  });
+  return { svg: out.join("\n"), width, height, fallback,
+    title: esc(title), regions };
 }

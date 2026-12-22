@@ -22544,8 +22544,35 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     Color::Rgb(r, g, b) => (r, g, b),
                     _ => (200, 200, 200),
                     };
-                    let frame =
-                        mod_gfx.prepare(&trees, cell_px, tint, args.cfg.mod_graphics, canvas_kitty);
+                    // Hovered/pressed image click region
+                    // (refs #573): overlay wins over dock;
+                    // pressed/flash cell wins over hover.
+                    let pressed_cell = app
+                        .pressed_button
+                        .as_ref()
+                        .map(|(c, _)| *c)
+                        .or_else(|| {
+                            app.pressed_flash
+                                .filter(|(_, until)| {
+                                    *until > std::time::Instant::now()
+                                })
+                                .map(|(c, _)| c)
+                        });
+                    let region_state = overlays.region_state().or_else(|| {
+                        mod_graphics::RegionState::at(
+                            &hitboxes,
+                            app.pointer,
+                            pressed_cell,
+                        )
+                    });
+                    let frame = mod_gfx.prepare(
+                        &trees,
+                        cell_px,
+                        tint,
+                        args.cfg.mod_graphics,
+                        canvas_kitty,
+                        region_state,
+                    );
                     pending_uploads.extend(&frame.uploads);
                     frame
                 } else {
@@ -28571,6 +28598,8 @@ report_issue_effects(&args, &snap),
                             persist_kept!();
                         }
                         MouseEventKind::Down(MouseButton::Left) => {
+                            app.pointer =
+                                Some((mouse.column, mouse.row));
                             // Pressed feedback (refs #571):
                             // a mod button under the press
                             // paints reversed while held.
@@ -28876,6 +28905,11 @@ report_issue_effects(&args, &snap),
                             selection = None;
                         }
                         MouseEventKind::Drag(MouseButton::Left) => {
+                            // Pointer follows the drag so
+                            // region hover outline (refs
+                            // #573) leaves with it.
+                            app.pointer =
+                                Some((mouse.column, mouse.row));
                             // Dragging off a button cancels
                             // its pressed paint (refs #571);
                             // release will not click it.
@@ -28911,7 +28945,16 @@ report_issue_effects(&args, &snap),
                                     sel.head = (mouse.column, mouse.row);
                                 }
                             } else if let Some(sel) = &mut selection {
-                                sel.head = (mouse.column, mouse.row);
+                                // Drag from an image click
+                                // region cancels the click
+                                // (refs #573); it must not
+                                // paint a text selection
+                                // over the pixels.
+                                if !ratatui_shell::region_at(
+                                    &hitboxes, sel.anchor.0, sel.anchor.1,
+                                ) {
+                                    sel.head = (mouse.column, mouse.row);
+                                }
                             }
                         }
                         MouseEventKind::Up(MouseButton::Left)
@@ -29063,7 +29106,20 @@ report_issue_effects(&args, &snap),
                                 });
                             } else if let Some(mut sel) = selection {
                                 sel.head = (mouse.column, mouse.row);
-                                if sel.is_drag() {
+                                if sel.is_drag()
+                                    && ratatui_shell::region_at(
+                                        &hitboxes, sel.anchor.0, sel.anchor.1,
+                                    )
+                                {
+                                    // Dragged off an image
+                                    // click region: click
+                                    // cancelled, no selection
+                                    // copy (refs #573).
+                                    app.pressed_button = None;
+                                    selection = None;
+                                    last_action =
+                                        Some("click cancelled".into());
+                                } else if sel.is_drag() {
                                     app.pressed_button = None;
                                     // Keep the highlight; copy now.
                                     selection = Some(sel);

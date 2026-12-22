@@ -485,6 +485,33 @@ if (typeof globalThis.localStorage === "undefined") {
   const styleKids = (t) => {
     for (const c of t.children || []) inherit(t, c);
   };
+  // Image click regions (refs #573, rtui extension):
+  // [{id, action, x, y, w, h, active}] normalized 0..1
+  // over the picture content. action is a handler name
+  // or a function (registered like .on_click(fn)).
+  // Invalid entries drop here; the host validates caps.
+  const normRegions = (list) => (Array.isArray(list) ? list : [])
+    .slice(0, 256)
+    .map((r) => {
+      if (!r || typeof r !== "object") return null;
+      let action = r.action ?? r.on_click;
+      if (typeof action === "function") {
+        const id = "compat-click-" + (++globalThis.__rtui_click_seq);
+        globalThis.__rtui_click_handlers.set(id, action);
+        action = id;
+      }
+      const num = (v) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? n : NaN;
+      };
+      const out = { id: String(r.id ?? ""), action: String(action ?? ""),
+        x: num(r.x), y: num(r.y), w: num(r.w), h: num(r.h),
+        active: !!r.active };
+      return out.action && out.w > 0 && out.h > 0
+        && [out.x, out.y, out.w, out.h].every(Number.isFinite)
+        ? out : null;
+    })
+    .filter(Boolean);
   const METHODS = {
     child: (t, c) => addChild(t, c),
     children: (t, cs) => { for (const c of cs || []) addChild(t, c); },
@@ -625,6 +652,10 @@ if (typeof globalThis.localStorage === "undefined") {
     },
     // .cursor_pointer(): C2 hover-highlight affordance.
     cursor_pointer: (t) => { t.cursor_pointer = true; },
+    // .regions([...]) / .click_regions([...]): image
+    // click regions (refs #573); see normRegions.
+    regions: (t, list) => { t.click_regions = normRegions(list); },
+    click_regions: (t, list) => { t.click_regions = normRegions(list); },
     // .active(|s| ...) is gpui's pressed pseudo-class: capture
     // the style like .hover (refs #571). .active(true/false)
     // marks toggle/panel state, same as button(..., {active}).
@@ -795,25 +826,41 @@ if (typeof globalThis.localStorage === "undefined") {
   // the compact fallback glyph only, never the long path
   // (it ate button labels + row width, #429). svg() is a
   // theme-tinted icon mask upstream, image() full-color.
-  globalThis.svg = (path) =>
-    fluent({ type: "svg", src: String(path ?? ""), text: "\u25c6", children: [] });
-  // image({svg, alt, w, h, weight}) = inline SVG text
-  // (refs #567, rtui extension: upstream image() takes an
-  // asset path only). Dynamic pictures built from mod data
-  // rasterize host-side (refuse-resolvers, 64 KiB cap,
-  // panel cap 96x32 cells, allocated-rect upload); alt is
-  // the honest no-graphics fallback label.
-  globalThis.image = (path) => {
+  globalThis.svg = (path, o = {}) => {
+    const node = { type: "svg", src: String(path ?? ""), text: "\u25c6",
+      children: [] };
+    if (o && o.regions) node.click_regions = normRegions(o.regions);
+    if (o && o.on_click !== undefined)
+      fluent(node).on_click(o.on_click);
+    return fluent(node);
+  };
+  // image({svg, alt, w, h, weight, regions}) = inline SVG
+  // text (refs #567, rtui extension: upstream image()
+  // takes an asset path only). Dynamic pictures built
+  // from mod data rasterize host-side (refuse-resolvers,
+  // 64 KiB cap, panel cap 96x32 cells, allocated-rect
+  // upload); alt is the honest no-graphics fallback
+  // label. regions = click rects over the picture
+  // (refs #573, also on image(path, {regions}) / svg()).
+  globalThis.image = (path, o = {}) => {
     if (path && typeof path === "object") {
-      const o = path;
-      const node = { type: "image", svg_text: String(o.svg ?? ""),
-        text: String(o.alt ?? "inline svg (no graphics)"), children: [] };
-      if (o.w > 0) node.px_w = Math.round(o.w);
-      if (o.h > 0) node.px_h = Math.round(o.h);
-      if (o.weight > 0) node.weight = o.weight;
+      const opts = path;
+      const node = { type: "image", svg_text: String(opts.svg ?? ""),
+        text: String(opts.alt ?? "inline svg (no graphics)"), children: [] };
+      if (opts.w > 0) node.px_w = Math.round(opts.w);
+      if (opts.h > 0) node.px_h = Math.round(opts.h);
+      if (opts.weight > 0) node.weight = opts.weight;
+      if (opts.regions) node.click_regions = normRegions(opts.regions);
+      if (opts.on_click !== undefined)
+        fluent(node).on_click(opts.on_click);
       return fluent(node);
     }
-    return fluent({ type: "image", src: String(path ?? ""), text: "\u25a6", children: [] });
+    const node = { type: "image", src: String(path ?? ""), text: "\u25a6",
+      children: [] };
+    if (o && o.regions) node.click_regions = normRegions(o.regions);
+    if (o && o.on_click !== undefined)
+      fluent(node).on_click(o.on_click);
+    return fluent(node);
   };
   // pty_pane() | pty_pane("t1") | pty_pane({terminal:"t1", title, scroll, ...})
   globalThis.pty_pane = (arg, o = {}) => {
@@ -7275,6 +7322,39 @@ export default class M extends View {
         assert_eq!(img.text.as_deref(), Some("flow"));
         assert_eq!((img.px_w, img.px_h), (Some(640), Some(520)));
         assert_eq!(img.weight, 9);
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn image_click_regions_carry_actions() {
+        // #573 rtui extension: regions on inline + file
+        // image, string + function actions, invalid dropped.
+        let n = parse_mod_source(
+            "import { div, image } from \"ratatui-shell\";\n\
+             export default div()\n\
+               .child(image({ svg: \"<svg/>\", alt: \"flow\", w: 100, h: 80,\n\
+                 regions: [\n\
+                   { id: \"a\", action: \"pick:a\", x: 0.1, y: 0.2,\n\
+                     w: 0.3, h: 0.4, active: true },\n\
+                   { action: () => {}, x: 0.5, y: 0.5, w: 0.2, h: 0.2 },\n\
+                   { action: \"bad\", x: 0, y: 0, w: 0, h: 1 },\n\
+                   { x: 0, y: 0, w: 1, h: 1 } ] }))\n\
+               .child(image(\"chart.svg\", { regions: [\n\
+                 { id: \"c\", action: \"pick:c\", x: 0, y: 0, w: 1, h: 1 } ] })\n\
+                 .regions([{ id: \"d\", action: \"pick:d\",\n\
+                   x: 0.25, y: 0.25, w: 0.5, h: 0.5 }]));",
+        )
+        .unwrap();
+        let img = &n.children[0];
+        assert_eq!(img.click_regions.len(), 2, "invalid dropped: {img:?}");
+        assert_eq!(img.click_regions[0].id, "a");
+        assert_eq!(img.click_regions[0].action, "pick:a");
+        assert!(img.click_regions[0].active);
+        assert!(img.click_regions[1].action.starts_with("compat-click-"));
+        // Fluent .regions replaces the options form.
+        let file = &n.children[1];
+        assert_eq!(file.click_regions.len(), 1);
+        assert_eq!(file.click_regions[0].action, "pick:d");
     }
 
     #[cfg(feature = "quickjs")]

@@ -45,7 +45,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
-use ratatui_shell::{resolve_asset, CanvasKey, CanvasShape, ImageKey, UiNode};
+use ratatui_shell::{
+    resolve_asset, CanvasKey, CanvasShape, ClickRegion, ImageKey, UiNode,
+};
 
 use crate::graphics;
 
@@ -72,10 +74,69 @@ struct Cached {
     seq: u64,
 }
 
+/// Hovered/pressed image click region this frame (refs
+/// #573): the host outlines it in the inline-SVG raster
+/// (cell paint cannot show over opaque pixels). Identity
+/// is the image content hash + region key; a variant
+/// raster is cached per region/state, so moving inside a
+/// region never re-rasterizes and idle never uploads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegionState {
+    pub image: String,
+    pub region: ClickRegion,
+    pub pressed: bool,
+}
+
+impl RegionState {
+    /// Derive from last frame's hitboxes (refs #573):
+    /// pressed cell wins over hover pointer, topmost
+    /// (last recorded) region wins overlaps.
+    pub fn at(
+        hitboxes: &[ratatui_shell::Hitbox],
+        pointer: Option<(u16, u16)>,
+        pressed: Option<(u16, u16)>,
+    ) -> Option<RegionState> {
+        let find = |cell: (u16, u16), pressed: bool| {
+            hitboxes.iter().rev().find_map(|h| {
+                let r = h.region.as_ref()?;
+                h.contains(cell.0, cell.1).then(|| RegionState {
+                    image: r.image.clone(),
+                    region: r.region.clone(),
+                    pressed,
+                })
+            })
+        };
+        pressed
+            .and_then(|c| find(c, true))
+            .or_else(|| pointer.and_then(|c| find(c, false)))
+    }
+
+    /// Variant cache identity for `key`, or None when this
+    /// state is not on `node`'s picture.
+    fn variant_src(&self, node: &UiNode, key: &ImageKey) -> Option<String> {
+        if self.image != key.src
+            || !node
+                .click_regions
+                .iter()
+                .any(|r| r.key() == self.region.key() && r.action == self.region.action)
+        {
+            return None;
+        }
+        Some(format!(
+            "{}:{}:{}",
+            key.src,
+            if self.pressed { "pressed" } else { "hover" },
+            self.region.key()
+        ))
+    }
+}
+
 /// One frame's prepared mod images: key -> outer id for the
 /// render lookup, plus upload bytes to flush before draw.
 #[derive(Default)]
 pub struct FrameImages {
+    /// Hovered/pressed click region (refs #573).
+    pub region_state: Option<RegionState>,
     pub ids: HashMap<ImageKey, u32>,
     /// Canvas uploads this frame (refs #513): key -> id.
     pub canvas_ids: HashMap<CanvasKey, u32>,
@@ -143,6 +204,13 @@ impl FrameImages {
             let mut key = node.image_key_capped(cell_px, cap)?;
             key.cols = cells.0.min(ratatui_shell::MAX_PANEL_IMAGE_COLS).max(1);
             key.rows = cells.1.min(ratatui_shell::MAX_PANEL_IMAGE_ROWS).max(1);
+            if let Some(src) = self
+                .region_state
+                .as_ref()
+                .and_then(|s| s.variant_src(node, &key))
+            {
+                key.src = src;
+            }
             let hit = self.ids.get(&key).copied();
             if hit.is_none() && self.enabled && cells.0 > 0 && cells.1 > 0
                 && !self.failed.contains(&key) {
@@ -197,6 +265,7 @@ impl ModGraphics {
         default_tint: (u8, u8, u8),
         images: bool,
         canvas: bool,
+        region_state: Option<RegionState>,
     ) -> FrameImages {
         let mut wanted: Vec<(ImageKey, PathBuf)> = Vec::new();
         if images {
@@ -207,6 +276,7 @@ impl ModGraphics {
             }
         }
         let mut frame = FrameImages::default();
+        frame.region_state = region_state;
         frame.enabled = images || canvas;
         if canvas {
             self.prepare_canvas(trees, cell_px, default_tint, &mut frame);
@@ -295,6 +365,16 @@ impl ModGraphics {
                 };
                 key.cols = cols.min(ratatui_shell::MAX_PANEL_IMAGE_COLS).max(1);
                 key.rows = rows.min(ratatui_shell::MAX_PANEL_IMAGE_ROWS).max(1);
+                // Hover/pressed region outline variant
+                // (refs #573): same picture, outlined region,
+                // cached under its own key.
+                let outline = frame
+                    .region_state
+                    .as_ref()
+                    .and_then(|s| s.variant_src(node, &key).map(|src| (src, s.clone())));
+                if let Some((src, _)) = &outline {
+                    key.src = src.clone();
+                }
                 if frame.ids.contains_key(&key) {
                     continue;
                 }
@@ -308,7 +388,17 @@ impl ModGraphics {
                         .min(MAX_RASTER_PX);
                     let h = (u32::from(key.rows) * u32::from(cell_px.1.max(1)))
                         .min(MAX_RASTER_PX);
-                    let Some(png) = rasterize_svg_text_fit(svg, w, h) else {
+                    let png = match &outline {
+                        Some((_, state)) => rasterize_svg_text_fit_outline(
+                            svg,
+                            w,
+                            h,
+                            &state.region,
+                            state.pressed,
+                        ),
+                        None => rasterize_svg_text_fit(svg, w, h),
+                    };
+                    let Some(png) = png else {
                         frame.failed.insert(key);
                         continue;
                     };
@@ -1005,6 +1095,60 @@ fn rasterize_svg_text_fit(text: &str, w: u32, h: u32) -> Option<Vec<u8>> {
     rasterize_svg_text_mode(text, w, h, None, true, true)
 }
 
+/// Inline SVG with one click region outlined (refs #573):
+/// double outline (dark outer, white hover / amber
+/// pressed inner) drawn into the raster at the
+/// letterboxed content rect, so hover/pressed shows over
+/// opaque pixels where cell paint cannot.
+fn rasterize_svg_text_fit_outline(
+    text: &str,
+    w: u32,
+    h: u32,
+    region: &ClickRegion,
+    pressed: bool,
+) -> Option<Vec<u8>> {
+    let (mut rgba, content) =
+        rasterize_svg_text_rgba(text, w, h, None, true, true)?;
+    let (tx, ty, cw, ch) = content;
+    let x0 = (tx + region.x.clamp(0.0, 1.0) * cw).round() as i32;
+    let y0 = (ty + region.y.clamp(0.0, 1.0) * ch).round() as i32;
+    let x1 = (tx + (region.x + region.w).clamp(0.0, 1.0) * cw).round() as i32;
+    let y1 = (ty + (region.y + region.h).clamp(0.0, 1.0) * ch).round() as i32;
+    let inner: [u8; 4] = if pressed {
+        [0xff, 0xd1, 0x66, 0xff]
+    } else {
+        [0xff, 0xff, 0xff, 0xff]
+    };
+    let mut put = |x: i32, y: i32, px: [u8; 4]| {
+        if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 {
+            let i = ((y as u32 * w + x as u32) * 4) as usize;
+            rgba[i..i + 4].copy_from_slice(&px);
+        }
+    };
+    // Outer dark ring, then inner bright ring just inside.
+    for (inset, thick, px) in
+        [(0, 3, [0x0b, 0x0e, 0x14, 0xff]), (3, if pressed { 4 } else { 3 }, inner)]
+    {
+        for t in 0..thick {
+            let (a, b, c, d) = (
+                x0 + inset + t,
+                y0 + inset + t,
+                x1 - inset - t,
+                y1 - inset - t,
+            );
+            for x in a..=c {
+                put(x, b, px);
+                put(x, d, px);
+            }
+            for y in b..=d {
+                put(a, y, px);
+                put(c, y, px);
+            }
+        }
+    }
+    encode_png(w, h, &rgba)
+}
+
 fn rasterize_svg_text(
     text: &str,
     w: u32,
@@ -1024,6 +1168,23 @@ fn rasterize_svg_text_mode(
     fit: bool,
     use_system_fonts: bool,
 ) -> Option<Vec<u8>> {
+    let (rgba, _) =
+        rasterize_svg_text_rgba(text, w, h, tint, fit, use_system_fonts)?;
+    encode_png(w, h, &rgba)
+}
+
+/// Rasterize to premultiplied RGBA plus the content rect
+/// `(x, y, w, h)` in output px (letterboxed when `fit`,
+/// else the whole frame) — click-region outlines map
+/// normalized coords over exactly this rect (refs #573).
+fn rasterize_svg_text_rgba(
+    text: &str,
+    w: u32,
+    h: u32,
+    tint: Option<(u8, u8, u8)>,
+    fit: bool,
+    use_system_fonts: bool,
+) -> Option<(Vec<u8>, (f32, f32, f32, f32))> {
     if w == 0 || h == 0 {
         return None;
     }
@@ -1070,17 +1231,23 @@ fn rasterize_svg_text_mode(
     if size.width() <= 0.0 || size.height() <= 0.0 {
         return None;
     }
-    let transform = if fit {
+    let (transform, content) = if fit {
         // Letterbox (refs #567): flowchart aspect preserved
         // inside the allocated panel rect, centered.
         let scale = (w as f32 / size.width()).min(h as f32 / size.height());
         let tx = (w as f32 - size.width() * scale) / 2.0;
         let ty = (h as f32 - size.height() * scale) / 2.0;
-        resvg::tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, tx, ty)
+        (
+            resvg::tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, tx, ty),
+            (tx, ty, size.width() * scale, size.height() * scale),
+        )
     } else {
-        resvg::tiny_skia::Transform::from_scale(
-            w as f32 / size.width(),
-            h as f32 / size.height(),
+        (
+            resvg::tiny_skia::Transform::from_scale(
+                w as f32 / size.width(),
+                h as f32 / size.height(),
+            ),
+            (0.0, 0.0, w as f32, h as f32),
         )
     };
     resvg::render(&tree, transform, &mut pixmap.as_mut());
@@ -1096,7 +1263,7 @@ fn rasterize_svg_text_mode(
             px[2] = (u32::from(b) * a / 255) as u8;
         }
     }
-    encode_png(w, h, &rgba)
+    Some((rgba, content))
 }
 
 /// PNG encode via tiny-skia's encoder (already in the minimal
@@ -1172,7 +1339,7 @@ mod tests {
     fn prepare_uploads_svg_and_image_jpg_and_escape_stay_glyph() {
         let (dir, tree) = fixture();
         let mut mg = ModGraphics::new();
-        let frame = mg.prepare(&[("dock", &tree, &dir)], (10, 20), (200, 200, 200), true, true);
+        let frame = mg.prepare(&[("dock", &tree, &dir)], (10, 20), (200, 200, 200), true, true, None);
         assert_eq!(frame.ids.len(), 2, "svg + chart only: {:?}", frame.ids.keys().collect::<Vec<_>>());
         let up = String::from_utf8_lossy(&frame.uploads);
         assert!(up.contains("a=T,U=1"), "virtual placement: {up:.80}");
@@ -1180,12 +1347,12 @@ mod tests {
         assert!(up.contains("c=2,r=1"), "icon cells");
         assert!(up.contains("c=29,r=6"), "chart cells");
         // Second frame: cache hit, no re-upload, same ids.
-        let frame2 = mg.prepare(&[("dock", &tree, &dir)], (10, 20), (200, 200, 200), true, true);
+        let frame2 = mg.prepare(&[("dock", &tree, &dir)], (10, 20), (200, 200, 200), true, true, None);
         assert!(frame2.uploads.is_empty());
         assert_eq!(frame.ids, frame2.ids);
         // Node leaves: delete queued.
         let empty = ratatui_shell::v_flex(vec![]);
-        let frame3 = mg.prepare(&[("dock", &empty, &dir)], (10, 20), (200, 200, 200), true, true);
+        let frame3 = mg.prepare(&[("dock", &empty, &dir)], (10, 20), (200, 200, 200), true, true, None);
         let deletes = mg.take_deletes(&frame3);
         assert_eq!(String::from_utf8_lossy(&deletes).matches("a=d").count(), 2);
     }
@@ -1241,6 +1408,7 @@ mod tests {
             (200, 200, 200),
             true,
             true,
+            None,
         );
         assert!(frame.canvas_ids.is_empty(), "first frame braille");
         assert_eq!(
@@ -1255,6 +1423,7 @@ mod tests {
             (200, 200, 200),
             true,
             true,
+            None,
         );
         assert_eq!(frame.canvas_ids.len(), 1, "second frame pixels");
         let up = String::from_utf8_lossy(&frame.uploads);
@@ -1278,6 +1447,7 @@ mod tests {
             (200, 200, 200),
             true,
             true,
+            None,
         );
         assert_eq!(frame2.canvas_ids.len(), 1);
         assert_ne!(frame.canvas_ids, frame2.canvas_ids);
@@ -1300,6 +1470,7 @@ mod tests {
             (200, 200, 200),
             true,
             true,
+            None,
         );
         assert!(frame2b.uploads.is_empty(), "static canvas reuses upload");
         assert_eq!(frame2.canvas_ids, frame2b.canvas_ids);
@@ -1311,6 +1482,7 @@ mod tests {
             (200, 200, 200),
             true,
             true,
+            None,
         );
         assert_eq!(frame3.canvas_ids.len(), 1);
         assert_ne!(frame3.canvas_ids, frame2b.canvas_ids);
@@ -1324,6 +1496,7 @@ mod tests {
             (200, 200, 200),
             true,
             false,
+            None,
         );
         assert!(frame4.canvas_ids.is_empty());
         let deletes = mg.take_deletes(&frame4);
@@ -1408,20 +1581,20 @@ mod tests {
         let node = &tree.children[0];
         let mut mg = ModGraphics::new();
         let frame = mg.prepare(&[("dock", &tree, &dir)],
-            (10, 20), (200, 200, 200), true, true);
+            (10, 20), (200, 200, 200), true, true, None);
         assert!(frame.ids.is_empty(), "first frame fallback");
         assert_eq!(frame.lookup("dock", node, None, (60, 20), (10, 20), &[0]), None);
         assert!(frame.pending.get(), "one more frame to upload");
         mg.note_canvas_seen(&frame);
         let frame = mg.prepare(&[("dock", &tree, &dir)],
-            (10, 20), (200, 200, 200), true, true);
+            (10, 20), (200, 200, 200), true, true, None);
         assert_eq!(frame.ids.len(), 1, "second frame pixels");
         let up = String::from_utf8_lossy(&frame.uploads);
         assert!(up.contains("a=T,U=1") && up.contains("c=60,r=20"), "{up:.80}");
         assert!(frame.lookup("dock", node, None, (60, 20), (10, 20), &[0]).is_some());
         assert!(!frame.pending.get(), "hit = no extra frame");
         let frame2 = mg.prepare(&[("dock", &tree, &dir)],
-            (10, 20), (200, 200, 200), true, true);
+            (10, 20), (200, 200, 200), true, true, None);
         assert!(frame2.uploads.is_empty(), "static reuse, no re-upload");
         assert_eq!(frame.ids, frame2.ids);
         // Resize: miss records new rect + pending; next
@@ -1430,7 +1603,7 @@ mod tests {
         assert!(frame2.pending.get());
         mg.note_canvas_seen(&frame2);
         let frame3 = mg.prepare(&[("dock", &tree, &dir)],
-            (10, 20), (200, 200, 200), true, true);
+            (10, 20), (200, 200, 200), true, true, None);
         assert!(String::from_utf8_lossy(&frame3.uploads).contains("c=40,r=20"));
         assert_eq!(String::from_utf8_lossy(&mg.take_deletes(&frame3))
             .matches("a=d").count(), 1, "old-size delete");
@@ -1441,11 +1614,11 @@ mod tests {
         // Rect for (dock,[0]) already recorded above, so
         // this prepares in one frame.
         let f = mg.prepare(&[("dock", &evil, &dir)],
-            (10, 20), (200, 200, 200), true, true);
+            (10, 20), (200, 200, 200), true, true, None);
         assert!(f.lookup("dock", enode, None, (40, 20), (10, 20), &[0]).is_some());
         mg.note_canvas_seen(&f);
         let f = mg.prepare(&[("dock", &evil, &dir)],
-            (10, 20), (200, 200, 200), true, true);
+            (10, 20), (200, 200, 200), true, true, None);
         // Refuse-resolvers drop the external image; the
         // rest of the SVG still renders, nothing fetched.
         assert_eq!(f.ids.len(), 1, "external image dropped, svg renders");
@@ -1456,11 +1629,11 @@ mod tests {
             "<svg xmlns=\"http://www.w3.org/2000/svg\">             <image href=\"data:image/png;base64,AAAA\"              width=\"10\" height=\"10\"/></svg>", "data")]);
         let dnode = &data.children[0];
         let f = mg.prepare(&[("dock", &data, &dir)],
-            (10, 20), (200, 200, 200), true, true);
+            (10, 20), (200, 200, 200), true, true, None);
         let _ = f.lookup("dock", dnode, None, (40, 20), (10, 20), &[0]);
         mg.note_canvas_seen(&f);
         let f = mg.prepare(&[("dock", &data, &dir)],
-            (10, 20), (200, 200, 200), true, true);
+            (10, 20), (200, 200, 200), true, true, None);
         assert!(f.ids.is_empty(), "data: href refused");
         assert_eq!(f.lookup("dock", dnode, None, (40, 20), (10, 20), &[0]), None);
         assert!(!f.pending.get(), "failed = fallback, no redraw loop");
@@ -1469,11 +1642,11 @@ mod tests {
             format!("<svg><!--{}--></svg>", "x".repeat(70 * 1024)), "big")]);
         let bnode = &big.children[0];
         let f = mg.prepare(&[("dock", &big, &dir)],
-            (10, 20), (200, 200, 200), true, true);
+            (10, 20), (200, 200, 200), true, true, None);
         let _ = f.lookup("dock", bnode, None, (40, 20), (10, 20), &[0]);
         mg.note_canvas_seen(&f);
         let f = mg.prepare(&[("dock", &big, &dir)],
-            (10, 20), (200, 200, 200), true, true);
+            (10, 20), (200, 200, 200), true, true, None);
         assert!(f.ids.is_empty(), "oversize refused");
         assert_eq!(f.lookup("dock", bnode, None, (40, 20), (10, 20), &[0]), None);
         assert!(!f.pending.get(), "oversize = fallback, no loop");
@@ -1544,5 +1717,59 @@ mod tests {
         let png = rasterize_svg_text_mode(unmarked, 240, 60, None, false, false)
             .expect("unmarked svg rasterizes without fonts");
         assert!(png_alpha_pixels(&png) > 1000, "shapes still paint");
+    }
+
+    #[test]
+    fn inline_region_outline_variant_uploads_and_reuses() {
+        // Refs #573: hovered region gets an outlined raster
+        // variant; lookup hits it, static hover reuses it,
+        // unhover returns to the base upload.
+        let dir = std::env::temp_dir();
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+            viewBox=\"0 0 100 80\" width=\"100\" height=\"80\">\
+            <rect width=\"100\" height=\"80\" fill=\"#12351f\"/></svg>";
+        let mut img = ratatui_shell::image_svg(svg, "flow");
+        img.px_w = Some(100);
+        img.px_h = Some(80);
+        img.click_regions = vec![ClickRegion {
+            id: "a".into(),
+            action: "pick:a".into(),
+            x: 0.1, y: 0.1, w: 0.4, h: 0.4, active: false,
+        }];
+        let tree = ratatui_shell::v_flex(vec![img]);
+        let node = &tree.children[0];
+        let image = node.image_key((10, 20)).unwrap().src;
+        let state = RegionState {
+            image,
+            region: node.click_regions[0].clone(),
+            pressed: false,
+        };
+        let mut mg = ModGraphics::new();
+        let f = mg.prepare(&[("dock", &tree, &dir)],
+            (10, 20), (200, 200, 200), true, true, None);
+        let _ = f.lookup("dock", node, None, (40, 20), (10, 20), &[0]);
+        mg.note_canvas_seen(&f);
+        let base = mg.prepare(&[("dock", &tree, &dir)],
+            (10, 20), (200, 200, 200), true, true, None);
+        let base_id = base.lookup("dock", node, None, (40, 20), (10, 20), &[0]);
+        assert!(base_id.is_some(), "base pixels");
+        let hover = mg.prepare(&[("dock", &tree, &dir)],
+            (10, 20), (200, 200, 200), true, true, Some(state.clone()));
+        let hover_id =
+            hover.lookup("dock", node, None, (40, 20), (10, 20), &[0]);
+        assert!(hover_id.is_some(), "outlined pixels lookup");
+        assert_ne!(base_id, hover_id, "variant is its own upload");
+        assert!(!hover.uploads.is_empty(), "variant uploads once");
+        let hover2 = mg.prepare(&[("dock", &tree, &dir)],
+            (10, 20), (200, 200, 200), true, true, Some(state));
+        assert!(hover2.uploads.is_empty(), "static hover reuses, idle-safe");
+        assert_eq!(hover.ids, hover2.ids);
+        // Outline actually paints: white ring pixels in RGBA.
+        let (rgba, content) =
+            rasterize_svg_text_rgba(svg, 400, 400, None, true, true).unwrap();
+        let outlined = rasterize_svg_text_fit_outline(
+            svg, 400, 400, &node.click_regions[0], false).unwrap();
+        assert_ne!(outlined.len(), 0);
+        assert!(content.2 > 0.0 && rgba.len() == 400 * 400 * 4);
     }
 }

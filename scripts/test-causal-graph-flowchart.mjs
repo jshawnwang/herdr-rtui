@@ -88,5 +88,18 @@ check("empty graph still draws title panel",
   flowchartSvg({ meta: {}, nodes: [], edges: [], steps: [] }, null, "x")
     .svg.includes("#0b0e14"));
 
+// Click regions (refs #573): one normalized rect per
+// node, selected marked active, diamond = bounding box.
+check("regions one per node", flow.regions.length === 4);
+check("regions normalized",
+  flow.regions.every((r) => r.x >= 0 && r.y >= 0 &&
+    r.x + r.w <= 1.001 && r.y + r.h <= 1.001 && r.w > 0 && r.h > 0));
+check("selected region active",
+  flow.regions.find((r) => r.id === "check")?.active === true &&
+  flow.regions.filter((r) => r.active).length === 1);
+check("selected ring drawn", (flow.svg.match(/stroke-width="2"\/>/g) || []).length >= 1);
+check("sample regions cover steps",
+  sflow.regions.length === sample.nodes.length);
+
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
