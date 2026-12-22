@@ -1,6 +1,6 @@
 ---
 name: herdr-rtui
-description: Run, configure, diagnose, and write mods for herdr-rtui, the Ratatui character-cell client for herdr-core (hc). Use for --debug/--check/--snapshot verification, config (settings.json/keys.json/themes/mods), JS mods (imports, async, herdr-app compat), convert-mod audits, and demo-vs-live hc troubleshooting.
+description: Run, configure, diagnose, and write mods for herdr-rtui, the Ratatui character-cell client for herdr-core (hc), including rtui-only modal TYPE/COMMAND/HANDOVER input, ?ask/@ and /commands, Alt navigation, stack and repo spaces, hover/clickable chrome, kitty SVG/image/canvas graphics, pane sharing, and pinned/dir/project mods. Use for --debug/--check/--snapshot/--list-mods verification, config (settings.json/keys.json/themes/mods), JS mods (imports, async, herdr-app compat), convert-mod audits, and demo-vs-live hc troubleshooting.
 ---
 
 # herdr-rtui skill
