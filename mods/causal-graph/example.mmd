@@ -1,0 +1,12 @@
+flowchart TD
+  start["Start"]:::ok
+  check{"Config valid?"}:::unknown
+  run["Run worker"]:::ok
+  fail["Stop: bad config"]:::bad
+  start --> check
+  check -->|yes| run
+  check -->|no| fail
+  classDef ok fill:#12351f,stroke:#39ff14,color:#e8ecf4
+  classDef bad fill:#3d1620,stroke:#ff5f56,color:#e8ecf4
+  classDef unknown fill:#2a2f3a,stroke:#9aa7bd,color:#e8ecf4
+  classDef info fill:#12303d,stroke:#00d4ff,color:#e8ecf4
