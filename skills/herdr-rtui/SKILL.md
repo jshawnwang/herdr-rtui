@@ -101,6 +101,21 @@ Diagnostics (guide: Diagnostics)
 - `--debug` hc discovery trace, DBG overlay `prefix+Shift+d`,
   `--check`/`--snapshot`/`--list-mods`, `--report-issue`.
 
+Upstream vs ours (shared = shared; herdr-app GUI not run by us,
+so upstream GUI behaviour is UNVERIFIED unless a source in-repo
+says otherwise — `docs/compat-test-report.md`, user guide):
+
+| Feature | upstream (herdr-app / hc) | rtui (ours) |
+|---|---|---|
+| Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format; font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods, `herdr.bundle`, canvas/`svg()`/inline image regions |
+| Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
+| Layout | layout presets + switch | tab = pin + layout, space = machine + repo, stack on by default, space stack, bookmarks |
+| Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default |
+| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback |
+| Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine |
+| Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` (this text) |
+
 ## Core facts
 
 - Character cells only; no GPU/X11/Wayland. Works over SSH.
