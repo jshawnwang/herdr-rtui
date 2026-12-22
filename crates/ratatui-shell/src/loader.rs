@@ -3352,6 +3352,14 @@ impl ModSession {
             self.timers = st.timers;
             self.pending_requests = st.pending_requests;
             self.next_due_ms = st.next_due;
+            // Anchor the virtual clock to real time at
+            // every host-entry end (refs #564): timers
+            // scheduled during load/click/set_data are due
+            // relative to now_ms, and next_timer_in counts
+            // real elapsed from this anchor — without the
+            // reset, a slow load makes a fresh 100 ms
+            // timer look already due.
+            self.last_real = Instant::now();
         }
     }
 
@@ -6146,7 +6154,11 @@ mod tests {
         assert_eq!(w.kind(), ModKind::Render);
         assert_eq!(w.node.text.as_deref(), Some("ticks: 0"));
         assert_eq!(w.timer_count(), 1);
-        assert_eq!(w.next_timer_in(), Some(Duration::from_millis(100)));
+        // Real elapsed counts too (refs #564), so this is
+        // at most the 100 ms interval, never exactly it
+        // on a loaded box.
+        let next = w.next_timer_in().unwrap();
+        assert!(next <= Duration::from_millis(100) && !next.is_zero());
         assert!(!w.tick_after(Duration::from_millis(99)));
         assert_eq!(w.node.text.as_deref(), Some("ticks: 0"));
         assert!(w.tick_after(Duration::from_millis(1)));
