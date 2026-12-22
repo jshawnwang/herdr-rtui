@@ -202,6 +202,17 @@ MODS:
                     its badge stays live). Or settings
                     "pinned_mods": ["clock", {"mod":"files",
                     "icon":"F","ascii":"fil","label":"Files"}]
+                    Settings "dir_mods": [{"dir":"~/work/app",
+                    "mod":"files"}] shows one badge (longest
+                    dir wins, others in the ≡ menu) when the
+                    focused local pane cd's into that dir or
+                    a subdir — badge only, never auto-open,
+                    no mod code until click or prefix+d
+                    (claimed only when dir_mods configured;
+                    bindable dir_mod). cd out removes the
+                    badge, never closes an open dock; a
+                    missing mod badges with ! and --check
+                    reports it (refs #576)
   --list-mods       list bundled mods (next to the binary)
                     + installed mods (rtui home; app home
                     import-only), grouped, with entry, exit
@@ -346,7 +357,9 @@ docked by its manifest place/size (right split by default),
 None or re-selecting it closes it. With pinned mods
 (--pinned-mod / settings "pinned_mods") prefix+m toggles
 the first pinned dock instead and the picker lives in the
-≡ menu; pinned buttons sit left of ≡ with icon+badge. Mod hot-reloads on save.
+≡ menu; pinned buttons sit left of ≡ with icon+badge. Dir mods
+(settings "dir_mods") badge the focused pane's directory, click
+or prefix+d opens. Mod hot-reloads on save.
 
 EXAMPLES:
   herdr-rtui --demo
@@ -3223,6 +3236,11 @@ enum ChromeKind {
     /// Pinned overflow `+N` (refs #557): menu names the
     /// pinned mods that do not fit / are past the cap.
     PinnedOverflow,
+    /// Dir mod badge / menu row (refs #576): index into
+    /// cfg.dir_mods; click opens that mod. The badge
+    /// shows only for the longest match of the focused
+    /// pane's dir; other matches are menu rows.
+    DirMod(usize),
     ReportIssue,
     /// Menu-only: DBG overlay toggle (refs #470).
     DebugOverlay,
@@ -11481,6 +11499,8 @@ fn badge_style(text: &str, cfg: &config::Config) -> Style {
 fn badge_layout(
     cfg: &config::Config,
     app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
     width: u16,
 ) -> Option<(usize, usize, String)> {
     let badge = app.badge.as_ref()?;
@@ -11495,11 +11515,12 @@ fn badge_layout(
     let display = badge_display(&badge.text, cfg.icons);
     let cells = display_width(&display);
     let icons = status_icon_span(cfg, width);
-    // Left of the pinned block when present, else one gap
-    // left of the icon cluster / CM slot (refs #355).
-    let right = pinned_layout(cfg, app, width)
-        .first()
-        .map(|b| b. x)
+    // Left of the dir badge / pinned block when present,
+    // else one gap left of the icon cluster / CM slot
+    // (refs #355, #576).
+    let right = dir_badge_layout(cfg, app, snap, layout, width)
+        .map(|(x, _, _)| x)
+        .or_else(|| pinned_layout(cfg, app, width).first().map(|b| b.x))
         .unwrap_or_else(|| (width as usize).saturating_sub(3 + icons));
     let x = right.checked_sub( cells + 1)?;
     if x < 12 {
@@ -11803,6 +11824,127 @@ fn pinned_hint(cfg: &config::Config, app: &App, idx: usize) -> String {
         )
     } else {
         format!("{state}{badge}")
+    }
+}
+
+/// Dir-mod matches for the focused pane (refs #576),
+/// winner first. Focused = the selected terminal: a
+/// background pane cd-ing somewhere never flashes
+/// chrome, switching focus/selection to a pane already
+/// in the dir counts as entering. Local machine only —
+/// a remote cwd is a remote path, matching it against
+/// local dirs would be guessing. Pure derivation from
+/// the root cwd the host already tracks for cd-follow
+/// spaces: no polling, no mod code runs.
+fn dir_mod_matches(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+) -> Vec<usize> {
+    if cfg.dir_mods.is_empty() || app.pin_unavailable(snap).is_some() {
+        return Vec::new();
+    }
+    let Some(t) = snap.terminals.get(app.selected) else {
+        return Vec::new();
+    };
+    if terminal_machine_id(snap, t) != "local" {
+        return Vec::new();
+    }
+    match terminal_dir(t) {
+        Some(cwd) => cfg.dir_mod_matches(cwd),
+        None => Vec::new(),
+    }
+}
+
+/// The dir badge to show, if any (refs #576): the
+/// longest match, unless its mod is already the shown
+/// dock (the door is open; closing it in-dir brings the
+/// badge back) or already pinned (its permanent button
+/// is the door — one button, never two; the menu row
+/// still names the dir match). cd out removes the
+/// match and the badge; an open dock is never closed.
+fn dir_badge_winner(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+) -> Option<usize> {
+    let winner = *dir_mod_matches(cfg, app, snap).first()?;
+    let entry = &cfg.dir_mods[winner];
+    if layout.mod_shown()
+        && layout.mod_name.as_deref() == Some(entry.name.as_str())
+    {
+        return None;
+    }
+    if cfg.pinned_mods.iter().any(|p| p.name == entry.name) {
+        return None;
+    }
+    Some(winner)
+}
+
+/// Dir badge text (refs #576): manifest glyph, `!`
+/// suffix when the mod is not installed (same warning
+/// as a pinned button). Glyph shortens before the
+/// warning ever drops.
+fn dir_badge_text(cfg: &config::Config, entry: &config::DirMod) -> String {
+    let suffix = if entry.missing() { "!" } else { "" };
+    let mut glyph = entry.glyph(cfg.icons);
+    while display_width(&glyph) + suffix.len() > 8
+        && glyph.chars().count() > 1
+    {
+        glyph.pop();
+    }
+    format!("{glyph}{suffix}")
+}
+
+/// Dir badge geometry (refs #576): `(x, cells, text)`,
+/// one gap left of the pinned block / menu cluster, so
+/// essential chrome never moves and status segments
+/// shrink first (the reserve accounts for it). `None`
+/// when there is no winner or the bar is too narrow to
+/// keep the mode pill readable — the menu row and
+/// `prefix+d` still open it then, named honestly.
+fn dir_badge_layout(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+    width: u16,
+) -> Option<(usize, usize, String)> {
+    if !cfg.show_status_bar || width < 24 {
+        return None;
+    }
+    let winner = dir_badge_winner(cfg, app, snap, layout)?;
+    let text = dir_badge_text(cfg, &cfg.dir_mods[winner]);
+    let cells = display_width(&text);
+    let icons = status_icon_span(cfg, width);
+    let right = pinned_layout(cfg, app, width)
+        .first()
+        .map(|b| b.x)
+        .unwrap_or_else(|| (width as usize).saturating_sub(3 + icons));
+    let x = right.checked_sub(cells + 1)?;
+    if x < 12 {
+        return None;
+    }
+    Some((x, cells, text))
+}
+
+/// Dir hover/menu hint (refs #576): names the mod, the
+/// configured dir, and the keyboard route. A missing
+/// mod says so instead of promising an open.
+fn dir_hint(cfg: &config::Config, idx: usize) -> String {
+    let entry = &cfg.dir_mods[idx];
+    if entry.missing() {
+        format!(
+            "{} not found \u{b7} dir {} \u{b7} --check reports it",
+            entry.mod_ref, entry.dir
+        )
+    } else {
+        format!(
+            "dir {} \u{b7} click or {} d opens",
+            entry.dir,
+            prefix_short_label(&cfg.prefix)
+        )
     }
 }
 
@@ -14012,6 +14154,7 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         | ChromeKind::ModBadge
         | ChromeKind::PinnedMod(_)
         | ChromeKind::PinnedOverflow
+        | ChromeKind::DirMod(_)
         | ChromeKind::ReportIssue
         | ChromeKind::ModeType
         | ChromeKind::ModeCommand
@@ -14406,7 +14549,7 @@ fn chrome_targets(
         // chrome_targets already returned empty then.
         if let (Some(badge), Some((x, cells, display))) = (
             &app.badge,
-            badge_layout(cfg, app, geo.status_bar.width),
+            badge_layout(cfg, app, snap, layout, geo.status_bar.width),
         ) {
             out.push(ChromeTarget {
                 kind: ChromeKind::ModBadge,
@@ -14448,6 +14591,30 @@ fn chrome_targets(
                 glyph: button.text,
                 label,
                 hint,
+                enabled: true,
+            });
+        }
+        // Dir mod badge (refs #576): one badge for the
+        // longest dir match of the focused pane, left of
+        // the pinned block; hover names mod + dir + key,
+        // click opens. click_bar=off returns no targets
+        // above (badge still renders, prefix+d and the
+        // menu row still open it).
+        if let (Some(winner), Some((x, cells, text))) = (
+            dir_badge_winner(cfg, app, snap, layout),
+            dir_badge_layout(cfg, app, snap, layout, geo.status_bar.width),
+        ) {
+            out.push(ChromeTarget {
+                kind: ChromeKind::DirMod(winner),
+                x: geo.status_bar.x + x as u16,
+                y: geo.status_bar.y,
+                w: cells as u16,
+                glyph: text,
+                label: format!(
+                    "{} dir mod",
+                    cfg.dir_mods[winner].display_label()
+                ),
+                hint: dir_hint(cfg, winner),
                 enabled: true,
             });
         }
@@ -14546,6 +14713,8 @@ fn status_icon_span(cfg: &config::Config, width: u16) -> usize {
 fn status_chrome_reserve(
     cfg: &config::Config,
     app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
     width: u16,
 ) -> usize {
     let base = 4 + status_icon_span(cfg, width);
@@ -14555,9 +14724,16 @@ fn status_chrome_reserve(
     let pinned_cells = match (pinned.first(), pinned.last()) {
         (Some(first), Some(last)) => last.x + last.cells - first.x + 1,
         _ => 0,
-    };    base + pinned_cells + badge_layout(cfg, app, width)
-        .map(|(_, cells, _)| cells + 1)
-        .unwrap_or(0)
+    };
+    // Dir badge (refs #576) + setBadge slot reserve
+    // their cells + one gap each; segments shrink.
+    base + pinned_cells
+        + dir_badge_layout(cfg, app, snap, layout, width)
+            .map(|(_, cells, _)| cells + 1)
+            .unwrap_or(0)
+        + badge_layout(cfg, app, snap, layout, width)
+            .map(|(_, cells, _)| cells + 1)
+            .unwrap_or(0)
 }
 
 /// ≡ menu rows (refs #301): less-used actions one click
@@ -14839,6 +15015,32 @@ fn menu_items(
                 false,
             ),
         );
+    }
+    // Dir mods (refs #576): every match for the focused
+    // pane is a menu row — the winner's badge is one
+    // door, the other matches are named here (longest
+    // dir wins the badge), and this is the keyboard
+    // route at any width / click_bar=off.
+    {
+        let mut at = items
+            .iter()
+            .position(|(_, _, kind, _)| *kind == ChromeKind::CloseMod)
+            .map(|i| i + 1 + cfg.pinned_mods.len()
+                + usize::from(!cfg.pinned_overflow.is_empty()))
+            .unwrap_or(items.len());
+        for idx in dir_mod_matches(cfg, app, snap) {
+            let entry = &cfg.dir_mods[idx];
+            items.insert(
+                at,
+                (
+                    format!("dir mod: {}", entry.display_label()),
+                    dir_hint(cfg, idx),
+                    ChromeKind::DirMod(idx),
+                    true,
+                ),
+            );
+            at += 1;
+        }
     }
     // Mod badge (refs #355): keyboard route to the badge
     // owner, and where the badge is named when the bar is
@@ -15415,7 +15617,7 @@ fn hover_tooltip_icon_name(kind: ChromeKind) -> &'static str {
         ChromeKind::StackPane(_) => "stack",
         ChromeKind::PinPane(_) | ChromeKind::PinTab(_) => "pin",
         ChromeKind::ToggleSidebar => "sidebar",
-        ChromeKind::ModPicker => "mod-picker",
+        ChromeKind::ModPicker | ChromeKind::DirMod(_) => "mod-picker",
         ChromeKind::Menu => "menu",
         ChromeKind::Help => "help",
         ChromeKind::Refresh => "refresh",
@@ -16373,6 +16575,11 @@ fn draw_menu(
                     .unwrap_or_default()
             } else if *kind == ChromeKind::PinnedOverflow {
                 format!("+{}", cfg.pinned_overflow.len())
+            } else if let ChromeKind::DirMod(idx) = kind {
+                cfg.dir_mods
+                    .get(*idx)
+                    .map(|d| dir_badge_text(cfg, d))
+                    .unwrap_or_default()
             } else if *kind == ChromeKind::ModBadge {
                 app.badge
                     .as_ref()
@@ -17010,6 +17217,16 @@ fn help_sections(
                             "pinned_mod"
                         },
                     )],),
+                // Dir mods (refs #576): prefix+d is claimed
+                // only when dir_mods are configured, so the
+                // help/which-key row exists only then.
+                if cfg.dir_mods.is_empty() {
+                    Vec::new()
+                } else {
+                    g("d", "open dir mod for focused pane dir (badge click too)", &[
+                        e("prefix+d", "d", "open dir mod for focused pane dir", "dir_mod"),
+                    ])
+                },
                 g("z", "zoom focused surface (toggle)", &[
                     e("prefix+z", "z", "zoom focused surface (toggle)", "zoom_toggle"),
                 ]),
@@ -19211,7 +19428,7 @@ fn draw(
             fit_status_segments(
                 status_line_segments(mode, hints, count, detail, status_seg, last_action.is_some()),
                 (geo.status_bar.width as usize)
-                    .saturating_sub(status_chrome_reserve(cfg, app, geo.status_bar.width)),
+                    .saturating_sub(status_chrome_reserve(cfg, app, snap, layout, geo.status_bar.width)),
             )
                 .into_iter()
                 .map(|(text, kind)| {
@@ -19275,7 +19492,7 @@ fn draw(
         // mode — off only removes the click target.
         if let (Some(badge), Some((x, cells, display))) = (
             &app.badge,
-            badge_layout(cfg, app, geo.status_bar.width),
+            badge_layout(cfg, app, snap, layout, geo.status_bar.width),
         ) {
             let slot = ratatui::layout::Rect {
                 x: geo.status_bar.x + x as u16,
@@ -19357,6 +19574,44 @@ fn draw(
             };
             f.render_widget(
                 Paragraph::new(Line::from(Span::styled(button.text, style)))
+                    .style(Style::default().bg(chrome)),
+                slot,
+            );
+        }
+        // Dir mod badge (refs #576): accent text on
+        // chrome (a door, not yet open — the shown dock
+        // earns the pill), warning amber when the mod is
+        // missing; hover halo / press accent like pinned
+        // buttons. Rendered in every click_bar mode.
+        if let (Some(winner), Some((x, cells, text))) = (
+            dir_badge_winner(cfg, app, snap, layout),
+            dir_badge_layout(cfg, app, snap, layout, geo.status_bar.width),
+        ) {
+            let kind = ChromeKind::DirMod(winner);
+            let accent = color(&cfg.palette.accent);
+            let mut style = if cfg.dir_mods[winner].missing() {
+                status_style(StatusKind::Blocked, cfg)
+                    .bg(chrome)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(accent).bg(chrome)
+                    .add_modifier(Modifier::BOLD)
+            };
+            if app.pressed_chrome == Some(kind) {
+                style = Style::default()
+                    .fg(fg_on(accent))
+                    .bg(accent)
+                    .add_modifier(Modifier::BOLD);
+            } else if app.hover_chrome == Some(kind) {
+                style = style.bg(chrome_halo(kind, cfg));
+            }
+            let slot = ratatui::layout::Rect {
+                x: geo.status_bar.x + x as u16,
+                width: cells as u16,
+                ..geo.status_bar
+            };
+            f.render_widget(
+                Paragraph::new(Line::from(Span::styled(text, style)))
                     .style(Style::default().bg(chrome)),
                 slot,
             );
@@ -21071,6 +21326,9 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 .join(", ")
                         ));
                     }
+                    ChromeKind::DirMod(idx) => {
+                        dir_open!(idx);
+                    }
                     ChromeKind::ModBadge => {
                         app.menu = None;
                         if let Some(badge) = app.badge.clone() {
@@ -21279,6 +21537,96 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         }
                     }
                 }
+            }};
+        }
+        // Open a dir mod (refs #576): badge click,
+        // `prefix+d`, or its menu row. Opening reuses the
+        // picker route (overlay mods float, dock mods dock
+        // by manifest, failure keeps the previous dock);
+        // a pinned winner shows through its pinned button
+        // (never hides from the dir route), an already
+        // open overlay is raised, an already shown dock
+        // is focused. A missing mod names the problem and
+        // keeps the previous dock, like pinned.
+        macro_rules! dir_open {
+            ($idx:expr) => {{
+                app.menu = None;
+                if let Some(entry) = args.cfg.dir_mods.get($idx).cloned() {
+                    if let Some(pidx) = args
+                        .cfg
+                        .pinned_mods
+                        .iter()
+                        .position(|p| p.name == entry.name)
+                    {
+                        if app.pinned_active.as_deref()
+                            == Some(entry.name.as_str())
+                            && layout.mod_shown()
+                        {
+                            last_action = Some(format!(
+                                "dir mod {} already shown (pinned)",
+                                entry.display_label()
+                            ));
+                        } else {
+                            pinned_toggle!(pidx);
+                        }
+                    } else if let Some(id) = overlays
+                        .overlays
+                        .iter()
+                        .find(|o| o.name == entry.name)
+                        .map(|o| o.id.clone())
+                    {
+                        overlays.raise(&id);
+                        last_action = Some(format!(
+                            "mod: {} (dir {})",
+                            entry.display_label(),
+                            entry.dir
+                        ));
+                    } else if layout.mod_shown()
+                        && layout.mod_name.as_deref()
+                            == Some(entry.name.as_str())
+                    {
+                        app.focus_pane = FocusPane::Mod;
+                        last_action = Some(format!(
+                            "mod: {} (dir {})",
+                            entry.display_label(),
+                            entry.dir
+                        ));
+                    } else if layout.mod_dock == ModDock::None
+                        && layout.mod_name.as_deref()
+                            == Some(entry.name.as_str())
+                    {
+                        last_action = Some(format!(
+                            "dir mod {} already running (place none, no pane)",
+                            entry.display_label()
+                        ));
+                    } else {
+                        let resolved = entry.path.as_ref().and_then(|path| {
+                            if !path.exists() {
+                                return None;
+                            }
+                            let manifest =
+                                config::manifest_for_entry(path);
+                            Some(config::ModInfo {
+                                name: entry.name.clone(),
+                                main: Some(path.clone()),
+                                ..manifest
+                            })
+                        });
+                        match resolved {
+                            Some(info) => {
+                                picker_choose!(info);
+                            }
+                            None => {
+                                last_action = Some(format!(
+                                    "dir mod {} failed: {} not found \u{2014} previous dock kept; --check reports it",
+                                    entry.display_label(),
+                                    entry.mod_ref
+                                ));
+                            }
+                        }
+                    }
+                }
+                watcher.set_data(herdr_data(&snap, &app, &args));
             }};
         }
         // Async spawn completion (refs #478): poll receivers
@@ -23872,6 +24220,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                 args.cfg.hotkeys_enabled,
                                                 &args.cfg.hotkey_remap,
                                                 !args.cfg.pinned_mods.is_empty(),
+                                                !args.cfg.dir_mods.is_empty(),
                                             )
                                         })
                                         .or_else(|| mod_bindings.get(&chord).cloned());
@@ -24063,6 +24412,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                     args.cfg.hotkeys_enabled,
                                                     &args.cfg.hotkey_remap,
                                                     !args.cfg.pinned_mods.is_empty(),
+                                                    !args.cfg.dir_mods.is_empty(),
                                                 )
                                             })
                                             .or_else(|| mod_bindings.get(c).cloned())
@@ -24855,6 +25205,40 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         );
                                     } else {
                                         pinned_toggle!(0);
+                                    }
+                                }
+                                config::Action::DirMod => {
+                                    // Refs #576: open the
+                                    // longest dir match for
+                                    // the focused pane; no
+                                    // match names the dirs
+                                    // honestly, never guesses.
+                                    if args.cfg.dir_mods.is_empty() {
+                                        last_action = Some(
+                                            "no dir mods configured \u{2014} settings dir_mods [{dir,mod}]"
+                                                .into(),
+                                        );
+                                    } else {
+                                        match dir_mod_matches(
+                                            &args.cfg, &app, &snap,
+                                        )
+                                        .first()
+                                        {
+                                            Some(&idx) => {
+                                                dir_open!(idx);
+                                            }
+                                            None => {
+                                                last_action = Some(format!(
+                                                    "no dir mod for this pane \u{2014} configured: {}",
+                                                    args.cfg
+                                                        .dir_mods
+                                                        .iter()
+                                                        .map(|d| d.dir.as_str())
+                                                        .collect::<Vec<_>>()
+                                                        .join(", ")
+                                                ));
+                                            }
+                                        }
                                     }
                                 }
                                 config::Action::ModPicker => {
@@ -30195,8 +30579,8 @@ mod tests {
             // Reserve grows by badge + gap; segments yield.
             let plain = App::default();
             assert_eq!(
-                status_chrome_reserve(&cfg, &app, width),
-                status_chrome_reserve(&cfg, &plain, width) + 2,
+                status_chrome_reserve(&cfg, &app, &snap, &layout, width),
+                status_chrome_reserve(&cfg, &plain, &snap, &layout, width) + 2,
                 "{width}: reserve"
             );
         }
@@ -30213,11 +30597,11 @@ mod tests {
             click_bar: config::ClickBar::Off, ..cfg.clone()
         };
         assert!(chrome_targets(frame, &off, &app, &snap, &layout).is_empty());
-        let (x, cells, display) = badge_layout(&off, &app, 100).unwrap();
+        let (x, cells, display) = badge_layout(&off, &app, &snap, &layout, 100).unwrap();
         assert_eq!((cells, display.as_str()), (1, "!"));
         assert_eq!(x, 100 - 3 - 1 - 1, "off: badge left of CM");
         // Too narrow: no slot (menu row still names it).
-        assert!(badge_layout(&cfg, &app, 19).is_none());
+        assert!(badge_layout(&cfg, &app, &snap, &layout, 19).is_none());
         // Menu row: keyboard route, names mod + badge.
         let items = menu_items(&cfg, &app, &snap, &layout);
         let row = items.iter()
@@ -30438,6 +30822,135 @@ mod tests {
         app.seed_pinned(&hidden, false);
         assert_eq!(app.pinned_active.as_deref(), Some("files"));
         assert!(!app.pinned_visible);
+    }
+
+    #[test]
+    fn dir_mod_badge_winner_layout_and_menu_576() {
+        // Refs #576: focused pane dir/subdir -> one badge
+        // (longest wins, others menu rows), background cd
+        // and remote panes never badge, shown dock / pinned
+        // winner suppresses the badge, missing warns,
+        // 60/80/100 + ascii honest, hover names dir + key.
+        let mk = |dir: &str, name: &str, icon: &str, ascii: &str| {
+            config::DirMod {
+                dir: dir.into(),
+                dir_path: std::path::PathBuf::from(dir),
+                name: name.into(),
+                mod_ref: name.into(),
+                path: Some(std::path::PathBuf::from("/bin/sh")),
+                icon: Some(icon.into()),
+                ascii: Some(ascii.into()),
+                label: Some(name.into()),
+            }
+        };
+        let cfg = config::Config {
+            dir_mods: vec![
+                mk("/work", "files", "F", "fil"),
+                mk("/work/chip", "causal", "G", "cau"),
+                mk("/elsewhere", "clock", "C", "clk"),
+            ],
+            ..Default::default()
+        };
+        let layout = LayoutState::from_cfg(&cfg);
+        let mut snap = hc::demo_snapshot("demo");
+        snap.terminals[0].root_cwd = Some("/work/chip/src".into());
+        snap.terminals[0].cwd = Some("/work/chip/src".into());
+        snap.terminals[1].root_cwd = Some("/elsewhere".into());
+        let mut app = App::default();
+        app.selected = 0;
+        // Longest wins; both matches named, winner first.
+        assert_eq!(dir_mod_matches(&cfg, &app, &snap), vec![1, 0]);
+        assert_eq!(dir_badge_winner(&cfg, &app, &snap, &layout), Some(1));
+        for width in [60u16, 80, 100] {
+            let (x, cells, text) =
+                dir_badge_layout(&cfg, &app, &snap, &layout, width)
+                    .unwrap_or_else(|| panic!("{width}: dir badge"));
+            assert_eq!(text, "G", "{width}");
+            assert!(x + cells < width as usize, "{width}: left of cluster");
+            let frame = ratatui::layout::Rect::new(0, 0, width, 24);
+            let t = chrome_targets(frame, &cfg, &app, &snap, &layout)
+                .into_iter()
+                .find(|t| t.kind == ChromeKind::DirMod(1))
+                .unwrap_or_else(|| panic!("{width}: dir target"));
+            assert_eq!(t.glyph, "G");
+            assert!(t.label.contains("causal"), "{}", t.label);
+            assert!(t.hint.contains("/work/chip")
+                && t.hint.contains("d opens"), "{}", t.hint);
+            assert_eq!(
+                chrome_at(frame, &cfg, &app, &snap, &layout, t.x, t.y)
+                    .unwrap().kind,
+                ChromeKind::DirMod(1),
+                "{width}: hit test"
+            );
+        }
+        // Menu rows name winner + the other match.
+        let items = menu_items(&cfg, &app, &snap, &layout);
+        let rows: Vec<_> = items.iter()
+            .filter(|(_, _, k, _)| matches!(k, ChromeKind::DirMod(_)))
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[0].0.contains("causal") && rows[1].0.contains("files"));
+        // Ascii label.
+        let ascii = config::Config {
+            icons: config::IconSet::Ascii, ..cfg.clone()
+        };
+        assert_eq!(
+            dir_badge_layout(&ascii, &app, &snap, &layout, 80)
+                .unwrap().2,
+            "cau"
+        );
+        // Background pane in a dir does not badge: focus
+        // a pane outside every configured dir.
+        snap.terminals[0].root_cwd = Some("/tmp".into());
+        assert_eq!(dir_badge_winner(&cfg, &app, &snap, &layout), None);
+        assert!(menu_items(&cfg, &app, &snap, &layout).iter()
+            .all(|(_, _, k, _)| !matches!(k, ChromeKind::DirMod(_))));
+        // Focus switch into the dir counts as entering.
+        app.selected = 1;
+        assert_eq!(dir_badge_winner(&cfg, &app, &snap, &layout), Some(2));
+        // Remote pane: local dirs never match a remote cwd.
+        snap.terminals[1].machine = Some("box".into());
+        snap.terminals[1].address = "box/t2".into();
+        assert_eq!(dir_badge_winner(&cfg, &app, &snap, &layout), None);
+        snap.terminals[1].machine = None;
+        snap.terminals[1].address = "t2".into();
+        // Shown dock with the winner: badge gone (closing
+        // it in-dir brings it back — same derivation).
+        let mut shown = LayoutState::from_cfg(&cfg);
+        shown.mod_dock = ModDock::Right;
+        shown.mod_name = Some("clock".into());
+        assert_eq!(dir_badge_winner(&cfg, &app, &snap, &shown), None);
+        assert_eq!(dir_badge_winner(&cfg, &app, &snap, &layout), Some(2));
+        // Pinned winner: permanent button is the door.
+        let pinned = config::Config {
+            pinned_mods: vec![config::PinnedMod {
+                name: "clock".into(),
+                mod_ref: "clock".into(),
+                path: None,
+                icon: Some("C".into()),
+                ascii: Some("clk".into()),
+                label: Some("clock".into()),
+                show: true,
+            }],
+            ..cfg.clone()
+        };
+        assert_eq!(dir_badge_winner(&pinned, &app, &snap, &layout), None);
+        // Missing mod: badge warns with !, hint says so.
+        let mut missing = cfg.clone();
+        missing.dir_mods[2].path = None;
+        assert_eq!(
+            dir_badge_layout(&missing, &app, &snap, &layout, 80)
+                .unwrap().2,
+            "C!"
+        );
+        assert!(dir_hint(&missing, 2).contains("not found"));
+        // click_bar=off: no target, layout still renders.
+        let off = config::Config {
+            click_bar: config::ClickBar::Off, ..cfg.clone()
+        };
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 24);
+        assert!(chrome_targets(frame, &off, &app, &snap, &layout).is_empty());
+        assert!(dir_badge_layout(&off, &app, &snap, &layout, 100).is_some());
     }
 
     #[test]
