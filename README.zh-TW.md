@@ -526,7 +526,16 @@ rtui 擴充。
 朝 bg/背景 blend、未知顏色用 dim fallback，並向下乘到子樹；
 `.hover(|s| ...)` 擷取 style closure、pointer-over 時塗上
 （最內層優先），`.cursor_pointer()` pointer-over 時塗 host
-hover highlight（cells 無 OS cursor 形狀）。
+hover highlight（cells 無 OS cursor 形狀）。 Mod button 預設有 host click feedback（refs #571）：
+hover 塗 selection highlight + underline，pressed 按住時反白、
+click 成功後短暫 flash（`"motion": false` = 只有按住
+highlight、無 flash），mod 標記的 active button
+（`button(label, action, {active: true})`，或 fluent
+`.selected(true)` / `.active(true)`）靜止時保持 accent
+highlight——panel/toggle 狀態 host 永遠不從上次 click 猜。
+`.active(|s| ...)` 像 `.hover(|s| ...)` 擷取自訂 pressed
+style；disabled button 無 hover/pressed paint。Paint 只有
+label 範圍的顏色、layout 永遠不移、keyboard 路徑不變。
 `herdr.worktree(action, params, {timeoutMs})` 是同形狀的
 worktree binding——只允許 `create` / `list` / `remove` /
 `collect`，repo 由 host 從選取終端機的 cwd 衍生。

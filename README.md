@@ -551,7 +551,18 @@ border; flush-shared corners stay frame junctions), `.opacity(x)` blends fg towa
 fallback and multiplies down the subtree, `.hover(|s| ...)`
 captures the style closure and paints it pointer-over
 (innermost wins), `.cursor_pointer()` paints the host hover
-highlight pointer-over (no OS cursor shape in cells).
+highlight pointer-over (no OS cursor shape in cells). Mod buttons get click
+feedback from the host by default (refs #571): hover paints
+the selection highlight + underline, pressed paints reversed
+while held plus a brief flash after a landed click
+(`"motion": false` = held highlight only, no flash), and a
+mod-marked active button (`button(label, action, {active:
+true})`, or fluent `.selected(true)` / `.active(true)`) stays
+accent-highlighted at rest — panel/toggle state the host never
+guesses from the last click. `.active(|s| ...)` captures a
+custom pressed style like `.hover(|s| ...)`; disabled buttons
+get no hover/pressed paint. Paint is label-extent colour only,
+layout never shifts, keyboard path unchanged.
 Mods are trusted code, not sandboxed — same as upstream.
 `herdr.worktree(action, params, {timeoutMs})` is the same
 shape for worktrees — `create` / `list` / `remove` /
