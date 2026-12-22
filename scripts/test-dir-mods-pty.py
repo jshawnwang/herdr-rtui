@@ -12,9 +12,11 @@ Proves: no badge outside, cd into subdir badges winner only
 (no auto-open), menu names both matches, prefix+d opens,
 shown dock suppresses badge, cd out keeps dock open and
 removes badge, close in-dir brings badge back, click badge
-opens, focus switch to pane already in dir badges while
-background cd does not, missing mod badge + --check report,
+opens, missing mod badge + --check report,
 60/80/100 + ascii.
+Focus-switch/background-pane/remote derivation is
+unit-covered (dir_mod_badge_winner_layout_and_menu_576),
+not in this PTY script.
 Cast: /tmp/herdr-rtui-dir576.cast (asciinema v2).
 """
 import fcntl
