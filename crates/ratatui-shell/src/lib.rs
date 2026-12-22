@@ -208,6 +208,75 @@ pub struct UiNode {
     /// Absent = host default pressed paint (reversed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressed_style: Option<HoverStyle>,
+    /// Click regions on an `svg` / `image` node (refs #573,
+    /// rtui extension): normalized rects over the picture
+    /// content, each dispatching its `action` like a button
+    /// click. Empty for every other kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub click_regions: Vec<ClickRegion>,
+}
+
+/// One clickable rect over an `svg` / `image` picture
+/// (refs #573, rtui extension — upstream `image()` has no
+/// region hit-test, so mods using this do not run
+/// unmodified upstream). `x`/`y`/`w`/`h` are normalized
+/// 0..=1 over the picture *content*: for inline SVG that
+/// is the letterboxed drawing inside the allocated panel
+/// rect (never the letterbox margins), for a file image
+/// the reserved rect it stretches to. The host maps the
+/// rect to cells at render (resize-safe), records a
+/// hitbox, and gives it the #571 hover/pressed feedback;
+/// inline-SVG regions also get a pixel outline while
+/// hovered/pressed. Overlapping regions: the last one
+/// wins, matching paint order. `active` marks the
+/// current/selected region (mod-marked, host never
+/// guesses) for the fallback/active paint.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClickRegion {
+    /// Stable region id (hover/pressed identity); falls
+    /// back to `action` when empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    /// Click handler name, dispatched like a button's
+    /// `on_click` (string action or compat handler id).
+    #[serde(default)]
+    pub action: String,
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    #[serde(default)]
+    pub w: f32,
+    #[serde(default)]
+    pub h: f32,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub active: bool,
+}
+
+impl ClickRegion {
+    pub fn new(action: impl Into<String>, x: f32, y: f32, w: f32, h: f32) -> Self {
+        ClickRegion {
+            id: String::new(),
+            action: action.into(),
+            x,
+            y,
+            w,
+            h,
+            active: false,
+        }
+    }
+    /// Identity for hover/pressed matching.
+    pub fn key(&self) -> &str {
+        if self.id.is_empty() { &self.action } else { &self.id }
+    }
+    /// Usable at render: finite, positive size, an action.
+    /// Out-of-range coords clamp into the picture.
+    pub fn usable(&self) -> bool {
+        !self.action.is_empty()
+            && [self.x, self.y, self.w, self.h].iter().all(|v| v.is_finite())
+            && self.w > 0.0
+            && self.h > 0.0
+    }
 }
 
 /// Reserved-cell caps for `svg` / `image` nodes (refs #465):
@@ -683,6 +752,10 @@ pub const MAX_CANVAS_SHAPES: usize = 512;
 pub const MAX_CANVAS_SHAPES_TOTAL: usize = 8_192;
 pub const MAX_CANVAS_POINTS: usize = 4_096;
 pub const MAX_CANVAS_HEIGHT: u16 = 200;
+/// Click-region caps (refs #573, same #82 spirit): regions
+/// per image node and across the tree.
+pub const MAX_CLICK_REGIONS: usize = 256;
+pub const MAX_CLICK_REGIONS_TOTAL: usize = 1_024;
 /// Rows a `canvas` asks for when the mod sets no `height`.
 pub const DEFAULT_CANVAS_HEIGHT: u16 = 10;
 
@@ -901,6 +974,7 @@ impl UiNode {
             active: false,
             disabled: false,
             pressed_style: None,
+            click_regions: Vec::new(),
         }
     }
     fn container(kind: &str, children: Vec<UiNode>) -> Self {
@@ -944,6 +1018,7 @@ impl UiNode {
             active: false,
             disabled: false,
             pressed_style: None,
+            click_regions: Vec::new(),
         }
     }
     pub fn title(mut self, t: impl Into<String>) -> Self {
@@ -1040,6 +1115,7 @@ impl UiNode {
         let mut nodes = 0usize;
         let mut strings = 0usize;
         let mut shapes_total = 0usize;
+        let mut regions_total = 0usize;
         let mut stack: Vec<(&UiNode, usize)> = vec![(self, 1)];
         while let Some((node, depth)) = stack.pop() {
             if depth > MAX_TREE_DEPTH {
@@ -1150,6 +1226,32 @@ impl UiNode {
                 {
                     return Err(
                         "mod: canvas path width/viewport is negative (rejected, #82)".into(),
+                    );
+                }
+            }
+            if node.click_regions.len() > MAX_CLICK_REGIONS {
+                return Err(format!(
+                    "mod: image over {MAX_CLICK_REGIONS} click regions (rejected, #82)"
+                ));
+            }
+            regions_total += node.click_regions.len();
+            if regions_total > MAX_CLICK_REGIONS_TOTAL {
+                return Err(format!(
+                    "mod: UI tree over {MAX_CLICK_REGIONS_TOTAL} click regions total (rejected, #82)"
+                ));
+            }
+            for region in &node.click_regions {
+                check(&region.id)?;
+                check(&region.action)?;
+                if [region.x, region.y, region.w, region.h]
+                    .iter()
+                    .any(|v| !v.is_finite())
+                    || region.w < 0.0
+                    || region.h < 0.0
+                {
+                    return Err(
+                        "mod: click region coordinate is not finite/positive (rejected, #82)"
+                            .into(),
                     );
                 }
             }
@@ -1310,10 +1412,10 @@ pub const PTY_PANE_ACTION: &str = "__pty_pane_focus";
 /// instead of dispatching a mod click handler.
 pub const INPUT_FOCUS_ACTION_PREFIX: &str = "__rtui_input_focus:";
 pub use render::{
-    action_at, merge_border_junctions, render, render_styled, render_styled_in_frame,
+    action_at, merge_border_junctions, region_at, render, render_styled, render_styled_in_frame,
     render_styled_in_frame_edges, render_styled_in_frame_with_images,
-    render_styled_with_images, render_with_hitboxes, BorderStyle, Hitbox, ImageLookup,
-    PaneStyle,
+    click_region_rect, render_styled_with_images, render_with_hitboxes, BorderStyle,
+    Hitbox, ImageLookup, PaneStyle, RegionRef,
 };
 
 /// A side effect a mod asked the host to perform

@@ -2,7 +2,9 @@
 //! Unknown node types render as a visible placeholder, never a panic:
 //! a mod written for herdr-app should degrade, not crash the client.
 
-use crate::{CanvasShape, UiNode, DEFAULT_CANVAS_HEIGHT, DIACRITICS, FALLBACK_CELL_PX};
+use crate::{
+    CanvasShape, ClickRegion, UiNode, DEFAULT_CANVAS_HEIGHT, DIACRITICS, FALLBACK_CELL_PX,
+};
 use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols::Marker;
@@ -396,16 +398,32 @@ pub fn merge_border_junctions(buffer: &mut ratatui::buffer::Buffer, area: Rect) 
     }
 }
 
-/// A clickable region recorded while rendering a button.
-/// `rect` is the visible label area (one row high), `action` is the
-/// button's `on_click` name, e.g. `"refresh"` or `"quit"`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Which image click region a hitbox came from (refs
+/// #573): the host matches it back to the inline-SVG node
+/// (by content-hash `image` identity, the `ImageKey.src`
+/// form) to paint the hover/pressed pixel outline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegionRef {
+    pub image: String,
+    pub region: ClickRegion,
+}
+
+/// A clickable region recorded while rendering a button
+/// or an image click region (refs #573). `rect` is the
+/// click zone in cells, `action` the handler name, e.g.
+/// `"refresh"` or `"quit"`.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Hitbox {
     pub rect: Rect,
     pub action: String,
+    /// Set only for image click regions.
+    pub region: Option<RegionRef>,
 }
 
 impl Hitbox {
+    pub fn new(rect: Rect, action: String) -> Self {
+        Hitbox { rect, action, region: None }
+    }
     pub fn contains(&self, x: u16, y: u16) -> bool {
         x >= self.rect.x
             && x < self.rect.x.saturating_add(self.rect.width)
@@ -418,6 +436,14 @@ impl Hitbox {
 /// Later hitboxes win, matching paint order.
 pub fn action_at<'a>(hitboxes: &'a [Hitbox], x: u16, y: u16) -> Option<&'a str> {
     hitboxes.iter().rev().find(|h| h.contains(x, y)).map(|h| h.action.as_str())
+}
+
+/// True when the topmost hitbox at (`x`, `y`) is an image
+/// click region (refs #573): dragging off it cancels the
+/// click, it never starts a text selection over the pixels.
+pub fn region_at(hitboxes: &[Hitbox], x: u16, y: u16) -> bool {
+    hitboxes.iter().rev().find(|h| h.contains(x, y))
+        .is_some_and(|h| h.region.is_some())
 }
 
 /// Parse a `#rgb` / `#rrggbb` / `#rrggbbaa` color (alpha ignored).
@@ -683,10 +709,10 @@ fn render_input(
 ) {
     let row = Rect { height: 1, ..area };
     if let Some(id) = node.input_id.as_deref().filter(|i| !i.is_empty()) {
-        hitboxes.push(Hitbox {
-            rect: row,
-            action: format!("{}{id}", crate::INPUT_FOCUS_ACTION_PREFIX),
-        });
+        hitboxes.push(Hitbox::new(
+            row,
+            format!("{}{id}", crate::INPUT_FOCUS_ACTION_PREFIX),
+        ));
     }
     let edge = if pane.ascii { "|" } else { "\u{258e}" };
     let edge_style = if node.focused {
@@ -797,10 +823,10 @@ fn render_textarea(
         return;
     }
     if let Some(id) = node.input_id.as_deref().filter(|i| !i.is_empty()) {
-        hitboxes.push(Hitbox {
-            rect: area,
-            action: format!("{}{id}", crate::INPUT_FOCUS_ACTION_PREFIX),
-        });
+        hitboxes.push(Hitbox::new(
+            area,
+            format!("{}{id}", crate::INPUT_FOCUS_ACTION_PREFIX),
+        ));
     }
     let edge = if pane.ascii { "|" } else { "\u{258e}" };
     let edge_style = if node.focused {
@@ -1301,6 +1327,146 @@ fn apply_rounded(frame: &mut Frame, rect: Rect, borders: Borders, node: &UiNode,
 /// Placeholder cells ride the ratatui diff, so scroll/overlay/
 /// dock-close clip like text; the host deletes the upload when
 /// the node leaves the tree. Returns the reserved rect.
+/// Cell rect of one click region over an image's reserved
+/// rect (refs #573). Inline SVG letterboxes its drawing
+/// inside the allocated panel (host rasterize-fit), so the
+/// normalized region maps over the letterboxed content —
+/// computed from the authored px size + cell px, the same
+/// math as the rasterizer — never over the margins. File
+/// images stretch to the reserved rect, so content is the
+/// reserved rect. Floor/ceil to whole cells, clamped to
+/// the reserved rect; None when the region misses it.
+pub fn click_region_rect(
+    node: &UiNode,
+    reserved: Rect,
+    cell_px: (u16, u16),
+    region: &ClickRegion,
+) -> Option<Rect> {
+    if !region.usable() || reserved.width == 0 || reserved.height == 0 {
+        return None;
+    }
+    let (cw, ch) = (f32::from(cell_px.0.max(1)), f32::from(cell_px.1.max(1)));
+    let alloc_w = f32::from(reserved.width) * cw;
+    let alloc_h = f32::from(reserved.height) * ch;
+    let (off_x, off_y, content_w, content_h) = if node.svg_text.is_some() {
+        let iw = node.px_w.filter(|v| *v > 0).unwrap_or(alloc_w as u32) as f32;
+        let ih = node.px_h.filter(|v| *v > 0).unwrap_or(alloc_h as u32) as f32;
+        let scale = (alloc_w / iw).min(alloc_h / ih);
+        let (w, h) = (iw * scale, ih * scale);
+        ((alloc_w - w) / 2.0, (alloc_h - h) / 2.0, w, h)
+    } else {
+        (0.0, 0.0, alloc_w, alloc_h)
+    };
+    let x0 = f32::from(reserved.x) + (off_x + region.x.clamp(0.0, 1.0) * content_w) / cw;
+    let y0 = f32::from(reserved.y) + (off_y + region.y.clamp(0.0, 1.0) * content_h) / ch;
+    let x1 = f32::from(reserved.x)
+        + (off_x + (region.x + region.w).clamp(0.0, 1.0) * content_w) / cw;
+    let y1 = f32::from(reserved.y)
+        + (off_y + (region.y + region.h).clamp(0.0, 1.0) * content_h) / ch;
+    let left = (x0.floor() as i32).clamp(
+        i32::from(reserved.x),
+        i32::from(reserved.x + reserved.width),
+    );
+    let top = (y0.floor() as i32).clamp(
+        i32::from(reserved.y),
+        i32::from(reserved.y + reserved.height),
+    );
+    let right = (x1.ceil() as i32).clamp(left, i32::from(reserved.x + reserved.width));
+    let bottom =
+        (y1.ceil() as i32).clamp(top, i32::from(reserved.y + reserved.height));
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some(Rect {
+        x: left as u16,
+        y: top as u16,
+        width: (right - left) as u16,
+        height: (bottom - top) as u16,
+    })
+}
+
+/// Record an image node's click hitboxes + state paint
+/// (refs #573): whole-picture `on_click` first, then
+/// regions in author order (later/topmost wins in
+/// `action_at`). Hover/pressed/active paint follows #571;
+/// over kitty pixels the cell paint only tints the
+/// placeholder bg, so the host also outlines the region
+/// in the inline-SVG raster itself.
+#[allow(clippy::too_many_arguments)]
+fn record_image_clicks(
+    node: &UiNode,
+    reserved: Rect,
+    pane: &PaneStyle,
+    depth: usize,
+    hitboxes: &mut Vec<Hitbox>,
+    paints: &mut Vec<HoverPaint>,
+) {
+    if reserved.width == 0 || reserved.height == 0 {
+        return;
+    }
+    if let Some(action) = node.on_click.as_deref().filter(|a| !a.is_empty()) {
+        hitboxes.push(Hitbox::new(reserved, action.to_string()));
+    }
+    if node.click_regions.is_empty() {
+        return;
+    }
+    // Identity the host matches for the pixel outline:
+    // inline content hash, else the asset path.
+    let image = node
+        .image_key(pane.cell_px)
+        .map(|k| k.src)
+        .unwrap_or_default();
+    let inside = |c: Option<(u16, u16)>, r: Rect| {
+        c.is_some_and(|(x, y)| {
+            x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+        })
+    };
+    for region in &node.click_regions {
+        let Some(rect) = click_region_rect(node, reserved, pane.cell_px, region)
+        else {
+            continue;
+        };
+        hitboxes.push(Hitbox {
+            rect,
+            action: region.action.clone(),
+            region: Some(RegionRef {
+                image: image.clone(),
+                region: region.clone(),
+            }),
+        });
+        if region.active {
+            paints.push(HoverPaint {
+                rect,
+                style: Style::default()
+                    .bg(pane.active_bg)
+                    .fg(pane.active_fg)
+                    .add_modifier(Modifier::BOLD),
+                depth,
+                priority: 0,
+            });
+        }
+        if inside(pane.pointer, rect) {
+            paints.push(HoverPaint {
+                rect,
+                style: Style::default()
+                    .bg(pane.hover_bg)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+                depth,
+                priority: 1,
+            });
+        }
+        if inside(pane.pressed, rect) {
+            paints.push(HoverPaint {
+                rect,
+                style: Style::default()
+                    .add_modifier(Modifier::REVERSED | Modifier::BOLD),
+                depth,
+                priority: 2,
+            });
+        }
+    }
+}
+
 fn paint_image(
     frame: &mut Frame,
     area: Rect,
@@ -1586,7 +1752,8 @@ fn render_node(
             // Reserved rect + glyph fallback (refs #465); the
             // host paints real pixels over this rect when the
             // outer terminal supports kitty graphics.
-            paint_image(frame, area, node, pane, node_style_opacity(node, opacity), images, None, path);
+            let reserved = paint_image(frame, area, node, pane, node_style_opacity(node, opacity), images, None, path);
+            record_image_clicks(node, reserved, pane, depth, hitboxes, paints);
         }
         "button" => {
             let style = node_style_opacity(node, opacity).add_modifier(Modifier::BOLD);
@@ -1597,15 +1764,15 @@ fn render_node(
                 // Whole button row(s) are the click zone, not
                 // just the label cells (#429).
                 if area.width > 0 && area.height > 0 {
-                    hitboxes.push(Hitbox {
-                        rect: Rect {
+                    hitboxes.push(Hitbox::new(
+                        Rect {
                             x: area.x,
                             y: area.y,
                             width: area.width,
                             height: rows,
                         },
-                        action: action.to_string(),
-                    });
+                        action.to_string(),
+                    ));
                 }
             }
             // Compose in child order: "[ <image cells> Label ]".
@@ -1642,6 +1809,7 @@ fn render_node(
                         height: rows,
                     };
                     let reserved = paint_image(frame, sub, part, pane, style, images, Some(1), path);
+                    record_image_clicks(part, reserved, pane, depth, hitboxes, paints);
                     x = x.saturating_add(reserved.width.max(1)).min(right);
                 } else {
                     let t = part.text.clone().unwrap_or_default();
@@ -1717,7 +1885,7 @@ fn render_node(
             }
             // Click target (#68): host focuses its terminal
             // pane when a mod pty_pane is clicked.
-            hitboxes.push(Hitbox { rect, action: crate::PTY_PANE_ACTION.to_string() });
+            hitboxes.push(Hitbox::new(rect, crate::PTY_PANE_ACTION.to_string()));
             if inner.width == 0 || inner.height == 0 {
                 return;
             }
@@ -2229,7 +2397,7 @@ mod tests {
     #[test]
     fn button_hover_pressed_active_host_default() {
         // Refs #571: clickable buttons need no opt-in.
-        let mut go = button("Go").on_click("go");
+        let go = button("Go").on_click("go");
         let mut on = button("On").on_click("on");
         on.active = true;
         let mut off = button("Off").on_click("off");
@@ -2280,6 +2448,58 @@ mod tests {
         // No layout shift: same text in every state.
         assert_eq!(buffer_text(&draw(None, None)),
             buffer_text(&draw(Some((1, 0)), Some((1, 0)))));
+    }
+
+    #[test]
+    fn image_click_regions_letterbox_hit_and_paint() {
+        // Refs #573: inline SVG 100x100 in a 40x10-cell
+        // panel (cell 10x20 => 400x200px) letterboxes to
+        // 200x200px centered: content cols 10..30. A region
+        // over the left half hits cols 10..20, never the
+        // letterbox margin; overlap = last region wins.
+        let mut img = image_svg("<svg/>", "flow");
+        img.px_w = Some(100);
+        img.px_h = Some(100);
+        img.weight = 9; // panel grows to the allocated rect
+        img.click_regions = vec![
+            crate::ClickRegion {
+                id: "a".into(),
+                action: "pick:a".into(),
+                x: 0.0, y: 0.0, w: 0.5, h: 1.0, active: true,
+            },
+            crate::ClickRegion::new("pick:b", 0.25, 0.0, 0.5, 1.0),
+        ];
+        let tree = v_flex(vec![img]);
+        let draw = |w: u16, h: u16, pointer, pressed| {
+            let pane = PaneStyle { pointer, pressed, ..Default::default() };
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            let mut hb = Vec::new();
+            term.draw(|f| render_styled(f, f.area(), &tree, &mut hb, &pane))
+                .unwrap();
+            (term, hb)
+        };
+        let (_, hb) = draw(40, 10, None, None);
+        assert_eq!(action_at(&hb, 5, 5), None, "letterbox margin misses");
+        assert_eq!(action_at(&hb, 12, 5), Some("pick:a"));
+        assert_eq!(action_at(&hb, 17, 5), Some("pick:b"), "last wins overlap");
+        assert_eq!(action_at(&hb, 22, 5), Some("pick:b"));
+        assert_eq!(action_at(&hb, 35, 5), None, "right margin misses");
+        assert!(hb.iter().all(|h| h.region.is_some()), "region identity kept");
+        // Active region paints at rest; hover + pressed too.
+        let (term, _) = draw(40, 10, None, None);
+        assert_eq!(term.backend().buffer()[(12, 5)].bg,
+            Color::Rgb(0x2e, 0x6f, 0xd8), "active region bg");
+        let (term, _) = draw(40, 10, Some((22, 5)), None);
+        assert_eq!(term.backend().buffer()[(22, 5)].bg,
+            Color::Rgb(0x26, 0x32, 0x4d), "hover region bg");
+        let (term, _) = draw(40, 10, None, Some((22, 5)));
+        assert!(term.backend().buffer()[(22, 5)]
+            .modifier.contains(Modifier::REVERSED), "pressed region");
+        // Resize: same normalized regions remap to the new
+        // letterbox (80x10 cells => content cols 30..50).
+        let (_, hb) = draw(80, 10, None, None);
+        assert_eq!(action_at(&hb, 12, 5), None, "resized margin");
+        assert_eq!(action_at(&hb, 32, 5), Some("pick:a"), "resized hit");
     }
 
     fn buffer_text(term: &Terminal<TestBackend>) -> String {
