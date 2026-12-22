@@ -4,21 +4,29 @@
 // and honest unknowns; the detail panel wraps the full claim.
 //
 // Input: `causal-graph.json` in the selected terminal's
-// workdir (guarded readFile(), read-only, 64 KiB cap), or any
-// other workdir *.json picked by click, or props().path when
-// opened as an overlay. With no file it shows the synthetic
-// sample (sample.json, same data embedded below so the mod
-// also runs copied alone). No network, no domain logic:
-// the viewer only renders what the JSON claims.
+// workdir (guarded readFile(), read-only, 64 KiB cap), else
+// `causal-graph.mmd` (Mermaid subset, see mermaid.js), or any
+// other workdir *.json/*.mmd picked by click, or props().path
+// when opened as an overlay. With no file it shows the
+// synthetic sample (sample.json, same data embedded below).
+// The mermaid button shows flowchart text to copy (export);
+// there is no guarded write-file host API (writeTextFile is
+// unsupported), so nothing is written. Imported Mermaid has
+// no evidence/confidence and says so; unsupported lines are
+// a load error naming the line, never a partial graph.
+// No network, no domain logic: the viewer only renders
+// what the source claims.
 //
-// Keys (mod pane focused): j/k + arrows move, Enter cycles
-// detail/evidence/unknowns, Esc clears filter, prefix+] /
+// Keys (mod pane focused): j/k + arrows move (scroll in the
+// mermaid panel), Enter cycles detail/evidence/unknowns/
+// mermaid, Esc clears filter, prefix+] /
 // prefix+[ next/prev bad-or-unknown. Plain n/p/e/u/r are not
 // delivered to mods by the host, so those are click buttons.
 // Click a step row to select it. Badge !n while unknowns exist.
 // Run: cargo run -p herdr-rtui -- --mod mods/causal-graph/mod.js
 import { action, files, props, readFile, setBadge, theme } from "herdr";
 import { v_flex, h_flex, div, text, paragraph, button } from "ratatui-shell";
+import { mermaidExport, parseMermaid } from "./mermaid.js";
 
 const SAMPLE = {
   schema: "causal-graph/v1",
@@ -37,7 +45,12 @@ const SAMPLE = {
     { id: "writer", label: "Config writer", status: "unknown", summary: "not traced",
       detail: "Who wrote the stale config value is unknown." },
   ],
-  edges: [],
+  edges: [
+    { from: "writer", to: "config", label: "write", status: "unknown" },
+    { from: "config", to: "sync", label: "value", status: "bad" },
+    { from: "input", to: "worker", label: "feed", status: "ok" },
+    { from: "sync", to: "worker", label: "value", status: "bad" },
+  ],
   steps: [
     { n: 1, ref: "input", confidence: "verified", evidence_ids: ["ev1"],
       claim: "Input feed is arriving normally before the first bad time." },
@@ -67,9 +80,10 @@ let graph = null;       // parsed causal-graph/v1 object
 let sourceLabel = "";   // where graph came from, shown honestly
 let loadError = "";     // invalid file: shown, never silently sampled
 let selected = 0;       // index into visible steps
-let panel = "detail";   // detail | evidence | unknowns
+let panel = "detail";   // detail | evidence | unknowns | mermaid
 let filter = "all";     // all | bad | unknown
 let ascii = false;
+let mermaidScroll = 0; // first export line shown in mermaid panel
 
 function validate(g) {
   if (!g || typeof g !== "object") return "not a JSON object";
@@ -85,7 +99,9 @@ function loadFrom(path) {
   try {
     const file = readFile(path);
     if (file.truncated) throw new Error(path + " over 64 KiB cap");
-    const g = JSON.parse(file.text);
+    const g = path.endsWith(".mmd")
+      ? parseMermaid(file.text, path)
+      : JSON.parse(file.text);
     const bad = validate(g);
     if (bad) throw new Error(path + ": " + bad);
     graph = g; sourceLabel = path; loadError = "";
@@ -107,7 +123,8 @@ function loadDefault() {
   try { names = files(".").filter((f) => !f.is_dir).map((f) => f.path); }
   catch (e) { names = []; }
   if (names.includes("causal-graph.json")) loadFrom("causal-graph.json");
-  else loadSample("sample · no causal-graph.json in workdir");
+  else if (names.includes("causal-graph.mmd")) loadFrom("causal-graph.mmd");
+  else loadSample("sample · no causal-graph.json/.mmd in workdir");
 }
 loadDefault();
 
@@ -124,7 +141,14 @@ const clamp = () => {
   const n = visibleSteps().length;
   selected = n ? Math.max(0, Math.min(selected, n - 1)) : 0;
 };
-const move = (d) => { selected += d; clamp(); };
+const move = (d) => {
+  if (panel === "mermaid" && graph) {
+    const n = mermaidExport(graph).text.trimEnd().split("\n").length;
+    mermaidScroll = Math.max(0, Math.min(mermaidScroll + d, n - 1));
+    return;
+  }
+  selected += d; clamp();
+};
 const jumpBad = (d) => {
   const steps = visibleSteps();
   for (let k = 1; k <= steps.length; k++) {
@@ -139,10 +163,12 @@ action("causal_next_bad", () => jumpBad(1));
 action("causal_prev_bad", () => jumpBad(-1));
 action("causal_panel", () => {
   panel = panel === "detail" ? "evidence"
-    : panel === "evidence" ? "unknowns" : "detail";
+    : panel === "evidence" ? "unknowns"
+    : panel === "unknowns" ? "mermaid" : "detail";
 });
 action("causal_evidence", () => { panel = "evidence"; });
 action("causal_unknowns", () => { panel = "unknowns"; });
+action("causal_mermaid", () => { panel = "mermaid"; mermaidScroll = 0; });
 action("causal_filter", () => {
   filter = filter === "all" ? "bad" : filter === "bad" ? "unknown" : "all";
   selected = 0;
@@ -156,7 +182,8 @@ action("key:down", () => move(1));
 action("key:up", () => move(-1));
 action("key:enter", () => {
   panel = panel === "detail" ? "evidence"
-    : panel === "evidence" ? "unknowns" : "detail";
+    : panel === "evidence" ? "unknowns"
+    : panel === "unknowns" ? "mermaid" : "detail";
 });
 action("key:esc", () => { filter = "all"; panel = "detail"; selected = 0; });
 export const hotkeys = {
@@ -165,8 +192,8 @@ export const hotkeys = {
 };
 
 const ICON = {
-  unicode: { ok: "✓", bad: "✗", unknown: "?" },
-  ascii: { ok: "+", bad: "x", unknown: "?" },
+  unicode: { ok: "✓", bad: "✗", unknown: "?", info: "i" },
+  ascii: { ok: "+", bad: "x", unknown: "?", info: "i" },
 };
 
 export default function render() {
@@ -192,7 +219,7 @@ export default function render() {
   clamp();
   const step = steps[selected];
   const icon = ICON[ascii ? "ascii" : "unicode"];
-  const color = { ok: t.done, bad: t.blocked, unknown: t.muted };
+  const color = { ok: t.done, bad: t.blocked, unknown: t.muted, info: t.accent };
   const meta = graph.meta || {};
 
   // Click actions for the visible steps + workdir JSON picker.
@@ -200,7 +227,8 @@ export default function render() {
   let jsonFiles = [];
   try {
     jsonFiles = files(".")
-      .filter((f) => !f.is_dir && f.path.endsWith(".json"))
+      .filter((f) => !f.is_dir &&
+        (f.path.endsWith(".json") || f.path.endsWith(".mmd")))
       .map((f) => f.path).slice(0, 4);
   } catch (e) { jsonFiles = []; }
   for (const name of jsonFiles)
@@ -219,7 +247,18 @@ export default function render() {
       { fg: t.muted }));
 
   let panelLines;
-  if (!step) {
+  if (panel === "mermaid") {
+    const out = mermaidExport(graph);
+    const lines = out.text.trimEnd().split("\n");
+    mermaidScroll = Math.max(0, Math.min(mermaidScroll, lines.length - 1));
+    panelLines = [
+      paragraph("Copy below (no write-file host API) · j/k scroll " +
+        (mermaidScroll + 1) + "-" + lines.length + "/" + lines.length +
+        (out.fallback ? " · edges: step-chain fallback" : ""),
+        { fg: t.muted }),
+      ...lines.slice(mermaidScroll).map((l) => paragraph(l)),
+    ];
+  } else if (!step) {
     panelLines = [paragraph("No step selected.", { fg: t.muted })];
   } else if (panel === "evidence") {
     const byId = Object.fromEntries(
@@ -266,10 +305,11 @@ export default function render() {
       { fg: t.muted }),
     paragraph("j/k · Enter panel · Esc · click · prefix+]/[ bad",
       { fg: t.muted }),
-    div(rows, { title: " steps ", padding: 1, weight: 6 }),
+    div(rows, { title: " steps ", padding: 1,
+      weight: panel === "mermaid" ? 3 : 6 }),
     div(panelLines, {
       title: " " + panel + (step ? " · step " + step.n : "") + " ",
-      padding: 1, weight: 5,
+      padding: 1, weight: panel === "mermaid" ? 9 : 5,
     }),
     h_flex([
       button("< bad", "causal_prev_bad", { weight: 9 }),
@@ -281,6 +321,9 @@ export default function render() {
       button("filter:" + filter, "causal_filter", { weight: 14 }),
       button("reload", "causal_reload", { weight: 10 }),
       button(ascii ? "unicode" : "ascii", "causal_ascii", { weight: 11 }),
+    ], { gap: 1 }),
+    h_flex([
+      button("mermaid", "causal_mermaid", { weight: 11 }),
       ...jsonFiles.map((name) =>
         button(name, "causal_load:" + name, { weight: name.length + 2 })),
     ], { gap: 1 }),
