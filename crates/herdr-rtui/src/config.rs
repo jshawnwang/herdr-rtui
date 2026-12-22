@@ -66,9 +66,17 @@ use std::path::{Path, PathBuf};
 /// (`vendor/<target>/mods/...` for npm), so mod resolution must
 /// look there, never in the cwd (#120; issue #62).
 pub fn exe_dir() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
+    // Cached (refs #564): current_exe is a /proc/self/exe
+    // readlink, and mod resolution asked every frame.
+    static EXE_DIR: std::sync::OnceLock<Option<PathBuf>> =
+        std::sync::OnceLock::new();
+    EXE_DIR
+        .get_or_init(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+        })
+        .clone()
 }
 
 /// Mod entry files, in precedence order (#132): `main.js` is the

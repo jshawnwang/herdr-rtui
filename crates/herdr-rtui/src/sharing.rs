@@ -945,8 +945,15 @@ impl State {
         self.shares.iter().find(|s| s.terminal == terminal)
     }
     pub fn due_poll(&self) -> bool {
-        self.last_poll
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+        // A core without sharing stays without it until it
+        // is replaced (refs #564): re-probe rarely instead
+        // of two RPCs every 2 s forever.
+        let interval = if self.no_sharing {
+            Duration::from_secs(30)
+        } else {
+            Duration::from_secs(2)
+        };
+        self.last_poll.is_none_or(|t| t.elapsed() >= interval)
     }
     pub fn mark_poll(&mut self) {
         self.last_poll = Some(Instant::now());
