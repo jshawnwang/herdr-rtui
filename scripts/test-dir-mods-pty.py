@@ -189,8 +189,10 @@ frames = run_tui([
     cd(BASE),                   # cd out: dock stays, badge gone
     cd(APP),                    # cd back in: dock open, no badge
     b"\x02m",                   # picker (no pinned)
-    b"j",                       # highlight alpha row?
-    b"\r",                      # re-select alpha -> closes dock
+    0.5,                        # (none) row highlighted first
+    b"\r",                      # picker none -> closes dock
+                                # (j+Enter is fragile: bundled
+                                # mods list before installed)
     click(88),                  # click badge -> opens again
     ("resize", 60),
     ("resize", 80),
