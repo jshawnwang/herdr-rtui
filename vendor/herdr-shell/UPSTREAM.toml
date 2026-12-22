@@ -1,7 +1,7 @@
 # Vendored herdr-shell pin (refs #193). Daily sync canary reads pin_rev.
 repo = "https://github.com/herdrdev/herdr-app"
 path = "crates/herdr-shell"
-pin_rev = "3b155aa71d8945d8fc3c5fbeb2be9ac711ce7885"
+pin_rev = "3178841720b12451d9a09e21ec2a09a6b5279776"
 latest_release_tag = "v0.1.21"
 latest_release_rev = "4e6c8b3b3a146925aeae9069d4c06d328c2c44a1"
 crate_version = "0.7.1"
