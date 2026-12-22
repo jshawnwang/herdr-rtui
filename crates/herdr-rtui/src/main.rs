@@ -22264,6 +22264,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             // Canvas rects this frame allocated (refs #513):
             // next frame uploads pixels at exactly these.
             mod_gfx.note_canvas_seen(&frame_images);
+            // Allocated-rect upload (refs #513/#567): a
+            // canvas/inline node recorded its rect this
+            // frame with no pixels yet — draw one more
+            // frame so prepare uploads at that rect, then
+            // idle again (no per-frame redraw, #564).
+            if frame_images.pending.get() {
+                frame_dirty = true;
+            }
             pending_deletes.extend(mod_gfx.take_deletes(&frame_images));
             if !pending_deletes.is_empty() {
                 let _ = terminal.backend_mut().write_all(&pending_deletes);

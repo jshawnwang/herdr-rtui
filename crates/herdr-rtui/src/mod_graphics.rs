@@ -78,6 +78,19 @@ pub struct FrameImages {
     /// canvas ordinal: a skipped/zero-area sibling must
     /// not shift another canvas's rect.
     canvas_seen: RefCell<HashMap<(String, Vec<usize>), (u16, u16)>>,
+    /// Graphics were enabled for this frame (prepare ran):
+    /// a canvas/inline miss then means "rect recorded,
+    /// upload next frame", not "no graphics here".
+    enabled: bool,
+    /// Inline keys that failed rasterize/cap this frame:
+    /// honest fallback, never a redraw loop (refs #567).
+    failed: HashSet<ImageKey>,
+    /// A canvas/inline node allocated a rect this frame
+    /// with no upload yet: host must draw ONE more frame
+    /// so prepare can upload at the recorded rect. Static
+    /// panels get no other dirty event (refs #567/#564:
+    /// one extra frame, then idle again).
+    pub pending: std::cell::Cell<bool>,
 }
 
 impl FrameImages {
@@ -102,7 +115,27 @@ impl FrameImages {
                     .insert((tree.to_string(), path.to_vec()), cells);
             }
             let key = node.canvas_key(cells.0, cells.1, cell_px)?;
-            return self.canvas_ids.get(&key).copied();
+            let hit = self.canvas_ids.get(&key).copied();
+            if hit.is_none() && self.enabled && cells.0 > 0 && cells.1 > 0 {
+                self.pending.set(true);
+            }
+            return hit;
+        }
+        if node.svg_text.is_some() {
+            if cells.0 > 0 && cells.1 > 0 {
+                self.canvas_seen
+                    .borrow_mut()
+                    .insert((tree.to_string(), path.to_vec()), cells);
+            }
+            let mut key = node.image_key_capped(cell_px, cap)?;
+            key.cols = cells.0.min(ratatui_shell::MAX_PANEL_IMAGE_COLS).max(1);
+            key.rows = cells.1.min(ratatui_shell::MAX_PANEL_IMAGE_ROWS).max(1);
+            let hit = self.ids.get(&key).copied();
+            if hit.is_none() && self.enabled && cells.0 > 0 && cells.1 > 0
+                && !self.failed.contains(&key) {
+                self.pending.set(true);
+            }
+            return hit;
         }
         node.image_key_capped(cell_px, cap)
             .and_then(|k| self.ids.get(&k).copied())
@@ -161,8 +194,12 @@ impl ModGraphics {
             }
         }
         let mut frame = FrameImages::default();
+        frame.enabled = images || canvas;
         if canvas {
             self.prepare_canvas(trees, cell_px, default_tint, &mut frame);
+        }
+        if images {
+            self.prepare_inline(trees, cell_px, &mut frame);
         }
         for (key, root) in wanted {
             if frame.ids.len() >= MAX_LIVE {
@@ -216,6 +253,73 @@ impl ModGraphics {
             frame.ids.insert(key, id);
         }
         frame
+    }
+
+    /// Inline-SVG half of prepare (refs #567): upload at
+    /// the rect the last drawn frame allocated (canvas
+    /// rule); content-hash key means a static flowchart
+    /// rasterizes/uploads once, never per frame (#564).
+    fn prepare_inline(
+        &mut self,
+        trees: &[(&str, &UiNode, &Path)],
+        cell_px: (u16, u16),
+        frame: &mut FrameImages,
+    ) {
+        for (tree_id, tree, _) in trees {
+            let mut nodes: Vec<(Vec<usize>, &UiNode)> = Vec::new();
+            collect_inline(tree, &mut Vec::new(), &mut nodes);
+            for (path, node) in nodes {
+                if frame.ids.len() >= MAX_LIVE {
+                    return;
+                }
+                let Some(&(cols, rows)) =
+                    self.canvas_seen_prev.get(&((*tree_id).to_string(), path))
+                else {
+                    continue;
+                };
+                let Some(mut key) = node.image_key_capped(cell_px, None) else {
+                    continue;
+                };
+                key.cols = cols.min(ratatui_shell::MAX_PANEL_IMAGE_COLS).max(1);
+                key.rows = rows.min(ratatui_shell::MAX_PANEL_IMAGE_ROWS).max(1);
+                if frame.ids.contains_key(&key) {
+                    continue;
+                }
+                if !self.cache.contains_key(&key) {
+                    let Some(svg) = node.svg_text.as_deref() else { continue };
+                    if svg.len() > 64 * 1024 {
+                        frame.failed.insert(key);
+                        continue;
+                    }
+                    let w = (u32::from(key.cols) * u32::from(cell_px.0.max(1)))
+                        .min(MAX_RASTER_PX);
+                    let h = (u32::from(key.rows) * u32::from(cell_px.1.max(1)))
+                        .min(MAX_RASTER_PX);
+                    let Some(png) = rasterize_svg_text_fit(svg, w, h) else {
+                        frame.failed.insert(key);
+                        continue;
+                    };
+                    self.seq += 1;
+                    let seq = self.seq;
+                    self.cache.insert(key.clone(), Cached {
+                        png, rgba_bytes: (w * h * 4) as usize, mtime: None, seq,
+                    });
+                    self.evict();
+                }
+                let id = match self.live.get(&key) {
+                    Some(&id) => id,
+                    None => {
+                        let id = graphics::alloc_outer_id();
+                        let png = &self.cache[&key].png;
+                        frame.uploads.extend(
+                            graphics::mod_upload_bytes(id, key.cols, key.rows, png));
+                        self.live.insert(key.clone(), id);
+                        id
+                    }
+                };
+                frame.ids.insert(key, id);
+            }
+        }
     }
 
     /// Canvas half of prepare (refs #513): upload each
@@ -419,6 +523,24 @@ impl ModGraphics {
 /// button/list/input never renders as canvas, so collect
 /// and draw must agree on which nodes exist. Path, not
 /// ordinal: skipped/zero-area siblings shift nothing.
+fn collect_inline<'a>(
+    node: &'a UiNode,
+    path: &mut Vec<usize>,
+    out: &mut Vec<(Vec<usize>, &'a UiNode)>,
+) {
+    match node.kind.as_str() {
+        "image" if node.svg_text.is_some() => out.push((path.clone(), node)),
+        "v_flex" | "h_flex" | "div" => {
+            for (i, child) in node.children.iter().enumerate() {
+                path.push(i);
+                collect_inline(child, path, out);
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+}
+
 fn collect_canvas<'a>(
     node: &'a UiNode,
     path: &mut Vec<usize>,
@@ -667,8 +789,10 @@ fn collect_keys_capped(
     cap: Option<u16>,
     out: &mut Vec<ImageKey>,
 ) {
-    if let Some(key) = node.image_key_capped(cell_px, cap) {
-        out.push(key);
+    if node.svg_text.is_none() {
+        if let Some(key) = node.image_key_capped(cell_px, cap) {
+            out.push(key);
+        }
     }
     // Image inside a button: one row (refs #465 R blocker).
     let child_cap = if node.kind == "button" { Some(1) } else { None };
@@ -725,13 +849,34 @@ fn rasterize(
 /// disk), scripts never run. `tint` = alpha-mask colour
 /// (svg() semantics + hover tooltip); None keeps source
 /// colours (image()).
+fn rasterize_svg_text_fit(text: &str, w: u32, h: u32) -> Option<Vec<u8>> {
+    rasterize_svg_text_mode(text, w, h, None, true)
+}
+
 fn rasterize_svg_text(
     text: &str,
     w: u32,
     h: u32,
     tint: Option<(u8, u8, u8)>,
 ) -> Option<Vec<u8>> {
+    rasterize_svg_text_mode(text, w, h, tint, false)
+}
+
+fn rasterize_svg_text_mode(
+    text: &str,
+    w: u32,
+    h: u32,
+    tint: Option<(u8, u8, u8)>,
+    fit: bool,
+) -> Option<Vec<u8>> {
     if w == 0 || h == 0 {
+        return None;
+    }
+    if text.contains("data:") && text.contains("href") {
+        // data: references refused outright (refs #465
+        // spec, enforced here for file + inline #567);
+        // refuse-resolvers below are the hard guarantee
+        // for every other external reference.
         return None;
     }
     let opts = resvg::usvg::Options {
@@ -751,10 +896,19 @@ fn rasterize_svg_text(
     if size.width() <= 0.0 || size.height() <= 0.0 {
         return None;
     }
-    let transform = resvg::tiny_skia::Transform::from_scale(
-        w as f32 / size.width(),
-        h as f32 / size.height(),
-    );
+    let transform = if fit {
+        // Letterbox (refs #567): flowchart aspect preserved
+        // inside the allocated panel rect, centered.
+        let scale = (w as f32 / size.width()).min(h as f32 / size.height());
+        let tx = (w as f32 - size.width() * scale) / 2.0;
+        let ty = (h as f32 - size.height() * scale) / 2.0;
+        resvg::tiny_skia::Transform::from_row(scale, 0.0, 0.0, scale, tx, ty)
+    } else {
+        resvg::tiny_skia::Transform::from_scale(
+            w as f32 / size.width(),
+            h as f32 / size.height(),
+        )
+    };
     resvg::render(&tree, transform, &mut pixmap.as_mut());
     let mut rgba = pixmap.take();
     if let Some((r, g, b)) = tint {
@@ -1065,5 +1219,89 @@ mod tests {
         let (png, rgba) = rasterize(&key, &dir.join("chart.svg"), (10, 20), (0, 0, 0)).unwrap();
         assert_eq!(rgba, 290 * 120 * 4);
         assert!(png.len() < rgba / 4, "PNG compresses: {} vs {rgba}", png.len());
+    }
+
+    #[test]
+    fn inline_svg_two_frame_upload_pending_and_refusals() {
+        // #567: frame 1 fallback + pending (one extra
+        // frame), frame 2 pixels at allocated rect, static
+        // reuse (no re-upload, #564), resize deletes old,
+        // external href / oversize refused with no loop.
+        let dir = std::env::temp_dir();
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"                    viewBox=\"0 0 100 80\"><rect width=\"100\"                    height=\"80\" fill=\"#12351f\"/></svg>";
+        let tree = ratatui_shell::v_flex(vec![
+            ratatui_shell::image_svg(svg, "flow")]);
+        let node = &tree.children[0];
+        let mut mg = ModGraphics::new();
+        let frame = mg.prepare(&[("dock", &tree, &dir)],
+            (10, 20), (200, 200, 200), true, true);
+        assert!(frame.ids.is_empty(), "first frame fallback");
+        assert_eq!(frame.lookup("dock", node, None, (60, 20), (10, 20), &[0]), None);
+        assert!(frame.pending.get(), "one more frame to upload");
+        mg.note_canvas_seen(&frame);
+        let frame = mg.prepare(&[("dock", &tree, &dir)],
+            (10, 20), (200, 200, 200), true, true);
+        assert_eq!(frame.ids.len(), 1, "second frame pixels");
+        let up = String::from_utf8_lossy(&frame.uploads);
+        assert!(up.contains("a=T,U=1") && up.contains("c=60,r=20"), "{up:.80}");
+        assert!(frame.lookup("dock", node, None, (60, 20), (10, 20), &[0]).is_some());
+        assert!(!frame.pending.get(), "hit = no extra frame");
+        let frame2 = mg.prepare(&[("dock", &tree, &dir)],
+            (10, 20), (200, 200, 200), true, true);
+        assert!(frame2.uploads.is_empty(), "static reuse, no re-upload");
+        assert_eq!(frame.ids, frame2.ids);
+        // Resize: miss records new rect + pending; next
+        // prepare uploads new size, old deletes.
+        assert_eq!(frame2.lookup("dock", node, None, (40, 20), (10, 20), &[0]), None);
+        assert!(frame2.pending.get());
+        mg.note_canvas_seen(&frame2);
+        let frame3 = mg.prepare(&[("dock", &tree, &dir)],
+            (10, 20), (200, 200, 200), true, true);
+        assert!(String::from_utf8_lossy(&frame3.uploads).contains("c=40,r=20"));
+        assert_eq!(String::from_utf8_lossy(&mg.take_deletes(&frame3))
+            .matches("a=d").count(), 1, "old-size delete");
+        // External reference refused (never fetched/run).
+        let evil = ratatui_shell::v_flex(vec![ratatui_shell::image_svg(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"              xmlns:xlink=\"http://www.w3.org/1999/xlink\">             <image xlink:href=\"https://example.invalid/x.png\"              width=\"10\" height=\"10\"/></svg>", "evil")]);
+        let enode = &evil.children[0];
+        // Rect for (dock,[0]) already recorded above, so
+        // this prepares in one frame.
+        let f = mg.prepare(&[("dock", &evil, &dir)],
+            (10, 20), (200, 200, 200), true, true);
+        assert!(f.lookup("dock", enode, None, (40, 20), (10, 20), &[0]).is_some());
+        mg.note_canvas_seen(&f);
+        let f = mg.prepare(&[("dock", &evil, &dir)],
+            (10, 20), (200, 200, 200), true, true);
+        // Refuse-resolvers drop the external image; the
+        // rest of the SVG still renders, nothing fetched.
+        assert_eq!(f.ids.len(), 1, "external image dropped, svg renders");
+        assert!(f.lookup("dock", enode, None, (40, 20), (10, 20), &[0]).is_some());
+        assert!(!f.pending.get(), "hit = no redraw loop");
+        // data: href is refused outright (fallback).
+        let data = ratatui_shell::v_flex(vec![ratatui_shell::image_svg(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\">             <image href=\"data:image/png;base64,AAAA\"              width=\"10\" height=\"10\"/></svg>", "data")]);
+        let dnode = &data.children[0];
+        let f = mg.prepare(&[("dock", &data, &dir)],
+            (10, 20), (200, 200, 200), true, true);
+        let _ = f.lookup("dock", dnode, None, (40, 20), (10, 20), &[0]);
+        mg.note_canvas_seen(&f);
+        let f = mg.prepare(&[("dock", &data, &dir)],
+            (10, 20), (200, 200, 200), true, true);
+        assert!(f.ids.is_empty(), "data: href refused");
+        assert_eq!(f.lookup("dock", dnode, None, (40, 20), (10, 20), &[0]), None);
+        assert!(!f.pending.get(), "failed = fallback, no redraw loop");
+        // Oversize inline string refused the same way.
+        let big = ratatui_shell::v_flex(vec![ratatui_shell::image_svg(
+            format!("<svg><!--{}--></svg>", "x".repeat(70 * 1024)), "big")]);
+        let bnode = &big.children[0];
+        let f = mg.prepare(&[("dock", &big, &dir)],
+            (10, 20), (200, 200, 200), true, true);
+        let _ = f.lookup("dock", bnode, None, (40, 20), (10, 20), &[0]);
+        mg.note_canvas_seen(&f);
+        let f = mg.prepare(&[("dock", &big, &dir)],
+            (10, 20), (200, 200, 200), true, true);
+        assert!(f.ids.is_empty(), "oversize refused");
+        assert_eq!(f.lookup("dock", bnode, None, (40, 20), (10, 20), &[0]), None);
+        assert!(!f.pending.get(), "oversize = fallback, no loop");
     }
 }

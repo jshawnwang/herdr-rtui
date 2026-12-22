@@ -1265,8 +1265,23 @@ fn paint_image(
     max_rows: Option<u16>,
     path: &[usize],
 ) -> Rect {
-    if let Some(id) = images(node, max_rows, (0, 0), path) {
-        let (cols, rows) = node.image_cells_capped(pane.cell_px, max_rows);
+    // Inline SVG (refs #567): allocated rect is the panel;
+    // host records it and uploads at exactly these cells
+    // next frame (canvas rule), never stretched/clipped.
+    let alloc = if node.svg_text.is_some() {
+        (area.width, area.height)
+    } else {
+        (0, 0)
+    };
+    if let Some(id) = images(node, max_rows, alloc, path) {
+        let (cols, rows) = if node.svg_text.is_some() {
+            (
+                area.width.min(crate::MAX_PANEL_IMAGE_COLS),
+                area.height.min(crate::MAX_PANEL_IMAGE_ROWS),
+            )
+        } else {
+            node.image_cells_capped(pane.cell_px, max_rows)
+        };
         let reserved = Rect {
             x: area.x,
             y: area.y,
@@ -1310,7 +1325,14 @@ fn paint_image_fallback(
     style: Style,
     max_rows: Option<u16>,
 ) -> Rect {
-    let (cols, rows) = node.image_cells_capped(pane.cell_px, max_rows);
+    let (cols, rows) = if node.svg_text.is_some() {
+        (
+            area.width.min(crate::MAX_PANEL_IMAGE_COLS),
+            area.height.min(crate::MAX_PANEL_IMAGE_ROWS),
+        )
+    } else {
+        node.image_cells_capped(pane.cell_px, max_rows)
+    };
     let reserved = Rect {
         x: area.x,
         y: area.y,
@@ -1320,6 +1342,8 @@ fn paint_image_fallback(
     if reserved.width == 0 || reserved.height == 0 {
         return reserved;
     }
+    // Allocated rect already recorded by paint_image's
+    // lookup before falling back here (refs #567).
     let buf = frame.buffer_mut();
     for y in reserved.y..reserved.y + reserved.height {
         for x in reserved.x..reserved.x + reserved.width {
@@ -1327,7 +1351,13 @@ fn paint_image_fallback(
         }
     }
     let glyph = node.image_glyph(pane.ascii);
-    if node.asset_missing {
+    if node.svg_text.is_some() {
+        // Honest fallback (refs #567): alt text, never blank.
+        let alt = node.text.as_deref().filter(|t| !t.is_empty())
+            .unwrap_or("inline svg (no graphics)");
+        let label = format!("{glyph} {alt}");
+        buf.set_stringn(area.x, area.y, &label, area.width as usize, style);
+    } else if node.asset_missing {
         let name = node
             .src
             .as_deref()
@@ -1865,10 +1895,22 @@ fn flex(
             })
             .collect()
     } else {
+        // Weight 0 = intrinsic width (refs #567): a button
+        // row at a large pane must not stretch each button
+        // across the pane; leftover goes to Fill siblings
+        // (spacer). Default weight >= 1 keeps Fill shares.
         let constraints: Vec<Constraint> = node
             .children
             .iter()
-            .map(|c| Constraint::Fill(c.weight.max(1)))
+            .map(|c| {
+                if c.weight == 0 && c.kind == "button" {
+                    Constraint::Length(
+                        (c.button_label().chars().count() as u16).saturating_add(4),
+                    )
+                } else {
+                    Constraint::Fill(c.weight.max(1))
+                }
+            })
             .collect();
         Layout::default()
             .direction(dir)
@@ -1935,7 +1977,7 @@ fn flex(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{button, canvas, div, h_flex, image, input, list, pty_pane, svg, table, text, v_flex, CanvasShape};
+    use crate::{button, canvas, div, h_flex, image, image_svg, input, list, pty_pane, svg, table, text, v_flex, CanvasShape};
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
@@ -2722,6 +2764,40 @@ mod tests {
             lines[6].starts_with("below"),
             "below after 6 reserved rows: {out}"
         );
+    }
+
+    #[test]
+    fn inline_svg_fallback_shows_alt_never_blank() {
+        // #567: no graphics -> alt text in the panel rect.
+        let tree = v_flex(vec![
+            image_svg("<svg/>", "flowchart example (no graphics)"),
+            text("below"),
+        ]);
+        let mut term = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        let out = buffer_text(&term);
+        assert!(out.contains("flowchart example"), "{out}");
+        assert!(out.contains("below"), "{out}");
+    }
+
+    #[test]
+    fn weight_zero_buttons_intrinsic_not_stretched() {
+        // #567 photo bug: weight-0 buttons keep label width
+        // in a large pane; spacer takes the leftover.
+        let mut graph = button("graph");
+        graph.weight = 0;
+        let mut unknowns = button("unknowns");
+        unknowns.weight = 0;
+        let tree = v_flex(vec![h_flex(vec![
+            graph, unknowns, text(""),
+        ])]);
+        let mut term = Terminal::new(TestBackend::new(160, 4)).unwrap();
+        term.draw(|f| render(f, f.area(), &tree)).unwrap();
+        let out = buffer_text(&term);
+        let line = out.lines().next().unwrap_or("");
+        assert!(line.contains("[ graph ]"), "{out}");
+        let pos = line.find("[ unknowns ]").expect(&out);
+        assert!(pos < 24, "buttons clustered left, pos {pos}: {out}");
     }
 
     #[test]

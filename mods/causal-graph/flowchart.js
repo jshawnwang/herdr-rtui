@@ -1,0 +1,224 @@
+// Flowchart SVG for causal-graph/v1 (refs #567).
+// Pure function: graph -> inline SVG text for image({svg})
+// (host rasterizes, kitty pixels in Rio; honest alt fallback
+// elsewhere). Layered top-down layout from nodes/edges;
+// step-chain fallback edges when the source has none, same
+// rule as the Mermaid export.
+//
+// Labels: the host resvg has no fonts, so SVG <text> would
+// render nothing. Labels are drawn as stroke-font paths
+// (tiny ASCII vector font below, text-to-path in JS, zero
+// binary-size cost). Non-ASCII becomes "?" — the stepper
+// and Mermaid text panels keep the full label.
+
+const STATUS = {
+  ok: { fill: "#12351f", stroke: "#39ff14" },
+  bad: { fill: "#3d1620", stroke: "#ff5f56" },
+  unknown: { fill: "#2a2f3a", stroke: "#9aa7bd" },
+  info: { fill: "#12303d", stroke: "#00d4ff" },
+};
+const INK = "#e8ecf4";
+const MUTED = "#9aa7bd";
+const BG = "#0b0e14"; // approved preview look (#567)
+
+// Stroke glyphs on a 5x7 grid: polylines of "xy" points,
+// ";" separates strokes. ASCII printable subset.
+const GLYPH = {
+  A: "05 24 45;13 33", B: "00 05;00 30 41 32 30 03;03 30 42 34 30 05",
+  C: "41 10 01 05 44", D: "00 05;00 30 44 05 00", E: "40 00 05 45;03 23",
+  F: "40 00 05;03 23", G: "41 10 01 05 45 43 23", H: "00 05;40 45;03 43",
+  I: "10 30;20 25;15 35", J: "30 35 05 04", K: "00 05;40 03 45;13 40",
+  L: "00 05 45", M: "05 00 23 40 45", N: "05 00 45 40",
+  O: "10 30 45 15 04 10", P: "05 00 30 42 30 03", Q: "10 30 45 15 04 10;33 45",
+  R: "05 00 30 42 30 03;23 45", S: "41 10 03 43 35 05",
+  T: "00 40;20 25", U: "00 04 15 35 44 40", V: "00 25 40",
+  W: "00 15 23 35 40", X: "00 45;40 05", Y: "00 23 40;23 25",
+  Z: "00 40 05 45",
+  a: "43 43 45;32 12 03 05 45", b: "00 05;03 33 45 05 03",
+  c: "42 12 04 44", d: "40 45;33 12 03 05 45", e: "03 43 32 12 03 04 44",
+  f: "40 20 25;12 32", g: "42 12 03 05 45 46 16",
+  h: "00 05;03 33 45", i: "20 22;22 25", j: "30 32 35 06",
+  k: "00 05;42 03 45", l: "20 25", m: "02 05;02 22 25;22 42 45",
+  n: "02 05;02 32 45", o: "11 31 42 44 15 02 11", p: "02 06;02 32 44 02 03",
+  q: "42 46;32 12 03 05 45", r: "02 05;02 32", s: "42 12 03 43 35 05",
+  t: "20 24 35;12 32", u: "02 04 15 35 42 45;42 42",
+  v: "02 25 42", w: "02 15 23 35 42", x: "02 45;42 05",
+  y: "02 23 42;23 26 06", z: "02 42 05 45",
+  0: "10 30 45 15 04 10;32 13", 1: "12 22 25;15 35",
+  2: "10 31 42 03 05 45", 3: "10 31 42 23 43 35 05",
+  4: "32 35;03 33 43", 5: "40 00 03 32 44 35 05",
+  6: "31 10 03 44 35 33 03", 7: "00 40 15 25",
+  8: "12 32 43 33 12 03 44 35 12", 9: "42 33 12 03 32 44 35 14",
+  " ": "", "?": "10 31 42 23 24;25 25", ".": "25 25", ",": "25 26",
+  ":": "22 22;25 25", ";": "22 22;25 26", "-": "03 43", "_": "05 45",
+  "/": "05 40", "\\": "00 45", "(": "31 10 04 35", ")": "11 30 44 15",
+  "[": "30 10 15 35", "]": "10 30 45 15", "{": "31 20 13 03 05 35",
+  "}": "11 20 33 43 45 15", "+": "23 43;20 25", "*": "12 32;02 42;42 02",
+  "=": "02 42;04 44", "#": "12 15;32 35;02 42;04 44",
+  "%": "05 40;00 10 11 01 00;34 44 45 35 34", "!": "20 24;25 25",
+  "'": "20 21", '"': "10 11;30 31", "<": "40 03 45", ">": "00 43 05",
+  "|": "20 25", "&": "32 12 03 45;23 43", "@": "32 12 03 04 44 42 23",
+  "$": "32 12 03 43 35 05;20 26", "~": "03 13 33 43",
+  "`": "10 21", "^": "13 20 33",
+};
+const CHAR_W = 4.8; // grid units incl. tracking (monospace-ish)
+export function textWidth(s, size) {
+  return String(s).length * CHAR_W * (size / 7);
+}
+// Stroke text as SVG paths, baseline at y, left at x.
+export function textPath(s, x, y, size, color, anchor) {
+  const scale = size / 7;
+  const w = textWidth(s, size);
+  let cx = anchor === "middle" ? x - w / 2 : x;
+  const parts = [];
+  for (const ch of String(s)) {
+    const glyph = GLYPH[ch] ?? GLYPH["?"];
+    for (const stroke of glyph.split(";")) {
+      if (!stroke.trim()) continue;
+      const pts = stroke.trim().split(/\s+/).map((p) =>
+        (cx + Number(p[0]) * scale).toFixed(1) + " " +
+        (y - (7 - Number(p[1])) * scale).toFixed(1));
+      parts.push("M" + pts.join(" L"));
+    }
+    cx += CHAR_W * scale;
+  }
+  if (!parts.length) return "";
+  return `<path d="${parts.join(" ")}" fill="none" stroke="${color}" ` +
+    `stroke-width="${Math.max(1.2, size / 8).toFixed(1)}" ` +
+    `stroke-linecap="round" stroke-linejoin="round"/>`;
+}
+const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
+  .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const clean = (s) => String(s == null ? "" : s)
+  .replace(/[^\x20-\x7e]/g, "?").replace(/\s+/g, " ").trim();
+
+export function flowchartSvg(g, selectedRef, sourceLabel) {
+  const nodesIn = (Array.isArray(g.nodes) ? g.nodes : []).slice(0, 40);
+  let edges = (Array.isArray(g.edges) ? g.edges : [])
+    .filter((e) => e && e.from && e.to);
+  let fallback = false;
+  if (!edges.length) {
+    fallback = true;
+    const refs = (g.steps || []).map((s) => s.ref).filter(Boolean);
+    edges = refs.slice(1).map((to, i) => ({ from: refs[i], to, label: "then" }));
+  }
+  const byId = new Map(nodesIn.map((n) => [n.id, n]));
+  for (const e of edges)
+    for (const id of [e.from, e.to])
+      if (!byId.has(id)) byId.set(id, { id, label: id, status: "unknown" });
+  const nodes = [...byId.values()];
+
+  // Layered layout: longest-path depth, cycles capped.
+  const depth = new Map(nodes.map((n) => [n.id, 0]));
+  for (let pass = 0; pass < nodes.length; pass++) {
+    let moved = false;
+    for (const e of edges) {
+      const d = depth.get(e.from) + 1;
+      if (d > depth.get(e.to) && d <= nodes.length) {
+        depth.set(e.to, d); moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  const layers = [];
+  for (const n of nodes) {
+    const d = depth.get(n.id);
+    (layers[d] = layers[d] || []).push(n);
+  }
+  const LABEL = 20, SUB = 15;
+  const boxW = (n) => {
+    const w = Math.max(textWidth(clean(n.label || n.id), LABEL),
+      textWidth(clean(n.summary || ""), SUB)) + 36;
+    return Math.max(isDiamond(n) ? 240 : 170, Math.min(320, w));
+  };
+  const isDiamond = (n) => n.shape === "diamond" ||
+    clean(n.label || "").endsWith("?");
+  const boxH = (n) => (isDiamond(n) ? 104 : n.summary ? 56 : 48);
+  const GAP_X = 44, GAP_Y = 52, PAD = 24, TITLE_H = 64;
+  const layerW = layers.map((row) =>
+    row.reduce((a, n) => a + boxW(n), 0) + GAP_X * (row.length - 1));
+  const subtitle = clean(sourceLabel || title) + " - ok / unknown / bad";
+  const width = Math.max(320, Math.max(...layerW) + PAD * 2,
+    textWidth(subtitle, 15) + PAD * 2,
+    textWidth("causal-graph - flowchart", 20) + PAD * 2);
+  const layerH = layers.map((row) => Math.max(...row.map(boxH)));
+  const height = TITLE_H + layerH.reduce((a, b) => a + b, 0) +
+    GAP_Y * (layers.length - 1) + PAD * 2;
+  const pos = new Map();
+  layers.forEach((row, d) => {
+    let x = (width - layerW[d]) / 2;
+    const y = TITLE_H + PAD +
+      layerH.slice(0, d).reduce((a, b) => a + b + GAP_Y, 0);
+    for (const n of row) {
+      pos.set(n.id, { x, y, w: boxW(n), h: boxH(n), cx: x + boxW(n) / 2 });
+      x += boxW(n) + GAP_X;
+    }
+  });
+
+  const out = [`<svg xmlns="http://www.w3.org/2000/svg" ` +
+    `viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">`,
+    `<rect width="${width}" height="${height}" fill="${BG}"/>`];
+  const title = clean((g.meta && g.meta.title) || "causal graph") +
+    (fallback ? " (step chain)" : "");
+  out.push(textPath("causal-graph - flowchart", PAD, 36, 20, INK));
+  out.push(textPath(subtitle, PAD, 60, 15, MUTED));
+
+  for (const e of edges) {
+    const a = pos.get(e.from), b = pos.get(e.to);
+    if (!a || !b) continue;
+    const st = STATUS[byId.get(e.to)?.status] || STATUS.unknown;
+    const srcNode = byId.get(e.from);
+    const diamondSrc = srcNode && isDiamond(srcNode);
+    const x1 = diamondSrc ? a.cx + Math.sign(b.cx - a.cx) * a.w * 0.33 : a.cx;
+    const y1 = diamondSrc ? a.y + a.h * 0.72 : a.y + a.h;
+    const x2 = b.cx, y2 = b.y;
+    const midY = (y1 + y2) / 2;
+    out.push(`<path d="M${x1} ${y1} L${x1} ${midY} L${x2} ${midY} ` +
+      `L${x2} ${y2 - 8}" fill="none" stroke="${MUTED}" ` +
+      `stroke-width="2"/>`);
+    out.push(`<polygon points="${x2 - 6},${y2 - 10} ${x2 + 6},${y2 - 10} ` +
+      `${x2},${y2}" fill="${MUTED}"/>`);
+    const label = clean(e.label || "");
+    if (label) {
+      const lx = x2 + textWidth(label, SUB) / 2 + 10, lw = textWidth(label, SUB) + 8;
+      out.push(`<rect x="${lx - lw / 2}" y="${midY - 9}" width="${lw}" ` +
+        `height="18" fill="${BG}"/>`);
+      out.push(textPath(label, lx, midY + 4, SUB, st.stroke, "middle"));
+    }
+  }
+  for (const n of nodes) {
+    const p = pos.get(n.id);
+    const st = STATUS[n.status] || STATUS.unknown;
+    const sel = n.id === selectedRef;
+    const sw = sel ? 3.5 : 2;
+    const diamond = isDiamond(n);
+    if (diamond) {
+      out.push(`<polygon points="${p.cx},${p.y} ${p.x + p.w},${p.y + p.h / 2} ` +
+        `${p.cx},${p.y + p.h} ${p.x},${p.y + p.h / 2}" fill="${st.fill}" ` +
+        `stroke="${sel ? INK : st.stroke}" stroke-width="${sw}"/>`);
+    } else {
+      out.push(`<rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" ` +
+        `rx="8" fill="${st.fill}" stroke="${sel ? INK : st.stroke}" ` +
+        `stroke-width="${sw}"/>`);
+    }
+    const label = clean(n.label || n.id);
+    const summary = clean(n.summary || "") ||
+      (diamond ? "? " + (n.status || "unknown") : "");
+    const icon = { ok: "check", bad: "cross", unknown: "?", info: "i" }[n.status] || "?";
+    const ly = p.y + p.h / 2 + (summary ? -2 : 5);
+    out.push(textPath(label, p.cx - 10, ly, LABEL, INK, "middle"));
+    // Status icon as stroke path (preview: Start check,
+    // Stop cross), right of the label.
+    const ix = p.cx + textWidth(label, LABEL) / 2 + 2;
+    if (icon === "check")
+      out.push(`<path d="M${ix} ${ly - 5} L${ix + 5} ${ly} L${ix + 13} ${ly - 12}" fill="none" stroke="${INK}" stroke-width="2.4" stroke-linecap="round"/>`);
+    else if (icon === "cross")
+      out.push(`<path d="M${ix} ${ly - 11} L${ix + 11} ${ly} M${ix + 11} ${ly - 11} L${ix} ${ly}" fill="none" stroke="${INK}" stroke-width="2.4" stroke-linecap="round"/>`);
+    else
+      out.push(textPath(icon, ix + 4, ly, LABEL, INK, "middle"));
+    if (summary)
+      out.push(textPath(summary, p.cx, ly + 22, SUB, MUTED, "middle"));
+  }
+  out.push("</svg>");
+  return { svg: out.join("\n"), width, height, fallback, title: esc(title) };
+}

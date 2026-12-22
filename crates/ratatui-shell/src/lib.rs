@@ -164,6 +164,15 @@ pub struct UiNode {
     /// fallback glyph (◆ / ▦) for snapshot / no-kitty rendering.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub src: Option<String>,
+    /// Inline SVG text for an `image` node (refs #567,
+    /// rtui extension: upstream image() is asset-path only).
+    /// Dynamic pictures (a flowchart built from mod data)
+    /// cannot be a file under the mod root; the host
+    /// rasterizes this string with the same refuse-resolver
+    /// resvg path as file assets. `text` is the alt/fallback
+    /// label. Capped by tree validation (64 KiB string).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg_text: Option<String>,
     /// `svg` / `image` node: requested width in px from `.w()` /
     /// `.size()` (only meaningful on those kinds; other nodes
     /// keep the flex-weight behaviour of `.w()`).
@@ -185,6 +194,11 @@ pub struct UiNode {
 /// space is expensive, a static chart may not eat the dock.
 pub const MAX_IMAGE_COLS: u16 = 32;
 pub const MAX_IMAGE_ROWS: u16 = 6;
+/// Inline-SVG panel caps (refs #567): a flowchart panel
+/// needs more than the 32x6 static-chart cap, bounded by
+/// the allocated pane rect at render/upload time.
+pub const MAX_PANEL_IMAGE_COLS: u16 = 96;
+pub const MAX_PANEL_IMAGE_ROWS: u16 = 32;
 /// Fallback cell size in px when the outer terminal did not
 /// answer the cell-size probe (same fallback as pane graphics).
 pub const FALLBACK_CELL_PX: (u16, u16) = (10, 20);
@@ -206,8 +220,13 @@ impl UiNode {
         let (cw, ch) = (cell_px.0.max(1) as u32, cell_px.1.max(1) as u32);
         let px_w = self.px_w.or(self.px_h).unwrap_or(18).max(1);
         let px_h = self.px_h.or(self.px_w).unwrap_or(18).max(1);
-        let cols = px_w.div_ceil(cw).clamp(1, MAX_IMAGE_COLS as u32) as u16;
-        let rows = px_h.div_ceil(ch).clamp(1, MAX_IMAGE_ROWS as u32) as u16;
+        let (max_cols, max_rows) = if self.svg_text.is_some() {
+            (MAX_PANEL_IMAGE_COLS, MAX_PANEL_IMAGE_ROWS)
+        } else {
+            (MAX_IMAGE_COLS, MAX_IMAGE_ROWS)
+        };
+        let cols = px_w.div_ceil(cw).clamp(1, max_cols as u32) as u16;
+        let rows = px_h.div_ceil(ch).clamp(1, max_rows as u32) as u16;
         (cols, rows)
     }
 
@@ -234,7 +253,11 @@ impl UiNode {
                 let ch = cell_px.1.max(1) as u32;
                 let cols = (px_w * u32::from(cap) * ch)
                     .div_ceil(px_h * cw)
-                    .clamp(1, MAX_IMAGE_COLS as u32) as u16;
+                    .clamp(1, if self.svg_text.is_some() {
+                        MAX_PANEL_IMAGE_COLS
+                    } else {
+                        MAX_IMAGE_COLS
+                    } as u32) as u16;
                 (cols.max(1), cap)
             }
             _ => (cols, rows),
@@ -248,6 +271,23 @@ impl UiNode {
     ) -> Option<ImageKey> {
         if !self.is_image() || self.asset_missing {
             return None;
+        }
+        if let Some(svg) = self.svg_text.as_deref().filter(|s| !s.is_empty()) {
+            // Content-addressed identity: same SVG text +
+            // same cells = same upload, no re-raster per
+            // frame (idle CPU, refs #564/#567).
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            svg.hash(&mut h);
+            let (cols, rows) = self.image_cells_capped(cell_px, max_rows);
+            return Some(ImageKey {
+                kind: self.kind.clone(),
+                src: format!("inline:{:016x}", h.finish()),
+                cols,
+                rows,
+                fg: None,
+            });
         }
         let src = self.src.clone().filter(|s| !s.is_empty())?;
         let (cols, rows) = self.image_cells_capped(cell_px, max_rows);
@@ -433,9 +473,13 @@ pub fn resolve_asset(root: &std::path::Path, src: &str) -> Option<std::path::Pat
 /// before draw so a file appearing/disappearing updates live.
 pub fn mark_missing_assets(node: &mut UiNode, root: &std::path::Path) {
     if node.is_image() {
-        node.asset_missing = match node.src.as_deref() {
-            Some(src) => resolve_asset(root, src).is_none_or(|p| !p.is_file()),
-            None => true,
+        node.asset_missing = if node.svg_text.as_deref().is_some_and(|s| !s.is_empty()) {
+            false
+        } else {
+            match node.src.as_deref() {
+                Some(src) => resolve_asset(root, src).is_none_or(|p| !p.is_file()),
+                None => true,
+            }
         };
     }
     for child in &mut node.children {
@@ -830,6 +874,7 @@ impl UiNode {
             hover: None,
             cursor_pointer: false,
             src: None,
+            svg_text: None,
             px_w: None,
             px_h: None,
             asset_missing: false,
@@ -869,6 +914,7 @@ impl UiNode {
             hover: None,
             cursor_pointer: false,
             src: None,
+            svg_text: None,
             px_w: None,
             px_h: None,
             asset_missing: false,
@@ -1006,6 +1052,7 @@ impl UiNode {
                 &node.input_id,
                 &node.placeholder,
                 &node.src,
+                &node.svg_text,
             ]
                 .into_iter()
                 .chain(node.hover.iter().flat_map(|h| [&h.fg, &h.bg]))
@@ -1119,6 +1166,14 @@ pub fn svg(src: impl Into<String>) -> UiNode {
 pub fn image(src: impl Into<String>) -> UiNode {
     let mut n = UiNode::leaf("image", "\u{25a6}");
     n.src = Some(src.into());
+    n
+}
+/// An inline-SVG `image` node (refs #567, rtui extension):
+/// dynamic SVG text rasterized by the host, `alt` shown
+/// where graphics are unavailable.
+pub fn image_svg(svg_text: impl Into<String>, alt: impl Into<String>) -> UiNode {
+    let mut n = UiNode::leaf("image", alt);
+    n.svg_text = Some(svg_text.into());
     n
 }
 /// A single-line mod text field (#413), normally built by the
@@ -1660,5 +1715,32 @@ mod open_url_tests {
         mark_missing_assets(&mut tree, root);
         assert!(tree.children[0].asset_missing);
         assert!(tree.children[1].asset_missing);
+    }
+
+    #[test]
+    fn inline_svg_panel_caps_and_content_key() {
+        use super::*;
+        // #567: inline SVG is panel-sized (96x32), file
+        // images keep the 32x6 icon/chart cap.
+        let mut flow = image_svg("<svg/>", "flowchart");
+        flow.px_w = Some(4000);
+        flow.px_h = Some(4000);
+        assert_eq!(flow.image_cells((10, 20)),
+            (MAX_PANEL_IMAGE_COLS, MAX_PANEL_IMAGE_ROWS));
+        let json = serde_json::to_string(&flow).unwrap();
+        assert!(json.contains("svg_text"), "{json}");
+        let back: UiNode = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, flow);
+        // Content-hash key: stable for same text, changes
+        // with text (static panel reuses one upload, #564).
+        let k1 = flow.image_key((10, 20)).unwrap();
+        assert!(k1.src.starts_with("inline:"), "{}", k1.src);
+        assert_eq!(k1, flow.image_key((10, 20)).unwrap());
+        let other = image_svg("<svg><rect/></svg>", "x");
+        assert_ne!(k1.src, other.image_key((10, 20)).unwrap().src);
+        // Inline never counts as a missing file asset.
+        let mut tree = v_flex(vec![flow]);
+        mark_missing_assets(&mut tree, std::path::Path::new("/mods/foo"));
+        assert!(!tree.children[0].asset_missing);
     }
 }

@@ -775,8 +775,24 @@ if (typeof globalThis.localStorage === "undefined") {
   // theme-tinted icon mask upstream, image() full-color.
   globalThis.svg = (path) =>
     fluent({ type: "svg", src: String(path ?? ""), text: "\u25c6", children: [] });
-  globalThis.image = (path) =>
-    fluent({ type: "image", src: String(path ?? ""), text: "\u25a6", children: [] });
+  // image({svg, alt, w, h, weight}) = inline SVG text
+  // (refs #567, rtui extension: upstream image() takes an
+  // asset path only). Dynamic pictures built from mod data
+  // rasterize host-side (refuse-resolvers, 64 KiB cap,
+  // panel cap 96x32 cells, allocated-rect upload); alt is
+  // the honest no-graphics fallback label.
+  globalThis.image = (path) => {
+    if (path && typeof path === "object") {
+      const o = path;
+      const node = { type: "image", svg_text: String(o.svg ?? ""),
+        text: String(o.alt ?? "inline svg (no graphics)"), children: [] };
+      if (o.w > 0) node.px_w = Math.round(o.w);
+      if (o.h > 0) node.px_h = Math.round(o.h);
+      if (o.weight > 0) node.weight = o.weight;
+      return fluent(node);
+    }
+    return fluent({ type: "image", src: String(path ?? ""), text: "\u25a6", children: [] });
+  };
   // pty_pane() | pty_pane("t1") | pty_pane({terminal:"t1", title, scroll, ...})
   globalThis.pty_pane = (arg, o = {}) => {
     const opts = (arg && typeof arg === "object") ? { ...arg, ...o } : { ...o };
@@ -7218,6 +7234,25 @@ export default class M extends View {
         assert_eq!(icon.kind, "svg");
         assert_eq!((icon.px_w, icon.px_h), (Some(18), Some(18)));
         assert!(n.children[2].weight > 1, "div .w keeps weight");
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn image_object_form_carries_inline_svg() {
+        // #567 rtui extension: image({svg, alt, w, h}).
+        let n = parse_mod_source(
+            "import { div, image } from \"ratatui-shell\";\n\
+             export default div().child(image({\
+               svg: \"<svg><rect/></svg>\", alt: \"flow\",\
+               w: 640, h: 520, weight: 9 }));",
+        )
+        .unwrap();
+        let img = &n.children[0];
+        assert_eq!(img.kind, "image");
+        assert_eq!(img.svg_text.as_deref(), Some("<svg><rect/></svg>"));
+        assert_eq!(img.text.as_deref(), Some("flow"));
+        assert_eq!((img.px_w, img.px_h), (Some(640), Some(520)));
+        assert_eq!(img.weight, 9);
     }
 
     #[cfg(feature = "quickjs")]
