@@ -10,7 +10,9 @@ foreground actually emitted for each sidebar `◆`: different
 identity hues, stable across a TUI restart, vivid while live
 (idle-dim is unit-tested; hc reports these panes live),
 config override (`agent_colors`) wins, ascii `@` keeps the hue,
-and both rows render at 60/80/100 cols. Blocked-amber override
+both rows render at 60/80/100 cols, and a known helper (agent-made
+worktree with provenance marker) in a repo space gets a dimmer
+variant of its master's hue. Blocked-amber override
 is unit-tested (no hc seed for a blocked status here).
 """
 import fcntl
@@ -211,6 +213,54 @@ check("agent_colors override wins (claude=violet)",
 check("override does not steal the other agent's hue",
       (marker_fg(raw, "codexpane") or (None,))[0] != "#a78bfa",
       f"codex={marker_fg(raw, 'codexpane')}")
+
+# Helper family: repo space, master in main worktree,
+# helper in an agent-made worktree (provenance marker).
+# Drop the override first so the master hue is its own.
+existing.pop("agent_colors", None)
+settings.write_text(json.dumps(existing))
+repo = WORK / "repo"
+repo.mkdir()
+def git(*args, cwd=repo):
+    return subprocess.run(["git", *args], cwd=cwd, env=ENV,
+                          capture_output=True, text=True)
+check("git init repo", git("init", "-q").returncode == 0)
+git("config", "user.email", "t@example.com")
+git("config", "user.name", "t")
+(repo / "f.txt").write_text("x\n")
+git("add", ".")
+check("git commit", git("commit", "-qm", "init").returncode == 0)
+helper_wt = WORK / "helper-wt"
+r = git("worktree", "add", "-q", str(helper_wt), "-b", "agent/helper")
+check("git worktree add", r.returncode == 0, r.stderr.strip())
+marker = repo / ".git" / "worktrees" / "helper-wt" / "rtui-provenance.json"
+marker.write_text(json.dumps({"creator": "agent", "name": "helper"}))
+for name, argv, cwd in [
+    ("master", ["/bin/sh", str(BIN_DIR / "wrap-claude.sh")], repo),
+    ("helper", ["/bin/sh", str(BIN_DIR / "wrap-codex.sh")], helper_wt),
+]:
+    r = hc("run", "--bg", "--name", name, "--cwd", str(cwd), *argv)
+    check(f"seed {name}", r.returncode == 0, r.stderr.strip())
+time.sleep(2)
+raw = run_tui(100)
+master = marker_fg(raw, "master")
+helper = marker_fg(raw, "helper")
+check("master and helper show ◆ with colours",
+      bool(master and helper), f"master={master} helper={helper}")
+
+
+def family_hex(master_hex):
+    v = int(master_hex[1:], 16)
+    r, g, b = (v >> 16 & 255), (v >> 8 & 255), (v & 255)
+    grey = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    mix = lambda c: round((c + (grey - c) * 0.30) * 0.58)
+    return f"#{mix(r):02x}{mix(g):02x}{mix(b):02x}"
+
+
+check("helper is dimmer master family, not own hue",
+      bool(master and helper and helper[0] == family_hex(master[0])
+           and helper[0] != master[0]),
+      f"master={master} helper={helper} family={family_hex(master[0]) if master else None}")
 
 if FAIL:
     print(f"agent-colour PTY: FAIL ({', '.join(FAIL)})")
