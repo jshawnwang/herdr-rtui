@@ -9,7 +9,9 @@ android {
 
     defaultConfig {
         applicationId = "io.github.jshawnwang.herdrrtui"
-        minSdk = 28
+        // 29 = Android 10 floor of the Ghostty terminal part
+        // (libghostty-vt + Vulkan 1.1 renderer, refs #575).
+        minSdk = 29
         targetSdk = 35
         versionCode = 1
         versionName = System.getenv("ANDROID_VERSION_NAME") ?: "0.1.0"
@@ -44,7 +46,7 @@ android {
         release {
             // Release build: debuggable=false (default), installable
             // signed APK. Minify stays off until device-verified with
-            // the Termux terminal libs + QuickJS jniLibs.
+            // the Ghostty terminal AARs + QuickJS jniLibs.
             isMinifyEnabled = false
             isShrinkResources = false
             signingConfig = if (System.getenv("ANDROID_KEYSTORE_PATH").isNullOrBlank()) {
@@ -76,8 +78,16 @@ android {
 }
 
 dependencies {
-    // Termux terminal-view + terminal-emulator libraries, Apache-2.0.
-    // terminal-emulator comes in as terminal-view's dependency.
-    // termux-shared / the GPL Termux app code are NOT used.
-    implementation("com.termux.termux-app:terminal-view:0.118.0")
+    // Ghostty terminal part only (refs #575): terminal-emulator
+    // (libghostty-vt + Vulkan renderer, jni/arm64-v8a/libtermux.so)
+    // + terminal-view, vendored pinned AARs from our staging fork
+    // jshawnwang/termux-app-ghostty@787b2498. Apache-2.0 libraries;
+    // Ghostty itself is MIT. The Termux app, bootstrap/userland,
+    // pkg/apt, termux-shared and com.termux identity are NOT used.
+    // Provenance + update procedure: android/README.md; hashes are
+    // checked by android/scripts/verify-terminal-aars.sh.
+    implementation(files("libs/terminal-emulator-ghostty-787b2498.aar"))
+    implementation(files("libs/terminal-view-ghostty-787b2498.aar"))
+    // The AARs' only external dependency.
+    implementation("androidx.annotation:annotation:1.3.0")
 }
