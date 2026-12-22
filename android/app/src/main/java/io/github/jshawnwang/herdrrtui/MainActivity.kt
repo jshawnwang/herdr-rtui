@@ -122,7 +122,11 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             val keyboardH = (screenH - frame.bottom).coerceAtLeast(0)
             val pad = if (keyboardH > screenH / 6) keyboardH else 0
             if (rootView.paddingBottom != pad) {
-                rootView.setPadding(0, 0, 0, pad)
+                // Preserve top status-bar inset from the insets listener.
+                rootView.setPadding(
+                    rootView.paddingLeft, rootView.paddingTop,
+                    rootView.paddingRight, pad
+                )
             }
         }
         startLocalHc()
@@ -473,12 +477,19 @@ class MainActivity : Activity(), TerminalSessionClient, TerminalViewClient {
             // Keyboard shrinks the terminal (rows recalc + SIGWINCH),
             // never overlays it.
             setOnApplyWindowInsetsListener { v, insets ->
-                val ime = if (Build.VERSION.SDK_INT >= 30) {
-                    insets.getInsets(WindowInsets.Type.ime()).bottom
+                // targetSdk 35 edge-to-edge: pad for the status bar on
+                // top (else first terminal lines draw under it) and the
+                // IME at the bottom.
+                val top: Int
+                val ime: Int
+                if (Build.VERSION.SDK_INT >= 30) {
+                    top = insets.getInsets(WindowInsets.Type.statusBars()).top
+                    ime = insets.getInsets(WindowInsets.Type.ime()).bottom
                 } else {
-                    @Suppress("DEPRECATION") insets.systemWindowInsetBottom
+                    @Suppress("DEPRECATION") top = insets.systemWindowInsetTop
+                    @Suppress("DEPRECATION") ime = insets.systemWindowInsetBottom
                 }
-                v.setPadding(0, 0, 0, ime)
+                v.setPadding(0, top, 0, ime)
                 insets
             }
         }
