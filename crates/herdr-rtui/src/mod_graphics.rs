@@ -66,6 +66,15 @@ const MAX_CANVAS_LIVE: usize = 8;
 const MAX_CANVAS_CACHE: usize = 64;
 /// Cache budget in RGBA bytes; oldest evicted first.
 const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
+/// Hover/pressed outline variants kept uploaded beside
+/// their base picture (refs #581): a hover transition
+/// must be a placeholder-id swap only — deleting the
+/// base on hover-enter and re-uploading it on leave
+/// (and vice versa) churned kitty placements and
+/// flickered, worst when the upload raced an
+/// agent-refresh frame. Bounded; oldest variant is
+/// released (deleted next frame) past the cap.
+const MAX_RETAINED_VARIANTS: usize = 16;
 
 struct Cached {
     png: Vec<u8>,
@@ -241,6 +250,9 @@ pub struct ModGraphics {
     canvas_cache: HashMap<CanvasKey, Vec<u8>>,
     /// Canvas rects from the last drawn frame(s).
     canvas_seen_prev: HashMap<(String, Vec<usize>), (u16, u16)>,
+    /// Outline variant keys kept live beside their base
+    /// picture, oldest first (refs #581).
+    retained_variants: Vec<ImageKey>,
 }
 
 impl ModGraphics {
@@ -365,64 +377,148 @@ impl ModGraphics {
                 };
                 key.cols = cols.min(ratatui_shell::MAX_PANEL_IMAGE_COLS).max(1);
                 key.rows = rows.min(ratatui_shell::MAX_PANEL_IMAGE_ROWS).max(1);
+                // Base picture always prepared (refs #581):
+                // hover must not evict it, or leave
+                // re-uploads the whole PNG.
+                self.ensure_inline(frame, &key, node, cell_px, None);
                 // Hover/pressed region outline variant
                 // (refs #573): same picture, outlined region,
-                // cached under its own key.
+                // cached under its own key — and retained
+                // live after first use (refs #581), so
+                // enter/leave/move between regions uploads
+                // and deletes nothing.
                 let outline = frame
                     .region_state
                     .as_ref()
                     .and_then(|s| s.variant_src(node, &key).map(|src| (src, s.clone())));
-                if let Some((src, _)) = &outline {
-                    key.src = src.clone();
-                }
-                if frame.ids.contains_key(&key) {
-                    continue;
-                }
-                if !self.cache.contains_key(&key) {
-                    let Some(svg) = node.svg_text.as_deref() else { continue };
-                    if svg.len() > 64 * 1024 {
-                        frame.failed.insert(key);
-                        continue;
+                if let Some((src, state)) = &outline {
+                    let mut vkey = key.clone();
+                    vkey.src = src.clone();
+                    if self.ensure_inline(frame, &vkey, node, cell_px, Some(state))
+                        && !self.retained_variants.contains(&vkey)
+                    {
+                        self.retained_variants.push(vkey);
+                        while self.retained_variants.len() > MAX_RETAINED_VARIANTS {
+                            self.retained_variants.remove(0);
+                        }
                     }
-                    let w = (u32::from(key.cols) * u32::from(cell_px.0.max(1)))
-                        .min(MAX_RASTER_PX);
-                    let h = (u32::from(key.rows) * u32::from(cell_px.1.max(1)))
-                        .min(MAX_RASTER_PX);
-                    let png = match &outline {
-                        Some((_, state)) => rasterize_svg_text_fit_outline(
-                            svg,
-                            w,
-                            h,
-                            &state.region,
-                            state.pressed,
-                        ),
-                        None => rasterize_svg_text_fit(svg, w, h),
-                    };
-                    let Some(png) = png else {
-                        frame.failed.insert(key);
-                        continue;
-                    };
-                    self.seq += 1;
-                    let seq = self.seq;
-                    self.cache.insert(key.clone(), Cached {
-                        png, rgba_bytes: (w * h * 4) as usize, mtime: None, seq,
-                    });
-                    self.evict();
                 }
-                let id = match self.live.get(&key) {
-                    Some(&id) => id,
-                    None => {
-                        let id = graphics::alloc_outer_id();
-                        let png = &self.cache[&key].png;
-                        frame.uploads.extend(
-                            graphics::mod_upload_bytes(id, key.cols, key.rows, png));
-                        self.live.insert(key.clone(), id);
-                        id
+                // Pre-warm hover variants (refs #581):
+                // first hover must also be an id-swap, not
+                // an upload the terminal may not have
+                // decoded by draw time. Bounded to small
+                // region sets; pressed stays first-use
+                // (press already paints cell feedback).
+                if node.click_regions.len() <= 8 {
+                    for region in &node.click_regions {
+                        let st = RegionState {
+                            image: key.src.clone(),
+                            region: region.clone(),
+                            pressed: false,
+                        };
+                        if let Some(src) = st.variant_src(node, &key) {
+                            let mut vkey = key.clone();
+                            vkey.src = src;
+                            if self.ensure_inline(
+                                frame, &vkey, node, cell_px, Some(&st))
+                                && !self.retained_variants.contains(&vkey)
+                            {
+                                self.retained_variants.push(vkey);
+                                while self.retained_variants.len()
+                                    > MAX_RETAINED_VARIANTS
+                                {
+                                    self.retained_variants.remove(0);
+                                }
+                            }
+                        }
                     }
-                };
-                frame.ids.insert(key, id);
+                }
+                // Retained variants of this picture at this
+                // size stay in the frame's keep set (ids
+                // map) so take_deletes leaves them uploaded.
+                let retained: Vec<ImageKey> = self
+                    .retained_variants
+                    .iter()
+                    .filter(|k| {
+                        k.cols == key.cols
+                            && k.rows == key.rows
+                            && k.src.starts_with(&format!("{}:", key.src))
+                    })
+                    .cloned()
+                    .collect();
+                for vkey in retained {
+                    if frame.ids.len() >= MAX_LIVE {
+                        break;
+                    }
+                    if let Some(&id) = self.live.get(&vkey) {
+                        frame.ids.insert(vkey, id);
+                    }
+                }
             }
         }
+    }
+
+    /// Rasterize (once, cached) + upload (once, live)
+    /// one inline key into `frame`; false on cap/parse
+    /// failure (honest fallback, recorded in `failed`).
+    fn ensure_inline(
+        &mut self,
+        frame: &mut FrameImages,
+        key: &ImageKey,
+        node: &UiNode,
+        cell_px: (u16, u16),
+        outline: Option<&RegionState>,
+    ) -> bool {
+        if frame.ids.contains_key(key) {
+            return true;
+        }
+        if frame.ids.len() >= MAX_LIVE {
+            return false;
+        }
+        if !self.cache.contains_key(key) {
+            let Some(svg) = node.svg_text.as_deref() else { return false };
+            if svg.len() > 64 * 1024 {
+                frame.failed.insert(key.clone());
+                return false;
+            }
+            let w = (u32::from(key.cols) * u32::from(cell_px.0.max(1)))
+                .min(MAX_RASTER_PX);
+            let h = (u32::from(key.rows) * u32::from(cell_px.1.max(1)))
+                .min(MAX_RASTER_PX);
+            let png = match outline {
+                Some(state) => rasterize_svg_text_fit_outline(
+                    svg,
+                    w,
+                    h,
+                    &state.region,
+                    state.pressed,
+                ),
+                None => rasterize_svg_text_fit(svg, w, h),
+            };
+            let Some(png) = png else {
+                frame.failed.insert(key.clone());
+                return false;
+            };
+            self.seq += 1;
+            let seq = self.seq;
+            self.cache.insert(key.clone(), Cached {
+                png, rgba_bytes: (w * h * 4) as usize, mtime: None, seq,
+            });
+            self.evict();
+        }
+        let id = match self.live.get(key) {
+            Some(&id) => id,
+            None => {
+                let id = graphics::alloc_outer_id();
+                let png = &self.cache[key].png;
+                frame.uploads.extend(
+                    graphics::mod_upload_bytes(id, key.cols, key.rows, png));
+                self.live.insert(key.clone(), id);
+                id
+            }
+        };
+        frame.ids.insert(key.clone(), id);
+        true
     }
 
     /// Canvas half of prepare (refs #513): upload each
@@ -509,6 +605,11 @@ impl ModGraphics {
                 false
             }
         });
+        // Variants whose picture left (or fell out of
+        // the retained cap) were just deleted above;
+        // forget them so a returning picture re-uploads
+        // cleanly instead of trusting a dead id (#581).
+        self.retained_variants.retain(|k| self.live.contains_key(k));
         let keep: HashSet<&CanvasKey> = frame.canvas_ids.keys().collect();
         self.canvas_live.retain(|key, id| {
             if keep.contains(key) {
@@ -1759,7 +1860,8 @@ mod tests {
             hover.lookup("dock", node, None, (40, 20), (10, 20), &[0]);
         assert!(hover_id.is_some(), "outlined pixels lookup");
         assert_ne!(base_id, hover_id, "variant is its own upload");
-        assert!(!hover.uploads.is_empty(), "variant uploads once");
+        assert!(hover.uploads.is_empty(),
+            "hover variant pre-warmed with base (refs #581)");
         let hover2 = mg.prepare(&[("dock", &tree, &dir)],
             (10, 20), (200, 200, 200), true, true, Some(state));
         assert!(hover2.uploads.is_empty(), "static hover reuses, idle-safe");
@@ -1771,5 +1873,90 @@ mod tests {
             svg, 400, 400, &node.click_regions[0], false).unwrap();
         assert_ne!(outlined.len(), 0);
         assert!(content.2 > 0.0 && rgba.len() == 400 * 400 * 4);
+    }
+
+    #[test]
+    fn hover_transitions_upload_and_delete_nothing_after_first_use() {
+        // Refs #581: hover enter used to evict the base
+        // upload (take_deletes) and leave re-uploaded the
+        // whole PNG — kitty placement churn = flicker,
+        // worst racing an agent-refresh frame. Base +
+        // outline variants now stay live together:
+        // transitions are placeholder-id swaps only.
+        let dir = std::env::temp_dir();
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+            viewBox=\"0 0 100 80\" width=\"100\" height=\"80\">\
+            <rect width=\"100\" height=\"80\" fill=\"#12351f\"/></svg>";
+        let mut img = ratatui_shell::image_svg(svg, "flow");
+        img.px_w = Some(100);
+        img.px_h = Some(80);
+        img.click_regions = ["a", "b"].iter().enumerate().map(|(i, id)| {
+            ClickRegion {
+                id: (*id).into(),
+                action: format!("pick:{id}"),
+                x: 0.1 + 0.5 * i as f32, y: 0.1, w: 0.4, h: 0.4,
+                active: false,
+            }
+        }).collect();
+        let tree = ratatui_shell::v_flex(vec![img]);
+        let node = &tree.children[0];
+        let image = node.image_key((10, 20)).unwrap().src;
+        let state = |i: usize, pressed: bool| RegionState {
+            image: image.clone(),
+            region: node.click_regions[i].clone(),
+            pressed,
+        };
+        let mut mg = ModGraphics::new();
+        let mut uploads = 0usize;
+        let mut deletes = 0usize;
+        let mut frame = |mg: &mut ModGraphics, st: Option<RegionState>| {
+            let f = mg.prepare(&[("dock", &tree, &dir)],
+                (10, 20), (200, 200, 200), true, true, st);
+            let _ = f.lookup("dock", node, None, (40, 20), (10, 20), &[0]);
+            mg.note_canvas_seen(&f);
+            let up = f.uploads.len();
+            let del = mg.take_deletes(&f).len();
+            (up, del, f.lookup("dock", node, None, (40, 20), (10, 20), &[0]))
+        };
+        // Rect-recording frame, then base upload once.
+        let _ = frame(&mut mg, None);
+        let (up, del, base_id) = frame(&mut mg, None);
+        assert!(up > 0 && del == 0 && base_id.is_some(), "base once");
+        uploads += up; deletes += del;
+        // Hover variants pre-warmed with the base:
+        // even first hover A/B uploads/deletes nothing.
+        for st in [state(0, false), state(1, false)] {
+            let (up, del, id) = frame(&mut mg, Some(st));
+            assert_eq!((up, del), (0, 0), "pre-warmed hover id-swap");
+            assert!(id.is_some() && id != base_id);
+        }
+        // Pressed is first-use: one variant upload,
+        // never a delete.
+        let (up, del, id) = frame(&mut mg, Some(state(0, true)));
+        assert!(up > 0, "first-use pressed variant uploads once");
+        assert_eq!(del, 0, "pressed never deletes the base");
+        assert!(id.is_some() && id != base_id);
+        uploads += up; deletes += del;
+        // Every later transition — leave, re-enter, move
+        // A<->B, pressed, refresh frame with same hover —
+        // uploads and deletes NOTHING.
+        for st in [None, Some(state(0, false)), Some(state(0, false)),
+                   Some(state(1, false)), None, Some(state(0, true)),
+                   Some(state(0, false)), None] {
+            let (up, del, id) = frame(&mut mg, st);
+            assert_eq!((up, del), (0, 0),
+                "hover transition must be id-swap only");
+            assert!(id.is_some());
+            uploads += up; deletes += del;
+        }
+        assert_eq!(deletes, 0);
+        assert!(uploads > 0);
+        // Node leaves: base + 3 retained variants delete.
+        let empty = ratatui_shell::v_flex(vec![]);
+        let f = mg.prepare(&[("dock", &empty, &dir)],
+            (10, 20), (200, 200, 200), true, true, None);
+        let del = mg.take_deletes(&f);
+        assert_eq!(String::from_utf8_lossy(&del).matches("a=d").count(), 4,
+            "departed picture deletes base + variants");
     }
 }
