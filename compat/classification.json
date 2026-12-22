@@ -1127,7 +1127,7 @@
   "accessibility_label": "approximated",
   "action": "untested",
   "activate_window": "untested",
-  "active": "unsupported",
+  "active": "approximated",
   "active_index": "unsupported",
   "add_panel": "untested",
   "add_polygon": "approximated",
