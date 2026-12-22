@@ -1057,7 +1057,9 @@ TD|LR, node shapes, `-->`/`---` with optional `|label|`,
 anything else is a load error naming the line. Imported steps
 are node order with confidence unknown and no evidence, stated
 in the unknowns panel. Round-trip: `node
-scripts/test-causal-graph-mermaid.mjs`.
+scripts/test-causal-graph-mermaid.mjs`. Simple flowchart
+example: copy `mods/causal-graph/example.mmd` to
+`causal-graph.mmd` in a terminal's workdir and open the mod.
 
 ```js
 import { terminals, source, live } from "herdr";
