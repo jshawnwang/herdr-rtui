@@ -890,8 +890,10 @@ Mod 的 `svg(path)` / `image(path)` 在 kitty 終端機也渲染
 `image("chart.svg")` 保留原色；版面一律保留上限 cells
 （最多 32x6），glyph fallback（◆/▦）不會跳版。資產以
 mod root 解析（`..`/絕對路徑拒絕、缺檔會顯示檔名），
-外部 SVG 參照與 script 永不載入，`<text>` 標籤 v1 需
-先轉 path（或用 mod `text()` 標籤），PNG/JPEG `image()`
+外部 SVG 參照與 script 永不載入，`<text>` 標籤以系統
+sans 字型渲染（host 只載入一次系統字型；機器上沒有
+可用字型時 `<text>` 不會渲染，所以絕不能消失的標籤
+請保留轉 path 或 mod `text()` fallback），PNG/JPEG `image()`
 暫時維持 glyph。`"mod_graphics": false` 可關閉。Mod 的
 `canvas()` / `paint_path` 形狀走同一條 kitty 路徑
 （refs #513）：`"paint_graphics": "auto"`（預設；probe

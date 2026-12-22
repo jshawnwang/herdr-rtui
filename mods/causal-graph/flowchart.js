@@ -5,11 +5,15 @@
 // step-chain fallback edges when the source has none, same
 // rule as the Mermaid export.
 //
-// Labels: the host resvg has no fonts, so SVG <text> would
-// render nothing. Labels are drawn as stroke-font paths
-// (tiny ASCII vector font below, text-to-path in JS, zero
-// binary-size cost). Non-ASCII becomes "?" — the stepper
-// and Mermaid text panels keep the full label.
+// Labels (refs #570): real SVG <text> in the system sans
+// (host resvg loads system fonts once), so non-ASCII/CJK
+// render where a covering font exists. Every label is
+// emitted twice, in marker-delimited layers: the host
+// keeps the text layer when it found system fonts and
+// the stroke-font path layer (tiny ASCII vector font
+// below) when it did not, so a no-font machine gets
+// readable stroke labels, never silently blank ones.
+// The stepper and Mermaid panels keep the full label.
 
 const STATUS = {
   ok: { fill: "#12351f", stroke: "#39ff14" },
@@ -62,13 +66,57 @@ const GLYPH = {
   "`": "10 21", "^": "13 20 33",
 };
 const CHAR_W = 4.8; // grid units incl. tracking (monospace-ish)
+// Stroke-layer width (fallback only).
+export function strokeWidth(s, size) {
+  return [...String(s)].length * CHAR_W * (size / 7);
+}
+// Estimated real-font width: JS cannot measure the host's
+// system sans, so estimate per character class and keep
+// headroom in the fit below. Wide (CJK etc.) = 1em,
+// narrow punctuation/space ~0.3em, caps ~0.68em, rest
+// ~0.58em — typical sans advances, slightly generous
+// (measured against DejaVu/Noto: icon must not touch).
+const charEm = (ch) => {
+  const cp = ch.codePointAt(0);
+  if (cp >= 0x1100 && (cp <= 0x115f || cp >= 0x2e80)) return 1;
+  if ("iljtf.,:;'|! ".includes(ch)) return 0.34;
+  if ("mwMW".includes(ch)) return 0.92;
+  if (ch >= "A" && ch <= "Z") return 0.72;
+  return 0.58;
+};
 export function textWidth(s, size) {
-  return String(s).length * CHAR_W * (size / 7);
+  return [...String(s)].reduce((a, ch) => a + charEm(ch), 0) * size;
+}
+// Fit s into maxW under one layer's metric: shrink size
+// to minSize, then ellipsis. Each label layer fits
+// independently, so the wide stroke fallback never forces
+// the real-font layer to shrink or truncate (refs #570).
+export function fitText(s, size, maxW, minSize = 11, metric = textWidth) {
+  let text = String(s);
+  let sz = size;
+  while (sz > minSize && metric(text, sz) > maxW) sz -= 1;
+  if (metric(text, sz) > maxW) {
+    while (text.length > 1 && metric(text + "...", sz) > maxW)
+      text = [...text].slice(0, -1).join("");
+    text += "...";
+  }
+  return { text, size: sz, width: metric(text, sz) };
+}
+const escText = (s) => String(s).replace(/&/g, "&amp;")
+  .replace(/</g, "&lt;").replace(/>/g, "&gt;")
+  .replace(/"/g, "&quot;");
+// Real-font label. Baseline at y; anchor middle|start.
+export function textEl(s, x, y, size, color, anchor) {
+  if (!String(s)) return "";
+  return `<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" ` +
+    `font-family="sans-serif" font-size="${size}" fill="${color}"` +
+    (anchor === "middle" ? ` text-anchor="middle"` : "") +
+    `>${escText(s)}</text>`;
 }
 // Stroke text as SVG paths, baseline at y, left at x.
 export function textPath(s, x, y, size, color, anchor) {
   const scale = size / 7;
-  const w = textWidth(s, size);
+  const w = strokeWidth(s, size);
   let cx = anchor === "middle" ? x - w / 2 : x;
   const parts = [];
   for (const ch of String(s)) {
@@ -89,8 +137,10 @@ export function textPath(s, x, y, size, color, anchor) {
 }
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
   .replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// Keep non-ASCII for the real-font layer; the stroke
+// layer degrades unknown glyphs to "?" in textPath.
 const clean = (s) => String(s == null ? "" : s)
-  .replace(/[^\x20-\x7e]/g, "?").replace(/\s+/g, " ").trim();
+  .replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
 
 export function flowchartSvg(g, selectedRef, sourceLabel) {
   const nodesIn = (Array.isArray(g.nodes) ? g.nodes : []).slice(0, 40);
@@ -126,21 +176,23 @@ export function flowchartSvg(g, selectedRef, sourceLabel) {
     (layers[d] = layers[d] || []).push(n);
   }
   const LABEL = 20, SUB = 15;
-  const boxW = (n) => {
-    const w = Math.max(textWidth(clean(n.label || n.id), LABEL),
-      textWidth(clean(n.summary || ""), SUB)) + 36;
-    return Math.max(isDiamond(n) ? 240 : 170, Math.min(320, w));
-  };
   const isDiamond = (n) => n.shape === "diamond" ||
     clean(n.label || "").endsWith("?");
+  const boxW = (n) => {
+    const w = Math.max(textWidth(clean(n.label || n.id), LABEL) + 24,
+      textWidth(clean(n.summary || ""), SUB)) + 36;
+    return Math.ceil(Math.max(isDiamond(n) ? 240 : 170, Math.min(320, w)));
+  };
   const boxH = (n) => (isDiamond(n) ? 104 : n.summary ? 56 : 48);
   const GAP_X = 44, GAP_Y = 52, PAD = 24, TITLE_H = 64;
   const layerW = layers.map((row) =>
     row.reduce((a, n) => a + boxW(n), 0) + GAP_X * (row.length - 1));
+  const title = clean((g.meta && g.meta.title) || "causal graph") +
+    (fallback ? " (step chain)" : "");
   const subtitle = clean(sourceLabel || title) + " - ok / unknown / bad";
-  const width = Math.max(320, Math.max(...layerW) + PAD * 2,
-    textWidth(subtitle, 15) + PAD * 2,
-    textWidth("causal-graph - flowchart", 20) + PAD * 2);
+  const width = Math.ceil(Math.max(320, Math.max(...layerW) + PAD * 2,
+    Math.min(760, textWidth(subtitle, 15) + PAD * 2),
+    textWidth("causal-graph - flowchart", 20) + PAD * 2));
   const layerH = layers.map((row) => Math.max(...row.map(boxH)));
   const height = TITLE_H + layerH.reduce((a, b) => a + b, 0) +
     GAP_Y * (layers.length - 1) + PAD * 2;
@@ -158,14 +210,29 @@ export function flowchartSvg(g, selectedRef, sourceLabel) {
   const out = [`<svg xmlns="http://www.w3.org/2000/svg" ` +
     `viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">`,
     `<rect width="${width}" height="${height}" fill="${BG}"/>`];
-  const title = clean((g.meta && g.meta.title) || "causal graph") +
-    (fallback ? " (step chain)" : "");
-  out.push(textPath("causal-graph - flowchart", PAD, 36, 20, INK));
-  out.push(textPath(subtitle, PAD, 60, 15, MUTED));
+  // Label layers (refs #570): host keeps ONE, by font
+  // availability. Collected and appended last so labels
+  // paint over boxes/edges in either layer.
+  const textLayer = [], strokeLayer = [];
+  const label2 = (s, x, y, size, color, anchor, maxW, minSize) => {
+    const ft = fitText(s, size, maxW, minSize, textWidth);
+    const fs = fitText(s, size, maxW, minSize, strokeWidth);
+    if (ft.text) textLayer.push(textEl(ft.text, x, y, ft.size, color, anchor));
+    if (fs.text) strokeLayer.push(textPath(fs.text, x, y, fs.size, color, anchor));
+    return ft;
+  };
+  label2("causal-graph - flowchart", PAD, 36, 20, INK, "start",
+    width - PAD * 2, 14);
+  label2(subtitle, PAD, 60, 15, MUTED, "start", width - PAD * 2, 11);
 
-  for (const e of edges) {
+  const edgesByTo = new Map();
+  edges.forEach((e, i) => {
+    const list = edgesByTo.get(e.to) || [];
+    list.push(i); edgesByTo.set(e.to, list);
+  });
+  edges.forEach((e, edgeIdx) => {
     const a = pos.get(e.from), b = pos.get(e.to);
-    if (!a || !b) continue;
+    if (!a || !b) return;
     const st = STATUS[byId.get(e.to)?.status] || STATUS.unknown;
     const srcNode = byId.get(e.from);
     const diamondSrc = srcNode && isDiamond(srcNode);
@@ -180,12 +247,28 @@ export function flowchartSvg(g, selectedRef, sourceLabel) {
       `${x2},${y2}" fill="${MUTED}"/>`);
     const label = clean(e.label || "");
     if (label) {
-      const lx = x2 + textWidth(label, SUB) / 2 + 10, lw = textWidth(label, SUB) + 8;
-      out.push(`<rect x="${lx - lw / 2}" y="${midY - 9}" width="${lw}" ` +
-        `height="18" fill="${BG}"/>`);
-      out.push(textPath(label, lx, midY + 4, SUB, st.stroke, "middle"));
+      // Same-target edge labels share a midY; spread them
+      // vertically instead of painting over each other.
+      const siblings = edgesByTo.get(e.to) || [edgeIdx];
+      const labelDy = siblings.length > 1
+        ? (siblings.indexOf(edgeIdx) - (siblings.length - 1) / 2) * 26
+        : 0;
+      const labelY = midY + labelDy;
+      // Fit first (cap keeps the tag inside the panel),
+      // then size the background rect to the fitted label.
+      const maxW = Math.max(60, Math.min(180, width - PAD * 2));
+      const ft = fitText(label, SUB, maxW, 11, textWidth);
+      const fs = fitText(label, SUB, maxW, 11, strokeWidth);
+      const fw = Math.max(ft.width, fs.width);
+      const lx = Math.max(PAD + fw / 2,
+        Math.min(width - PAD - fw / 2, x2 + fw / 2 + 10));
+      const lw = fw + 8;
+      out.push(`<rect x="${(lx - lw / 2).toFixed(1)}" y="${labelY - 9}" ` +
+        `width="${lw.toFixed(1)}" height="18" fill="${BG}"/>`);
+      textLayer.push(textEl(ft.text, lx, labelY + 4, ft.size, st.stroke, "middle"));
+      strokeLayer.push(textPath(fs.text, lx, labelY + 4, fs.size, st.stroke, "middle"));
     }
-  }
+  });
   for (const n of nodes) {
     const p = pos.get(n.id);
     const st = STATUS[n.status] || STATUS.unknown;
@@ -204,21 +287,39 @@ export function flowchartSvg(g, selectedRef, sourceLabel) {
     const label = clean(n.label || n.id);
     const summary = clean(n.summary || "") ||
       (diamond ? "? " + (n.status || "unknown") : "");
-    const icon = { ok: "check", bad: "cross", unknown: "?", info: "i" }[n.status] || "?";
+    let icon = { ok: "check", bad: "cross", unknown: "?", info: "i" }[n.status] || "?";
+    if (icon === "?" && label.endsWith("?")) icon = ""; // no "??"
     const ly = p.y + p.h / 2 + (summary ? -2 : 5);
-    out.push(textPath(label, p.cx - 10, ly, LABEL, INK, "middle"));
-    // Status icon as stroke path (preview: Start check,
-    // Stop cross), right of the label.
-    const ix = p.cx + textWidth(label, LABEL) / 2 + 2;
-    if (icon === "check")
-      out.push(`<path d="M${ix} ${ly - 5} L${ix + 5} ${ly} L${ix + 13} ${ly - 12}" fill="none" stroke="${INK}" stroke-width="2.4" stroke-linecap="round"/>`);
-    else if (icon === "cross")
-      out.push(`<path d="M${ix} ${ly - 11} L${ix + 11} ${ly} M${ix + 11} ${ly - 11} L${ix} ${ly}" fill="none" stroke="${INK}" stroke-width="2.4" stroke-linecap="round"/>`);
-    else
-      out.push(textPath(icon, ix + 4, ly, LABEL, INK, "middle"));
+    // Label+icon as one centred group; usable width is
+    // narrower inside a diamond. Fit shrinks/ellipsizes
+    // instead of overflowing the box (refs #570).
+    const usable = diamond ? p.w * 0.72 : p.w - 24;
+    const maxLabelW = Math.max(40, usable - 22);
+    // Per-layer fit + centring; icon duplicated per layer
+    // so it sits right after that layer's label.
+    for (const [layer, metric, emit] of [
+      [textLayer, textWidth, textEl],
+      [strokeLayer, strokeWidth, textPath],
+    ]) {
+      const f = fitText(label, LABEL, maxLabelW, 12, metric);
+      const iconW = icon ? 24 : 0;
+      const lx = p.cx - (f.width + iconW) / 2;
+      layer.push(emit(f.text, lx, ly, f.size, INK, "start"));
+      const ix = lx + f.width + 10;
+      if (icon === "check")
+        layer.push(`<path d="M${ix.toFixed(1)} ${ly - 5} L${(ix + 5).toFixed(1)} ${ly} L${(ix + 13).toFixed(1)} ${ly - 12}" fill="none" stroke="${INK}" stroke-width="2.4" stroke-linecap="round"/>`);
+      else if (icon === "cross")
+        layer.push(`<path d="M${ix.toFixed(1)} ${ly - 11} L${(ix + 11).toFixed(1)} ${ly} M${(ix + 11).toFixed(1)} ${ly - 11} L${ix.toFixed(1)} ${ly}" fill="none" stroke="${INK}" stroke-width="2.4" stroke-linecap="round"/>`);
+      else if (icon)
+        layer.push(emit(icon, ix + 4, ly, LABEL, INK, "middle"));
+    }
     if (summary)
-      out.push(textPath(summary, p.cx, ly + 22, SUB, MUTED, "middle"));
+      label2(summary, p.cx, ly + 22, SUB, MUTED, "middle",
+        Math.max(40, diamond ? p.w * 0.55 : p.w - 24), 11);
   }
+  out.push("<!--hr-font-text-->", ...textLayer, "<!--/hr-font-text-->");
+  out.push("<!--hr-font-fallback-->", ...strokeLayer,
+    "<!--/hr-font-fallback-->");
   out.push("</svg>");
   return { svg: out.join("\n"), width, height, fallback, title: esc(title) };
 }

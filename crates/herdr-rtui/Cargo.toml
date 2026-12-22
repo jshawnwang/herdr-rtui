@@ -25,10 +25,13 @@ serde_json.workspace = true
 # Revisit when ratatui bumps. Spike verified 0.18.1 grid/
 # cursor semantics; 0.15.2 exposes the same surface used here.
 vt100 = "0.15"
-# Mod svg()/image() rasterize (refs #465): resvg minimal
-# (default-features off: no text/fontdb/system fonts, no
-# raster-image decode). Spike: +1.51 MiB musl stripped.
-resvg = { version = "0.51", default-features = false }
+# Mod svg()/image() rasterize (refs #465/#570): resvg with
+# text + system-fonts so SVG <text> renders in the system
+# sans (fonts loaded once, lazily, only for SVGs with
+# text); still no raster-image decode / svgz. Minimal
+# spike was +1.51 MiB musl stripped; text feature delta
+# measured in the #570 PR.
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts"] }
 # Share guest LAN join: TLS 1.3 with invite-pinned cert
 # fingerprint (same rustls already in the lockfile via
 # ratatui-shell deps; aws-lc provider like hc).
