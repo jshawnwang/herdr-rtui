@@ -738,10 +738,22 @@ machine/space
 （pane 標題／狀態列仍有文字）——側邊欄預設寬 17 格（原 22；
 已保存的 `sidebar_width` 仍優先，調整或移除它才用新預設）；
 hc 沒有列出 machine 時會合成 local machine，
-同名 space 在兩台 machine 上是兩個 space。點擊 `▾`/`▸` 標記
-（或在 Sidebar focus 按 `h`/`l`）摺疊／展開 machine 或
-space——其列隱藏、數量仍顯示、裡面有 pane 需要你時標記變
-琥珀色——點擊名稱選取／切換，再點目前的則摺疊它。`m` 切換 machine（`j`/`k` 選它的 pane、`Enter` 聚焦；
+同名 space 在兩台 machine 上是兩個 space。只有 `▾`/`▸` 標記
+負責摺疊（或在 Sidebar focus 按 `h`/`l`）——其列隱藏、數量
+仍顯示、裡面有 pane 需要你時標記變琥珀色。點擊 space 名稱
+進入該 space 的 stack（refs #556）：它的 live pane 變成標題
+列、一個展開，只看不改版面、不保存任何東西——COMMAND 按
+`~` 是目前 pane 所屬 space 的鍵盤入口（再按 `~` 離開，回到
+原本的 tab + pane；TYPE 裡 `~` 仍是程式的鍵），
+`Alt+↑`/`Alt+↓` 與 `prefix+j`/`k` 循環，點標題列展開它，
+`cd`/spawn 進來就加入、`cd` 出去/關閉就離開，repo space 會
+把所有 worktree pane 一起 stack，1 個 pane 的 space 不顯示
+標題列，pane 很多時標題列上限半個高度並顯示 `+N more`，
+`prefix+c` 在該 space 目錄 spawn 並以展開狀態加入；stack 中明確
+split beside/below 會被拒絕（view-only——先按 `~` 離開，再在 tab
+裡 split）。雙擊
+space 名稱仍是改名；點空 bookmark 仍在該處 spawn。
+`m` 切換 machine（`j`/`k` 選它的 pane、`Enter` 聚焦；
 `Alt+Shift+1..9` 直接切），`f` 把其他 machine 摺疊來聚焦它。滑鼠滾輪在側邊欄
 上可捲動過長的清單（標題顯示 `↑`/`↓`）；settings.json 的
 `"space_fold": "accordion"` 只保持目前 space 展開（預設
