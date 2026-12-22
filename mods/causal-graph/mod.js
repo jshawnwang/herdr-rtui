@@ -20,7 +20,8 @@
 // The graph button draws the flowchart as SVG pixels
 // (image({svg}) inline, refs #567: kitty/Rio real pixels,
 // honest alt + stepper/mermaid fallback elsewhere; labels
-// are stroke-font paths, host resvg has no fonts).
+// are real system-font <text>, stroke-path fallback layer
+// on no-font machines, refs #570).
 // Flowchart nodes are clickable (image click regions,
 // refs #573): click a node selects its step, selected
 // node ringed, hover/pressed outlined by the host.
