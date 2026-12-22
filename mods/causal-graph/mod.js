@@ -21,6 +21,9 @@
 // (image({svg}) inline, refs #567: kitty/Rio real pixels,
 // honest alt + stepper/mermaid fallback elsewhere; labels
 // are stroke-font paths, host resvg has no fonts).
+// Flowchart nodes are clickable (image click regions,
+// refs #573): click a node selects its step, selected
+// node ringed, hover/pressed outlined by the host.
 //
 // Keys (mod pane focused): j/k + arrows move (scroll in the
 // mermaid panel), Enter cycles detail/graph/evidence/
@@ -231,6 +234,19 @@ export default function render() {
 
   // Click actions for the visible steps + workdir JSON picker.
   steps.forEach((s, i) => action("causal_pick:" + i, () => { selected = i; }));
+  // Flowchart node click (refs #573): select that node's
+  // step; a filter hiding it clears so graph and stepper
+  // never disagree about the selection.
+  for (const n of graph.nodes || []) {
+    action("causal_node:" + n.id, () => {
+      let i = visibleSteps().findIndex((s) => s.ref === n.id);
+      if (i < 0) {
+        filter = "all";
+        i = visibleSteps().findIndex((s) => s.ref === n.id);
+      }
+      if (i >= 0) selected = i;
+    });
+  }
   let jsonFiles = [];
   try {
     jsonFiles = files(".")
@@ -259,13 +275,17 @@ export default function render() {
     try {
       const flow = flowchartSvg(graph, step && step.ref, sourceLabel);
       panelLines = [
-        paragraph("flowchart pixels in Rio/kitty · fallback: alt + stepper",
+        paragraph("click a node to select its step · Rio/kitty pixels, " +
+          "fallback: alt + stepper",
           { fg: t.muted }),
         image({ svg: flow.svg,
           alt: "flowchart " + flow.title +
             " (no graphics here; stepper/mermaid still work)",
           w: Math.round(flow.width), h: Math.round(flow.height),
-          weight: 9 }),
+          weight: 9,
+          regions: flow.regions.map((r) => ({
+            ...r, action: "causal_node:" + r.id,
+          })) }),
       ];
     } catch (e) {
       panelLines = [paragraph("flowchart failed: " +
