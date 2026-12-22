@@ -1630,7 +1630,35 @@ fn enrich_agent_detection(snap: &mut hc::Snapshot, known: &[String]) {
     if misses.is_empty() {
         return;
     }
-    let table = local_process_table();
+    // Process table cached 900 ms (refs #566 reopen):
+    // reading /proc for every process cost ~7 ms per
+    // snapshot refresh at 80 panes; agent detection
+    // already tolerates its 1 s result TTL.
+    let table = {
+        type TableCache = Option<(
+            std::time::Instant,
+            std::collections::HashMap<u64, ProcInfo>,
+        )>;
+        static TABLE: std::sync::Mutex<TableCache> =
+            std::sync::Mutex::new(None);
+        let now = std::time::Instant::now();
+        let hit = TABLE.lock().ok().and_then(|guard| {
+            guard.as_ref().and_then(|(at, table)| {
+                (now.duration_since(*at) < Duration::from_millis(900))
+                    .then(|| table.clone())
+            })
+        });
+        match hit {
+            Some(table) => table,
+            None => {
+                let table = local_process_table();
+                if let Ok(mut guard) = TABLE.lock() {
+                    *guard = Some((now, table.clone()));
+                }
+                table
+            }
+        }
+    };
     if table.is_empty() {
         return;
     }
@@ -7651,7 +7679,7 @@ fn selected_pane_inner(
     app: &App,
     snap: &hc::Snapshot,
 ) -> Option<ratatui::layout::Rect> {
-    let strip_rows = strip_lines(snap, app, cfg).len() as u16;
+    let strip_rows = strip_rows_len(snap, app, cfg);
     let geo = match app.zoom {
         Some(z) => zoomed_geometry_strips(frame, cfg, layout, z, strip_rows),
         None => pane_geometry_strips(frame, cfg, layout, strip_rows),
@@ -12992,6 +13020,50 @@ fn strip_lines(
     strip_lines_mod(snap, app, cfg, &Default::default())
 }
 
+/// Strip row count for geometry, cached 100 ms
+/// (refs #566 reopen): geometry callers asked only
+/// for the count, ~20x per click, each re-scanning
+/// every terminal for blocked/next-action. The draw
+/// itself still computes full strip text; 100 ms
+/// bounds any geometry/text mismatch.
+fn strip_rows_len(
+    snap: &hc::Snapshot,
+    app: &App,
+    cfg: &config::Config,
+) -> u16 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    snap.live.hash(&mut h);
+    snap.hc_missing.hash(&mut h);
+    for t in snap.terminals.iter().chain(snap.machines.iter()) {
+        t.address.hash(&mut h);
+        t.label.hash(&mut h);
+        t.status.hash(&mut h);
+        t.machine.hash(&mut h);
+    }
+    app.bookmarks.hash(&mut h);
+    let key = h.finish();
+    thread_local! {
+        static CACHE: std::cell::RefCell<
+            Option<(u64, std::time::Instant, u16)>,
+        > = const { std::cell::RefCell::new(None) };
+    }
+    let hit = CACHE.with(|c| {
+        c.borrow().as_ref().and_then(|(k, at, n)| {
+            (*k == key && at.elapsed() < Duration::from_millis(100))
+                .then_some(*n)
+        })
+    });
+    if let Some(n) = hit {
+        return n;
+    }
+    let n = strip_lines(snap, app, cfg).len() as u16;
+    CACHE.with(|c| {
+        *c.borrow_mut() = Some((key, std::time::Instant::now(), n));
+    });
+    n
+}
+
 fn strip_lines_mod(
     snap: &hc::Snapshot,
     app: &App,
@@ -14207,7 +14279,7 @@ fn chrome_targets(
     let compact = chrome_compact(cfg, frame.width);
     // Hover hints render in the status bar: short prefix.
     let prefix = prefix_short_label(&cfg.prefix);
-    let strip_rows = strip_lines(snap, app, cfg).len() as u16;
+    let strip_rows = strip_rows_len(snap, app, cfg);
     let geo = match app.zoom {
         Some(z) => zoomed_geometry_strips(frame, cfg, layout, z, strip_rows),
         None => pane_geometry_strips(frame, cfg, layout, strip_rows),
@@ -21811,6 +21883,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         // timers/effects, time deadlines) sets this.
         let mut frame_dirty = true;
         let mut last_draw_at: Option<std::time::Instant> = None;
+        // Input coalescing (refs #566 reopen): a click
+        // press+release (or fast typing) queued together
+        // cost one full draw each (~10 ms at 80 panes,
+        // 3 draws per space switch). When more input is
+        // already queued at draw time, handle it first
+        // and draw once; capped so a mouse-move flood
+        // cannot starve paint.
+        let mut draw_coalesce_skips: u32 = 0;
         // Mod hot-reload mtime stats on a cadence, not
         // per frame (refs #564).
         let mut next_mod_mtime_check = std::time::Instant::now();
@@ -22508,7 +22588,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             {
                 frame_dirty = true;
             }
-            if frame_dirty {
+            if frame_dirty
+                && draw_coalesce_skips < 8
+                && event::poll(Duration::ZERO).unwrap_or(false)
+            {
+                draw_coalesce_skips += 1;
+            } else if frame_dirty {
+            draw_coalesce_skips = 0;
             frame_dirty = false;
             last_draw_at = Some(std::time::Instant::now());
             watcher.refresh_asset_states();
@@ -24866,7 +24952,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             .as_ref()
                                             .map(|b| b.area)
                                             .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                                        let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                                        let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
                                         if let Some(output) = geo.output {
                                             let bordered = args
                                                 .cfg
@@ -28642,7 +28728,7 @@ report_issue_effects(&args, &snap),
                                 .as_ref()
                                 .map(|b| b.area)
                                 .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                            let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                            let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
                             layout.normalize(frame.width);
                             // Shift at press means cross-pane
                             // select (#350), never resize grab.
@@ -28867,7 +28953,7 @@ report_issue_effects(&args, &snap),
                                     let sel_geo = match app.zoom {
                                         Some(z) => zoomed_geometry_strips(
                                             frame, &args.cfg, &layout, z,
-                                            strip_lines(&snap, &app, &args.cfg).len() as u16,
+                                            strip_rows_len(&snap, &app, &args.cfg),
                                         ),
                                         None => geo,
                                     };
@@ -28919,7 +29005,7 @@ report_issue_effects(&args, &snap),
                                     .as_ref()
                                     .map(|b| b.area)
                                     .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
                                 apply_resize_drag(
                                     &mut layout, drag, &geo, frame,
                                     mouse.column, mouse.row,
@@ -28935,7 +29021,7 @@ report_issue_effects(&args, &snap),
                             } else if app.drag_pane.is_some() {
                                 let frame = last_frame.as_ref().map(|b| b.area)
                                     .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
                                 let zone = drag_zone(&geo, mouse.column, mouse.row);
                                 app.drag_ghost = Some(format!(
                                     "drag {} \u{2192} {zone} (release drop, Esc cancel)",
@@ -29054,7 +29140,7 @@ report_issue_effects(&args, &snap),
                                 selection = None;
                                 let frame = last_frame.as_ref().map(|b| b.area)
                                     .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
                                 let zone = drag_zone(&geo, mouse.column, mouse.row);
                                 if zone == "outside" {
                                     app.enter_command(&snap);
@@ -29141,7 +29227,7 @@ report_issue_effects(&args, &snap),
                                         .as_ref()
                                         .map(|b| b.area)
                                         .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                                    let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                                    let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
                                     if geo.main.width > 0
                                         && sel.anchor.1 == geo.main.y
                                         && sel.anchor.0 > geo.main.x
@@ -29389,13 +29475,13 @@ report_issue_effects(&args, &snap),
                                     &args.cfg,
                                     &layout,
                                     FocusPane::Sidebar,
-                                    strip_lines(&snap, &app, &args.cfg).len() as u16,
+                                    strip_rows_len(&snap, &app, &args.cfg),
                                 ),
                                 // Zoomed Pane/Mod: sidebar not
                                 // on screen, wheel is the
                                 // pane's (handled above).
                                 Some(_) => {
-                                    let mut geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                                    let mut geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
                                     geo.sidebar.width = 0;
                                     geo
                                 }
@@ -30457,7 +30543,7 @@ mod tests {
         assert!(merged_top_row(&geo, &cfg, &stack, &snap), "stack merged");
         let geo_strips = pane_geometry_strips(
             frame, &cfg, &layout,
-            strip_lines(&snap, &stack, &cfg).len() as u16,
+            strip_rows_len(&snap, &stack, &cfg),
         );
         let sl = stack_layout(&stack, &snap, geo_strips.output.unwrap()).unwrap();
         assert_eq!(sl.titles.len(), 1, "collapsed strip stays");
@@ -35032,6 +35118,22 @@ mod tests {
         assert!(
             marked.iter().any(|sp| sp.bookmark),
             "bookmark change invalidates: {marked:?}"
+        );
+    }
+
+    #[test]
+    fn strip_rows_len_cache_invalidates_566() {
+        let mut snap = hc::demo_snapshot("demo");
+        let app = App::default();
+        let cfg = config::Config::default();
+        let before = strip_rows_len(&snap, &app, &cfg);
+        assert_eq!(strip_rows_len(&snap, &app, &cfg), before);
+        snap.terminals[0].status = Some("blocked".into());
+        let blocked = strip_rows_len(&snap, &app, &cfg);
+        assert_eq!(
+            blocked,
+            strip_lines(&snap, &app, &cfg).len() as u16,
+            "status change invalidates strip cache"
         );
     }
 
