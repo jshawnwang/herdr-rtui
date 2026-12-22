@@ -109,6 +109,13 @@ pub struct OverlayStack {
     /// Click stashed by `mouse_up` for the TUI loop to
     /// dispatch (the mouse guard cannot carry the action).
     pending_click: Option<(String, String)>,
+    /// Pressed overlay button (refs #571): cell while held,
+    /// then a brief flash after a landed click (motion on
+    /// only; `motion` mirrors cfg at draw). Same host
+    /// feedback as dock/pane mod buttons.
+    pressed: Option<(u16, u16)>,
+    pressed_flash: Option<((u16, u16), std::time::Instant)>,
+    motion: bool,
     /// TUI only: overlay mods may queue async host requests
     /// (`herdr.hc`); snapshot/check stacks leave this false
     /// so the binding rejects clearly there.
@@ -598,8 +605,16 @@ impl OverlayStack {
             ascii: cfg.icons == crate::config::IconSet::Ascii,
             pointer: Some(self.last_pointer),
             hover_bg: hex_color(&cfg.palette.selection),
+            pressed: self.pressed.or_else(|| {
+                self.pressed_flash
+                    .filter(|(_, until)| *until > std::time::Instant::now())
+                    .map(|(cell, _)| cell)
+            }),
+            active_bg: hex_color(&cfg.palette.accent),
+            active_fg: hex_color(&cfg.palette.background),
             cell_px,
         };
+        self.motion = cfg.motion;
         // Rects first (immutable pass), then draw mutably.
         let rects: Vec<Rect> = self.overlays.iter().map(|o| self.rect_for(o, area)).collect();
         for (o, rect) in self.overlays.iter_mut().zip(rects) {
@@ -722,7 +737,19 @@ impl OverlayStack {
                 moved: false,
             });
         }
-        self.press = Some((id, x, y));
+        self.press = Some((id.clone(), x, y));
+        // Pressed feedback (refs #571) for overlay buttons.
+        self.pressed = self
+            .overlays
+            .iter()
+            .find(|o| o.id == id)
+            .and_then(|o| ratatui_shell::action_at(&o.hitboxes, x, y))
+            .filter(|a| {
+                *a != ratatui_shell::PTY_PANE_ACTION
+                    && !a.starts_with(ratatui_shell::INPUT_FOCUS_ACTION_PREFIX)
+            })
+            .map(|_| (x, y));
+        self.pressed_flash = None;
         OverlayMouse::Consumed
     }
 
@@ -732,6 +759,7 @@ impl OverlayStack {
 
     pub fn mouse_drag(&mut self, x: u16, y: u16) -> OverlayMouse {
         self.last_pointer = (x, y);
+        self.pressed = None;
         let Some(drag) = &mut self.drag else {
             return if self.press.is_some() {
                 OverlayMouse::Consumed
@@ -773,11 +801,26 @@ impl OverlayStack {
         if let Some(o) = self.overlays.iter().find(|o| o.id == id) {
             if let Some(action) = ratatui_shell::action_at(&o.hitboxes, x, y) {
                 let action = action.to_string();
+                if self.motion && self.pressed == Some((x, y)) {
+                    self.pressed_flash = Some((
+                        (x, y),
+                        std::time::Instant::now()
+                            + std::time::Duration::from_millis(180),
+                    ));
+                }
+                self.pressed = None;
                 self.pending_click = Some((id.clone(), action.clone()));
                 return OverlayMouse::Click { id, action };
             }
         }
+        self.pressed = None;
         OverlayMouse::Consumed
+    }
+
+    /// Pressed-flash expiry (refs #571) for the loop's
+    /// deadline wake: one redraw to settle, then idle.
+    pub fn pressed_deadline(&self) -> Option<std::time::Instant> {
+        self.pressed_flash.map(|(_, until)| until)
     }
 
     pub fn take_pending_click(&mut self) -> Option<(String, String)> {
