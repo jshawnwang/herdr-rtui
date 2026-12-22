@@ -119,7 +119,7 @@ issue URL，不必載入 mod），以及 38 個內建 mods（37 個可執行 + c
 小巧的 `example-button` / `example-toggle` /
 `example-progress` / `example-input` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
-（yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。Mod 文字欄位是真的：
+（yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。`causal-graph` mod 是 `causal-graph/v1` JSON 的唯讀因果 stepper，支援 Mermaid flowchart 匯出（可複製文字）與從 workdir `.mmd` 檔案匯入子集。Mod 文字欄位是真的：
 `InputState`/`Input`（單行）與 `TextareaState`/`Textarea`
 （多行，Enter 換行、Ctrl+Enter 送出）可打字，明確聚焦（點擊或 opt-in
 `autofocus`、Tab 切換、Esc 回到 pane、prefix 永不被困住），
