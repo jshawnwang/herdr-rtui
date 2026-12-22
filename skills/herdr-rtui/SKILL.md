@@ -280,7 +280,7 @@ overlay shows source → target before Enter, delivery
 `[ask · origin·id · space/group · human] …` (origin only, branch group when the origin is in a worktree) to space
 master or @agent, toast names both panes, unknown @ sends
 nothing, file path refs only; `:` free; sidebar/stack title
-`◆` = agent pane, ascii `@`, colour = which agent (own hue per agent, `agent_colors` override; status = word + vivid/dim, amber blocked/red error override), folded `◆n`) and `/commands`
+`◆` = agent pane, ascii `@`, colour = which agent (own hue per agent, known helper = dimmer master hue family, `agent_colors` override; status = word + vivid/dim, amber blocked/red error override), folded `◆n`) and `/commands`
 agent-action picker (Agent handover first, rtui split/name/help,
 Up/Down wrap, Tab complete, Enter/click run, no underline),
 Esc cancel, history, return previous mode (refs #526).
