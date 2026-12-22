@@ -1110,6 +1110,16 @@ pub enum LiveEvent {
     /// Connection lost / subscribe failed; thread retries with
     /// backoff. Carries a short reason for the status bar.
     Disconnected(String),
+    /// Reach lease (refs #592 slice 2, fork hc
+    /// `reach_events`): actor (None = unknown) reading
+    /// (write=false) or co-working/writing target;
+    /// start=false is lease end. Old cores never send it.
+    Reach {
+        actor: Option<String>,
+        target: String,
+        write: bool,
+        start: bool,
+    },
 }
 
 /// Event types that change what the sidebar/mod shows. `size`
@@ -1141,6 +1151,21 @@ pub fn classify_notification(line: &str) -> Option<LiveEvent> {
                 .and_then(|p| p.get("type"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
+            if kind == "reach" {
+                let p = v.get("params")?;
+                let data = p.get("data")?;
+                return Some(LiveEvent::Reach {
+                    actor: data
+                        .get("actor")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    target: p.get("terminal")?.as_str()?.to_string(),
+                    write: data.get("op").and_then(Value::as_str)
+                        == Some("write"),
+                    start: data.get("phase").and_then(Value::as_str)
+                        != Some("end"),
+                });
+            }
             if event_is_relevant(kind) {
                 Some(LiveEvent::Changed(kind.to_string()))
             } else {

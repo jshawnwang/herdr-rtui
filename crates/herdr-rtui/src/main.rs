@@ -3651,6 +3651,107 @@ struct App {
     debug: DebugState,
     /// Sharing host/guest UI (refs #472), session-only.
     sharing: sharing::State,
+    /// Live reach leases (refs #592 slice 2): who is
+    /// reading/co-working in which pane, from hc reach
+    /// events. Empty on old cores (no reach UI).
+    reaches: Vec<ReachState>,
+}
+
+/// One live reach lease as rtui shows it (refs #592).
+#[derive(Debug, Clone, PartialEq)]
+struct ReachState {
+    actor: Option<String>,
+    target: String,
+    write: bool,
+}
+
+/// Apply one reach event; returns toast text on
+/// start/upgrade/end, None when nothing visibly changed.
+fn apply_reach(
+    reaches: &mut Vec<ReachState>,
+    actor: Option<String>,
+    target: String,
+    write: bool,
+    start: bool,
+    snap: &hc::Snapshot,
+    cfg: &config::Config,
+) -> Option<String> {
+    let pos = reaches
+        .iter()
+        .position(|r| r.actor == actor && r.target == target);
+    if !start {
+        let old = pos.map(|i| reaches.remove(i))?;
+        return Some(reach_text(&old, snap, cfg, true));
+    }
+    match pos {
+        Some(i) if reaches[i].write == write => None,
+        Some(i) => {
+            reaches[i].write = write;
+            Some(reach_text(&reaches[i].clone(), snap, cfg, false))
+        }
+        None => {
+            let r = ReachState { actor, target, write };
+            let text = reach_text(&r, snap, cfg, false);
+            reaches.push(r);
+            Some(text)
+        }
+    }
+}
+
+/// `◆claude ◎ bash · reading` / `◆claude ◉ bash ·
+/// co-working` / `? ◎ bash · reading` (unknown actor).
+fn reach_text(
+    r: &ReachState,
+    snap: &hc::Snapshot,
+    cfg: &config::Config,
+    ended: bool,
+) -> String {
+    let name = |addr: &str| {
+        snap.terminals
+            .iter()
+            .find(|t| t.address == addr)
+            .map(|t| ask_agent_label(t))
+            .unwrap_or_else(|| addr.to_string())
+    };
+    let who = match &r.actor {
+        Some(a) => format!("{}{}", agent_marker(cfg.icons), name(a)),
+        None => "?".to_string(),
+    };
+    let glyph = reach_glyph(r.write, cfg.icons);
+    let verb = if ended {
+        "done"
+    } else if r.write {
+        "co-working"
+    } else {
+        "reading"
+    };
+    format!("{who} {glyph} {} \u{00b7} {verb}", name(&r.target))
+}
+
+/// B1 reach glyph (refs #592): ring = human's pane,
+/// centre = agent; hollow = looking in (reading),
+/// filled = inside co-working (writing). Ascii o/*.
+fn reach_glyph(write: bool, icons: config::IconSet) -> &'static str {
+    match (icons, write) {
+        (config::IconSet::Ascii, false) => "o",
+        (config::IconSet::Ascii, true) => "*",
+        (_, false) => "\u{25ce}",
+        (_, true) => "\u{25c9}",
+    }
+}
+
+/// Pill text for live reaches: latest first, +N more.
+fn reach_pill(
+    reaches: &[ReachState],
+    snap: &hc::Snapshot,
+    cfg: &config::Config,
+) -> Option<String> {
+    let latest = reaches.last()?;
+    let mut text = reach_text(latest, snap, cfg, false);
+    if reaches.len() > 1 {
+        text += &format!(" +{}", reaches.len() - 1);
+    }
+    Some(text)
 }
 
 impl Default for App {
@@ -3728,6 +3829,7 @@ impl Default for App {
             trust_prompt: None,
             debug: DebugState::default(),
             sharing: sharing::State::default(),
+            reaches: Vec::new(),
         }
     }
 }
@@ -12610,12 +12712,23 @@ fn sidebar_status_line(
     prefix: &str,
     kind: Option<StatusKind>,
     agent_hex: Option<&str>,
+    reach: Option<(bool, &str)>,
     rest: &str,
     width: usize,
     style: Style,
     cfg: &config::Config,
 ) -> Line<'static> {
-    let Some(mut sym) = pane_icon_span(kind, agent_hex, cfg) else {
+    // Reach (refs #592): target row shows ◎/◉ in the
+    // actor's colour; blocked amber still wins.
+    let reach_sym = reach
+        .filter(|_| kind != Some(StatusKind::Blocked))
+        .map(|(write, hex)| {
+            Span::styled(
+                reach_glyph(write, cfg.icons),
+                Style::default().fg(color(hex)).add_modifier(Modifier::BOLD),
+            )
+        });
+    let Some(mut sym) = reach_sym.or_else(|| pane_icon_span(kind, agent_hex, cfg)) else {
         let text = ellipsize(&format!("{prefix}{rest}"), width);
         // Selected row: highlight fills the full inner width
         // (no > marker; fill + bold is the cue).
@@ -18971,6 +19084,20 @@ fn draw(
                     indent,
                     status_kind(t.status.as_deref()),
                     agent_hexes.get(&t.address).map(String::as_str),
+                    app.reaches
+                        .iter()
+                        .rev()
+                        .find(|r| r.target == t.address)
+                        .map(|r| {
+                            (
+                                r.write,
+                                r.actor
+                                    .as_deref()
+                                    .and_then(|a| agent_hexes.get(a))
+                                    .map(String::as_str)
+                                    .unwrap_or("#8a8f98"),
+                            )
+                        }),
                     &text,
                     sidebar_text_width,
                     if editing.is_some() {
@@ -20107,7 +20234,7 @@ fn draw(
         // Compact detail: │ and · carry no padding spaces;
         // normal connected state earns no cells at all
         // (see status_detail).
-        let detail = status_detail(
+        let detail = reach_pill(&app.reaches, snap, cfg).unwrap_or_else(|| status_detail(
             snap.live,
             snap.hc_missing,
             &snap.source,
@@ -20125,7 +20252,7 @@ fn draw(
             } else {
                 0
             },
-        );
+        ));
         let count = format!(
             "│{} term{}",
             snap.terminals.len(),
@@ -23236,7 +23363,17 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             let mut foreground_only = true;
             while let Ok(ev) = events_rx.try_recv() {
                 match ev {
+                    hc::LiveEvent::Reach { actor, target, write, start } => {
+                        if let Some(toast) = apply_reach(
+                            &mut app.reaches, actor, target, write, start,
+                            &snap, &args.cfg,
+                        ) {
+                            last_action = Some(toast);
+                        }
+                        frame_dirty = true;
+                    }
                     hc::LiveEvent::Subscribed => {
+                        app.reaches.clear();
                         snap.stale = false;
                         feed_state = Some("events: live".into());
                         frame_dirty = true;
@@ -23250,6 +23387,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         events_changed = true;
                     }
                     hc::LiveEvent::Disconnected(e) => {
+                        app.reaches.clear();
                         app.debug.reconnects =
                             app.debug.reconnects.saturating_add(1);
                         snap.stale = true;
@@ -33927,7 +34065,7 @@ mod tests {
         };
         let row = |kind, agent: Option<&str>, name, cfg: &config::Config| {
             text(&sidebar_status_line(
-                "    ", kind, agent, name, 16, Style::default(), cfg,
+                "    ", kind, agent, None, name, 16, Style::default(), cfg,
             ))
         };
         assert_eq!(row(Some(StatusKind::Working), Some(hex), "a1", &cfg), "    \u{25c6} a1 working");
@@ -34097,7 +34235,37 @@ mod tests {
         assert!(!all.contains("\u{25c6}0"), "zero agents no suffix:\n{all}");
     }
 
-    #[test]
+        #[test]
+    fn reach_ui_592() {
+        // B1 glyphs + ascii, pill/toast text, lease apply.
+        let cfg = config::Config::default();
+        assert_eq!(reach_glyph(false, cfg.icons), "\u{25ce}");
+        assert_eq!(reach_glyph(true, cfg.icons), "\u{25c9}");
+        assert_eq!(reach_glyph(false, config::IconSet::Ascii), "o");
+        assert_eq!(reach_glyph(true, config::IconSet::Ascii), "*");
+        let snap = hc::demo_snapshot("demo");
+        let mut reaches = Vec::new();
+        let t = apply_reach(&mut reaches, Some("t1".into()), "t2".into(), false, true, &snap, &cfg);
+        assert!(t.unwrap().contains("\u{25ce}"), "reading toast");
+        // Repeat start silent; upgrade speaks; end clears.
+        assert!(apply_reach(&mut reaches, Some("t1".into()), "t2".into(), false, true, &snap, &cfg).is_none());
+        let t = apply_reach(&mut reaches, Some("t1".into()), "t2".into(), true, true, &snap, &cfg);
+        assert!(t.unwrap().contains("co-working"));
+        assert!(reach_pill(&reaches, &snap, &cfg).unwrap().contains("\u{25c9}"));
+        let t = apply_reach(&mut reaches, Some("t1".into()), "t2".into(), true, false, &snap, &cfg);
+        assert!(t.unwrap().contains("done"));
+        assert!(reaches.is_empty() && reach_pill(&reaches, &snap, &cfg).is_none());
+        // Unknown actor honest.
+        let t = apply_reach(&mut reaches, None, "t2".into(), false, true, &snap, &cfg);
+        assert!(t.unwrap().starts_with("? \u{25ce}"));
+        // Sidebar: reach glyph in actor colour, blocked wins.
+        let line = sidebar_status_line("    ", Some(StatusKind::Idle), None, Some((false, "#f472b6")), "bash", 16, Style::default(), &cfg);
+        assert!(line.spans.iter().any(|sp| sp.content.as_ref() == "\u{25ce}"));
+        let line = sidebar_status_line("    ", Some(StatusKind::Blocked), Some("#f472b6"), Some((true, "#f472b6")), "bash", 16, Style::default(), &cfg);
+        assert!(!line.spans.iter().any(|sp| sp.content.as_ref() == "\u{25c9}"), "blocked amber wins");
+    }
+
+#[test]
     fn agent_colour_592() {
         let cfg = config::Config::default();
         // Palette: 8 named hues, names match config
@@ -39412,7 +39580,7 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
             line.spans.iter().map(|sp| sp.content.as_ref()).collect::<String>()
         };
         let row = |kind, name| {
-            text(&sidebar_status_line("    ", Some(kind), None, name, 16, Style::default(), &cfg))
+            text(&sidebar_status_line("    ", Some(kind), None, None, name, 16, Style::default(), &cfg))
         };
         assert_eq!(row(StatusKind::Live, "a1"), "    \u{25cf} a1");
         assert_eq!(row(StatusKind::Idle, "a1"), "    \u{25cb} a1");
