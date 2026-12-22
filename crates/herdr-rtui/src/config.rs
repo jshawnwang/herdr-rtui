@@ -2630,12 +2630,57 @@ fn discover_mods_in(root: &Path, source: ModSourceKind) -> Vec<ModInfo> {
 /// instead of loading unbounded bytes into memory.
 const MANIFEST_MAX_BYTES: u64 = 64 * 1024;
 
+/// Open a regular file without ever blocking on a FIFO
+/// (refs #582 -R blocker): discovery touches untrusted
+/// project paths before trust, and opening a FIFO (or a
+/// symlink to one) blocks until a writer appears — the
+/// size caps never get a chance to apply. Unix opens
+/// O_NONBLOCK then fstats; non-regular files refuse.
+/// Returns Ok(None) when the path does not exist.
+fn open_regular_file(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // O_NONBLOCK: Linux 0o4000, macOS/BSD 0x0004.
+        #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+        opts.custom_flags(0x0004);
+        #[cfg(not(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
+        opts.custom_flags(0o4000);
+    }
+    match opts.open(path) {
+        Ok(f) => {
+            if f.metadata().map(|m| m.is_file()).unwrap_or(false) {
+                Ok(Some(f))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn apply_manifest(info: &mut ModInfo, manifest: &Path) {
     use std::io::Read as _;
-    let text = std::fs::File::open(manifest).and_then(|f| {
-        let mut buf = String::new();
-        f.take(MANIFEST_MAX_BYTES + 1).read_to_string(&mut buf)?;
-        Ok(buf)
+    // Non-regular manifest (FIFO, device, symlink to
+    // one) refuses without opening: no hang before trust.
+    if std::fs::metadata(manifest)
+        .map(|m| !m.is_file())
+        .unwrap_or(false)
+    {
+        info.manifest_error =
+            Some("mod.json is not a regular file; refused".into());
+        return;
+    }
+    let text = open_regular_file(manifest).and_then(|f| match f {
+        Some(f) => {
+            let mut buf = String::new();
+            f.take(MANIFEST_MAX_BYTES + 1).read_to_string(&mut buf)?;
+            Ok(buf)
+        }
+        None => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
     });
     if let Ok(text) = text {
         if text.len() as u64 > MANIFEST_MAX_BYTES {
@@ -2915,9 +2960,27 @@ fn hash_project_mod_dir(
             hasher.update(child_rel.display().to_string().as_bytes());
             hasher.update([0u8]);
             hasher.update(declared.to_le_bytes());
-            let mut file = std::fs::File::open(&child).map_err(|e| {
-                format!("{}: {e}", clean_display_text(&child.display().to_string()))
-            })?;
+            // Symlink-to-FIFO helper: metadata follows the
+            // link, non-regular refuses before any open.
+            if !std::fs::metadata(&child)
+                .map(|m| m.is_file())
+                .unwrap_or(false)
+            {
+                return Err(format!(
+                    "{} is not a regular file; refused",
+                    clean_display_text(&child.display().to_string())
+                ));
+            }
+            let mut file = open_regular_file(&child)
+                .map_err(|e| {
+                    format!("{}: {e}", clean_display_text(&child.display().to_string()))
+                })?
+                .ok_or_else(|| {
+                    format!(
+                        "{} is not a regular file; refused",
+                        clean_display_text(&child.display().to_string())
+                    )
+                })?;
             let mut chunk = [0u8; 64 * 1024];
             loop {
                 use std::io::Read as _;
@@ -6455,6 +6518,62 @@ mod tests {
             !report.chars().any(|c| c.is_control() && c != '\n'),
             "report leaked controls"
         );
+        #[cfg(unix)]
+        {
+            // FIFO manifest + symlink-to-FIFO manifest +
+            // symlink-to-FIFO helper: discovery must
+            // refuse, never hang before trust (-R).
+            let fifo = app.join("fifo-target");
+            assert!(std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success());
+            let piped = app.join(".herdr-mods/piped");
+            std::fs::create_dir_all(&piped).unwrap();
+            assert!(std::process::Command::new("mkfifo")
+                .arg(piped.join("mod.json"))
+                .status()
+                .unwrap()
+                .success());
+            write(&piped.join("mod.js"), "export default v_flex([])");
+            let linked = app.join(".herdr-mods/linked");
+            std::fs::create_dir_all(&linked).unwrap();
+            std::os::unix::fs::symlink(&fifo, linked.join("mod.json"))
+                .unwrap();
+            write(&linked.join("mod.js"), "export default v_flex([])");
+            let helper = app.join(".herdr-mods/helperfifo");
+            std::fs::create_dir_all(&helper).unwrap();
+            write(&helper.join("mod.js"), "export default v_flex([])");
+            std::os::unix::fs::symlink(&fifo, helper.join("pipe.js"))
+                .unwrap();
+            let found = discover_project_mods(&app, &rtui, &known);
+            for name in ["piped", "linked"] {
+                let m = found.mods.iter().find(|m| m.name == name).unwrap();
+                assert!(
+                    m.error
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("not a regular file"),
+                    "{name}: {:?}",
+                    m.error
+                );
+            }
+            let m = found
+                .mods
+                .iter()
+                .find(|m| m.name == "helperfifo")
+                .unwrap();
+            assert!(
+                m.error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("not a regular file"),
+                "helperfifo: {:?}",
+                m.error
+            );
+            assert!(m.hash.is_none());
+        }
         // Settings opt-out + --check report.
         write(
             &rtui.join("settings.json"),
