@@ -148,14 +148,20 @@ local changes in `patches/herdr-shell/*.patch`). The daily
 `upstream-sync` workflow keeps it current without silent drift:
 
 - Clean drift (patch stack applies, forbidden-deps guard,
-  workspace check, headless tests, and vendor size budget pass):
-  one updating sync PR on `bot/upstream-sync-herdr-shell`,
-  regenerated from `main` daily. The `pin_rev` advance is visible
-  in that PR and lands only on human squash-merge, after the
-  human-dispatched full platform matrix is green.
-- Broken drift (patch, guard, check, test, or size failure): no
-  PR update; one updating `upstream sync drift: herdr-shell`
-  issue carries the report for a human patch-stack rebase.
+  workspace check, headless tests, and vendor size budget pass,
+  diff allowlist validated): one updating sync PR on
+  `bot/upstream-sync-herdr-shell`, regenerated from `main`
+  daily, which then squash auto-merges itself (owner decision
+  2026-12-22, refs #602; supersedes the #193 human-merge
+  non-goal for the clean path). Auto-merge is fenced to that
+  bot branch, the exact head SHA the gates ran on, and an
+  unmoved `main`. The `pin_rev` advance is recorded in the PR
+  body and merge commit — never silent. The full platform
+  matrix stays human-dispatched, not a daily gate.
+- Broken drift (patch, guard, check, test, or size failure, or
+  auto-merge refused): no merge; one updating
+  `upstream sync drift: herdr-shell` issue carries the report
+  for a human patch-stack rebase. Nothing is forced.
 - No relevant drift (upstream moved outside the vendored crate
   and its manifests): quiet, pin not advanced, moot sync PR
   closed.
@@ -175,9 +181,11 @@ The workflow publishes the sync PR / drift issue with the
 to the default `github.token` when it is not. The fallback works,
 but GitHub suppresses `pull_request` workflow triggers for PRs
 created with `github.token`, so a fallback sync PR gets no
-automatic CI and needs a manual `test.yml` dispatch before merge.
-Setting the secret makes sync PR CI run automatically. Create it
-once, as the repo owner:
+automatic PR CI; the workflow's own guard/check/test/size steps
+on the exact sync tree are the auto-merge gate either way.
+Setting the secret makes sync PR CI run automatically (direct
+merge may then queue as GitHub auto-merge until required checks
+pass). Create it once, as the repo owner:
 
 1. Create a fine-grained personal access token: GitHub profile
    picture -> **Settings** -> **Developer settings** ->
