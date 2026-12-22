@@ -85,5 +85,23 @@ for (const [name, src] of [
   }
 }
 
+// Shipped simple flowchart example imports honestly
+const example = parseMermaid(readFileSync(
+  new URL("../mods/causal-graph/example.mmd", import.meta.url), "utf8"),
+  "example.mmd");
+check("example nodes/status", example.nodes.length === 4 &&
+  example.nodes.map((n) => n.id + ":" + n.status).join(",") ===
+  "start:ok,check:unknown,run:ok,fail:bad",
+  JSON.stringify(example.nodes));
+check("example edges", example.edges.length === 3 &&
+  example.edges.map(edgeKey).join(",") ===
+  "start|check|,check|run|yes,check|fail|no",
+  JSON.stringify(example.edges));
+check("example honest import",
+  example.unknowns[0].question === IMPORT_NOTE &&
+  example.steps.length === 4 &&
+  example.steps.every((s) => s.confidence === "unknown" &&
+    s.evidence_ids.length === 0) && example.evidence.length === 0);
+
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
