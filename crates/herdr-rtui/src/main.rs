@@ -1630,7 +1630,35 @@ fn enrich_agent_detection(snap: &mut hc::Snapshot, known: &[String]) {
     if misses.is_empty() {
         return;
     }
-    let table = local_process_table();
+    // Process table cached 900 ms (refs #566 reopen):
+    // reading /proc for every process cost ~7 ms per
+    // snapshot refresh at 80 panes; agent detection
+    // already tolerates its 1 s result TTL.
+    let table = {
+        type TableCache = Option<(
+            std::time::Instant,
+            std::collections::HashMap<u64, ProcInfo>,
+        )>;
+        static TABLE: std::sync::Mutex<TableCache> =
+            std::sync::Mutex::new(None);
+        let now = std::time::Instant::now();
+        let hit = TABLE.lock().ok().and_then(|guard| {
+            guard.as_ref().and_then(|(at, table)| {
+                (now.duration_since(*at) < Duration::from_millis(900))
+                    .then(|| table.clone())
+            })
+        });
+        match hit {
+            Some(table) => table,
+            None => {
+                let table = local_process_table();
+                if let Ok(mut guard) = TABLE.lock() {
+                    *guard = Some((now, table.clone()));
+                }
+                table
+            }
+        }
+    };
     if table.is_empty() {
         return;
     }
@@ -7651,7 +7679,7 @@ fn selected_pane_inner(
     app: &App,
     snap: &hc::Snapshot,
 ) -> Option<ratatui::layout::Rect> {
-    let strip_rows = strip_lines(snap, app, cfg).len() as u16;
+    let strip_rows = strip_rows_len(snap, app, cfg);
     let geo = match app.zoom {
         Some(z) => zoomed_geometry_strips(frame, cfg, layout, z, strip_rows),
         None => pane_geometry_strips(frame, cfg, layout, strip_rows),
@@ -12992,6 +13020,50 @@ fn strip_lines(
     strip_lines_mod(snap, app, cfg, &Default::default())
 }
 
+/// Strip row count for geometry, cached 100 ms
+/// (refs #566 reopen): geometry callers asked only
+/// for the count, ~20x per click, each re-scanning
+/// every terminal for blocked/next-action. The draw
+/// itself still computes full strip text; 100 ms
+/// bounds any geometry/text mismatch.
+fn strip_rows_len(
+    snap: &hc::Snapshot,
+    app: &App,
+    cfg: &config::Config,
+) -> u16 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    snap.live.hash(&mut h);
+    snap.hc_missing.hash(&mut h);
+    for t in snap.terminals.iter().chain(snap.machines.iter()) {
+        t.address.hash(&mut h);
+        t.label.hash(&mut h);
+        t.status.hash(&mut h);
+        t.machine.hash(&mut h);
+    }
+    app.bookmarks.hash(&mut h);
+    let key = h.finish();
+    thread_local! {
+        static CACHE: std::cell::RefCell<
+            Option<(u64, std::time::Instant, u16)>,
+        > = const { std::cell::RefCell::new(None) };
+    }
+    let hit = CACHE.with(|c| {
+        c.borrow().as_ref().and_then(|(k, at, n)| {
+            (*k == key && at.elapsed() < Duration::from_millis(100))
+                .then_some(*n)
+        })
+    });
+    if let Some(n) = hit {
+        return n;
+    }
+    let n = strip_lines(snap, app, cfg).len() as u16;
+    CACHE.with(|c| {
+        *c.borrow_mut() = Some((key, std::time::Instant::now(), n));
+    });
+    n
+}
+
 fn strip_lines_mod(
     snap: &hc::Snapshot,
     app: &App,
@@ -14207,7 +14279,7 @@ fn chrome_targets(
     let compact = chrome_compact(cfg, frame.width);
     // Hover hints render in the status bar: short prefix.
     let prefix = prefix_short_label(&cfg.prefix);
-    let strip_rows = strip_lines(snap, app, cfg).len() as u16;
+    let strip_rows = strip_rows_len(snap, app, cfg);
     let geo = match app.zoom {
         Some(z) => zoomed_geometry_strips(frame, cfg, layout, z, strip_rows),
         None => pane_geometry_strips(frame, cfg, layout, strip_rows),
@@ -15805,70 +15877,59 @@ fn sharing_poll(app: &mut App, snap: &hc::Snapshot) -> bool {
             );
         }
     }
-    if !snap.live || !app.sharing.due_poll() {
-        return changed;
-    }
-    app.sharing.mark_poll();
-    let Some(socket) = snap.socket.clone() else { return changed };
-    let before = (
-        app.sharing.no_sharing,
-        app.sharing.shares.clone(),
-        app.sharing
-            .presence
-            .iter()
-            .map(|p| {
-                (
-                    p.share.clone(),
-                    p.terminal.clone(),
-                    p.label.clone(),
-                    p.x,
-                    p.y,
-                )
-            })
-            .collect::<Vec<_>>(),
-    );
-    match hc::rpc_call(&socket, "share.list", serde_json::json!({}), 800) {
+    changed
+}
+
+/// Sharing poll fetch (refs #566 reopen): share.list +
+/// events.subscribe at 800 ms deadlines each ran on the
+/// UI thread every 2 s — a busy core froze switching
+/// ~1 s. Fetch off-thread, apply on the UI thread.
+fn sharing_fetch(
+    socket: &std::path::PathBuf,
+) -> (
+    Option<bool>,
+    Option<Vec<sharing::ShareInfo>>,
+    Option<Vec<sharing::Presence>>,
+) {
+    let mut no_sharing = None;
+    let mut shares = None;
+    match hc::rpc_call(socket, "share.list", serde_json::json!({}), 800) {
         Ok(result) => {
-            app.sharing.no_sharing = false;
-            if let Some(list) = result.get("shares").and_then(serde_json::Value::as_array) {
-                app.sharing.shares =
-                    list.iter().filter_map(sharing::ShareInfo::from_json).collect();
+            no_sharing = Some(false);
+            if let Some(list) =
+                result.get("shares").and_then(serde_json::Value::as_array)
+            {
+                shares = Some(
+                    list.iter()
+                        .filter_map(sharing::ShareInfo::from_json)
+                        .collect(),
+                );
             }
         }
         Err(e) => {
-            // Old/official hc (refs #483): remember, so the
-            // shares list + create dialog say how to migrate
-            // instead of raw unknown method.
-            if sharing::map_share_error("share.list", e) == sharing::NO_SHARING_MSG {
-                app.sharing.no_sharing = true;
-                app.sharing.shares.clear();
+            if sharing::map_share_error("share.list", e)
+                == sharing::NO_SHARING_MSG
+            {
+                no_sharing = Some(true);
+                shares = Some(Vec::new());
             }
         }
     }
-    if let Ok(sub) = hc::rpc_call(&socket, "events.subscribe", serde_json::json!({}), 800) {
-        if let Some(list) = sub.get("presence").and_then(serde_json::Value::as_array) {
-            app.sharing.presence =
-                list.iter().filter_map(sharing::Presence::from_json).collect();
+    let mut presence = None;
+    if let Ok(sub) =
+        hc::rpc_call(socket, "events.subscribe", serde_json::json!({}), 800)
+    {
+        if let Some(list) =
+            sub.get("presence").and_then(serde_json::Value::as_array)
+        {
+            presence = Some(
+                list.iter()
+                    .filter_map(sharing::Presence::from_json)
+                    .collect(),
+            );
         }
     }
-    let after = (
-        app.sharing.no_sharing,
-        app.sharing.shares.clone(),
-        app.sharing
-            .presence
-            .iter()
-            .map(|p| {
-                (
-                    p.share.clone(),
-                    p.terminal.clone(),
-                    p.label.clone(),
-                    p.x,
-                    p.y,
-                )
-            })
-            .collect::<Vec<_>>(),
-    );
-    changed || before != after
+    (no_sharing, shares, presence)
 }
 
 fn sharing_rpc(
@@ -20337,6 +20398,22 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         std::collections::HashSet::new();
     let mut read_failures: u32 = 0;
     let mut next_read_poll = std::time::Instant::now();
+    // Event-driven re-snapshot off-thread (refs #566
+    // reopen): terminal.list + machine.list carry 800 ms
+    // RPC deadlines each; on the UI thread a busy core
+    // froze switching ~1 s while agents ran. Worker
+    // fetches, UI applies; generation drops results a
+    // synchronous refresh superseded.
+    let (snap_tx, snap_rx) =
+        std::sync::mpsc::channel::<(u64, hc::Snapshot)>();
+    let mut snap_in_flight = false;
+    let mut snap_generation: u64 = 0;
+    let (share_tx, share_rx) = std::sync::mpsc::channel::<(
+        Option<bool>,
+        Option<Vec<sharing::ShareInfo>>,
+        Option<Vec<sharing::Presence>>,
+    )>();
+    let mut share_in_flight = false;
     // Live updates: background events.subscribe thread (live
     // only; demo never subscribes). Feed is (re)spawned whenever
     // the snapshot's socket appears/changes, stopped on demo.
@@ -20435,6 +20512,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 refresh_all!(false)
             };
             ($skip_unchanged:expr) => {{
+                snap_generation = snap_generation.wrapping_add(1);
+                let (fresh, _first) =
+                    args.snapshot_auto(&mut auto_launch_attempted);
+                apply_fresh!(fresh, $skip_unchanged, true)
+            }};
+        }
+        macro_rules! apply_fresh {
+            ($fresh:expr, $skip_unchanged:expr, $sync_output:expr) => {{
                 // Keep last-good output across a re-snapshot
                 // (#74: live too — a fresh snapshot has empty
                 // output, and a failed read must not blank).
@@ -20501,10 +20586,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 let selected_address = app
                     .selected_address(&snap)
                     .or_else(|| snap.terminals.get(app.selected).map(|t| t.address.clone()));
-                // Refresh never starts a first shell: the
-                // attempt was spent at startup, so this is
-                // always None; discard defensively.
-                let (mut fresh, _first) = args.snapshot_auto(&mut auto_launch_attempted);
+                let mut fresh = $fresh;
                 for extra in pending_extra {
                     if !fresh.terminals.iter().any(|t| t.address == extra.address) {
                         fresh.terminals.push(extra);
@@ -20575,8 +20657,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             app.folded_machines.clear();
                         }
                     }
-                    refresh_output(&mut snap, app.selected);
-                    refresh_split_output(&mut snap, &app);
+                    if $sync_output {
+                        refresh_output(&mut snap, app.selected);
+                        refresh_split_output(&mut snap, &app);
+                    }
                     watcher.set_data(herdr_data(&snap, &app, &args));
                 }
                 ensure_feed!();
@@ -21811,6 +21895,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         // timers/effects, time deadlines) sets this.
         let mut frame_dirty = true;
         let mut last_draw_at: Option<std::time::Instant> = None;
+        // Input coalescing (refs #566 reopen): a click
+        // press+release (or fast typing) queued together
+        // cost one full draw each (~10 ms at 80 panes,
+        // 3 draws per space switch). When more input is
+        // already queued at draw time, handle it first
+        // and draw once; capped so a mouse-move flood
+        // cannot starve paint.
+        let mut draw_coalesce_skips: u32 = 0;
         // Mod hot-reload mtime stats on a cadence, not
         // per frame (refs #564).
         let mut next_mod_mtime_check = std::time::Instant::now();
@@ -22206,31 +22298,44 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     }
                 }
             }
-            if events_changed {
-                if event_refresh_now(
+            // Apply an off-thread re-snapshot when it lands
+            // (refs #566 reopen); output arrives via the
+            // read poll, so no synchronous terminal.read.
+            while let Ok((generation, fresh)) = snap_rx.try_recv() {
+                snap_in_flight = false;
+                if generation == snap_generation
+                    && apply_fresh!(fresh, true, false)
+                {
+                    frame_dirty = true;
+                }
+            }
+            if events_changed || pending_event_refresh {
+                let due = event_refresh_now(
                     last_event_refresh,
                     std::time::Instant::now(),
-                    foreground_only,
-                ) {
+                    foreground_only || pending_event_refresh,
+                );
+                if due && !snap_in_flight {
                     pending_event_refresh = false;
                     last_event_refresh = Some(std::time::Instant::now());
-                    if refresh_all!(true) {
-                        frame_dirty = true;
-                    }
-                } else {
+                    snap_in_flight = true;
+                    let generation = snap_generation;
+                    let tx = snap_tx.clone();
+                    let demo = args.demo;
+                    let socket = args.cfg.socket.clone();
+                    let session = args.cfg.session.clone();
+                    let known = args.cfg.known_agents.clone();
+                    std::thread::spawn(move || {
+                        let mut fresh = hc::snapshot_with(
+                            demo,
+                            socket.as_deref(),
+                            session.as_deref(),
+                        );
+                        enrich_agent_detection(&mut fresh, &known);
+                        let _ = tx.send((generation, fresh));
+                    });
+                } else if events_changed {
                     pending_event_refresh = true;
-                }
-            } else if pending_event_refresh
-                && event_refresh_now(
-                    last_event_refresh,
-                    std::time::Instant::now(),
-                    true,
-                )
-            {
-                pending_event_refresh = false;
-                last_event_refresh = Some(std::time::Instant::now());
-                if refresh_all!(true) {
-                    frame_dirty = true;
                 }
             }
             // #104: a refresh above may have moved the selection to
@@ -22499,6 +22604,47 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             if sharing_poll(&mut app, &snap) {
                 frame_dirty = true;
             }
+            while let Ok((no_sharing, shares, presence)) =
+                share_rx.try_recv()
+            {
+                share_in_flight = false;
+                let before = (
+                    app.sharing.no_sharing,
+                    app.sharing.shares.clone(),
+                    app.sharing.presence.clone(),
+                );
+                if let Some(v) = no_sharing {
+                    app.sharing.no_sharing = v;
+                }
+                if let Some(v) = shares {
+                    app.sharing.shares = v;
+                }
+                if let Some(v) = presence {
+                    app.sharing.presence = v;
+                }
+                if before
+                    != (
+                        app.sharing.no_sharing,
+                        app.sharing.shares.clone(),
+                        app.sharing.presence.clone(),
+                    )
+                {
+                    frame_dirty = true;
+                }
+            }
+            if snap.live
+                && !share_in_flight
+                && app.sharing.due_poll()
+            {
+                if let Some(socket) = snap.socket.clone() {
+                    app.sharing.mark_poll();
+                    share_in_flight = true;
+                    let tx = share_tx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(sharing_fetch(&socket));
+                    });
+                }
+            }
             // Debug overlay ages/counts stay honest at
             // 4 fps while open, idle otherwise (refs #564).
             if app.debug.open
@@ -22508,7 +22654,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             {
                 frame_dirty = true;
             }
-            if frame_dirty {
+            if frame_dirty
+                && draw_coalesce_skips < 8
+                && event::poll(Duration::ZERO).unwrap_or(false)
+            {
+                draw_coalesce_skips += 1;
+            } else if frame_dirty {
+            draw_coalesce_skips = 0;
             frame_dirty = false;
             last_draw_at = Some(std::time::Instant::now());
             watcher.refresh_asset_states();
@@ -24866,7 +25018,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             .as_ref()
                                             .map(|b| b.area)
                                             .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                                        let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                                        let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
                                         if let Some(output) = geo.output {
                                             let bordered = args
                                                 .cfg
@@ -28642,7 +28794,7 @@ report_issue_effects(&args, &snap),
                                 .as_ref()
                                 .map(|b| b.area)
                                 .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                            let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                            let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
                             layout.normalize(frame.width);
                             // Shift at press means cross-pane
                             // select (#350), never resize grab.
@@ -28867,7 +29019,7 @@ report_issue_effects(&args, &snap),
                                     let sel_geo = match app.zoom {
                                         Some(z) => zoomed_geometry_strips(
                                             frame, &args.cfg, &layout, z,
-                                            strip_lines(&snap, &app, &args.cfg).len() as u16,
+                                            strip_rows_len(&snap, &app, &args.cfg),
                                         ),
                                         None => geo,
                                     };
@@ -28919,7 +29071,7 @@ report_issue_effects(&args, &snap),
                                     .as_ref()
                                     .map(|b| b.area)
                                     .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
                                 apply_resize_drag(
                                     &mut layout, drag, &geo, frame,
                                     mouse.column, mouse.row,
@@ -28935,7 +29087,7 @@ report_issue_effects(&args, &snap),
                             } else if app.drag_pane.is_some() {
                                 let frame = last_frame.as_ref().map(|b| b.area)
                                     .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
                                 let zone = drag_zone(&geo, mouse.column, mouse.row);
                                 app.drag_ghost = Some(format!(
                                     "drag {} \u{2192} {zone} (release drop, Esc cancel)",
@@ -29054,7 +29206,7 @@ report_issue_effects(&args, &snap),
                                 selection = None;
                                 let frame = last_frame.as_ref().map(|b| b.area)
                                     .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
                                 let zone = drag_zone(&geo, mouse.column, mouse.row);
                                 if zone == "outside" {
                                     app.enter_command(&snap);
@@ -29141,7 +29293,7 @@ report_issue_effects(&args, &snap),
                                         .as_ref()
                                         .map(|b| b.area)
                                         .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
-                                    let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                                    let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
                                     if geo.main.width > 0
                                         && sel.anchor.1 == geo.main.y
                                         && sel.anchor.0 > geo.main.x
@@ -29389,13 +29541,13 @@ report_issue_effects(&args, &snap),
                                     &args.cfg,
                                     &layout,
                                     FocusPane::Sidebar,
-                                    strip_lines(&snap, &app, &args.cfg).len() as u16,
+                                    strip_rows_len(&snap, &app, &args.cfg),
                                 ),
                                 // Zoomed Pane/Mod: sidebar not
                                 // on screen, wheel is the
                                 // pane's (handled above).
                                 Some(_) => {
-                                    let mut geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_lines(&snap, &app, &args.cfg).len() as u16);
+                                    let mut geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
                                     geo.sidebar.width = 0;
                                     geo
                                 }
@@ -30457,7 +30609,7 @@ mod tests {
         assert!(merged_top_row(&geo, &cfg, &stack, &snap), "stack merged");
         let geo_strips = pane_geometry_strips(
             frame, &cfg, &layout,
-            strip_lines(&snap, &stack, &cfg).len() as u16,
+            strip_rows_len(&snap, &stack, &cfg),
         );
         let sl = stack_layout(&stack, &snap, geo_strips.output.unwrap()).unwrap();
         assert_eq!(sl.titles.len(), 1, "collapsed strip stays");
@@ -35032,6 +35184,22 @@ mod tests {
         assert!(
             marked.iter().any(|sp| sp.bookmark),
             "bookmark change invalidates: {marked:?}"
+        );
+    }
+
+    #[test]
+    fn strip_rows_len_cache_invalidates_566() {
+        let mut snap = hc::demo_snapshot("demo");
+        let app = App::default();
+        let cfg = config::Config::default();
+        let before = strip_rows_len(&snap, &app, &cfg);
+        assert_eq!(strip_rows_len(&snap, &app, &cfg), before);
+        snap.terminals[0].status = Some("blocked".into());
+        let blocked = strip_rows_len(&snap, &app, &cfg);
+        assert_eq!(
+            blocked,
+            strip_lines(&snap, &app, &cfg).len() as u16,
+            "status change invalidates strip cache"
         );
     }
 
