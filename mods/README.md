@@ -2,7 +2,7 @@
 
 Small, runnable mods showing one idea each, plus six layout
 presets (`layout-*`, paired with `layouts/<name>.json`).
-37 mods in all (36 runnable + the `example-convert` fixture).
+38 mods in all (37 runnable + the `example-convert` fixture).
 
 The **herdr-app** column says whether the mod, as written,
 also installs in herdr-app (copy the directory to
@@ -79,6 +79,7 @@ Edit a mod file while herdr-rtui runs and it hot-reloads.
 | [layout-board](layout-board/mod.js) | Layout 4 **Board**: kanban columns working/blocked/idle/done | no (rtui-only) | `--mod mods/layout-board/mod.js` |
 | [layout-pasture](layout-pasture/mod.js) | Layout 5 **Pasture**: agents as sheep, fence line + status counts | no (rtui-only) | `--mod mods/layout-pasture/mod.js` |
 | [layout-1998](layout-1998/mod.js) | Layout 6 **1998**: teal/gray window chrome, Start taskbar | no (rtui-only) | `--mod mods/layout-1998/mod.js` |
+| [causal-graph](causal-graph/mod.js) | Read-only `causal-graph/v1` JSON viewer (refs #558): pane causal stepper (not a drawn flowchart), numbered steps + evidence + honest unknowns, `causal-graph.json` in the workdir or click-picked workdir JSON, synthetic sample otherwise, j/k + click, Enter detail/evidence/unknowns, `prefix+]`/`prefix+[` bad-or-unknown, ascii toggle, `!n` badge | no (rtui-only) | `--mod mods/causal-graph/mod.js` |
 | [files-diff](files-diff/mod.js) | File browser + git diff of the selected terminal's working directory: `workdir()`/`files()`/`readFile()`/`gitStatus()`/`gitDiff()`, click select, `prefix+d` preview/diff, `prefix+u` up | no (rtui-only) | `--mod mods/files-diff/mod.js` |
 | [changelog](changelog/mod.js) | In-app changelog viewer: `changelog()` entries, version buttons, `herdr.action` + mod hotkeys (`prefix+]`/`prefix+[`) | no (rtui-only) | `--mod mods/changelog/mod.js` (plain text: `herdr-rtui --changelog`) |
 | [report-issue](report-issue/mod.js) | Report an issue: [ Report issue ] button copies prefilled URL + opens browser, [ Copy diagnostics ] | no (rtui-only) | `--mod mods/report-issue/mod.js` (CLI: `herdr-rtui --report-issue`) |
