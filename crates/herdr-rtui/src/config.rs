@@ -244,6 +244,10 @@ pub enum Action {
     /// `prefix+m` when pinned mods are configured;
     /// bindable as `pinned_mod` in keys.json).
     PinnedMod,
+    /// Open the dir mod for the focused pane's directory
+    /// (refs #576, core `prefix+d` only when `dir_mods`
+    /// are configured; bindable as `dir_mod` in keys.json).
+    DirMod,
     /// Open the click-bar menu (#301 M1 chrome,
     /// `prefix+=`): same actions as the clickable bar.
     Menu,
@@ -501,6 +505,7 @@ impl Action {
             Action::ReportIssue => "report_issue".into(),
             Action::ModPicker => "mod_picker".into(),
             Action::PinnedMod => "pinned_mod".into(),
+            Action::DirMod => "dir_mod".into(),
             Action::Menu => "menu".into(),
             Action::ZoomToggle => "zoom_toggle".into(),
             Action::StackToggle => "stack_toggle".into(),
@@ -586,6 +591,7 @@ pub fn action_for_command(cmd: &str) -> Action {
         "report_issue" | "report.issue" => Action::ReportIssue,
         "mod_picker" | "mod.picker" | "mods.picker" => Action::ModPicker,
         "pinned_mod" | "pinned.mod" | "pinned_mod_toggle" => Action::PinnedMod,
+        "dir_mod" | "dir.mod" | "dir_mod_open" => Action::DirMod,
         "menu" | "app.menu" => Action::Menu,
         "zoom_toggle" | "zoom.toggle" => Action::ZoomToggle,
         "stack_toggle" | "stack.toggle" => Action::StackToggle,
@@ -757,7 +763,7 @@ pub const CORE_PREFIX_SPECS: &[&str] = &[
     "prefix+5", "prefix+6", "prefix+7", "prefix+8",
     "prefix+9", "prefix+x", "prefix+shift+x", "prefix+v",
     "prefix+-", "prefix+shift+r", "prefix+m",
-    "prefix+shift+l", "prefix+z", "prefix+shift+s",
+    "prefix+shift+l", "prefix+z", "prefix+shift+s", "prefix+d",
     "prefix+r", "prefix+ctrl+r", "prefix+shift+p",
     "prefix+=", "prefix+shift+d", "prefix+o",
 ];
@@ -800,31 +806,38 @@ pub fn builtin_prefix_action(
     hotkeys_enabled: bool,
     remap: &std::collections::BTreeMap<String, String>,
 ) -> Option<Action> {
-    builtin_prefix_action_pinned(chord, hotkeys_enabled, remap, false)
+    builtin_prefix_action_pinned(chord, hotkeys_enabled, remap, false, false)
 }
 
-/// Core prefix table with pinned mods configured (refs
-/// #557): `prefix+m` toggles the first pinned mod instead
-/// of opening the picker (picker stays in the menu), unless
-/// a settings remap claims `prefix+m` — a user binding for
-/// `mod_picker` or `pinned_mod` always wins.
+/// Core prefix table with pinned / dir mods configured:
+/// `prefix+m` toggles the first pinned mod instead of
+/// opening the picker (refs #557, picker stays in the
+/// menu) and `prefix+d` opens the focused pane's dir mod
+/// (refs #576) — each claimed only when that feature is
+/// configured, so an unconfigured install keeps both keys
+/// for mods, and a settings remap / user binding for
+/// `mod_picker`, `pinned_mod` or `dir_mod` always wins.
 pub fn builtin_prefix_action_pinned(
     chord: &Chord,
     hotkeys_enabled: bool,
     remap: &std::collections::BTreeMap<String, String>,
     pinned: bool,
+    dir_mods: bool,
 ) -> Option<Action> {
-    if pinned
-        && chord.prefix
+    if chord.prefix
         && !chord.ctrl
         && !chord.alt
         && !chord.cmd
         && !chord.shift
-        && chord.key == "m"
         && hotkeys_enabled
         && remap_value(remap, chord).is_none()
     {
-        return Some(Action::PinnedMod);
+        if pinned && chord.key == "m" {
+            return Some(Action::PinnedMod);
+        }
+        if dir_mods && chord.key == "d" {
+            return Some(Action::DirMod);
+        }
     }
     // prefix+ctrl+r = redraw (ctrl+l would steal program keys,
     // prefix+l is focus-right, prefix+shift+r reloads config).
@@ -1632,6 +1645,117 @@ pub struct PinnedModState {
     pub visible: bool,
 }
 
+/// One dir mod (refs #576): settings `dir_mods`
+/// `[{dir, mod}]`, declared by the user — never by the
+/// mod itself, so an installed mod cannot pop itself
+/// open because the user walked into a folder. When the
+/// focused local pane's root cwd is `dir` or under it,
+/// the status bar shows one badge for the longest match;
+/// no mod code runs until the user clicks it (or presses
+/// `prefix+d`). Badge only: never auto-opens a dock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirMod {
+    /// As configured (display in hover/menu/`--check`).
+    pub dir: String,
+    /// Expanded + normalized dir used for matching
+    /// (`~` against $HOME, canonicalized when it exists
+    /// so a symlinked spelling still matches the physical
+    /// root cwd hc reports).
+    pub dir_path: PathBuf,
+    /// Short mod name (identity for open/dedupe).
+    pub name: String,
+    /// As configured: a mod name or a path.
+    pub mod_ref: String,
+    /// Resolved entry file, when found. None = not
+    /// installed where we can see; the badge still shows
+    /// with a warning and clicking names the problem.
+    pub path: Option<PathBuf>,
+    pub icon: Option<String>,
+    pub ascii: Option<String>,
+    pub label: Option<String>,
+}
+
+impl DirMod {
+    /// Hover name: manifest label, else mod name.
+    pub fn display_label(&self) -> &str {
+        self.label.as_deref().unwrap_or(&self.name)
+    }
+    /// Badge glyph: ascii label under ascii icons, else
+    /// the manifest icon, else the mod diamond (same
+    /// fallback as pinned buttons, refs #557).
+    pub fn glyph(&self, icons: IconSet) -> String {
+        match icons {
+            IconSet::Ascii => self.ascii.clone().unwrap_or_else(|| "M".into()),
+            IconSet::Unicode => self.icon.clone().unwrap_or_else(|| "\u{25c6}".into()),
+        }
+    }
+    /// Not installed where we can see (badge warns).
+    pub fn missing(&self) -> bool {
+        match &self.path {
+            Some(path) => !path.exists(),
+            None => true,
+        }
+    }
+}
+
+/// Lexically normalize an absolute path for dir-mod
+/// matching (refs #576): `.` drops, `..` pops one
+/// component (never past the root), trailing slashes
+/// drop. No filesystem access, no symlink resolution.
+fn normalize_abs_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::RootDir => out.push("/"),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(c) => out.push(c),
+            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        out.push("/");
+    }
+    out
+}
+
+/// Expand a configured `dir_mods` dir (refs #576): `~`
+/// and `~/...` against $HOME, absolute as-is. A relative
+/// dir is refused (None) — it would resolve against the
+/// process cwd, which is never identity (#120); the
+/// caller reports and skips the entry. An existing dir
+/// canonicalizes so symlinked spellings match the
+/// physical root cwd; a missing dir stays lexical (the
+/// badge simply never matches until it exists).
+pub fn expand_dir_mod_dir(dir: &str) -> Option<PathBuf> {
+    let dir = dir.trim();
+    if dir.is_empty() || dir.chars().any(char::is_control) {
+        return None;
+    }
+    let expanded = if dir == "~" || dir.starts_with("~/") {
+        let home = std::env::var_os("HOME")
+            .filter(|h| Path::new(h).is_absolute())?;
+        let mut path = PathBuf::from(home);
+        if let Some(rest) = dir.strip_prefix("~/") {
+            path.push(rest);
+        }
+        path
+    } else if Path::new(dir).is_absolute() {
+        PathBuf::from(dir)
+    } else {
+        return None;
+    };
+    let normalized = normalize_abs_path(&expanded);
+    Some(
+        std::fs::canonicalize(&normalized)
+            .map(|p| normalize_abs_path(&p))
+            .unwrap_or(normalized),
+    )
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Report {
     /// Settings keys rtui applied.
@@ -1966,6 +2090,9 @@ pub struct Config {
     pub pinned_overflow: Vec<String>,
     /// Remembered pinned state; None = first run.
     pub pinned_state: Option<PinnedModState>,
+    /// Dir mods from settings `dir_mods` (refs #576):
+    /// badge-only place trigger for the focused pane.
+    pub dir_mods: Vec<DirMod>,
     pub report: Report,
 }
 
@@ -2030,6 +2157,7 @@ impl Default for Config {
             pinned_mods: Vec::new(),
             pinned_overflow: Vec::new(),
             pinned_state: None,
+            dir_mods: Vec::new(),
             report: Report::default(),
         }
     }
@@ -2156,7 +2284,7 @@ const APPLIED_KEYS: &[&str] = &[
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
     "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "paint_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "start_mode", "knownAgents", "known_agents", "overlay_windows", "pinned_tabs",
-    "pinned_mods",
+    "pinned_mods", "dir_mods",
     "pinned_mod_state", "layout_tabs", "folded_spaces", "space_names", "bookmarks",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
@@ -3767,6 +3895,34 @@ impl Config {
                     .push("pinned_mod_state must be {active,visible}; treated as first run".into()),
             }
         }
+        // Dir mods (refs #576): [{dir, mod}]. Bad entries
+        // reported + skipped; a relative dir is refused
+        // (never cwd identity, #120); a missing mod still
+        // gets its badge with a warning, like pinned.
+        if let Some(v) = settings.get("dir_mods") {
+            match v.as_array() {
+                Some(rows) => {
+                    for row in rows {
+                        let parsed = (|| {
+                            let dir = row.get("dir")?.as_str()
+                                .filter(|d| !d.trim().is_empty())?;
+                            let mod_ref = row.get("mod")?.as_str()
+                                .filter(|m| !m.trim().is_empty())?;
+                            Some((dir.trim().to_string(), mod_ref.trim().to_string()))
+                        })();
+                        match parsed {
+                            Some((dir, mod_ref)) => {
+                                self.add_dir_mod(&dir, &mod_ref);
+                            }
+                            None => self.report.errors.push(
+                                "dir_mods entry must be {dir,mod}; skipped".into(),
+                            ),
+                        }
+                    }
+                }
+                None => self.report.errors.push("dir_mods must be an array; ignored".into()),
+            }
+        }
         // Persisted tabs/layouts (refs #497 slice 3).
         if let Some(v) = settings.get("layout_tabs") {
             match v.as_array() {
@@ -4730,6 +4886,89 @@ impl Config {
         self.pinned_mods.push(pinned);
     }
 
+    /// Add one dir mod (settings `dir_mods`, refs #576):
+    /// expand the dir, resolve the mod like a pinned mod
+    /// (manifest icon/ascii/label), dedupe exact
+    /// dir+mod pairs (first wins, reported). The same dir
+    /// with another mod, or the same mod for another dir,
+    /// is a different entry and stays.
+    pub fn add_dir_mod(&mut self, dir: &str, mod_ref: &str) {
+        let Some(dir_path) = expand_dir_mod_dir(dir) else {
+            self.report.errors.push(format!(
+                "dir_mods: {dir} is not an absolute or ~/ dir; skipped"
+            ));
+            return;
+        };
+        let resolved = resolve_pinned_mod(
+            mod_ref, None, None, None, true, &self.rtui_home.clone(),
+        );
+        if self.dir_mods.iter().any(|d| {
+            d.dir_path == dir_path && d.name == resolved.name
+        }) {
+            self.report.errors.push(format!(
+                "dir_mods: {} -> {} declared twice; keeping the first",
+                dir, resolved.name
+            ));
+            return;
+        }
+        if resolved.path.is_none() {
+            self.report.errors.push(format!(
+                "dir_mods: {} not found (bundled/installed); badge shows a warning",
+                resolved.name
+            ));
+        }
+        self.dir_mods.push(DirMod {
+            dir: dir.trim().to_string(),
+            dir_path,
+            name: resolved.name,
+            mod_ref: resolved.mod_ref,
+            path: resolved.path,
+            icon: resolved.icon,
+            ascii: resolved.ascii,
+            label: resolved.label,
+        });
+    }
+
+    /// Dir-mod entries matching a pane root cwd (refs
+    /// #576), winner first: dir itself or a subdir
+    /// (component boundary, so `/work/chip2` never matches
+    /// `/work/chip`), longest dir wins, config order
+    /// breaks a tie. Pure derivation from the snapshot
+    /// the host already tracks — no polling, no mod code.
+    pub fn dir_mod_matches(&self, cwd: &str) -> Vec<usize> {
+        if self.dir_mods.is_empty()
+            || cwd.chars().any(char::is_control)
+            || !Path::new(cwd).is_absolute()
+        {
+            return Vec::new();
+        }
+        let cwd = normalize_abs_path(Path::new(cwd));
+        // A symlinked cwd spelling (logical cd) should
+        // still match a canonical configured dir.
+        let cwd_canon = std::fs::canonicalize(&cwd)
+            .map(|p| normalize_abs_path(&p))
+            .unwrap_or_else(|_| cwd.clone());
+        let mut hits: Vec<usize> = self
+            .dir_mods
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| {
+                cwd.starts_with(&d.dir_path)
+                    || cwd_canon.starts_with(&d.dir_path)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        hits.sort_by(|&a, &b| {
+            self.dir_mods[b]
+                .dir_path
+                .components()
+                .count()
+                .cmp(&self.dir_mods[a].dir_path.components().count())
+                .then(a.cmp(&b))
+        });
+        hits
+    }
+
     /// Persist pinned dock state (refs #557) into settings
     /// `pinned_mod_state`, preserving every other key.
     pub fn persist_pinned_mod_state(
@@ -4854,7 +5093,7 @@ impl Config {
             let chord = parse_chord(spec).unwrap();
             let essential = essential_prefix_action(&chord);
             let core = builtin_prefix_action_pinned(&chord, self.hotkeys_enabled, &self.hotkey_remap,
-                !self.pinned_mods.is_empty(),);
+                !self.pinned_mods.is_empty(), !self.dir_mods.is_empty());
             let user = self.lookup_binding_any(&chord);
             let row = if let Some(u) = user {
                 if u.action == Action::Disabled {
@@ -4875,6 +5114,11 @@ impl Config {
                     if essential.is_some() { ", essential" } else { "" },
                     if remapped { ", remapped in settings" } else { "" }
                 )
+            } else if *spec == "prefix+d" && self.dir_mods.is_empty() {
+                // Refs #576: claimed only with dir_mods
+                // configured; otherwise a mod hotkey may
+                // use it — never report it disabled.
+                format!("{spec} -> unclaimed (no dir_mods configured; mod hotkeys may use it)")
             } else if !self.hotkeys_enabled {
                 format!("{spec} -> disabled (hotkeys: false; optional core key)")
             } else {
@@ -5053,6 +5297,17 @@ impl Config {
                 }
             );
         }
+        if !self.dir_mods.is_empty() {
+            let _ = writeln!(
+                out,
+                "config: dir_mods [{}]",
+                self.dir_mods
+                    .iter()
+                    .map(|d| format!("{} -> {}", d.dir, d.name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
         if !self.report.applied.is_empty() {
             let _ = writeln!(out, "config applied: {}", self.report.applied.join(", "));
         }
@@ -5193,15 +5448,15 @@ mod tests {
         let chord = parse_chord("prefix+m").unwrap();
         let none = Default::default();
         assert_eq!(
-            builtin_prefix_action_pinned(&chord, true, &none, true),
+            builtin_prefix_action_pinned(&chord, true, &none, true, false),
             Some(Action::PinnedMod)
         );
         assert_eq!(
-            builtin_prefix_action_pinned(&chord, true, &none, false),
+            builtin_prefix_action_pinned(&chord, true, &none, false, false),
             Some(Action::ModPicker)
         );
         assert_eq!(
-            builtin_prefix_action_pinned(&chord, false, &none, true),
+            builtin_prefix_action_pinned(&chord, false, &none, true, false),
             None
         );
         assert_eq!(action_for_command("pinned_mod"), Action::PinnedMod);
@@ -5209,6 +5464,97 @@ mod tests {
         assert_eq!(Action::PinnedMod.name(), "pinned_mod");
         assert_eq!(pinned_mod_name("mods/clock/mod.js"), "clock");
         assert_eq!(pinned_mod_name("clock"), "clock");
+    }
+
+    #[test]
+    fn dir_mods_parse_match_and_prefix_d() {
+        // Refs #576: {dir,mod} entries, manifest identity,
+        // longest-prefix wins, subdir matches, component
+        // boundary, relative/invalid skipped+reported,
+        // missing mod reported, dedupe, prefix+d claimed
+        // only when configured.
+        let rtui = tmp("dirmods");
+        write(
+            &rtui.join("mods/causal/main.js"),
+            "export default v_flex([])",
+        );
+        write(
+            &rtui.join("mods/causal/mod.json"),
+            r#"{"place":"right","icon":"G","ascii":"cau","label":"Causal"}"#,
+        );
+        write(
+            &rtui.join("settings.json"),
+            r#"{"theme":"ink","dir_mods":[{"dir":"/work","mod":"files"},{"dir":"/work/chip/","mod":"causal"},{"dir":"/work/chip","mod":"causal"},{"dir":"relative/dir","mod":"clock"},{"dir":"/gone","mod":"nope-mod"},42,{"dir":"/x"}]}"#,
+        );
+        let over = Overrides {
+            app_home: Some(tmp("dirmods-app")),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        };
+        let cfg = Config::load(&over);
+        let names: Vec<&str> =
+            cfg.dir_mods.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["files", "causal", "nope-mod"]);
+        assert_eq!(cfg.dir_mods[1].glyph(IconSet::Unicode), "G");
+        assert_eq!(cfg.dir_mods[1].glyph(IconSet::Ascii), "cau");
+        assert_eq!(cfg.dir_mods[1].display_label(), "Causal");
+        assert!(cfg.dir_mods[2].missing());
+        assert!(cfg.report.errors.iter()
+            .any(|e| e.contains("nope-mod not found")), "{:?}", cfg.report.errors);
+        assert!(cfg.report.errors.iter()
+            .any(|e| e.contains("relative/dir")), "{:?}", cfg.report.errors);
+        assert!(cfg.report.errors.iter()
+            .any(|e| e.contains("declared twice")), "{:?}", cfg.report.errors);
+        assert!(cfg.report.errors.iter()
+            .any(|e| e.contains("entry must be {dir,mod}")), "{:?}", cfg.report.errors);
+        assert!(cfg.report_text().contains("dir_mods [/work -> files"));
+        // Matching: exact, subdir, longest first,
+        // boundary, outside, relative cwd never matches.
+        assert_eq!(cfg.dir_mod_matches("/work"), vec![0]);
+        assert_eq!(cfg.dir_mod_matches("/work/chip"), vec![1, 0]);
+        assert_eq!(cfg.dir_mod_matches("/work/chip/src/deep"), vec![1, 0]);
+        assert_eq!(cfg.dir_mod_matches("/work/chip2"), vec![0]);
+        assert!(cfg.dir_mod_matches("/tmp").is_empty());
+        assert!(cfg.dir_mod_matches("work/chip").is_empty());
+        // ~ expands against $HOME; relative refused.
+        if let Some(home) = std::env::var_os("HOME")
+            .filter(|h| Path::new(h).is_absolute())
+        {
+            assert_eq!(
+                expand_dir_mod_dir("~/work"),
+                Some(normalize_abs_path(
+                    &PathBuf::from(home).join("work")
+                ))
+            );
+        }
+        assert_eq!(expand_dir_mod_dir("work"), None);
+        assert_eq!(expand_dir_mod_dir(""), None);
+        // prefix+d: claimed only with dir_mods, remap and
+        // hotkeys-off win, keys.json spellings resolve.
+        let chord = parse_chord("prefix+d").unwrap();
+        let none = Default::default();
+        assert_eq!(
+            builtin_prefix_action_pinned(&chord, true, &none, false, true),
+            Some(Action::DirMod)
+        );
+        assert_eq!(
+            builtin_prefix_action_pinned(&chord, true, &none, false, false),
+            None
+        );
+        assert_eq!(
+            builtin_prefix_action_pinned(&chord, false, &none, false, true),
+            None
+        );
+        assert_eq!(action_for_command("dir_mod"), Action::DirMod);
+        assert_eq!(action_for_command("dir.mod"), Action::DirMod);
+        assert_eq!(Action::DirMod.name(), "dir_mod");
+        // --check key table: claimed with dir_mods,
+        // honestly unclaimed without.
+        let table = cfg.effective_key_table(&BTreeMap::new(), &[]);
+        assert!(table.contains("prefix+d -> dir_mod"), "{table}");
+        let plain = Config::default();
+        let table = plain.effective_key_table(&BTreeMap::new(), &[]);
+        assert!(table.contains("prefix+d -> unclaimed"), "{table}");
     }
 
     #[test]
