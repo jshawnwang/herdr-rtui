@@ -55,8 +55,8 @@ archive) or a repo checkout (`cargo run -p herdr-rtui -- ...`).
 | #18 | Zellij-style borders + tight padding | [Configuration](#configuration) | `herdr-rtui --demo --border-style rounded --padding 0` |
 | #19 | Termux (Android arm64) | [Termux](#termux-android) | in Termux: `sh scripts/install-termux.sh` |
 
-Current release: **v0.2.9** (`herdr-rtui --version`). 37 mods ship in
-`mods/` (36 runnable + the converter fixture); each is
+Current release: **v0.2.9** (`herdr-rtui --version`). 38 mods ship in
+`mods/` (37 runnable + the converter fixture); each is
 snapshotted in CI, previewed in the gallery, and labelled
 for herdr-app support there and in `mods/README.md`.
 
@@ -1030,10 +1030,10 @@ submitted lines echo into it.
 
 A mod is a real ES module default-exporting a tree — or a render
 function for async/stateful mods. Start from the examples:
-[`mods/README.md`](../mods/README.md) indexes 37 mods (36 runnable
+[`mods/README.md`](../mods/README.md) indexes 38 mods (37 runnable
 plus the converter fixture)
 (button, toggle, input, badge, progress, counter, clock, paint clock, canvas, agents dashboard, monitor, help, theme, layout, flowchart,
-imports, async, compat, legacy hotkeys, …). Each row is
+imports, async, compat, legacy hotkeys, causal-graph, …). Each row is
 labelled **herdr-app: yes\*** (gpui-kit/gpui-base style,
 code-compatible and installable in herdr-app by renaming
 `mod.js` to `main.js`, but not run in a herdr-app GUI by
