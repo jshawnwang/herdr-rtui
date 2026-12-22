@@ -11082,8 +11082,10 @@ fn status_kind(status: Option<&str>) -> Option<StatusKind> {
 
 /// Agent pane marker (refs #551, design C): `◆`
 /// replaces the status symbol in the sidebar / stack
-/// title icon cell (ascii `@`); colour carries status.
-/// Pane header / status bar keep their symbols.
+/// title icon cell (ascii `@`); colour is the agent's
+/// identity hue (refs #592), status is word + vivid/dim,
+/// blocked/error override in amber/red. Pane header /
+/// status bar keep their symbols.
 fn agent_marker(icons: config::IconSet) -> &'static str {
     match icons {
         config::IconSet::Unicode => "\u{25c6}",
@@ -11252,23 +11254,231 @@ fn status_span(kind: StatusKind, cfg: &config::Config) -> Span<'static> {
     Span::styled(motion_symbol(kind, cfg, phase), style)
 }
 
-/// Sidebar / stack-title icon cell (refs #551): an
-/// agent pane shows `◆` (ascii `@`) replacing the
-/// status symbol — colour carries status (green
-/// live/working, amber pulsing blocked, dim
-/// idle/unknown, red error), and a working agent keeps
-/// `◆`, the spinner never replaces it. Plain shells
-/// keep their symbols + spinner. None = no icon cell
-/// (plain pane, no reported status).
+/// Curated per-agent identity hues (refs #592 slice 1):
+/// (name, dark, light). Eight hues, no red/amber —
+/// reserved for error/blocked, which override identity.
+/// Names are the `agent_colors` config vocabulary
+/// (`config::AGENT_COLOR_NAMES`, same order).
+const AGENT_HUES: [(&str, &str, &str); 8] = [
+    ("teal", "#2dd4bf", "#0f766e"),
+    ("blue", "#60a5fa", "#2563eb"),
+    ("violet", "#a78bfa", "#7c3aed"),
+    ("pink", "#f472b6", "#db2777"),
+    ("green", "#4ade80", "#15803d"),
+    ("cyan", "#22d3ee", "#0891b2"),
+    ("indigo", "#818cf8", "#4f46e5"),
+    ("lime", "#a3e635", "#4d7c0f"),
+];
+
+fn agent_hue_hex(index: usize, cfg: &config::Config) -> &'static str {
+    let (_, dark, light) = AGENT_HUES[index % AGENT_HUES.len()];
+    if palette_is_light(cfg) { light } else { dark }
+}
+
+/// Config override for one agent (refs #592):
+/// `agent_colors` matches the detected agent program
+/// first, then the display label, case-insensitive.
+/// Returns (hex, palette index when a named hue, so the
+/// assignment can count it as used). A `#rrggbb`
+/// override wins as-is, even red/amber — user's call.
+fn agent_override(
+    t: &hc::Entry,
+    cfg: &config::Config,
+) -> Option<(String, Option<usize>)> {
+    let keys = [
+        t.agent_name.as_deref().map(str::to_lowercase),
+        Some(ask_agent_label(t).to_lowercase()),
+    ];
+    let value = keys.into_iter().flatten()
+        .find_map(|k| cfg.agent_colors.get(&k))?;
+    if let Some(index) = AGENT_HUES.iter().position(|(n, _, _)| n == value) {
+        Some((agent_hue_hex(index, cfg).to_string(), Some(index)))
+    } else {
+        Some((value.clone(), None))
+    }
+}
+
+/// Dimmer family variant of a master hue (refs #592,
+/// helper decision): same hue, clear lightness +
+/// saturation step — darker/desaturated on dark themes,
+/// lighter/desaturated on light themes, so a helper
+/// reads as the master's team at lower rank in both.
+/// Idle adds the DIM modifier on top (agent_identity_style),
+/// staying distinct from an idle master (full hue + DIM)
+/// and from blocked amber.
+fn agent_family_hex(master_hex: &str, cfg: &config::Config) -> String {
+    let v = u32::from_str_radix(master_hex.trim_start_matches('#'), 16)
+        .unwrap_or(0);
+    let (r, g, b) = (
+        (v >> 16 & 255) as f32,
+        (v >> 8 & 255) as f32,
+        (v & 255) as f32,
+    );
+    let grey = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // Desaturate 30% toward grey, then step lightness:
+    // x0.58 on dark, +45% toward white on light.
+    let mix = |c: f32| {
+        let c = c + (grey - c) * 0.30;
+        if palette_is_light(cfg) {
+            c + (255.0 - c) * 0.45
+        } else {
+            c * 0.58
+        }
+    };
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        mix(r).round() as u32,
+        mix(g).round() as u32,
+        mix(b).round() as u32
+    )
+}
+
+/// Git facts the colour assignment needs per pane:
+/// (repo common dir, main worktree?, agent-made?).
+type AgentGitFacts = (String, bool, bool);
+
+/// Per-agent identity colours for a snapshot (refs
+/// #592): address -> hex, agent panes only. Deterministic:
+/// agents are assigned in address order, each preferring
+/// the hash hue of `agent@address` (same pane, same
+/// colour every session while the terminal lives), but
+/// least-used hue wins so two live agents do not collide
+/// while a free hue exists. Config overrides are placed
+/// first and count as used; two agents overridden to the
+/// same hue share it (the override wins).
+///
+/// Helpers (maintainer decision): an agent in an
+/// agent-made worktree (provenance marker, refs #553)
+/// whose repo space has a master agent in the main
+/// worktree group gets a dimmer variant of the master's
+/// hue and consumes no palette hue; multiple helpers of
+/// one master share that dim family colour (label tells
+/// them apart). Unknown provenance, human-made worktree,
+/// non-git space, or no master present: own colour as
+/// normal — a family is never guessed, and a helper
+/// never becomes master. A config override for the
+/// helper still wins over the family colour.
+fn agent_colors_with(
+    snap: &hc::Snapshot,
+    cfg: &config::Config,
+    git_of: impl Fn(&hc::Entry) -> Option<AgentGitFacts>,
+) -> std::collections::BTreeMap<String, String> {
+    let mut agents: Vec<&hc::Entry> = snap.terminals.iter()
+        .filter(|t| ask_is_agent(t)).collect();
+    agents.sort_by(|a, b| a.address.cmp(&b.address));
+    // Known helper -> its master (first main-group agent
+    // in address order in the same repo; selection never
+    // recolours anyone).
+    let mut helper_of: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for t in &agents {
+        let Some((common, _, agent_made)) = git_of(t) else { continue };
+        if !agent_made {
+            continue;
+        }
+        if let Some(master) = agents.iter().find(|m| {
+            m.address != t.address
+                && git_of(m).is_some_and(|(c, main, _)| main && c == common)
+        }) {
+            helper_of.insert(t.address.clone(), master.address.clone());
+        }
+    }
+    let mut counts = [0usize; 8];
+    let mut out = std::collections::BTreeMap::new();
+    for t in &agents {
+        if let Some((hex, index)) = agent_override(t, cfg) {
+            if let Some(index) = index {
+                counts[index] += 1;
+            }
+            out.insert(t.address.clone(), hex);
+        }
+    }
+    for t in &agents {
+        if out.contains_key(&t.address) || helper_of.contains_key(&t.address) {
+            continue;
+        }
+        let who = t.agent_name.clone()
+            .unwrap_or_else(|| ask_agent_label(t)).to_lowercase();
+        let preferred = space_hue_index(&format!("agent:{who}@{}", t.address));
+        let index = (0..AGENT_HUES.len())
+            .min_by_key(|&i| {
+                (counts[i], (i + AGENT_HUES.len() - preferred) % AGENT_HUES.len())
+            })
+            .unwrap_or(preferred);
+        counts[index] += 1;
+        out.insert(t.address.clone(), agent_hue_hex(index, cfg).to_string());
+    }
+    for t in &agents {
+        if out.contains_key(&t.address) {
+            continue;
+        }
+        if let Some(master_hex) =
+            helper_of.get(&t.address).and_then(|m| out.get(m)).cloned()
+        {
+            out.insert(t.address.clone(), agent_family_hex(&master_hex, cfg));
+        }
+    }
+    out
+}
+
+fn agent_colors(
+    snap: &hc::Snapshot,
+    cfg: &config::Config,
+) -> std::collections::BTreeMap<String, String> {
+    agent_colors_with(snap, cfg, |t| {
+        terminal_git(snap, t)
+            .map(|git| (git.common_dir, git.main_worktree, git.agent_made))
+    })
+}
+
+/// Identity hex for one terminal, None for plain panes.
+/// Recomputes the snapshot assignment (few agents, cheap)
+/// so every surface agrees on the same colour.
+fn agent_color_hex(
+    snap: &hc::Snapshot,
+    t: &hc::Entry,
+    cfg: &config::Config,
+) -> Option<String> {
+    agent_colors(snap, cfg).remove(&t.address)
+}
+
+/// Agent icon/word style (refs #592): identity hue,
+/// vivid (bold) while live/working/done, dim identity
+/// while idle/unknown/demo/no status. Blocked overrides
+/// in amber and error in red — needs-you and failure
+/// win over identity. Colour is never alone: `◆`/`@`
+/// shape, label and status word carry the meaning.
+fn agent_identity_style(
+    kind: StatusKind,
+    hex: &str,
+    cfg: &config::Config,
+) -> Style {
+    match kind {
+        StatusKind::Blocked | StatusKind::Error => status_style(kind, cfg),
+        StatusKind::Live | StatusKind::Working | StatusKind::Done => {
+            Style::default().fg(color(hex)).add_modifier(Modifier::BOLD)
+        }
+        StatusKind::Idle | StatusKind::Demo | StatusKind::Unknown => {
+            Style::default().fg(color(hex)).add_modifier(Modifier::DIM)
+        }
+    }
+}
+
+/// Sidebar / stack-title icon cell (refs #551, #592): an
+/// agent pane (`agent_hex` = its identity colour) shows
+/// `◆` (ascii `@`) replacing the status symbol, and a
+/// working agent keeps `◆`, the spinner never replaces
+/// it. Plain shells keep their symbols + spinner. None
+/// = no icon cell (plain pane, no reported status).
 fn pane_icon_span(
     kind: Option<StatusKind>,
-    agent: bool,
+    agent_hex: Option<&str>,
     cfg: &config::Config,
 ) -> Option<Span<'static>> {
-    if agent {
+    if let Some(hex) = agent_hex {
         let kind = kind.unwrap_or(StatusKind::Idle);
         let style = pulse_style(
-            status_style(kind, cfg),
+            agent_identity_style(kind, hex, cfg),
             cfg,
             kind == StatusKind::Blocked,
         );
@@ -12385,17 +12595,18 @@ fn terminal_row_text(t: &hc::Entry, budget: usize) -> String {
 /// Sidebar row with a colored status symbol: prefix + symbol
 /// + ellipsized rest, total never over `width` cells, so a
 /// long label can hide neither the symbol nor the border.
-/// Agent panes show `◆` in the symbol cell (refs #551).
+/// Agent panes show `◆` in the symbol cell (refs #551),
+/// in their identity colour (refs #592).
 fn sidebar_status_line(
     prefix: &str,
     kind: Option<StatusKind>,
-    agent: bool,
+    agent_hex: Option<&str>,
     rest: &str,
     width: usize,
     style: Style,
     cfg: &config::Config,
 ) -> Line<'static> {
-    let Some(mut sym) = pane_icon_span(kind, agent, cfg) else {
+    let Some(mut sym) = pane_icon_span(kind, agent_hex, cfg) else {
         let text = ellipsize(&format!("{prefix}{rest}"), width);
         // Selected row: highlight fills the full inner width
         // (no > marker; fill + bold is the cue).
@@ -12423,10 +12634,15 @@ fn sidebar_status_line(
         Span::styled(format!(" {}", ellipsize(rest, budget)), style),
     ];
     if show_word {
-        let mut w = Span::styled(
-            format!(" {word}"),
-            status_style(kind.unwrap_or(StatusKind::Idle), cfg),
-        );
+        // Status word follows the icon: identity hue for
+        // agents (amber/red still override), status
+        // colour for plain panes (refs #592).
+        let kind = kind.unwrap_or(StatusKind::Idle);
+        let word_style = match agent_hex {
+            Some(hex) => agent_identity_style(kind, hex, cfg),
+            None => status_style(kind, cfg),
+        };
+        let mut w = Span::styled(format!(" {word}"), word_style);
         if let Some(bg) = style.bg {
             w.style = w.style.bg(bg);
         }
@@ -17493,7 +17709,7 @@ fn help_sections(
     // Teach the agent marker in the active icon set
     // (refs #551): `◆` unicode, `@` ascii.
     let ask_what = format!(
-        "?ask agent (@ pick; {} = agent pane, colour = status) \u{b7} /commands Agent handover/helper, rtui split/name/help",
+        "?ask agent (@ pick; {} = agent pane, colour = which agent, word = status) \u{b7} /commands Agent handover/helper, rtui split/name/help",
         agent_marker(cfg.icons)
     );
     vec![
@@ -18656,6 +18872,9 @@ fn draw(
     } else {
         sidebar_text_width
     };
+    // Per-agent identity colours (refs #592), assigned
+    // once per frame so every row agrees.
+    let agent_hexes = agent_colors(snap, cfg);
     let items: Vec<Line> = all_sidebar_rows
         [sidebar_start..(sidebar_start + sidebar_height).min(all_sidebar_rows.len())]
         .iter()
@@ -18742,7 +18961,7 @@ fn draw(
                 sidebar_status_line(
                     indent,
                     status_kind(t.status.as_deref()),
-                    ask_is_agent(t),
+                    agent_hexes.get(&t.address).map(String::as_str),
                     &text,
                     sidebar_text_width,
                     if editing.is_some() {
@@ -18949,10 +19168,11 @@ fn draw(
                 let mut spans = vec![
                     Span::styled(format!("{marker} "), base),
                     {
-                        // Agent title rows show `◆`
-                        // (refs #551); shells unchanged.
-                        let agent = term.is_some_and(ask_is_agent);
-                        let mut sym = pane_icon_span(Some(kind), agent, cfg)
+                        // Agent title rows show `◆` in the
+                        // agent's identity colour (refs
+                        // #551, #592); shells unchanged.
+                        let hex = term.and_then(|t| agent_color_hex(snap, t, cfg));
+                        let mut sym = pane_icon_span(Some(kind), hex.as_deref(), cfg)
                             .unwrap_or_else(|| status_span(kind, cfg));
                         sym.style = sym.style.bg(base.bg.unwrap());
                         sym
@@ -18962,7 +19182,11 @@ fn draw(
                 let used: usize = spans.iter().map(|sp| display_width(&sp.content)).sum();
                 let word = status_word(kind);
                 if used + 1 + display_width(word) <= width {
-                    let mut w = Span::styled(format!(" {word}"), status_style(kind, cfg));
+                    let word_style = match term.and_then(|t| agent_color_hex(snap, t, cfg)) {
+                        Some(hex) => agent_identity_style(kind, &hex, cfg),
+                        None => status_style(kind, cfg),
+                    };
+                    let mut w = Span::styled(format!(" {word}"), word_style);
                     w.style = w.style.bg(base.bg.unwrap());
                     spans.push(w);
                 }
@@ -19135,8 +19359,9 @@ fn draw(
                     ));
                     spans.push(Span::raw(" "));
                 }
+                let agent_hex = term.and_then(|t| agent_color_hex(snap, t, cfg));
                 if let Some(sym) =
-                    pane_icon_span(kind, term.is_some_and(ask_is_agent), cfg)
+                    pane_icon_span(kind, agent_hex.as_deref(), cfg)
                 {
                     spans.push(sym);
                     spans.push(Span::raw(" "));
@@ -19148,9 +19373,13 @@ fn draw(
                         .add_modifier(Modifier::BOLD),
                 ));
                 if let Some(k) = kind {
+                    let word_style = match &agent_hex {
+                        Some(hex) => agent_identity_style(k, hex, cfg),
+                        None => status_style(k, cfg),
+                    };
                     spans.push(Span::styled(
                         format!(" {}", status_word(k)),
-                        status_style(k, cfg),
+                        word_style,
                     ));
                 }
                 spans
@@ -33518,37 +33747,45 @@ mod tests {
             ..cfg.clone()
         };
         // Icon cell: agent `◆` (ascii `@`), colour =
-        // status; working agent never spins away, plain
-        // shell keeps symbol + spinner.
+        // identity (refs #592); working agent never spins
+        // away, plain shell keeps symbol + spinner.
+        let hex = "#a78bfa";
         set_motion_phase(1);
-        let working = pane_icon_span(Some(StatusKind::Working), true, &cfg).unwrap();
+        let working = pane_icon_span(Some(StatusKind::Working), Some(hex), &cfg).unwrap();
         assert_eq!(working.content, "\u{25c6}");
-        assert_eq!(working.style.fg, status_style(StatusKind::Working, &cfg).fg);
+        assert_eq!(working.style.fg, Some(color(hex)));
+        assert!(working.style.add_modifier.contains(Modifier::BOLD));
         let shell_working =
-            pane_icon_span(Some(StatusKind::Working), false, &cfg).unwrap();
+            pane_icon_span(Some(StatusKind::Working), None, &cfg).unwrap();
         assert_ne!(shell_working.content, "\u{25c6}");
         assert_ne!(shell_working.content, "\u{25cf}", "shell still spins");
         set_motion_phase(0);
-        for (kind, style_kind) in [
-            (StatusKind::Live, StatusKind::Live),
-            (StatusKind::Blocked, StatusKind::Blocked),
-            (StatusKind::Idle, StatusKind::Idle),
-            (StatusKind::Error, StatusKind::Error),
+        // Vivid identity while live/working; blocked
+        // amber and error red override identity; idle is
+        // dim identity, not palette dim (refs #592).
+        for (kind, fg) in [
+            (StatusKind::Live, Some(color(hex))),
+            (StatusKind::Blocked, status_style(StatusKind::Blocked, &cfg).fg),
+            (StatusKind::Idle, Some(color(hex))),
+            (StatusKind::Error, status_style(StatusKind::Error, &cfg).fg),
         ] {
-            let span = pane_icon_span(Some(kind), true, &cfg).unwrap();
+            let span = pane_icon_span(Some(kind), Some(hex), &cfg).unwrap();
             assert_eq!(span.content, "\u{25c6}", "{kind:?}");
-            assert_eq!(span.style.fg, status_style(style_kind, &cfg).fg, "{kind:?}");
+            assert_eq!(span.style.fg, fg, "{kind:?}");
         }
-        let no_status = pane_icon_span(None, true, &cfg).unwrap();
+        let idle = pane_icon_span(Some(StatusKind::Idle), Some(hex), &cfg).unwrap();
+        assert!(idle.style.add_modifier.contains(Modifier::DIM));
+        let no_status = pane_icon_span(None, Some(hex), &cfg).unwrap();
         assert_eq!(no_status.content, "\u{25c6}");
-        assert_eq!(no_status.style.fg, status_style(StatusKind::Idle, &cfg).fg);
-        assert!(pane_icon_span(None, false, &cfg).is_none());
+        assert_eq!(no_status.style.fg, Some(color(hex)));
+        assert!(no_status.style.add_modifier.contains(Modifier::DIM));
+        assert!(pane_icon_span(None, None, &cfg).is_none());
         assert_eq!(
-            pane_icon_span(Some(StatusKind::Idle), true, &ascii).unwrap().content,
+            pane_icon_span(Some(StatusKind::Idle), Some(hex), &ascii).unwrap().content,
             "@"
         );
         assert_eq!(
-            pane_icon_span(Some(StatusKind::Idle), false, &cfg).unwrap().content,
+            pane_icon_span(Some(StatusKind::Idle), None, &cfg).unwrap().content,
             "\u{25cb}",
             "plain shell unchanged"
         );
@@ -33561,20 +33798,20 @@ mod tests {
         let text = |line: &Line| {
             line.spans.iter().map(|sp| sp.content.as_ref()).collect::<String>()
         };
-        let row = |kind, agent, name, cfg: &config::Config| {
+        let row = |kind, agent: Option<&str>, name, cfg: &config::Config| {
             text(&sidebar_status_line(
                 "    ", kind, agent, name, 16, Style::default(), cfg,
             ))
         };
-        assert_eq!(row(Some(StatusKind::Working), true, "a1", &cfg), "    \u{25c6} a1 working");
-        assert_eq!(row(Some(StatusKind::Blocked), true, "a1", &cfg), "    \u{25c6} a1 blocked");
-        assert_eq!(row(Some(StatusKind::Idle), true, "a1", &cfg), "    \u{25c6} a1");
-        assert_eq!(row(Some(StatusKind::Working), true, "a1", &ascii), "    @ a1 working");
+        assert_eq!(row(Some(StatusKind::Working), Some(hex), "a1", &cfg), "    \u{25c6} a1 working");
+        assert_eq!(row(Some(StatusKind::Blocked), Some(hex), "a1", &cfg), "    \u{25c6} a1 blocked");
+        assert_eq!(row(Some(StatusKind::Idle), Some(hex), "a1", &cfg), "    \u{25c6} a1");
+        assert_eq!(row(Some(StatusKind::Working), Some(hex), "a1", &ascii), "    @ a1 working");
         let mut snap = hc::demo_snapshot("demo");
         snap.terminals[0].name_override = Some("myname".into());
         assert_eq!(terminal_row_text(&snap.terminals[0], 16), "myname");
         assert_eq!(
-            row(Some(StatusKind::Working), true, "myname", &cfg),
+            row(Some(StatusKind::Working), Some(hex), "myname", &cfg),
             "    \u{25c6} myname"
         );
         // Folded count suffix: `◆n` only folded + >0.
@@ -33731,6 +33968,178 @@ mod tests {
         let all = frame(&folded_zero, &cfg, 80);
         assert!(all.contains("scratch (1)"), "folded zero:\n{all}");
         assert!(!all.contains("\u{25c6}0"), "zero agents no suffix:\n{all}");
+    }
+
+    #[test]
+    fn agent_colour_592() {
+        let cfg = config::Config::default();
+        // Palette: 8 named hues, names match config
+        // vocabulary, no red/amber hex in either variant.
+        assert_eq!(AGENT_HUES.len(), 8);
+        for (i, (name, dark, light)) in AGENT_HUES.iter().enumerate() {
+            assert_eq!(*name, config::AGENT_COLOR_NAMES[i]);
+            for hex in [dark, light] {
+                let v = u32::from_str_radix(&hex[1..], 16).unwrap();
+                let (r, g, b) = (
+                    (v >> 16 & 255) as f32 / 255.0,
+                    (v >> 8 & 255) as f32 / 255.0,
+                    (v & 255) as f32 / 255.0,
+                );
+                let max = r.max(g).max(b);
+                let min = r.min(g).min(b);
+                let hue = if max == min {
+                    0.0
+                } else if max == r {
+                    60.0 * ((g - b) / (max - min)).rem_euclid(6.0)
+                } else if max == g {
+                    60.0 * ((b - r) / (max - min) + 2.0)
+                } else {
+                    60.0 * ((r - g) / (max - min) + 4.0)
+                };
+                assert!(
+                    !(hue < 15.0 || hue > 345.0 || (25.0..55.0).contains(&hue)),
+                    "{name} {hex} hue {hue} reads red/amber"
+                );
+            }
+        }
+        // Two agents (demo claude/codex) get different
+        // colours; plain shell gets none; assignment is
+        // stable across recomputation (restart) and list
+        // order.
+        let snap = hc::demo_snapshot("demo");
+        let map = agent_colors(&snap, &cfg);
+        assert_eq!(map.len(), 2, "{map:?}");
+        assert_ne!(map["t1"], map["t2"]);
+        assert_eq!(map, agent_colors(&snap, &cfg));
+        let mut shuffled = snap.clone();
+        shuffled.terminals.reverse();
+        assert_eq!(map, agent_colors(&shuffled, &cfg));
+        assert!(agent_color_hex(&snap, &snap.terminals[2], &cfg).is_none());
+        // Same program twice: least-used keeps them apart.
+        let mut two = snap.clone();
+        two.terminals[1].label = "t2 claude".into();
+        let map2 = agent_colors(&two, &cfg);
+        assert_ne!(map2["t1"], map2["t2"], "two claude panes differ");
+        // Config override wins (named hue + hex), and a
+        // named override counts as used for the others.
+        let mut over = cfg.clone();
+        over.agent_colors.insert("claude".into(), "violet".into());
+        let map3 = agent_colors(&snap, &over);
+        assert_eq!(map3["t1"], "#a78bfa");
+        assert_ne!(map3["t2"], "#a78bfa");
+        over.agent_colors.insert("codex".into(), "#123456".into());
+        assert_eq!(agent_colors(&snap, &over)["t2"], "#123456");
+        // More agents than hues: counts stay balanced
+        // (least-used), never a pile on one hue.
+        let mut many = snap.clone();
+        many.terminals.clear();
+        for i in 1..=16 {
+            let mut t = snap.terminals[0].clone();
+            t.address = format!("t{i}");
+            t.label = format!("t{i} claude");
+            many.terminals.push(t);
+        }
+        let map4 = agent_colors(&many, &cfg);
+        let mut counts = std::collections::BTreeMap::new();
+        for hex in map4.values() {
+            *counts.entry(hex.clone()).or_insert(0usize) += 1;
+        }
+        assert_eq!(counts.len(), 8, "{counts:?}");
+        assert!(counts.values().all(|&c| c == 2), "{counts:?}");
+        // Blocked overrides identity in amber and pulses
+        // only with motion on; motion off = steady amber.
+        let hex = map["t1"].as_str();
+        set_motion_phase(2);
+        let blocked = pane_icon_span(Some(StatusKind::Blocked), Some(hex), &cfg).unwrap();
+        assert_eq!(blocked.style.fg, status_style(StatusKind::Blocked, &cfg).fg);
+        assert!(blocked.style.add_modifier.contains(Modifier::DIM), "pulse dim half");
+        let still = config::Config { motion: false, ..cfg.clone() };
+        let blocked_still =
+            pane_icon_span(Some(StatusKind::Blocked), Some(hex), &still).unwrap();
+        assert!(blocked_still.style.add_modifier.contains(Modifier::BOLD));
+        assert!(!blocked_still.style.add_modifier.contains(Modifier::DIM));
+        set_motion_phase(0);
+        // Light theme: same agent, light variant of its hue.
+        let mut light_cfg = cfg.clone();
+        light_cfg.palette.background = "#ffffff".into();
+        assert!(palette_is_light(&light_cfg));
+        let light_map = agent_colors(&snap, &light_cfg);
+        let dark_index = AGENT_HUES.iter().position(|(_, d, _)| *d == map["t1"]).unwrap();
+        assert_eq!(light_map["t1"], AGENT_HUES[dark_index].2);
+        assert_ne!(light_map["t1"], light_map["t2"]);
+        // Helpers (maintainer decision): known agent-made
+        // worktree + master in main group = dimmer master
+        // family, no palette hue consumed; unknown
+        // provenance / no master = own colour; override
+        // wins over family.
+        let mut team = snap.clone();
+        team.terminals.clear();
+        for i in 1..=9 {
+            let mut t = snap.terminals[0].clone();
+            t.address = format!("t{i}");
+            t.label = format!("t{i} claude");
+            team.terminals.push(t);
+        }
+        // t1 master (main), t2 known helper, t3..t9 others.
+        let facts = |t: &hc::Entry| -> Option<AgentGitFacts> {
+            match t.address.as_str() {
+                "t1" => Some(("/repo/.git".into(), true, false)),
+                "t2" => Some(("/repo/.git".into(), false, true)),
+                _ => None,
+            }
+        };
+        let map5 = agent_colors_with(&team, &cfg, facts);
+        assert_eq!(map5["t2"], agent_family_hex(&map5["t1"], &cfg));
+        assert_ne!(map5["t2"], map5["t1"]);
+        let own: std::collections::BTreeSet<&String> = (1..=9)
+            .filter(|i| *i != 2)
+            .map(|i| &map5[&format!("t{i}")])
+            .collect();
+        assert_eq!(own.len(), 8, "helper consumed no hue: {map5:?}");
+        // Family step is clear in dark and light, and an
+        // idle helper (family + DIM) differs from idle
+        // master (hue + DIM) and blocked amber.
+        for c in [&cfg, &light_cfg] {
+            let fam = agent_family_hex(&map5["t1"], c);
+            assert_ne!(fam, map5["t1"]);
+            let idle_helper =
+                pane_icon_span(Some(StatusKind::Idle), Some(&fam), c).unwrap();
+            assert!(idle_helper.style.add_modifier.contains(Modifier::DIM));
+            assert_ne!(idle_helper.style.fg, Some(color(&map5["t1"])));
+            let blocked =
+                pane_icon_span(Some(StatusKind::Blocked), Some(&fam), c).unwrap();
+            assert_eq!(blocked.style.fg, status_style(StatusKind::Blocked, c).fg);
+        }
+        // Unknown provenance (human-made worktree): own.
+        let human = |t: &hc::Entry| -> Option<AgentGitFacts> {
+            match t.address.as_str() {
+                "t1" => Some(("/repo/.git".into(), true, false)),
+                "t2" => Some(("/repo/.git".into(), false, false)),
+                _ => None,
+            }
+        };
+        let map6 = agent_colors_with(&team, &cfg, human);
+        assert_ne!(map6["t2"], agent_family_hex(&map6["t1"], &cfg));
+        assert!(AGENT_HUES.iter().any(|(_, d, _)| *d == map6["t2"]));
+        // No master present: helper keeps own colour.
+        let no_master = |t: &hc::Entry| -> Option<AgentGitFacts> {
+            (t.address == "t2")
+                .then(|| ("/repo/.git".into(), false, true))
+        };
+        let map7 = agent_colors_with(&team, &cfg, no_master);
+        assert!(AGENT_HUES.iter().any(|(_, d, _)| *d == map7["t2"]));
+        // Override for the helper wins over family.
+        let mut over2 = cfg.clone();
+        over2.agent_colors.insert("claude".into(), "violet".into());
+        // All panes are claude here, so name the helper
+        // pane distinctly and override by its label.
+        let mut team2 = team.clone();
+        team2.terminals[1].label = "t2 helperx".into();
+        team2.terminals[1].agent_name = Some("helperx".into());
+        over2.agent_colors.clear();
+        over2.agent_colors.insert("helperx".into(), "cyan".into());
+        let map8 = agent_colors_with(&team2, &over2, facts);
+        assert_eq!(map8["t2"], "#22d3ee", "override wins over family");
     }
 
     #[test]
@@ -38876,7 +39285,7 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
             line.spans.iter().map(|sp| sp.content.as_ref()).collect::<String>()
         };
         let row = |kind, name| {
-            text(&sidebar_status_line("    ", Some(kind), false, name, 16, Style::default(), &cfg))
+            text(&sidebar_status_line("    ", Some(kind), None, name, 16, Style::default(), &cfg))
         };
         assert_eq!(row(StatusKind::Live, "a1"), "    \u{25cf} a1");
         assert_eq!(row(StatusKind::Idle, "a1"), "    \u{25cb} a1");
