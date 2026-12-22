@@ -115,7 +115,7 @@ hover 時變紅）、光暈延伸到 padding 格、較粗字形（`×`→`✕`�
 `"click_bar": "compact"|"off"` 或 `--click-bar` 可精簡／移除，
 80 欄以下自動 compact；report issue 在 `≡` 選單裡，
 另有 `--report-issue` 診斷資訊 + 預填好的
-issue URL，不必載入 mod），以及 37 個內建 mods（36 個可執行 + converter fixture；可從
+issue URL，不必載入 mod），以及 38 個內建 mods（37 個可執行 + converter fixture；可從
 小巧的 `example-button` / `example-toggle` /
 `example-progress` / `example-input` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
