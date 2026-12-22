@@ -114,7 +114,14 @@ buttons left of `≡` — click switches the one running dock mod,
 click the active one hides it (it keeps running hidden so its
 badge/warning stays live), `prefix+m` toggles the first pinned
 (picker moves to the `≡` menu; bindable `pinned_mod`), hidden/
-active remembered in settings, first run shown; chrome icons rest dim and
+active remembered in settings, first run shown; dir mods
+(settings `"dir_mods": [{"dir":"~/work/app","mod":"files"}]`,
+refs #576) badge the status bar when the focused local pane
+cd's into a configured dir/subdir — longest match wins, others
+named in the `≡` menu, badge only (never auto-open, no mod code
+until click or `prefix+d`, claimed only when configured), cd
+out removes the badge and never closes an open dock, a missing
+mod badges `!` and `--check` reports it; chrome icons rest dim and
 hover X-style — vivid colour (close `×` red on hover only), halo
 into the padding cells, heavier glyph (`×`→`✕`, `|`→`┃`, `-`→`━`,
 `+`→`✚`, `≡`→`☰`), press brighter, disabled dim with the reason —
@@ -984,7 +991,10 @@ colors; layout reserves capped cells (32x6 max) either way,
 so glyph fallback (◆/▦) never jumps. Assets resolve against
 the mod root (`..`/absolute refused, missing file named),
 external SVG references and scripts never load, `<text>`
-labels need text-to-path in v1 (use mod `text()` labels),
+labels render in the system sans font (host loads system
+fonts once; on a machine with no usable font, `<text>`
+renders nothing, so keep a text-to-path or mod `text()`
+fallback for labels that must never vanish),
 PNG/JPEG `image()` stays glyph for now.
 `"mod_graphics": false` opts out. Mod `canvas()` /
 `paint_path` shapes use the same kitty path (refs #513):

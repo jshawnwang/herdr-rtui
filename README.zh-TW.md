@@ -104,7 +104,12 @@ mod 可用 `setBadge(text)` 設定自己的狀態列 badge 圖示
 最多顯示 4 個，超出者在選單中具名）以圖示+badge 按鈕位於 `≡` 左邊——
 點擊切換唯一執行中的 dock mod，點擊作用中者將其隱藏（隱藏時仍執行，
 badge/警告保持即時），`prefix+m` 切換第一個釘選 mod（選擇器移到 `≡`
-選單；可綁定 `pinned_mod`），隱藏/作用中狀態記在設定裡，首次執行顯示；
+選單；可綁定 `pinned_mod`），隱藏/作用中狀態記在設定裡，首次執行顯示；目錄 mod
+（設定 `"dir_mods": [{"dir":"~/work/app","mod":"files"}]`，refs #576）
+在聚焦的本機 pane cd 進設定目錄/子目錄時於狀態列顯示 badge——最長目錄勝出，
+其他符合者在 `≡` 選單具名，只顯示 badge（永不自動開啟，點擊或 `prefix+d`
+前不執行 mod 程式碼，`prefix+d` 只在有設定時才佔用），cd 出去 badge 消失且
+永不關閉已開啟的 dock，mod 缺失時 badge 顯示 `!` 且 `--check` 會報告；
 chrome 圖示平時轉淡、hover 時 X-style——鮮明顏色（關閉 `×` 只在
 hover 時變紅）、光暈延伸到 padding 格、較粗字形（`×`→`✕`、
 `|`→`┃`、`-`→`━`、`+`→`✚`、`≡`→`☰`）、按下更亮、停用轉淡並說明原因
@@ -885,8 +890,10 @@ Mod 的 `svg(path)` / `image(path)` 在 kitty 終端機也渲染
 `image("chart.svg")` 保留原色；版面一律保留上限 cells
 （最多 32x6），glyph fallback（◆/▦）不會跳版。資產以
 mod root 解析（`..`/絕對路徑拒絕、缺檔會顯示檔名），
-外部 SVG 參照與 script 永不載入，`<text>` 標籤 v1 需
-先轉 path（或用 mod `text()` 標籤），PNG/JPEG `image()`
+外部 SVG 參照與 script 永不載入，`<text>` 標籤以系統
+sans 字型渲染（host 只載入一次系統字型；機器上沒有
+可用字型時 `<text>` 不會渲染，所以絕不能消失的標籤
+請保留轉 path 或 mod `text()` fallback），PNG/JPEG `image()`
 暫時維持 glyph。`"mod_graphics": false` 可關閉。Mod 的
 `canvas()` / `paint_path` 形狀走同一條 kitty 路徑
 （refs #513）：`"paint_graphics": "auto"`（預設；probe
