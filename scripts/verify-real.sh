@@ -18,7 +18,8 @@
 #                   naming a socket means "that real core"
 #   5. snapshot     --snapshot --demo renders, labelled demo
 #   6. self-review  scripts/self-review.py (frame nonsense,
-#                   docs drift, every mod snapshots)
+#                   docs drift incl. --skill index anti-drift
+#                   gate refs #591, every mod snapshots)
 #   7. idle-cpu     scripts/test-idle-cpu-pty.py: idle TUI
 #                   must not redraw/re-derive per frame
 #                   (refs #564, human-found 53% CPU)

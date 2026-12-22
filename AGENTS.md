@@ -112,6 +112,21 @@ Rules, every docs change:
 6. **Reviewing docs means both languages + the live page.** A review
    of only `README.md` or only the repo files is not a docs review.
 
+## Own vs upstream
+
+List rtui's own features beside upstream's. The upstream-vs-ours
+table (Feature | upstream herdr-app/hc | rtui) stays consistent
+across `skills/herdr-rtui/SKILL.md` (`--skill`), `README.md` /
+`README.zh-TW.md`, and `docs/user-guide.md`. Any feature ship or
+change updates the table/index on every surface in the same PR,
+or a linked queued one. Shared/compat is labelled shared;
+rtui-only is labelled ours with issue refs. Every upstream claim
+is verified against upstream docs/source or marked UNVERIFIED
+(herdr-app GUI especially) — never "upstream can't" without
+evidence. The skill anti-drift gate (`docs/skill-index` in
+self-review, refs #591) keeps guide rtui-extension keys and the
+mods index present in `SKILL.md`.
+
 ## Issues
 
 - **Check related work before doing.** Search issues/PRs (open and closed)
