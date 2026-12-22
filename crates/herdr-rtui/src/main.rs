@@ -15877,70 +15877,59 @@ fn sharing_poll(app: &mut App, snap: &hc::Snapshot) -> bool {
             );
         }
     }
-    if !snap.live || !app.sharing.due_poll() {
-        return changed;
-    }
-    app.sharing.mark_poll();
-    let Some(socket) = snap.socket.clone() else { return changed };
-    let before = (
-        app.sharing.no_sharing,
-        app.sharing.shares.clone(),
-        app.sharing
-            .presence
-            .iter()
-            .map(|p| {
-                (
-                    p.share.clone(),
-                    p.terminal.clone(),
-                    p.label.clone(),
-                    p.x,
-                    p.y,
-                )
-            })
-            .collect::<Vec<_>>(),
-    );
-    match hc::rpc_call(&socket, "share.list", serde_json::json!({}), 800) {
+    changed
+}
+
+/// Sharing poll fetch (refs #566 reopen): share.list +
+/// events.subscribe at 800 ms deadlines each ran on the
+/// UI thread every 2 s — a busy core froze switching
+/// ~1 s. Fetch off-thread, apply on the UI thread.
+fn sharing_fetch(
+    socket: &std::path::PathBuf,
+) -> (
+    Option<bool>,
+    Option<Vec<sharing::ShareInfo>>,
+    Option<Vec<sharing::Presence>>,
+) {
+    let mut no_sharing = None;
+    let mut shares = None;
+    match hc::rpc_call(socket, "share.list", serde_json::json!({}), 800) {
         Ok(result) => {
-            app.sharing.no_sharing = false;
-            if let Some(list) = result.get("shares").and_then(serde_json::Value::as_array) {
-                app.sharing.shares =
-                    list.iter().filter_map(sharing::ShareInfo::from_json).collect();
+            no_sharing = Some(false);
+            if let Some(list) =
+                result.get("shares").and_then(serde_json::Value::as_array)
+            {
+                shares = Some(
+                    list.iter()
+                        .filter_map(sharing::ShareInfo::from_json)
+                        .collect(),
+                );
             }
         }
         Err(e) => {
-            // Old/official hc (refs #483): remember, so the
-            // shares list + create dialog say how to migrate
-            // instead of raw unknown method.
-            if sharing::map_share_error("share.list", e) == sharing::NO_SHARING_MSG {
-                app.sharing.no_sharing = true;
-                app.sharing.shares.clear();
+            if sharing::map_share_error("share.list", e)
+                == sharing::NO_SHARING_MSG
+            {
+                no_sharing = Some(true);
+                shares = Some(Vec::new());
             }
         }
     }
-    if let Ok(sub) = hc::rpc_call(&socket, "events.subscribe", serde_json::json!({}), 800) {
-        if let Some(list) = sub.get("presence").and_then(serde_json::Value::as_array) {
-            app.sharing.presence =
-                list.iter().filter_map(sharing::Presence::from_json).collect();
+    let mut presence = None;
+    if let Ok(sub) =
+        hc::rpc_call(socket, "events.subscribe", serde_json::json!({}), 800)
+    {
+        if let Some(list) =
+            sub.get("presence").and_then(serde_json::Value::as_array)
+        {
+            presence = Some(
+                list.iter()
+                    .filter_map(sharing::Presence::from_json)
+                    .collect(),
+            );
         }
     }
-    let after = (
-        app.sharing.no_sharing,
-        app.sharing.shares.clone(),
-        app.sharing
-            .presence
-            .iter()
-            .map(|p| {
-                (
-                    p.share.clone(),
-                    p.terminal.clone(),
-                    p.label.clone(),
-                    p.x,
-                    p.y,
-                )
-            })
-            .collect::<Vec<_>>(),
-    );
-    changed || before != after
+    (no_sharing, shares, presence)
 }
 
 fn sharing_rpc(
@@ -20409,6 +20398,22 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         std::collections::HashSet::new();
     let mut read_failures: u32 = 0;
     let mut next_read_poll = std::time::Instant::now();
+    // Event-driven re-snapshot off-thread (refs #566
+    // reopen): terminal.list + machine.list carry 800 ms
+    // RPC deadlines each; on the UI thread a busy core
+    // froze switching ~1 s while agents ran. Worker
+    // fetches, UI applies; generation drops results a
+    // synchronous refresh superseded.
+    let (snap_tx, snap_rx) =
+        std::sync::mpsc::channel::<(u64, hc::Snapshot)>();
+    let mut snap_in_flight = false;
+    let mut snap_generation: u64 = 0;
+    let (share_tx, share_rx) = std::sync::mpsc::channel::<(
+        Option<bool>,
+        Option<Vec<sharing::ShareInfo>>,
+        Option<Vec<sharing::Presence>>,
+    )>();
+    let mut share_in_flight = false;
     // Live updates: background events.subscribe thread (live
     // only; demo never subscribes). Feed is (re)spawned whenever
     // the snapshot's socket appears/changes, stopped on demo.
@@ -20507,6 +20512,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 refresh_all!(false)
             };
             ($skip_unchanged:expr) => {{
+                snap_generation = snap_generation.wrapping_add(1);
+                let (fresh, _first) =
+                    args.snapshot_auto(&mut auto_launch_attempted);
+                apply_fresh!(fresh, $skip_unchanged, true)
+            }};
+        }
+        macro_rules! apply_fresh {
+            ($fresh:expr, $skip_unchanged:expr, $sync_output:expr) => {{
                 // Keep last-good output across a re-snapshot
                 // (#74: live too — a fresh snapshot has empty
                 // output, and a failed read must not blank).
@@ -20573,10 +20586,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 let selected_address = app
                     .selected_address(&snap)
                     .or_else(|| snap.terminals.get(app.selected).map(|t| t.address.clone()));
-                // Refresh never starts a first shell: the
-                // attempt was spent at startup, so this is
-                // always None; discard defensively.
-                let (mut fresh, _first) = args.snapshot_auto(&mut auto_launch_attempted);
+                let mut fresh = $fresh;
                 for extra in pending_extra {
                     if !fresh.terminals.iter().any(|t| t.address == extra.address) {
                         fresh.terminals.push(extra);
@@ -20647,8 +20657,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             app.folded_machines.clear();
                         }
                     }
-                    refresh_output(&mut snap, app.selected);
-                    refresh_split_output(&mut snap, &app);
+                    if $sync_output {
+                        refresh_output(&mut snap, app.selected);
+                        refresh_split_output(&mut snap, &app);
+                    }
                     watcher.set_data(herdr_data(&snap, &app, &args));
                 }
                 ensure_feed!();
@@ -22286,31 +22298,44 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     }
                 }
             }
-            if events_changed {
-                if event_refresh_now(
+            // Apply an off-thread re-snapshot when it lands
+            // (refs #566 reopen); output arrives via the
+            // read poll, so no synchronous terminal.read.
+            while let Ok((generation, fresh)) = snap_rx.try_recv() {
+                snap_in_flight = false;
+                if generation == snap_generation
+                    && apply_fresh!(fresh, true, false)
+                {
+                    frame_dirty = true;
+                }
+            }
+            if events_changed || pending_event_refresh {
+                let due = event_refresh_now(
                     last_event_refresh,
                     std::time::Instant::now(),
-                    foreground_only,
-                ) {
+                    foreground_only || pending_event_refresh,
+                );
+                if due && !snap_in_flight {
                     pending_event_refresh = false;
                     last_event_refresh = Some(std::time::Instant::now());
-                    if refresh_all!(true) {
-                        frame_dirty = true;
-                    }
-                } else {
+                    snap_in_flight = true;
+                    let generation = snap_generation;
+                    let tx = snap_tx.clone();
+                    let demo = args.demo;
+                    let socket = args.cfg.socket.clone();
+                    let session = args.cfg.session.clone();
+                    let known = args.cfg.known_agents.clone();
+                    std::thread::spawn(move || {
+                        let mut fresh = hc::snapshot_with(
+                            demo,
+                            socket.as_deref(),
+                            session.as_deref(),
+                        );
+                        enrich_agent_detection(&mut fresh, &known);
+                        let _ = tx.send((generation, fresh));
+                    });
+                } else if events_changed {
                     pending_event_refresh = true;
-                }
-            } else if pending_event_refresh
-                && event_refresh_now(
-                    last_event_refresh,
-                    std::time::Instant::now(),
-                    true,
-                )
-            {
-                pending_event_refresh = false;
-                last_event_refresh = Some(std::time::Instant::now());
-                if refresh_all!(true) {
-                    frame_dirty = true;
                 }
             }
             // #104: a refresh above may have moved the selection to
@@ -22578,6 +22603,47 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             }
             if sharing_poll(&mut app, &snap) {
                 frame_dirty = true;
+            }
+            while let Ok((no_sharing, shares, presence)) =
+                share_rx.try_recv()
+            {
+                share_in_flight = false;
+                let before = (
+                    app.sharing.no_sharing,
+                    app.sharing.shares.clone(),
+                    app.sharing.presence.clone(),
+                );
+                if let Some(v) = no_sharing {
+                    app.sharing.no_sharing = v;
+                }
+                if let Some(v) = shares {
+                    app.sharing.shares = v;
+                }
+                if let Some(v) = presence {
+                    app.sharing.presence = v;
+                }
+                if before
+                    != (
+                        app.sharing.no_sharing,
+                        app.sharing.shares.clone(),
+                        app.sharing.presence.clone(),
+                    )
+                {
+                    frame_dirty = true;
+                }
+            }
+            if snap.live
+                && !share_in_flight
+                && app.sharing.due_poll()
+            {
+                if let Some(socket) = snap.socket.clone() {
+                    app.sharing.mark_poll();
+                    share_in_flight = true;
+                    let tx = share_tx.clone();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(sharing_fetch(&socket));
+                    });
+                }
             }
             // Debug overlay ages/counts stay honest at
             // 4 fps while open, idle otherwise (refs #564).
