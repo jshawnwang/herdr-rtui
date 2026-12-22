@@ -817,6 +817,23 @@ impl OverlayStack {
         OverlayMouse::Consumed
     }
 
+    /// Hovered/pressed image click region in the topmost
+    /// overlay (refs #573), for the pixel outline.
+    pub fn region_state(&self) -> Option<crate::mod_graphics::RegionState> {
+        let pressed = self.pressed.or_else(|| {
+            self.pressed_flash
+                .filter(|(_, until)| *until > std::time::Instant::now())
+                .map(|(cell, _)| cell)
+        });
+        self.overlays.iter().rev().find_map(|o| {
+            crate::mod_graphics::RegionState::at(
+                &o.hitboxes,
+                Some(self.last_pointer),
+                pressed,
+            )
+        })
+    }
+
     /// Pressed-flash expiry (refs #571) for the loop's
     /// deadline wake: one redraw to settle, then idle.
     pub fn pressed_deadline(&self) -> Option<std::time::Instant> {
