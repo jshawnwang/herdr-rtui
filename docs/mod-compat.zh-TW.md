@@ -376,7 +376,7 @@ Upstream: `herdrdev/herdr-app` @ `3b155aa71d89` (Apache-2.0 (names/kinds only; n
 
 | same（相同） | approximated（近似） | unsupported（不支援） | untested（未驗證） |
 |---|---|---|---|
-| 11 | 1457 | 158 | 1944 |
+| 11 | 1458 | 157 | 1944 |
 
 | 項目 | 分類 | shipped-mod 使用次數 | owners |
 |---|---|---|---|
@@ -496,7 +496,7 @@ Upstream: `herdrdev/herdr-app` @ `3b155aa71d89` (Apache-2.0 (names/kinds only; n
 | `.release()` | untested | 4 | gpui-base.CalendarStateHandle, gpui-base.DockArea, gpui-base.EditorState |
 | `.self_end()` | approximated | 4 | gpui-kit.NativeElement |
 | `.toString()` | untested | 4 | buffer.Buffer |
-| `.active()` | unsupported | 3 | gpui-base.DockPanel, gpui-base.DockTab, gpui-kit.NativeElement |
+| `.active()` | approximated | 3 | gpui-base.DockPanel, gpui-base.DockTab, gpui-kit.NativeElement |
 | `.build()` | untested | 3 | gpui-kit.PathBuilder |
 | `.flex_initial()` | approximated | 3 | gpui-kit.NativeElement |
 | `.flex_shrink()` | approximated | 3 | gpui-kit.NativeElement |
@@ -603,6 +603,7 @@ Upstream 語意：已知指令的參數驗證同步 throw；dispatch 非同步�
 | `bundle(action, params, {timeoutMs})` | rtui-only | typed native bundle 自我升級原語（refs #537）：fetch（僅 https、http 僅 loopback、size cap、sha256、cache）、sha256、extract tar.gz path-jail、read/write/stat/list/mkdir/copy/rename/remove、flip/swap/chmod；所有路徑 jail 在 params.root、未知 action/param 拒絕、demo/check/snapshot 拒絕。Upstream 無對應——使用它的 mod 無法未修改直接在 upstream 跑（compat cost） |
 | `--run-mod <path> -- <args>` / `globalThis.herdrCliMain(args)` | rtui-only | headless QuickJS CLI entry（refs #537）：無 TTY/hc/demo，bundle+exec live，hc/worktree/llmComplete 以 headless 名義拒絕，{code,output} exit code。Upstream 無對應 |
 | `image({svg, alt, w, h})` inline SVG | rtui-only | dynamic inline SVG string panel（refs #567）：64 KiB cap、panel cap 96x32 cells、allocated-rect kitty upload、alt fallback、external/data: refs 拒絕。Upstream `image()` 只有 asset-path——使用 object form 的 mod 無法未修改直接在 upstream 跑（compat cost） |
+| `button(label, action, {active: true})` | rtui-only | mod 標記的 toggle/panel button 狀態，靜止時 accent highlight（refs #571）；host hover/pressed feedback 對每個可點 button 自動生效。Upstream toggle 狀態是 `.selected(bool)`（這裡也支援）——options-object 形式無法未修改直接在 upstream 跑（compat cost） |
 | `action("key:j")` 等 | rtui-only | mod pane focus 且無 Input focus 時，plain j/k/方向鍵/Enter/Esc dispatch 到 `key:j`/`key:k`/`key:up`/`key:down`/`key:enter`/`key:esc` handler（refs #468） |
 
 

@@ -376,7 +376,7 @@ Classes: **same** = upstream shape/behaviour; **approximated** = works with docu
 
 | same | approximated | unsupported | untested |
 |---|---|---|---|
-| 11 | 1457 | 158 | 1944 |
+| 11 | 1458 | 157 | 1944 |
 
 | item | class | shipped-mod usage | owners |
 |---|---|---|---|
@@ -496,7 +496,7 @@ Classes: **same** = upstream shape/behaviour; **approximated** = works with docu
 | `.release()` | untested | 4 | gpui-base.CalendarStateHandle, gpui-base.DockArea, gpui-base.EditorState |
 | `.self_end()` | approximated | 4 | gpui-kit.NativeElement |
 | `.toString()` | untested | 4 | buffer.Buffer |
-| `.active()` | unsupported | 3 | gpui-base.DockPanel, gpui-base.DockTab, gpui-kit.NativeElement |
+| `.active()` | approximated | 3 | gpui-base.DockPanel, gpui-base.DockTab, gpui-kit.NativeElement |
 | `.build()` | untested | 3 | gpui-kit.PathBuilder |
 | `.flex_initial()` | approximated | 3 | gpui-kit.NativeElement |
 | `.flex_shrink()` | approximated | 3 | gpui-kit.NativeElement |
@@ -603,6 +603,7 @@ Upstream semantics: known-command arg validation throws synchronously; dispatch 
 | `bundle(action, params, {timeoutMs})` | rtui-only | typed native bundle self-upgrade primitives (refs #537): fetch (https only, http loopback only, size cap, sha256, cache), sha256, extract tar.gz path-jail, read/write/stat/list/mkdir/copy/rename/remove, flip/swap/chmod; all paths jailed to params.root, unknown action/param reject, demo/check/snapshot reject. No upstream equivalent — mods using it do not run unmodified upstream (compat cost) |
 | `--run-mod <path> -- <args>` / `globalThis.herdrCliMain(args)` | rtui-only | headless QuickJS CLI entry (refs #537): no TTY/hc/demo, bundle+exec live, hc/worktree/llmComplete reject named headless, {code,output} exit code. No upstream equivalent |
 | `image({svg, alt, w, h})` inline SVG | rtui-only | dynamic inline SVG string panel (refs #567): 64 KiB cap, panel cap 96x32 cells, allocated-rect kitty upload, alt fallback, external/data: refs refused. Upstream `image()` is asset-path only — mods using the object form do not run unmodified upstream (compat cost) |
+| `button(label, action, {active: true})` | rtui-only | mod-marked toggle/panel button state painted accent-highlighted at rest (refs #571); host hover/pressed feedback is automatic for every clickable button. Upstream toggle state is `.selected(bool)` (also honoured here) — the options-object form does not run unmodified upstream (compat cost) |
 | `action("key:j")` etc. | rtui-only | focused-mod plain keys j/k/arrows/Enter/Esc dispatch to `key:j`/`key:k`/`key:up`/`key:down`/`key:enter`/`key:esc` handlers when no Input is focused (refs #468) |
 
 
