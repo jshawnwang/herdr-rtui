@@ -178,6 +178,32 @@ instructions for every feature: the
 [user guide's feature index](docs/user-guide.md#feature-index-by-issue)
 and [feature tour](docs/user-guide.md#feature-tour-step-by-step).
 
+## Our own features beside upstream's
+
+herdr-app is our upstream and compatibility is the goal, so shared
+things are labelled shared — not claimed as ours. The rtui column is
+what this terminal client adds. We do not run the herdr-app GUI, so
+upstream GUI behaviour is **UNVERIFIED** unless a source in this repo
+says otherwise (`docs/compat-test-report.md`, the
+[user guide](docs/user-guide.md#our-own-features-beside-upstreams));
+never read "no equivalent in in-repo upstream docs" as "upstream
+can't". The same table lives in the user guide and in
+`herdr-rtui --skill` (`skills/herdr-rtui/SKILL.md`); keep all three
+in sync when a feature ships or changes (refs #595).
+
+| Feature | upstream (herdr-app / hc) | rtui (ours) |
+|---|---|---|
+| Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format; font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches (`"icons": "ascii"`, `"motion": false`) |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
+| Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour (#525/#526/#457/#592); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
+| Layout | layout presets + switch | tab = pin + layout, space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks (#497/#553/#556) |
+| Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) |
+| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) |
+| Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
+| Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` |
+| Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) |
+| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 38 bundled mods (37 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) |
+
 ## Sharing a pane (refs #472)
 
 Share one pane with one guest, enforced in hc (fork), not by
