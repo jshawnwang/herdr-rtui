@@ -635,6 +635,7 @@ MOD_MARKERS = {
     "example-monitor": ["monitor", "selected: t1", "pty: t1"],
     "example-stdlib": ["standard modules", "sha256(herdr)", "aGVyZHItcnR1aQ==", "gzip roundtrip"],
     "example-theme": ["theme tokens", "background", "accent", "idle"],
+    "causal-graph": ["causal-graph", "Synthetic sample trace", "unknown", "bad >"],
     "files-diff": ["demo-workspace", "diff --git", "[diff] preview"],
     "layout-1998": ["1998", "my agents", "[ Start ]"],
     "layout-board": ["working (1)", "blocked (1)", "done (0)"],

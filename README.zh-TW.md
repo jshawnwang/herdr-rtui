@@ -115,11 +115,13 @@ hover 時變紅）、光暈延伸到 padding 格、較粗字形（`×`→`✕`�
 `"click_bar": "compact"|"off"` 或 `--click-bar` 可精簡／移除，
 80 欄以下自動 compact；report issue 在 `≡` 選單裡，
 另有 `--report-issue` 診斷資訊 + 預填好的
-issue URL，不必載入 mod），以及 37 個內建 mods（36 個可執行 + converter fixture；可從
+issue URL，不必載入 mod），以及 38 個內建 mods（37 個可執行 + converter fixture；可從
 小巧的 `example-button` / `example-toggle` /
 `example-progress` / `example-input` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
-（yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。Mod 文字欄位是真的：
+（yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。`causal-graph` mod 是 `causal-graph/v1` JSON 的唯讀因果 stepper，支援 Mermaid flowchart 匯出（可複製文字）與從 workdir `.mmd` 檔案匯入子集（試試看：把
+`mods/causal-graph/example.mmd` 複製成 terminal workdir 裡的
+`causal-graph.mmd`）。Mod 文字欄位是真的：
 `InputState`/`Input`（單行）與 `TextareaState`/`Textarea`
 （多行，Enter 換行、Ctrl+Enter 送出）可打字，明確聚焦（點擊或 opt-in
 `autofocus`、Tab 切換、Esc 回到 pane、prefix 永不被困住），

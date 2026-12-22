@@ -55,8 +55,8 @@ archive) or a repo checkout (`cargo run -p herdr-rtui -- ...`).
 | #18 | Zellij-style borders + tight padding | [Configuration](#configuration) | `herdr-rtui --demo --border-style rounded --padding 0` |
 | #19 | Termux (Android arm64) | [Termux](#termux-android) | in Termux: `sh scripts/install-termux.sh` |
 
-Current release: **v0.2.9** (`herdr-rtui --version`). 37 mods ship in
-`mods/` (36 runnable + the converter fixture); each is
+Current release: **v0.2.9** (`herdr-rtui --version`). 38 mods ship in
+`mods/` (37 runnable + the converter fixture); each is
 snapshotted in CI, previewed in the gallery, and labelled
 for herdr-app support there and in `mods/README.md`.
 
@@ -1030,10 +1030,10 @@ submitted lines echo into it.
 
 A mod is a real ES module default-exporting a tree — or a render
 function for async/stateful mods. Start from the examples:
-[`mods/README.md`](../mods/README.md) indexes 37 mods (36 runnable
+[`mods/README.md`](../mods/README.md) indexes 38 mods (37 runnable
 plus the converter fixture)
 (button, toggle, input, badge, progress, counter, clock, paint clock, canvas, agents dashboard, monitor, help, theme, layout, flowchart,
-imports, async, compat, legacy hotkeys, …). Each row is
+imports, async, compat, legacy hotkeys, causal-graph, …). Each row is
 labelled **herdr-app: yes\*** (gpui-kit/gpui-base style,
 code-compatible and installable in herdr-app by renaming
 `mod.js` to `main.js`, but not run in a herdr-app GUI by
@@ -1043,6 +1043,23 @@ unverified/rtui-side piece — today only `herdr-cm`), or
 host bindings herdr-app does not provide). The gallery
 cards carry the same labels; `scripts/self-review.py`
 fails if the two surfaces drift or a mod is unlabelled.
+
+The `causal-graph` mod (refs #558) is a read-only stepper for
+`causal-graph/v1` JSON: it loads `causal-graph.json` from the
+selected terminal's workdir (guarded `readFile()`), else
+`causal-graph.mmd`, else a click-picked workdir `*.json`/`*.mmd`,
+else the synthetic sample. The mermaid panel exports flowchart
+text (nodes, labelled edges, ok/bad/unknown/info classes) to
+copy — there is no write-file host API, so nothing is written.
+Import parses a documented Mermaid subset (`flowchart`/`graph`
+TD|LR, node shapes, `-->`/`---` with optional `|label|`,
+`:::`/`class`/`classDef` for the four statuses, comments);
+anything else is a load error naming the line. Imported steps
+are node order with confidence unknown and no evidence, stated
+in the unknowns panel. Round-trip: `node
+scripts/test-causal-graph-mermaid.mjs`. Simple flowchart
+example: copy `mods/causal-graph/example.mmd` to
+`causal-graph.mmd` in a terminal's workdir and open the mod.
 
 ```js
 import { terminals, source, live } from "herdr";

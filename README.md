@@ -128,12 +128,14 @@ shows until the tooltip takes over, never both), quit is menu-only, `"click_bar"
 `--click-bar` trims/removes them, compact is automatic under
 80 columns; report issue lives in the `≡` menu plus
 `--report-issue` diagnostics + prefilled issue URL, no mod
-to load), and 37 bundled mods (36 runnable + the converter fixture; start
+to load), and 38 bundled mods (37 runnable + the converter fixture; start
 from the tiny `example-button` / `example-toggle` /
 `example-progress` / `example-input`), each snapshotted in CI, previewed in the
 gallery, and labelled there and in `mods/README.md` for
 herdr-app support (yes = code-compatible, GUI unverified;
-partial = herdr-cm only; no = rtui-only). Mod text fields
+partial = herdr-cm only; no = rtui-only). The `causal-graph` mod is a read-only causal stepper for `causal-graph/v1` JSON with Mermaid flowchart export (copyable text) and subset import from workdir `.mmd` files (try it: copy
+`mods/causal-graph/example.mmd` to `causal-graph.mmd` in a
+terminal's workdir). Mod text fields
 are real: `InputState`/`Input` (single-line) and
 `TextareaState`/`Textarea` (multiline, Enter = newline,
 Ctrl+Enter submits) type with explicit focus

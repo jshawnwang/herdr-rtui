@@ -26621,6 +26621,7 @@ report_issue_effects(&args, &snap),
                                     | KeyCode::Char('k')
                                     | KeyCode::Up
                                     | KeyCode::Down
+                                    | KeyCode::Enter
                                     | KeyCode::Esc
                             )
                             && watcher.click(match key.code {
