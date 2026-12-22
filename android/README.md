@@ -9,6 +9,51 @@ Kotlin to drift.
 Small is the target. No package system: a fixed bundle updated by APK,
 plus binaries the user drops into `~/bin` themselves.
 
+## Terminal surface: Ghostty terminal part (#575)
+
+The terminal surface is the **terminal part only** of our staging fork
+[jshawnwang/termux-app-ghostty](https://github.com/jshawnwang/termux-app-ghostty):
+`terminal-emulator` (libghostty-vt + Vulkan renderer, Kitty
+graphics/keyboard) + `terminal-view`, vendored as pinned AARs in
+`app/libs/`. The Termux app, bootstrap/userland, `pkg`/`apt`, plugins
+and `com.termux` identity are **not** taken; this app keeps its own
+identity, bundled hc/rtui/BusyBox, extra keys and composer. Floor:
+Android 10+ (minSdk 29) and Vulkan 1.1 — without Vulkan the terminal
+stays blank, that is a known device floor, not a silent fallback.
+
+Pin (never advances silently; bump = deliberate change with new
+hashes here + in `scripts/verify-terminal-aars.sh`, device gates
+re-run):
+
+- Fork commit `787b2498c78b6b4d3ea53a4989b856ec0db28284`
+  (branch `ghostty`), Ghostty pin
+  `ee1ceb20da187f9bbc3e018bd405dd948b2be7e5` (libghostty-vt
+  1.0.3-dev) inside it.
+- `terminal-emulator-ghostty-787b2498.aar` — release variant,
+  2,229,514 bytes,
+  sha256 `b22a324096e57e06d4de4b57a503170ab862126704a69d1e5479907291032f27`,
+  contains only `jni/arm64-v8a/libtermux.so`.
+- `terminal-view-ghostty-787b2498.aar` — release variant,
+  54,154 bytes,
+  sha256 `c27cff3ea5d6dc0cb02b66d43bac7b759c1f35c60961d0ec0f61adf0af322d6a`,
+  no native libs.
+- Rebuild from the fork clone:
+  `TERMUX_ABIS=arm64-v8a ./gradlew :terminal-emulator:assembleRelease :terminal-view:assembleRelease`
+  (release variant only — debug AARs are never vendored),
+  copy the AARs into `app/libs/` under the pinned names, update the
+  hashes, run `sh android/scripts/verify-terminal-aars.sh`.
+- Licences: the two libraries are Apache-2.0 (the Termux exception
+  libraries); Ghostty/libghostty-vt is MIT. The GPL Termux app code
+  and `termux-shared` are not used.
+- OSC clipboard is write-only: programs may set text (current
+  session only) but reads are denied until a consent flow exists;
+  user-initiated paste is unaffected. Desktop-notification
+  permission is requested on demand at the first notification,
+  never at launch.
+- UNVERIFIED until a device pass: Kitty graphics painting, Kitty
+  keyboard (`CSI ? u`, Shift+Enter), zh-TW IME composition, Vulkan
+  behaviour, accessibility (#561).
+
 ## Slice 3: app runs herdr-rtui on launch
 
 - The default/front-door tab is **herdr-rtui** itself: on launch the
@@ -84,7 +129,8 @@ socket search already tries there); no env setup needed.
 - Bottom tabs: Inbox / herdr-rtui / Shell (slice 1 had Inbox / Pane /
   Shell placeholders with Shell as front door; slice 3 makes
   herdr-rtui the front door).
-- Shell tab: BusyBox `ash` in a PTY (Termux terminal libraries),
+- Shell tab: BusyBox `ash` in a PTY (Ghostty terminal part, #575;
+  slice 1 used the Termux terminal libraries),
   multiple sessions, extra-keys rows, always-visible toolbar with
   sticky/lock Ctrl and Alt (tap arms, double-tap locks), a Ctrl-B
   shortcut panel with labelled buttons, and a composer line with a
@@ -143,9 +189,9 @@ gradle -p android assembleDebug
 ## Licences
 
 - herdr-rtui and this layer: see the repository `LICENSE`.
-- Terminal emulator/view: Termux libraries
-  (`com.termux.termux-app:terminal-view:0.118.0` from JitPack, with
-  `terminal-emulator` as its dependency), Apache-2.0. The GPL Termux
+- Terminal emulator/view: Ghostty terminal part, vendored pinned
+  AARs from jshawnwang/termux-app-ghostty@787b2498 (see above),
+  Apache-2.0 libraries, Ghostty/libghostty-vt MIT. The GPL Termux
   app code and `termux-shared` are not used.
 - BusyBox: GPL-2.0-only, shipped as a separate binary
   (`libbusybox.so`), never linked into herdr-rtui. Corresponding
