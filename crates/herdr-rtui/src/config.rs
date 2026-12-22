@@ -1319,12 +1319,14 @@ pub fn preset_palette(name: &str) -> Option<Palette> {
 }
 
 /// Where a discovered mod lives (#175 picker groups):
-/// shipped beside the binary, or installed in the rtui home.
+/// shipped beside the binary, installed in the rtui home,
+/// or project-local under `.herdr-mods/` (refs #582).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ModSourceKind {
     Bundled,
     #[default]
     Installed,
+    Project,
 }
 
 impl ModSourceKind {
@@ -1332,6 +1334,7 @@ impl ModSourceKind {
         match self {
             ModSourceKind::Bundled => "bundled",
             ModSourceKind::Installed => "installed",
+            ModSourceKind::Project => "project",
         }
     }
 }
@@ -1696,6 +1699,107 @@ impl DirMod {
             None => true,
         }
     }
+}
+
+/// Trust state of one project mod (refs #582): mods are
+/// not sandboxed, so project code runs only after an
+/// explicit allow for this exact directory + content
+/// hash. Deny is remembered too; the badge stays quiet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectTrust {
+    #[default]
+    Untrusted,
+    Allowed,
+    Denied,
+}
+
+impl ProjectTrust {
+    pub fn label(self) -> &'static str {
+        match self {
+            ProjectTrust::Untrusted => "untrusted",
+            ProjectTrust::Allowed => "trusted",
+            ProjectTrust::Denied => "denied",
+        }
+    }
+}
+
+/// One project mod (refs #582): `<project>/.herdr-mods/
+/// <name>/mod.json` + `mod.js`, discovered by walking up
+/// from the focused local pane's cwd (nearest ancestor
+/// `.herdr-mods/` wins, like AGENTS.md). Discovery parses
+/// the manifest as data only — no mod code runs on cd,
+/// badge, hover, or `--check`; code runs only after
+/// trust + an explicit open. `error` (symlink escaping
+/// the project, malformed manifest, no entry, oversized
+/// tree) refuses the open honestly, badge warns `!`.
+#[derive(Debug, Clone)]
+pub struct ProjectMod {
+    /// Directory name under `.herdr-mods/` (identity base).
+    pub name: String,
+    /// Ancestor dir holding `.herdr-mods/` (canonical).
+    pub project_dir: PathBuf,
+    /// `<project_dir>/.herdr-mods/<name>`.
+    pub dir: PathBuf,
+    /// Entry file (`main.js` wins, else `mod.js`).
+    pub entry: Option<PathBuf>,
+    pub icon: Option<String>,
+    pub ascii: Option<String>,
+    pub label: Option<String>,
+    /// Same name as a bundled/installed/pinned mod: the
+    /// project one is labelled `(project)` everywhere and
+    /// gets a distinct dock identity, never shadowing it.
+    pub collision: bool,
+    pub trust: ProjectTrust,
+    /// A decision exists for this dir+mod but the content
+    /// hash changed since: prompt again, naming the change.
+    pub changed: bool,
+    /// SHA-256 of the whole mod directory (every file,
+    /// recursively, relative path + bytes). None on error.
+    pub hash: Option<String>,
+    pub error: Option<String>,
+    /// Manifest placement/overlay/title (data only).
+    pub info: ModInfo,
+}
+
+impl ProjectMod {
+    /// Dock/overlay identity: distinct on name collision.
+    pub fn identity(&self) -> String {
+        if self.collision {
+            format!("{} (project)", self.name)
+        } else {
+            self.name.clone()
+        }
+    }
+    /// Hover/menu name: manifest label, else name; a
+    /// collision always carries the `(project)` label.
+    pub fn display_label(&self) -> String {
+        let base = self.label.as_deref().unwrap_or(&self.name);
+        if self.collision && !base.ends_with("(project)") {
+            format!("{base} (project)")
+        } else {
+            base.to_string()
+        }
+    }
+    /// Badge glyph (same fallback as dir/pinned mods).
+    pub fn glyph(&self, icons: IconSet) -> String {
+        match icons {
+            IconSet::Ascii => self.ascii.clone().unwrap_or_else(|| "M".into()),
+            IconSet::Unicode => self.icon.clone().unwrap_or_else(|| "\u{25c6}".into()),
+        }
+    }
+}
+
+/// Result of one project-mod discovery walk (refs #582).
+/// `project_dir` is the nearest ancestor holding
+/// `.herdr-mods/` (even when it holds no usable mod —
+/// nearest wins, an empty one opts the subtree out);
+/// `error` is a discovery-level refusal (the
+/// `.herdr-mods` symlink itself escaping the project).
+#[derive(Debug, Clone, Default)]
+pub struct ProjectDiscovery {
+    pub project_dir: Option<PathBuf>,
+    pub mods: Vec<ProjectMod>,
+    pub error: Option<String>,
 }
 
 /// Lexically normalize an absolute path for dir-mod
@@ -2093,6 +2197,11 @@ pub struct Config {
     /// Dir mods from settings `dir_mods` (refs #576):
     /// badge-only place trigger for the focused pane.
     pub dir_mods: Vec<DirMod>,
+    /// Project mods (refs #582): settings
+    /// `"project_mods": false` disables `.herdr-mods/`
+    /// discovery entirely. Default on; discovery is
+    /// badge-only and trust-gated, never auto-open.
+    pub project_mods: bool,
     pub report: Report,
 }
 
@@ -2158,6 +2267,7 @@ impl Default for Config {
             pinned_overflow: Vec::new(),
             pinned_state: None,
             dir_mods: Vec::new(),
+            project_mods: true,
             report: Report::default(),
         }
     }
@@ -2284,7 +2394,7 @@ const APPLIED_KEYS: &[&str] = &[
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
     "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "paint_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "start_mode", "knownAgents", "known_agents", "overlay_windows", "pinned_tabs",
-    "pinned_mods", "dir_mods",
+    "pinned_mods", "dir_mods", "project_mods",
     "pinned_mod_state", "layout_tabs", "folded_spaces", "space_names", "bookmarks",
     "auto_launch_hc", "hc_path", "core", "worktrees",
 ];
@@ -2374,6 +2484,17 @@ fn clean_pinned_text(value: Option<&str>, max_chars: usize) -> Option<String> {
         return None;
     }
     Some(v.chars().take(max_chars).collect())
+}
+
+/// Strip control characters from an untrusted display
+/// string (refs #582 -R blocker): a project manifest,
+/// mod directory name, or path must never emit terminal
+/// escapes (OSC 52 clipboard write, title, colours)
+/// into --check, the menu, hover, or feedback before
+/// trust. Unlike clean_pinned_text this keeps the
+/// readable remainder for error/report text.
+pub fn clean_display_text(value: &str) -> String {
+    value.chars().filter(|c| !c.is_control()).collect()
 }
 
 /// Short name for a pinned mod reference (refs #557): a
@@ -2503,14 +2624,78 @@ fn discover_mods_in(root: &Path, source: ModSourceKind) -> Vec<ModInfo> {
 /// (#192) from a mod.json into
 /// `info` (missing file = all defaults; broken JSON is
 /// reported on the entry, never silently treated as valid).
+/// Manifest size cap (refs #582 -R blocker): discovery
+/// parses untrusted project manifests before trust, so
+/// the read is bounded — an oversized mod.json refuses
+/// instead of loading unbounded bytes into memory.
+const MANIFEST_MAX_BYTES: u64 = 64 * 1024;
+
+/// Open a regular file without ever blocking on a FIFO
+/// (refs #582 -R blocker): discovery touches untrusted
+/// project paths before trust, and opening a FIFO (or a
+/// symlink to one) blocks until a writer appears — the
+/// size caps never get a chance to apply. Unix opens
+/// O_NONBLOCK then fstats; non-regular files refuse.
+/// Returns Ok(None) when the path does not exist.
+fn open_regular_file(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // O_NONBLOCK: Linux 0o4000, macOS/BSD 0x0004.
+        #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))]
+        opts.custom_flags(0x0004);
+        #[cfg(not(any(target_os = "macos", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")))]
+        opts.custom_flags(0o4000);
+    }
+    match opts.open(path) {
+        Ok(f) => {
+            if f.metadata().map(|m| m.is_file()).unwrap_or(false) {
+                Ok(Some(f))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn apply_manifest(info: &mut ModInfo, manifest: &Path) {
-    if let Ok(text) = std::fs::read_to_string(manifest) {
+    use std::io::Read as _;
+    // Non-regular manifest (FIFO, device, symlink to
+    // one) refuses without opening: no hang before trust.
+    if std::fs::metadata(manifest)
+        .map(|m| !m.is_file())
+        .unwrap_or(false)
+    {
+        info.manifest_error =
+            Some("mod.json is not a regular file; refused".into());
+        return;
+    }
+    let text = open_regular_file(manifest).and_then(|f| match f {
+        Some(f) => {
+            let mut buf = String::new();
+            f.take(MANIFEST_MAX_BYTES + 1).read_to_string(&mut buf)?;
+            Ok(buf)
+        }
+        None => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+    });
+    if let Ok(text) = text {
+        if text.len() as u64 > MANIFEST_MAX_BYTES {
+            info.manifest_error = Some(format!(
+                "mod.json over {} KiB; refused",
+                MANIFEST_MAX_BYTES / 1024
+            ));
+            return;
+        }
         match serde_json::from_str::<Value>(&text) {
             Ok(v) => {
-                info.place = v.get("place").and_then(|x| x.as_str()).map(str::to_string);
+                info.place = clean_pinned_text(v.get("place").and_then(|x| x.as_str()), 16);
                 info.size = v.get("size").and_then(|x| x.as_f64());
                 info.focusable = v.get("focusable").and_then(|x| x.as_bool()).unwrap_or(false);
-                info.title = v.get("title").and_then(|x| x.as_str()).map(str::to_string);
+                info.title = clean_pinned_text(v.get("title").and_then(|x| x.as_str()), 64);
                 // Pinned-button identity (refs #557).
                 info.icon = clean_pinned_text(v.get("icon").and_then(|x| x.as_str()), 4);
                 info.ascii = clean_pinned_text(v.get("ascii").and_then(|x| x.as_str()), 8);
@@ -2552,6 +2737,477 @@ pub fn manifest_for_entry(entry: &Path) -> ModInfo {
         apply_manifest(&mut info, &dir.join("mod.json"));
     }
     info
+}
+
+/// Trust store for project mods (refs #582): one JSON
+/// file in the rtui home, never in the repo. Entries are
+/// {dir, mod, hash, decision}; a decision binds the
+/// project directory + mod name + whole-directory content
+/// hash, so any file change asks again.
+pub fn project_trust_path(rtui_home: &Path) -> PathBuf {
+    rtui_home.join("project-mod-trust.json")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProjectTrustEntry {
+    dir: String,
+    name: String,
+    hash: String,
+    allowed: bool,
+}
+
+fn read_project_trust(rtui_home: &Path) -> Vec<ProjectTrustEntry> {
+    if rtui_home.as_os_str().is_empty() {
+        return Vec::new();
+    }
+    let Ok(text) = std::fs::read_to_string(project_trust_path(rtui_home)) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(rows) = value.get("entries").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|row| {
+            Some(ProjectTrustEntry {
+                dir: row.get("dir")?.as_str()?.to_string(),
+                name: row.get("mod")?.as_str()?.to_string(),
+                hash: row.get("hash")?.as_str()?.to_string(),
+                allowed: match row.get("decision")?.as_str()? {
+                    "allow" => true,
+                    "deny" => false,
+                    _ => return None,
+                },
+            })
+        })
+        .collect()
+}
+
+fn write_project_trust(
+    rtui_home: &Path,
+    entries: &[ProjectTrustEntry],
+) -> Result<PathBuf, String> {
+    if rtui_home.as_os_str().is_empty() {
+        return Err("no rtui home to store project-mod trust".into());
+    }
+    std::fs::create_dir_all(rtui_home)
+        .map_err(|e| format!("{}: {e}", rtui_home.display()))?;
+    let rows: Vec<Value> = entries
+        .iter()
+        .map(|e| {
+            serde_json::json!({
+                "dir": e.dir, "mod": e.name, "hash": e.hash,
+                "decision": if e.allowed { "allow" } else { "deny" },
+            })
+        })
+        .collect();
+    let text = serde_json::to_string_pretty(
+        &serde_json::json!({"version": 1, "entries": rows}),
+    )
+    .map_err(|e| e.to_string())?;
+    let path = project_trust_path(rtui_home);
+    // Write-then-rename: a crash mid-write never leaves a
+    // half-written trust file that reads as "no decisions"
+    // for one mod and garbage for the rest.
+    let tmp = rtui_home.join("project-mod-trust.json.tmp");
+    std::fs::write(&tmp, text + "\n")
+        .map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// Remember an allow/deny decision (refs #582), replacing
+/// any earlier decision for the same dir+mod.
+pub fn record_project_trust(
+    rtui_home: &Path,
+    project_dir: &Path,
+    name: &str,
+    hash: &str,
+    allowed: bool,
+) -> Result<PathBuf, String> {
+    let dir = project_dir.display().to_string();
+    let mut entries = read_project_trust(rtui_home);
+    entries.retain(|e| !(e.dir == dir && e.name == name));
+    entries.push(ProjectTrustEntry {
+        dir,
+        name: name.to_string(),
+        hash: hash.to_string(),
+        allowed,
+    });
+    entries.sort_by(|a, b| (&a.dir, &a.name).cmp(&(&b.dir, &b.name)));
+    write_project_trust(rtui_home, &entries)
+}
+
+/// Forget every decision for one dir+mod (refs #582
+/// revoke / re-ask path): the next open prompts again.
+/// Returns true when a decision was actually removed.
+pub fn revoke_project_trust(
+    rtui_home: &Path,
+    project_dir: &Path,
+    name: &str,
+) -> Result<bool, String> {
+    let dir = project_dir.display().to_string();
+    let mut entries = read_project_trust(rtui_home);
+    let before = entries.len();
+    entries.retain(|e| !(e.dir == dir && e.name == name));
+    if entries.len() == before {
+        return Ok(false);
+    }
+    write_project_trust(rtui_home, &entries)?;
+    Ok(true)
+}
+
+/// Caps for hashing a project mod directory (refs #582):
+/// discovery runs on cwd change, so an unbounded tree
+/// must refuse honestly instead of stalling the TUI.
+const PROJECT_MOD_MAX_FILES: usize = 256;
+const PROJECT_MOD_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const PROJECT_MOD_MAX_DEPTH: usize = 8;
+
+/// SHA-256 of a whole project mod directory: every file
+/// recursively (relative path + length + bytes, sorted),
+/// so editing a helper re-prompts, not just `mod.js`.
+/// A symlink whose target escapes the project directory
+/// is refused; a symlink staying inside hashes its
+/// target content under the link's relative path.
+fn hash_project_mod_dir(
+    dir: &Path,
+    project_dir: &Path,
+) -> Result<String, String> {
+    use sha2::Digest as _;
+    let mut hasher = sha2::Sha256::new();
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    let mut visited: std::collections::HashSet<PathBuf> =
+        std::collections::HashSet::new();
+    // Stack of (path to walk, relative prefix, depth).
+    let mut stack: Vec<(PathBuf, PathBuf, usize)> =
+        vec![(dir.to_path_buf(), PathBuf::new(), 0)];
+    while let Some((path, rel, depth)) = stack.pop() {
+        if depth > PROJECT_MOD_MAX_DEPTH {
+            return Err(format!(
+                "project mod tree deeper than {PROJECT_MOD_MAX_DEPTH} levels; refused"
+            ));
+        }
+        let canon = std::fs::canonicalize(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if !canon.starts_with(project_dir) {
+            return Err(format!(
+                "symlink {} escapes the project directory; refused",
+                clean_display_text(&path.display().to_string())
+            ));
+        }
+        if !visited.insert(canon.clone()) {
+            continue; // symlink cycle inside the project
+        }
+        let mut children: Vec<PathBuf> = std::fs::read_dir(&path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        children.sort();
+        // Push reversed so the walk hashes in sorted order.
+        for child in children.into_iter().rev() {
+            let name = child.file_name().unwrap_or_default().to_os_string();
+            let child_rel = rel.join(&name);
+            let meta = std::fs::symlink_metadata(&child)
+                .map_err(|e| format!("{}: {e}", child.display()))?;
+            let file_type = meta.file_type();
+            if file_type.is_dir()
+                || (file_type.is_symlink()
+                    && std::fs::metadata(&child)
+                        .map(|m| m.is_dir())
+                        .unwrap_or(false))
+            {
+                stack.push((child, child_rel, depth + 1));
+                continue;
+            }
+            if !file_type.is_file() && !file_type.is_symlink() {
+                return Err(format!(
+                    "{} is not a regular file; refused",
+                    clean_display_text(&child.display().to_string())
+                ));
+            }
+            let canon = std::fs::canonicalize(&child)
+                .map_err(|e| format!("{}: {e}", child.display()))?;
+            if !canon.starts_with(project_dir) {
+                return Err(format!(
+                    "symlink {} escapes the project directory; refused",
+                    clean_display_text(&child.display().to_string())
+                ));
+            }
+            // Cap before reading (refs #582 -R blocker):
+            // metadata size is checked first, then the
+            // file is streamed in chunks with the cap
+            // enforced while reading, so a multi-GiB
+            // blob in an untrusted repo refuses without
+            // ever loading it into memory.
+            files += 1;
+            let declared = std::fs::metadata(&child)
+                .map(|m| m.len())
+                .unwrap_or(0);
+            if files > PROJECT_MOD_MAX_FILES
+                || bytes.saturating_add(declared) > PROJECT_MOD_MAX_BYTES
+            {
+                return Err(format!(
+                    "project mod tree over {PROJECT_MOD_MAX_FILES} files / {} MiB; refused",
+                    PROJECT_MOD_MAX_BYTES / (1024 * 1024)
+                ));
+            }
+            hasher.update(child_rel.display().to_string().as_bytes());
+            hasher.update([0u8]);
+            hasher.update(declared.to_le_bytes());
+            // Symlink-to-FIFO helper: metadata follows the
+            // link, non-regular refuses before any open.
+            if !std::fs::metadata(&child)
+                .map(|m| m.is_file())
+                .unwrap_or(false)
+            {
+                return Err(format!(
+                    "{} is not a regular file; refused",
+                    clean_display_text(&child.display().to_string())
+                ));
+            }
+            let mut file = open_regular_file(&child)
+                .map_err(|e| {
+                    format!("{}: {e}", clean_display_text(&child.display().to_string()))
+                })?
+                .ok_or_else(|| {
+                    format!(
+                        "{} is not a regular file; refused",
+                        clean_display_text(&child.display().to_string())
+                    )
+                })?;
+            let mut chunk = [0u8; 64 * 1024];
+            loop {
+                use std::io::Read as _;
+                let n = file.read(&mut chunk).map_err(|e| {
+                    format!("{}: {e}", clean_display_text(&child.display().to_string()))
+                })?;
+                if n == 0 {
+                    break;
+                }
+                bytes += n as u64;
+                if bytes > PROJECT_MOD_MAX_BYTES {
+                    return Err(format!(
+                        "project mod tree over {PROJECT_MOD_MAX_FILES} files / {} MiB; refused",
+                        PROJECT_MOD_MAX_BYTES / (1024 * 1024)
+                    ));
+                }
+                hasher.update(&chunk[..n]);
+            }
+            hasher.update([0u8]);
+        }
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// Discover project mods for a pane cwd (refs #582):
+/// walk up from `cwd`, nearest ancestor `.herdr-mods/`
+/// wins, subdirectories inherit. The walk stops at
+/// `$HOME`: `~/.herdr-mods` badges only the home dir
+/// itself, never every directory under it (a global mod
+/// belongs in the rtui home, installed). Manifests are
+/// parsed as data only; nothing here runs mod code.
+/// `known_names` are bundled/installed/pinned names for
+/// the `(project)` collision label.
+pub fn discover_project_mods(
+    cwd: &Path,
+    rtui_home: &Path,
+    known_names: &[String],
+) -> ProjectDiscovery {
+    let mut out = ProjectDiscovery::default();
+    if !cwd.is_absolute()
+        || cwd.to_string_lossy().chars().any(char::is_control)
+    {
+        return out;
+    }
+    let cwd_canon = std::fs::canonicalize(cwd)
+        .map(|p| normalize_abs_path(&p))
+        .unwrap_or_else(|_| normalize_abs_path(cwd));
+    let home = std::fs::canonicalize(user_home())
+        .map(|p| normalize_abs_path(&p))
+        .ok();
+    let trust = read_project_trust(rtui_home);
+    let mut ancestor: Option<&Path> = Some(&cwd_canon);
+    while let Some(dir) = ancestor {
+        if let Some(home) = &home {
+            if dir == home && cwd_canon != *home {
+                break;
+            }
+        }
+        let candidate = dir.join(".herdr-mods");
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(meta) => {
+                // Nearest .herdr-mods wins from here, even
+                // when it turns out empty or refused.
+                out.project_dir = Some(dir.to_path_buf());
+                if meta.file_type().is_symlink() {
+                    match std::fs::canonicalize(&candidate) {
+                        Ok(target) if target.starts_with(dir) => {}
+                        _ => {
+                            out.error = Some(format!(
+                                "symlink {} escapes the project directory; refused",
+                                clean_display_text(&candidate.display().to_string())
+                            ));
+                            return out;
+                        }
+                    }
+                }
+                if !candidate.is_dir() {
+                    out.error = Some(format!(
+                        "{} is not a directory; ignored",
+                        clean_display_text(&candidate.display().to_string())
+                    ));
+                    return out;
+                }
+                let mut children: Vec<PathBuf> =
+                    std::fs::read_dir(&candidate)
+                        .map(|entries| {
+                            entries.flatten().map(|e| e.path()).collect()
+                        })
+                        .unwrap_or_default();
+                children.sort();
+                for child in children {
+                    let name = child
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    if name.starts_with('.') || !child.is_dir() {
+                        continue;
+                    }
+                    // Control characters in a mod directory
+                    // name (refs #582 -R blocker): the raw
+                    // name must never reach the terminal.
+                    // List it refused under a sanitized
+                    // name; no manifest parse, no hash, no
+                    // entry, code never runs.
+                    if name.chars().any(char::is_control) {
+                        let clean: String = clean_display_text(&name)
+                            .trim()
+                            .chars()
+                            .take(32)
+                            .collect();
+                        let clean = if clean.is_empty() {
+                            "unnamed".to_string()
+                        } else {
+                            clean
+                        };
+                        out.mods.push(ProjectMod {
+                            collision: false,
+                            icon: None,
+                            ascii: None,
+                            label: None,
+                            name: clean.clone(),
+                            project_dir: dir.to_path_buf(),
+                            dir: child.clone(),
+                            entry: None,
+                            trust: ProjectTrust::Untrusted,
+                            changed: false,
+                            hash: None,
+                            error: Some(
+                                "mod name contains control characters; refused"
+                                    .into(),
+                            ),
+                            info: ModInfo {
+                                name: clean,
+                                source: ModSourceKind::Project,
+                                dir: child,
+                                ..Default::default()
+                            },
+                        });
+                        continue;
+                    }
+                    let mut info = ModInfo {
+                        name: name.clone(),
+                        source: ModSourceKind::Project,
+                        dir: child.clone(),
+                        ..Default::default()
+                    };
+                    apply_manifest(&mut info, &child.join("mod.json"));
+                    let entry = mod_entry(&child);
+                    info.main = entry.clone();
+                    let mut error = info.manifest_error.clone();
+                    if entry.is_none() && error.is_none() {
+                        error = Some(
+                            "no mod.js/main.js entry; refused".into(),
+                        );
+                    }
+                    let hash = if error.is_none() {
+                        match hash_project_mod_dir(&child, dir) {
+                            Ok(hash) => Some(hash),
+                            Err(e) => {
+                                error = Some(e);
+                                None
+                            }
+                        }
+                    } else {
+                        // Still hash a manifest-broken mod so
+                        // --check can name its trust state;
+                        // the open stays refused either way.
+                        hash_project_mod_dir(&child, dir).ok()
+                    };
+                    let dir_key = dir.display().to_string();
+                    let decided = trust
+                        .iter()
+                        .find(|e| e.dir == dir_key && e.name == name);
+                    let (trust_state, changed) = match (decided, &hash) {
+                        (Some(e), Some(hash)) if &e.hash == hash => (
+                            if e.allowed {
+                                ProjectTrust::Allowed
+                            } else {
+                                ProjectTrust::Denied
+                            },
+                            false,
+                        ),
+                        (Some(_), _) => (ProjectTrust::Untrusted, true),
+                        (None, _) => (ProjectTrust::Untrusted, false),
+                    };
+                    out.mods.push(ProjectMod {
+                        collision: known_names
+                            .iter()
+                            .any(|known| mod_name_is(known, &name)),
+                        icon: info.icon.clone(),
+                        ascii: info.ascii.clone(),
+                        label: info
+                            .label
+                            .clone()
+                            .or_else(|| info.title.clone()),
+                        name,
+                        project_dir: dir.to_path_buf(),
+                        dir: child,
+                        entry,
+                        trust: trust_state,
+                        changed,
+                        hash,
+                        error,
+                        info,
+                    });
+                }
+                // First by name wins the badge: deterministic,
+                // never reorders under the user.
+                out.mods.sort_by(|a, b| a.name.cmp(&b.name));
+                return out;
+            }
+            Err(_) => {
+                if let Some(home) = &home {
+                    if dir == home {
+                        break;
+                    }
+                }
+                ancestor = dir.parent();
+            }
+        }
+    }
+    out
 }
 
 /// Every mod the picker / `--list-mods` can offer (#175):
@@ -3923,6 +4579,17 @@ impl Config {
                 None => self.report.errors.push("dir_mods must be an array; ignored".into()),
             }
         }
+        // Project mods (refs #582): boolean opt-out only;
+        // anything else is reported, discovery stays on
+        // (badge-only + trust prompt is the safe default).
+        if let Some(v) = settings.get("project_mods") {
+            match v.as_bool() {
+                Some(on) => self.project_mods = on,
+                None => self.report.errors.push(
+                    "project_mods must be a boolean; ignored".into(),
+                ),
+            }
+        }
         // Persisted tabs/layouts (refs #497 slice 3).
         if let Some(v) = settings.get("layout_tabs") {
             match v.as_array() {
@@ -4969,6 +5636,74 @@ impl Config {
         hits
     }
 
+    /// Project mods for one pane cwd (refs #582): empty
+    /// when `"project_mods": false`. Callers cache by cwd
+    /// (stat/hash on cwd change only, never per frame).
+    pub fn project_mods_for(&self, cwd: &str) -> ProjectDiscovery {
+        if !self.project_mods {
+            return ProjectDiscovery::default();
+        }
+        let mut known: Vec<String> =
+            self.mods.iter().map(|m| m.name.clone()).collect();
+        known.extend(self.pinned_mods.iter().map(|p| p.name.clone()));
+        discover_project_mods(Path::new(cwd), &self.rtui_home, &known)
+    }
+
+    /// `--check` project-mod section (refs #582): what
+    /// discovery finds from `cwd` (the directory --check
+    /// runs in) and each mod's trust state. Data only —
+    /// no project mod code runs in --check.
+    pub fn project_mods_report(&self, cwd: &Path) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        if !self.project_mods {
+            let _ = writeln!(
+                out,
+                "project mods: disabled (\"project_mods\": false); .herdr-mods/ discovery off"
+            );
+            return out;
+        }
+        let found = self.project_mods_for(&cwd.display().to_string());
+        match &found.project_dir {
+            None => {
+                let _ = writeln!(
+                    out,
+                    "project mods: none discovered from {} (walk up for .herdr-mods/, stops at $HOME)",
+                    clean_display_text(&cwd.display().to_string())
+                );
+            }
+            Some(project) => {
+                let _ = writeln!(
+                    out,
+                    "project mods: {} (.herdr-mods/ in {})",
+                    found.mods.len(),
+                    clean_display_text(&project.display().to_string())
+                );
+                if let Some(error) = &found.error {
+                    let _ = writeln!(out, "  error: {}", clean_display_text(error));
+                }
+                for m in &found.mods {
+                    let _ = writeln!(
+                        out,
+                        "  {} trust={}{} entry={}{}",
+                        m.display_label(),
+                        m.trust.label(),
+                        if m.changed { " (changed since decision)" } else { "" },
+                        m.entry
+                            .as_ref()
+                            .map(|p| clean_display_text(&p.display().to_string()))
+                            .unwrap_or_else(|| "-".into()),
+                        m.error
+                            .as_ref()
+                            .map(|e| format!(" error: {}", clean_display_text(e)))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+        }
+        out
+    }
+
     /// Persist pinned dock state (refs #557) into settings
     /// `pinned_mod_state`, preserving every other key.
     pub fn persist_pinned_mod_state(
@@ -5114,11 +5849,16 @@ impl Config {
                     if essential.is_some() { ", essential" } else { "" },
                     if remapped { ", remapped in settings" } else { "" }
                 )
+            } else if *spec == "prefix+d" && self.dir_mods.is_empty() && self.project_mods && self.hotkeys_enabled {
+                // Refs #582: claimed only while a dir/project
+                // badge matches the focused pane; with no
+                // badge the chord stays free for mod hotkeys.
+                format!("{spec} -> dir_mod (core, only while a dir/project badge matches the focused pane; otherwise mod hotkeys may use it)")
             } else if *spec == "prefix+d" && self.dir_mods.is_empty() {
                 // Refs #576: claimed only with dir_mods
                 // configured; otherwise a mod hotkey may
                 // use it — never report it disabled.
-                format!("{spec} -> unclaimed (no dir_mods configured; mod hotkeys may use it)")
+                format!("{spec} -> unclaimed (no dir_mods configured, project_mods off; mod hotkeys may use it)")
             } else if !self.hotkeys_enabled {
                 format!("{spec} -> disabled (hotkeys: false; optional core key)")
             } else {
@@ -5308,6 +6048,11 @@ impl Config {
                     .join(", ")
             );
         }
+        let _ = writeln!(
+            out,
+            "config: project_mods {} (.herdr-mods/ discovery, trust prompt before first run; \"project_mods\": false disables)",
+            if self.project_mods { "on" } else { "off" }
+        );
         if !self.report.applied.is_empty() {
             let _ = writeln!(out, "config applied: {}", self.report.applied.join(", "));
         }
@@ -5552,9 +6297,311 @@ mod tests {
         // honestly unclaimed without.
         let table = cfg.effective_key_table(&BTreeMap::new(), &[]);
         assert!(table.contains("prefix+d -> dir_mod"), "{table}");
+        // Refs #582: project mods on by default, so the
+        // table names the conditional claim; off + no
+        // dir_mods is honestly unclaimed.
         let plain = Config::default();
         let table = plain.effective_key_table(&BTreeMap::new(), &[]);
+        assert!(
+            table.contains("prefix+d -> dir_mod (core, only while"),
+            "{table}"
+        );
+        let mut off = Config::default();
+        off.project_mods = false;
+        let table = off.effective_key_table(&BTreeMap::new(), &[]);
         assert!(table.contains("prefix+d -> unclaimed"), "{table}");
+    }
+
+    #[test]
+    fn project_mods_discovery_trust_and_refusals_582() {
+        // Refs #582: walk-up nearest wins, subdir inherits,
+        // manifest data only, trust allow/deny/change/revoke,
+        // collision label, symlink escape + bad manifest
+        // refused, "project_mods": false disables.
+        let base = tmp("project582");
+        let rtui = base.join("rtui");
+        let app = base.join("work/app");
+        write(
+            &app.join(".herdr-mods/wave/mod.json"),
+            r#"{"place":"right","icon":"W","ascii":"wav","label":"Wave"}"#,
+        );
+        write(
+            &app.join(".herdr-mods/wave/mod.js"),
+            "export default v_flex([])",
+        );
+        write(
+            &app.join(".herdr-mods/wave/helper.js"),
+            "export const x = 1;",
+        );
+        write(
+            &app.join(".herdr-mods/alpha/mod.json"),
+            r#"{"place":"right"}"#,
+        );
+        write(
+            &app.join(".herdr-mods/alpha/mod.js"),
+            "export default v_flex([])",
+        );
+        // Nested project: nearest .herdr-mods wins.
+        write(
+            &app.join("sub/.herdr-mods/inner/mod.js"),
+            "export default v_flex([])",
+        );
+        let known = vec!["wave".to_string()];
+        let found = discover_project_mods(
+            &app.join("src/deep"),
+            &rtui,
+            &known,
+        );
+        let project = found.project_dir.clone().unwrap();
+        assert_eq!(project, std::fs::canonicalize(&app).unwrap());
+        let names: Vec<&str> =
+            found.mods.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["alpha", "wave"], "first by name wins");
+        let wave = &found.mods[1];
+        assert_eq!(wave.display_label(), "Wave (project)");
+        assert_eq!(wave.identity(), "wave (project)");
+        assert_eq!(wave.glyph(IconSet::Ascii), "wav");
+        assert_eq!(wave.trust, ProjectTrust::Untrusted);
+        assert!(wave.hash.is_some() && wave.error.is_none());
+        let nested =
+            discover_project_mods(&app.join("sub/x"), &rtui, &known);
+        assert_eq!(nested.mods.len(), 1);
+        assert_eq!(nested.mods[0].name, "inner");
+        // Allow remembers dir+hash; helper edit re-prompts.
+        let hash = wave.hash.clone().unwrap();
+        record_project_trust(&rtui, &project, "wave", &hash, true).unwrap();
+        let found = discover_project_mods(&app, &rtui, &known);
+        assert_eq!(found.mods[1].trust, ProjectTrust::Allowed);
+        write(
+            &app.join(".herdr-mods/wave/helper.js"),
+            "export const x = 2;",
+        );
+        let found = discover_project_mods(&app, &rtui, &known);
+        assert_eq!(found.mods[1].trust, ProjectTrust::Untrusted);
+        assert!(found.mods[1].changed);
+        // Deny remembered; revoke re-asks.
+        let hash = found.mods[1].hash.clone().unwrap();
+        record_project_trust(&rtui, &project, "wave", &hash, false).unwrap();
+        let found = discover_project_mods(&app, &rtui, &known);
+        assert_eq!(found.mods[1].trust, ProjectTrust::Denied);
+        assert!(revoke_project_trust(&rtui, &project, "wave").unwrap());
+        assert!(!revoke_project_trust(&rtui, &project, "wave").unwrap());
+        let found = discover_project_mods(&app, &rtui, &known);
+        assert_eq!(found.mods[1].trust, ProjectTrust::Untrusted);
+        assert!(!found.mods[1].changed);
+        // Bad manifest + symlink escape: refused, named.
+        write(&app.join(".herdr-mods/broken/mod.json"), "{nope");
+        write(
+            &app.join(".herdr-mods/broken/mod.js"),
+            "export default v_flex([])",
+        );
+        #[cfg(unix)]
+        {
+            let outside = base.join("outside.js");
+            write(&outside, "export default v_flex([])");
+            std::fs::create_dir_all(app.join(".herdr-mods/escape"))
+                .unwrap();
+            std::os::unix::fs::symlink(
+                &outside,
+                app.join(".herdr-mods/escape/mod.js"),
+            )
+            .unwrap();
+        }
+        let found = discover_project_mods(&app, &rtui, &known);
+        let broken =
+            found.mods.iter().find(|m| m.name == "broken").unwrap();
+        assert!(
+            broken.error.as_deref().unwrap_or("").contains("mod.json"),
+            "{:?}",
+            broken.error
+        );
+        #[cfg(unix)]
+        {
+            let escape =
+                found.mods.iter().find(|m| m.name == "escape").unwrap();
+            assert!(
+                escape
+                    .error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("escapes the project"),
+                "{:?}",
+                escape.error
+            );
+        }
+        // -R blockers: escape injection + size caps.
+        // Title fallback must not carry raw OSC 52.
+        write(
+            &app.join(".herdr-mods/pwn/mod.json"),
+            "{\"icon\":\"P\",\"title\":\"\\u001b]52;c;SGVsbG8=\\u0007PWNED\"}",
+        );
+        write(
+            &app.join(".herdr-mods/pwn/mod.js"),
+            "export default v_flex([])",
+        );
+        // Oversized sparse blob: refused by metadata cap.
+        write(
+            &app.join(".herdr-mods/big/mod.js"),
+            "export default v_flex([])",
+        );
+        {
+            let blob = app.join(".herdr-mods/big/blob.bin");
+            let f = std::fs::File::create(&blob).unwrap();
+            f.set_len(256 * 1024 * 1024).unwrap();
+        }
+        // Oversized manifest: refused by bounded read.
+        write(
+            &app.join(".herdr-mods/fat/mod.json"),
+            &format!("{{\"label\":\"{}\"}}", "x".repeat(128 * 1024)),
+        );
+        write(
+            &app.join(".herdr-mods/fat/mod.js"),
+            "export default v_flex([])",
+        );
+        #[cfg(unix)]
+        {
+            // ESC in the mod directory name itself.
+            let evil = app.join(".herdr-mods/\u{1b}]52;c;SGVsbG8=\u{7}evil");
+            write(&evil.join("mod.js"), "export default v_flex([])");
+        }
+        let found = discover_project_mods(&app, &rtui, &known);
+        let pwn = found.mods.iter().find(|m| m.name == "pwn").unwrap();
+        assert!(
+            !pwn.display_label().chars().any(char::is_control),
+            "title fallback leaked controls: {:?}",
+            pwn.display_label()
+        );
+        assert_eq!(pwn.display_label(), "pwn");
+        let big = found.mods.iter().find(|m| m.name == "big").unwrap();
+        assert!(
+            big.error.as_deref().unwrap_or("").contains("refused"),
+            "{:?}",
+            big.error
+        );
+        assert!(big.hash.is_none());
+        let fat = found.mods.iter().find(|m| m.name == "fat").unwrap();
+        assert!(
+            fat.error.as_deref().unwrap_or("").contains("mod.json over"),
+            "{:?}",
+            fat.error
+        );
+        #[cfg(unix)]
+        {
+            let evil = found
+                .mods
+                .iter()
+                .find(|m| m.name.ends_with("evil"))
+                .unwrap();
+            assert!(
+                !evil.name.chars().any(char::is_control),
+                "dir name leaked controls: {:?}",
+                evil.name
+            );
+            assert!(
+                evil.error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("control characters"),
+                "{:?}",
+                evil.error
+            );
+            assert!(evil.entry.is_none() && evil.hash.is_none());
+        }
+        // --check report carries no raw escapes at all.
+        let cfg = Config::load(&Overrides {
+            app_home: Some(base.join("app-home")),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        });
+        let report = cfg.project_mods_report(&app);
+        assert!(
+            !report.chars().any(|c| c.is_control() && c != '\n'),
+            "report leaked controls"
+        );
+        #[cfg(unix)]
+        {
+            // FIFO manifest + symlink-to-FIFO manifest +
+            // symlink-to-FIFO helper: discovery must
+            // refuse, never hang before trust (-R).
+            let fifo = app.join("fifo-target");
+            assert!(std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success());
+            let piped = app.join(".herdr-mods/piped");
+            std::fs::create_dir_all(&piped).unwrap();
+            assert!(std::process::Command::new("mkfifo")
+                .arg(piped.join("mod.json"))
+                .status()
+                .unwrap()
+                .success());
+            write(&piped.join("mod.js"), "export default v_flex([])");
+            let linked = app.join(".herdr-mods/linked");
+            std::fs::create_dir_all(&linked).unwrap();
+            std::os::unix::fs::symlink(&fifo, linked.join("mod.json"))
+                .unwrap();
+            write(&linked.join("mod.js"), "export default v_flex([])");
+            let helper = app.join(".herdr-mods/helperfifo");
+            std::fs::create_dir_all(&helper).unwrap();
+            write(&helper.join("mod.js"), "export default v_flex([])");
+            std::os::unix::fs::symlink(&fifo, helper.join("pipe.js"))
+                .unwrap();
+            let found = discover_project_mods(&app, &rtui, &known);
+            for name in ["piped", "linked"] {
+                let m = found.mods.iter().find(|m| m.name == name).unwrap();
+                assert!(
+                    m.error
+                        .as_deref()
+                        .unwrap_or("")
+                        .contains("not a regular file"),
+                    "{name}: {:?}",
+                    m.error
+                );
+            }
+            let m = found
+                .mods
+                .iter()
+                .find(|m| m.name == "helperfifo")
+                .unwrap();
+            assert!(
+                m.error
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("not a regular file"),
+                "helperfifo: {:?}",
+                m.error
+            );
+            assert!(m.hash.is_none());
+        }
+        // Settings opt-out + --check report.
+        write(
+            &rtui.join("settings.json"),
+            r#"{"project_mods":false}"#,
+        );
+        let cfg = Config::load(&Overrides {
+            app_home: Some(base.join("app-home")),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        });
+        assert!(!cfg.project_mods);
+        assert!(cfg.project_mods_for(&app.display().to_string()).mods.is_empty());
+        assert!(cfg.project_mods_report(&app).contains("disabled"));
+        write(&rtui.join("settings.json"), r#"{"project_mods":"no"}"#);
+        let cfg = Config::load(&Overrides {
+            app_home: Some(base.join("app-home")),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        });
+        assert!(cfg.project_mods);
+        assert!(cfg
+            .report
+            .errors
+            .iter()
+            .any(|e| e.contains("project_mods must be a boolean")));
+        let report = cfg.project_mods_report(&app.join("src"));
+        assert!(report.contains("project mods:"), "{report}");
+        assert!(report.contains("trust=untrusted"), "{report}");
     }
 
     #[test]

@@ -474,7 +474,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (Pane) | The program's own editing keys when attached; draft-line editing in demo/fallback |
 | `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix; rows are dynamic — binding overrides, settings remap/disable, and `hotkeys: false` replace the default claim instead of contradicting it. Built in, works with no mod open; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
 | `Ctrl+B m` (`prefix+m`) / click docked mod title | With pinned mods configured, `prefix+m` toggles the first pinned dock and the picker lives in the `≡` menu (refs #557, see pinned mods below); otherwise mod picker (#175/#195): modal overlay listing a `(none — close mod)` row first, then bundled (mods next to the binary) + installed (rtui home) mods grouped, current marked `●`; type to filter, `j`/`k` (filter empty) or arrows move, `Enter`/click opens the mod without restart: overlay-declaring mods (`overlay:{...}`, e.g. braille-clock — renamed from example-clock, old name still works as an alias in picker search, `--mod`, and settings) float as overlays (#192), other mods dock by manifest `place`/`size` (right split at `size` columns by default; `bottom`/`left`/`top` dock on that side, `main` replaces the main area for layout presets, `none` shows no pane). Choosing None or re-selecting the current dock mod closes the dock and restores the full-width terminal; open overlay windows stay. Opening a non-focusable mod does not steal typing; a focusable mod takes Focus=Mod. `prefix+h`/`l` moves terminal ↔ right dock. `Esc` cancels, `Shift+S` saves highlighted mod as settings default (on None: clears the saved default). Opening is session-only otherwise; load failure keeps the old mod and shows the error. Never lists cwd mods (#120) or herdr-app home mods (#132 import-only); installed shadows bundled by name |
-| `Ctrl+B d` (`prefix+d`) / click dir badge | Open the dir mod for the focused pane's directory (refs #576, only when settings `dir_mods` are configured; otherwise the key is unclaimed and mod hotkeys may use it). Badge shows when the focused local pane is in a configured dir/subdir, longest match wins, others in the `≡` menu; badge only, never auto-open. Bind `dir_mod` in keys.json to move it |
+| `Ctrl+B d` (`prefix+d`) / click dir/project badge | Open the dir/project mod for the focused pane's directory (refs #576/#582). Claimed only while a badge matches (or settings `dir_mods` are configured); with no badge the key is unclaimed and mod hotkeys may use it. Settings match: longest dir wins. Project match: nearest `.herdr-mods/` wins, first mod by name badges, others in the `≡` menu; first open asks trust. Badge only, never auto-open. Bind `dir_mod` in keys.json to move it |
 | `Ctrl+B L` (`prefix+shift+l`) | Switch layout (#194/#195): cycles the six bundled presets + rtui-home `layouts/*.json` (`main` first, then alphabetical, wrapping; rtui-home shadows a preset of the same name), applying the root theme/colors and switching to the referenced mod docked by its manifest `place`/`size` without restart — layout presets are `place: main` and fill the main area, a layout referencing a `place: right` mod opens its right dock, and a layout with no referenced mod is look-only (the current dock is left as-is). Session-only — settings.json is never rewritten, restart/reload returns to the settings layout/mod. Load failure (broken layout JSON, missing/broken mod) keeps the old layout/mod/dock/palette and reports in the status bar. `prefix+l` stays spatial focus-right (#163); plain Ctrl+L stays with the program. Upstream parity: `layout.switch` in your keys.json (e.g. upstream's `ctrl-shift-l`) does the same, `layout.switch:<name>` / `{command:"layout.switch",args:{name:"board"}}` switches to a named layout; hr ships no chord defaults. Never reads cwd layouts or the herdr-app home (#120/#132) |
 | `Ctrl+B b` (`prefix+b`) | Hide/show the left machine/space/pane sidebar; the terminal pane takes the full width. Built in, keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
 | `Esc` (Mod) | Back to the sidebar; Esc never quits — in the sidebar it clears machine focus / active space; in TYPE Smart Esc: shell prompt Esc=COMMAND, vim/less/unknown Esc to program (pill shows rule; tcsh vi-mode/ssh/agent can fool detection), `prefix+Esc` always backs out |
@@ -577,6 +577,7 @@ for both, and herdr-app ignores keys it does not know.
 | `mod_sizes` (rtui extension) | Per-mod dock size in cells, e.g. `{"braille-clock": 36}`: written by `{`/`}`/drag resize, wins over that mod's manifest `size` only. Manifest `size` over 100 is read as upstream pixels (~10px per cell) |
 | `pinned_mods` (rtui extension) | Pinned mod buttons (refs #557): array of mod names/paths or `{mod, icon, ascii, label, show}`; cap 4 shown, overflow named in the `≡` menu; `--pinned-mod` adds more. See pinned mods below |
 | `dir_mods` (rtui extension) | Dir mods (refs #576): array of `{dir, mod}`, e.g. `[{"dir":"~/work/app","mod":"files"}]`. When the focused local pane's root cwd is `dir` or a subdir, one badge shows in the status bar (longest dir wins, other matches named in the `≡` menu); click or `prefix+d` opens the mod. Badge only — never auto-opens, no mod code runs until you open it. `dir` must be absolute or `~/...` (relative refused, reported in `--check`); local machine only; a missing mod badges with `!` and `--check` reports it. See dir mods below |
+| `project_mods` (rtui extension) | Project mods (refs #582), `true` (default) / `false`: discover `<project>/.herdr-mods/<name>/mod.json` + `mod.js` by walking up from the focused local pane's cwd (nearest `.herdr-mods/` wins, subdirs inherit, walk stops at `$HOME`). Badge only — no mod code runs on cd/badge/hover/`--check`; first open asks trust (mods are not sandboxed), allow remembers project dir + whole-directory content hash in the rtui home, any file change asks again, deny is remembered and quiet, revoke in the `≡` menu. Settings `dir_mods` wins the badge; name collisions label `(project)`; symlink escapes and malformed manifests are refused with a warning badge. `false` disables discovery entirely. See project mods below |
 | `main_split` (legacy, ignored) | Pre-#195 top-strip percent. `0` matches the new no-mod default; any saved value is reported ignored in `--check` and never reinterpreted as a dock size — remove it; dock sizes live in `mod_sizes` |
 | `border_style` (rtui extension) | Pane border lines, Zellij-style: `rounded` (default, `╭─╮│╰─╯`), `plain`, `heavy`, `double`, or `none`; CLI `--border-style` wins; invalid values are reported in `--check` and fall back to `rounded`. Title sits in the top border; focused pane is accent+bold, unfocused dim. Colors: `colors.border` / `colors.border_focus` (rtui extension token; focus defaults to `accent`) |
 | `icons` (rtui extension) | Chrome status symbols: `unicode` (default, `● ○ ! ✓ × ?`, agent pane `◆` in sidebar/stack title list) or `ascii` (`* o ! + x ?`, agent pane `@`) for fonts without the shapes; CLI `--icons` wins; invalid values are reported in `--check` and fall back to `unicode`. Colors are semantic (green live/working/done, amber blocked, red error, dim idle/demo/unknown), shape always differs, never color alone, and the status word joins icon+color where there is room (sidebar rows only for working/blocked — live/idle/done/error/unknown are icon+color only there; pane title and wide status bar keep the word) |
@@ -1412,6 +1413,77 @@ Host modules:
   never matches local dirs. At 60/80/100 columns status
   segments shrink first; too narrow for the badge, the
   menu row and `prefix+d` still open it.
+  Project mods (refs #582): the mod lives in the project
+  itself, like `AGENTS.md` — no global install, no
+  settings entry:
+
+  ```text
+  ~/work/app/
+    AGENTS.md
+    .herdr-mods/
+      waveform/   mod.json + mod.js
+      trace/      mod.json + mod.js
+  ```
+
+  Discovery walks up from the focused local pane's root
+  cwd; the nearest ancestor `.herdr-mods/` wins and
+  subdirectories inherit. The walk stops at `$HOME`:
+  `~/.herdr-mods` badges only the home directory itself,
+  never every directory under it (a global mod belongs
+  installed in the rtui home). Each `<name>/` with
+  `mod.json` + `mod.js` (`main.js` also accepted, same
+  package format as installed mods) is one project mod.
+  One badge shows — first by name, deterministic, never
+  reordering — with the other project mods named as
+  `≡` menu rows; hover names the mod, project dir, and
+  trust state. Badge only: nothing auto-opens, and **no
+  mod code runs on cd, badge, hover, or `--check`** —
+  the manifest is parsed as data only (icon/label
+  strings are length-capped and control chars stripped
+  before they reach the terminal). Discovery stats and
+  hashes on cwd/focus change only, cached, so idle CPU
+  is unchanged; a `.herdr-mods/` created while sitting
+  in the dir appears on the next cd/focus change or
+  config reload (`prefix+Shift+r`).
+  **Trust:** mods are not sandboxed (`exec` can run
+  arbitrary commands), so the first open asks
+  "Run project mod `waveform` from ~/work/app? Mods are
+  not sandboxed." (`y` allow, `n`/`Esc`/`Enter`/`q` deny —
+  deny is the safe default; the buttons are clickable
+  too). Untrusted badges carry a lock marker (`🔒`,
+  ascii `L`). Allow remembers the **project directory +
+  hash of the whole mod directory** (every file,
+  recursively — editing a helper re-prompts, not just
+  `mod.js`) in `project-mod-trust.json` in the rtui
+  home, never in the repo; unchanged code opens without
+  asking, across restarts. Deny is remembered too: the
+  badge stays but draws dim and quiet, and clicking
+  names the deny instead of re-asking. The `≡` menu has
+  a `revoke trust:` row for each remembered decision —
+  revoking forgets it, so the next open asks again
+  (revoking a running mod does not close it; it gates
+  the next open). Settings `dir_mods` wins the badge
+  over project mods in the same directory
+  (user-declared beats repo-declared); project mods are
+  still named in the menu and open from there.
+  `"project_mods": false` in settings disables discovery
+  entirely (no badge, `prefix+d` unclaimed when no
+  `dir_mods` are configured). `prefix+d` is claimed
+  only while a dir/project badge matches the focused
+  pane (or `dir_mods` are configured, as before); with
+  no badge it stays free for mod hotkeys — bind
+  `dir_mod` in keys.json to move it, a user binding
+  always wins. Honest limits v1: local machine only (a
+  remote pane whose cwd happens to match a local path
+  never badges); a name collision with a
+  bundled/installed/pinned mod is labelled `(project)`
+  everywhere and never shadows it; a symlink escaping
+  the project directory, a malformed manifest, a
+  missing entry, or an oversized mod tree (over 256
+  files / 4 MiB / 8 levels) is refused with a `!`
+  warning badge and the reason in hover/menu/`--check`
+  — never a crash, never code run. `--check` run inside
+  a project lists its project mods and trust state.
   Data is the host's current hc snapshot,
   refreshed on load, hot reload, selection/focus change, output
   polls, live events, and manual refresh. `terminals()` entries:
