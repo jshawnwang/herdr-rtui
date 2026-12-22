@@ -3987,7 +3987,58 @@ impl App {
     /// recent-first within the machine, refs #497;
     /// first-seen until focus moves) with terminal
     /// counts and aggregate status (#110, refs #349).
+    /// Spaces derivation, cached (refs #566): a draw
+    /// called this ~40x (sidebar, tabs, status, stack),
+    /// each re-deriving every terminal's space id —
+    /// ~14 ms of a 20 ms frame at 80 panes, paid on
+    /// stack enter/exit and every keystroke frame.
+    /// Fingerprint covers every field the derivation
+    /// reads; 2 s TTL matches the git-detect cache, so
+    /// a repo appearing under an unchanged cwd is
+    /// picked up on the same cadence as before.
     fn spaces(&self, snap: &hc::Snapshot) -> Vec<SpaceInfo> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for t in snap.terminals.iter().chain(snap.machines.iter()) {
+            t.address.hash(&mut h);
+            t.label.hash(&mut h);
+            t.detail.hash(&mut h);
+            t.cwd.hash(&mut h);
+            t.root_cwd.hash(&mut h);
+            t.status.hash(&mut h);
+            t.machine.hash(&mut h);
+            t.space.hash(&mut h);
+            t.space_id.hash(&mut h);
+            t.agent_name.hash(&mut h);
+            t.foreground_name.hash(&mut h);
+        }
+        self.bookmarks.hash(&mut h);
+        self.space_names.hash(&mut h);
+        let key = h.finish();
+        thread_local! {
+            static CACHE: std::cell::RefCell<
+                Option<(u64, std::time::Instant, Vec<SpaceInfo>)>,
+            > = const { std::cell::RefCell::new(None) };
+        }
+        let hit = CACHE.with(|c| {
+            c.borrow().as_ref().and_then(|(k, at, spaces)| {
+                (*k == key
+                    && at.elapsed() < Duration::from_secs(2))
+                .then(|| spaces.clone())
+            })
+        });
+        if let Some(spaces) = hit {
+            return spaces;
+        }
+        let spaces = self.spaces_uncached(snap);
+        CACHE.with(|c| {
+            *c.borrow_mut() =
+                Some((key, std::time::Instant::now(), spaces.clone()));
+        });
+        spaces
+    }
+
+    fn spaces_uncached(&self, snap: &hc::Snapshot) -> Vec<SpaceInfo> {
         let mut spaces = spaces_of(snap);
         // Bookmark dirs (refs #497 slice 2): derived
         // space stays; empty bookmark adds its row,
@@ -22386,7 +22437,17 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 } else {
                     event::read().map_err(|e| e.to_string())?
                 };
-                frame_dirty = true;
+                // Key release is handled by no arm (refs
+                // #566): it must not cost a full redraw
+                // after every keystroke / stack toggle.
+                if !matches!(
+                    &ev,
+                    Event::Key(k)
+                        if k.kind
+                            == crossterm::event::KeyEventKind::Release
+                ) {
+                    frame_dirty = true;
+                }
                 last_activity = std::time::Instant::now();
                 // Any human key / click acknowledges CM⇅
                 // and clears the first-run mode hint
@@ -34288,6 +34349,34 @@ mod tests {
         assert_eq!(
             split_refusal(&app, "t1", SplitDir::Vertical, Some(area), true, "Ctrl+B"),
             None
+        );
+    }
+
+    #[test]
+    fn spaces_cache_invalidates_566() {
+        // Cached spaces() (refs #566) must never serve
+        // stale rows: status, cwd and bookmark changes
+        // are fingerprint inputs.
+        let mut snap = hc::demo_snapshot("demo");
+        let mut app = App::default();
+        let before = app.spaces(&snap);
+        assert_eq!(app.spaces(&snap), before, "cache hit same");
+        for t in &mut snap.terminals {
+            t.status = Some("blocked".into());
+        }
+        let blocked = app.spaces(&snap);
+        assert_ne!(blocked, before, "status change invalidates");
+        assert!(blocked.iter().all(|sp| sp.status.as_deref() == Some("blocked")));
+        snap.terminals[0].root_cwd = Some("/tmp/elsewhere-566".into());
+        snap.terminals[0].cwd = Some("/tmp/elsewhere-566".into());
+        let moved = app.spaces(&snap);
+        assert_ne!(moved, blocked, "cwd change invalidates");
+        app.bookmarks
+            .insert(("local".into(), "/tmp/bookmark-566".into()));
+        let marked = app.spaces(&snap);
+        assert!(
+            marked.iter().any(|sp| sp.bookmark),
+            "bookmark change invalidates: {marked:?}"
         );
     }
 
