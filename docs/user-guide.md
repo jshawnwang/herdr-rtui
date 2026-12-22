@@ -1448,7 +1448,7 @@ Host modules:
   **Trust:** mods are not sandboxed (`exec` can run
   arbitrary commands), so the first open asks
   "Run project mod `waveform` from ~/work/app? Mods are
-  not sandboxed." (`y` allow, `n`/`Esc`/`Enter` deny —
+  not sandboxed." (`y` allow, `n`/`Esc`/`Enter`/`q` deny —
   deny is the safe default; the buttons are clickable
   too). Untrusted badges carry a lock marker (`🔒`,
   ascii `L`). Allow remembers the **project directory +
