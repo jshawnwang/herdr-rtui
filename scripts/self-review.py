@@ -737,6 +737,61 @@ def check_docs(version, mod_count):
            else "install docs lead with hc download + real run")
 
 
+def check_skill_index(version):
+    """Anti-drift gate (refs #591): --skill must index rtui's own
+    features. Every `(rtui extension)` settings key in the user
+    guide's settings table and every mod in mods/README.md must
+    appear as an exact token in skills/herdr-rtui/SKILL.md, and
+    the skill's release/mod-count claims must match reality.
+    Each slice used to update README/guide only, so agents
+    reading --skill said rtui lacked shipped features."""
+    guide = read("docs/user-guide.md")
+    skill = read("skills/herdr-rtui/SKILL.md")
+    section = guide.split("### settings.json keys", 1)[-1].split(
+        "#### Config style audit", 1)[0]
+    keys = []
+    for line in section.splitlines():
+        if not line.startswith("| `"):
+            continue
+        first = line.split("|")[1]
+        if "(rtui extension)" in first:
+            keys += re.findall(r"`([A-Za-z][A-Za-z0-9_]*)`", first)
+    mods = re.findall(r"^\| \[([a-z0-9-]+)\]\([^)]+\) \|",
+                      read("mods/README.md"), re.M)
+
+    def present(name):
+        return re.search(r"(?<![A-Za-z0-9_-])" + re.escape(name)
+                         + r"(?![A-Za-z0-9_-])", skill) is not None
+
+    problems = []
+    if not keys:
+        problems.append("no rtui-extension keys parsed from guide")
+    if not mods:
+        problems.append("no mods parsed from mods/README.md")
+    missing_keys = [k for k in keys if not present(k)]
+    missing_mods = [m for m in mods if not present(m)]
+    if missing_keys:
+        problems.append(f"settings keys missing from SKILL.md: {missing_keys}")
+    if missing_mods:
+        problems.append(f"mods missing from SKILL.md: {missing_mods}")
+    m = re.search(r"Current release: v([0-9]+(?:\.[0-9]+)+)", skill)
+    if not m:
+        problems.append("SKILL.md has no 'Current release: vX' line")
+    elif version and m.group(1) != version:
+        problems.append(
+            f"SKILL.md says current release v{m.group(1)}, Cargo is v{version}")
+    m = re.search(r"indexes (\d+) mods", skill)
+    if not m:
+        problems.append("SKILL.md has no 'indexes N mods' claim")
+    elif int(m.group(1)) != len(mods):
+        problems.append(
+            f"SKILL.md says indexes {m.group(1)} mods, mods/README has {len(mods)}")
+    if "No raw keystrokes" in skill:
+        problems.append("SKILL.md still claims 'No raw keystrokes'")
+    report("FAIL" if problems else "PASS", "docs/skill-index",
+           "; ".join(problems) if problems else
+           f"{len(keys)} rtui-extension keys + {len(mods)} mods indexed in SKILL.md")
+
 def check_links():
     broken = []
     for rel in ("README.md", "README.zh-TW.md", "docs/user-guide.md",
@@ -942,6 +997,7 @@ def main():
     mods = [] if args.skip_mods else check_mods(binary, outdir)
     all_mod_dirs = [p for p in (ROOT / "mods").iterdir() if p.is_dir()]
     check_docs(version, len(all_mod_dirs))
+    check_skill_index(version)
     check_links()
     check_dead_buttons(all_mod_dirs)
     if mods:
