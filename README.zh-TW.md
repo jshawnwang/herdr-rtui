@@ -113,8 +113,10 @@ badge/警告保持即時），`prefix+m` 切換第一個釘選 mod（選擇器�
 （refs #582）住在專案本身裡——
 `<project>/.herdr-mods/<name>/mod.json` + `mod.js`，像
 `AGENTS.md` 一樣——cd 進去就顯示 badge（最近的 `.herdr-mods/`
-勝出，子目錄繼承，往上找停在 `$HOME`，依名稱第一個顯示 badge，
-其他在 `≡` 選單具名），只顯示 badge，cd/badge/hover/`--check`
+勝出，子目錄繼承，往上找停在 `$HOME`；`mod.json` 裡有
+`"primary": true` 的 mod 顯示 badge（refs #598），沒有的話
+依名稱第一個，其他在 `≡` 選單具名），只顯示 badge，
+cd/badge/hover/`--check`
 都不執行 mod 程式碼；第一次點擊或 `prefix+d` 會先問信任
 （**mod 不是沙箱化的**），允許會把專案目錄 + 整個 mod 目錄的
 內容 hash 記在 rtui home，任何檔案變更都會再問一次，

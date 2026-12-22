@@ -77,7 +77,12 @@ Mods (host) (guide: Mod discovery; Mods)
   `prefix+m`, `--list-mods` (#557).
 - Dir mods (`dir_mods`) + project mods (`.herdr-mods/`, trust
   prompt, no code runs on discovery) badge + `prefix+d`
-  (#576/#582).
+  (#576/#582); a project mod's `"primary": true` in
+  `mod.json` chooses the badge over first-by-name
+  (boolean true only, other types ignored; several
+  primaries = first by name among them + `--check`
+  names the conflict; refused/denied primary keeps the
+  badge, no fall-through) (#598).
 - Typed host APIs: `herdr.hc`, `herdr.worktree`, `herdr.exec`,
   `herdr.llmComplete`, `herdr.bundle`, overlay windows, canvas(),
   Input/Textarea, files/git read-only, changelog(), notify().
@@ -112,7 +117,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Feature | upstream (herdr-app / hc) | rtui (ours) |
 |---|---|---|
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format; font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches |
-| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods, `herdr.bundle`, canvas/`svg()`/inline image regions |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, canvas/`svg()`/inline image regions |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
 | Layout | layout presets + switch | tab = pin + layout, space = machine + repo, stack on by default, space stack, bookmarks |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default |
