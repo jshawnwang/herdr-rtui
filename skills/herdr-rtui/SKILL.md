@@ -23,7 +23,8 @@ description: Run, configure, diagnose, and write mods for herdr-rtui, the Ratatu
 
 ## Our own features (rtui-only index)
 
-Not in herdr-app; do not tell a user rtui lacks these. Detail:
+rtui surface agents miss; shared/compat is labelled shared in
+the table below — do not tell a user rtui lacks these. Detail:
 `docs/user-guide.md` (same names). Compat/convert-mod is below.
 
 Input + agents (guide: Using the TUI; Keyboard, mouse, and legacy hotkeys)
