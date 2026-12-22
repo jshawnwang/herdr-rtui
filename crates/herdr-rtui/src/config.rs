@@ -1279,6 +1279,15 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
 /// (`#rrggbb`, issue #84). Anything else — named colors,
 /// short/long hex, non-ASCII — is a config error reported
 /// in `--check`, never a panic and never silently applied.
+/// Agent identity palette hue names (refs #592): the
+/// `agent_colors` override vocabulary. No red/amber —
+/// reserved for error/blocked. Hex values live with the
+/// renderer; names are config surface, so they live here.
+pub const AGENT_COLOR_NAMES: [&str; 8] = [
+    "teal", "blue", "violet", "pink",
+    "green", "cyan", "indigo", "lime",
+];
+
 pub fn valid_hex_color(s: &str) -> bool {
     s.len() == 7
         && s.starts_with('#')
@@ -2054,6 +2063,9 @@ pub struct Config {
     pub space_color: bool,
     /// Per-space color overrides: name -> #rrggbb.
     pub space_colors: BTreeMap<String, String>,
+    /// Per-agent colour overrides (refs #592): agent
+    /// name (lowercase) -> palette hue name or #rrggbb.
+    pub agent_colors: BTreeMap<String, String>,
     /// Sidebar space folding mode (rtui extension).
     /// Default manual; see `SpaceFold`.
     pub space_fold: SpaceFold,
@@ -2226,6 +2238,7 @@ impl Default for Config {
             space_fold: SpaceFold::Manual,
             space_color: true,
             space_colors: BTreeMap::new(),
+            agent_colors: BTreeMap::new(),
             which_key: true,
             stack_default: true,
             motion: true,
@@ -2392,7 +2405,7 @@ fn rtui_home_from(over: &Overrides, get: &dyn Fn(&str) -> Option<String>) -> Pat
 const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
-    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "paint_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
+    "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "agent_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "paint_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
     "layout_version", "start_focus", "start_locked", "start_mode", "knownAgents", "known_agents", "overlay_windows", "pinned_tabs",
     "pinned_mods", "dir_mods", "project_mods",
     "pinned_mod_state", "layout_tabs", "folded_spaces", "space_names", "bookmarks",
@@ -4889,6 +4902,40 @@ impl Config {
                 ),
             }
         }
+        if let Some(v) = settings.get("agent_colors") {
+            match v.as_object() {
+                Some(map) => {
+                    for (name, value) in map {
+                        let ok = value.as_str().filter(|h| {
+                            valid_hex_color(h)
+                                || AGENT_COLOR_NAMES
+                                    .contains(&h.to_lowercase().as_str())
+                        });
+                        match ok {
+                            Some(h) => {
+                                self.agent_colors.insert(
+                                    name.trim().to_lowercase(),
+                                    h.to_lowercase(),
+                                );
+                            }
+                            None => self.report.errors.push(format!(
+                                "agent_colors[{name:?}] must be a hue name ({}) or #rrggbb; skipped",
+                                AGENT_COLOR_NAMES.join("|")
+                            )),
+                        }
+                    }
+                    if !self.agent_colors.is_empty() {
+                        self.report.applied.push(format!(
+                            "agent_colors={} override(s) (settings)",
+                            self.agent_colors.len()
+                        ));
+                    }
+                }
+                None => self.report.errors.push(
+                    "agent_colors must be an object {agent: hue|#rrggbb}; ignored".into(),
+                ),
+            }
+        }
         if let Some(v) = settings.get("auto_launch_hc") {
             match v.as_bool() {
                 Some(b) => {
@@ -7163,6 +7210,35 @@ mod tests {
             builtin_prefix_action(&parse_chord("prefix+shift+=").unwrap(), true, &none),
             None
         );
+    }
+
+    #[test]
+    fn agent_colors_config_592() {
+        assert!(Config::default().agent_colors.is_empty());
+        let app = tmp("agentcolors-app");
+        let rtui = tmp("agentcolors-rtui");
+        write(
+            &rtui.join("settings.json"),
+            r##"{"agent_colors":{"Claude":"Violet","codex":"#123456","bad":"amber","worse":3}}"##,
+        );
+        let cfg = Config::load(&Overrides {
+            app_home: Some(app),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        });
+        assert_eq!(cfg.agent_colors.get("claude").map(String::as_str), Some("violet"));
+        assert_eq!(cfg.agent_colors.get("codex").map(String::as_str), Some("#123456"));
+        assert!(!cfg.agent_colors.contains_key("bad"), "reserved hue name skipped");
+        assert!(!cfg.agent_colors.contains_key("worse"));
+        assert!(cfg.report.errors.iter().any(|e| e.contains("agent_colors")));
+        assert!(!cfg.report.unknown.contains(&"agent_colors".to_string()));
+        write(&rtui.join("settings.json"), r#"{"agent_colors":"violet"}"#);
+        let cfg = Config::load(&Overrides {
+            rtui_home: Some(rtui),
+            ..Default::default()
+        });
+        assert!(cfg.agent_colors.is_empty());
+        assert!(cfg.report.errors.iter().any(|e| e.contains("agent_colors")));
     }
 
     #[test]

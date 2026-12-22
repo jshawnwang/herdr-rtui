@@ -794,8 +794,16 @@ def check_skill_index(version):
 
 def check_links():
     broken = []
+    # Principles pages are generated at deploy time from Markdown
+    # (pages.yml + scripts/build-principles.py, refs #502); the
+    # HTML is never committed, so a principles.html link resolves
+    # iff its .md source exists. Without this the checker reported
+    # the live site's working nav links as broken (refs #594).
+    generated = {"principles.html": "docs/principles.md",
+                 "principles.zh-TW.html": "docs/principles.zh-TW.md"}
     for rel in ("README.md", "README.zh-TW.md", "docs/user-guide.md",
                 "docs/index.html", "docs/index.zh-TW.html",
+                "docs/architecture.html", "docs/architecture.zh-TW.html",
                 "docs/gallery.html", "docs/try.html", "AGENTS.md"):
         text = read(rel)
         targets = re.findall(r"\]\(([^)#\s]+)(?:#[^)]*)?\)", text)
@@ -814,7 +822,11 @@ def check_links():
                 continue
             # docs/*.html are copied to the Pages site root, so
             # assets/... resolves against the repo root there.
-            if not ((ROOT / rel).parent / path).exists() \
+            if path in generated:
+                if not (ROOT / generated[path]).exists():
+                    broken.append(f"{rel} -> {t} "
+                                  f"(missing {generated[path]})")
+            elif not ((ROOT / rel).parent / path).exists() \
                     and not (ROOT / path).exists():
                 broken.append(f"{rel} -> {t}")
     report("PASS" if not broken else "FAIL", "docs/local-links",
