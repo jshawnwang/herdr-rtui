@@ -1067,7 +1067,15 @@ layout, rect/diamond shapes, status colours, readable labels
 rtui-extension inline `image({svg, alt, w, h})` (64 KiB cap,
 panel cap 96x32 cells, allocated-rect upload, external/`data:`
 references refused, content-hash cache so a static panel
-never re-uploads). Non-graphics terminals, `mod_graphics`
+never re-uploads). Flowchart nodes are clickable (refs
+#573): click a node selects its step, the selected node
+is ringed, hover/pressed outlines it in the pixels.
+That is general host image click regions
+(`image({svg, regions})` / `image(path, {regions})` /
+`.regions([...])`: normalized 0..1 rects over the
+picture content, mapped through the letterbox so resize
+keeps hits correct, last region wins overlaps, diamond
+hit area is its bounding box). Non-graphics terminals, `mod_graphics`
 off, snapshot/demo: honest alt text plus the stepper and
 Mermaid text panels, never blank. Tests: `node
 scripts/test-causal-graph-flowchart.mjs`.
