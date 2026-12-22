@@ -11298,6 +11298,45 @@ fn agent_override(
     }
 }
 
+/// Dimmer family variant of a master hue (refs #592,
+/// helper decision): same hue, clear lightness +
+/// saturation step — darker/desaturated on dark themes,
+/// lighter/desaturated on light themes, so a helper
+/// reads as the master's team at lower rank in both.
+/// Idle adds the DIM modifier on top (agent_identity_style),
+/// staying distinct from an idle master (full hue + DIM)
+/// and from blocked amber.
+fn agent_family_hex(master_hex: &str, cfg: &config::Config) -> String {
+    let v = u32::from_str_radix(master_hex.trim_start_matches('#'), 16)
+        .unwrap_or(0);
+    let (r, g, b) = (
+        (v >> 16 & 255) as f32,
+        (v >> 8 & 255) as f32,
+        (v & 255) as f32,
+    );
+    let grey = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // Desaturate 30% toward grey, then step lightness:
+    // x0.58 on dark, +45% toward white on light.
+    let mix = |c: f32| {
+        let c = c + (grey - c) * 0.30;
+        if palette_is_light(cfg) {
+            c + (255.0 - c) * 0.45
+        } else {
+            c * 0.58
+        }
+    };
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        mix(r).round() as u32,
+        mix(g).round() as u32,
+        mix(b).round() as u32
+    )
+}
+
+/// Git facts the colour assignment needs per pane:
+/// (repo common dir, main worktree?, agent-made?).
+type AgentGitFacts = (String, bool, bool);
+
 /// Per-agent identity colours for a snapshot (refs
 /// #592): address -> hex, agent panes only. Deterministic:
 /// agents are assigned in address order, each preferring
@@ -11306,16 +11345,44 @@ fn agent_override(
 /// least-used hue wins so two live agents do not collide
 /// while a free hue exists. Config overrides are placed
 /// first and count as used; two agents overridden to the
-/// same hue share it (the override wins). Helpers get
-/// their own colour like any agent — a master hue-family
-/// scheme is an open question, not invented here.
-fn agent_colors(
+/// same hue share it (the override wins).
+///
+/// Helpers (maintainer decision): an agent in an
+/// agent-made worktree (provenance marker, refs #553)
+/// whose repo space has a master agent in the main
+/// worktree group gets a dimmer variant of the master's
+/// hue and consumes no palette hue; multiple helpers of
+/// one master share that dim family colour (label tells
+/// them apart). Unknown provenance, human-made worktree,
+/// non-git space, or no master present: own colour as
+/// normal — a family is never guessed, and a helper
+/// never becomes master. A config override for the
+/// helper still wins over the family colour.
+fn agent_colors_with(
     snap: &hc::Snapshot,
     cfg: &config::Config,
+    git_of: impl Fn(&hc::Entry) -> Option<AgentGitFacts>,
 ) -> std::collections::BTreeMap<String, String> {
     let mut agents: Vec<&hc::Entry> = snap.terminals.iter()
         .filter(|t| ask_is_agent(t)).collect();
     agents.sort_by(|a, b| a.address.cmp(&b.address));
+    // Known helper -> its master (first main-group agent
+    // in address order in the same repo; selection never
+    // recolours anyone).
+    let mut helper_of: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for t in &agents {
+        let Some((common, _, agent_made)) = git_of(t) else { continue };
+        if !agent_made {
+            continue;
+        }
+        if let Some(master) = agents.iter().find(|m| {
+            m.address != t.address
+                && git_of(m).is_some_and(|(c, main, _)| main && c == common)
+        }) {
+            helper_of.insert(t.address.clone(), master.address.clone());
+        }
+    }
     let mut counts = [0usize; 8];
     let mut out = std::collections::BTreeMap::new();
     for t in &agents {
@@ -11327,7 +11394,7 @@ fn agent_colors(
         }
     }
     for t in &agents {
-        if out.contains_key(&t.address) {
+        if out.contains_key(&t.address) || helper_of.contains_key(&t.address) {
             continue;
         }
         let who = t.agent_name.clone()
@@ -11341,7 +11408,27 @@ fn agent_colors(
         counts[index] += 1;
         out.insert(t.address.clone(), agent_hue_hex(index, cfg).to_string());
     }
+    for t in &agents {
+        if out.contains_key(&t.address) {
+            continue;
+        }
+        if let Some(master_hex) =
+            helper_of.get(&t.address).and_then(|m| out.get(m)).cloned()
+        {
+            out.insert(t.address.clone(), agent_family_hex(&master_hex, cfg));
+        }
+    }
     out
+}
+
+fn agent_colors(
+    snap: &hc::Snapshot,
+    cfg: &config::Config,
+) -> std::collections::BTreeMap<String, String> {
+    agent_colors_with(snap, cfg, |t| {
+        terminal_git(snap, t)
+            .map(|git| (git.common_dir, git.main_worktree, git.agent_made))
+    })
 }
 
 /// Identity hex for one terminal, None for plain panes.
@@ -33980,6 +34067,79 @@ mod tests {
         let dark_index = AGENT_HUES.iter().position(|(_, d, _)| *d == map["t1"]).unwrap();
         assert_eq!(light_map["t1"], AGENT_HUES[dark_index].2);
         assert_ne!(light_map["t1"], light_map["t2"]);
+        // Helpers (maintainer decision): known agent-made
+        // worktree + master in main group = dimmer master
+        // family, no palette hue consumed; unknown
+        // provenance / no master = own colour; override
+        // wins over family.
+        let mut team = snap.clone();
+        team.terminals.clear();
+        for i in 1..=9 {
+            let mut t = snap.terminals[0].clone();
+            t.address = format!("t{i}");
+            t.label = format!("t{i} claude");
+            team.terminals.push(t);
+        }
+        // t1 master (main), t2 known helper, t3..t9 others.
+        let facts = |t: &hc::Entry| -> Option<AgentGitFacts> {
+            match t.address.as_str() {
+                "t1" => Some(("/repo/.git".into(), true, false)),
+                "t2" => Some(("/repo/.git".into(), false, true)),
+                _ => None,
+            }
+        };
+        let map5 = agent_colors_with(&team, &cfg, facts);
+        assert_eq!(map5["t2"], agent_family_hex(&map5["t1"], &cfg));
+        assert_ne!(map5["t2"], map5["t1"]);
+        let own: std::collections::BTreeSet<&String> = (1..=9)
+            .filter(|i| *i != 2)
+            .map(|i| &map5[&format!("t{i}")])
+            .collect();
+        assert_eq!(own.len(), 8, "helper consumed no hue: {map5:?}");
+        // Family step is clear in dark and light, and an
+        // idle helper (family + DIM) differs from idle
+        // master (hue + DIM) and blocked amber.
+        for c in [&cfg, &light_cfg] {
+            let fam = agent_family_hex(&map5["t1"], c);
+            assert_ne!(fam, map5["t1"]);
+            let idle_helper =
+                pane_icon_span(Some(StatusKind::Idle), Some(&fam), c).unwrap();
+            assert!(idle_helper.style.add_modifier.contains(Modifier::DIM));
+            assert_ne!(idle_helper.style.fg, Some(color(&map5["t1"])));
+            let blocked =
+                pane_icon_span(Some(StatusKind::Blocked), Some(&fam), c).unwrap();
+            assert_eq!(blocked.style.fg, status_style(StatusKind::Blocked, c).fg);
+        }
+        // Unknown provenance (human-made worktree): own.
+        let human = |t: &hc::Entry| -> Option<AgentGitFacts> {
+            match t.address.as_str() {
+                "t1" => Some(("/repo/.git".into(), true, false)),
+                "t2" => Some(("/repo/.git".into(), false, false)),
+                _ => None,
+            }
+        };
+        let map6 = agent_colors_with(&team, &cfg, human);
+        assert_ne!(map6["t2"], agent_family_hex(&map6["t1"], &cfg));
+        assert!(AGENT_HUES.iter().any(|(_, d, _)| *d == map6["t2"]));
+        // No master present: helper keeps own colour.
+        let no_master = |t: &hc::Entry| -> Option<AgentGitFacts> {
+            (t.address == "t2")
+                .then(|| ("/repo/.git".into(), false, true))
+        };
+        let map7 = agent_colors_with(&team, &cfg, no_master);
+        assert!(AGENT_HUES.iter().any(|(_, d, _)| *d == map7["t2"]));
+        // Override for the helper wins over family.
+        let mut over2 = cfg.clone();
+        over2.agent_colors.insert("claude".into(), "violet".into());
+        // All panes are claude here, so name the helper
+        // pane distinctly and override by its label.
+        let mut team2 = team.clone();
+        team2.terminals[1].label = "t2 helperx".into();
+        team2.terminals[1].agent_name = Some("helperx".into());
+        over2.agent_colors.clear();
+        over2.agent_colors.insert("helperx".into(), "cyan".into());
+        let map8 = agent_colors_with(&team2, &over2, facts);
+        assert_eq!(map8["t2"], "#22d3ee", "override wins over family");
     }
 
     #[test]
