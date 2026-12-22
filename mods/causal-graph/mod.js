@@ -17,16 +17,22 @@
 // No network, no domain logic: the viewer only renders
 // what the source claims.
 //
+// The graph button draws the flowchart as SVG pixels
+// (image({svg}) inline, refs #567: kitty/Rio real pixels,
+// honest alt + stepper/mermaid fallback elsewhere; labels
+// are stroke-font paths, host resvg has no fonts).
+//
 // Keys (mod pane focused): j/k + arrows move (scroll in the
-// mermaid panel), Enter cycles detail/evidence/unknowns/
-// mermaid, Esc clears filter, prefix+] /
+// mermaid panel), Enter cycles detail/graph/evidence/
+// unknowns/mermaid, Esc clears filter, prefix+] /
 // prefix+[ next/prev bad-or-unknown. Plain n/p/e/u/r are not
 // delivered to mods by the host, so those are click buttons.
 // Click a step row to select it. Badge !n while unknowns exist.
 // Run: cargo run -p herdr-rtui -- --mod mods/causal-graph/mod.js
 import { action, files, props, readFile, setBadge, theme } from "herdr";
-import { v_flex, h_flex, div, text, paragraph, button } from "ratatui-shell";
+import { v_flex, h_flex, div, text, paragraph, button, image } from "ratatui-shell";
 import { mermaidExport, parseMermaid } from "./mermaid.js";
+import { flowchartSvg } from "./flowchart.js";
 
 const SAMPLE = {
   schema: "causal-graph/v1",
@@ -80,7 +86,7 @@ let graph = null;       // parsed causal-graph/v1 object
 let sourceLabel = "";   // where graph came from, shown honestly
 let loadError = "";     // invalid file: shown, never silently sampled
 let selected = 0;       // index into visible steps
-let panel = "detail";   // detail | evidence | unknowns | mermaid
+let panel = "detail";   // detail | graph | evidence | unknowns | mermaid
 let filter = "all";     // all | bad | unknown
 let ascii = false;
 let mermaidScroll = 0; // first export line shown in mermaid panel
@@ -126,15 +132,17 @@ function loadDefault() {
   else if (names.includes("causal-graph.mmd")) loadFrom("causal-graph.mmd");
   else loadSample("sample · no causal-graph.json/.mmd in workdir");
 }
-loadDefault();
+try { loadDefault(); } catch (e) {
+  graph = null; loadError = String((e && e.message) || e);
+}
 
 const nodeById = () =>
-  Object.fromEntries((graph.nodes || []).map((n) => [n.id, n]));
+  Object.fromEntries(((graph && graph.nodes) || []).map((n) => [n.id, n]));
 const stepStatus = (s) => {
   const node = nodeById()[s.ref];
   return (node && node.status) || (s.confidence === "unknown" ? "unknown" : "ok");
 };
-const visibleSteps = () => (graph.steps || []).filter((s) =>
+const visibleSteps = () => ((graph && graph.steps) || []).filter((s) =>
   filter === "all" || stepStatus(s) === filter ||
   (filter === "unknown" && s.confidence === "unknown"));
 const clamp = () => {
@@ -161,11 +169,14 @@ action("causal_next", () => move(1));
 action("causal_prev", () => move(-1));
 action("causal_next_bad", () => jumpBad(1));
 action("causal_prev_bad", () => jumpBad(-1));
-action("causal_panel", () => {
-  panel = panel === "detail" ? "evidence"
+const cyclePanel = () => {
+  panel = panel === "detail" ? "graph"
+    : panel === "graph" ? "evidence"
     : panel === "evidence" ? "unknowns"
     : panel === "unknowns" ? "mermaid" : "detail";
-});
+};
+action("causal_panel", cyclePanel);
+action("causal_graph", () => { panel = "graph"; });
 action("causal_evidence", () => { panel = "evidence"; });
 action("causal_unknowns", () => { panel = "unknowns"; });
 action("causal_mermaid", () => { panel = "mermaid"; mermaidScroll = 0; });
@@ -180,11 +191,7 @@ action("key:j", () => move(1));
 action("key:k", () => move(-1));
 action("key:down", () => move(1));
 action("key:up", () => move(-1));
-action("key:enter", () => {
-  panel = panel === "detail" ? "evidence"
-    : panel === "evidence" ? "unknowns"
-    : panel === "unknowns" ? "mermaid" : "detail";
-});
+action("key:enter", cyclePanel);
 action("key:esc", () => { filter = "all"; panel = "detail"; selected = 0; });
 export const hotkeys = {
   "prefix+]": "causal_next_bad",
@@ -206,8 +213,8 @@ export default function render() {
       paragraph("Fix the file, then Reload. Or view the synthetic sample.",
         { fg: t.muted }),
       h_flex([
-        button("Reload", "causal_reload", { weight: 10 }),
-        button("Sample", "causal_sample", { weight: 10 }),
+        button("Reload", "causal_reload", { weight: 0 }),
+        button("Sample", "causal_sample", { weight: 0 }),
       ], { gap: 1 }),
     ], { gap: 1 });
   }
@@ -247,7 +254,24 @@ export default function render() {
       { fg: t.muted }));
 
   let panelLines;
-  if (panel === "mermaid") {
+  if (panel === "graph") {
+    try {
+      const flow = flowchartSvg(graph, step && step.ref, sourceLabel);
+      panelLines = [
+        paragraph("flowchart pixels in Rio/kitty · fallback: alt + stepper",
+          { fg: t.muted }),
+        image({ svg: flow.svg,
+          alt: "flowchart " + flow.title +
+            " (no graphics here; stepper/mermaid still work)",
+          w: Math.round(flow.width), h: Math.round(flow.height),
+          weight: 9 }),
+      ];
+    } catch (e) {
+      panelLines = [paragraph("flowchart failed: " +
+        String((e && e.message) || e) + " — stepper still works",
+        { fg: t.blocked })];
+    }
+  } else if (panel === "mermaid") {
     const out = mermaidExport(graph);
     const lines = out.text.trimEnd().split("\n");
     mermaidScroll = Math.max(0, Math.min(mermaidScroll, lines.length - 1));
@@ -306,26 +330,33 @@ export default function render() {
     paragraph("j/k · Enter panel · Esc · click · prefix+]/[ bad",
       { fg: t.muted }),
     div(rows, { title: " steps ", padding: 1,
-      weight: panel === "mermaid" ? 3 : 6 }),
+      weight: panel === "detail" ? 6 : 3 }),
     div(panelLines, {
       title: " " + panel + (step ? " · step " + step.n : "") + " ",
-      padding: 1, weight: panel === "mermaid" ? 9 : 5,
+      padding: 1, weight: panel === "detail" ? 5 : 9,
     }),
+    // Weight 0 = intrinsic button width (#567): rows must
+    // not stretch across a large pane; spacer takes leftover.
     h_flex([
-      button("< bad", "causal_prev_bad", { weight: 9 }),
-      button("bad >", "causal_next_bad", { weight: 9 }),
-      button("proof", "causal_evidence", { weight: 9 }),
-      button("unknowns", "causal_unknowns", { weight: 12 }),
+      button("graph", "causal_graph", { weight: 0 }),
+      button("< bad", "causal_prev_bad", { weight: 0 }),
+      button("bad >", "causal_next_bad", { weight: 0 }),
+      button("proof", "causal_evidence", { weight: 0 }),
+      button("unknowns", "causal_unknowns", { weight: 0 }),
+      text("", { weight: 1 }),
     ], { gap: 1 }),
     h_flex([
-      button("filter:" + filter, "causal_filter", { weight: 14 }),
-      button("reload", "causal_reload", { weight: 10 }),
-      button(ascii ? "unicode" : "ascii", "causal_ascii", { weight: 11 }),
+      button("filter:" + filter, "causal_filter", { weight: 0 }),
+      button("reload", "causal_reload", { weight: 0 }),
+      button(ascii ? "unicode" : "ascii", "causal_ascii", { weight: 0 }),
+      button("mermaid", "causal_mermaid", { weight: 0 }),
+      text("", { weight: 1 }),
     ], { gap: 1 }),
     h_flex([
-      button("mermaid", "causal_mermaid", { weight: 11 }),
       ...jsonFiles.map((name) =>
-        button(name, "causal_load:" + name, { weight: name.length + 2 })),
+        button(name.length > 22 ? name.slice(0, 21) + "~" : name,
+          "causal_load:" + name, { weight: 0 })),
+      text("", { weight: 1 }),
     ], { gap: 1 }),
     // Main-place mods share the bottom row with the pane
     // prompt; keep a blank row there so buttons stay readable.

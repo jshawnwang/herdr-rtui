@@ -117,8 +117,14 @@ export function parseMermaid(text, sourceName) {
     if (!m) fail(no, line, "node syntax");
     const node = ensure(m[1]);
     const raw = m[2] ?? m[3] ?? m[4] ?? m[5];
+    // Shape survives import for the flowchart panel (#567):
+    // {label} diamond, (label) round, [label] rect.
+    if (m[5] != null) node.shape = "diamond";
+    else if (m[4] != null) node.shape = "round";
+    else if (raw != null) node.shape = "rect";
     if (raw != null && raw.trim() !== "") {
-      const clean = raw.replace(/&quot;/g, "\"").replace(/&amp;/g, "&").trim();
+      const clean = raw.replace(/&quot;/g, "\"").replace(/&amp;/g, "&").trim()
+        .replace(/^"(.*)"$/, "$1");
       const cut = clean.indexOf(" · ");
       node.label = cut >= 0 ? clean.slice(0, cut) : clean;
       node.summary = cut >= 0 ? clean.slice(cut + 3) : "";
