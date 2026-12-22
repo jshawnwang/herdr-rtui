@@ -159,6 +159,31 @@ socket 回應時，側邊欄資料是 demo 資料並會如此標示。每個功�
 逐步說明：[使用者指南的功能索引](docs/user-guide.md#feature-index-by-issue)
 與[功能導覽](docs/user-guide.md#feature-tour-step-by-step)。
 
+## 我們自己的功能，對照 upstream
+
+herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示為
+共享——不宣稱是我們的。rtui 欄是這個終端機 client 新增的。
+我們沒有跑 herdr-app GUI，所以 upstream GUI 行為是
+**UNVERIFIED（未驗證）**，除非本 repo 內的來源另有說明
+（`docs/compat-test-report.md`、[使用者指南](docs/user-guide.md#our-own-features-beside-upstreams)，英文）；
+「repo 內的 upstream 文件沒有對應功能」不等於「upstream 做不到」。
+同一張表也放在使用者指南與 `herdr-rtui --skill`
+（`skills/herdr-rtui/SKILL.md`）；功能推出或變更時三處要同步
+（refs #595）。
+
+| 功能 | upstream（herdr-app / hc） | rtui（我們的） |
+|---|---|---|
+| 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口（`"icons": "ascii"`、`"motion": false`） |
+| JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
+| 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色（#525/#526/#457/#592）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
+| 版面 | layout presets + switch | tab = pin + layout、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks（#497/#553/#556） |
+| 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active（#301/#486/#571） |
+| 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573） |
+| 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
+| 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
+| Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
+| Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 38 個內建 mods（37 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
+
 ## 分享一個 pane（refs #472）
 
 Linux archive 內建的 hc 就是我們的 fork
