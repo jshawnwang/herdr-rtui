@@ -21,6 +21,86 @@ description: Run, configure, diagnose, and write mods for herdr-rtui, the Ratatu
   it on; separate from `--debug`.
 - Writing/debugging a JS mod, or auditing a herdr-app mod for rtui.
 
+## Our own features (rtui-only index)
+
+Not in herdr-app; do not tell a user rtui lacks these. Detail:
+`docs/user-guide.md` (same names). Compat/convert-mod is below.
+
+Input + agents (guide: Using the TUI; Keyboard, mouse, and legacy hotkeys)
+
+- Modal input: TYPE / COMMAND / HANDOVER (`prefix+o`), pill always
+  names mode+thing, Smart Esc, click in=TYPE / out=COMMAND (#525).
+- COMMAND `?ask` with `@` grouped picker (Files/Agents/Spaces/
+  Panes/Machines) to the space master or `@agent`; `/commands`
+  agent-action picker; `:` free; help `/help` + `prefix+?` (#526).
+- Agent hint `◆` (ascii `@`) in sidebar/stack, colour = status;
+  wrapper agents detected (`knownAgents` adds names), plain/unknown
+  never guessed (#533).
+- Blocked jump: needs-you strip + `Ctrl+j` only while blocked.
+
+Layout + spaces (guide: Using the TUI; Configuration)
+
+- Tab = pin + layout (persisted `layout_tabs`/`pinned_tabs`,
+  unavailable slot remove-only); Space = machine + repo (worktrees
+  are `↳ branch` groups), exact dir outside git; `cd` moves the
+  pane; bookmarks (`prefix+B`, `bookmarks`); naming `prefix+n` /
+  `prefix+Shift+N` (`space_names`) (#497/#553).
+- Stack on by default (`"stack_default": false` opts out),
+  `prefix+c` = new pane in stack; space stack `~` / click space
+  name, view-only (#427/#556). No split limit.
+- Alt layers: Alt+↑/↓ pane, Alt+←/→ tab, Alt+Shift+↑/↓ space,
+  Alt+Shift+←/→ machine; nothing-to-switch passes to the program
+  (#457). Stable sidebar order, never reorders under you.
+
+Mouse + graphics (guide: Keyboard, mouse, and legacy hotkeys; Mods)
+
+- Clickable chrome (colour marks, no `[]`), X-style hover + halo +
+  dwell tooltip, `"icons": "ascii"`, `"motion": false`,
+  `"click_bar": "full"|"compact"|"off"` (#301/#486).
+- Kitty pixels: pane graphics, mod `svg()`/`image()`,
+  canvas/`paint_path` (`pane_graphics`/`mod_graphics`/
+  `paint_graphics`), braille/glyph fallback, no layout jump
+  (#456/#465/#513).
+- Inline `image({svg, alt, w, h, regions})`: real SVG pixels,
+  system-font `<text>` with stroke fallback, click regions select
+  (causal-graph/flowchart node click) (#567/#570/#571/#573).
+- Host button feedback: every mod button gets hover/pressed/active
+  by default; disabled gets none (#571).
+
+Mods (host) (guide: Mod discovery; Mods)
+
+- Pinned mods (up to 4, badge, hidden-running), mod picker
+  `prefix+m`, `--list-mods` (#557).
+- Dir mods (`dir_mods`) + project mods (`.herdr-mods/`, trust
+  prompt, no code runs on discovery) badge + `prefix+d`
+  (#576/#582).
+- Typed host APIs: `herdr.hc`, `herdr.worktree`, `herdr.exec`,
+  `herdr.llmComplete`, `herdr.bundle`, overlay windows, canvas(),
+  Input/Textarea, files/git read-only, changelog(), notify().
+- Gallery mods (38; `mods/README.md` is the index): `herdr`,
+  `example`, `braille-clock`, `paint-clock`, `gameboy`,
+  `example-canvas`, `example-paint`, `herdr-cm`, `example-agents`,
+  `example-monitor`, `example-help`, `example-theme`,
+  `example-layout`, `example-flowchart`, `example-counter`,
+  `example-button`, `example-input`, `example-toggle`,
+  `example-badge`, `example-progress`, `example-async`,
+  `example-imports`, `example-compat`, `example-stdlib`,
+  `example-json`, `example-convert`, `legacy-hotkeys`,
+  `layout-herdr`, `layout-terminals`, `layout-code`,
+  `layout-board`, `layout-pasture`, `layout-1998`, `causal-graph`,
+  `files-diff`, `changelog`, `report-issue`, `layout-report-issue`.
+
+Sharing + machines (guide: Sharing a pane)
+
+- Share a pane by invite (`hc-share://` LAN TLS fingerprint-pinned,
+  `hc-share-local://` same machine), join via `≡` menu; needs the
+  fork hc (#472/#483). Cross-machine spawn stays on that machine.
+
+Diagnostics (guide: Diagnostics)
+
+- `--debug` hc discovery trace, DBG overlay `prefix+Shift+d`,
+  `--check`/`--snapshot`/`--list-mods`, `--report-issue`.
+
 ## Core facts
 
 - Character cells only; no GPU/X11/Wayland. Works over SSH.
@@ -39,9 +119,10 @@ description: Run, configure, diagnose, and write mods for herdr-rtui, the Ratatu
   mods/config/converter work. macOS: same Unix socket as Linux.
 - Termux (Android arm64): Unix, same socket/config layout;
   `scripts/install-termux.sh` builds natively (pkg rust+clang);
-  prebuilt `aarch64-linux-android` archive from v0.2.0 is the
+  prebuilt `aarch64-linux-android` archive is the
   no-QuickJS (JSON-mod) build; native build for full JS mods.
-- Verified against upstream `hc` 0.1.23 (v0.1.0).
+- Live path verified against `hc` 0.1.23 (upstream base; pane
+  sharing needs the fork hc, see Sharing above).
 
 ## Commands
 
@@ -52,6 +133,10 @@ herdr-rtui --debug [--demo] [--no-auto-launch] # no TTY: hc discovery
 herdr-rtui --check [--demo] [--mod <path>]    # no TTY: config report,
                                               # hc mode, terminals, mod tree
 herdr-rtui --snapshot [--demo] [--mod <path>] # one 100x30 text frame
+herdr-rtui --list-mods               # bundled + installed mods, grouped
+herdr-rtui --install-mod <path|name> [--force] [--dry-run]
+herdr-rtui --run-mod <path> -- <args> # headless mod CLI entry
+herdr-rtui --join <invite>           # guest view of a shared pane
 herdr-rtui --changelog               # embedded changelog, plain text
 herdr-rtui --mod mods/changelog/mod.js # in-app changelog viewer
 herdr-rtui --report-issue            # markdown diagnostics + prefilled
@@ -64,8 +149,12 @@ convert-mod <input.js> [-o out.js] [--report file] [--json]
 
 Config flags: `--config <file>`, `--app-home <path>`, `--theme <name>`,
 `--session <name>`, `--socket <path>`, `--border-style <s>`,
-`--padding <0|1|2>`, `--no-tab-bar`, `--no-status-bar`, `--no-config`.
-Current release: v0.2.0 (`herdr-rtui --version`).
+`--padding <0|1|2>`, `--icons <unicode|ascii>`,
+`--click-bar <full|compact|off>`, `--space-color <auto|off>`,
+`--pinned-mod <name|path>` (repeatable), `--no-tab-bar`,
+`--no-status-bar`, `--no-sidebar`, `--show-sidebar`, `--no-config`.
+Current release: v0.2.11 (`herdr-rtui --version`; dev builds stamp
+`0.2.12-pr<PR>-MMDDHHMM`).
 Exit codes: herdr-rtui `0` ok, `1` runtime/mod error, `2` bad argument.
 convert-mod `0` nothing unsupported, `2` unsupported findings, `1` error.
 `--check`/`--snapshot` terminate promptly; timers are never waited on.
@@ -103,27 +192,33 @@ defaults. Herdr-app home is import-only, except its settings
 `themes/<name>.json`, `layouts/<name>.json`, `mods/<name>/main.js`
 + `mod.json`.
 
-Applied settings keys: `theme`, `appearance`, `colors`, `layout`,
-`mod`, `session`, `socket`, `sidebar_width`, `prefix`, `hotkeys`, `start_focus`, `start_locked`, `start_mode`,
-`padding` (`0` default tight|`1`|`2` horizontal cells inside pane
-borders, CLI `--padding`), `border_style` (`rounded` default|`plain`|`heavy`|`double`|`none`,
+Applied settings keys: `theme`, `appearance`, `colors`, `core`,
+`worktrees`, plus rtui extensions in the same format: `layout`,
+`mod`, `session`, `socket`, `sidebar_width` (clamps 16-60, default
+17), `mod_sizes` (per-mod dock cells saved by `{`/`}`/drag resize;
+no mod pane by default), `pinned_mods`, `dir_mods`, `project_mods`,
+`border_style` (`rounded` default|`plain`|`heavy`|`double`|`none`,
 Zellij-style pane borders; CLI `--border-style`; invalid values
 reported in `--check`, fall back to rounded; colors via
 `colors.border` / `colors.border_focus`, focus defaults to accent),
-`show_tab_bar` / `show_status_bar` (Zellij-style top tab bar /
-bottom mode-help bar, default true; CLI `--no-tab-bar` /
-`--no-status-bar`), `mod_sizes` (per-mod dock cells saved by
-`{`/`}`/drag resize; no mod pane by default, enabling a mod docks
-it by manifest place/size), legacy `main_split` (reported ignored
-in --check since #195, never reinterpreted), `layout_version`
-(written by resize persistence, currently 3),
-`auto_launch_hc` (default true; CLI `--no-auto-launch`), `hc_path`.
-`sidebar_width` clamps 16-60 (default 17). Adjacent panes share border lines with tee
+`icons`, `motion`, `pane_graphics`, `mod_graphics`,
+`paint_graphics`, `stack_default`, `which_key`,
+`which_key_delay_ms`, `space_color`, `space_colors`, `space_fold`,
+`click_bar`, `debug_overlay`, `padding` (`0` default tight|`1`|`2`
+horizontal cells inside pane borders, CLI `--padding`),
+`show_tab_bar` / `show_status_bar` / `show_sidebar` (default true;
+CLI `--no-tab-bar` / `--no-status-bar` / `--no-sidebar`),
+`auto_launch_hc` (default true; CLI `--no-auto-launch`), `hc_path`,
+`prefix`, `hotkeys`, `start_focus`, `start_locked`, `start_mode`,
+`layout_version` (written by resize persistence, currently 3).
+Persisted rtui state in the same file: `knownAgents`,
+`space_names`, `bookmarks`, `pinned_tabs`, `layout_tabs`,
+`pinned_mod_state`, `overlay_windows`, `share_host_pointer`.
+Legacy `main_split` is reported ignored in `--check` since #195,
+never reinterpreted. Adjacent panes share border lines with tee
 junctions (`├┤┬┴┼`) when gap/padding are 0.
 Config style follows herdr-app: snake_case settings keys, colors
-token map, scoped keys.json, themes/layouts/mods dirs; `layout`,
-`mod`, `session`, `socket`, `sidebar_width`, `prefix`, `hotkeys`, `start_focus`, `start_locked`, `start_mode`,
-`border_style`, `padding`, `show_tab_bar`, `show_status_bar` are rtui extensions in the same format.
+token map, scoped keys.json, themes/layouts/mods dirs.
 Recognized herdr-app keys with no cell equivalent (font, sounds, zoom,
 telemetry, …) and unknown keys are reported by `--check`, not applied
 and not silently dropped. Malformed config never crashes; that layer
@@ -149,9 +244,14 @@ export default v_flex([text(source()), table([["terminal","detail"],
   state/timers. No fetch/async host APIs.
 - `canvas(shapes, {height, title})` is an rtui extension (not
   herdr-app/GPUI API): line/circle/rect/points, normalized 0..1
-  coords (y down), per-shape `fg`, braille; see example-canvas.
-  GPUI `PathBuilder` + `window.paint_path` auto-route onto the
-  same canvas (approximated; see example-paint). Guidance:
+  coords (y down), per-shape `fg`, kitty pixels or braille
+  fallback (`paint_graphics`); see example-canvas.
+  `svg(path)` / `image(path)` / inline
+  `image({svg, alt, w, h, regions})` paint real SVG pixels in
+  kitty terminals (`mod_graphics`), glyph/alt fallback elsewhere;
+  regions are normalized click rects. GPUI `PathBuilder` +
+  `window.paint_path` auto-route onto the same canvas
+  (approximated; see example-paint). Guidance:
   paint_path = convenient (upstream-shaped, port herdr-app mods
   unchanged); canvas() = beautiful (declarative per-shape color,
   aspect-corrected circles, predictable height/title, finer
@@ -174,7 +274,9 @@ export default v_flex([text(source()), table([["terminal","detail"],
   `[{version, date, title, body, lines, sections, current}]`,
   newest first, `current` marking this build. Viewer mod:
   `mods/changelog/mod.js`; plain text: `herdr-rtui --changelog`.
-- Mouse: click mod buttons; left-drag selects frame text and
+- Mouse: click mod buttons (host hover/pressed/active feedback by
+  default, #571); clickable chrome has X-style hover + tooltip
+  (#301/#486). Left-drag selects frame text and
   copies on release via OSC 52 (status `copied N chars`);
   Ctrl+C/y re-copy a selection, Esc clears, Shift+drag is the
   terminal's own selection fallback. Same-cell press+release is
@@ -186,7 +288,7 @@ export default v_flex([text(source()), table([["terminal","detail"],
   64 KiB read/diff caps. Compat `readTextFile(path)` resolves
   through the same guard; `watchFolder` unsupported. Viewer:
   `mods/files-diff/mod.js` (click select, `prefix+d` toggle).
-- Examples: `mods/README.md` indexes 37 mods (36 runnable + converter
+- Examples: `mods/README.md` indexes 38 mods (37 runnable + converter
   fixture), each labelled herdr-app yes* (gpui style,
   code-compatible, GUI unverified), partial (herdr-cm
   only: live/source imports + relative ./lib unverified
@@ -266,32 +368,60 @@ rtui; see `docs/compat-test-report.md`.
 
 ## PTY pane + input model
 
-`pty_pane()` = selected terminal output (read polling ~1 s, last 100
-lines); `pty_pane("t1")`, `pty_pane({terminal, scroll})` pin/scroll.
-Keys: modal input (refs #525 slice 1) — start COMMAND
-(pill `COMMAND · i or click pane to type`), `i`/`Enter`/click inside
-pane = TYPE (plain typing unchanged to program), prefix/click outside
-= COMMAND, navigation/close COMMAND, spawn/picker TYPE, rename returns
-previous mode, unknown COMMAND key hints/no leak, pill always
-`TYPE · <thing>`/`COMMAND · <thing>`, `mode_type`/`mode_command`
-bindable, `"start_mode": "type"` escape hatch. COMMAND `?ask`
-(@ grouped picker Files/Agents/Spaces/Panes/Machines, chips,
-overlay shows source → target before Enter, delivery
-`[ask · origin·id · space/group · human] …` (origin only, branch group when the origin is in a worktree) to space
-master or @agent, toast names both panes, unknown @ sends
-nothing, file path refs only; `:` free; sidebar/stack title
-`◆` = agent pane, ascii `@`, colour = status, folded `◆n`) and `/commands`
-agent-action picker (Agent handover first, rtui split/name/help,
-Up/Down wrap, Tab complete, Enter/click run, no underline),
-Esc cancel, history, return previous mode (refs #526).
-Space stack (refs #556): click space name or COMMAND `~`
-stacks that space's live panes view-only (~ exits restoring
-tab+pane; TYPE `~` is program's; only `▾`/`▸` icon folds).
-Help: /help, prefix+?, menu. `j`/`k`/arrows select
-in COMMAND, `prefix+Esc` unfocus COMMAND (Smart Esc: TYPE shell prompt Esc=COMMAND, program/full-screen/unknown Esc to program, pill shows rule, `smart_esc` bindable; HANDOVER `prefix+o` agent writer pill, typing held/watch-only, hand-back TYPE, `handover` bindable; agent behind wrapper detected via local descendant+cmdline, `knownAgents` custom, plain/unknown never guessed, remote not scanned), `prefix+m` mod picker (bundled+installed, filter, Enter opens docked by place/size, None/re-select closes, Shift+S set default; with `--pinned-mod`/settings `pinned_mods` configured, up to 4 icon+badge buttons sit left of `≡`, click switches the one dock mod, click active hides it hidden-running with badge live, `prefix+m` toggles first pinned and picker lives in `≡` menu, bindable `pinned_mod`, active/visible persist in `pinned_mod_state`), `prefix+L` (`prefix+shift+l`) cycle layout (bundled presets + rtui-home layouts, referenced mod docked by place — presets place:main fill main; session-only; `prefix+l` focus-right, plain Ctrl+L is the program's), `r` refresh, `Ctrl+B q` (`prefix+q`) quits; plain `q` does not.No raw keystrokes; no attach/VT streaming yet. Live sidebar updates
-previous mode (refs #526). `j`/`k`/arrows select
-No raw keystrokes; no attach/VT streaming yet. Live sidebar updates
-via `events.subscribe` when connected; demo never subscribes.
+- Host pane: the selected terminal is attached (framed
+  `terminal.attach` + VT grid, raw keys in TYPE, real cursor).
+  Polling/draft is the fallback for demo, attach unavailable,
+  non-selected split panes, and main-place mod layouts.
+- Mod `pty_pane()` = selected terminal output (read polling ~1 s,
+  last 100 lines); `pty_pane("t1")`,
+  `pty_pane({terminal, scroll})` pin/scroll. A mod pane is not the
+  attached host pane.
+- Modal input (#525): start COMMAND (pill
+  `COMMAND · i or click pane to type`), `i`/`Enter`/click inside
+  pane = TYPE (plain typing unchanged to program), prefix/click
+  outside = COMMAND, navigation/close COMMAND, spawn/picker TYPE,
+  rename returns previous mode, unknown COMMAND key hints/no leak,
+  pill always `TYPE · <thing>`/`COMMAND · <thing>`,
+  `mode_type`/`mode_command` bindable, `"start_mode": "type"`
+  escape hatch.
+- COMMAND `?ask` (#526): `@` grouped picker
+  Files/Agents/Spaces/Panes/Machines, chips, overlay shows
+  source → target before Enter, delivery
+  `[ask · origin·id · space/group · human] …` to space master or
+  `@agent`, toast names both panes, unknown `@` sends nothing,
+  file path refs only; `:` free. Sidebar/stack title `◆` = agent
+  pane, ascii `@`, colour = status, folded `◆n`.
+- `/commands` agent-action picker: Agent handover first, rtui
+  split/name/help, Up/Down wrap, Tab complete, Enter/click run,
+  no underline; Esc cancels, history, returns previous mode.
+  Help: `/help`, `prefix+?`, menu.
+- Smart Esc: TYPE shell-prompt Esc=COMMAND,
+  program/full-screen/unknown Esc to program, pill shows rule,
+  `smart_esc` bindable; `prefix+Esc` unfocuses to COMMAND.
+- HANDOVER `prefix+o`: agent writer pill, human typing held /
+  watch-only, hand-back to TYPE, `handover` bindable. Agent behind
+  a wrapper is detected via local descendant+cmdline,
+  `knownAgents` custom names, plain/unknown never guessed, remote
+  not scanned.
+- Space stack (#556): click space name or COMMAND `~` stacks that
+  space's live panes view-only (`~` exits restoring tab+pane;
+  TYPE `~` is the program's; only `▾`/`▸` icon folds).
+- `j`/`k`/arrows select in COMMAND; `r` refresh; `Ctrl+B q`
+  (`prefix+q`) quits; plain `q` does not.
+- `prefix+m` mod picker: bundled+installed, filter, Enter opens
+  docked by place/size, None/re-select closes, Shift+S sets
+  default. With `--pinned-mod`/settings `pinned_mods`, up to 4
+  icon+badge buttons sit left of `≡`; click switches the one dock
+  mod, click active hides it hidden-running with badge live,
+  `prefix+m` toggles first pinned and the picker lives in the `≡`
+  menu; bindable `pinned_mod`, state persists in
+  `pinned_mod_state`.
+- `prefix+L` (`prefix+shift+l`) cycles layout: bundled presets +
+  rtui-home layouts, referenced mod docked by place (presets
+  place:main fill main); session-only. `prefix+l` is focus-right;
+  plain Ctrl+L is the program's.
+- Live sidebar updates via `events.subscribe` when connected;
+  demo never subscribes.
 
 ## Safety / privacy
 
