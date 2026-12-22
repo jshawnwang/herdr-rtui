@@ -3,6 +3,8 @@
 
     <!-- Network is for ssh / wget from the shell tab, later slices. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Desktop notifications from the terminal (OSC, refs #575). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:allowBackup="true"
