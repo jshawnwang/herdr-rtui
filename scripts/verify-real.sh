@@ -19,6 +19,9 @@
 #   5. snapshot     --snapshot --demo renders, labelled demo
 #   6. self-review  scripts/self-review.py (frame nonsense,
 #                   docs drift, every mod snapshots)
+#   7. idle-cpu     scripts/test-idle-cpu-pty.py: idle TUI
+#                   must not redraw/re-derive per frame
+#                   (refs #564, human-found 53% CPU)
 #
 # Any gate failing exits nonzero. Nothing here needs a live
 # hc, a TTY, or the network — live-hc proof is separate
@@ -95,6 +98,10 @@ else
     echo "snapshot rc=$rc"
     gate "snapshot (--snapshot --demo renders, labelled demo)" 1
 fi
+
+# --- 7. idle cpu (refs #564) ----------------------------------
+python3 scripts/test-idle-cpu-pty.py "$BIN"
+gate "idle-cpu (scripts/test-idle-cpu-pty.py)" $?
 
 # --- 6. self-review -------------------------------------------
 python3 scripts/self-review.py
