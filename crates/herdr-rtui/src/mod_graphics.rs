@@ -3,7 +3,8 @@
 //!
 //! Host side of the Option A design: ratatui-shell reserves
 //! capped cells and paints kitty placeholder cells; this
-//! module rasterizes the asset (resvg minimal), caches by
+//! module rasterizes the asset (resvg + system fonts for
+//! `<text>`, refs #570), caches by
 //! (path, mtime, cols, rows, tint), uploads PNG (`f=100`)
 //! virtual placements through the shared outer-id allocator
 //! (pane images use the same one), and deletes uploads whose
@@ -25,11 +26,23 @@
 //! (resvg has no script engine), external references are
 //! refused by overriding BOTH usvg resolvers (the default
 //! resolver reads files off disk — spike finding), `data:`
-//! refused in v1, `<text>` renders nothing (no font scan).
+//! refused in v1. `<text>` renders in the system sans:
+//! system fonts load once, lazily, only when an SVG
+//! actually contains text (icons/canvas never scan).
+//! A mod may ship both label layers delimited by
+//! `<!--hr-font-text-->` / `<!--hr-font-fallback-->`
+//! markers; the host keeps the text layer when system
+//! fonts exist and the fallback layer when they do not,
+//! so labels never silently vanish on a no-font machine
+//! (causal-graph flowchart, refs #570). Unmarked `<text>`
+//! on a no-font machine renders nothing — documented,
+//! keep a fallback for must-not-vanish labels.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 use ratatui_shell::{resolve_asset, CanvasKey, CanvasShape, ImageKey, UiNode};
@@ -844,13 +857,152 @@ fn rasterize(
     Some((png, (w * h * 4) as usize))
 }
 
+
+/// System font database, loaded once on first text SVG
+/// (refs #570). `load_system_fonts` scans font dirs /
+/// fontconfig, so it must never run per rasterize or for
+/// text-free icons/canvas.
+fn system_fontdb() -> &'static Arc<resvg::usvg::fontdb::Database> {
+    static DB: OnceLock<Arc<resvg::usvg::fontdb::Database>> = OnceLock::new();
+    DB.get_or_init(|| {
+        let mut db = resvg::usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        repair_generic_families(&mut db);
+        Arc::new(db)
+    })
+}
+
+
+/// fontdb's generic defaults are Arial / Times New Roman /
+/// Courier New; on a Linux box without those (and without
+/// a fontconfig alias landing), `font-family: sans-serif`
+/// would select nothing and labels would vanish despite
+/// fonts being present. Point each generic at a family
+/// that actually exists, preferring common sans/serif/
+/// mono names, else any face (refs #570).
+fn repair_generic_families(db: &mut resvg::usvg::fontdb::Database) {
+    use resvg::usvg::fontdb::{Family, Query};
+    let families: Vec<String> = db
+        .faces()
+        .flat_map(|face| face.families.iter().map(|(name, _)| name.clone()))
+        .collect();
+    if families.is_empty() {
+        return;
+    }
+    let pick = |candidates: &[&str], needle: &str| -> String {
+        for cand in candidates {
+            if families.iter().any(|f| f == cand) {
+                return (*cand).to_string();
+            }
+        }
+        families
+            .iter()
+            .find(|f| f.to_lowercase().contains(needle))
+            .cloned()
+            .unwrap_or_else(|| families[0].clone())
+    };
+    if db
+        .query(&Query {
+            families: &[Family::SansSerif],
+            ..Default::default()
+        })
+        .is_none()
+    {
+        let name = pick(
+            &[
+                "Noto Sans", "DejaVu Sans", "Liberation Sans", "Arial",
+                "Helvetica", "Segoe UI", "Roboto", "Ubuntu", "Cantarell",
+                "Fira Sans", "Inter", "Noto Sans CJK TC", "Noto Sans CJK SC",
+            ],
+            "sans",
+        );
+        db.set_sans_serif_family(name);
+    }
+    if db
+        .query(&Query {
+            families: &[Family::Serif],
+            ..Default::default()
+        })
+        .is_none()
+    {
+        let name = pick(
+            &[
+                "DejaVu Serif", "Noto Serif", "Liberation Serif",
+                "Times New Roman", "Georgia", "Noto Serif CJK TC",
+                "Noto Serif CJK SC",
+            ],
+            "serif",
+        );
+        db.set_serif_family(name);
+    }
+    if db
+        .query(&Query {
+            families: &[Family::Monospace],
+            ..Default::default()
+        })
+        .is_none()
+    {
+        let name = pick(
+            &[
+                "DejaVu Sans Mono", "Noto Sans Mono", "Liberation Mono",
+                "Courier New", "Menlo", "Consolas", "Ubuntu Mono",
+            ],
+            "mono",
+        );
+        db.set_monospace_family(name);
+    }
+}
+
+fn system_font_resolver() -> &'static resvg::usvg::FontdbResolver {
+    static RESOLVER: OnceLock<resvg::usvg::FontdbResolver> = OnceLock::new();
+    RESOLVER.get_or_init(|| {
+        let db = system_fontdb().clone();
+        resvg::usvg::FontdbResolver::new(move || db)
+    })
+}
+
+/// Remove one `<!--open-->...<!--/open-->` marker block.
+/// None when the block is absent or malformed.
+fn strip_marker_block(svg: &str, name: &str) -> Option<String> {
+    let open = format!("<!--{name}-->");
+    let close = format!("<!--/{name}-->");
+    let start = svg.find(&open)?;
+    let end = svg[start..].find(&close)? + start + close.len();
+    let mut out = String::with_capacity(svg.len() - (end - start));
+    out.push_str(&svg[..start]);
+    out.push_str(&svg[end..]);
+    Some(out)
+}
+
+/// Keep exactly one font label layer (refs #570): the
+/// real-`<text>` layer when system fonts exist, the
+/// fallback (stroke-path) layer when they do not.
+/// Unmarked SVG is returned unchanged; a malformed
+/// marker pair is also unchanged (usvg ignores comments,
+/// both layers would paint — a mod bug, visible, not
+/// silently blank).
+fn select_font_layer<'a>(svg: &'a str, has_fonts: bool) -> Cow<'a, str> {
+    if !svg.contains("hr-font-") {
+        return Cow::Borrowed(svg);
+    }
+    let drop = if has_fonts {
+        "hr-font-fallback"
+    } else {
+        "hr-font-text"
+    };
+    match strip_marker_block(svg, drop) {
+        Some(out) => Cow::Owned(out),
+        None => Cow::Borrowed(svg),
+    }
+}
+
 /// Rasterize SVG text to PNG at w x h (refs #465/#486):
 /// refuse-resolvers always (external refs never read
 /// disk), scripts never run. `tint` = alpha-mask colour
 /// (svg() semantics + hover tooltip); None keeps source
 /// colours (image()).
 fn rasterize_svg_text_fit(text: &str, w: u32, h: u32) -> Option<Vec<u8>> {
-    rasterize_svg_text_mode(text, w, h, None, true)
+    rasterize_svg_text_mode(text, w, h, None, true, true)
 }
 
 fn rasterize_svg_text(
@@ -859,15 +1011,18 @@ fn rasterize_svg_text(
     h: u32,
     tint: Option<(u8, u8, u8)>,
 ) -> Option<Vec<u8>> {
-    rasterize_svg_text_mode(text, w, h, tint, false)
+    rasterize_svg_text_mode(text, w, h, tint, false, true)
 }
 
+/// `use_system_fonts=false` is the no-font-machine path
+/// (tests): empty fontdb, fallback layer selected.
 fn rasterize_svg_text_mode(
     text: &str,
     w: u32,
     h: u32,
     tint: Option<(u8, u8, u8)>,
     fit: bool,
+    use_system_fonts: bool,
 ) -> Option<Vec<u8>> {
     if w == 0 || h == 0 {
         return None;
@@ -879,10 +1034,24 @@ fn rasterize_svg_text_mode(
         // for every other external reference.
         return None;
     }
+    // Fonts only when the SVG can contain text: icons and
+    // canvas shapes never trigger a system font scan.
+    let needs_fonts = text.contains("<text") || text.contains("hr-font-");
+    let has_fonts = needs_fonts
+        && use_system_fonts
+        && system_fontdb().faces().next().is_some();
+    let svg_text = select_font_layer(text, has_fonts);
     let opts = resvg::usvg::Options {
         resources_dir: None,
+        // Default family for <text> without font-family:
+        // system sans, not usvg's Times New Roman.
+        font_family: "sans-serif".to_string(),
         ..Default::default()
     };
+    // Empty resolver = no fonts: unmarked <text> drops,
+    // marker fallback layer (selected above) paints.
+    // Declared before `resolvers` for drop order.
+    let no_fonts = resvg::usvg::FontdbResolver::default();
     // HARD RULE (spike): never Resolvers::default() — its
     // image resolver reads files off disk. Refuse everything.
     let mut resolvers = resvg::usvg::Resolvers::default();
@@ -890,7 +1059,12 @@ fn rasterize_svg_text_mode(
         resolve_data: Box::new(|_, _, _, _| None),
         resolve_string: Box::new(|_, _, _| None),
     };
-    let tree = resvg::usvg::Tree::from_str(text, &opts, &resolvers).ok()?;
+    resolvers.font = if has_fonts {
+        system_font_resolver()
+    } else {
+        &no_fonts
+    };
+    let tree = resvg::usvg::Tree::from_str(&svg_text, &opts, &resolvers).ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
     let size = tree.size();
     if size.width() <= 0.0 || size.height() <= 0.0 {
@@ -1303,5 +1477,72 @@ mod tests {
         assert!(f.ids.is_empty(), "oversize refused");
         assert_eq!(f.lookup("dock", bnode, None, (40, 20), (10, 20), &[0]), None);
         assert!(!f.pending.get(), "oversize = fallback, no loop");
+    }
+
+    fn png_alpha_pixels(png: &[u8]) -> usize {
+        let pixmap = resvg::tiny_skia::Pixmap::decode_png(png)
+            .expect("rasterize returns decodable PNG");
+        pixmap.data().chunks_exact(4).filter(|px| px[3] > 0).count()
+    }
+
+    const LAYERED_SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' \
+        viewBox='0 0 240 60' width='240' height='60'>\
+        <!--hr-font-text--><text x='8' y='40' font-family='sans-serif' \
+        font-size='32' fill='#ffffff'>Label</text><!--/hr-font-text-->\
+        <!--hr-font-fallback--><path d='M8 40 L60 12 L112 40' \
+        fill='none' stroke='#ffffff' stroke-width='4'/>\
+        <!--/hr-font-fallback--></svg>";
+
+    #[test]
+    fn font_layer_selection_keeps_exactly_one() {
+        let with = select_font_layer(LAYERED_SVG, true);
+        assert!(with.contains("<text"), "fonts: text layer kept");
+        assert!(!with.contains("hr-font-fallback"), "fallback dropped");
+        let without = select_font_layer(LAYERED_SVG, false);
+        assert!(!without.contains("<text"), "no fonts: text dropped");
+        assert!(without.contains("<path"), "fallback kept");
+        let plain = "<svg><rect width='4' height='4'/></svg>";
+        assert_eq!(select_font_layer(plain, true), plain, "unmarked unchanged");
+        assert_eq!(select_font_layer(plain, false), plain);
+    }
+
+    #[test]
+    fn svg_text_renders_real_pixels_with_system_fonts() {
+        // No-font CI machine: nothing to prove here; the
+        // fallback test below covers that path. With fonts,
+        // <text> must paint, not silently drop (refs #570).
+        if system_fontdb().faces().next().is_none() {
+            return;
+        }
+        let png = rasterize_svg_text_mode(LAYERED_SVG, 240, 60, None, false, true)
+            .expect("layered svg rasterizes");
+        assert!(png_alpha_pixels(&png) > 100,
+            "real-font label paints pixels");
+        let plain_text = "<svg xmlns='http://www.w3.org/2000/svg' \
+            viewBox='0 0 240 60'><text x='8' y='40' \
+            font-size='32' fill='#ffffff'>Sans default</text></svg>";
+        let png = rasterize_svg_text_mode(plain_text, 240, 60, None, false, true)
+            .expect("plain text svg rasterizes");
+        assert!(png_alpha_pixels(&png) > 100,
+            "unmarked <text> paints in system sans");
+    }
+
+    #[test]
+    fn svg_text_fallback_paints_without_fonts() {
+        // No-font machine: fallback stroke layer paints,
+        // label is not silently blank (refs #570).
+        let png = rasterize_svg_text_mode(LAYERED_SVG, 240, 60, None, false, false)
+            .expect("layered svg rasterizes without fonts");
+        assert!(png_alpha_pixels(&png) > 50,
+            "fallback layer paints pixels");
+        // Unmarked <text> without fonts drops (documented);
+        // the rest of the SVG still renders.
+        let unmarked = "<svg xmlns='http://www.w3.org/2000/svg' \
+            viewBox='0 0 240 60'><rect width='240' height='60' \
+            fill='#12351f'/><text x='8' y='40' font-size='32' \
+            fill='#ffffff'>gone</text></svg>";
+        let png = rasterize_svg_text_mode(unmarked, 240, 60, None, false, false)
+            .expect("unmarked svg rasterizes without fonts");
+        assert!(png_alpha_pixels(&png) > 1000, "shapes still paint");
     }
 }

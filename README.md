@@ -984,7 +984,10 @@ colors; layout reserves capped cells (32x6 max) either way,
 so glyph fallback (◆/▦) never jumps. Assets resolve against
 the mod root (`..`/absolute refused, missing file named),
 external SVG references and scripts never load, `<text>`
-labels need text-to-path in v1 (use mod `text()` labels),
+labels render in the system sans font (host loads system
+fonts once; on a machine with no usable font, `<text>`
+renders nothing, so keep a text-to-path or mod `text()`
+fallback for labels that must never vanish),
 PNG/JPEG `image()` stays glyph for now.
 `"mod_graphics": false` opts out. Mod `canvas()` /
 `paint_path` shapes use the same kitty path (refs #513):

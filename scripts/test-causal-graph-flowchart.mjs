@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// Flowchart SVG tests (refs #567): preview palette/geometry,
-// stroke-font label paths (no <text> dependency), diamond +
-// yes/no branches, sample status colours, honest fallbacks.
+// Flowchart SVG tests (refs #567/#570): preview palette/
+// geometry, real-font <text> labels + stroke fallback layer
+// (host keeps one by font availability), fit-to-box,
+// diamond + yes/no branches, honest fallbacks.
 import { readFileSync } from "node:fs";
-import { flowchartSvg, textPath } from "../mods/causal-graph/flowchart.js";
+import { flowchartSvg, textPath, fitText } from "../mods/causal-graph/flowchart.js";
 import { parseMermaid } from "../mods/causal-graph/mermaid.js";
 
 let pass = 0, fail = 0;
@@ -26,8 +27,12 @@ check("bad palette", flow.svg.includes("#3d1620") && flow.svg.includes("#ff5f56"
 check("unknown palette", flow.svg.includes("#2a2f3a") && flow.svg.includes("#9aa7bd"));
 check("diamond polygon", flow.svg.includes("<polygon"));
 check("arrows", (flow.svg.match(/<polygon/g) || []).length >= 4);
-check("no <text> dependency (resvg has no fonts)", !flow.svg.includes("<text"));
-check("labels are stroke paths",
+check("real-font text layer present",
+  flow.svg.includes("<!--hr-font-text-->") &&
+  flow.svg.includes('font-family="sans-serif"') &&
+  flow.svg.includes(">Config valid?</text>"));
+check("stroke fallback layer present",
+  flow.svg.includes("<!--hr-font-fallback-->") &&
   (flow.svg.match(/stroke-linecap="round"/g) || []).length > 10);
 check("svg under 64KiB cap", flow.svg.length < 64 * 1024);
 check("title carried for alt", flow.title.length > 0);
@@ -58,8 +63,27 @@ const evil = flowchartSvg(
 check("labels never reach SVG unescaped",
   !evil.svg.includes("<script>") && !evil.svg.includes("<img"));
 
-check("non-ascii label degrades to ? path",
+check("non-ascii stroke fallback degrades to ? path",
   textPath("中文", 0, 10, 14, "#fff").length > 0);
+const cjk = flowchartSvg(
+  { meta: { title: "測試" },
+    nodes: [{ id: "a", label: "中文節點", status: "ok",
+      summary: "摘要正常" }],
+    edges: [], steps: [] }, "a", "x");
+check("non-ascii kept in real-font layer",
+  cjk.svg.includes(">中文節點</text>") && cjk.svg.includes(">摘要正常</text>"));
+const long = fitText("a very long label that cannot fit the box",
+  20, 160, 12);
+check("long label shrinks/ellipsizes to fit",
+  long.width <= 160 && long.text.endsWith("..."));
+const longFlow = flowchartSvg(
+  { meta: {},
+    nodes: [{ id: "a", status: "ok",
+      label: "a very long node label that would overflow its box",
+      summary: "and a summary that is also far too long for the box" }],
+    edges: [], steps: [] }, "a", "x");
+check("long labels ellipsized in svg, under cap",
+  longFlow.svg.includes("...</text>") && longFlow.svg.length < 64 * 1024);
 check("empty graph still draws title panel",
   flowchartSvg({ meta: {}, nodes: [], edges: [], steps: [] }, null, "x")
     .svg.includes("#0b0e14"));
