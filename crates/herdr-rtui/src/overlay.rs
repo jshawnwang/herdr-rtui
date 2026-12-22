@@ -341,23 +341,38 @@ impl OverlayStack {
         Some(format!("overlay closed: {name}"))
     }
 
-    /// Tick every overlay session (timers/hot-reload) and
-    /// refresh their snapshot data when it changed. Returns
-    /// host effects the overlay mods queued, tagged with the
-    /// overlay id so `cx.close()` closes that overlay only.
+    /// Tick overlay sessions that need it and refresh their
+    /// snapshot data when it changed (refs #564: idle frames
+    /// skip this entirely; hot-reload mtime stats run only
+    /// when `check_mtime`, timers only when due or a host
+    /// request is outstanding). Returns host effects the
+    /// overlay mods queued, tagged with the overlay id so
+    /// `cx.close()` closes that overlay only, plus whether
+    /// any overlay tree changed (host redraws then).
     pub fn poll(
         &mut self,
-        data: &HerdrData,
-    ) -> Vec<(String, ratatui_shell::HostEffect)> {
-        let data_changed = self.last_data.as_ref() != Some(data);
+        data: Option<&HerdrData>,
+        check_mtime: bool,
+    ) -> (Vec<(String, ratatui_shell::HostEffect)>, bool) {
+        // None: host knows snapshot data did not change
+        // this frame (timer/mtime poll only, refs #564),
+        // so no herdr_data was built to compare against.
+        let data_changed =
+            data.is_some_and(|d| self.last_data.as_ref() != Some(d));
         if data_changed {
-            self.last_data = Some(data.clone());
+            self.last_data = data.cloned();
         }
         let mut effects = Vec::new();
+        let mut changed = data_changed;
         for o in &mut self.overlays {
-            o.watcher.poll();
+            if check_mtime {
+                changed |= o.watcher.poll_mtime();
+            }
+            if o.watcher.needs_tick() {
+                changed |= o.watcher.tick();
+            }
             if data_changed {
-                let mut d = data.clone();
+                let mut d = data.expect("changed data").clone();
                 // Preserve this instance's props across refresh.
                 d.props = o.watcher.data().props.clone();
                 o.watcher.set_data(d);
@@ -369,7 +384,13 @@ impl OverlayStack {
                     .map(|e| (o.id.clone(), e)),
             );
         }
-        effects
+        (effects, changed)
+    }
+
+    /// Any overlay timer due (or host request outstanding),
+    /// so the host polls overlays this frame (refs #564).
+    pub fn timer_due(&self) -> bool {
+        self.overlays.iter().any(|o| o.watcher.needs_tick())
     }
 
     /// Raise an overlay to the top of the stack (badge

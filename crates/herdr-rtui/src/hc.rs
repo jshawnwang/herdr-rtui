@@ -56,7 +56,7 @@ use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub label: String,
     pub detail: String,
@@ -159,7 +159,7 @@ pub fn valid_space_name(name: &str) -> bool {
         && !name.chars().any(|c| c.is_control())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     /// "hc connected (socket path)" or "demo (no hc socket found)".
     pub source: String,
