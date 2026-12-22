@@ -21397,6 +21397,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
         let mut pending_event_refresh = false;
         let mut motion_is_active = false;
         let mut last_motion_phase: u64 = 0;
+        // Last input/attach-data moment: attach wake is
+        // 33 ms only while active, idle wakes at the
+        // 250 ms cap (refs #564; 30 wakes/s of loop
+        // bookkeeping alone cost ~1% at 80 panes).
+        let mut last_activity = std::time::Instant::now();
         loop {
         // `/helper <name>` (refs #553): create the
         // agent-made worktree + spawn the helper pane on a
@@ -21856,6 +21861,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 match ev {
                     attach::AttachEvent::Data(address, bytes) => {
                         frame_dirty = true;
+                        last_activity = std::time::Instant::now();
                         if attach_failed
                             .as_ref()
                             .is_some_and(|(a, _, _, _)| a == &address)
@@ -22347,12 +22353,17 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         .then_some(Duration::from_millis(25)),
                 )
                 // Attach stream bytes land on mpsc; wake at
-                // ~30 fps while attached so vim/less echo and
-                // cursor moves feel like a normal shell.
+                // ~30 fps while attached AND recently active
+                // so vim/less echo and cursor moves feel like
+                // a normal shell. Idle attached wakes at the
+                // 250 ms cap instead (refs #564): unsolicited
+                // pane output is at most 250 ms late, then
+                // the burst drains at 33 ms again.
                 .chain(
-                    attach_state
-                        .is_some()
-                        .then_some(Duration::from_millis(33)),
+                    (attach_state.is_some()
+                        && last_activity.elapsed()
+                            < Duration::from_secs(1))
+                    .then_some(Duration::from_millis(33)),
                 )
                 // Energy motion (#450): 8 fps wake only
                 // while working/blocked; paused otherwise.
@@ -22376,6 +22387,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     event::read().map_err(|e| e.to_string())?
                 };
                 frame_dirty = true;
+                last_activity = std::time::Instant::now();
                 // Any human key / click acknowledges CM⇅
                 // and clears the first-run mode hint
                 // (refs #525; synthetic F13 does not).
