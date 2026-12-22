@@ -34,7 +34,10 @@ Input + agents (guide: Using the TUI; Keyboard, mouse, and legacy hotkeys)
 - COMMAND `?ask` with `@` grouped picker (Files/Agents/Spaces/
   Panes/Machines) to the space master or `@agent`; `/commands`
   agent-action picker; `:` free; help `/help` + `prefix+?` (#526).
-- Agent hint `◆` (ascii `@`) in sidebar/stack, colour = status;
+- Agent hint `◆` (ascii `@`) in sidebar/stack, colour = which
+  agent (own hue per agent, known helper = dimmer master hue
+  family, `agent_colors` override; status = word + vivid/dim,
+  amber blocked / red error override) (#592);
   wrapper agents detected (`knownAgents` adds names), plain/unknown
   never guessed (#533).
 - Blocked jump: needs-you strip + `Ctrl+j` only while blocked.
@@ -217,7 +220,7 @@ no mod pane by default), `pinned_mods`, `dir_mods`, `project_mods`,
 Zellij-style pane borders; CLI `--border-style`; invalid values
 reported in `--check`, fall back to rounded; colors via
 `colors.border` / `colors.border_focus`, focus defaults to accent),
-`icons`, `motion`, `pane_graphics`, `mod_graphics`,
+`icons`, `motion`, `agent_colors`, `pane_graphics`, `mod_graphics`,
 `paint_graphics`, `stack_default`, `which_key`,
 `which_key_delay_ms`, `space_color`, `space_colors`, `space_fold`,
 `click_bar`, `debug_overlay`, `padding` (`0` default tight|`1`|`2`
@@ -406,7 +409,8 @@ rtui; see `docs/compat-test-report.md`.
   `[ask · origin·id · space/group · human] …` to space master or
   `@agent`, toast names both panes, unknown `@` sends nothing,
   file path refs only; `:` free. Sidebar/stack title `◆` = agent
-  pane, ascii `@`, colour = status, folded `◆n`.
+  pane, ascii `@`, colour = which agent (`agent_colors`, #592),
+  folded `◆n`.
 - `/commands` agent-action picker: Agent handover first, rtui
   split/name/help, Up/Down wrap, Tab complete, Enter/click run,
   no underline; Esc cancels, history, returns previous mode.
