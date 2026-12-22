@@ -1044,6 +1044,21 @@ host bindings herdr-app does not provide). The gallery
 cards carry the same labels; `scripts/self-review.py`
 fails if the two surfaces drift or a mod is unlabelled.
 
+The `causal-graph` mod (refs #558) is a read-only stepper for
+`causal-graph/v1` JSON: it loads `causal-graph.json` from the
+selected terminal's workdir (guarded `readFile()`), else
+`causal-graph.mmd`, else a click-picked workdir `*.json`/`*.mmd`,
+else the synthetic sample. The mermaid panel exports flowchart
+text (nodes, labelled edges, ok/bad/unknown/info classes) to
+copy — there is no write-file host API, so nothing is written.
+Import parses a documented Mermaid subset (`flowchart`/`graph`
+TD|LR, node shapes, `-->`/`---` with optional `|label|`,
+`:::`/`class`/`classDef` for the four statuses, comments);
+anything else is a load error naming the line. Imported steps
+are node order with confidence unknown and no evidence, stated
+in the unknowns panel. Round-trip: `node
+scripts/test-causal-graph-mermaid.mjs`.
+
 ```js
 import { terminals, source, live } from "herdr";
 import { v_flex, text, table, button } from "ratatui-shell";
