@@ -3487,6 +3487,14 @@ struct App {
     /// Chrome symbol pressed but not yet released: fires
     /// only on same-target release, brighter while held.
     pressed_chrome: Option<ChromeKind>,
+    /// Mod button pressed but not yet released (refs #571):
+    /// (cell, action). Painted reversed while held so the
+    /// click visibly lands; dispatch stays on release.
+    pressed_button: Option<((u16, u16), String)>,
+    /// Brief pressed flash after a landed mod-button click
+    /// (refs #571): (cell, expiry). Motion off = no flash,
+    /// held highlight only. One deadline wake, then idle.
+    pressed_flash: Option<((u16, u16), std::time::Instant)>,
     /// Mod status-bar badge (refs #355): the last
     /// `setBadge(text)` across mods, with its owner so
     /// closing/erroring the owner clears it. Session-only;
@@ -3607,6 +3615,8 @@ impl Default for App {
             chrome_ripple: None,
             pointer: None,
             pressed_chrome: None,
+            pressed_button: None,
+            pressed_flash: None,
             badge: None,
             pinned_active: None,
             pinned_visible: false,
@@ -15008,6 +15018,11 @@ fn hover_deadlines(
                 dues.push(since + Duration::from_millis(ms));
             }
         }
+        // Pressed-button flash expiry (refs #571): one
+        // redraw to settle, then idle again (refs #564).
+        if let Some((_, until)) = app.pressed_flash {
+            dues.push(until);
+        }
     }
     dues
 }
@@ -18016,6 +18031,13 @@ fn draw(
         ascii: cfg.icons == config::IconSet::Ascii,
         pointer: app.pointer,
         hover_bg: color(&cfg.palette.selection),
+        pressed: app.pressed_button.as_ref().map(|(c, _)| *c).or_else(|| {
+            app.pressed_flash
+                .filter(|(_, until)| *until > std::time::Instant::now())
+                .map(|(c, _)| c)
+        }),
+        active_bg: color(&cfg.palette.accent),
+        active_fg: color(&cfg.palette.background),
         cell_px,
     };
     // No `machines` header word (refs #487): machine
@@ -22113,6 +22135,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 if let Some(due) = which_key_deadline(&app, &args.cfg) {
                     deadlines.push(due);
                 }
+                if args.cfg.motion {
+                    if let Some(due) = overlays.pressed_deadline() {
+                        deadlines.push(due);
+                    }
+                }
                 if time_deadline_dirty(
                     &deadlines,
                     last_draw_at,
@@ -22407,6 +22434,16 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     &args.cfg,
                     std::time::Instant::now(),
                 ))
+                .chain(
+                    overlays
+                        .pressed_deadline()
+                        .and_then(|due| {
+                            due.checked_duration_since(
+                                std::time::Instant::now(),
+                            )
+                        })
+                        .filter(|d| !d.is_zero()),
+                )
                 .chain(
                     (host_requests.outstanding > 0)
                         .then_some(Duration::from_millis(25)),
@@ -28150,6 +28187,25 @@ report_issue_effects(&args, &snap),
                             persist_kept!();
                         }
                         MouseEventKind::Down(MouseButton::Left) => {
+                            // Pressed feedback (refs #571):
+                            // a mod button under the press
+                            // paints reversed while held.
+                            // Input/pty hitboxes are not
+                            // buttons; dispatch unchanged.
+                            app.pressed_button =
+                                ratatui_shell::action_at(
+                                    &hitboxes, mouse.column, mouse.row,
+                                )
+                                .filter(|a| {
+                                    *a != ratatui_shell::PTY_PANE_ACTION
+                                        && !a.starts_with(
+                                            ratatui_shell::INPUT_FOCUS_ACTION_PREFIX,
+                                        )
+                                })
+                                .map(|a| {
+                                    ((mouse.column, mouse.row), a.to_string())
+                                });
+                            app.pressed_flash = None;
                             // Pressing anywhere but a mod
                             // input field blurs it (#413):
                             // explicit focus, typing follows
@@ -28436,6 +28492,10 @@ report_issue_effects(&args, &snap),
                             selection = None;
                         }
                         MouseEventKind::Drag(MouseButton::Left) => {
+                            // Dragging off a button cancels
+                            // its pressed paint (refs #571);
+                            // release will not click it.
+                            app.pressed_button = None;
                             if let Some(drag) = resize_drag {
                                 let frame = last_frame
                                     .as_ref()
@@ -28620,6 +28680,7 @@ report_issue_effects(&args, &snap),
                             } else if let Some(mut sel) = selection {
                                 sel.head = (mouse.column, mouse.row);
                                 if sel.is_drag() {
+                                    app.pressed_button = None;
                                     // Keep the highlight; copy now.
                                     selection = Some(sel);
                                     last_action = Some(copy_selection(
@@ -28737,6 +28798,23 @@ report_issue_effects(&args, &snap),
                                         )
                                         .map(str::to_string)
                                     {
+                                        // Landed click flashes
+                                        // pressed briefly (refs
+                                        // #571) so a worked click
+                                        // never looks missed.
+                                        // Motion off: held
+                                        // highlight was enough.
+                                        if args.cfg.motion
+                                            && app.pressed_button.as_ref()
+                                                .is_some_and(|(_, a)| *a == action)
+                                        {
+                                            app.pressed_flash = Some((
+                                                sel.anchor,
+                                                std::time::Instant::now()
+                                                    + Duration::from_millis(180),
+                                            ));
+                                        }
+                                        app.pressed_button = None;
                                         if action == ratatui_shell::PTY_PANE_ACTION {
                                             // Focus handled above.
                                         } else if let Some(id) = action

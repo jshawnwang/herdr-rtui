@@ -575,9 +575,15 @@ if (typeof globalThis.localStorage === "undefined") {
     text_lg: (t) => { t.bold = true; styleKids(t); },
     text_xl: (t) => { t.bold = true; styleKids(t); },
     border: (t) => { if (t.title === undefined) t.title = ""; },
-    selected: (t, v) => { if (v === undefined || v) { t.bold = true; styleKids(t); } },
-    checked: (t, v) => { if (v === undefined || v) { t.bold = true; styleKids(t); } },
-    disabled: (t, v) => { if (v === undefined || v) { t.dim = true; styleKids(t); } },
+    // Toggle/panel state (refs #571): selected/checked mark
+    // the node active so the host paints it highlighted at
+    // rest (bold alone was too quiet to read as "current").
+    selected: (t, v) => { t.active = v === undefined || !!v;
+      if (t.active) { t.bold = true; styleKids(t); } },
+    checked: (t, v) => { t.active = v === undefined || !!v;
+      if (t.active) { t.bold = true; styleKids(t); } },
+    disabled: (t, v) => { t.disabled = v === undefined || !!v;
+      if (t.disabled) { t.dim = true; styleKids(t); } },
     on_click: (t, fn) => {
       if (typeof fn === "string") { t.on_click = fn; return; }
       if (typeof fn === "function") {
@@ -619,7 +625,23 @@ if (typeof globalThis.localStorage === "undefined") {
     },
     // .cursor_pointer(): C2 hover-highlight affordance.
     cursor_pointer: (t) => { t.cursor_pointer = true; },
-    active: () => {}, focus: () => {},
+    // .active(|s| ...) is gpui's pressed pseudo-class: capture
+    // the style like .hover (refs #571). .active(true/false)
+    // marks toggle/panel state, same as button(..., {active}).
+    active: (t, v) => {
+      if (typeof v === "function") {
+        const st = {};
+        try { v(fluent(st)); } catch (_e) { /* style-only */ }
+        const h = {};
+        for (const k of ["fg", "bg", "bold", "dim", "italic",
+                         "underline", "opacity"])
+          if (st[k] !== undefined) h[k] = st[k];
+        t.pressed_style = h;
+      } else {
+        t.active = v === undefined || !!v;
+      }
+    },
+    focus: () => {},
     on_mouse_down: () => {}, on_mouse_up: () => {},
     on_mouse_down_out: () => {}, on_mouse_move: () => {},
     on_key_down: () => {}, on_key_up: () => {},
@@ -7271,6 +7293,32 @@ export default class M extends View {
         assert_eq!(n.hover.as_ref().and_then(|h| h.bg.as_deref()),
             Some("#ffffff"), "hover closure captured");
         assert!(n.cursor_pointer, "cursor_pointer captured");
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn button_active_disabled_pressed_style_captured() {
+        // Refs #571: {active} option, .selected/.active(bool),
+        // .disabled, gpui .active(|s|) pressed style.
+        let n = parse_mod_source(
+            "import { v_flex, button } from \"ratatui-shell\";\n\
+             export default v_flex([\n\
+               button(\"graph\", \"g\", { active: true }),\n\
+               button(\"proof\", \"p\").selected(true),\n\
+               button(\"off\", \"o\").disabled(true),\n\
+               button(\"press\", \"x\")\
+                 .active((s) => s.bg(\"#ff0000\")),\n\
+             ]);",
+        )
+        .unwrap();
+        assert!(n.children[0].active, "active option");
+        assert!(n.children[1].active, "selected marks active");
+        assert!(n.children[2].disabled, "disabled flag");
+        assert!(!n.children[3].active, "pressed style is not toggle");
+        assert_eq!(
+            n.children[3].pressed_style.as_ref()
+                .and_then(|h| h.bg.as_deref()),
+            Some("#ff0000"), "pressed style captured");
     }
 
     #[cfg(feature = "quickjs")]

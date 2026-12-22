@@ -81,6 +81,15 @@ pub struct PaneStyle {
     pub pointer: Option<(u16, u16)>,
     /// Host hover highlight bg (C2 cursor_pointer affordance).
     pub hover_bg: Color,
+    /// Pressed mod-button cell (refs #571): pointer-down on a
+    /// button, plus the brief flash after a landed click.
+    /// Host owns timing (motion off = held only, no flash);
+    /// render only paints. None = nothing pressed.
+    pub pressed: Option<(u16, u16)>,
+    /// Active toggle/panel button paint (refs #571): accent
+    /// bg + contrasting fg, distinct from hover selection.
+    pub active_bg: Color,
+    pub active_fg: Color,
     /// Outer cell size in px for svg/image reservation
     /// (refs #465); fallback 10x20 until the host probe
     /// answers. Reservation only — rasterize is the host's.
@@ -97,6 +106,9 @@ impl Default for PaneStyle {
             ascii: false,
             pointer: None,
             hover_bg: Color::Rgb(0x26, 0x32, 0x4d),
+            pressed: None,
+            active_bg: Color::Rgb(0x2e, 0x6f, 0xd8),
+            active_fg: Color::Rgb(0xff, 0xff, 0xff),
             cell_px: FALLBACK_CELL_PX,
         }
     }
@@ -1024,14 +1036,14 @@ fn render_canvas(frame: &mut Frame, area: Rect, node: &UiNode) {
     frame.render_widget(widget, area);
 }
 
-/// One hover region collected during render; painted after
-/// the tree (depth ascending, innermost wins).
-struct HoverPaint { rect: Rect, style: Style, depth: usize }
+/// One state region collected during render; painted after
+/// the tree. Priority ascending (active < hover < pressed,
+/// refs #571), then depth ascending (innermost wins).
+struct HoverPaint { rect: Rect, style: Style, depth: usize, priority: u8 }
 
-fn hover_style(node: &UiNode, pane: &PaneStyle, opacity: f32) -> Option<Style> {
-    if node.hover.is_none() && !node.cursor_pointer { return None; }
+fn captured_style(h: &crate::HoverStyle, opacity: f32) -> Style {
     let mut style = Style::default();
-    if let Some(h) = &node.hover {
+    {
         let o = (opacity * h.opacity.unwrap_or(1.0)).clamp(0.0, 1.0);
         let fg = h.fg.as_deref().and_then(hex_rgb);
         let bg = h.bg.as_deref().and_then(hex_rgb);
@@ -1049,17 +1061,51 @@ fn hover_style(node: &UiNode, pane: &PaneStyle, opacity: f32) -> Option<Style> {
         if h.dim { style = style.add_modifier(Modifier::DIM); }
         if h.italic { style = style.add_modifier(Modifier::ITALIC); }
         if h.underline { style = style.add_modifier(Modifier::UNDERLINED); }
-        if bg.is_none() && node.cursor_pointer {
-            style = style.bg(pane.hover_bg);
-        }
-    } else {
+    }
+    style
+}
+
+fn hover_style(node: &UiNode, pane: &PaneStyle, opacity: f32) -> Option<Style> {
+    if node.hover.is_none() && !node.cursor_pointer { return None; }
+    let mut style = match &node.hover {
+        Some(h) => captured_style(h, opacity),
+        None => Style::default(),
+    };
+    if style.bg.is_none() && node.cursor_pointer {
         style = style.bg(pane.hover_bg);
     }
     Some(style)
 }
 
+/// Painted width of a button's `[ label ]` extent (refs
+/// #571): state paint covers the label, not the whole
+/// allocated row, so a Fill-weight button never becomes a
+/// giant block. Click zone stays the whole row (#429).
+fn button_paint_width(node: &UiNode, pane: &PaneStyle) -> u16 {
+    let mut w: u32 = 4; // "[ " + " ]"
+    let mut first = true;
+    let mut part = |pw: u32| {
+        if !first { w += 1; }
+        first = false;
+        w += pw;
+    };
+    if node.children.is_empty()
+        || node.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+    {
+        part(node.text.as_deref().unwrap_or_default().trim().chars().count() as u32);
+    }
+    for c in &node.children {
+        if c.is_image() {
+            part(c.image_cells(pane.cell_px).0 as u32);
+        } else {
+            part(c.text.as_deref().unwrap_or_default().trim().chars().count() as u32);
+        }
+    }
+    w.min(u16::MAX as u32) as u16
+}
+
 fn paint_hovers(frame: &mut Frame, mut paints: Vec<HoverPaint>) {
-    paints.sort_by_key(|h| h.depth);
+    paints.sort_by_key(|h| (h.priority, h.depth));
     let buf = frame.buffer_mut();
     let bounds = buf.area;
     for h in paints {
@@ -1395,20 +1441,76 @@ fn render_node(
     path: &[usize],
 ) {
     let opacity = (opacity * node.opacity.unwrap_or(1.0)).clamp(0.0, 1.0);
-    if let Some((px, py)) = pane.pointer {
-        let rect = if node.kind == "button" {
-            Rect {
-                height: desired_height(node, area.width, depth, pane.cell_px)
-                    .min(area.height)
-                    .max(1),
-                ..area
-            }
-        } else {
-            area
+    // Button state paint (refs #571): every clickable mod
+    // button gets host hover/pressed by default, active is
+    // mod-marked. Colour + modifier only, same cells, so
+    // layout never shifts; disabled gets none of it.
+    let is_button = node.kind == "button"
+        && node.on_click.as_deref().is_some_and(|a| !a.is_empty());
+    if is_button && !node.disabled && area.width > 0 && area.height > 0 {
+        let rows = desired_height(node, area.width, depth, pane.cell_px)
+            .min(area.height)
+            .max(1);
+        let hit = Rect { height: rows, ..area };
+        let rect = Rect {
+            width: button_paint_width(node, pane).min(area.width),
+            ..hit
         };
-        if px >= rect.x && px < rect.x + rect.width && py >= rect.y && py < rect.y + rect.height {
+        let inside = |c: Option<(u16, u16)>| {
+            c.is_some_and(|(x, y)| {
+                x >= hit.x && x < hit.x + hit.width
+                    && y >= hit.y && y < hit.y + hit.height
+            })
+        };
+        if node.active {
+            let mut style = Style::default()
+                .bg(pane.active_bg)
+                .fg(pane.active_fg)
+                .add_modifier(Modifier::BOLD);
+            if opacity < 1.0 {
+                style = style.add_modifier(Modifier::DIM);
+            }
+            paints.push(HoverPaint { rect, style, depth, priority: 0 });
+        }
+        if inside(pane.pointer) {
+            // Authored .hover() wins; active keeps its bg and
+            // gains underline; otherwise host hover default.
+            let style = if let Some(h) = &node.hover {
+                let mut st = captured_style(h, opacity);
+                if st.bg.is_none() {
+                    st = st.bg(pane.hover_bg);
+                }
+                st.add_modifier(Modifier::BOLD)
+            } else if node.active {
+                Style::default()
+                    .bg(pane.active_bg)
+                    .fg(pane.active_fg)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else {
+                Style::default()
+                    .bg(pane.hover_bg)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            };
+            paints.push(HoverPaint { rect, style, depth, priority: 1 });
+        }
+        if inside(pane.pressed) {
+            // Authored .active(|s|) pressed style wins; host
+            // default is reversed video: unmistakable on any
+            // theme, light or dark, ascii or unicode.
+            let style = match &node.pressed_style {
+                Some(h) => captured_style(h, opacity)
+                    .add_modifier(Modifier::BOLD),
+                None => Style::default()
+                    .add_modifier(Modifier::REVERSED | Modifier::BOLD),
+            };
+            paints.push(HoverPaint { rect, style, depth, priority: 2 });
+        }
+    } else if let Some((px, py)) = pane.pointer {
+        if px >= area.x && px < area.x + area.width
+            && py >= area.y && py < area.y + area.height
+        {
             if let Some(style) = hover_style(node, pane, opacity) {
-                paints.push(HoverPaint { rect, style, depth });
+                paints.push(HoverPaint { rect: area, style, depth, priority: 1 });
             }
         }
     }
@@ -2122,6 +2224,62 @@ mod tests {
         // Pointer over plain row: outer hover only.
         let term = draw(Some((0, 2)));
         assert_eq!(term.backend().buffer()[(0, 2)].bg, Color::Rgb(255, 0, 0));
+    }
+
+    #[test]
+    fn button_hover_pressed_active_host_default() {
+        // Refs #571: clickable buttons need no opt-in.
+        let mut go = button("Go").on_click("go");
+        let mut on = button("On").on_click("on");
+        on.active = true;
+        let mut off = button("Off").on_click("off");
+        off.disabled = true;
+        off.active = true;
+        let tree = v_flex(vec![go, on, off]);
+        let draw = |pointer, pressed| {
+            let pane = PaneStyle { pointer, pressed, ..Default::default() };
+            let mut term = Terminal::new(TestBackend::new(20, 4)).unwrap();
+            let mut hb = Vec::new();
+            term.draw(|f| render_styled(f, f.area(), &tree, &mut hb, &pane)).unwrap();
+            term
+        };
+        // Rest: active painted, plain + disabled not; label
+        // extent only (cell past "[ On ]" stays unpainted).
+        let term = draw(None, None);
+        let buf = term.backend().buffer();
+        assert_eq!(buf[(1, 1)].bg, Color::Rgb(0x2e, 0x6f, 0xd8), "active bg");
+        assert_eq!(buf[(1, 1)].fg, Color::Rgb(255, 255, 255), "active fg");
+        assert_ne!(buf[(10, 1)].bg, Color::Rgb(0x2e, 0x6f, 0xd8),
+            "paint is label extent, not whole row");
+        assert_ne!(buf[(1, 0)].bg, Color::Rgb(0x26, 0x32, 0x4d), "rest plain");
+        assert_ne!(buf[(1, 2)].bg, Color::Rgb(0x2e, 0x6f, 0xd8),
+            "disabled active not painted");
+        // Hover plain button: host hover_bg + underline.
+        let term = draw(Some((15, 0)), None);
+        let cell = &term.backend().buffer()[(1, 0)];
+        assert_eq!(cell.bg, Color::Rgb(0x26, 0x32, 0x4d), "hover bg");
+        assert!(cell.modifier.contains(Modifier::UNDERLINED), "hover underline");
+        // Hover active: keeps active bg, gains underline.
+        let term = draw(Some((1, 1)), None);
+        let cell = &term.backend().buffer()[(1, 1)];
+        assert_eq!(cell.bg, Color::Rgb(0x2e, 0x6f, 0xd8), "hover active bg");
+        assert!(cell.modifier.contains(Modifier::UNDERLINED));
+        // Hover disabled: nothing.
+        let term = draw(Some((1, 2)), None);
+        let cell = &term.backend().buffer()[(1, 2)];
+        assert_ne!(cell.bg, Color::Rgb(0x26, 0x32, 0x4d), "disabled hover");
+        assert!(!cell.modifier.contains(Modifier::UNDERLINED));
+        // Pressed wins over hover/active: reversed.
+        let term = draw(Some((1, 1)), Some((1, 1)));
+        let cell = &term.backend().buffer()[(1, 1)];
+        assert!(cell.modifier.contains(Modifier::REVERSED), "pressed reversed");
+        // Pressed disabled: nothing.
+        let term = draw(None, Some((1, 2)));
+        assert!(!term.backend().buffer()[(1, 2)]
+            .modifier.contains(Modifier::REVERSED), "disabled pressed");
+        // No layout shift: same text in every state.
+        assert_eq!(buffer_text(&draw(None, None)),
+            buffer_text(&draw(Some((1, 0)), Some((1, 0)))));
     }
 
     fn buffer_text(term: &Terminal<TestBackend>) -> String {

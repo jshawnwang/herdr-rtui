@@ -188,6 +188,26 @@ pub struct UiNode {
     /// reports missing assets too). Never authored by mods.
     #[serde(default, skip_serializing_if = "is_false")]
     pub asset_missing: bool,
+    /// `button` toggle/panel state (refs #571): the mod
+    /// marks its current panel / on-state with
+    /// `button(label, action, {active: true})` (or fluent
+    /// `.selected(true)` / `.active(true)`); the host paints
+    /// it highlighted at rest so a click that worked never
+    /// looks like a click that missed. Host never guesses
+    /// this from the last click.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub active: bool,
+    /// `button` disabled (refs #571): dim at rest, and the
+    /// host gives it no hover/pressed feedback. Click
+    /// dispatch is unchanged (the mod still owns refusing).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub disabled: bool,
+    /// gpui `.active(|s| ...)` pressed style (refs #571):
+    /// style-only closure captured at load like `hover`,
+    /// painted while the button is pressed / flashing.
+    /// Absent = host default pressed paint (reversed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressed_style: Option<HoverStyle>,
 }
 
 /// Reserved-cell caps for `svg` / `image` nodes (refs #465):
@@ -878,6 +898,9 @@ impl UiNode {
             px_w: None,
             px_h: None,
             asset_missing: false,
+            active: false,
+            disabled: false,
+            pressed_style: None,
         }
     }
     fn container(kind: &str, children: Vec<UiNode>) -> Self {
@@ -918,6 +941,9 @@ impl UiNode {
             px_w: None,
             px_h: None,
             asset_missing: false,
+            active: false,
+            disabled: false,
+            pressed_style: None,
         }
     }
     pub fn title(mut self, t: impl Into<String>) -> Self {

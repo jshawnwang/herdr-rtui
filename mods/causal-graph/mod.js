@@ -247,7 +247,8 @@ export default function render() {
     const label = (i === selected ? ">" : " ") + s.n + " " + icon[status] +
       " " + (node.label || s.ref || "?") +
       (node.summary ? " · " + node.summary : "");
-    return button(label, "causal_pick:" + i, { weight: 1 });
+    return button(label, "causal_pick:" + i,
+      { weight: 1, active: i === selected });
   });
   if (!rows.length)
     rows.push(text("(no " + filter + " steps — Esc clears filter)",
@@ -337,19 +338,27 @@ export default function render() {
     }),
     // Weight 0 = intrinsic button width (#567): rows must
     // not stretch across a large pane; spacer takes leftover.
+    // Active panel button stays highlighted (refs #571):
+    // host hover/pressed is automatic, active is mod-marked.
     h_flex([
-      button("graph", "causal_graph", { weight: 0 }),
+      button("graph", "causal_graph",
+        { weight: 0, active: panel === "graph" }),
       button("< bad", "causal_prev_bad", { weight: 0 }),
       button("bad >", "causal_next_bad", { weight: 0 }),
-      button("proof", "causal_evidence", { weight: 0 }),
-      button("unknowns", "causal_unknowns", { weight: 0 }),
+      button("proof", "causal_evidence",
+        { weight: 0, active: panel === "evidence" }),
+      button("unknowns", "causal_unknowns",
+        { weight: 0, active: panel === "unknowns" }),
       text("", { weight: 1 }),
     ], { gap: 1 }),
     h_flex([
-      button("filter:" + filter, "causal_filter", { weight: 0 }),
+      button("filter:" + filter, "causal_filter",
+        { weight: 0, active: filter !== "all" }),
       button("reload", "causal_reload", { weight: 0 }),
-      button(ascii ? "unicode" : "ascii", "causal_ascii", { weight: 0 }),
-      button("mermaid", "causal_mermaid", { weight: 0 }),
+      button(ascii ? "unicode" : "ascii", "causal_ascii",
+        { weight: 0, active: ascii }),
+      button("mermaid", "causal_mermaid",
+        { weight: 0, active: panel === "mermaid" }),
       text("", { weight: 1 }),
     ], { gap: 1 }),
     h_flex([
