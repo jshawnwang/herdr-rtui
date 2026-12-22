@@ -78,6 +78,7 @@ self-critique naming what could still be nonsense.
 | `mods/snapshot` | any mod fails to snapshot or has a blank strip |
 | `docs/version-sync`, `docs/status[*]` | Cargo/npm/README/zh/guide version drift |
 | `docs/stale-claims` | "coming soon" after launch, old version/count claims |
+| `docs/skill-index` | `--skill` missing a guide `(rtui extension)` settings key or a `mods/README.md` mod, or stale skill release/mod-count claims (refs #591) |
 | `docs/local-links` | broken local links in README/docs/Pages |
 | `gallery/previews` | mod without preview, orphan preview |
 
