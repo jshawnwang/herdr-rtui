@@ -356,6 +356,16 @@ display only, empty clears); prefix+Shift+N opens the
 name picker (space/pane/tab); prefix+Shift+B bookmarks
 the space dir (empty bookmark click/Enter spawns there,
 remove never kills); prefix+, renames the current space.
+Flag/pin (refs #631): prefix+Shift+P on a multi-pane tab
+flags the layout — name prompt first (prefilled, Enter
+flags, Esc/empty flags nothing), copy of tree + stack +
+selected pane into a named numbered tab on the left,
+switches to it, persists; same layout again switches
+there, unflag on it removes the tab (panes keep running,
+land on main). Single pane pins the pane as a tab.
+The ⚑ beside the active tab label and the ≡ menu row
+name the target honestly (flag layout (4 panes) /
+pin pane as tab).
 Space stack (refs #556): click a space name, or ~ in
 COMMAND, to stack that space's live panes as titles with
 one expanded (view-only, nothing persisted; ~ again exits
@@ -2805,6 +2815,11 @@ struct TabState {
     /// Some = this tab IS the pin for that pane. Closing
     /// the tab unpins; the terminal keeps running.
     pin: Option<config::PinnedTab>,
+    /// Flagged layout (refs #631): a named copy of a
+    /// multi-pane tree in its own numbered tab, left
+    /// with the pins, persisted in `layout_tabs`.
+    /// Unflag removes the tab; panes keep running.
+    flagged: bool,
 }
 
 impl TabState {
@@ -2821,6 +2836,7 @@ impl TabState {
             stack: false,
             focus_pane: FocusPane::Sidebar,
             pin: None,
+            flagged: false,
         }
     }
     /// A pinned tab for `pin` (slice 2): full label
@@ -2859,7 +2875,17 @@ fn pin_folded_label(pin: &config::PinnedTab) -> String {
 /// Main tab: anchored most right beside the live/demo
 /// marker, host\u{b7}pane label, no `main`, no number.
 fn is_main_tab(app: &App, i: usize) -> bool {
-    app.tabs.get(i).is_some_and(|t| t.pin.is_none() && t.name == "main")
+    // A flagged tab may be named "main" by the user;
+    // it is still a flagged layout, never the anchor.
+    app.tabs.get(i).is_some_and(|t| {
+        t.pin.is_none() && !t.flagged && t.name == "main"
+    })
+}
+
+/// Flag glyph beside the active tab label (refs #631):
+/// unicode ⚑, ascii `*` (same swap as the pane flag).
+fn flag_glyph(icons: config::IconSet) -> &'static str {
+    if icons == config::IconSet::Ascii { "*" } else { "\u{2691}" }
 }
 
 /// Displayed tab number (1-based): pins/other tabs in
@@ -3287,6 +3313,11 @@ enum ChromeKind {
     StackPane(usize),
     /// Pin/unpin this pane as a pinned tab (menu row).
     PinPane(usize),
+    /// Flag beside the active tab label (refs #631):
+    /// always visible, focus or not; click flags the
+    /// layout (multi-pane) / pins the pane (single) /
+    /// unflags (flagged tab). Index = active tab.
+    FlagTab(usize),
     /// Inactive pinned tab (refs #402): hover names the
     /// full `machine·name`, click switches to it.
     PinTab(usize),
@@ -4746,7 +4777,7 @@ impl App {
     /// persistence slice; returns false there.
     fn start_tab_rename(&mut self) -> bool {
         let tab = &self.tabs[self.active_tab];
-        if tab.name == "main" && tab.pin.is_none() {
+        if tab.name == "main" && tab.pin.is_none() && !tab.flagged {
             return false;
         }
         let text = tab.name.clone();
@@ -5546,13 +5577,14 @@ impl App {
     fn layout_tabs(&mut self, snap: &hc::Snapshot) -> Vec<config::LayoutTab> {
         self.save_tab(snap);
         self.tabs.iter()
-            .filter(|t| !(t.name == "main" && t.pin.is_none()))
+            .filter(|t| !(t.name == "main" && t.pin.is_none() && !t.flagged))
             .map(|t| config::LayoutTab {
                 name: t.name.clone(),
                 selected: t.selected_address.clone(),
                 stack: t.stack,
                 split: t.split.as_ref().map(|tr| tr.to_json()),
                 pin: t.pin.clone(),
+                flagged: t.flagged,
             })
             .collect()
     }
@@ -5570,6 +5602,7 @@ impl App {
             tab.selected_address = lt.selected.clone();
             tab.stack = lt.stack;
             tab.split = lt.split.as_ref().and_then(PaneTree::from_json);
+            tab.flagged = lt.flagged;
             self.tabs.push(tab);
         }
         self.reorder_tabs();
@@ -5591,7 +5624,7 @@ impl App {
     /// survive. Main tab never closes.
     fn close_plan(&self, idx: usize) -> Option<(Vec<String>, Vec<String>)> {
         let tab = self.tabs.get(idx)?;
-        if tab.name == "main" && tab.pin.is_none() {
+        if tab.name == "main" && tab.pin.is_none() && !tab.flagged {
             return None;
         }
         let (mut dies, mut survives) = (Vec::new(), Vec::new());
@@ -5601,6 +5634,257 @@ impl App {
             if shared { survives.push(addr) } else { dies.push(addr) }
         }
         Some((dies, survives))
+    }
+    /// Previous-else-next alive neighbour of `target`
+    /// in `order` (refs #629, Shawn pick A: previous
+    /// remaining pane, next only when no previous).
+    fn neighbor_in_order(
+        order: &[String],
+        target: &str,
+        alive: &dyn Fn(&str) -> bool,
+    ) -> Option<String> {
+        let pos = order.iter().position(|a| a == target)?;
+        order[..pos]
+            .iter()
+            .rev()
+            .find(|a| alive(a))
+            .or_else(|| order[pos + 1..].iter().find(|a| alive(a)))
+            .cloned()
+    }
+    /// Panes a refresh proves dead (refs #629): live
+    /// before and after, absent after, and their machine
+    /// still answers (local, or listed connected) — a
+    /// pane absent because its machine went offline is
+    /// not proven dead and keeps its unavailable slot.
+    /// Synthesized unavailable slots and starting
+    /// placeholders are never "gone" here.
+    fn refresh_gone_panes(
+        before: &hc::Snapshot,
+        after: &hc::Snapshot,
+    ) -> Vec<String> {
+        if !before.live || !after.live {
+            return Vec::new();
+        }
+        let nodes = machine_nodes(after);
+        before
+            .terminals
+            .iter()
+            .filter(|t| {
+                t.status.as_deref() != Some("unavailable")
+                    && !hc::is_pending_address(&t.address)
+                    && !after.terminals.iter().any(|x| x.address == t.address)
+            })
+            .filter(|t| {
+                let machine = terminal_machine_id(before, t);
+                machine == "local"
+                    || nodes.iter().any(|n| {
+                        n.id == machine
+                            && n.entry.is_some()
+                            && matches!(
+                                n.state,
+                                MachineState::Connected | MachineState::Local
+                            )
+                    })
+            })
+            .map(|t| t.address.clone())
+            .collect()
+    }
+    /// Close-pane fallback (refs #629, pick A), shared
+    /// by pane `×`/menu kill, demo kill, unavailable
+    /// slot removal, and refresh-proven external death:
+    /// dead leaves leave the ACTIVE tab's tree (count
+    /// drops, no ghost title there; other layouts keep
+    /// their unavailable slot, pin tabs untouched).
+    /// Closing a non-focused pane never moves focus.
+    /// Closing the focused pane lands on the previous
+    /// remaining pane in the same tab, else the next,
+    /// else the previous/next pane in the same space —
+    /// never the global-index successor in another
+    /// space while panes remain here. Only an emptied
+    /// non-main tab falls back to the previous tab, and
+    /// no panes at all to the sidebar. Landing is
+    /// COMMAND so typing never leaks into the neighbour.
+    fn reconcile_gone_panes(
+        &mut self,
+        before: &hc::Snapshot,
+        after: &hc::Snapshot,
+        gone: &[String],
+        selected_before: Option<&str>,
+    ) -> bool {
+        if gone.is_empty() {
+            return false;
+        }
+        // Pin tab unchanged: a gone pinned pane stays an
+        // honest unavailable pin, never a fallback jump.
+        if self.tabs.get(self.active_tab).is_some_and(|t| t.pin.is_some()) {
+            return false;
+        }
+        let alive = |addr: &str| {
+            after.terminals.iter().any(|t| {
+                t.address == addr
+                    && t.status.as_deref() != Some("unavailable")
+            })
+        };
+        let selected_before = selected_before.map(str::to_string);
+        let tree_order = self
+            .split
+            .as_ref()
+            .map(|t| t.terminals())
+            .unwrap_or_default();
+        let gone_leaves: Vec<String> = tree_order
+            .iter()
+            .filter(|a| gone.contains(a))
+            .cloned()
+            .collect();
+        let selected_gone = selected_before
+            .as_ref()
+            .is_some_and(|a| gone.contains(a));
+        if gone_leaves.is_empty() && !selected_gone {
+            // Non-focused death outside the tree: keep
+            // focus on the same pane across the refresh.
+            if let Some(addr) = &selected_before {
+                if let Some(i) =
+                    after.terminals.iter().position(|t| &t.address == addr)
+                {
+                    self.selected = i;
+                }
+            }
+            return false;
+        }
+        // Remove dead leaves from the active tree only.
+        if let Some(tree) = &mut self.split {
+            for addr in &gone_leaves {
+                tree.remove(addr);
+            }
+            if tree.pane_count() <= 1 {
+                self.split = None;
+            }
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.split = self.split.clone();
+        }
+        if !selected_gone {
+            if let Some(addr) = &selected_before {
+                if let Some(i) =
+                    after.terminals.iter().position(|t| &t.address == addr)
+                {
+                    self.selected = i;
+                }
+            }
+            self.clamp(after.terminals.len());
+            return true;
+        }
+        let target = selected_before.clone().unwrap_or_default();
+        // Same tab first, then same space, then (only
+        // when nothing remains here) any remaining pane.
+        let space_order: Vec<String> = before
+            .terminals
+            .iter()
+            .find(|t| t.address == target)
+            .map(|sel| {
+                let space = terminal_space_id(before, sel);
+                before
+                    .terminals
+                    .iter()
+                    .filter(|t| terminal_space_id(before, t) == space)
+                    .map(|t| t.address.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let global_order: Vec<String> = before
+            .terminals
+            .iter()
+            .map(|t| t.address.clone())
+            .collect();
+        let tree_emptied =
+            !tree_order.is_empty() && self.split.is_none()
+                && tree_order.iter().all(|a| !alive(a));
+        // Same tab first. An emptied tab falls back to
+        // the previous tab before any same-space pane
+        // outside the tab (below); no-tree views use
+        // the same-space neighbour directly.
+        let neighbor = Self::neighbor_in_order(&tree_order, &target, &alive);
+        if let Some(addr) = neighbor {
+            if let Some(i) =
+                after.terminals.iter().position(|t| t.address == addr)
+            {
+                self.selected = i;
+                self.sidebar_scroll = None;
+                if let Some(t) = after.terminals.get(i) {
+                    self.active_space =
+                        Some(terminal_space_id(after, t));
+                }
+                if self.focus_pane == FocusPane::Pane {
+                    self.enter_command(after);
+                }
+            }
+            return true;
+        }
+        // Emptied non-main tab: previous tab, honestly.
+        if tree_emptied
+            && self.tabs.len() > 1
+            && !is_main_tab(self, self.active_tab)
+            && self.space_stack.is_none()
+            && !after.terminals.is_empty()
+        {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.selected_address = None;
+            }
+            self.active_tab = if self.active_tab > 0 {
+                self.active_tab - 1
+            } else {
+                1
+            };
+            self.load_tab(after);
+            // Land inside that tab's tree when it has one.
+            if let Some(tree) = self.split.clone() {
+                let cur = after
+                    .terminals
+                    .get(self.selected)
+                    .map(|t| t.address.clone());
+                if !cur.is_some_and(|a| tree.contains(&a)) {
+                    if let Some(first) =
+                        tree.terminals().into_iter().find(|a| alive(a))
+                    {
+                        if let Some(i) = after
+                            .terminals
+                            .iter()
+                            .position(|t| t.address == first)
+                        {
+                            self.selected = i;
+                        }
+                    }
+                }
+            }
+            self.sidebar_scroll = None;
+            if self.focus_pane == FocusPane::Pane {
+                self.enter_command(after);
+            }
+            return true;
+        }
+        if let Some(addr) =
+            Self::neighbor_in_order(&space_order, &target, &alive)
+                .or_else(|| {
+                    Self::neighbor_in_order(&global_order, &target, &alive)
+                })
+        {
+            if let Some(i) =
+                after.terminals.iter().position(|t| t.address == addr)
+            {
+                self.selected = i;
+                self.sidebar_scroll = None;
+                if let Some(t) = after.terminals.get(i) {
+                    self.active_space =
+                        Some(terminal_space_id(after, t));
+                }
+                if self.focus_pane == FocusPane::Pane {
+                    self.enter_command(after);
+                }
+            }
+            return true;
+        }
+        self.clamp(after.terminals.len());
+        true
     }
     /// Unavailable slots (refs #497): split leaves
     /// whose pane is gone get an honest placeholder
@@ -5639,15 +5923,16 @@ impl App {
             snap.terminals.push(e);
         }
     }
-    /// Stable tab order: pins left, then other tabs,
-    /// main rightmost; active identity preserved.
-    /// Numbers are positions, so prefix/Alt+digit
-    /// follows display (pins first, main last).
+    /// Stable tab order: pins + flagged layouts left,
+    /// then other tabs, main rightmost; active identity
+    /// preserved. Numbers are positions, so
+    /// prefix/Alt+digit follows display (left group
+    /// first, main last).
     fn reorder_tabs(&mut self) {
         let mut order: Vec<usize> = (0..self.tabs.len()).collect();
         order.sort_by_key(|&i| {
             let t = &self.tabs[i];
-            if t.pin.is_some() {
+            if t.pin.is_some() || t.flagged {
                 0
             } else if t.name == "main" {
                 2
@@ -5801,6 +6086,198 @@ impl App {
         self.load_tab(snap);
         self.focus_pane = FocusPane::Pane;
         format!("pinned {label}")
+    }
+    /// Panes in the active tab's layout (1 = single).
+    fn active_pane_count(&self) -> usize {
+        self.split.as_ref().map_or(1, |t| t.pane_count())
+    }
+    /// Honest flag/pin verb for the active tab (refs
+    /// #631): menu row, tab flag and pane flag all name
+    /// the same target — layout when multi-pane, pane
+    /// when single, unflag/unpin on a flagged/pinned tab.
+    fn flag_action_label(&self) -> String {
+        let count = self.active_pane_count();
+        if self.tabs[self.active_tab].flagged {
+            format!("unflag layout ({count} panes)")
+        } else if count > 1 {
+            format!("flag layout ({count} panes)")
+        } else if self.tabs[self.active_tab].pin.is_some() {
+            "unpin pane".into()
+        } else {
+            "pin pane as tab".into()
+        }
+    }
+    /// Selected pane inside the active tree: the live
+    /// selection when it is in the tree, else the tab's
+    /// saved selection, else the first leaf. A selection
+    /// outside the tree (main following another pane)
+    /// never strands the flagged copy on that pane.
+    fn layout_selected_address(&self, snap: &hc::Snapshot) -> Option<String> {
+        let tree = self.split.as_ref()?;
+        self.selected_address(snap)
+            .filter(|a| tree.contains(a))
+            .or_else(|| {
+                self.tabs[self.active_tab]
+                    .selected_address
+                    .clone()
+                    .filter(|a| tree.contains(a))
+            })
+            .or_else(|| tree.terminals().into_iter().next())
+    }
+    /// Name suggestion for the flag prompt: the source
+    /// tab's own name when it has one, else the shown
+    /// space, else the selected pane's first word.
+    /// Prefilled and pre-selected — typing replaces it,
+    /// Enter accepts it, Esc flags nothing.
+    fn flag_name_suggestion(&self, snap: &hc::Snapshot) -> String {
+        let tab = &self.tabs[self.active_tab];
+        if !tab.flagged && tab.pin.is_none() && tab.name != "main" && tab.name != "tab" {
+            return tab.name.clone();
+        }
+        if let Some(id) = self.shown_space(snap) {
+            if let Some(sp) = self.spaces(snap).into_iter().find(|sp| sp.id == id) {
+                if !sp.name.trim().is_empty() {
+                    return sp.name;
+                }
+            }
+        }
+        snap.terminals
+            .get(self.selected)
+            .map(|t| {
+                terminal_row_text(t, 24)
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("layout")
+                    .to_string()
+            })
+            .unwrap_or_else(|| "layout".into())
+    }
+    /// Already-flagged tab with exactly this layout
+    /// (same tree + stack mode), if any. Selected pane
+    /// is not identity: same layout, different focus
+    /// still switches there instead of duplicating.
+    fn flagged_same_layout(&self) -> Option<usize> {
+        self.tabs.iter().position(|t| {
+            t.flagged && t.split == self.split && t.stack == self.stack
+        })
+    }
+    /// Flag/pin toggle (prefix+Shift+p / menu / tab ⚑,
+    /// refs #631). Flagged tab: unflag. Multi-pane:
+    /// name prompt first, then copy (commit_flag_layout).
+    /// Already-flagged same layout: switch, no prompt,
+    /// no duplicate. Single pane: pin as before.
+    fn toggle_flag(&mut self, snap: &hc::Snapshot) -> String {
+        if self.space_stack.is_some() {
+            return "space stack is view-only \u{2014} ~ exits before flagging".into();
+        }
+        if self.tabs[self.active_tab].flagged {
+            return self.unflag_layout(snap);
+        }
+        if self.active_pane_count() > 1 {
+            if let Some(i) = self.flagged_same_layout() {
+                self.switch_tab(i, snap);
+                let count = self.active_pane_count();
+                return format!(
+                    "already flagged \u{2014} {}\u{b7}{count}p",
+                    self.tabs[i].name
+                );
+            }
+            if let Some(tree) = &self.split {
+                if tree.terminals().iter().any(|a| {
+                    a.is_empty() || hc::is_pending_address(a)
+                }) {
+                    return "flag layout: a pane is still starting \u{2014} flag it once it is ready".into();
+                }
+            }
+            let suggestion = self.flag_name_suggestion(snap);
+            self.space_rename = Some(SpaceRename {
+                target: RenameTarget::FlagLayout,
+                cursor: suggestion.chars().count(),
+                text: suggestion,
+                selected_all: true,
+                fresh: false,
+            });
+            return format!(
+                "{}: type the name, Enter flags, Esc cancels",
+                self.flag_action_label()
+            );
+        }
+        self.toggle_pin(snap)
+    }
+    /// Commit the flag name prompt (refs #631): copy
+    /// tree + stack + selected pane into a flagged
+    /// numbered tab on the left and switch to it. The
+    /// source tab keeps its layout (copy, not move) —
+    /// main stays free to follow selection. Empty name
+    /// flags nothing.
+    fn commit_flag_layout(&mut self, snap: &hc::Snapshot, name: &str) -> String {
+        let name = name.trim();
+        if name.is_empty() {
+            return "flag layout cancelled \u{2014} empty name, nothing flagged".into();
+        }
+        if !hc::valid_space_name(name) {
+            return "flag layout cancelled \u{2014} name too long, nothing flagged".into();
+        }
+        if self.active_pane_count() < 2 {
+            return "flag layout: single pane \u{2014} nothing flagged".into();
+        }
+        if let Some(i) = self.flagged_same_layout() {
+            self.switch_tab(i, snap);
+            return format!(
+                "already flagged \u{2014} {}\u{b7}{}p",
+                self.tabs[i].name,
+                self.active_pane_count()
+            );
+        }
+        let count = self.active_pane_count();
+        let selected = self.layout_selected_address(snap);
+        self.save_tab(snap);
+        let mut tab = TabState::new(name);
+        tab.flagged = true;
+        tab.split = self.split.clone();
+        tab.stack = self.stack;
+        tab.selected_address = selected;
+        tab.focus_pane = self.focus_pane;
+        tab.input = self.input.clone();
+        tab.input_cursor = self.input_cursor;
+        tab.input_drafts = self.input_drafts.clone();
+        tab.input_owner = self.input_owner.clone();
+        self.tabs.push(tab);
+        self.active_tab = self.tabs.len() - 1;
+        self.reorder_tabs();
+        self.load_tab(snap);
+        format!("flagged {name}\u{b7}{count}p")
+    }
+    /// Unflag (refs #631): remove the flagged tab,
+    /// panes keep running, land on main with the same
+    /// pane selected. Main is recreated only if some
+    /// other path already removed it.
+    fn unflag_layout(&mut self, snap: &hc::Snapshot) -> String {
+        let idx = self.active_tab;
+        let name = self.tabs[idx].name.clone();
+        let count = self.active_pane_count();
+        let selected = self.layout_selected_address(snap)
+            .or_else(|| self.selected_address(snap));
+        self.tabs.remove(idx);
+        let main = match (0..self.tabs.len()).find(|&i| is_main_tab(self, i)) {
+            Some(i) => i,
+            None => {
+                let mut tab = TabState::new("main");
+                tab.selected_address = selected.clone();
+                tab.stack = self.stack_default;
+                self.tabs.push(tab);
+                self.tabs.len() - 1
+            }
+        };
+        self.active_tab = main;
+        self.reorder_tabs();
+        self.load_tab(snap);
+        if let Some(addr) = &selected {
+            if let Some(i) = snap.terminals.iter().position(|t| &t.address == addr) {
+                self.selected = i;
+            }
+        }
+        format!("unflagged {name}\u{b7}{count}p (panes still running)")
     }
     fn tab_label(&self) -> String {
         // Follows the panes: a split tab names its pane
@@ -9755,6 +10232,12 @@ enum RenameTarget {
     /// Tab/layout index (picker only; main tab is
     /// anchored and not renameable until persistence).
     Tab(usize),
+    /// Flag-layout name prompt (refs #631): the editor
+    /// text is the new flagged tab's name; Enter copies
+    /// the active multi-pane layout there, Esc/empty
+    /// flags nothing. Source is the active tab (modal,
+    /// so it cannot change under the prompt).
+    FlagLayout,
 }
 
 /// Inline rename in progress (refs #459/#497): the
@@ -9775,7 +10258,8 @@ impl SpaceRename {
     fn space_id(&self) -> Option<&SpaceId> {
         match &self.target {
             RenameTarget::Space(id) => Some(id),
-            RenameTarget::Pane(_) | RenameTarget::Tab(_) => None,
+            RenameTarget::Pane(_) | RenameTarget::Tab(_)
+            | RenameTarget::FlagLayout => None,
         }
     }
 }
@@ -10310,6 +10794,13 @@ fn commit_rename(
     let rename = app.space_rename.take()?;
     let name = rename.text.trim().to_string();
     match &rename.target {
+        RenameTarget::FlagLayout => {
+            // No rename return point: the flagged tab
+            // is the landing place, focus/selection are
+            // already the layout's (refs #631).
+            app.rename_return = None;
+            Some(app.commit_flag_layout(snap, &name))
+        }
         RenameTarget::Tab(idx) => {
             if !name.is_empty() && !hc::valid_space_name(&name) {
                 return Some("tab name kept (too long)".into());
@@ -13344,6 +13835,11 @@ fn pin_focused_full(app: &App, i: usize, snap: Option<&hc::Snapshot>) -> bool {
 /// active, saved address while inactive).
 fn tab_identity(app: &App, i: usize, snap: Option<&hc::Snapshot>) -> Option<config::PinnedTab> {
     let t = &app.tabs[i];
+    if t.flagged {
+        // Typed name wins (refs #631): a flagged layout
+        // reads `bronco\u{b7}4p`, never host\u{b7}pane.
+        return None;
+    }
     if let Some(pin) = &t.pin {
         return Some(pin.clone());
     }
@@ -13371,10 +13867,21 @@ fn tab_focused_full(app: &App, i: usize, snap: Option<&hc::Snapshot>) -> bool {
 }
 
 fn tab_labels(app: &App) -> Vec<String> {
-    tab_labels_snap(app, None)
+    tab_labels_snap(app, None, config::IconSet::Unicode)
 }
 
-fn tab_labels_snap(app: &App, snap: Option<&hc::Snapshot>) -> Vec<String> {
+/// Tab labels with the flag affordance (refs #631):
+/// the active tab always carries `⚑ ` beside its label
+/// (focus or not — click flags/pins/unflags); inactive
+/// tabs carry none, space is expensive. A flagged tab
+/// reads its typed name + `·Np` while active
+/// (`⚑ ╭ 1 bronco·4p ╮`) and folds short while
+/// inactive (`1b·4p`, full name on hover).
+fn tab_labels_snap(
+    app: &App,
+    snap: Option<&hc::Snapshot>,
+    icons: config::IconSet,
+) -> Vec<String> {
     app.tabs
         .iter()
         .enumerate()
@@ -13389,17 +13896,38 @@ fn tab_labels_snap(app: &App, snap: Option<&hc::Snapshot>) -> Vec<String> {
             } else {
                 String::new()
             };
+            let number = tab_number(app, i);
+            let flag = if i == app.active_tab {
+                format!("{} ", flag_glyph(icons))
+            } else {
+                String::new()
+            };
+            if t.flagged {
+                if i == app.active_tab {
+                    let name = format!("{}{}", ellipsize(&t.name, 14), suffix);
+                    return match number {
+                        Some(n) => format!("{flag}\u{256d} {n} {name} \u{256e}"),
+                        None => format!("{flag}\u{256d} {name} \u{256e}"),
+                    };
+                }
+                let first = t.name.chars().next().unwrap_or('?');
+                return match number {
+                    Some(n) => format!("{n}{first}{suffix}"),
+                    None => format!("{first}{suffix}"),
+                };
+            }
             let identity = tab_identity(app, i, snap);
             let focused = tab_focused_full(app, i, snap);
             let folded = identity.is_some() && !focused;
-            let number = tab_number(app, i);
             if folded {
                 // `1lc`: number+host1+pane1, no spaces,
                 // no x. Main folds to `lc` (no number).
+                // Active folded still shows the flag:
+                // `⚑ ls·4p` (refs #631).
                 let id = identity.as_ref().unwrap();
                 return match number {
-                    Some(n) => format!("{n}{}{suffix}", pin_folded_label(id)),
-                    None => format!("{}{suffix}", pin_folded_label(id)),
+                    Some(n) => format!("{flag}{n}{}{suffix}", pin_folded_label(id)),
+                    None => format!("{flag}{}{suffix}", pin_folded_label(id)),
                 };
             }
             let base = match &identity {
@@ -13407,16 +13935,16 @@ fn tab_labels_snap(app: &App, snap: Option<&hc::Snapshot>) -> Vec<String> {
                 None => t.name.clone(),
             };
             let name = format!("{}{}", ellipsize(&base, 14), suffix);
-            // Focused full: `╭ 1 local·claude ╮` (x is
+            // Focused full: `⚑ ╭ 1 local·claude ╮` (x is
             // chrome-stamped over the trailing space);
-            // main focused: `╭ local·t3 ╮`, no number.
+            // main focused: `⚑ ╭ local·t3 ╮`, no number.
             // Active-but-unfocused identity tabs already
             // returned folded above; a non-identity active
             // tab keeps the caps.
             if i == app.active_tab {
                 match number {
-                    Some(n) => format!("\u{256d} {n} {name} \u{256e}"),
-                    None => format!("\u{256d} {name} \u{256e}"),
+                    Some(n) => format!("{flag}\u{256d} {n} {name} \u{256e}"),
+                    None => format!("{flag}\u{256d} {name} \u{256e}"),
                 }
             } else {
                 match number {
@@ -13445,7 +13973,15 @@ fn brand_width(has_tabs: bool) -> usize {
 /// that would run into the right live/demo marker are
 /// windowed around active.
 fn tab_regions(width: u16, app: &App, right_len: usize) -> Vec<(u16, u16, usize)> {
-    tab_regions_snap(width, app, right_len, None, None, true)
+    tab_regions_snap(
+        width,
+        app,
+        right_len,
+        None,
+        None,
+        true,
+        config::IconSet::Unicode,
+    )
 }
 
 /// `cluster_x`: left edge of the merged-row pane-icon
@@ -13462,8 +13998,9 @@ fn tab_regions_snap(
     snap: Option<&hc::Snapshot>,
     cluster_x: Option<usize>,
     plus_shown: bool,
+    icons: config::IconSet,
 ) -> Vec<(u16, u16, usize)> {
-    let labels = tab_labels_snap(app, snap);
+    let labels = tab_labels_snap(app, snap, icons);
     let brand = brand_width(!app.tabs.is_empty());
     // Main anchors most right, just left beside the
     // live/demo marker (one gap cell), whatever the
@@ -13529,7 +14066,16 @@ fn tab_regions_snap(
 }
 
 fn tab_at(width: u16, app: &App, right_len: usize, x: u16) -> Option<usize> {
-    tab_at_snap(width, app, right_len, x, None, None, true)
+    tab_at_snap(
+        width,
+        app,
+        right_len,
+        x,
+        None,
+        None,
+        true,
+        config::IconSet::Unicode,
+    )
 }
 
 fn tab_at_snap(
@@ -13540,8 +14086,9 @@ fn tab_at_snap(
     snap: Option<&hc::Snapshot>,
     cluster_x: Option<usize>,
     plus_shown: bool,
+    icons: config::IconSet,
 ) -> Option<usize> {
-    tab_regions_snap(width, app, right_len, snap, cluster_x, plus_shown)
+    tab_regions_snap(width, app, right_len, snap, cluster_x, plus_shown, icons)
         .into_iter()
         .find(|(a, b, _)| x >= *a && x < *b)
         .map(|(_, _, i)| i)
@@ -13574,10 +14121,11 @@ fn merged_top_row(geo: &Geometry, cfg: &config::Config, app: &App, snap: &hc::Sn
     }
 }
 
-/// Six merged-row icons (`⚑ ▤ | - ↗ ×`), one cell each
-/// with one clear cell between: 11 cells, fixed slots so
-/// a hidden flag never shifts the rest (refs #487).
-const MERGED_CLUSTER_W: usize = 11;
+/// Five merged-row icons (`▤ | - ↗ ×`), one cell each
+/// with one clear cell between: 9 cells, fixed slots.
+/// The flag lives beside the active tab label instead
+/// (refs #631), so no empty flag slot is reserved.
+const MERGED_CLUSTER_W: usize = 9;
 
 /// Left edge of the merged icon cluster, or None when
 /// the cluster is not showing (not merged, click chrome
@@ -13599,7 +14147,7 @@ fn merged_cluster_x(
     }
     let width = geo.tab_bar.width as usize;
     let right_len = tab_bar_right_len(snap, cfg);
-    let labels = tab_labels_snap(app, Some(snap));
+    let labels = tab_labels_snap(app, Some(snap), cfg.icons);
     let main_x0 = (0..app.tabs.len())
         .rev()
         .find(|&i| is_main_tab(app, i))
@@ -14249,7 +14797,7 @@ fn draw_tab_bar(
     let dim = Style::default().fg(color(&cfg.palette.dim)).bg(chrome);
     let right = tab_bar_right(snap, cfg);
     let right_len = tab_bar_right_len(snap, cfg);
-    let labels = tab_labels_snap(app, Some(snap));
+    let labels = tab_labels_snap(app, Some(snap), cfg.icons);
     let cluster_x = merged_cluster_x(geo, cfg, app, snap);
     let regions = tab_regions_snap(
         area.width,
@@ -14258,6 +14806,7 @@ fn draw_tab_bar(
         Some(snap),
         cluster_x,
         cfg.click_bar != config::ClickBar::Off,
+        cfg.icons,
     );
     let brand = brand_text(!app.tabs.is_empty());
     let mut spans = vec![Span::styled(
@@ -14275,7 +14824,29 @@ fn draw_tab_bar(
         // cluster (refs #487): ellipsize, never overflow.
         let region_w = x1.saturating_sub(*x0) as usize;
         let label_owned = ellipsize(&labels[*i], region_w);
-        let label = &label_owned;
+        let label_w = display_width(&label_owned);
+        // Flag beside the active label (refs #631) sits
+        // on chrome, left of the fill/caps; the chrome
+        // stamp restyles the glyph cell on hover/press.
+        let flag_prefix = format!("{} ", flag_glyph(cfg.icons));
+        let label_rest;
+        let label = if *i == app.active_tab {
+            match label_owned.strip_prefix(&flag_prefix) {
+                Some(rest) => {
+                    spans.push(Span::styled(
+                        flag_prefix.clone(),
+                        Style::default()
+                            .fg(color(&cfg.palette.dim))
+                            .bg(chrome),
+                    ));
+                    label_rest = rest.to_string();
+                    &label_rest
+                }
+                None => &label_owned,
+            }
+        } else {
+            &label_owned
+        };
         // Host group colour fill per host (refs #409
         // variant 2): every identity tab fills in its
         // host colour — focused full + bold + caps,
@@ -14287,7 +14858,16 @@ fn draw_tab_bar(
             machine_color_hex(&p.machine, cfg).map(|hex| color(&hex))
         });
         let focused = tab_focused_full(app, *i, Some(snap));
-        if pin.is_some() && !focused {
+        if app.tabs[*i].flagged && *i != app.active_tab {
+            // Folded flagged layout (`1b\u{b7}4p`): muted
+            // space fill like a folded pin, full typed
+            // name on hover (refs #631).
+            let fill = blend_color(space, chrome, 0.45);
+            spans.push(Span::styled(
+                label.clone(),
+                Style::default().fg(fg_on(fill)).bg(fill),
+            ));
+        } else if pin.is_some() && !focused {
             let host = host_tint.unwrap_or(space);
             let active = *i == app.active_tab;
             let fill = if active {
@@ -14330,7 +14910,7 @@ fn draw_tab_bar(
         } else {
             spans.push(Span::styled(label.clone(), dim));
         }
-        used += display_width(label);
+        used += label_w;
     }
     let pad = (area.width as usize).saturating_sub(used + right_len);
     spans.push(Span::styled(" ".repeat(pad), Style::default().bg(chrome)));
@@ -14963,7 +15543,9 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         }
         // Flag only on current/focused pane
         // header, click pin/unpin; pin tab hover glyph-free.
-        ChromeKind::PinPane(_) => if ascii { "*" } else { "\u{2691}" },
+        ChromeKind::PinPane(_) | ChromeKind::FlagTab(_) => {
+            if ascii { "*" } else { "\u{2691}" }
+        }
         ChromeKind::PinTab(_) | ChromeKind::CopyPaneId(_) => "",
         ChromeKind::ToggleSidebar => match (ascii, sidebar_visible) {
             (true, true) => "<",
@@ -15106,19 +15688,38 @@ fn chrome_targets(
             Some(snap),
             cluster_x,
             true,
+            cfg.icons,
         );
         for (x0, x1, i) in &regions {
             if *i != app.active_tab
                 || !tab_focused_full(app, *i, Some(snap))
             {
-                if let Some(pin) = &tab_identity(app, *i, Some(snap)) {
+                // Hover names the full tab: pin identity,
+                // or a folded flagged layout's typed name
+                // + pane count (refs #631). Click switches.
+                let hover_label = if app.tabs[*i].flagged && *i != app.active_tab {
+                    let count = app.tabs[*i]
+                        .split
+                        .as_ref()
+                        .map_or(1, |t| t.pane_count());
+                    Some(if count > 1 {
+                        format!("{}\u{b7}{count}p", app.tabs[*i].name)
+                    } else {
+                        app.tabs[*i].name.clone()
+                    })
+                } else {
+                    tab_identity(app, *i, Some(snap))
+                        .as_ref()
+                        .map(pin_label)
+                };
+                if let Some(label) = hover_label {
                     out.push(ChromeTarget {
                         kind: ChromeKind::PinTab(*i),
                         x: *x0,
                         y: geo.tab_bar.y,
                         w: x1.saturating_sub(*x0),
                         glyph: String::new(),
-                        label: pin_label(pin),
+                        label,
                         hint: tab_number(app, *i).map_or_else(|| "main tab".into(), |n| format!("{prefix} {n}")),
                         enabled: true,
                     });
@@ -15140,6 +15741,23 @@ fn chrome_targets(
                     app.tabs.len() > 1,
                 );
             }
+        }
+        // Flag beside the active tab label (refs #631):
+        // always visible, focus or not. Pushed after the
+        // tab hover/close targets so its cell wins the
+        // hit-test; label names the honest target.
+        if let Some((x0, _, _)) = regions
+            .iter()
+            .find(|(_, _, i)| *i == app.active_tab)
+        {
+            push!(
+                ChromeKind::FlagTab(app.active_tab),
+                *x0,
+                geo.tab_bar.y,
+                app.flag_action_label(),
+                format!("{prefix} Shift+p"),
+                true,
+            );
         }
         // `+` right after the brand (`>_ + 1lc …`,
         // refs #487): a fixed home that never moves as
@@ -15218,14 +15836,14 @@ fn chrome_targets(
                 y,
                 "close pane",
                 if close_enabled {
-                    format!("{prefix} x (terminal keeps running)")
+                    "kills everywhere".into()
                 } else {
                     "last pane of last tab \u{2014} cannot close".into()
                 },
                 close_enabled,
             );
             let mut x = right.saturating_sub(2);
-            // Merged row fits all six icons at 60 cols
+            // Merged row fits all five icons at 60 cols
             // (refs #487): maximize no longer drops in
             // compact there. Split headers keep the
             // compact drop.
@@ -15283,19 +15901,21 @@ fn chrome_targets(
                 },
                 app.space_stack.is_some() || !outside_tree,
             );
-            // Flag only current/focused pane.
+            // Flag only current/focused pane — and only
+            // when the tab-bar flag is not showing (refs
+            // #631): exactly one flag, beside the active
+            // tab label while the tab bar is up, on the
+            // pane header when it is hidden/zoomed.
             let pin_shown = idx == app.selected
                 && app.focus_pane == FocusPane::Pane
-                && app.pin_unavailable(snap).is_none();
+                && app.pin_unavailable(snap).is_none()
+                && !(cfg.show_tab_bar && app.zoom.is_none());
             if pin_shown {
-                let pinned_here = app.tabs[app.active_tab].pin.as_ref()
-                    .is_some_and(|pin| snap.terminals.get(idx)
-                        .is_some_and(|t| app.pin_matches(snap, pin, t)));
                 push!(
                     ChromeKind::PinPane(idx),
                     x.saturating_sub(2),
                     y,
-                    if pinned_here { "unpin pane" } else { "pin pane as tab" },
+                    app.flag_action_label(),
                     format!("{prefix} Shift+p"),
                     true,
                 );
@@ -15774,19 +16394,15 @@ fn menu_items(
                 }),
         ),
         (
-            if app.tabs[app.active_tab].pin.is_some() {
-                "unpin pane".into()
-            } else {
-                "pin pane as tab".into()
-            },
+            app.flag_action_label(),
             format!("{prefix} Shift+p"),
-            ChromeKind::PinPane(sel),
+            ChromeKind::FlagTab(app.active_tab),
             true,
         ),
         (
             "close pane".into(),
             if close_pane_ok {
-                format!("{prefix} x")
+                "kills everywhere".into()
             } else {
                 "last pane of last tab".into()
             },
@@ -16531,7 +17147,7 @@ fn hover_tooltip_glyph(
         );
     }
     match target.kind {
-        ChromeKind::PinTab(_) => {
+        ChromeKind::PinTab(_) | ChromeKind::FlagTab(_) => {
             if cfg.icons == config::IconSet::Ascii {
                 "*".into()
             } else {
@@ -16556,7 +17172,8 @@ fn hover_tooltip_icon_name(kind: ChromeKind) -> &'static str {
         ChromeKind::SplitBelow(_) => "split-below",
         ChromeKind::ZoomPane(_) => "zoom",
         ChromeKind::StackPane(_) => "stack",
-        ChromeKind::PinPane(_) | ChromeKind::PinTab(_) => "pin",
+        ChromeKind::PinPane(_) | ChromeKind::PinTab(_)
+        | ChromeKind::FlagTab(_) => "pin",
         ChromeKind::ToggleSidebar => "sidebar",
         ChromeKind::ModPicker | ChromeKind::DirMod(_) | ChromeKind::ProjectMod(_) => "mod-picker",
         ChromeKind::Menu => "menu",
@@ -17410,7 +18027,8 @@ fn run_command_verb(
 /// Name picker overlay (refs #497): space / pane / tab
 /// rows with current names; Enter starts inline rename
 /// of that label only. Also hosts the tab rename editor
-/// line (tab has no sidebar row to edit in place).
+/// line (tab has no sidebar row to edit in place) and
+/// the flag-layout name prompt (refs #631).
 fn draw_name_picker(
     f: &mut Frame,
     cfg: &config::Config,
@@ -17418,7 +18036,10 @@ fn draw_name_picker(
     snap: &hc::Snapshot,
 ) {
     let tab_edit = app.space_rename.as_ref().filter(|r| {
-        matches!(r.target, RenameTarget::Tab(_))
+        matches!(
+            r.target,
+            RenameTarget::Tab(_) | RenameTarget::FlagLayout
+        )
     });
     if app.name_picker.is_none() && tab_edit.is_none() {
         return;
@@ -17432,10 +18053,29 @@ fn draw_name_picker(
     let lines: Vec<Line> = if let Some(r) = tab_edit {
         let before: String = r.text.chars().take(r.cursor).collect();
         let after: String = r.text.chars().skip(r.cursor).collect();
-        vec![Line::from(Span::styled(
-            format!(" tab name: {before}\u{2588}{after}"),
-            normal.add_modifier(Modifier::UNDERLINED),
-        ))]
+        if r.target == RenameTarget::FlagLayout {
+            // Suggestion pre-selected: typing replaces it.
+            let shown = if r.selected_all {
+                format!("[{}]", r.text)
+            } else {
+                format!("{before}\u{2588}{after}")
+            };
+            vec![
+                Line::from(Span::styled(
+                    format!(" name: {shown}"),
+                    normal.add_modifier(Modifier::UNDERLINED),
+                )),
+                Line::from(Span::styled(
+                    " Enter flags \u{b7} Esc cancels \u{b7} empty flags nothing",
+                    Style::default().fg(color(&cfg.palette.dim)),
+                )),
+            ]
+        } else {
+            vec![Line::from(Span::styled(
+                format!(" tab name: {before}\u{2588}{after}"),
+                normal.add_modifier(Modifier::UNDERLINED),
+            ))]
+        }
     } else {
         let sel = app.name_picker.unwrap_or(0);
         app.name_picker_rows(snap)
@@ -17456,10 +18096,12 @@ fn draw_name_picker(
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(accent))
-        .title(if tab_edit.is_some() {
-            " rename tab "
-        } else {
-            " name picker "
+        .title(match tab_edit {
+            Some(r) if r.target == RenameTarget::FlagLayout => {
+                format!(" {} ", app.flag_action_label())
+            }
+            Some(_) => " rename tab ".to_string(),
+            None => " name picker ".to_string(),
         })
         .style(
             Style::default()
@@ -18199,7 +18841,7 @@ fn help_sections(
                             "new pane in stack / new tab (stack off)",
                             "new_tab_or_stack_pane",
                         ),
-                        e("prefix+x", "x", "close split pane, else tab", "close_tab"),
+                        e("prefix+x", "x", "remove pane from layout, else close tab", "close_tab"),
                     ],
                 ),
                 g(
@@ -18266,7 +18908,7 @@ fn help_sections(
                 ),
                 g(
                     "Shift+p",
-                    "pin/unpin pane as tab (machine·name)",
+                    "flag layout (multi-pane) / pin pane as tab",
                     &[e(
                         "prefix+shift+p",
                         "Shift+p",
@@ -21626,14 +22268,6 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         }
                     }
                 }
-                let prev_selected = app.selected;
-                if let Some(address) = selected_address {
-                    if let Some(i) =
-                        fresh.terminals.iter().position(|t| t.address == address)
-                    {
-                        app.selected = i;
-                    }
-                }
                 for (address, dir) in kept_root_cwd {
                     if let Some(t) = fresh
                         .terminals
@@ -21643,6 +22277,26 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         if t.root_cwd.is_none() {
                             t.root_cwd = Some(dir);
                         }
+                    }
+                }
+                let prev_selected = app.selected;
+                // External pane death / kill refresh
+                // (refs #629): while `app.selected` still
+                // indexes the old snapshot, remove dead
+                // leaves from the active tab and land on
+                // the previous remaining pane there —
+                // never the global-index successor in
+                // another space. Offline-machine panes
+                // are not proven dead (see helper).
+                let gone = App::refresh_gone_panes(&snap, &fresh);
+                if !gone.is_empty() {
+                    app.reconcile_gone_panes(&snap, &fresh, &gone, selected_address.as_deref());
+                }
+                if let Some(address) = selected_address {
+                    if let Some(i) =
+                        fresh.terminals.iter().position(|t| t.address == address)
+                    {
+                        app.selected = i;
                     }
                 }
                 for (address, output, read_error) in kept_output {
@@ -22303,6 +22957,13 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         app.selected = i;
                         app.sidebar_scroll = None;
                         app.land_command(&snap);
+                        pending_actions
+                            .push_back(config::Action::PinToggle);
+                    }
+                    ChromeKind::FlagTab(_) => {
+                        // Tab flag (refs #631): act on the
+                        // active tab as-is; selection stays
+                        // where the layout has it.
                         pending_actions
                             .push_back(config::Action::PinToggle);
                     }
@@ -24951,19 +25612,35 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 }
                             }
                             if cancel {
-                                let kept = app
-                                    .space_rename
-                                    .take()
-                                    .map(|r| match &r.target {
-                                        RenameTarget::Space(id) => id.label(),
-                                        RenameTarget::Pane(a) => a.clone(),
-                                        RenameTarget::Tab(i) => {
-                                            format!("tab {}", i + 1)
-                                        }
-                                    })
-                                    .unwrap_or_default();
-                                last_action =
-                                    Some(format!("space name kept: {kept}"));
+                                let cancelled = app.space_rename.take();
+                                last_action = Some(match cancelled {
+                                    Some(r)
+                                        if r.target
+                                            == RenameTarget::FlagLayout =>
+                                    {
+                                        "flag layout cancelled \u{2014} nothing flagged"
+                                            .into()
+                                    }
+                                    other => {
+                                        let kept = other
+                                            .map(|r| match &r.target {
+                                                RenameTarget::Space(id) => {
+                                                    id.label()
+                                                }
+                                                RenameTarget::Pane(a) => {
+                                                    a.clone()
+                                                }
+                                                RenameTarget::Tab(i) => {
+                                                    format!("tab {}", i + 1)
+                                                }
+                                                RenameTarget::FlagLayout => {
+                                                    String::new()
+                                                }
+                                            })
+                                            .unwrap_or_default();
+                                        format!("space name kept: {kept}")
+                                    }
+                                });
                                 app.restore_rename_return(&snap);
                             } else if commit {
                                 let was_live = snap.live;
@@ -26503,11 +27180,21 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     });
                                 }
                                 config::Action::PinToggle => {
-                                    // Pin slice 2: pin/unpin
-                                    // selected pane as a tab,
-                                    // persist pins to settings.
-                                    let msg = app.toggle_pin(&snap);
-                                    last_action = Some(match args.cfg.persist_pinned_tabs(&app.pinned_tabs()) {
+                                    // Flag layout / pin pane
+                                    // (refs #631/#394): multi-
+                                    // pane opens the name prompt,
+                                    // single pins, flagged
+                                    // unflags. Persist pins +
+                                    // layout tabs right away.
+                                    let msg = app.toggle_flag(&snap);
+                                    let saved = args
+                                        .cfg
+                                        .persist_pinned_tabs(&app.pinned_tabs())
+                                        .and_then(|_| {
+                                            let tabs = app.layout_tabs(&snap);
+                                            args.cfg.persist_layout_tabs(&tabs)
+                                        });
+                                    last_action = Some(match saved {
                                         Ok(_) => msg,
                                         Err(e) => format!("{msg} (not saved: {e})"),
                                     });
@@ -26587,34 +27274,92 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 }
                                 config::Action::KillPane(i) => {
                                     // Pane x kills everywhere
-                                    // (refs #497); other
+                                    // (refs #497/#629); other
                                     // layouts keep unavailable
                                     // slot. Unavailable slot x
-                                    // removes slot only.
+                                    // removes slot only. Every
+                                    // path lands via
+                                    // reconcile_gone_panes:
+                                    // previous pane in the same
+                                    // tab, count drops, no ghost.
                                     if let Some(t) = snap.terminals.get(i).cloned() {
+                                        let before = snap.clone();
+                                        let selected_before = snap
+                                            .terminals
+                                            .get(app.selected)
+                                            .map(|x| x.address.clone());
                                         if t.status.as_deref() == Some("unavailable") {
-                                            for tab in &mut app.tabs {
-                                                if let Some(tree) = &mut tab.split {
-                                                    tree.remove(&t.address);
+                                            // Explicit slot removal
+                                            // clears every layout;
+                                            // the active leaf is
+                                            // the helper's, so its
+                                            // neighbour rule runs.
+                                            for (idx, tab) in app.tabs.iter_mut().enumerate() {
+                                                if idx != app.active_tab {
+                                                    if let Some(tree) = &mut tab.split {
+                                                        tree.remove(&t.address);
+                                                    }
                                                 }
                                             }
-                                            if let Some(tree) = &mut app.split {
-                                                tree.remove(&t.address);
-                                            }
                                             snap.terminals.retain(|x| x.address != t.address);
-                                            app.clamp(snap.terminals.len());
+                                            if !app.reconcile_gone_panes(
+                                                &before,
+                                                &snap,
+                                                std::slice::from_ref(&t.address),
+                                                selected_before.as_deref(),
+                                            ) {
+                                                if let Some(tree) = &mut app.split {
+                                                    tree.remove(&t.address);
+                                                    if tree.pane_count() <= 1 {
+                                                        app.split = None;
+                                                    }
+                                                }
+                                                app.clamp(snap.terminals.len());
+                                            }
                                             last_action = Some("unavailable slot removed".into());
                                         } else if snap.live {
                                             match hc::kill_terminal(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref(), args.cfg.socket.as_deref(), args.cfg.session.as_deref(), &t.address) {
                                                 Ok(()) => {
                                                     refresh_all!();
+                                                    // Refresh already
+                                                    // reconciled a
+                                                    // proven-dead pane;
+                                                    // an explicit kill
+                                                    // the refresh could
+                                                    // not prove (machine
+                                                    // went offline) still
+                                                    // leaves the active
+                                                    // tab here.
+                                                    let machine = terminal_machine_id(&before, &t);
+                                                    let proven = snap.live
+                                                        && (machine == "local"
+                                                            || machine_nodes(&snap).iter().any(|n| {
+                                                                n.id == machine
+                                                                    && n.entry.is_some()
+                                                                    && matches!(n.state, MachineState::Connected | MachineState::Local)
+                                                            }));
+                                                    if !proven
+                                                        && !snap.terminals.iter().any(|x| x.address == t.address)
+                                                    {
+                                                        app.reconcile_gone_panes(
+                                                            &before,
+                                                            &snap,
+                                                            std::slice::from_ref(&t.address),
+                                                            selected_before.as_deref(),
+                                                        );
+                                                    }
                                                     last_action = Some(format!("pane killed everywhere: {}", t.address));
                                                 }
                                                 Err(e) => last_action = Some(format!("kill failed: {e}")),
                                             }
                                         } else {
                                             snap.terminals.retain(|x| x.address != t.address);
-                                            app.clamp(snap.terminals.len());
+                                            app.reconcile_gone_panes(
+                                                &before,
+                                                &snap,
+                                                std::slice::from_ref(&t.address),
+                                                selected_before.as_deref(),
+                                            );
                                             last_action = Some("demo pane killed".into());
                                         }
                                     }
@@ -30247,6 +30992,7 @@ report_issue_effects(&args, &snap),
                                             ),
                                             args.cfg.click_bar
                                                 != config::ClickBar::Off,
+                                            args.cfg.icons,
                                         )
                                         .is_some_and(|i| {
                                             // Tab click exits the
@@ -30577,7 +31323,7 @@ report_issue_effects(&args, &snap),
                                     last_action = Some("drag cancelled".into());
                                 } else if zone == "tab" {
                                     // Move to tab under cursor.
-                                    if let Some(i) = tab_at_snap(frame.width, &app, tab_bar_right_len(&snap, &args.cfg), mouse.column, Some(&snap), merged_cluster_x(&geo, &args.cfg, &app, &snap), args.cfg.click_bar != config::ClickBar::Off) {
+                                    if let Some(i) = tab_at_snap(frame.width, &app, tab_bar_right_len(&snap, &args.cfg), mouse.column, Some(&snap), merged_cluster_x(&geo, &args.cfg, &app, &snap), args.cfg.click_bar != config::ClickBar::Off, args.cfg.icons) {
                                         if i != app.active_tab {
                                             if let Some(pos) = snap.terminals.iter().position(|t| t.address == addr) {
                                                 app.selected = pos;
@@ -31262,7 +32008,7 @@ mod tests {
             assert_eq!(pid.y, 1);
             assert_eq!(pid.label, format!("copy local\u{b7}t{}", i + 1));
         }
-        // 60 cols: merged row fits all six icons incl.
+        // 60 cols: merged row fits all five icons incl.
         // maximize (refs #487); refresh stays menu-only.
         let f60 = ratatui::layout::Rect::new(0, 0, 60, 24);
         let t60 = chrome_targets(f60, &cfg, &app, &snap, &layout);
@@ -31888,7 +32634,7 @@ mod tests {
         // Single/stack: header row reclaimed, icons in
         // the tab row in fixed slots, main unmoved,
         // close-pane × clear of tab close ×. Split:
-        // per-pane headers stay. 60 cols: all six fit.
+        // per-pane headers stay. 60 cols: all five fit.
         let snap = hc::demo_snapshot("demo data (--demo)");
         let cfg = config::Config::default();
         let layout = LayoutState::from_cfg(&cfg);
@@ -31899,8 +32645,14 @@ mod tests {
             let geo = pane_geometry(frame, &cfg, &layout);
             assert!(merged_top_row(&geo, &cfg, &app, &snap), "{width} merged");
             let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+            // Flag is beside the active tab label now
+            // (refs #631), not a cluster slot.
+            assert!(targets.iter().any(|t| {
+                t.kind == ChromeKind::FlagTab(app.active_tab)
+                    && t.label == "pin pane as tab"
+            }), "{width} tab flag: {targets:?}");
+            assert!(!targets.iter().any(|t| matches!(t.kind, ChromeKind::PinPane(_))));
             let kinds = [
-                ChromeKind::PinPane(0),
                 ChromeKind::StackPane(0),
                 ChromeKind::SplitBeside(0),
                 ChromeKind::SplitBelow(0),
@@ -31921,7 +32673,7 @@ mod tests {
                 "{width} fixed slots: {xs:?}"
             );
             // Tiny pane-id (refs #446) survives the merge:
-            // dim `t1` one clear cell left of the flag,
+            // dim `t1` one clear cell left of the cluster,
             // click copies `local·t1`, fits at 60 cols.
             let pid = targets.iter()
                 .find(|t| t.kind == ChromeKind::CopyPaneId(0))
@@ -31935,9 +32687,10 @@ mod tests {
             let regions = tab_regions_snap(
                 width, &app, tab_bar_right_len(&snap, &cfg),
                 Some(&snap), merged_cluster_x(&geo, &cfg, &app, &snap), true,
+                cfg.icons,
             );
             let main = regions.iter().find(|(_, _, i)| is_main_tab(&app, *i)).unwrap();
-            assert_eq!(main.0, xs[5] + 4, "{width} close gap: {regions:?} {xs:?}");
+            assert_eq!(main.0, xs[4] + 4, "{width} close gap: {regions:?} {xs:?}");
             assert_eq!(
                 main.1 as usize,
                 width as usize - tab_bar_right_len(&snap, &cfg) - 1,
@@ -33782,10 +34535,12 @@ mod tests {
         assert_eq!(brand_width(false), 14);
         let app = App::default();
         // Main anchors right beside the marker (refs
-        // #409): width 100, right 10, label 8 -> x 81.
-        assert_eq!(tab_regions(100, &app, 10)[0], (81, 89, 0), "main anchored right");
+        // #409): width 100, right 10, label 10 with the
+        // flag beside it (refs #631) -> x 79, right edge
+        // unmoved.
+        assert_eq!(tab_regions(100, &app, 10)[0], (79, 89, 0), "main anchored right");
         assert_eq!(tab_at(100, &app, 10, 2), None, "brand not a tab");
-        assert_eq!(tab_at(100, &app, 10, 81), Some(0));
+        assert_eq!(tab_at(100, &app, 10, 79), Some(0));
         // Reload label: unicode glyph, ascii word.
         assert_eq!(reload_label(0, config::IconSet::Unicode), "\u{21bb}0");
         assert_eq!(reload_label(2, config::IconSet::Ascii), "reload:2");
@@ -34829,7 +35584,7 @@ mod tests {
             tab_labels(&app)
         );
         for w in [60u16, 80, 100] {
-            for (x0, x1, _) in tab_regions_snap(w, &app, 2, Some(&snap), None, true) {
+            for (x0, x1, _) in tab_regions_snap(w, &app, 2, Some(&snap), None, true, config::IconSet::Unicode) {
                 assert!(x0 < x1 && x1 <= w, "w={w} region {x0}..{x1}");
             }
         }
@@ -34902,11 +35657,11 @@ mod tests {
         // split, gone once the last split pane closes;
         // inactive tabs keep their own marker.
         let mut app = App::default();
-        assert_eq!(tab_labels(&app), vec!["\u{256d} main \u{256e}".to_string()]);
+        assert_eq!(tab_labels(&app), vec!["\u{2691} \u{256d} main \u{256e}".to_string()]);
         app.split = Some(PaneTree::pair("t1", SplitDir::Vertical, "t2"));
         assert_eq!(
             tab_labels(&app),
-            vec!["\u{256d} main\u{b7}2p \u{256e}".to_string()]
+            vec!["\u{2691} \u{256d} main\u{b7}2p \u{256e}".to_string()]
         );
         assert_eq!(app.tab_label(), "tab 1/1 main \u{b7} 2 panes");
         // Frame: the marker is in the drawn tab bar at 80 cols.
@@ -34930,7 +35685,7 @@ mod tests {
         assert!(top.contains("lc\u{b7}2p"), "main folded anchored: {top:?}");
         // Closing the split removes the marker everywhere.
         app.split = None;
-        assert_eq!(tab_labels(&app), vec!["\u{256d} main \u{256e}".to_string()]);
+        assert_eq!(tab_labels(&app), vec!["\u{2691} \u{256d} main \u{256e}".to_string()]);
         assert_eq!(app.tab_label(), "tab 1/1 main");
         // Inactive tab with its own split keeps its marker.
         app.tabs.push(TabState::new("shell"));
@@ -35804,6 +36559,256 @@ mod tests {
         assert_eq!(slot.status.as_deref(), Some("unavailable"));
     }
 
+
+    /// Interleaved spaces (refs #629): alpha tree
+    /// a1..a4, beta panes between them in global order,
+    /// so a closed pane's global-index successor is in
+    /// another space. Shared tab also references a4.
+    fn close629_fixture(stack: bool) -> (App, hc::Snapshot) {
+        let mut terminals = Vec::new();
+        for n in 1..=4 {
+            for (addr, space) in
+                [(format!("a{n}"), "alpha"), (format!("b{n}"), "beta")]
+            {
+                let mut e = entry(&format!("{addr} shell"), &addr);
+                e.space = Some(space.into());
+                terminals.push(e);
+            }
+        }
+        let mut snap = hc::demo_snapshot("test");
+        snap.live = true;
+        snap.terminals = terminals;
+        snap.machines = Vec::new();
+        let tree = PaneTree::Row(
+            (1..=4)
+                .map(|n| (0.25, PaneTree::leaf(&format!("a{n}"))))
+                .collect(),
+        );
+        let mut app = App::default();
+        let mut work = TabState::new("work");
+        work.split = Some(tree.clone());
+        work.stack = stack;
+        app.tabs.push(work);
+        let mut shared = TabState::new("shared");
+        shared.split = Some(PaneTree::pair("a4", SplitDir::Horizontal, "b4"));
+        app.tabs.push(shared);
+        app.active_tab = 1;
+        app.split = Some(tree);
+        app.stack = stack;
+        app.focus_pane = FocusPane::Pane;
+        app.active_space = Some(terminal_space_id(
+            &snap,
+            snap.terminals.iter().find(|t| t.address == "a4").unwrap(),
+        ));
+        (app, snap)
+    }
+
+    #[test]
+    fn close_pane_fallback_629() {
+        // (gone, selected, lands, stack): latest, middle,
+        // first, non-focused; stack and split alike.
+        for (gone, selected, lands, stack) in [
+            ("a4", "a4", "a3", true),
+            ("a4", "a4", "a3", false),
+            ("a2", "a2", "a1", false),
+            ("a1", "a1", "a2", true),
+            ("a4", "a2", "a2", true),
+        ] {
+            let (mut app, before) = close629_fixture(stack);
+            app.selected = before
+                .terminals
+                .iter()
+                .position(|t| t.address == selected)
+                .unwrap();
+            let mut after = before.clone();
+            after.terminals.retain(|t| t.address != gone);
+            // Refresh-proven death and explicit kill share
+            // this helper; both routes assert here.
+            assert_eq!(
+                App::refresh_gone_panes(&before, &after),
+                vec![gone.to_string()],
+                "{gone} proven gone"
+            );
+            assert!(app.reconcile_gone_panes(
+                &before,
+                &after,
+                &[gone.to_string()],
+                Some(selected),
+            ));
+            assert_eq!(
+                after.terminals[app.selected].address, lands,
+                "close {gone} selected {selected} stack={stack}"
+            );
+            assert_eq!(
+                app.shown_space(&after).map(|id| id.name),
+                Some("alpha".to_string()),
+                "space unchanged closing {gone}"
+            );
+            let tree = app.split.as_ref().unwrap();
+            assert_eq!(tree.pane_count(), 3, "count drops closing {gone}");
+            assert!(!tree.contains(gone), "no ghost leaf {gone}");
+            assert_eq!(
+                app.tabs[app.active_tab].split.as_ref().unwrap().terminals(),
+                tree.terminals(),
+                "active tab mirror updated"
+            );
+            // Other layout keeps its unavailable slot.
+            assert!(App::tab_panes(&app.tabs[2]).contains(&"a4".to_string()));
+            app.sync_unavailable_slots(&mut after);
+            if gone == "a4" {
+                let slot = after
+                    .terminals
+                    .iter()
+                    .find(|t| t.address == "a4")
+                    .expect("shared layout slot");
+                assert_eq!(slot.status.as_deref(), Some("unavailable"));
+                assert!(
+                    !app.split.as_ref().unwrap().contains("a4"),
+                    "slot is not in the active tab"
+                );
+            }
+        }
+        // No tree (single view): previous pane in the
+        // same space, never the interleaved successor.
+        for (gone, lands) in [("a2", "a1"), ("a1", "a2")] {
+            let (mut app, before) = close629_fixture(false);
+            app.split = None;
+            app.tabs[1].split = None;
+            app.selected = before
+                .terminals
+                .iter()
+                .position(|t| t.address == gone)
+                .unwrap();
+            let mut after = before.clone();
+            after.terminals.retain(|t| t.address != gone);
+            assert!(app.reconcile_gone_panes(
+                &before,
+                &after,
+                &[gone.to_string()],
+                Some(gone),
+            ));
+            assert_eq!(after.terminals[app.selected].address, lands);
+        }
+        // Honest hint: pane x / menu close kills
+        // everywhere; it is not prefix+x remove-only.
+        let (mut app, snap) = close629_fixture(true);
+        app.selected = 6;
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let targets = chrome_targets(
+            ratatui::layout::Rect::new(0, 0, 100, 30),
+            &cfg,
+            &app,
+            &snap,
+            &layout,
+        );
+        let close = targets
+            .iter()
+            .find(|t| matches!(t.kind, ChromeKind::ClosePane(_)))
+            .expect("close pane chrome");
+        assert_eq!(close.hint, "kills everywhere");
+        let menu = menu_items(&cfg, &app, &snap, &layout);
+        let row = menu.iter().find(|(label, ..)| label == "close pane").unwrap();
+        assert_eq!(row.1, "kills everywhere");
+    }
+
+    #[test]
+    fn close_pane_empty_pin_offline_629() {
+        // Emptied non-main tab: previous tab fallback.
+        let (mut app, before) = close629_fixture(false);
+        app.tabs[0].selected_address = Some("b1".into());
+        let tree = PaneTree::pair("a1", SplitDir::Vertical, "a2");
+        app.split = Some(tree.clone());
+        app.tabs[1].split = Some(tree);
+        app.selected = before
+            .terminals
+            .iter()
+            .position(|t| t.address == "a2")
+            .unwrap();
+        let mut after = before.clone();
+        after
+            .terminals
+            .retain(|t| t.address != "a1" && t.address != "a2");
+        assert!(app.reconcile_gone_panes(
+            &before,
+            &after,
+            &["a1".to_string(), "a2".to_string()],
+            Some("a2"),
+        ));
+        assert_eq!(app.active_tab, 0, "previous tab");
+        assert_eq!(after.terminals[app.selected].address, "b1");
+        assert!(app.tabs[1].split.is_none(), "emptied tab tree cleared");
+        // No panes at all: sidebar, honestly.
+        let (mut app, mut before) = close629_fixture(false);
+        before.terminals.retain(|t| t.address == "a1" || t.address == "a2");
+        app.split = Some(PaneTree::pair("a1", SplitDir::Vertical, "a2"));
+        app.tabs[1].split = app.split.clone();
+        app.selected = 1;
+        let mut after = before.clone();
+        after.terminals.clear();
+        assert!(app.reconcile_gone_panes(
+            &before,
+            &after,
+            &["a1".to_string(), "a2".to_string()],
+            Some("a2"),
+        ));
+        assert_eq!(app.focus_pane, FocusPane::Sidebar);
+        // Pin tab unchanged, active or not.
+        let pin = config::PinnedTab {
+            machine: "local".into(),
+            space: "alpha".into(),
+            address: "a4".into(),
+            name: "a4".into(),
+        };
+        let (mut app, before) = close629_fixture(true);
+        app.tabs.push(TabState::pinned(pin.clone()));
+        app.selected = 6;
+        let mut after = before.clone();
+        after.terminals.retain(|t| t.address != "a4");
+        assert!(app.reconcile_gone_panes(
+            &before,
+            &after,
+            &["a4".to_string()],
+            Some("a4"),
+        ));
+        assert_eq!(after.terminals[app.selected].address, "a3");
+        assert_eq!(
+            app.tabs.last().unwrap().pin.as_ref().unwrap().address,
+            "a4",
+            "pin tab untouched"
+        );
+        let (mut app, before) = close629_fixture(true);
+        app.tabs.push(TabState::pinned(pin));
+        app.active_tab = app.tabs.len() - 1;
+        app.split = None;
+        app.selected = 6;
+        let mut after = before.clone();
+        after.terminals.retain(|t| t.address != "a4");
+        assert!(!app.reconcile_gone_panes(
+            &before,
+            &after,
+            &["a4".to_string()],
+            Some("a4"),
+        ));
+        assert!(app.pin_unavailable(&after).is_some(), "honest unavailable pin");
+        // Offline machine: absence is not proven death;
+        // connected machine: it is.
+        let mut before = hc::demo_snapshot("test");
+        before.live = true;
+        before.terminals = vec![entry("box/t1 shell", "box/t1"), entry("t1 shell", "t1")];
+        before.machines = Vec::new();
+        let mut after = before.clone();
+        after.terminals.retain(|t| t.address == "t1");
+        assert!(App::refresh_gone_panes(&before, &after).is_empty());
+        let mut machine = entry("box", "box");
+        machine.detail = "connected".into();
+        after.machines = vec![machine];
+        assert_eq!(
+            App::refresh_gone_panes(&before, &after),
+            vec!["box/t1".to_string()]
+        );
+    }
+
     #[test]
     fn bookmark_dirs_497() {
         let mut a = entry("t1 a", "t1");
@@ -36206,8 +37211,9 @@ mod tests {
             .collect();
         let all = rows.join("\n");
         assert!(
-            all.contains("box\u{b7}claude \u{2014} unavailable") && !all.contains("\u{2691}"),
-            "pane title names pin:\n{all}"
+            all.contains("box\u{b7}claude \u{2014} unavailable")
+                && all.matches('\u{2691}').count() == 1,
+            "pane title names pin, one tab flag:\n{all}"
         );
         let status = rows.last().unwrap();
         assert!(
@@ -36284,7 +37290,7 @@ mod tests {
             .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(all.matches('\u{2691}').count(), 1, "flag current pane only:\n{all}");
+        assert_eq!(all.matches('\u{2691}').count(), 1, "one flag, beside active tab:\n{all}");
         let short_x = top[..top.find("1lc").unwrap()].chars().count() as u16;
         // Host group fill, muted while folded (focused
         // full fill wins); text readable on it.
@@ -36305,12 +37311,13 @@ mod tests {
             .expect("pin hover target");
         assert_eq!(hover.label, "local\u{b7}claude");
         assert!(short_x >= hover.x && short_x < hover.x + hover.w);
-        // Flag target only on the current/focused pane.
+        // Flag target beside the active tab label only
+        // (refs #631); no duplicate pane flag.
         assert_eq!(
-            targets.iter().filter(|t| matches!(t.kind, ChromeKind::PinPane(_))).count(),
+            targets.iter().filter(|t| matches!(t.kind, ChromeKind::FlagTab(_))).count(),
             1
         );
-        assert!(targets.iter().any(|t| t.kind == ChromeKind::PinPane(app.selected)));
+        assert!(!targets.iter().any(|t| matches!(t.kind, ChromeKind::PinPane(_))));
         // Space switch first (sets active_space=alpha),
         // then pin, then select beta pane: shown space
         // and main fill must follow to beta, not keep
@@ -36405,13 +37412,13 @@ mod tests {
         assert!(app.tabs[0].pin.is_some());
         assert_eq!(app.tabs[1].name, "main");
         assert_eq!(app.active_tab, 1);
-        let labels = tab_labels_snap(&app, Some(&snap));
+        let labels = tab_labels_snap(&app, Some(&snap), config::IconSet::Unicode);
         assert_eq!(labels[0], "1lc", "{labels:?}");
-        assert_eq!(labels[1], "lc", "main folded no number: {labels:?}");
+        assert_eq!(labels[1], "\u{2691} lc", "main folded, flag beside label: {labels:?}");
         assert_eq!(tab_index_for_number(&app, 0), Some(0), "Alt+1 pin");
         assert_eq!(tab_index_for_number(&app, 1), None, "main unnumbered");
-        let regions = tab_regions_snap(100, &app, 2, Some(&snap), None, true);
-        assert_eq!(regions[1], (95, 97, 1), "main anchored beside marker: {regions:?}");
+        let regions = tab_regions_snap(100, &app, 2, Some(&snap), None, true, config::IconSet::Unicode);
+        assert_eq!(regions[1], (93, 97, 1), "main anchored beside marker, flag grows left: {regions:?}");
         // Other tabs go between pins and main.
         app.new_tab("shell", &snap);
         assert_eq!(
@@ -36427,7 +37434,7 @@ mod tests {
         assert!(!targets.iter().any(|t| t.kind == ChromeKind::CloseTab(2)));
         assert!(!targets.iter().any(|t| t.kind == ChromeKind::CloseTab(0)));
         app.focus_pane = FocusPane::Pane;
-        let labels = tab_labels_snap(&app, Some(&snap));
+        let labels = tab_labels_snap(&app, Some(&snap), config::IconSet::Unicode);
         assert!(labels[2].contains("\u{256d} local\u{b7}claude"), "main full no number: {labels:?}");
         let targets = chrome_targets(
             ratatui::layout::Rect::new(0, 0, 100, 24), &cfg, &app, &snap, &layout);
@@ -36436,12 +37443,12 @@ mod tests {
         assert!(app.switch_tab(0, &snap));
         app.focus_pane = FocusPane::Pane;
         app.selected = 0;
-        let labels = tab_labels_snap(&app, Some(&snap));
+        let labels = tab_labels_snap(&app, Some(&snap), config::IconSet::Unicode);
         assert!(labels[0].contains("1 local\u{b7}claude"), "{labels:?}");
         // Sidebar focus: folded again, still active tab.
         app.focus_pane = FocusPane::Sidebar;
-        let labels = tab_labels_snap(&app, Some(&snap));
-        assert_eq!(labels[0], "1lc", "{labels:?}");
+        let labels = tab_labels_snap(&app, Some(&snap), config::IconSet::Unicode);
+        assert_eq!(labels[0], "\u{2691} 1lc", "active folded pin keeps flag: {labels:?}");
         // Host char identity colour in drawn frame.
         let mod_path = std::env::temp_dir()
             .join(format!("herdr-rtui-pinleft-{}.js", std::process::id()));
@@ -36489,16 +37496,173 @@ mod tests {
         assert_eq!(app.selected, 0, "wraps within local");
         assert!(app.cycle_machine_pane(&snap2, false));
         assert_eq!(app.selected, 1);
-        // Flag only on current/focused pane header.
+        // Flag beside the active tab label, focus or not
+        // (refs #631); pane flag only with no tab bar.
         app.focus_pane = FocusPane::Pane;
         let targets = chrome_targets(
             ratatui::layout::Rect::new(0, 0, 100, 24), &cfg, &app, &snap, &layout);
-        assert_eq!(targets.iter().filter(|t| matches!(t.kind, ChromeKind::PinPane(_))).count(), 1);
-        assert!(targets.iter().any(|t| t.kind == ChromeKind::PinPane(app.selected)));
+        assert_eq!(targets.iter().filter(|t| matches!(t.kind, ChromeKind::FlagTab(_))).count(), 1);
+        assert!(!targets.iter().any(|t| matches!(t.kind, ChromeKind::PinPane(_))));
         app.focus_pane = FocusPane::Sidebar;
         let targets = chrome_targets(
             ratatui::layout::Rect::new(0, 0, 100, 24), &cfg, &app, &snap, &layout);
-        assert!(!targets.iter().any(|t| matches!(t.kind, ChromeKind::PinPane(_))));
+        assert_eq!(targets.iter().filter(|t| matches!(t.kind, ChromeKind::FlagTab(_))).count(), 1,
+            "flag visible with focus outside the pane");
+        let no_bar = config::Config { show_tab_bar: false, ..cfg.clone() };
+        app.focus_pane = FocusPane::Pane;
+        let targets = chrome_targets(
+            ratatui::layout::Rect::new(0, 0, 100, 24), &no_bar, &app, &snap, &layout);
+        assert!(targets.iter().any(|t| t.kind == ChromeKind::PinPane(app.selected)),
+            "pane flag returns with no tab bar");
+    }
+
+    #[test]
+    fn flag_layout_copy_name_prompt_dedupe_unflag_persist_631() {
+        // Refs #631: flag the layout, not the pane.
+        // Copy tree+stack+selected to a named numbered
+        // tab, name prompt first, already-flagged
+        // switches, unflag keeps panes, single pins.
+        let terminals: Vec<hc::Entry> = (1..=5)
+            .map(|i| {
+                let mut e = entry(&format!("t{i} shell{i}"), &format!("t{i}"));
+                e.cwd = Some("/work/alpha".into());
+                e
+            })
+            .collect();
+        let mut snap = hc::Snapshot {
+            source: "test".into(), live: true,
+            terminals, machines: vec![],
+            socket: None, diagnostic: vec![],
+            hc_missing: false, stale: false,
+        };
+        let tree = PaneTree::Row(vec![
+            (0.5, PaneTree::Column(vec![
+                (0.5, PaneTree::leaf("t1")),
+                (0.5, PaneTree::leaf("t2")),
+            ])),
+            (0.5, PaneTree::Column(vec![
+                (0.5, PaneTree::leaf("t3")),
+                (0.5, PaneTree::leaf("t4")),
+            ])),
+        ]);
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let mut app = App::default();
+        app.split = Some(tree.clone());
+        app.stack = false;
+        app.selected = 2; // t3
+        app.focus_pane = FocusPane::Sidebar; // focus outside pane
+        app.tabs[0].split = Some(tree.clone());
+        app.tabs[0].selected_address = Some("t3".into());
+        // Honest wording everywhere, flag always visible.
+        assert_eq!(app.flag_action_label(), "flag layout (4 panes)");
+        let targets = chrome_targets(
+            ratatui::layout::Rect::new(0, 0, 100, 24), &cfg, &app, &snap, &layout);
+        let flag = targets.iter()
+            .find(|t| matches!(t.kind, ChromeKind::FlagTab(_)))
+            .expect("tab flag with focus outside pane");
+        assert_eq!(flag.label, "flag layout (4 panes)");
+        assert_eq!(flag.glyph, "\u{2691}");
+        let items = menu_items(&cfg, &app, &snap, &layout);
+        assert!(items.iter().any(|(l, _, k, _)| {
+            l == "flag layout (4 panes)"
+                && matches!(k, ChromeKind::FlagTab(_))
+        }), "menu row names layout: {items:?}");
+        // Name prompt first: prefilled, pre-selected.
+        let msg = app.toggle_flag(&snap);
+        assert!(msg.contains("type the name"), "{msg}");
+        let prompt = app.space_rename.as_ref().expect("name prompt");
+        assert_eq!(prompt.target, RenameTarget::FlagLayout);
+        assert!(prompt.selected_all && !prompt.text.is_empty(),
+            "prefilled suggestion: {prompt:?}");
+        assert_eq!(app.tabs.len(), 1, "nothing flagged before Enter");
+        // Empty name flags nothing.
+        app.space_rename.as_mut().unwrap().text = "  ".into();
+        let msg = commit_rename(&mut app, &mut snap, &cfg).unwrap();
+        assert!(msg.contains("empty name"), "{msg}");
+        assert_eq!(app.tabs.len(), 1);
+        // Typed name flags a copy and switches to it.
+        app.toggle_flag(&snap);
+        app.space_rename.as_mut().unwrap().text = "bronco".into();
+        let msg = commit_rename(&mut app, &mut snap, &cfg).unwrap();
+        assert_eq!(msg, "flagged bronco\u{b7}4p");
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 0, "flagged tab left, switched to it");
+        assert!(app.tabs[0].flagged && app.tabs[0].name == "bronco");
+        assert_eq!(app.tabs[0].split, Some(tree.clone()));
+        assert!(!app.tabs[0].stack, "stack mode copied");
+        assert_eq!(app.tabs[0].selected_address.as_deref(), Some("t3"));
+        assert_eq!(snap.terminals[app.selected].address, "t3");
+        assert_eq!(app.tabs[1].name, "main");
+        assert_eq!(app.tabs[1].split, Some(tree.clone()),
+            "copy, not move: main keeps its layout");
+        assert_eq!(tab_index_for_number(&app, 0), Some(0), "Alt+1 returns");
+        let labels = tab_labels_snap(&app, Some(&snap), config::IconSet::Unicode);
+        assert_eq!(labels[0], "\u{2691} \u{256d} 1 bronco\u{b7}4p \u{256e}", "{labels:?}");
+        assert_eq!(app.flag_action_label(), "unflag layout (4 panes)");
+        // Switch away in main (selection outside tree),
+        // flag again: already-flagged switches, no dup.
+        assert!(app.switch_tab(1, &snap));
+        app.selected = 4; // t5, outside the tree
+        let msg = app.toggle_flag(&snap);
+        assert!(msg.contains("already flagged"), "{msg}");
+        assert_eq!(app.tabs.len(), 2, "no duplicate");
+        assert_eq!(app.active_tab, 0);
+        assert!(app.space_rename.is_none(), "no prompt for a duplicate");
+        assert_eq!(snap.terminals[app.selected].address, "t3",
+            "flagged selected pane restored");
+        // Persistence: flagged + tree + stack round-trip.
+        let saved = app.layout_tabs(&snap);
+        assert_eq!(saved.len(), 1);
+        assert!(saved[0].flagged && saved[0].name == "bronco");
+        let mut cfg2 = config::Config::default();
+        cfg2.layout_tabs = saved;
+        let mut app2 = App::default();
+        app2.restore_layout_tabs(&cfg2);
+        assert_eq!(app2.tabs.len(), 2);
+        assert!(app2.tabs[0].flagged);
+        assert_eq!(app2.tabs[0].split, Some(tree.clone()));
+        assert_eq!(app2.active_tab, 1, "main active after restart");
+        let labels = tab_labels_snap(&app2, Some(&snap), config::IconSet::Unicode);
+        assert_eq!(labels[0], "1b\u{b7}4p", "folded short: {labels:?}");
+        let targets = chrome_targets(
+            ratatui::layout::Rect::new(0, 0, 100, 24), &cfg, &app2, &snap, &layout);
+        let hover = targets.iter()
+            .find(|t| t.kind == ChromeKind::PinTab(0))
+            .expect("flagged hover target");
+        assert_eq!(hover.label, "bronco\u{b7}4p");
+        // Unflag: tab removed, panes keep running, main.
+        let msg = app.toggle_flag(&snap);
+        assert!(msg.contains("unflagged bronco\u{b7}4p"), "{msg}");
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.tabs[0].name, "main");
+        assert_eq!(app.active_tab, 0);
+        assert_eq!(snap.terminals.len(), 5, "panes keep running");
+        assert_eq!(snap.terminals[app.selected].address, "t3");
+        // Stack mode copies too; a flagged tab named
+        // "main" is still a flagged layout, not the anchor.
+        app.stack = true;
+        app.toggle_flag(&snap);
+        app.space_rename.as_mut().unwrap().text = "main".into();
+        commit_rename(&mut app, &mut snap, &cfg).unwrap();
+        assert!(app.tabs[0].flagged && app.tabs[0].stack);
+        assert!(!is_main_tab(&app, 0));
+        assert_eq!(app.layout_tabs(&snap).len(), 1,
+            "flagged main-named tab persists");
+        // Single pane unchanged: pin, then unpin.
+        let mut app3 = App::default();
+        app3.selected = 0;
+        assert_eq!(app3.flag_action_label(), "pin pane as tab");
+        assert!(app3.toggle_flag(&snap).contains("pinned"));
+        assert!(app3.tabs[0].pin.is_some() && !app3.tabs[0].flagged);
+        assert!(app3.toggle_flag(&snap).contains("unpinned"));
+        assert_eq!(app3.tabs.len(), 1);
+        // A still-starting pane refuses honestly.
+        let mut app4 = App::default();
+        app4.split = Some(PaneTree::pair("t1", SplitDir::Vertical, "pending-1"));
+        app4.selected = 0;
+        assert!(app4.toggle_flag(&snap).contains("still starting"));
+        assert!(app4.space_rename.is_none());
     }
 
     #[test]
@@ -39916,13 +41080,13 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
         app.tabs[0].name = "你好世界".into(); // 8 cells, 4 chars
         app.tabs.push(TabState::new("shell"));
         let labels = tab_labels(&app);
-        assert_eq!(display_width(&labels[0]), 14); // ╭ 1 你好世界 ╮
+        assert_eq!(display_width(&labels[0]), 16); // ⚑ ╭ 1 你好世界 ╮
         let regions = tab_regions(100, &app, 10);
         // Left tabs start after `>_ + ` (refs #487).
-        assert_eq!(regions[0], (5, 19, 0), "CJK tab spans its cells");
-        assert_eq!(regions[1].0, 20, "next tab after one gap");
-        assert_eq!(tab_at(100, &app, 10, 18), Some(0));
-        assert_eq!(tab_at(100, &app, 10, 20), Some(1));
+        assert_eq!(regions[0], (5, 21, 0), "CJK tab spans its cells");
+        assert_eq!(regions[1].0, 22, "next tab after one gap");
+        assert_eq!(tab_at(100, &app, 10, 20), Some(0));
+        assert_eq!(tab_at(100, &app, 10, 22), Some(1));
     }
 
     #[test]
