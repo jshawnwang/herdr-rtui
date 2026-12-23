@@ -177,14 +177,28 @@ Gradle `assembleRelease` (debuggable=false; see Release APK below
 for signing). The APK and the standalone hc binary are uploaded as
 workflow artifacts; sideload it to try.
 
-Locally you need JDK 17, Gradle 8.9, the Android SDK/NDK, and Rust
-with the `aarch64-linux-android` target:
+Locally you need JDK 17, Gradle 8.9, the Android SDK/NDK, Rust
+with the `aarch64-linux-android` target
+(`rustup target add aarch64-linux-android`), and libclang for
+bindgen (`libclang-dev`, or the NDK's own libclang is picked up).
+One script stages the same bundled front door CI stages
+(BusyBox + pinned hc + herdr-rtui, refs #600 slice 1) and verifies
+it before Gradle runs:
 
 ```sh
-sh android/scripts/build-busybox.sh
-sh android/scripts/fetch-hc.sh
-gradle -p android assembleDebug
+sh android/scripts/build-bundle.sh   # busybox + hc + rtui + verify
+gradle -p android assembleDebug      # or assembleRelease
 ```
+
+Skipping the bundle still builds, but the APK honestly reports
+not-bundled on launch and falls back to a shell — that is a
+surface-only build, not the front door. `build-bundle.sh` is
+`build-busybox.sh` + `fetch-hc.sh` + `build-rtui.sh` (the cargo
+step CI used to inline; CI now runs the same script) +
+`verify-bundle.sh` (jniLibs aarch64 ELF + size/sha256 report,
+fails naming the missing piece) + `verify-terminal-aars.sh`.
+Staged binaries live in gitignored `jniLibs/arm64-v8a/` and are
+never committed.
 
 ## Licences
 
