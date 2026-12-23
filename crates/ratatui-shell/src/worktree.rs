@@ -273,6 +273,11 @@ fn validate_request(params_json: &str) -> Result<Request, String> {
 /// 8-hex FNV-1a of the canonical toplevel path, so two repos
 /// with the same basename never share a directory.
 fn repo_dir_name(repo: &Path) -> String {
+    // Spelling-invariant identity (refs #613): temp /
+    // symlinked / 8.3 spellings of one repo hash alike.
+    let canon = std::fs::canonicalize(repo)
+        .unwrap_or_else(|_| repo.to_path_buf());
+    let repo = &canon;
     let base = repo
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
