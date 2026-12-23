@@ -70,7 +70,9 @@ Mouse + graphics (guide: Keyboard, mouse, and legacy hotkeys; Mods)
   (#456/#465/#513).
 - Inline `image({svg, alt, w, h, regions})`: real SVG pixels,
   system-font `<text>` with stroke fallback, click regions select
-  (causal-graph/flowchart node click) (#567/#570/#571/#573).
+  (causal-graph/flowchart node click) (#567/#570/#571/#573);
+  causal-graph also imports generic flow JSON (decision diamond,
+  monitor badge, inputs panel) (#625).
 - Host button feedback: every mod button gets hover/pressed/active
   by default; disabled gets none (#571).
 
