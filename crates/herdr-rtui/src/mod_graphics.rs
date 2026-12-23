@@ -320,7 +320,7 @@ impl ModGraphics {
                             key.clone(),
                             Cached { png, rgba_bytes, mtime, seq },
                         );
-                        self.evict();
+                        self.evict_except(&key);
                         // File changed under a live upload: the
                         // terminal copy is stale, re-upload.
                         if let Some(old) = self.live.remove(&key) {
@@ -336,8 +336,11 @@ impl ModGraphics {
             let id = match self.live.get(&key) {
                 Some(&id) => id,
                 None => {
+                    let Some(cached) = self.cache.get(&key) else {
+                        continue;
+                    };
                     let id = graphics::alloc_outer_id();
-                    let png = &self.cache[&key].png;
+                    let png = &cached.png;
                     frame
                         .uploads
                         .extend(graphics::mod_upload_bytes(id, key.cols, key.rows, png));
@@ -504,13 +507,16 @@ impl ModGraphics {
             self.cache.insert(key.clone(), Cached {
                 png, rgba_bytes: (w * h * 4) as usize, mtime: None, seq,
             });
-            self.evict();
+            self.evict_except(key);
         }
         let id = match self.live.get(key) {
             Some(&id) => id,
             None => {
+                let Some(cached) = self.cache.get(key) else {
+                    return false;
+                };
                 let id = graphics::alloc_outer_id();
-                let png = &self.cache[key].png;
+                let png = &cached.png;
                 frame.uploads.extend(
                     graphics::mod_upload_bytes(id, key.cols, key.rows, png));
                 self.live.insert(key.clone(), id);
@@ -564,8 +570,10 @@ impl ModGraphics {
                 let id = match self.canvas_live.get(&key) {
                     Some(&id) => id,
                     None => {
+                        let Some(png) = self.canvas_cache.get(&key) else {
+                            continue;
+                        };
                         let id = graphics::alloc_outer_id();
-                        let png = &self.canvas_cache[&key];
                         frame
                             .uploads
                             .extend(graphics::mod_upload_bytes(id, key.cols, key.rows, png));
@@ -703,13 +711,21 @@ impl ModGraphics {
         (Some(id), out)
     }
 
-    fn evict(&mut self) {
+    /// Evict oldest non-live cache entries over budget,
+    /// never `keep`: the just-inserted key is not live
+    /// yet, and at large panel sizes base + pre-warmed
+    /// variants alone exceed the budget, so plain evict
+    /// removed the key about to upload and the caller
+    /// panicked indexing the cache (refs #608, resize
+    /// crash to shell). Live + kept entries may hold
+    /// the cache over budget until they depart.
+    fn evict_except(&mut self, keep: &ImageKey) {
         let mut total: usize = self.cache.values().map(|c| c.rgba_bytes).sum();
         while total > MAX_CACHE_BYTES {
             let Some(oldest) = self
                 .cache
                 .iter()
-                .filter(|(k, _)| !self.live.contains_key(*k))
+                .filter(|(k, _)| *k != keep && !self.live.contains_key(*k))
                 .min_by_key(|(_, c)| c.seq)
                 .map(|(k, c)| (k.clone(), c.rgba_bytes))
             else {
@@ -1958,5 +1974,45 @@ mod tests {
         let del = mg.take_deletes(&f);
         assert_eq!(String::from_utf8_lossy(&del).matches("a=d").count(), 4,
             "departed picture deletes base + variants");
+    }
+
+    #[test]
+    fn large_panel_variants_never_panic_on_cache_evict() {
+        // Refs #608: large pane + big cell_px, base + 5
+        // pre-warmed hover variants each rasterize at the
+        // 1024px cap (4 MiB RGBA accounted), over the
+        // 16 MiB cache budget. Evict must never remove
+        // the just-inserted key ensure_inline is about
+        // to upload — that was a resize/open panic
+        // (rtui exited to shell, Rio stayed).
+        let dir = std::env::temp_dir();
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+            viewBox=\"0 0 100 80\" width=\"100\" height=\"80\">\
+            <rect width=\"100\" height=\"80\" fill=\"#12351f\"/></svg>";
+        let mut img = ratatui_shell::image_svg(svg, "flow");
+        img.px_w = Some(100);
+        img.px_h = Some(80);
+        img.click_regions = (0..5).map(|i| ClickRegion {
+            id: format!("n{i}"),
+            action: format!("pick:n{i}"),
+            x: 0.05 + 0.18 * i as f32, y: 0.1, w: 0.15, h: 0.4,
+            active: false,
+        }).collect();
+        let tree = ratatui_shell::v_flex(vec![img]);
+        let node = &tree.children[0];
+        let mut mg = ModGraphics::new();
+        for cells in [(96, 32), (80, 28), (96, 32), (60, 24), (96, 32)] {
+            let f = mg.prepare(&[("dock", &tree, &dir)],
+                (20, 40), (200, 200, 200), true, true, None);
+            let _ = f.lookup("dock", node, None, cells, (20, 40), &[0]);
+            mg.note_canvas_seen(&f);
+            let _ = mg.take_deletes(&f);
+            let f = mg.prepare(&[("dock", &tree, &dir)],
+                (20, 40), (200, 200, 200), true, true, None);
+            assert!(f.lookup("dock", node, None, cells, (20, 40), &[0]).is_some(),
+                "base pixels at {cells:?}");
+            mg.note_canvas_seen(&f);
+            let _ = mg.take_deletes(&f);
+        }
     }
 }
