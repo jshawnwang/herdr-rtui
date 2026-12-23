@@ -1,11 +1,12 @@
-# herdr-rtui — VS Code extension (read-only sidebar)
+# herdr-rtui — VS Code extension (sidebar + commands)
 
 [繁體中文](README.zh-TW.md)
 
 A VS Code-family frontend for herdr-rtui. It talks to
 `herdr-rtui --headless` over its owner-only Unix socket (JSON-lines
 protocol v1, refs #617) — never directly to herdr-core — and shows
-your spaces and panes in the activity bar (refs #620).
+your spaces and panes in the activity bar, with commands to act on
+them (refs #620/#626).
 
 Plain JavaScript, zero runtime dependencies, no build step.
 
@@ -19,16 +20,31 @@ Plain JavaScript, zero runtime dependencies, no build step.
   snapshot (debounced); a pane entering `blocked` raises a warning
   notification. Reconnects with backoff if the headless server goes
   away.
-- **Status bar**: connection state, pane count, blocked count.
-  Click to refresh.
-- **Open TUI in Terminal**: opens the full herdr-rtui TUI in an
-  integrated terminal — the escape hatch for actually interacting.
+- **Click a pane to focus it** (per-frontend focus; the tree marks
+  the focused pane and the current space).
+- **Ask**: `herdr-rtui: Ask` — pick a pane (agents first) or let
+  the server resolve the space's master agent, type the question;
+  it arrives framed `[ask · vscode · <space> · human] ...`. No
+  known agent is an honest error, never a guessed shell.
+- **Send**: `Send Text`, `Send Selection` (editor context menu;
+  path + line range + selected text), `Send File` (Explorer/editor
+  context; path reference only, contents are never read).
+- **Switch Space**: per-frontend current space (other frontends
+  keep theirs).
+- **Handover**: request/release the one-writer hold on a pane.
+  While another frontend holds it, Send to that pane errors
+  naming the owner; Ask is never blocked. The tree and status
+  bar show the owner; disconnecting releases automatically.
+- **Open Terminal**: spawn a real terminal through hc (cwd = first
+  workspace folder, else the server's focused-pane/space
+  fallback). **Open TUI in Terminal** stays the full-TUI escape
+  hatch.
+- **Status bar**: connection, pane count, blocked count, focused
+  pane, handover owner. Click to refresh.
+- No default keybindings (typing is never stolen); commands live
+  in the palette, view title, tree context menus, and
+  editor/Explorer context menus. Server errors are shown verbatim.
 
-## What it does not do (yet)
-
-Read-only means read-only. The protocol has no commands yet, so
-clicking a pane only shows what is known about it: no focus, no
-send/ask, no HANDOVER. Those arrive with later protocol slices.
 There is no marketplace release; this is an internal `.vsix` only.
 
 ## Use
@@ -45,7 +61,7 @@ There is no marketplace release; this is an internal `.vsix` only.
 2. Install the extension from a packaged `.vsix`:
 
    ```sh
-   code --install-extension herdr-rtui-0.0.1.vsix
+   code --install-extension herdr-rtui-0.1.0.vsix
    ```
 
    In a browser-hosted VS Code-family editor (for example Cloud

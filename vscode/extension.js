@@ -1,13 +1,17 @@
 'use strict';
 
-// herdr-rtui VS Code extension, read-only sidebar slice (refs #620).
+// herdr-rtui VS Code extension, sidebar + commands slice (refs #620, #626).
 //
 // Plain JavaScript, zero runtime dependencies, no build step. It talks
 // to `herdr-rtui --headless` over its owner-only Unix socket using the
 // JSON-lines protocol v1 (hello / snapshot / snapshot.invalidated /
-// notify). The protocol has no commands yet, so this frontend cannot
-// focus, send, or hand over — clicking a pane only shows what is known
-// about it, and the TUI command is the escape hatch.
+// notify, plus the additive command verbs focus / space / ask / send /
+// handover / open-terminal). Clicking a pane focuses it through the
+// protocol; palette, tree-context, editor and Explorer commands ask an
+// agent, send text / a selection / a file path, switch space, request
+// or release handover, and open a terminal. Still an internal .vsix;
+// the VS Code GUI path is UNVERIFIED until run in a real editor (the
+// client half is unit tested with a fake socket server).
 //
 // The client half (HeadlessClient) does not need VS Code and is unit
 // tested with a fake socket server; `vscode` is required lazily so the
@@ -26,6 +30,10 @@ try {
 }
 
 const PROTOCOL_VERSION = 1;
+const CAPABILITIES = [
+  'snapshot', 'events', 'notify',
+  'focus', 'ask', 'send', 'handover', 'space', 'open-terminal',
+];
 
 /**
  * Default headless socket path, mirroring the server and
@@ -94,13 +102,70 @@ function blockedCount(snapshot) {
   return panes.filter((p) => p.status === 'blocked').length;
 }
 
+function isAgentPane(pane) {
+  return !!(pane && pane.agent && pane.agent.kind);
+}
+
+/**
+ * Order panes for a quick pick: agents first (they are who ask/send
+ * usually targets), blocked before the rest within each group (a
+ * blocked agent is the one waiting on you), then by label/address.
+ * Pure, does not mutate its input; exported for tests.
+ */
+function sortPanesForPick(panes) {
+  return (panes || []).slice().sort((a, b) => {
+    const agent = (isAgentPane(a) ? 0 : 1) - (isAgentPane(b) ? 0 : 1);
+    if (agent) return agent;
+    const blocked = (a.status === 'blocked' ? 0 : 1) - (b.status === 'blocked' ? 0 : 1);
+    if (blocked) return blocked;
+    const label = String(a.label || a.address || '')
+      .localeCompare(String(b.label || b.address || ''));
+    if (label) return label;
+    return String(a.address || '').localeCompare(String(b.address || ''));
+  });
+}
+
+/**
+ * Payload for `send` kind "selection": the file path, the selected
+ * text itself, and the 1-based inclusive line range. Pure; exported
+ * for tests. The caller adds `pane`.
+ */
+function buildSelectionPayload(filePath, text, range) {
+  return {
+    kind: 'selection',
+    path: filePath,
+    text,
+    range: {
+      start: range ? range.start : undefined,
+      end: range ? range.end : undefined,
+    },
+  };
+}
+
+/** Pane argument as an address: accepts a string or a pane object. */
+function paneAddress(pane) {
+  if (pane == null) return pane;
+  return typeof pane === 'string' ? pane : pane.address;
+}
+
 /**
  * JSON-lines client for the headless protocol.
  *
  * Options: socketPath, onSnapshot(snapshot), onNotify(event),
- * onState(state, detail), onError(err), reconnect (default true),
- * reconnectMinMs / reconnectMaxMs backoff bounds, debounceMs for
- * coalescing snapshot.invalidated bursts.
+ * onEvent(event), onState(state, detail), onError(err), reconnect
+ * (default true), reconnectMinMs / reconnectMaxMs backoff bounds,
+ * debounceMs for coalescing snapshot.invalidated bursts.
+ *
+ * onEvent is the generic event callback, in addition to onNotify: it
+ * is called for focus.changed / space.changed / handover.changed and
+ * for unknown events (not for snapshot.invalidated, which schedules a
+ * refresh, nor notify, which goes to onNotify). focus/space/handover
+ * events update this.focusedPane / this.space / this.handover (the
+ * focus() method owns the name `focus`) and the cached
+ * snapshot's frontend/handover in place, so the UI can re-render from
+ * the event without a round trip; onEvent is then the UI's cue to
+ * refresh its rendering. A snapshot refresh remains server truth and
+ * overwrites all three.
  */
 class HeadlessClient {
   constructor(options) {
@@ -109,6 +174,7 @@ class HeadlessClient {
     this.socketPath = opts.socketPath;
     this.onSnapshot = opts.onSnapshot || (() => {});
     this.onNotify = opts.onNotify || (() => {});
+    this.onEvent = opts.onEvent || (() => {});
     this.onState = opts.onState || (() => {});
     this.onError = opts.onError || (() => {});
     this.reconnectEnabled = opts.reconnect !== false;
@@ -119,6 +185,9 @@ class HeadlessClient {
     this.state = 'disconnected'; // disconnected | connecting | connected
     this.hello = null;
     this.snapshot = null;
+    this.focusedPane = null; // focused pane address (this connection)
+    this.space = null; // current space id (this connection)
+    this.handover = null; // null | { pane, owner, since }
     this.lastError = null;
 
     this._socket = null;
@@ -159,7 +228,7 @@ class HeadlessClient {
       const hello = await this.request('hello', {
         version: PROTOCOL_VERSION,
         frontend: 'vscode',
-        capabilities: ['snapshot', 'events', 'notify'],
+        capabilities: CAPABILITIES.slice(),
       });
       this.hello = hello;
       this._backoffMs = this.reconnectMinMs;
@@ -176,6 +245,9 @@ class HeadlessClient {
     if (this._socket === socket) this._socket = null;
     this._buffer = '';
     this.hello = null;
+    this.focusedPane = null;
+    this.space = null;
+    this.handover = null;
     for (const [, pending] of this._pending) {
       pending.reject(new Error('headless connection closed'));
     }
@@ -212,6 +284,34 @@ class HeadlessClient {
     }
   }
 
+  /** Mirror focusedPane/space/handover into the cached snapshot. */
+  _syncCachedSnapshot() {
+    if (!this.snapshot) return;
+    const frontend = this.snapshot.frontend || {};
+    this.snapshot.frontend = Object.assign({}, frontend, {
+      name: frontend.name || 'vscode',
+      focus: this.focusedPane,
+      space: this.space,
+    });
+    this.snapshot.handover = this.handover;
+  }
+
+  _onEvent(msg) {
+    if (msg.event === 'focus.changed') {
+      this.focusedPane = msg.pane != null ? msg.pane : null;
+      if (msg.space != null) this.space = msg.space;
+      this._syncCachedSnapshot();
+    } else if (msg.event === 'space.changed') {
+      this.space = msg.space != null ? msg.space : null;
+      this._syncCachedSnapshot();
+    } else if (msg.event === 'handover.changed') {
+      this.handover = msg.handover != null ? msg.handover : null;
+      this._syncCachedSnapshot();
+    }
+    // Unknown events fall through: state untouched, still reported.
+    try { this.onEvent(msg); } catch (_) { /* listener bug */ }
+  }
+
   _onLine(line) {
     let msg;
     try {
@@ -226,8 +326,9 @@ class HeadlessClient {
       if (msg.event === 'snapshot.invalidated') this._scheduleRefresh();
       else if (msg.event === 'notify') {
         try { this.onNotify(msg); } catch (_) { /* listener bug */ }
+      } else {
+        this._onEvent(msg);
       }
-      // Unknown events are ignored, like unknown fields.
       return;
     }
     if (msg && msg.id != null && this._pending.has(msg.id)) {
@@ -277,8 +378,99 @@ class HeadlessClient {
   async refresh() {
     const snap = await this.request('snapshot');
     this.snapshot = snap;
+    if (snap.frontend) {
+      if ('focus' in snap.frontend) this.focusedPane = snap.frontend.focus;
+      if ('space' in snap.frontend) this.space = snap.frontend.space;
+    }
+    if ('handover' in snap) this.handover = snap.handover;
     try { this.onSnapshot(snap); } catch (_) { /* listener bug */ }
     return snap;
+  }
+
+  /**
+   * One command verb. State-changing verbs (focus / space / handover /
+   * open-terminal) refresh the snapshot afterwards (errors ignored)
+   * so UI state is server truth, not the optimistic local guess.
+   */
+  async _command(type, extra, refreshAfter) {
+    const reply = await this.request(type, extra);
+    if (refreshAfter) {
+      try { await this.refresh(); } catch (_) { /* reply still stands */ }
+    }
+    return reply;
+  }
+
+  /** Focus a pane on this connection. */
+  async focus(pane) {
+    const address = paneAddress(pane);
+    const reply = await this.request('focus', { pane: address });
+    this.focusedPane = address;
+    this._syncCachedSnapshot();
+    try { await this.refresh(); } catch (_) { /* reply still stands */ }
+    return reply;
+  }
+
+  /** Switch this connection's current space. */
+  async switchSpace(space) {
+    const id = space && typeof space === 'object' ? space.id : space;
+    const reply = await this.request('space', { action: 'switch', space: id });
+    this.space = id;
+    this._syncCachedSnapshot();
+    try { await this.refresh(); } catch (_) { /* reply still stands */ }
+    return reply;
+  }
+
+  /**
+   * Ask an agent a question. Omit pane (null/undefined) to let the
+   * server resolve the master agent. No snapshot refresh: the server
+   * invalidates when something changes.
+   */
+  ask(text, pane) {
+    const extra = { text };
+    if (pane != null) extra.pane = paneAddress(pane);
+    return this._command('ask', extra, false);
+  }
+
+  /**
+   * Send a payload to a pane: { pane, kind: 'text'|'file'|'selection',
+   * text?, path?, range? }. No snapshot refresh (see ask).
+   */
+  send(payload) {
+    return this._command('send', Object.assign({}, payload), false);
+  }
+
+  /** Request handover (write access) for a pane. */
+  async handoverRequest(pane) {
+    const reply = await this.request('handover', {
+      action: 'request', pane: paneAddress(pane),
+    });
+    if (reply && 'handover' in reply) {
+      this.handover = reply.handover;
+      this._syncCachedSnapshot();
+    }
+    try { await this.refresh(); } catch (_) { /* reply still stands */ }
+    return reply;
+  }
+
+  /** Release handover, whoever holds it on this connection. */
+  async handoverRelease() {
+    const reply = await this.request('handover', { action: 'release' });
+    this.handover = null;
+    this._syncCachedSnapshot();
+    try { await this.refresh(); } catch (_) { /* reply still stands */ }
+    return reply;
+  }
+
+  /**
+   * Open a terminal. cwd/space optional: omitted fields let the
+   * server fall back to the focused pane/space. The reply may carry
+   * the new pane address and/or a note.
+   */
+  openTerminal(cwd, space) {
+    const extra = {};
+    if (cwd) extra.cwd = cwd;
+    if (space) extra.space = space && typeof space === 'object' ? space.id : space;
+    return this._command('open-terminal', extra, true);
   }
 
   dispose() {
@@ -320,6 +512,150 @@ function socketPathFor(cfg) {
 
 function shellQuote(s) {
   return "'" + String(s).replace(/'/g, "'\\''") + "'";
+}
+
+/**
+ * Command handlers get different argument shapes: a pane object from
+ * the tree item command, a tree node ({ pane } / { space }) from
+ * view/item/context menus, a Uri from Explorer, or nothing from the
+ * palette. These normalizers accept all of them.
+ */
+function paneFromArg(arg) {
+  if (!arg) return null;
+  if (arg.pane && arg.pane.address) return arg.pane;
+  if (arg.address) return arg;
+  return null;
+}
+
+function spaceFromArg(arg) {
+  if (!arg) return null;
+  if (arg.space && arg.space.id) return arg.space;
+  if (arg.id && !arg.address) return arg;
+  return null;
+}
+
+function paneBits(pane) {
+  if (!pane) return '?';
+  return [pane.label, pane.address, pane.status, pane.cwd]
+    .filter(Boolean).join(' · ');
+}
+
+function paneName(pane) {
+  if (!pane) return 'master agent';
+  return pane.label && pane.label !== pane.address
+    ? pane.label + ' (' + pane.address + ')'
+    : String(pane.address || pane.label || '?');
+}
+
+/** "label (address)" from a reply's label/pane fields, else fallback. */
+function replyTarget(reply, fallbackPane) {
+  if (reply && (reply.label || reply.pane)) {
+    return reply.label && reply.pane && reply.label !== reply.pane
+      ? reply.label + ' (' + reply.pane + ')'
+      : String(reply.label || reply.pane);
+  }
+  return paneName(fallbackPane);
+}
+
+function currentSnapshot() {
+  return (activeClient && activeClient.snapshot)
+    || (treeProvider && treeProvider.snapshot) || null;
+}
+
+/**
+ * Connected client or null. When not connected: say so verbatim,
+ * kick off a connect attempt, and let the caller bail — the user
+ * retries once the tree shows panes.
+ */
+function requireClient() {
+  if (activeClient && activeClient.state === 'connected') return activeClient;
+  const socketPath = (treeProvider && treeProvider.socketPath)
+    || socketPathFor(config());
+  vscode.window.showErrorMessage(
+    'herdr-rtui: not connected to headless socket ' + socketPath
+    + ' — starting connect; is `herdr-rtui --headless` running? Try again in a moment.');
+  startClient();
+  return null;
+}
+
+/**
+ * Quick-pick a pane, agents first. Returns the pane, null for the
+ * master-agent entry (only when allowMaster), or undefined when the
+ * user cancelled. focusedFirst puts the focused pane on top (send
+ * usually targets where you already are).
+ */
+async function pickPane(options) {
+  const opts = options || {};
+  const snap = currentSnapshot();
+  const panes = (snap && snap.panes) || [];
+  if (panes.length === 0) {
+    throw new Error('no panes in snapshot yet — connect / refresh first');
+  }
+  let ordered = sortPanesForPick(panes);
+  const focus = snap.frontend && snap.frontend.focus;
+  if (opts.focusedFirst && focus) {
+    const at = ordered.findIndex((p) => p.address === focus);
+    if (at > 0) ordered = [ordered[at]].concat(ordered.slice(0, at), ordered.slice(at + 1));
+  }
+  const items = ordered.map((pane) => {
+    const parts = [];
+    if (pane.address === focus) parts.push('focused');
+    if (pane.status) parts.push(pane.status);
+    if (pane.agent && pane.agent.kind) parts.push(pane.agent.kind);
+    if (snap.handover && snap.handover.pane === pane.address) {
+      parts.push('handover: ' + (snap.handover.owner || '?'));
+    }
+    return {
+      label: (pane.label || pane.address) + '  ' + pane.address,
+      description: parts.join(' · '),
+      detail: [pane.cwd, pane.space].filter(Boolean).join(' · ') || undefined,
+      pane,
+    };
+  });
+  if (opts.allowMaster) {
+    items.unshift({
+      label: 'Master agent (server resolves)',
+      description: 'no pane — the server picks the master',
+      pane: null,
+    });
+  }
+  const picked = await vscode.window.showQuickPick(items, {
+    placeHolder: opts.placeHolder || 'Pick a pane',
+    matchOnDescription: true,
+    matchOnDetail: true,
+  });
+  if (!picked) return undefined;
+  return picked.pane;
+}
+
+/** Quick-pick a space; returns the space or undefined on cancel. */
+async function pickSpace() {
+  const snap = currentSnapshot();
+  const spaces = (snap && snap.spaces) || [];
+  if (spaces.length === 0) {
+    throw new Error('no spaces in snapshot yet — connect / refresh first');
+  }
+  const current = snap.frontend && snap.frontend.space;
+  const items = spaces.map((space) => {
+    const parts = [];
+    if (space.id === current) parts.push('current');
+    if (space.machine) parts.push(space.machine);
+    if (space.panes != null) {
+      parts.push(space.panes + (space.panes === 1 ? ' pane' : ' panes'));
+    }
+    return {
+      label: space.label || space.id,
+      description: parts.join(' · '),
+      detail: space.dir || space.id,
+      space,
+    };
+  });
+  const picked = await vscode.window.showQuickPick(items, {
+    placeHolder: 'Switch to space',
+    matchOnDescription: true,
+    matchOnDetail: true,
+  });
+  return picked ? picked.space : undefined;
 }
 
 class SpacesTreeProvider {
@@ -380,8 +716,10 @@ class SpacesTreeProvider {
 
   _spaceNode(root) {
     const space = root.space;
+    const snap = this.snapshot || {};
     const blocked = root.panes.filter((p) => p.status === 'blocked').length;
     const parts = [];
+    if (snap.frontend && snap.frontend.space === space.id) parts.push('current');
     if (space.machine) parts.push(space.machine);
     parts.push(root.panes.length + (root.panes.length === 1 ? ' pane' : ' panes'));
     if (blocked) parts.push(blocked + ' blocked');
@@ -391,27 +729,32 @@ class SpacesTreeProvider {
     item.iconPath = new vscode.ThemeIcon(blocked ? 'warning' : 'folder');
     item.tooltip = [space.id, space.dir].filter(Boolean).join('\n');
     item.contextValue = 'herdrSpace';
-    return { item, children: root.panes.map((p) => this._paneNode(p)) };
+    return { item, space, children: root.panes.map((p) => this._paneNode(p)) };
   }
 
   _paneNode(pane) {
+    const snap = this.snapshot || {};
     const item = new vscode.TreeItem(
       (pane.label || pane.address) + '  ' + pane.address,
       vscode.TreeItemCollapsibleState.None);
     const parts = [];
+    if (snap.frontend && snap.frontend.focus === pane.address) parts.push('focused');
     if (pane.status) parts.push(pane.status);
     if (pane.agent && pane.agent.kind) parts.push(pane.agent.kind);
     if (pane.agent && pane.agent.reach) parts.push('reach: ' + pane.agent.reach);
+    if (snap.handover && snap.handover.pane === pane.address) {
+      parts.push('handover: ' + (snap.handover.owner || '?'));
+    }
     item.description = parts.join(' · ');
     item.iconPath = new vscode.ThemeIcon(statusIconName(pane.status));
     item.tooltip = [pane.cwd, pane.machine, pane.space].filter(Boolean).join('\n');
     item.contextValue = 'herdrPane';
     item.command = {
-      command: 'herdr-rtui.showPane',
-      title: 'Show Pane',
+      command: 'herdr-rtui.focusPane',
+      title: 'Focus Pane',
       arguments: [pane],
     };
-    return { item, children: [] };
+    return { item, pane, children: [] };
   }
 }
 
@@ -421,8 +764,15 @@ function updateStatusBar() {
   if (treeProvider.state === 'connected' && snap && snap.live) {
     const blocked = blockedCount(snap);
     const panes = (snap.panes || []).length;
-    statusBarItem.text = '$(terminal) herdr-rtui: ' + panes + ' pane' + (panes === 1 ? '' : 's')
-      + (blocked ? '  $(warning) ' + blocked + ' blocked' : '');
+    let text = '$(terminal) herdr-rtui: ' + panes + ' pane' + (panes === 1 ? '' : 's');
+    if (snap.frontend && snap.frontend.focus) {
+      text += ' · focus ' + snap.frontend.focus;
+    }
+    if (snap.handover && snap.handover.owner) {
+      text += ' · handover ' + snap.handover.owner;
+    }
+    if (blocked) text += '  $(warning) ' + blocked + ' blocked';
+    statusBarItem.text = text;
   } else if (treeProvider.state === 'connected') {
     statusBarItem.text = '$(warning) herdr-rtui: hc not connected';
   } else if (treeProvider.state === 'connecting') {
@@ -453,6 +803,15 @@ function startClient() {
       vscode.window.showWarningMessage(
         'herdr-rtui: pane blocked: ' + label + ' (' + (event.pane || '?') + ')');
     },
+    onEvent: () => {
+      // focus/space/handover events already updated the client's
+      // cached snapshot in place; just re-render from it.
+      if (activeClient && activeClient.snapshot) {
+        treeProvider.snapshot = activeClient.snapshot;
+      }
+      treeProvider.refresh();
+      updateStatusBar();
+    },
     onState: (state, detail) => {
       treeProvider.state = state;
       treeProvider.lastError = detail || null;
@@ -463,6 +822,18 @@ function startClient() {
   });
   activeClient.connect();
   return activeClient;
+}
+
+/** Register a command whose failures surface verbatim to the user. */
+function command(id, handler) {
+  return vscode.commands.registerCommand(id, async (...args) => {
+    try {
+      await handler(...args);
+    } catch (err) {
+      vscode.window.showErrorMessage(
+        'herdr-rtui: ' + (err && err.message ? err.message : String(err)));
+    }
+  });
 }
 
 function activate(context) {
@@ -492,15 +863,157 @@ function activate(context) {
       terminal.show();
       terminal.sendText(shellQuote(cfg.binaryPath) + ' --session ' + shellQuote(cfg.session));
     }),
-    vscode.commands.registerCommand('herdr-rtui.showPane', (pane) => {
-      if (!pane) return;
-      const bits = [pane.label, pane.address, pane.status, pane.cwd]
-        .filter(Boolean).join(' · ');
-      vscode.window.showInformationMessage(
-        'herdr-rtui pane: ' + bits
-        + ' — read-only sidebar; the protocol has no focus/send command yet, '
-        + 'use Open TUI to interact.');
+
+    command('herdr-rtui.showPane', async (arg) => {
+      let pane = paneFromArg(arg);
+      if (!pane) {
+        if (!requireClient()) return;
+        pane = await pickPane({ placeHolder: 'Show pane' });
+        if (!pane) return;
+      }
+      vscode.window.showInformationMessage('herdr-rtui pane: ' + paneBits(pane));
     }),
+
+    command('herdr-rtui.focusPane', async (arg) => {
+      const client = requireClient();
+      if (!client) return;
+      let pane = paneFromArg(arg);
+      if (!pane) pane = await pickPane({ placeHolder: 'Focus pane' });
+      if (!pane) return;
+      await client.focus(pane.address);
+      vscode.window.showInformationMessage(
+        'herdr-rtui: focused ' + paneBits(pane));
+    }),
+
+    command('herdr-rtui.ask', async (arg) => {
+      const client = requireClient();
+      if (!client) return;
+      let pane = paneFromArg(arg);
+      if (!pane) {
+        pane = await pickPane({
+          allowMaster: true,
+          placeHolder: 'Ask which agent?',
+        });
+        if (pane === undefined) return; // cancelled (null = master)
+      }
+      const text = await vscode.window.showInputBox({
+        prompt: 'Ask ' + paneName(pane),
+        placeHolder: 'Question for the agent',
+      });
+      if (!text || !text.trim()) return;
+      const reply = await client.ask(text, pane ? pane.address : null);
+      vscode.window.showInformationMessage(
+        'herdr-rtui: ask sent → ' + replyTarget(reply, pane));
+    }),
+
+    command('herdr-rtui.sendText', async (arg) => {
+      const client = requireClient();
+      if (!client) return;
+      let pane = paneFromArg(arg);
+      if (!pane) {
+        pane = await pickPane({ focusedFirst: true, placeHolder: 'Send text to pane' });
+        if (!pane) return;
+      }
+      const text = await vscode.window.showInputBox({
+        prompt: 'Send text to ' + paneName(pane),
+        placeHolder: 'Text to send',
+      });
+      if (!text) return;
+      await client.send({ pane: pane.address, kind: 'text', text });
+      vscode.window.showInformationMessage(
+        'herdr-rtui: sent text → ' + paneName(pane));
+    }),
+
+    command('herdr-rtui.sendSelection', async () => {
+      const client = requireClient();
+      if (!client) return;
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) throw new Error('no active editor — open a file and select text first');
+      const selection = editor.selection;
+      if (!selection || selection.isEmpty) {
+        throw new Error('selection is empty — select some text first');
+      }
+      const payload = buildSelectionPayload(
+        editor.document.uri.fsPath,
+        editor.document.getText(selection),
+        { start: selection.start.line + 1, end: selection.end.line + 1 });
+      const pane = await pickPane({
+        focusedFirst: true, placeHolder: 'Send selection to pane',
+      });
+      if (!pane) return;
+      await client.send(Object.assign({ pane: pane.address }, payload));
+      vscode.window.showInformationMessage(
+        'herdr-rtui: sent selection ' + payload.path
+        + ':' + payload.range.start + '-' + payload.range.end
+        + ' → ' + paneName(pane));
+    }),
+
+    command('herdr-rtui.sendFile', async (arg) => {
+      const client = requireClient();
+      if (!client) return;
+      // Explorer passes a Uri; editor/palette fall back to the
+      // active editor. Only the path is sent, never file contents.
+      let filePath = arg && arg.fsPath ? arg.fsPath : null;
+      if (!filePath) {
+        const editor = vscode.window.activeTextEditor;
+        if (editor) filePath = editor.document.uri.fsPath;
+      }
+      if (!filePath) {
+        throw new Error('no file — right-click a file in Explorer or open one first');
+      }
+      const pane = await pickPane({
+        focusedFirst: true, placeHolder: 'Send file path to pane',
+      });
+      if (!pane) return;
+      await client.send({ pane: pane.address, kind: 'file', path: filePath });
+      vscode.window.showInformationMessage(
+        'herdr-rtui: sent file ' + filePath + ' → ' + paneName(pane));
+    }),
+
+    command('herdr-rtui.switchSpace', async (arg) => {
+      const client = requireClient();
+      if (!client) return;
+      let space = spaceFromArg(arg);
+      if (!space) space = await pickSpace();
+      if (!space) return;
+      await client.switchSpace(space.id);
+      vscode.window.showInformationMessage(
+        'herdr-rtui: switched space → ' + (space.label || space.id));
+    }),
+
+    command('herdr-rtui.handoverRequest', async (arg) => {
+      const client = requireClient();
+      if (!client) return;
+      let pane = paneFromArg(arg);
+      if (!pane) pane = await pickPane({ placeHolder: 'Request handover for pane' });
+      if (!pane) return;
+      const reply = await client.handoverRequest(pane.address);
+      const owner = reply && reply.handover && reply.handover.owner;
+      vscode.window.showInformationMessage(
+        'herdr-rtui: handover requested → ' + paneName(pane)
+        + (owner ? ' (owner: ' + owner + ')' : ''));
+    }),
+
+    command('herdr-rtui.handoverRelease', async () => {
+      const client = requireClient();
+      if (!client) return;
+      await client.handoverRelease();
+      vscode.window.showInformationMessage('herdr-rtui: handover released');
+    }),
+
+    command('herdr-rtui.openTerminal', async (arg) => {
+      const client = requireClient();
+      if (!client) return;
+      const space = spaceFromArg(arg);
+      const folders = vscode.workspace.workspaceFolders;
+      const cwd = folders && folders.length ? folders[0].uri.fsPath : undefined;
+      const reply = await client.openTerminal(cwd, space ? space.id : undefined);
+      let message = 'herdr-rtui: terminal opened';
+      if (reply && reply.pane) message += ' → ' + reply.pane;
+      if (reply && reply.note) message += ' — ' + reply.note;
+      vscode.window.showInformationMessage(message);
+    }),
+
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('herdrRtui')) startClient();
     }),
@@ -522,6 +1035,8 @@ module.exports = {
   statusIconName,
   buildTree,
   blockedCount,
+  sortPanesForPick,
+  buildSelectionPayload,
   activate,
   deactivate,
 };
