@@ -20,7 +20,6 @@ This guide is for humans. Agents: run `herdr-rtui --skill`, or read
 - [The PTY pane](#the-pty-pane)
 - [Mods](#mods)
 - [convert-mod: auditing a herdr-app mod](#convert-mod-auditing-a-herdr-app-mod)
-- [Headless protocol](#headless-protocol-refs-617)
 - [Diagnostics](#diagnostics)
 - [Troubleshooting](#troubleshooting)
 - [FAQ](#faq)
@@ -86,7 +85,6 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` read-only protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `snapshot.invalidated`/`notify` events; no commands yet (#617) — [Headless protocol](#headless-protocol-refs-617) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 38 bundled mods (37 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
@@ -1807,85 +1805,6 @@ Exit codes: `0` nothing unsupported, `2` unsupported findings present,
 `1` usage/IO error. It is a line-based scanner, not a full JS parser;
 unknown methods are listed as not supported because the runtime no-ops
 them.
-
-## Headless protocol (refs #617)
-
-Slice 1, read-only. `herdr-rtui --headless [--headless-socket
-<path>]` serves frontends over an owner-only (`0600`) Unix
-socket, one JSON object per line, same-machine only. The next
-frontend is a VS Code-family extension (later, in `vscode/` in
-this repo, internal `.vsix` first; it talks to headless rtui,
-not directly to hc). The TUI is not a protocol client.
-
-- Default socket: `$XDG_RUNTIME_DIR/herdr-rtui/<session>.sock`,
-  else `${XDG_STATE_HOME:-~/.local/state}/herdr-rtui/<session>.sock`.
-  `--session`/`--socket`/config choose the hc session/socket as
-  usual; the session name is validated before it becomes a path.
-- Startup prints one line naming the socket + protocol version.
-  A live socket is refused (never stolen); a stale socket file
-  is removed and rebound. Ctrl-C/SIGTERM removes the socket.
-- Never auto-launches hc, never serves demo data. No hc:
-  `live:false`, empty machines/spaces/panes, a `diagnostic`
-  list, and hc is picked up when it appears (hc events feed +
-  ~2 s poll; bursts coalesce, and `snapshot.invalidated` is
-  only pushed when the snapshot actually changed).
-- `--headless` cannot combine with `--demo`/`--check`/
-  `--snapshot`/`--debug`/`--run-mod`/mod flags; the error names
-  the conflict. `--headless-socket` without `--headless` errors.
-
-Wire (v1). Requests carry any JSON `id`, echoed back; unknown
-fields are ignored everywhere; lines are capped at 1 MiB
-(overlong closes that client only):
-
-```jsonc
--> {"id":1,"type":"hello","version":1,"frontend":"vscode","capabilities":["snapshot","events"]}
-<- {"id":1,"type":"hello","version":1,"capabilities":["snapshot","events","notify"],"read_only":true}
--> {"id":2,"type":"snapshot"}
-<- {"id":2,"type":"snapshot","version":1,"live":true,"source":"hc connected (...)",
-    "machines":[{"id":"local","label":"local","status":"local","pane_status":null,"panes":1,"agents":0}],
-    "spaces":[{"id":"local/dir:/home/u/proj","label":"~/proj","machine":"local","dir":"/home/u/proj","status":null,"panes":1}],
-    "panes":[{"address":"t1","label":"shell","cwd":"/home/u/proj","status":null,
-              "machine":"local","space":"local/dir:/home/u/proj","agent":null}],
-    "handover":null}
-<- {"type":"event","event":"snapshot.invalidated"}
-<- {"type":"event","event":"notify","pane":"t2","status":"blocked","label":"claude"}
--> {"id":3,"type":"send","text":"hi"}
-<- {"id":3,"type":"error","error":"unknown verb: send"}
-```
-
-- `hello` with a version other than 1 is a named error.
-  `snapshot` before `hello` is answered (read-only, local), but
-  frontends should hello first for capabilities.
-- Machines: `local` synthesized like the sidebar, plus hc
-  machines; `status` is `local`/`connected`/`unreachable`/
-  `unknown`, `pane_status` the aggregate pane status.
-- Spaces derived exactly like the TUI (machine + repo / exact
-  dir / legacy name); `id` is `machine/{repo|dir|name}:<identity>`,
-  stable across snapshots. No panes means no spaces.
-- Panes: `address`, `label` (custom name wins), `cwd`
-  (root cwd when observed, else launch cwd), `status`,
-  `machine`, `space` (space id), `agent`. `agent` is `null`
-  unless detection knows the kind or hc reported a live reach
-  lease into the pane (`reach` `reading`/`co-working`,
-  `reach_actor` the reaching pane address); unknown fields
-  inside `agent` stay `null`, never guessed.
-- `handover` is `null` in slice 1: no frontend owns typing
-  yet. Commands / ask / send / HANDOVER are later slices.
-- Events are pushed unsolicited to every connected client.
-  `notify` fires only on a transition into `blocked` (the
-  needs-you status); already-blocked at connect is snapshot
-  state, not a notify. A dead/slow client is dropped and never
-  blocks others.
-- Malformed JSON returns an error and the connection stays
-  open. Unknown verbs always error, never silently ignored.
-- Windows named pipe and remote access are later, UNVERIFIED.
-  The socket is never exposed to the network; remote frontends
-  will come through a separately authenticated bridge.
-
-Try it: `herdr-rtui --headless` in one terminal (against a
-running hc), then `python3 scripts/headless-test-client.py`
-(stdlib only; `--wait 30` waits for the next pushed event,
-`--send '<json>'` sends one extra raw line).
 
 ## Diagnostics
 
