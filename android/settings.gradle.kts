@@ -11,8 +11,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        // Termux terminal libraries (Apache-2.0) are published on JitPack.
-        maven { url = uri("https://jitpack.io") }
+        // No JitPack: the Ghostty terminal-part AARs are vendored
+        // pinned in app/libs (refs #575, see android/README.md).
     }
 }
 
