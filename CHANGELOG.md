@@ -2,9 +2,6 @@
 
 ## Unreleased
 
-### Changed
-- Android terminal surface (refs #575): the app now uses the Ghostty terminal part only — vendored pinned `terminal-emulator` + `terminal-view` AARs from jshawnwang/termux-app-ghostty@787b2498 (libghostty-vt + Vulkan renderer, Kitty graphics/keyboard path), sha256-checked by `android/scripts/verify-terminal-aars.sh`, replacing the JitPack Termux terminal libraries. No Termux app/bootstrap/pkg code; app identity, bundled hc/rtui/BusyBox, extra keys and composer unchanged. Floor is now Android 10+ (minSdk 29) with Vulkan 1.1. New terminal callbacks wired honestly: IME composition on (zh-TW candidates), OSC clipboard write-only text (reads denied until a consent flow exists), desktop notifications, progress bar, mouse shape. Device partial (Blackview XPLORE 2, Android 15): live front door, typing, top-inset verified with bundled debug APK (libherdr-rtui.so from official v0.2.11, sha-verified). UNVERIFIED: Kitty graphics/keyboard, zh-TW IME, rotate/resize, background, battery, Vulkan matrix, accessibility (#561).
-
 ### Fixed
 - Pale graph blocks diagnostic (refs #608): large-panel hover variants are no longer pre-warmed (base only; first hover uploads one variant, retained budget 6 MiB) so one frame cannot flood the terminal image store with MiBs of variants; DBG overlay gains a `gfx` row (cell_px, live/retained MiB, uploads/deletes, last id/size/png). Not claimed fixed on the reporting machine until its DBG row + graph are seen. UNVERIFIED: reporting Rio/cell_px, kitty, Android, light.
 
