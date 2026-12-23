@@ -44,11 +44,16 @@ Input + agents (guide: Using the TUI; Keyboard, mouse, and legacy hotkeys)
 
 Layout + spaces (guide: Using the TUI; Configuration)
 
-- Tab = pin + layout (persisted `layout_tabs`/`pinned_tabs`,
+- Tab = pin + flagged layout (`prefix+Shift+p` multi-pane: name prompt, copy tree+stack+selected to named numbered tab, persists `flagged:true` in `layout_tabs`, unflag keeps panes running; single pane pins; #631). Persisted `layout_tabs`/`pinned_tabs`,
   unavailable slot remove-only); Space = machine + repo (worktrees
   are `↳ branch` groups), exact dir outside git; `cd` moves the
   pane; bookmarks (`prefix+B`, `bookmarks`); naming `prefix+n` /
   `prefix+Shift+N` (`space_names`) (#497/#553).
+- Close pane (`×` / menu) kills everywhere, lands on the
+  previous remaining pane in the same tab, count drops, no
+  ghost title there; other layouts keep an unavailable slot,
+  pin tabs unchanged; `prefix+x` removes from layout only
+  (#629).
 - Stack on by default (`"stack_default": false` opts out),
   `prefix+c` = new pane in stack; space stack `~` / click space
   name, view-only (#427/#556). No split limit; splitting a
@@ -124,7 +129,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format; font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, canvas/`svg()`/inline image regions |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + layout, space = machine + repo, stack on by default, space stack, bookmarks |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo, stack on by default, space stack, bookmarks |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine |
