@@ -1,6 +1,6 @@
 'use strict';
 
-// Unit tests for the headless client half of the extension (refs #620).
+// Unit tests for the headless client half of the extension (refs #620, #626).
 // Fake Unix socket server in a tmp dir; no VS Code, no hc.
 
 const { test } = require('node:test');
@@ -12,6 +12,7 @@ const path = require('path');
 
 const {
   HeadlessClient, defaultSocketPath, statusIconName, buildTree, blockedCount,
+  sortPanesForPick, buildSelectionPayload,
 } = require('../extension.js');
 
 function snapshotFixture(panes) {
@@ -20,6 +21,7 @@ function snapshotFixture(panes) {
     machines: [{ id: 'local', label: 'local', status: 'local', panes: panes.length, agents: 0 }],
     spaces: [{ id: 'local/dir:/tmp/proj', label: '~/proj', machine: 'local', dir: '/tmp/proj', panes: panes.length }],
     panes,
+    frontend: { name: 'vscode', focus: 't1', space: 'local/dir:/tmp/proj' },
     handover: null,
   };
 }
@@ -31,12 +33,15 @@ const PANE = {
 
 /**
  * Start a fake headless server. handler(msg, reply, socket) decides
- * replies; default answers hello + snapshot and errors unknown verbs.
+ * replies; default answers hello + snapshot + the #626 command verbs
+ * with ok replies and errors unknown verbs. Every request the client
+ * sends is recorded in `received` for exact-shape assertions.
  */
 async function fakeServer(handler) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hr-vscode-test-'));
   const socketPath = path.join(dir, 'h.sock');
   const sockets = new Set();
+  const received = [];
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.setEncoding('utf8');
@@ -50,11 +55,32 @@ async function fakeServer(handler) {
         buffer = buffer.slice(idx + 1);
         if (!line.trim()) continue;
         const msg = JSON.parse(line);
+        received.push(msg);
         if (handler && handler(msg, reply, socket)) continue;
         if (msg.type === 'hello') {
-          reply({ id: msg.id, type: 'hello', version: 1, capabilities: ['snapshot', 'events', 'notify'], read_only: true, future_field: 1 });
+          reply({
+            id: msg.id, type: 'hello', version: 1, read_only: false, future_field: 1,
+            capabilities: ['snapshot', 'events', 'notify', 'focus', 'ask', 'send', 'handover', 'space', 'open-terminal'],
+          });
         } else if (msg.type === 'snapshot') {
           reply(Object.assign({ id: msg.id }, snapshotFixture([PANE])));
+        } else if (msg.type === 'focus') {
+          reply({ id: msg.id, type: 'ok', verb: 'focus', pane: msg.pane });
+        } else if (msg.type === 'space') {
+          reply({ id: msg.id, type: 'ok', verb: 'space', space: msg.space });
+        } else if (msg.type === 'ask') {
+          reply({ id: msg.id, type: 'ok', verb: 'ask', pane: msg.pane || 't-master', label: msg.pane ? undefined : 'master' });
+        } else if (msg.type === 'send') {
+          reply({ id: msg.id, type: 'ok', verb: 'send', pane: msg.pane });
+        } else if (msg.type === 'handover') {
+          reply({
+            id: msg.id, type: 'ok', verb: 'handover',
+            handover: msg.action === 'request'
+              ? { pane: msg.pane, owner: 'vscode', since: 1700000000 }
+              : null,
+          });
+        } else if (msg.type === 'open-terminal') {
+          reply({ id: msg.id, type: 'ok', verb: 'open-terminal', pane: 't9', note: 'opened in space' });
         } else {
           reply({ id: msg.id, type: 'error', error: 'unknown verb: ' + msg.type });
         }
@@ -66,6 +92,7 @@ async function fakeServer(handler) {
   return {
     socketPath,
     sockets,
+    received,
     async close() {
       for (const s of sockets) s.destroy();
       await new Promise((resolve) => server.close(resolve));
@@ -98,7 +125,7 @@ test('hello + snapshot parse, unknown reply fields ignored', async () => {
     client.connect();
     await waitFor(() => snapshots.length === 1);
     assert.strictEqual(client.state, 'connected');
-    assert.strictEqual(client.hello.read_only, true);
+    assert.strictEqual(client.hello.read_only, false);
     assert.strictEqual(snapshots[0].live, true);
     assert.strictEqual(snapshots[0].panes[0].address, 't1');
     const roots = buildTree(snapshots[0]);
@@ -183,8 +210,8 @@ test('unknown verb error reply rejects and is surfaced', async () => {
   try {
     client.connect();
     await waitFor(() => client.state === 'connected' && client.snapshot);
-    await assert.rejects(client.request('send', { text: 'hi' }), /unknown verb: send/);
-    assert.ok(errors.some((e) => /unknown verb: send/.test(e.message)));
+    await assert.rejects(client.request('frobnicate', { text: 'hi' }), /unknown verb: frobnicate/);
+    assert.ok(errors.some((e) => /unknown verb: frobnicate/.test(e.message)));
     // Connection survives an error reply.
     const snap = await client.refresh();
     assert.strictEqual(snap.type, 'snapshot');
@@ -295,4 +322,229 @@ test('buildTree keeps orphan panes visible', () => {
   assert.strictEqual(roots.length, 2);
   assert.strictEqual(roots[1].space.label, '(unknown space)');
   assert.strictEqual(roots[1].panes[0].address, 't9');
+});
+
+/** Requests the client sent, ids stripped, optionally from an offset. */
+function shapes(received, from) {
+  return received.slice(from || 0).map((msg) => {
+    const copy = Object.assign({}, msg);
+    delete copy.id;
+    return copy;
+  });
+}
+
+test('hello advertises the command capabilities', async () => {
+  const server = await fakeServer();
+  const client = new HeadlessClient({ socketPath: server.socketPath, reconnect: false });
+  try {
+    client.connect();
+    await waitFor(() => client.state === 'connected' && client.snapshot);
+    const hello = server.received.find((m) => m.type === 'hello');
+    assert.deepStrictEqual(hello.capabilities, [
+      'snapshot', 'events', 'notify',
+      'focus', 'ask', 'send', 'handover', 'space', 'open-terminal',
+    ]);
+    assert.strictEqual(client.focusedPane, 't1');
+    assert.strictEqual(client.space, 'local/dir:/tmp/proj');
+    assert.strictEqual(client.handover, null);
+  } finally {
+    client.dispose();
+    await server.close();
+  }
+});
+
+test('command methods send exact verb shapes and resolve', async () => {
+  const server = await fakeServer();
+  const client = new HeadlessClient({ socketPath: server.socketPath, reconnect: false });
+  try {
+    client.connect();
+    await waitFor(() => client.state === 'connected' && client.snapshot);
+    let mark = server.received.length;
+
+    // focus / space / handover / open-terminal refresh after success.
+    let reply = await client.focus('t2');
+    assert.strictEqual(reply.type, 'ok');
+    assert.strictEqual(reply.verb, 'focus');
+    assert.deepStrictEqual(shapes(server.received, mark), [
+      { type: 'focus', pane: 't2' },
+      { type: 'snapshot' },
+    ]);
+    mark = server.received.length;
+
+    reply = await client.switchSpace('local/dir:/tmp/other');
+    assert.strictEqual(reply.verb, 'space');
+    assert.deepStrictEqual(shapes(server.received, mark), [
+      { type: 'space', action: 'switch', space: 'local/dir:/tmp/other' },
+      { type: 'snapshot' },
+    ]);
+    mark = server.received.length;
+
+    reply = await client.handoverRequest('t2');
+    assert.strictEqual(reply.verb, 'handover');
+    assert.deepStrictEqual(shapes(server.received, mark), [
+      { type: 'handover', action: 'request', pane: 't2' },
+      { type: 'snapshot' },
+    ]);
+    mark = server.received.length;
+
+    reply = await client.handoverRelease();
+    assert.strictEqual(reply.handover, null);
+    assert.deepStrictEqual(shapes(server.received, mark), [
+      { type: 'handover', action: 'release' },
+      { type: 'snapshot' },
+    ]);
+    mark = server.received.length;
+
+    reply = await client.openTerminal('/tmp/proj', 'local/dir:/tmp/proj');
+    assert.strictEqual(reply.pane, 't9');
+    assert.strictEqual(reply.note, 'opened in space');
+    assert.deepStrictEqual(shapes(server.received, mark), [
+      { type: 'open-terminal', cwd: '/tmp/proj', space: 'local/dir:/tmp/proj' },
+      { type: 'snapshot' },
+    ]);
+    mark = server.received.length;
+
+    // Omitted cwd/space stay omitted so the server can fall back.
+    await client.openTerminal();
+    assert.deepStrictEqual(shapes(server.received, mark), [
+      { type: 'open-terminal' },
+      { type: 'snapshot' },
+    ]);
+    mark = server.received.length;
+
+    // ask / send do not refresh; invalidation will come from the server.
+    reply = await client.ask('what is blocked?', 't2');
+    assert.strictEqual(reply.verb, 'ask');
+    assert.strictEqual(reply.pane, 't2');
+    assert.deepStrictEqual(shapes(server.received, mark), [
+      { type: 'ask', text: 'what is blocked?', pane: 't2' },
+    ]);
+    mark = server.received.length;
+
+    // No pane = master agent, resolved by the server; key omitted.
+    reply = await client.ask('status?');
+    assert.strictEqual(reply.pane, 't-master');
+    assert.deepStrictEqual(shapes(server.received, mark), [
+      { type: 'ask', text: 'status?' },
+    ]);
+    mark = server.received.length;
+
+    reply = await client.send({ pane: 't2', kind: 'text', text: 'hello' });
+    assert.strictEqual(reply.verb, 'send');
+    await client.send({ pane: 't2', kind: 'file', path: '/tmp/proj/a.rs' });
+    await client.send(Object.assign(
+      { pane: 't2' }, buildSelectionPayload('/tmp/proj/a.rs', 'let x = 1;', { start: 3, end: 5 })));
+    assert.deepStrictEqual(shapes(server.received, mark), [
+      { type: 'send', pane: 't2', kind: 'text', text: 'hello' },
+      { type: 'send', pane: 't2', kind: 'file', path: '/tmp/proj/a.rs' },
+      {
+        type: 'send', pane: 't2', kind: 'selection',
+        path: '/tmp/proj/a.rs', text: 'let x = 1;', range: { start: 3, end: 5 },
+      },
+    ]);
+  } finally {
+    client.dispose();
+    await server.close();
+  }
+});
+
+test('command error reply rejects with the server reason', async () => {
+  const server = await fakeServer((msg, reply) => {
+    if (msg.type === 'focus' && msg.pane === 't-nope') {
+      reply({ id: msg.id, type: 'error', error: 'no such pane: t-nope' });
+      return true;
+    }
+    if (msg.type === 'ask') {
+      reply({ id: msg.id, type: 'error', error: 'no master agent in this space' });
+      return true;
+    }
+    return false;
+  });
+  const client = new HeadlessClient({ socketPath: server.socketPath, reconnect: false });
+  try {
+    client.connect();
+    await waitFor(() => client.state === 'connected' && client.snapshot);
+    await assert.rejects(client.focus('t-nope'), /no such pane: t-nope/);
+    await assert.rejects(client.ask('anyone there?'), /no master agent in this space/);
+    // Connection survives command errors.
+    const reply = await client.focus('t1');
+    assert.strictEqual(reply.type, 'ok');
+  } finally {
+    client.dispose();
+    await server.close();
+  }
+});
+
+test('focus/space/handover events call onEvent and update client state', async () => {
+  const server = await fakeServer((msg, reply, socket) => {
+    if (msg.type === 'snapshot') {
+      reply(Object.assign({ id: msg.id }, snapshotFixture([PANE])));
+      setTimeout(() => {
+        const send = (obj) => socket.write(JSON.stringify(obj) + '\n');
+        send({ type: 'event', event: 'focus.changed', pane: 't7', space: 'local/dir:/tmp/other' });
+        send({ type: 'event', event: 'space.changed', space: 'local/dir:/tmp/third' });
+        send({
+          type: 'event', event: 'handover.changed',
+          handover: { pane: 't7', owner: 'vscode', since: 1700000001 },
+        });
+        send({ type: 'event', event: 'future.event', detail: 1 });
+        send({ type: 'event', event: 'handover.changed', handover: null });
+      }, 20);
+      return true;
+    }
+    return false;
+  });
+  const events = [];
+  const client = new HeadlessClient({
+    socketPath: server.socketPath, reconnect: false,
+    onEvent: (e) => events.push(e),
+  });
+  try {
+    client.connect();
+    await waitFor(() => events.length === 5);
+    assert.deepStrictEqual(events.map((e) => e.event), [
+      'focus.changed', 'space.changed', 'handover.changed',
+      'future.event', 'handover.changed',
+    ]);
+    assert.strictEqual(client.focusedPane, 't7');
+    assert.strictEqual(client.space, 'local/dir:/tmp/third');
+    assert.strictEqual(client.handover, null);
+    // Cached snapshot mirrored in place, so the tree re-renders
+    // without a round trip.
+    assert.strictEqual(client.snapshot.frontend.focus, 't7');
+    assert.strictEqual(client.snapshot.frontend.space, 'local/dir:/tmp/third');
+    assert.strictEqual(client.snapshot.handover, null);
+    // No snapshot was re-requested for these events.
+    assert.strictEqual(
+      server.received.filter((m) => m.type === 'snapshot').length, 1);
+  } finally {
+    client.dispose();
+    await server.close();
+  }
+});
+
+test('sortPanesForPick puts agents first, blocked agents first of all', () => {
+  const panes = [
+    { address: 't1', label: 'shell', status: null, agent: null },
+    { address: 't2', label: 'zeta-agent', status: 'idle', agent: { kind: 'claude' } },
+    { address: 't3', label: 'alpha-agent', status: 'blocked', agent: { kind: 'codex' } },
+    { address: 't4', label: 'beta-agent', status: 'working', agent: { kind: 'claude' } },
+    { address: 't5', label: 'aaa-shell', status: null, agent: null },
+  ];
+  const sorted = sortPanesForPick(panes);
+  assert.deepStrictEqual(sorted.map((p) => p.address), ['t3', 't4', 't2', 't5', 't1']);
+  // Input untouched.
+  assert.deepStrictEqual(panes.map((p) => p.address), ['t1', 't2', 't3', 't4', 't5']);
+  assert.deepStrictEqual(sortPanesForPick(null), []);
+});
+
+test('buildSelectionPayload shape', () => {
+  assert.deepStrictEqual(
+    buildSelectionPayload('/tmp/proj/a.rs', 'let x = 1;', { start: 3, end: 5 }),
+    {
+      kind: 'selection',
+      path: '/tmp/proj/a.rs',
+      text: 'let x = 1;',
+      range: { start: 3, end: 5 },
+    });
 });
