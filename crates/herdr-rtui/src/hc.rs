@@ -5526,3 +5526,73 @@ use std::io::{BufReader, Write};
         std::fs::remove_dir_all(&dir).ok();
     }
 }
+
+/// One-command reach (refs #606): `herdr-rtui reach
+/// read|send|keys <pane> …` with zero discovery — socket
+/// from the same candidates the TUI uses ($HC_SOCKET,
+/// $HC_SESSION, default session), caller passthrough from
+/// $HC_TERMINAL_ID (already set in-pane; absent = unknown
+/// caller, honest `? ◎`, never inferred). `send` runs the
+/// connected loop: send, wait for the turn, read back and
+/// print the screen. Reach events fire exactly as direct
+/// hc calls (same RPCs).
+pub fn reach_verb(args: &[String]) -> Result<String, String> {
+    let usage = "usage: herdr-rtui reach read <pane> [--lines N] | reach send <pane> <text...> | reach keys <pane> <key...>";
+    let (op, pane, rest) = match args {
+        [op, pane, rest @ ..] if matches!(op.as_str(), "read" | "send" | "keys") => {
+            (op.as_str(), pane.as_str(), rest)
+        }
+        _ => return Err(usage.into()),
+    };
+    let socket = socket_candidates()
+        .into_iter()
+        .find(|p| p.exists())
+        .ok_or("reach: no hc socket found (is herdr-core running? $HC_SESSION/$HC_SOCKET)")?;
+    let caller = std::env::var("HC_TERMINAL_ID")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let mut params = json!({"terminal": pane});
+    if let Some(c) = &caller {
+        params["caller"] = json!(c);
+    }
+    let read = |socket: &PathBuf, params: &Value| -> Result<String, String> {
+        let result = rpc_call(socket, "terminal.read", params.clone(), 10_000)?;
+        Ok(decode_read_result(&result)?.join("\n"))
+    };
+    match op {
+        "read" => {
+            let mut p = params.clone();
+            if let Some(i) = rest.iter().position(|a| a == "--lines") {
+                let n: u64 = rest
+                    .get(i + 1)
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("reach read: --lines needs a number")?;
+                p["lines"] = json!(n);
+            }
+            read(&socket, &p)
+        }
+        "send" => {
+            if rest.is_empty() {
+                return Err(usage.into());
+            }
+            let mut p = params.clone();
+            p["text"] = json!(rest.join(" "));
+            rpc_call(&socket, "terminal.send", p, 65_000)?;
+            // Wait for the turn this send started, then read
+            // back: the connected loop in one command.
+            let mut w = params.clone();
+            w["timeout"] = json!(10.0);
+            let _ = rpc_call(&socket, "terminal.wait", w, 20_000);
+            read(&socket, &params)
+        }
+        _ => {
+            if rest.is_empty() {
+                return Err(usage.into());
+            }
+            let mut p = params.clone();
+            p["keys"] = json!(rest);
+            rpc_call(&socket, "terminal.keys", p, 65_000)?;
+            read(&socket, &params)
+        }
+    }
+}
