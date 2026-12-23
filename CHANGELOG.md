@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- Headless protocol slice 1 (refs #617): `herdr-rtui --headless [--headless-socket <path>]` serves frontends read-only over an owner-only (0600) Unix socket, JSON-lines protocol v1 — `hello` (version/capabilities, `read_only:true`), full `snapshot` (machines/spaces/panes with label/address/cwd/status/machine, agent kind + reach only when known, `handover:null`), pushed `snapshot.invalidated` + `notify` (blocked transition) events; unknown fields ignored, unknown verbs and malformed JSON error without closing the connection. Never auto-launches hc and never serves demo data (`live:false` + empty arrays until hc appears); live socket never stolen, stale socket rebound, Ctrl-C/SIGTERM cleans up. No commands/ask/send/HANDOVER yet; TUI is not a protocol client; VS Code extension later in `vscode/`. Tiny stdlib test client `scripts/headless-test-client.py`. Docs EN/繁中 parity + guide + `--skill` table. UNVERIFIED: Windows named pipe, remote access, herdr-app GUI equivalent.
+
 ## 0.2.12 — 2026-12-23
 
 ### Changed
