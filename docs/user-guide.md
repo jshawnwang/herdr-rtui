@@ -56,7 +56,7 @@ archive) or a repo checkout (`cargo run -p herdr-rtui -- ...`).
 | #18 | Zellij-style borders + tight padding | [Configuration](#configuration) | `herdr-rtui --demo --border-style rounded --padding 0` |
 | #19 | Termux (Android arm64) | [Termux](#termux-android) | in Termux: `sh scripts/install-termux.sh` |
 
-Current release: **v0.2.11** (`herdr-rtui --version`). 38 mods ship in
+Current release: **v0.2.12** (`herdr-rtui --version`). 38 mods ship in
 `mods/` (37 runnable + the converter fixture); each is
 snapshotted in CI, previewed in the gallery, and labelled
 for herdr-app support there and in `mods/README.md`.
@@ -169,11 +169,11 @@ cd herdr-rtui-<tag>-x86_64-unknown-linux-musl
 Every merge to `main` auto-builds a Linux x86_64 musl-only dev
 build and publishes it to the rolling `dev` prerelease (fixed
 tag and asset name, replaced each merge; version-stamped like
-`0.2.12-prNNN-MMDDHHMM` — next patch after the last release
-(`0.2.11`), merged PR number, then Asia/Taipei `MMDDHHMM`,
+`0.2.13-prNNN-MMDDHHMM` — next patch after the last release
+(`0.2.12`), merged PR number, then Asia/Taipei `MMDDHHMM`,
 so `--version` names the PR it came from; as a semver
-prerelease of `0.2.12` it sorts after `0.2.11` and before
-`0.2.12`). It is a prerelease, never the stable
+prerelease of `0.2.13` it sorts after `0.2.12` and before
+`0.2.13`). It is a prerelease, never the stable
 "Latest" release, and npm is not published from it. Download
 with plain `wget`, no GitHub login needed:
 
