@@ -18609,6 +18609,7 @@ struct DebugFields {
     ver: String,
     size: String,
     size_compact: String,
+    gfx: String,
 }
 
 /// Build DBG rows fitting `inner_w` cells exactly:
@@ -18656,6 +18657,7 @@ fn debug_rows(f: &DebugFields, inner_w: usize, icons: config::IconSet) -> Vec<St
         }
     }
     rows.push(line);
+    rows.push(label("gfx", &ellipsize_middle(&f.gfx, budget, ascii)));
     if inner_w >= 32 {
         rows.push(label("fps", &f.fps));
         rows.push(label("ver", &f.ver));
@@ -18777,6 +18779,15 @@ fn draw_debug(
             "{}{times}{}{sep}pane {pw}{times}{ph}",
             area.width, area.height
         ),
+        gfx: {
+            let d = mod_graphics::gfx_diag();
+            format!("cell {}x{} live {} {:.1}MiB var {}/{:.1}MiB up {} del {} id {} {}x{} png {}",
+                d.cell_px.0, d.cell_px.1, d.live,
+                d.live_bytes as f64 / 1048576.0, d.retained,
+                d.retained_bytes as f64 / 1048576.0,
+                d.uploads, d.deletes, d.last_id,
+                d.last_cols, d.last_rows, d.last_png)
+        },
     };
     let width = debug_panel_width(area.width);
     let inner_w = width.saturating_sub(2) as usize;
@@ -33397,6 +33408,7 @@ mod tests {
             ver: "0.2.11-pr470".into(),
             size: "term 100\u{d7}24 \u{b7} pane 80\u{d7}20".into(),
             size_compact: "60\u{d7}24 \u{b7} pane 40\u{d7}20".into(),
+            gfx: "cell 10x20 live 1 2.5MiB".into(),
         };
         for (term_w, inner) in [(100u16, 36usize), (80, 32), (60, 28)] {
             assert_eq!(debug_panel_width(term_w) as usize - 2, inner);
@@ -33439,6 +33451,7 @@ mod tests {
                 ver: "0.2.11".into(),
                 size: String::new(),
                 size_compact: String::new(),
+                gfx: String::new(),
             }
         };
         let rows = debug_rows(&ascii_fields, 36, config::IconSet::Ascii);

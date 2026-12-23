@@ -81,7 +81,39 @@ const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
 /// pre-warm never re-adds a released variant, so idle
 /// and refresh frames still upload/delete nothing.
 const MAX_RETAINED_VARIANTS: usize = 16;
-const MAX_RETAINED_VARIANT_BYTES: usize = 12 * 1024 * 1024;
+const MAX_RETAINED_VARIANT_BYTES: usize = 6 * 1024 * 1024;
+/// Pre-warm only small variants (refs #608 pale
+/// blocks): a large panel variant is MiBs of terminal
+/// RGBA; uploading base + every hover variant in one
+/// frame may exceed the terminal image store, which
+/// then paints placeholder glyph blocks for evicted
+/// ids. Large variants are first-use (one upload on
+/// first hover, then retained within the byte budget).
+const MAX_PREWARM_VARIANT_BYTES: usize = 1024 * 1024;
+
+/// Graphics diagnostic for DBG overlay (refs #608):
+/// last upload/delete + live totals, so a pale-block
+/// report can distinguish probe/cell/id/eviction.
+#[derive(Clone, Default)]
+pub struct GfxDiag {
+    pub uploads: u64, pub upload_bytes: usize,
+    pub deletes: u64, pub last_id: u32,
+    pub last_cols: u16, pub last_rows: u16,
+    pub last_png: usize, pub cell_px: (u16, u16),
+    pub live: usize, pub live_bytes: usize,
+    pub retained: usize, pub retained_bytes: usize,
+}
+static GFX_DIAG: std::sync::Mutex<Option<GfxDiag>> =
+    std::sync::Mutex::new(None);
+pub fn gfx_diag() -> GfxDiag {
+    GFX_DIAG.lock().map(|g| g.clone().unwrap_or_default())
+        .unwrap_or_default()
+}
+fn note_diag(f: impl FnOnce(&mut GfxDiag)) {
+    if let Ok(mut g) = GFX_DIAG.lock() {
+        f(g.get_or_insert_with(GfxDiag::default));
+    }
+}
 
 struct Cached {
     png: Vec<u8>,
@@ -357,6 +389,14 @@ impl ModGraphics {
             };
             frame.ids.insert(key, id);
         }
+        let live = self.live.len() + self.canvas_live.len();
+        let live_bytes: usize = self.live.keys()
+            .filter_map(|k| self.cache.get(k)).map(|c| c.rgba_bytes).sum();
+        let retained = self.retained_variants.len();
+        let retained_bytes = self.variant_bytes();
+        note_diag(|d| { d.live = live; d.live_bytes = live_bytes;
+            d.retained = retained; d.retained_bytes = retained_bytes;
+            d.cell_px = cell_px; });
         frame
     }
 
@@ -431,10 +471,12 @@ impl ModGraphics {
                             // The variant stays first-use:
                             // hovering it ensures + retains
                             // it, releasing the oldest.
-                            if self.retained_variants.contains(&vkey)
+                            if self.variant_rgba_bytes(&key, cell_px)
+                                    <= MAX_PREWARM_VARIANT_BYTES
+                                && (self.retained_variants.contains(&vkey)
                                 || self.variant_bytes()
                                     + self.variant_rgba_bytes(&key, cell_px)
-                                    <= MAX_RETAINED_VARIANT_BYTES
+                                    <= MAX_RETAINED_VARIANT_BYTES)
                             {
                                 if self.ensure_inline(
                                     frame, &vkey, node, cell_px, Some(&st))
@@ -523,8 +565,11 @@ impl ModGraphics {
                 };
                 let id = graphics::alloc_outer_id();
                 let png = &cached.png;
-                frame.uploads.extend(
-                    graphics::mod_upload_bytes(id, key.cols, key.rows, png));
+                let bytes = graphics::mod_upload_bytes(id, key.cols, key.rows, png);
+                note_diag(|d| { d.uploads += 1; d.upload_bytes += bytes.len();
+                    d.last_id = id; d.last_cols = key.cols; d.last_rows = key.rows;
+                    d.last_png = png.len(); d.cell_px = cell_px; });
+                frame.uploads.extend(bytes);
                 self.live.insert(key.clone(), id);
                 id
             }
@@ -633,6 +678,10 @@ impl ModGraphics {
                 false
             }
         });
+        if !out.is_empty() {
+            let n = String::from_utf8_lossy(&out).matches("a=d").count() as u64;
+            note_diag(|d| d.deletes += n);
+        }
         out
     }
 
@@ -2136,17 +2185,26 @@ mod tests {
         let _ = frame(&mut mg, None, (96, 32));
         let (up, del, id) = frame(&mut mg, None, (96, 32));
         assert!(up > 0 && del.is_empty() && id.is_some());
-        assert_eq!(mg.live.len(), 5, "base + 4 variants, not 6");
+        assert_eq!(mg.live.len(), 1, "large: base only, no pre-warm");
         assert!(mg.variant_bytes() <= MAX_RETAINED_VARIANT_BYTES,
             "variant bytes {} over budget", mg.variant_bytes());
         let live_bytes: usize = mg.cache.values()
             .map(|c| c.rgba_bytes).sum();
-        assert!(live_bytes < 14 * 1024 * 1024,
+        assert!(live_bytes < 3 * 1024 * 1024,
             "live decoded {live_bytes} (was 24 MiB)");
-        // Refresh + pre-warmed hover: id-swap only.
+        // Refresh silent; first hover each large region
+        // uploads once (flicker tradeoff), then retained
+        // transitions are id-swap only.
+        let (up, del, _) = frame(&mut mg, None, (96, 32));
+        assert_eq!((up, del.len()), (0, 0), "refresh silent");
+        for i in [0usize, 3] {
+            let (up, del, id) = frame(&mut mg, Some(state(i)), (96, 32));
+            assert!(up > 0 && del.is_empty() && id.is_some(),
+                "first-use large hover uploads once");
+        }
         for st in [None, Some(state(0)), Some(state(3)), None] {
             let (up, del, id) = frame(&mut mg, st, (96, 32));
-            assert_eq!((up, del.len()), (0, 0), "no churn");
+            assert_eq!((up, del.len()), (0, 0), "retained no churn");
             assert!(id.is_some());
         }
         // 5th region is first-use: one upload, oldest
@@ -2157,7 +2215,7 @@ mod tests {
         assert_eq!(String::from_utf8_lossy(&del).matches("a=d").count(), 1,
             "oldest variant released, base kept");
         assert!(mg.variant_bytes() <= MAX_RETAINED_VARIANT_BYTES);
-        assert_eq!(mg.live.len(), 5);
+        assert_eq!(mg.live.len(), 3, "base + 2 retained within 6MiB");
         for st in [Some(state(4)), None, Some(state(4)), None] {
             let (up, del, id) = frame(&mut mg, st, (96, 32));
             assert_eq!((up, del.len()), (0, 0),

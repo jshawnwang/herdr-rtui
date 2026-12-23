@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- Pale graph blocks diagnostic (refs #608): large-panel hover variants are no longer pre-warmed (base only; first hover uploads one variant, retained budget 6 MiB) so one frame cannot flood the terminal image store with MiBs of variants; DBG overlay gains a `gfx` row (cell_px, live/retained MiB, uploads/deletes, last id/size/png). Not claimed fixed on the reporting machine until its DBG row + graph are seen. UNVERIFIED: reporting Rio/cell_px, kitty, Android, light.
+
 ### Added
 - Reach indicator (refs #592 slice 2): when an agent reaches into another pane, the target sidebar row shows `◎` reading / `◉` co-working in the actor's slice-1 colour (ring = your pane, centre = the agent; ascii `o`/`*`, unknown actor grey + `?` pill), status-bar pill names who → where (+N more), toast on start/op-change/end only, focus/TYPE never move, blocked amber wins. Needs hc `reach_events` (fork slice 2a); older cores show no reach UI. Consent enforcement is a separate slice — nothing here gates a send. Docs EN/繁中 parity. UNVERIFIED: attach live, cross-machine, light ◎ contrast, Rio/tcsh glyph width.
 - Upstream-sync auto-merge (refs #602): a clean daily vendored herdr-shell sync (patch stack, forbidden-deps guard, workspace check, headless tests, vendor size, diff allowlist `vendor/herdr-shell/**` + `Cargo.lock`) now squash auto-merges its sync PR itself, fenced to the bot branch, the exact gated head SHA, and an unmoved `main`; pin advance recorded in PR/merge commit. Broken drift or refused merge still files/updates the drift issue and forces nothing. Full platform matrix remains human-dispatched. UNVERIFIED: live auto-merge until first real clean drift.
