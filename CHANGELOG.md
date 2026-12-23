@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- Android bundled front door, local build parity (refs #600 slice 1): `sh android/scripts/build-bundle.sh` stages the same BusyBox + pinned hc + herdr-rtui jniLibs CI stages (new `build-rtui.sh` extracts the cargo step CI used to inline, CI now runs the same script; `verify-bundle.sh` gates aarch64 ELF + size/sha256 and fails naming the missing piece), so a local `assembleDebug`/`assembleRelease` APK launches live against local hc instead of the honest not-bundled fallback, which is preserved for surface-only builds. tsnet/guest are later #600 slices. UNVERIFIED: device live front door from a locally bundled APK, release signing.
+
+### Added
 - Causal-graph generic flow JSON import (refs #625): the mod imports a generic flow/manifest JSON directly (`schema: 1`, title/agent header, inputs panel with label/type/required — values never required or read, `flow.nodes` step/decision/job with decision = diamond and monitor = badge, tolerant edges `edges|links|transitions` with from/to or source/target + label/on and node next/yes/no branches; dangling/unsupported edge = load error naming it, no partial graph; no status in file = unknown, optional status honoured; stepper is node order, confidence unknown, no invented evidence; Mermaid export works). Loads from `causal-graph.json`/`causal-flow.json` in the workdir or a click-picked JSON; synthetic example `mods/causal-graph/example-flow.json`. Docs EN/繁中 parity. UNVERIFIED: reporter's real flow file until tried there.
 
 ## 0.2.12 — 2026-12-23
