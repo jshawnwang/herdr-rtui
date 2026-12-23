@@ -1499,7 +1499,7 @@ vibe got it built; verification is what will make it real.
 — Shawn (jshawnwang), 2026-12-11
 
 Update: it was then tested against a real upstream `hc` 0.1.23
-(issue #3), shipped as v0.1.0, and grew to v0.2.11 — see the
+(issue #3), shipped as v0.1.0, and grew to v0.2.12 — see the
 changelog. The vibe got it built; verification made it real.
 
 And the verification itself got help: when the project kept

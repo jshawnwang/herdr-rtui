@@ -1366,7 +1366,7 @@ herd invite，不是人），堅持測試與 snapshot，讓它必須
 — Shawn (jshawnwang), 2026-12-11
 
 更新：之後它用真實 upstream `hc` 0.1.23 測試（issue
-#3）、以 v0.1.0 發布，並成長到 v0.2.11——見 changelog。
+#3）、以 v0.1.0 發布，並成長到 v0.2.12——見 changelog。
 Vibe 把它做出來；驗證讓它成真。
 
 而驗證本身也得到了幫助：當專案一直做出「demo 很好、但還不
