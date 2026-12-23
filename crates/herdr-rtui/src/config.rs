@@ -261,8 +261,8 @@ pub enum Action {
     /// temporary DBG panel; session-only, separate from
     /// the `--debug` hc-discovery trace.
     DebugToggle,
-    /// Pin/unpin selected pane as a pinned tab
-    /// (slice 2, prefix+shift+p; tab = pin).
+    /// Flag/unflag the layout, or pin/unpin a single
+    /// pane as a tab (prefix+shift+p; refs #631/#394).
     PinToggle,
     /// Force full redraw/repaint (prefix+ctrl+r).
     Redraw,
@@ -1565,6 +1565,9 @@ pub struct PinnedTab {
 /// Persisted tab/layout (refs #497 slice 3): name,
 /// focus address, stack mode, split tree JSON
 /// ({leaf}|{row:[[ratio,node]]}|{col:[...]}), pin.
+/// `flagged` (refs #631): a named multi-pane layout
+/// copied into its own numbered tab; absent in older
+/// settings files = an ordinary layout tab.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayoutTab {
     pub name: String,
@@ -1572,6 +1575,7 @@ pub struct LayoutTab {
     pub stack: bool,
     pub split: Option<serde_json::Value>,
     pub pin: Option<PinnedTab>,
+    pub flagged: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -4682,6 +4686,7 @@ impl Config {
                                 stack: row.get("stack").and_then(|x| x.as_bool()).unwrap_or(false),
                                 split: row.get("split").filter(|x| !x.is_null()).cloned(),
                                 pin,
+                                flagged: row.get("flagged").and_then(|x| x.as_bool()).unwrap_or(false),
                             })
                         })();
                         match tab {
@@ -5849,7 +5854,7 @@ impl Config {
     pub fn persist_layout_tabs(&self, tabs: &[LayoutTab]) -> Result<PathBuf, String> {
         let rows: Vec<Value> = tabs.iter().map(|t| serde_json::json!({
             "name": t.name, "selected": t.selected, "stack": t.stack,
-            "split": t.split,
+            "split": t.split, "flagged": t.flagged,
             "pin": t.pin.as_ref().map(|p| serde_json::json!({
                 "machine": p.machine, "space": p.space,
                 "address": p.address, "name": p.name,
@@ -8582,6 +8587,38 @@ mod tests {
         // reload as the renamed mod, position preserved.
         assert_eq!(cfg2.overlay_windows[0].mod_name, "braille-clock");
         assert_eq!(cfg2.overlay_windows[0].key, "braille-clock");
+    }
+
+    #[test]
+    fn layout_tabs_flagged_parse_and_persist_631() {
+        // Flagged layouts (refs #631) round-trip through
+        // settings; older rows without `flagged` stay
+        // ordinary layout tabs.
+        let mut cfg = Config::default();
+        let settings: Map<String, Value> = serde_json::from_str(
+            r#"{"layout_tabs":[
+                {"name":"bronco","selected":"t3","stack":false,
+                 "split":{"row":[[0.5,{"leaf":"t1"}],[0.5,{"leaf":"t2"}]]},
+                 "pin":null,"flagged":true},
+                {"name":"old","selected":"t1","stack":true,"split":null,"pin":null}
+            ]}"#,
+        )
+        .unwrap();
+        cfg.apply_settings(&settings);
+        assert_eq!(cfg.layout_tabs.len(), 2);
+        assert!(cfg.layout_tabs[0].flagged);
+        assert!(!cfg.layout_tabs[1].flagged, "legacy row ordinary");
+        let dir = tmp("flag631");
+        let path = dir.join("settings.json");
+        write(&path, "{\"sidebar_width\":24}\n");
+        let cfg = Config {
+            persist_path: Some(path.clone()),
+            ..cfg
+        };
+        cfg.persist_layout_tabs(&cfg.layout_tabs.clone()).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"flagged\": true"), "{text}");
+        assert!(text.contains("\"sidebar_width\": 24"), "keys preserved: {text}");
     }
 
     #[test]
