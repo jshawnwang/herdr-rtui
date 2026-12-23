@@ -168,7 +168,8 @@ send(b"j" * 14, 0.5)
 send(b"\r", 1.8)
 text = frame()
 check("count drops 4p -> 3p", "3p" in text and "4p" not in text)
-check("no ghost unavailable after menu close", "unavailable" not in text)
+check("no ghost unavailable after menu close",
+          not re.search(r"t\d+ unavailable", text))
 
 # Typing lands in the previous alpha pane, never beta.
 send(b"i", 0.5)
@@ -190,8 +191,10 @@ if marked:
     text = frame()
     check("count drops 3p -> 2p after external kill",
           "2p" in text and "3p" not in text)
+    # Ghost title is "<addr> unavailable"; the honest
+    # "attach unavailable for tN" status toast is fine.
     check("no ghost unavailable after external kill",
-          "unavailable" not in text)
+          not re.search(r"t\d+ unavailable", text))
     send(b"i", 0.5)
     send(b"echo MARK629B\r", 1.5)
     send(b"\x02\x1b", 0.8)
