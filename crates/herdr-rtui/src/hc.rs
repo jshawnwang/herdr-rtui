@@ -50,7 +50,6 @@
 //! decoding stays defensive. Nothing here invents an RPC method.
 
 use serde_json::Value;
-#[cfg(any(unix, test))]
 use serde_json::json;
 use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
