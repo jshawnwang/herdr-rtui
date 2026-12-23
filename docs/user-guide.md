@@ -1812,10 +1812,12 @@ them.
 
 Slice 1, read-only. `herdr-rtui --headless [--headless-socket
 <path>]` serves frontends over an owner-only (`0600`) Unix
-socket, one JSON object per line, same-machine only. The next
-frontend is a VS Code-family extension (later, in `vscode/` in
-this repo, internal `.vsix` first; it talks to headless rtui,
-not directly to hc). The TUI is not a protocol client.
+socket, one JSON object per line, same-machine only. The first
+frontend is the VS Code-family extension in `vscode/` in this
+repo (refs #620, internal `.vsix` only, read-only sidebar:
+spaces/panes tree, blocked notifications, status bar, Open TUI
+escape hatch; it talks to headless rtui, not directly to hc —
+see `vscode/README.md`). The TUI is not a protocol client.
 
 - Default socket: `$XDG_RUNTIME_DIR/herdr-rtui/<session>.sock`,
   else `${XDG_STATE_HOME:-~/.local/state}/herdr-rtui/<session>.sock`.
