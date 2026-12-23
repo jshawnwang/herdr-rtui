@@ -869,7 +869,9 @@ unavailable 列，仍可移除。Tab/layout 跨重啟持久化（設定
 並跟隨側邊欄）；消失的 pane 是誠實的 unavailable slot，只能
 移除、永不取代。Close 語意：關 tab 殺未共享 pane，共享 pane
 存活；滑鼠關 tab 在多 pane 或忙碌時先警告（列出 dies/survives，
-Cancel 為預設），hotkey `prefix+Shift+X` 直接關；pane × 全域殺；remove-from-layout
+Cancel 為預設），hotkey `prefix+Shift+X` 直接關；pane × 全域殺——關閉 focus 中的
+pane 會落在同一 tab 的前一個 pane，數量減少，該 tab 不留 ghost title
+（其他 layout 保留 unavailable slot）；remove-from-layout
 與選單 remove-tab-only 保持 pane 運行。`prefix+a` 將既有 pane（依 machine/dir）或新 pane 加入 layout — 已存在則 focus，每 layout 一次；`prefix+Shift+M` 將 focus pane 移到其他/新 tab，只移動。拖側邊欄 pane 進 layout：邊緣 split、中心 swap、放到 tab 上移動；ghost 預覽顯示 zone，Esc/外面取消。沒有已知 dir 的 terminal（demo、舊
 hc）保持舊分組（record space，否則 cwd 資料夾，否則
 `main`），用相同按鍵改名。新 pane 在來源 pane 目前的 root dir 開啟。誠實的
