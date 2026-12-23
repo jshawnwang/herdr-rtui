@@ -202,14 +202,15 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` read-only protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `snapshot.invalidated`/`notify` events; no commands yet (#617) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + events (#617/#620/#626) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 38 bundled mods (37 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) |
 
-## Headless protocol (refs #617, slice 1: read-only)
+## Headless protocol (refs #617/#620/#626)
 
-`herdr-rtui --headless` serves other frontends (a VS Code-family
-extension is next, in `vscode/` in this repo; the TUI itself is not
-a protocol client) over an owner-only (`0600`) Unix socket,
+`herdr-rtui --headless` serves other frontends (the VS Code-family
+extension in `vscode/` in this repo is the first, internal `.vsix`
+only; the TUI itself is not a protocol client) over an owner-only
+(`0600`) Unix socket,
 JSON-lines, same-machine only. Default socket:
 `$XDG_RUNTIME_DIR/herdr-rtui/<session>.sock`, else
 `${XDG_STATE_HOME:-~/.local/state}/herdr-rtui/<session>.sock`
@@ -222,28 +223,40 @@ replaced. Ctrl-C/SIGTERM removes the socket file.
 
 ```jsonc
 -> {"id":1,"type":"hello","version":1,"frontend":"vscode","capabilities":["snapshot","events"]}
-<- {"id":1,"type":"hello","version":1,"capabilities":["snapshot","events","notify"],"read_only":true}
+<- {"id":1,"type":"hello","version":1,"capabilities":["snapshot","events","notify","focus","ask","send","handover","space","open-terminal"],"read_only":false,"frontend":"vscode"}
 -> {"id":2,"type":"snapshot"}
 <- {"id":2,"type":"snapshot","version":1,"live":true,"source":"hc connected (...)",
     "machines":[{"id":"local","label":"local","status":"local","pane_status":null,"panes":1,"agents":0}],
     "spaces":[{"id":"local/dir:/home/u/proj","label":"~/proj","machine":"local","dir":"/home/u/proj","status":null,"panes":1}],
     "panes":[{"address":"t1","label":"shell","cwd":"/home/u/proj","status":null,
               "machine":"local","space":"local/dir:/home/u/proj","agent":null}],
-    "handover":null}
+    "handover":null,"frontend":{"name":"vscode","focus":null,"space":null}}
 <- {"type":"event","event":"snapshot.invalidated"}   // re-request snapshot
 <- {"type":"event","event":"notify","pane":"t2","status":"blocked","label":"claude"}
+-> {"id":3,"type":"focus","pane":"t1"}
+<- {"id":3,"type":"ok","verb":"focus","pane":"t1"}
 ```
 
 Spaces are derived exactly like the TUI (machine + repo / exact
 dir / legacy name). `agent` is `null` unless detection knows the
 agent kind or hc reported a live reach lease into the pane
 (`reach`: `reading`/`co-working`, `reach_actor`: reaching pane);
-unknown stays `null`, never guessed. `handover` is `null` in
-slice 1 — no frontend owns typing yet. Unknown fields are
-ignored; an unknown verb (including future `ask`/`send`) returns
-`{"id":...,"type":"error","error":"unknown verb: send"}` and
-malformed JSON returns an error without closing the connection.
-No commands / ask / send / HANDOVER yet — later slices. Windows
+unknown stays `null`, never guessed. Commands (refs #626):
+`focus` and `space` switch are per-frontend (each connection
+has its own focus/space, echoed as `frontend` in its snapshot
+reply); `ask` delivers `[ask · <frontend> · <space> · human]
+<text>` to a pane or the space's master agent (no known agent
+is an honest error); `send` delivers `text`/`file`/`selection`
+payloads (file is a path reference, contents are never read
+server-side); `handover` request/release is one writer across
+frontends — sending to a pane handed over to someone else
+errors naming the owner, ask is never blocked, disconnect
+releases; `open-terminal` spawns a real terminal through hc.
+Replies are `{"type":"ok","verb":...}` or a named
+`{"type":"error",...}`; unknown fields are ignored, unknown
+verbs error, malformed JSON errors without closing the
+connection. Full reference: user guide, Headless protocol.
+Windows
 named pipe and any remote exposure are later and UNVERIFIED;
 the socket is not a network service. Try it against a running
 hc: `herdr-rtui --headless` in one terminal, then
