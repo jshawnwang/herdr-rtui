@@ -67,7 +67,7 @@ out = drain(2)
 check("◉ co-working upgrade", "◉" in out and "co-working" in out)
 buf = b""
 out = drain(4)
-check("lease end clears (done toast)", "done" in out)
+check("lease end clears (done toast)", "done" in out, out[-400:].replace(chr(27),"ESC"))
 buf = b""
 hc("read", target)  # no caller env: unknown actor
 out = drain(2)
