@@ -34018,10 +34018,12 @@ mod tests {
         assert_eq!(brand_width(false), 14);
         let app = App::default();
         // Main anchors right beside the marker (refs
-        // #409): width 100, right 10, label 8 -> x 81.
-        assert_eq!(tab_regions(100, &app, 10)[0], (81, 89, 0), "main anchored right");
+        // #409): width 100, right 10, label 10 with the
+        // flag beside it (refs #631) -> x 79, right edge
+        // unmoved.
+        assert_eq!(tab_regions(100, &app, 10)[0], (79, 89, 0), "main anchored right");
         assert_eq!(tab_at(100, &app, 10, 2), None, "brand not a tab");
-        assert_eq!(tab_at(100, &app, 10, 81), Some(0));
+        assert_eq!(tab_at(100, &app, 10, 79), Some(0));
         // Reload label: unicode glyph, ascii word.
         assert_eq!(reload_label(0, config::IconSet::Unicode), "\u{21bb}0");
         assert_eq!(reload_label(2, config::IconSet::Ascii), "reload:2");
@@ -34995,11 +34997,11 @@ mod tests {
         // split, gone once the last split pane closes;
         // inactive tabs keep their own marker.
         let mut app = App::default();
-        assert_eq!(tab_labels(&app), vec!["\u{256d} main \u{256e}".to_string()]);
+        assert_eq!(tab_labels(&app), vec!["\u{2691} \u{256d} main \u{256e}".to_string()]);
         app.split = Some(PaneTree::pair("t1", SplitDir::Vertical, "t2"));
         assert_eq!(
             tab_labels(&app),
-            vec!["\u{256d} main\u{b7}2p \u{256e}".to_string()]
+            vec!["\u{2691} \u{256d} main\u{b7}2p \u{256e}".to_string()]
         );
         assert_eq!(app.tab_label(), "tab 1/1 main \u{b7} 2 panes");
         // Frame: the marker is in the drawn tab bar at 80 cols.
@@ -35023,7 +35025,7 @@ mod tests {
         assert!(top.contains("lc\u{b7}2p"), "main folded anchored: {top:?}");
         // Closing the split removes the marker everywhere.
         app.split = None;
-        assert_eq!(tab_labels(&app), vec!["\u{256d} main \u{256e}".to_string()]);
+        assert_eq!(tab_labels(&app), vec!["\u{2691} \u{256d} main \u{256e}".to_string()]);
         assert_eq!(app.tab_label(), "tab 1/1 main");
         // Inactive tab with its own split keeps its marker.
         app.tabs.push(TabState::new("shell"));
@@ -40168,13 +40170,13 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
         app.tabs[0].name = "你好世界".into(); // 8 cells, 4 chars
         app.tabs.push(TabState::new("shell"));
         let labels = tab_labels(&app);
-        assert_eq!(display_width(&labels[0]), 14); // ╭ 1 你好世界 ╮
+        assert_eq!(display_width(&labels[0]), 16); // ⚑ ╭ 1 你好世界 ╮
         let regions = tab_regions(100, &app, 10);
         // Left tabs start after `>_ + ` (refs #487).
-        assert_eq!(regions[0], (5, 19, 0), "CJK tab spans its cells");
-        assert_eq!(regions[1].0, 20, "next tab after one gap");
-        assert_eq!(tab_at(100, &app, 10, 18), Some(0));
-        assert_eq!(tab_at(100, &app, 10, 20), Some(1));
+        assert_eq!(regions[0], (5, 21, 0), "CJK tab spans its cells");
+        assert_eq!(regions[1].0, 22, "next tab after one gap");
+        assert_eq!(tab_at(100, &app, 10, 20), Some(0));
+        assert_eq!(tab_at(100, &app, 10, 22), Some(1));
     }
 
     #[test]
