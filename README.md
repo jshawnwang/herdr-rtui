@@ -96,7 +96,7 @@ marker pulse, idle still, 8 fps only while active,
 `"motion": false` turns it off),
 mouse-clickable chrome symbols in accent colour, no brackets
 (merged top row, refs #487: `>_ +` then pins left, focused-pane
-icons `⚑ ▤ | - ↗ ×` right of center, main anchored right beside the
+icons `▤ | - ↗ ×` right of center, `⚑` beside the active tab label, main anchored right beside the
 live ball; single/stack panes give the header row back to the pane
 and the sidebar tree starts at the top with no `machines` header;
 dim tiny short pane-id sits just left of the merged icons and
@@ -196,7 +196,7 @@ in sync when a feature ships or changes (refs #595).
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format; font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches (`"icons": "ascii"`, `"motion": false`) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + layout, space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks (#497/#553/#556) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks (#497/#553/#556) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
@@ -1178,7 +1178,7 @@ dim. Hide the bars with `"show_tab_bar": false` /
 `"show_status_bar": false` in `settings.json` (or
 `--no-tab-bar` / `--no-status-bar`).
 
-**Pinned tabs (tab = pin).** Pins sit left, then other
+**Pinned + flagged tabs (tab = pin/layout).** Pins and flagged layouts sit left, then other
 tabs; main anchors most right, just left of the live/demo
 ball, with no `main` label and no number — it reads
 host·pane like a pin. Numbers are the displayed
@@ -1191,9 +1191,23 @@ number+host initial+pane initial with no spaces and no
 `×` (`1lc`, `2bb`; main folds to `lc`), muted host fill,
 full name on hover — status colour text when the pane
 needs you (blocked amber, error/unavailable red).
-`prefix+Shift+p`, the `≡` menu, or the `⚑` in the
-merged top row pins the selected pane into its
-own tab.
+`prefix+Shift+p`, the `≡` menu row, or the `⚑`
+beside the active tab label (always visible, focus or
+not; menu/hover name the target honestly) flags or
+pins: a multi-pane tab flags the **layout** (refs
+#631) — a name prompt first (prefilled suggestion,
+type the name, Enter flags, Esc/empty flags nothing),
+then a copy of the whole split/stack tree + stack mode
++ selected pane lands in a named numbered tab on the
+left (`1 bronco·4p` active, folded `1b·4p` inactive,
+full name on hover) and switches to it; main stays
+free to follow selection. Flagging the same layout
+again switches to its tab, no duplicate; unflag on the
+flagged tab removes it, panes keep running, and lands
+on main. A single pane pins the selected pane into its
+own tab, as before. Flagged layouts persist in
+`layout_tabs` (`flagged: true`) across restart;
+`Alt+<number>` returns.
 Selecting another pane moves the highlight to that pane's
 tab, even from an unavailable pin. `Alt+Shift+1..9`
 switches machine (sidebar order; some terminals/WMs eat
