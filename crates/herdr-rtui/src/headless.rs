@@ -1,13 +1,19 @@
-//! Read-only headless protocol, slice 1 (refs #617).
+//! Headless protocol v1 (refs #617, commands refs #626).
 //!
-//! `herdr-rtui --headless` serves frontends (a future VS Code
+//! `herdr-rtui --headless` serves frontends (a VS Code
 //! extension first) over an owner-only (`0600`) Unix socket,
-//! one JSON object per line. Slice 1 is read-only by design:
-//! `hello` + full `snapshot` + pushed `snapshot.invalidated`
-//! / `notify` events. No commands, no ask/send, no HANDOVER
-//! ownership yet — those are later slices, and an unknown
-//! verb is an error, never silently ignored. The TUI is not
-//! a protocol client; it keeps its direct hc path.
+//! one JSON object per line: `hello` + full `snapshot` +
+//! pushed `snapshot.invalidated` / `notify` events, plus
+//! commands — per-frontend `focus` / `space`, `ask` (to a
+//! pane or the space's master agent), `send` (text / file /
+//! selection payloads), one-writer `handover`, and
+//! `open-terminal`. An unknown verb is an error, never
+//! silently ignored. The TUI is not a protocol client; it
+//! keeps its direct hc path. Focus/space are per-connection
+//! frontend state, never shared between frontends; handover
+//! is the one global: at most one frontend holds typing
+//! ownership of one pane, and `send` to that pane from
+//! anyone else is blocked (`ask` stays allowed).
 //!
 //! Honesty rules, same as the rest of rtui: data comes from
 //! a real hc snapshot (`hc::snapshot_with`), never demo
@@ -22,6 +28,7 @@ use crate::hc;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 /// Wire protocol version spoken by this build.
 pub const PROTOCOL_VERSION: u64 = 1;
@@ -29,6 +36,7 @@ pub const PROTOCOL_VERSION: u64 = 1;
 #[cfg_attr(not(unix), allow(dead_code))]
 const LINE_LIMIT: usize = 1024 * 1024;
 
+#[derive(Clone)]
 pub struct HeadlessOpts {
     /// Explicit `--headless-socket` path; None = default
     /// per-session path (see `default_socket_path`).
@@ -38,7 +46,60 @@ pub struct HeadlessOpts {
     /// hc session (`--session` / config / $HC_SESSION).
     pub session: Option<String>,
     pub known_agents: Vec<String>,
+    /// hc binary override (`--hc-path` / config), for
+    /// `open-terminal` spawns.
+    pub hc_path: Option<PathBuf>,
+    /// Settings "core" value, for hc binary discovery on
+    /// `open-terminal` spawns.
+    pub core: Option<String>,
 }
+
+/// Per-connection frontend state (refs #626): who this
+/// frontend says it is, which pane it focuses, which space
+/// it views. Never shared between connections — two
+/// frontends focus independently.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrontendState {
+    pub name: String,
+    pub focus: Option<String>,
+    pub space: Option<String>,
+}
+
+impl Default for FrontendState {
+    fn default() -> Self {
+        FrontendState {
+            name: "frontend".into(),
+            focus: None,
+            space: None,
+        }
+    }
+}
+
+/// One-writer HANDOVER ownership (refs #626): the single
+/// frontend connection allowed to `send` into `pane`.
+/// `owner_id` is the connection id (never on the wire);
+/// `owner` is its hello frontend name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Handover {
+    pub pane: String,
+    pub owner_id: u64,
+    pub owner: String,
+    /// Unix seconds when granted.
+    pub since: u64,
+}
+
+impl Handover {
+    pub fn to_value(&self) -> Value {
+        json!({
+            "pane": self.pane,
+            "owner": self.owner,
+            "since": self.since,
+        })
+    }
+}
+
+/// Ask/send payload cap, bytes (refs #626).
+const PAYLOAD_LIMIT: usize = 65_536;
 
 /// One live reach lease into a pane (refs #592): who is
 /// reading / co-working there. Actor is the reaching
@@ -120,7 +181,11 @@ fn space_wire_id(id: &crate::SpaceId) -> String {
 pub fn snapshot_value(
     snap: &hc::Snapshot,
     reaches: &HashMap<String, ReachInfo>,
+    handover: Option<&Handover>,
 ) -> Value {
+    let handover_value = handover
+        .map(Handover::to_value)
+        .unwrap_or(Value::Null);
     if !snap.live {
         return json!({
             "type": "snapshot",
@@ -131,7 +196,7 @@ pub fn snapshot_value(
             "machines": [],
             "spaces": [],
             "panes": [],
-            "handover": Value::Null,
+            "handover": handover_value,
         });
     }
     let machines: Vec<Value> = crate::machine_nodes(snap)
@@ -221,10 +286,9 @@ pub fn snapshot_value(
         "machines": machines,
         "spaces": spaces,
         "panes": panes,
-        // Slice 1: no frontend owns typing yet, so there
-        // is no handover owner to report. Honest null,
-        // not an invented owner.
-        "handover": Value::Null,
+        // Current one-writer owner, or honest null when
+        // nobody holds handover.
+        "handover": handover_value,
     })
 }
 
@@ -280,69 +344,960 @@ pub fn notify_events(
     out
 }
 
-/// Answer one request line. `snapshot` is the current
-/// full snapshot object. Unknown fields are ignored
-/// everywhere; an unknown verb (including slice-2 verbs
-/// like `ask`/`send`) is an error naming the verb;
-/// malformed JSON is an error and the connection stays
-/// open (the caller keeps reading).
-pub fn handle_line(line: &str, snapshot: &Value) -> Value {
+/// Error reply, id echoed.
+fn error_reply(id: &Value, error: String) -> Value {
+    json!({"id": id, "type": "error", "error": error})
+}
+
+/// Snapshot JSON helpers (refs #626): commands resolve
+/// panes/spaces against the same snapshot the frontend
+/// sees, so an address the snapshot does not name is an
+/// error, never a guess at hc state.
+fn snapshot_live(snapshot: &Value) -> bool {
+    snapshot.get("live").and_then(Value::as_bool) == Some(true)
+}
+
+fn find_pane<'a>(snapshot: &'a Value, address: &str) -> Option<&'a Value> {
+    snapshot
+        .get("panes")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|p| p.get("address").and_then(Value::as_str) == Some(address))
+}
+
+fn find_space<'a>(snapshot: &'a Value, id: &str) -> Option<&'a Value> {
+    snapshot
+        .get("spaces")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|sp| sp.get("id").and_then(Value::as_str) == Some(id))
+}
+
+fn pane_space(pane: &Value) -> Option<&str> {
+    pane.get("space").and_then(Value::as_str)
+}
+
+fn pane_label(pane: &Value) -> String {
+    pane.get("label")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            pane.get("address").and_then(Value::as_str).unwrap_or("")
+        })
+        .to_string()
+}
+
+/// Space display label for ask framing; falls back to the
+/// space id when the snapshot names no label.
+fn space_label(snapshot: &Value, space_id: &str) -> String {
+    find_space(snapshot, space_id)
+        .and_then(|sp| sp.get("label").and_then(Value::as_str))
+        .filter(|l| !l.is_empty())
+        .unwrap_or(space_id)
+        .to_string()
+}
+
+/// Format a `send` payload (refs #626). Pure, so the exact
+/// framing is unit-testable without hc:
+/// - text: the text as-is;
+/// - file: `[file] <path>` plus the note on the next line;
+/// - selection: `[selection]`, `[selection <path>]`, or
+///   `[selection <path>:<start>-<end>]` header, then text.
+pub fn format_send_payload(
+    kind: &str,
+    text: Option<&str>,
+    path: Option<&str>,
+    range: Option<&Value>,
+) -> Result<String, String> {
+    let payload = match kind {
+        "text" => match text {
+            Some(t) if !t.is_empty() => t.to_string(),
+            _ => return Err("send: text required for kind text".into()),
+        },
+        "file" => {
+            let path = match path {
+                Some(p) if !p.trim().is_empty() => p,
+                _ => return Err("send: path required for kind file".into()),
+            };
+            match text {
+                Some(t) if !t.is_empty() => format!("[file] {path}\n{t}"),
+                _ => format!("[file] {path}"),
+            }
+        }
+        "selection" => {
+            let text = match text {
+                Some(t) if !t.is_empty() => t,
+                _ => {
+                    return Err(
+                        "send: text required for kind selection".into()
+                    )
+                }
+            };
+            let path = path.filter(|p| !p.trim().is_empty());
+            let header = match (path, range) {
+                (Some(p), Some(r)) => {
+                    let start = r.get("start").and_then(Value::as_u64);
+                    let end = r.get("end").and_then(Value::as_u64);
+                    match (start, end) {
+                        (Some(start), Some(end)) if end >= start => {
+                            format!("[selection {p}:{start}-{end}]")
+                        }
+                        (Some(start), Some(end)) => {
+                            return Err(format!(
+                                "send: selection range end {end} \
+                                 is before start {start}"
+                            ))
+                        }
+                        _ => {
+                            return Err(
+                                "send: selection range needs numeric \
+                                 start and end"
+                                    .into(),
+                            )
+                        }
+                    }
+                }
+                (Some(p), None) => format!("[selection {p}]"),
+                // Range without a path (untitled buffer):
+                // keep the range, invent no path.
+                (None, Some(r)) => {
+                    let start = r.get("start").and_then(Value::as_u64);
+                    let end = r.get("end").and_then(Value::as_u64);
+                    match (start, end) {
+                        (Some(start), Some(end)) if end >= start => {
+                            format!("[selection {start}-{end}]")
+                        }
+                        (Some(start), Some(end)) => {
+                            return Err(format!(
+                                "send: selection range end {end} \
+                                 is before start {start}"
+                            ))
+                        }
+                        _ => {
+                            return Err(
+                                "send: selection range needs numeric \
+                                 start and end"
+                                    .into(),
+                            )
+                        }
+                    }
+                }
+                (None, None) => "[selection]".to_string(),
+            };
+            format!("{header}\n{text}")
+        }
+        other => {
+            return Err(format!(
+                "send: unknown kind {other} \
+                 (expected text, file, or selection)"
+            ))
+        }
+    };
+    if payload.len() > PAYLOAD_LIMIT {
+        return Err(format!(
+            "send: payload too large ({} bytes, max {PAYLOAD_LIMIT})",
+            payload.len()
+        ));
+    }
+    Ok(payload)
+}
+
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Release handover when its owner disconnects (refs
+/// #626): returns the `handover.changed` broadcast event
+/// to send, or None when this connection held nothing.
+/// Pure over the mutex so the disconnect rule is testable
+/// outside the socket loop.
+pub fn release_handover_on_disconnect(
+    handover: &Mutex<Option<Handover>>,
+    conn_id: u64,
+) -> Option<Value> {
+    let mut guard = handover.lock().unwrap();
+    if guard.as_ref().is_some_and(|h| h.owner_id == conn_id) {
+        *guard = None;
+        Some(json!({
+            "type": "event",
+            "event": "handover.changed",
+            "handover": Value::Null,
+            "reason": "disconnect",
+        }))
+    } else {
+        None
+    }
+}
+
+/// Answer one request line (refs #617, commands #626).
+/// `snapshot` is the current full snapshot object;
+/// `frontend` is this connection's state; `handover` is
+/// the shared one-writer state; `deliver(pane, text)`
+/// submits a line to a pane (hc `terminal.send` in the
+/// server, a fake in tests); `spawn(cwd)` opens a terminal
+/// and may report its pane address.
+///
+/// Returns `(reply, self_events, broadcast_events)`: the
+/// reply goes to this client first, then self events
+/// (focus/space changed) to this client only, then
+/// broadcast events (handover changed) to every client —
+/// the handover owner included, so all frontends render
+/// ownership from the same event.
+///
+/// Unknown fields are ignored everywhere; an unknown verb
+/// is an error naming the verb; malformed JSON is an
+/// error and the connection stays open.
+#[allow(clippy::too_many_arguments)]
+pub fn handle_request(
+    line: &str,
+    snapshot: &Value,
+    frontend: &mut FrontendState,
+    conn_id: u64,
+    handover: &Mutex<Option<Handover>>,
+    deliver: &dyn Fn(&str, &str) -> Result<(), String>,
+    spawn: &dyn Fn(Option<&str>) -> Result<Option<String>, String>,
+) -> (Value, Vec<Value>, Vec<Value>) {
     let v: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(e) => {
-            return json!({
-                "id": Value::Null,
-                "type": "error",
-                "error": format!("malformed JSON: {e}"),
-            });
+            return (
+                error_reply(&Value::Null, format!("malformed JSON: {e}")),
+                Vec::new(),
+                Vec::new(),
+            );
         }
     };
     let id = v.get("id").cloned().unwrap_or(Value::Null);
-    match v.get("type").and_then(Value::as_str) {
+    let verb = v.get("type").and_then(Value::as_str);
+    // Commands need real panes to act on; with no live hc
+    // snapshot they error by name instead of guessing.
+    if matches!(
+        verb,
+        Some(
+            "focus" | "space" | "ask" | "send" | "handover"
+                | "open-terminal"
+        )
+    ) && !snapshot_live(snapshot)
+    {
+        return (
+            error_reply(
+                &id,
+                format!(
+                    "hc not connected: {} needs a live hc snapshot",
+                    verb.unwrap_or("")
+                ),
+            ),
+            Vec::new(),
+            Vec::new(),
+        );
+    }
+    let (reply, self_events, broadcast_events) = match verb {
         Some("hello") => {
             if let Some(ver) = v.get("version") {
                 if ver.as_u64() != Some(PROTOCOL_VERSION) {
-                    return json!({
-                        "id": id,
-                        "type": "error",
-                        "error": format!(
-                            "unsupported protocol version: {ver} \
-                             (server speaks {PROTOCOL_VERSION})"
+                    return (
+                        error_reply(
+                            &id,
+                            format!(
+                                "unsupported protocol version: {ver} \
+                                 (server speaks {PROTOCOL_VERSION})"
+                            ),
                         ),
-                    });
+                        Vec::new(),
+                        Vec::new(),
+                    );
                 }
             }
-            json!({
-                "id": id,
-                "type": "hello",
-                "version": PROTOCOL_VERSION,
-                "capabilities": ["snapshot", "events", "notify"],
-                "read_only": true,
-            })
+            // Record who this frontend is (ask framing,
+            // handover owner). Trimmed, capped, defaulted —
+            // never trusted beyond a display label.
+            if let Some(name) = v.get("frontend").and_then(Value::as_str) {
+                let name: String =
+                    name.trim().chars().take(64).collect();
+                if !name.is_empty() {
+                    frontend.name = name;
+                }
+            }
+            (
+                json!({
+                    "id": id,
+                    "type": "hello",
+                    "version": PROTOCOL_VERSION,
+                    "capabilities": [
+                        "snapshot", "events", "notify", "focus",
+                        "ask", "send", "handover", "space",
+                        "open-terminal",
+                    ],
+                    "read_only": false,
+                    "frontend": frontend.name,
+                }),
+                Vec::new(),
+                Vec::new(),
+            )
         }
         Some("snapshot") => {
             let mut out = snapshot.clone();
             out["id"] = id;
-            out
+            // Overlay current ownership + this frontend's
+            // own state; the stored snapshot is shared.
+            out["handover"] = handover
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(Handover::to_value)
+                .unwrap_or(Value::Null);
+            out["frontend"] = json!({
+                "name": frontend.name,
+                "focus": frontend.focus,
+                "space": frontend.space,
+            });
+            (out, Vec::new(), Vec::new())
         }
-        Some(other) => json!({
-            "id": id,
-            "type": "error",
-            "error": format!("unknown verb: {other}"),
-        }),
-        None => json!({
-            "id": id,
-            "type": "error",
-            "error": "unknown verb: (missing type)",
-        }),
-    }
+        Some("focus") => {
+            let pane = match v.get("pane").and_then(Value::as_str) {
+                Some(p) => p.to_string(),
+                None => {
+                    return (
+                        error_reply(
+                            &id,
+                            "focus: pane required (string)".into(),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            let found = match find_pane(snapshot, &pane) {
+                Some(p) => p,
+                None => {
+                    return (
+                        error_reply(
+                            &id,
+                            format!("focus: unknown pane {pane}"),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            let space = pane_space(found).map(str::to_string);
+            frontend.focus = Some(pane.clone());
+            frontend.space = space.clone();
+            (
+                json!({
+                    "id": id, "type": "ok", "verb": "focus",
+                    "pane": pane,
+                }),
+                vec![json!({
+                    "type": "event", "event": "focus.changed",
+                    "pane": pane, "space": space,
+                })],
+                Vec::new(),
+            )
+        }
+        Some("space") => {
+            if let Some(action) = v.get("action") {
+                if action.as_str() != Some("switch") {
+                    return (
+                        error_reply(
+                            &id,
+                            format!(
+                                "space: unknown action {action} \
+                                 (only switch)"
+                            ),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                }
+            }
+            let space = match v.get("space").and_then(Value::as_str) {
+                Some(s) => s.to_string(),
+                None => {
+                    return (
+                        error_reply(
+                            &id,
+                            "space: space required (string)".into(),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            if find_space(snapshot, &space).is_none() {
+                return (
+                    error_reply(
+                        &id,
+                        format!("space: unknown space {space}"),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                );
+            }
+            // Viewing a space moves no focus: focus stays
+            // on its pane until the frontend focuses anew.
+            frontend.space = Some(space.clone());
+            (
+                json!({
+                    "id": id, "type": "ok", "verb": "space",
+                    "space": space,
+                }),
+                vec![json!({
+                    "type": "event", "event": "space.changed",
+                    "space": space,
+                })],
+                Vec::new(),
+            )
+        }
+        Some("ask") => {
+            let text = match v.get("text").and_then(Value::as_str) {
+                Some(t) if !t.trim().is_empty() => t,
+                _ => {
+                    return (
+                        error_reply(
+                            &id,
+                            "ask: text required (non-empty)".into(),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            if text.len() > PAYLOAD_LIMIT {
+                return (
+                    error_reply(
+                        &id,
+                        format!(
+                            "ask: text too large ({} bytes, \
+                             max {PAYLOAD_LIMIT})",
+                            text.len()
+                        ),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                );
+            }
+            // Target: explicit pane, else the master agent
+            // of the frontend's space (focused agent wins,
+            // else first known agent in that space).
+            let target: &Value = if let Some(p) = v.get("pane") {
+                let pane = match p.as_str() {
+                    Some(p) => p,
+                    None => {
+                        return (
+                            error_reply(
+                                &id,
+                                "ask: pane must be a string".into(),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        )
+                    }
+                };
+                match find_pane(snapshot, pane) {
+                    Some(found) => found,
+                    None => {
+                        return (
+                            error_reply(
+                                &id,
+                                format!("ask: unknown pane {pane}"),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        )
+                    }
+                }
+            } else {
+                let space_id = frontend.space.clone().or_else(|| {
+                    frontend
+                        .focus
+                        .as_deref()
+                        .and_then(|f| find_pane(snapshot, f))
+                        .and_then(pane_space)
+                        .map(str::to_string)
+                });
+                let space_id = match space_id {
+                    Some(s) => s,
+                    None => {
+                        return (
+                            error_reply(
+                                &id,
+                                "no agent to ask: focus a pane, \
+                                 switch space, or pass pane"
+                                    .into(),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        )
+                    }
+                };
+                let agents: Vec<&Value> = snapshot
+                    .get("panes")
+                    .and_then(Value::as_array)
+                    .map(|panes| {
+                        panes
+                            .iter()
+                            .filter(|p| {
+                                pane_space(p) == Some(space_id.as_str())
+                                    && p.get("agent")
+                                        .and_then(|a| a.get("kind"))
+                                        .is_some_and(Value::is_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let picked = frontend
+                    .focus
+                    .as_deref()
+                    .and_then(|f| {
+                        agents.iter().copied().find(|p| {
+                            p.get("address").and_then(Value::as_str)
+                                == Some(f)
+                        })
+                    })
+                    .or_else(|| agents.first().copied());
+                match picked {
+                    Some(p) => p,
+                    None => {
+                        return (
+                            error_reply(
+                                &id,
+                                format!(
+                                    "no agent to ask in space \
+                                     {space_id}: no pane with a \
+                                     known agent kind (pass pane \
+                                     to ask a specific pane)"
+                                ),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        )
+                    }
+                }
+            };
+            let address = target
+                .get("address")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let label = pane_label(target);
+            let space_name = pane_space(target)
+                .map(|sid| space_label(snapshot, sid))
+                .unwrap_or_default();
+            // Ask framing: who asks, from which space, as a
+            // human — the agent must never mistake this for
+            // another agent's reach message. No handover
+            // guard: asking is always allowed.
+            let formatted = format!(
+                "[ask · {} · {space_name} · human] {text}",
+                frontend.name
+            );
+            match deliver(&address, &formatted) {
+                Ok(()) => (
+                    json!({
+                        "id": id, "type": "ok", "verb": "ask",
+                        "pane": address, "label": label,
+                    }),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+                Err(e) => (
+                    error_reply(
+                        &id,
+                        format!("ask to pane {address} failed: {e}"),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            }
+        }
+        Some("send") => {
+            let pane = match v.get("pane").and_then(Value::as_str) {
+                Some(p) => p.to_string(),
+                None => {
+                    return (
+                        error_reply(
+                            &id,
+                            "send: pane required (string)".into(),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            if find_pane(snapshot, &pane).is_none() {
+                return (
+                    error_reply(
+                        &id,
+                        format!("send: unknown pane {pane}"),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                );
+            }
+            let kind = match v.get("kind").and_then(Value::as_str) {
+                Some(k) => k.to_string(),
+                None => {
+                    return (
+                        error_reply(
+                            &id,
+                            "send: kind required (text, file, or \
+                             selection)"
+                                .into(),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            for field in ["text", "path"] {
+                if v.get(field).is_some_and(|f| !f.is_string()) {
+                    return (
+                        error_reply(
+                            &id,
+                            format!("send: {field} must be a string"),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                }
+            }
+            let payload = match format_send_payload(
+                &kind,
+                v.get("text").and_then(Value::as_str),
+                v.get("path").and_then(Value::as_str),
+                v.get("range"),
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    return (error_reply(&id, e), Vec::new(), Vec::new())
+                }
+            };
+            // One-writer guard, before deliver: a pane
+            // handed over to another frontend rejects send
+            // (ask above has no such guard).
+            {
+                let guard = handover.lock().unwrap();
+                if let Some(h) = guard.as_ref() {
+                    if h.owner_id != conn_id && h.pane == pane {
+                        return (
+                            error_reply(
+                                &id,
+                                format!(
+                                    "send blocked: pane {pane} is \
+                                     handed over to {} (one \
+                                     writer); ask is still allowed",
+                                    h.owner
+                                ),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        );
+                    }
+                }
+            }
+            match deliver(&pane, &payload) {
+                Ok(()) => (
+                    json!({
+                        "id": id, "type": "ok", "verb": "send",
+                        "pane": pane, "kind": kind,
+                    }),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+                Err(e) => (
+                    error_reply(
+                        &id,
+                        format!("send to pane {pane} failed: {e}"),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            }
+        }
+        Some("handover") => {
+            let action = v.get("action").and_then(Value::as_str);
+            match action {
+                Some("request") => {
+                    let pane =
+                        match v.get("pane").and_then(Value::as_str) {
+                            Some(p) => p.to_string(),
+                            None => {
+                                return (
+                                    error_reply(
+                                        &id,
+                                        "handover: pane required \
+                                         (string)"
+                                            .into(),
+                                    ),
+                                    Vec::new(),
+                                    Vec::new(),
+                                )
+                            }
+                        };
+                    if find_pane(snapshot, &pane).is_none() {
+                        return (
+                            error_reply(
+                                &id,
+                                format!(
+                                    "handover: unknown pane {pane}"
+                                ),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        );
+                    }
+                    let mut guard = handover.lock().unwrap();
+                    if let Some(h) = guard.as_ref() {
+                        if h.owner_id != conn_id {
+                            return (
+                                error_reply(
+                                    &id,
+                                    format!(
+                                        "handover held by {} on \
+                                         pane {}; not stealing \
+                                         (one writer)",
+                                        h.owner, h.pane
+                                    ),
+                                ),
+                                Vec::new(),
+                                Vec::new(),
+                            );
+                        }
+                    }
+                    // Held by nobody, or by this connection:
+                    // grant. Requesting a different pane while
+                    // already holding one moves the handover
+                    // (the old pane is released implicitly) —
+                    // one writer, one pane, no leak.
+                    let held = Handover {
+                        pane: pane.clone(),
+                        owner_id: conn_id,
+                        owner: frontend.name.clone(),
+                        since: now_unix_secs(),
+                    };
+                    let value = held.to_value();
+                    *guard = Some(held);
+                    drop(guard);
+                    (
+                        json!({
+                            "id": id, "type": "ok",
+                            "verb": "handover",
+                            "action": "request", "pane": pane,
+                            "owner": frontend.name,
+                        }),
+                        Vec::new(),
+                        vec![json!({
+                            "type": "event",
+                            "event": "handover.changed",
+                            "handover": value,
+                        })],
+                    )
+                }
+                Some("release") => {
+                    let mut guard = handover.lock().unwrap();
+                    match guard.as_ref() {
+                        None => (
+                            error_reply(
+                                &id,
+                                "handover: nothing held".into(),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        ),
+                        Some(h) if h.owner_id != conn_id => (
+                            error_reply(
+                                &id,
+                                format!(
+                                    "handover held by {} on pane \
+                                     {}; only the owner can \
+                                     release it",
+                                    h.owner, h.pane
+                                ),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        ),
+                        Some(h) => {
+                            let pane = h.pane.clone();
+                            *guard = None;
+                            drop(guard);
+                            (
+                                json!({
+                                    "id": id, "type": "ok",
+                                    "verb": "handover",
+                                    "action": "release",
+                                    "pane": pane,
+                                    "owner": frontend.name,
+                                }),
+                                Vec::new(),
+                                vec![json!({
+                                    "type": "event",
+                                    "event": "handover.changed",
+                                    "handover": Value::Null,
+                                })],
+                            )
+                        }
+                    }
+                }
+                _ => (
+                    error_reply(
+                        &id,
+                        "handover: action required (request or \
+                         release)"
+                            .into(),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            }
+        }
+        Some("open-terminal") => {
+            let given_space = match v.get("space") {
+                Some(s) => match s.as_str() {
+                    Some(s) => Some(s.to_string()),
+                    None => {
+                        return (
+                            error_reply(
+                                &id,
+                                "open-terminal: space must be a \
+                                 string"
+                                    .into(),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        )
+                    }
+                },
+                None => None,
+            };
+            if let Some(space) = &given_space {
+                if find_space(snapshot, space).is_none() {
+                    return (
+                        error_reply(
+                            &id,
+                            format!(
+                                "open-terminal: unknown space \
+                                 {space}"
+                            ),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                }
+            }
+            // cwd precedence: explicit, else focused pane's
+            // cwd, else the given/frontend space's dir,
+            // else hc's default (None).
+            let cwd: Option<String> = match v.get("cwd") {
+                Some(c) => {
+                    let c = match c.as_str() {
+                        Some(c) if !c.is_empty() => c.to_string(),
+                        _ => {
+                            return (
+                                error_reply(
+                                    &id,
+                                    "open-terminal: cwd must be a \
+                                     non-empty string"
+                                        .into(),
+                                ),
+                                Vec::new(),
+                                Vec::new(),
+                            )
+                        }
+                    };
+                    match std::fs::metadata(&c) {
+                        Ok(m) if m.is_dir() => Some(c),
+                        _ => {
+                            return (
+                                error_reply(
+                                    &id,
+                                    format!(
+                                        "open-terminal: cwd {c} \
+                                         does not exist or is not \
+                                         a directory"
+                                    ),
+                                ),
+                                Vec::new(),
+                                Vec::new(),
+                            )
+                        }
+                    }
+                }
+                None => frontend
+                    .focus
+                    .as_deref()
+                    .and_then(|f| find_pane(snapshot, f))
+                    .and_then(|p| {
+                        p.get("cwd").and_then(Value::as_str)
+                    })
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        let space_id = given_space
+                            .as_deref()
+                            .or(frontend.space.as_deref())?;
+                        find_space(snapshot, space_id)
+                            .and_then(|sp| {
+                                sp.get("dir").and_then(Value::as_str)
+                            })
+                            .filter(|d| !d.is_empty())
+                            .map(str::to_string)
+                    }),
+            };
+            match spawn(cwd.as_deref()) {
+                Ok(Some(address)) => (
+                    json!({
+                        "id": id, "type": "ok",
+                        "verb": "open-terminal",
+                        "pane": address, "cwd": cwd,
+                    }),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+                Ok(None) => (
+                    json!({
+                        "id": id, "type": "ok",
+                        "verb": "open-terminal",
+                        "pane": Value::Null, "cwd": cwd,
+                        "note": "spawned; pane address not \
+                                 reported by hc, watch \
+                                 snapshot.invalidated",
+                    }),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+                Err(e) => (
+                    error_reply(
+                        &id,
+                        format!("open-terminal failed: {e}"),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            }
+        }
+        Some(other) => (
+            error_reply(&id, format!("unknown verb: {other}")),
+            Vec::new(),
+            Vec::new(),
+        ),
+        None => (
+            error_reply(&id, "unknown verb: (missing type)".into()),
+            Vec::new(),
+            Vec::new(),
+        ),
+    };
+    (reply, self_events, broadcast_events)
 }
 
 /// Serve until Ctrl-C / SIGTERM. Non-Unix has no
 /// transport yet: a clear error, never a fake server.
 #[cfg(not(unix))]
 pub fn run(_opts: HeadlessOpts) -> Result<(), String> {
-    Err("headless: Unix-socket transport only in slice 1; \
+    Err("headless: Unix-socket transport only; \
          Windows named pipe is later (UNVERIFIED)"
         .into())
 }
@@ -377,9 +1332,18 @@ mod unix {
         statuses: HashMap<String, (Option<String>, String)>,
         reaches: HashMap<String, ReachInfo>,
         clients: HashMap<u64, Arc<Mutex<UnixStream>>>,
+        /// hc socket that answered the last refresh, for
+        /// ask/send delivery; None when hc is not live.
+        hc_socket_live: Option<PathBuf>,
     }
 
     type SharedState = Arc<Mutex<Shared>>;
+    /// One-writer handover, shared by every connection
+    /// and the refresh loop (its value rides the snapshot,
+    /// so grant/release invalidates like any change).
+    /// Lock order: refresh takes Shared then this; request
+    /// handling takes only this — never the reverse.
+    type HandoverState = Arc<Mutex<Option<Handover>>>;
 
     /// Bind the socket: create the parent dir, refuse to
     /// steal a live socket (probe connect), remove only a
@@ -472,6 +1436,7 @@ mod unix {
     /// Returns the hc socket that answered, if any.
     fn refresh(
         shared: &SharedState,
+        handover: &HandoverState,
         opts: &HeadlessOpts,
         first: bool,
     ) -> Option<PathBuf> {
@@ -487,7 +1452,12 @@ mod unix {
             if !snap.live {
                 guard.reaches.clear();
             }
-            let value = snapshot_value(&snap, &guard.reaches);
+            guard.hc_socket_live = snap.socket.clone();
+            let value = snapshot_value(
+                &snap,
+                &guard.reaches,
+                handover.lock().unwrap().as_ref(),
+            );
             let serialized = value.to_string();
             let changed = serialized != guard.serialized;
             let notifies = if first {
@@ -516,7 +1486,11 @@ mod unix {
     /// Refresh loop: hc events feed when a socket is
     /// known (coalesced), plus a ~2 s poll so hc
     /// appearing/disappearing is picked up either way.
-    fn refresh_loop(shared: SharedState, opts: HeadlessOpts) {
+    fn refresh_loop(
+        shared: SharedState,
+        handover: HandoverState,
+        opts: HeadlessOpts,
+    ) {
         let (tx, rx) = std::sync::mpsc::channel::<hc::LiveEvent>();
         let mut events_stop: Option<Arc<AtomicBool>> = None;
         let mut events_socket: Option<PathBuf> = None;
@@ -527,7 +1501,7 @@ mod unix {
             if STOP.load(Ordering::SeqCst) {
                 break;
             }
-            let socket = refresh(&shared, &opts, first);
+            let socket = refresh(&shared, &handover, &opts, first);
             first = false;
             if socket != events_socket {
                 if let Some(stop) = events_stop.take() {
@@ -591,6 +1565,8 @@ mod unix {
 
     fn serve_client(
         shared: SharedState,
+        handover: HandoverState,
+        opts: Arc<HeadlessOpts>,
         id: u64,
         stream: UnixStream,
         writer: Arc<Mutex<UnixStream>>,
@@ -598,6 +1574,9 @@ mod unix {
         let mut reader = BufReader::new(stream);
         let mut buf: Vec<u8> = Vec::new();
         let mut chunk = [0u8; 8192];
+        // This connection's own focus/space/name; other
+        // frontends never see or move it.
+        let mut frontend = FrontendState::default();
         'outer: loop {
             // Read one bounded line, keeping partials.
             let line = loop {
@@ -626,21 +1605,81 @@ mod unix {
             if line.trim().is_empty() {
                 continue;
             }
-            let snapshot = shared.lock().unwrap().snapshot.clone();
-            let reply = handle_line(line.trim(), &snapshot);
+            let (snapshot, hc_socket_live) = {
+                let guard = shared.lock().unwrap();
+                (guard.snapshot.clone(), guard.hc_socket_live.clone())
+            };
+            // Delivery runs on this client's thread only,
+            // holding no shared locks: hc terminal.send may
+            // wait up to 65 s (draft/quiet period), and
+            // that stall must not block other clients or
+            // the refresh loop.
+            let deliver = |address: &str, text: &str| {
+                match &hc_socket_live {
+                    Some(socket) => hc::send_line(socket, address, text),
+                    None => Err(
+                        "hc not connected: no hc socket known".into(),
+                    ),
+                }
+            };
+            // Spawn likewise: hc binary discovery + `hc run`
+            // can be slow on a slow-shell machine; this
+            // client's thread only, no shared locks held.
+            // hc reports no new pane address, hence Ok(None)
+            // — the frontend learns it from the next
+            // snapshot.invalidated.
+            let spawn = |cwd: Option<&str>| {
+                hc::spawn_terminal_cmd(
+                    opts.hc_path.as_deref(),
+                    opts.core.as_deref(),
+                    opts.hc_socket.as_deref(),
+                    opts.session.as_deref(),
+                    &format!("frontend-{id}"),
+                    None,
+                    cwd,
+                    &[],
+                    &[],
+                )
+                .map(|()| None)
+            };
+            let (reply, self_events, broadcast_events) = handle_request(
+                line.trim(),
+                &snapshot,
+                &mut frontend,
+                id,
+                &handover,
+                &deliver,
+                &spawn,
+            );
+            // Reply first, then this client's own events,
+            // then broadcasts to everyone (handover owner
+            // included, so ownership renders from one event).
+            let mut lines = vec![reply.to_string()];
+            lines.extend(self_events.iter().map(Value::to_string));
             let ok = writer
                 .lock()
                 .map(|mut w| {
-                    w.write_all(reply.to_string().as_bytes())
-                        .and_then(|_| w.write_all(b"\n"))
-                        .is_ok()
+                    lines.iter().all(|l| {
+                        w.write_all(l.as_bytes())
+                            .and_then(|_| w.write_all(b"\n"))
+                            .is_ok()
+                    })
                 })
                 .unwrap_or(false);
+            for event in &broadcast_events {
+                broadcast(&shared, &event.to_string());
+            }
             if !ok {
                 break;
             }
         }
         shared.lock().unwrap().clients.remove(&id);
+        // A vanished owner must not hold typing forever.
+        if let Some(event) =
+            release_handover_on_disconnect(&handover, id)
+        {
+            broadcast(&shared, &event.to_string());
+        }
     }
 
     pub fn run(opts: HeadlessOpts) -> Result<(), String> {
@@ -669,31 +1708,32 @@ mod unix {
                     stale: false,
                 },
                 &HashMap::new(),
+                None,
             ),
             serialized: String::new(),
             statuses: HashMap::new(),
             reaches: HashMap::new(),
             clients: HashMap::new(),
+            hc_socket_live: None,
         }));
+        let handover: HandoverState = Arc::new(Mutex::new(None));
+        let opts = Arc::new(opts);
         // First snapshot before announcing, so the first
         // client already sees real state (or honest
         // live:false), never a placeholder.
-        refresh(&shared, &opts, true);
+        refresh(&shared, &handover, &opts, true);
         println!(
             "herdr-rtui headless: protocol v{PROTOCOL_VERSION} \
-             read-only, socket {}",
+             commands, socket {}",
             path.display()
         );
         let _ = std::io::stdout().flush();
-        let refresh_opts = HeadlessOpts {
-            socket: opts.socket.clone(),
-            hc_socket: opts.hc_socket.clone(),
-            session: opts.session.clone(),
-            known_agents: opts.known_agents.clone(),
-        };
+        let refresh_opts = (*opts).clone();
         let shared2 = shared.clone();
-        let refresher =
-            std::thread::spawn(move || refresh_loop(shared2, refresh_opts));
+        let handover2 = handover.clone();
+        let refresher = std::thread::spawn(move || {
+            refresh_loop(shared2, handover2, refresh_opts)
+        });
         let next_id = AtomicU64::new(1);
         let mut result = Ok(());
         loop {
@@ -715,8 +1755,13 @@ mod unix {
                         .clients
                         .insert(id, writer.clone());
                     let shared3 = shared.clone();
+                    let handover3 = handover.clone();
+                    let opts3 = opts.clone();
                     std::thread::spawn(move || {
-                        serve_client(shared3, id, stream, writer)
+                        serve_client(
+                            shared3, handover3, opts3, id, stream,
+                            writer,
+                        )
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -774,6 +1819,7 @@ mod unix {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
 
     fn entry(address: &str, label: &str) -> hc::Entry {
         hc::Entry {
@@ -813,26 +1859,110 @@ mod tests {
         }
     }
 
+    /// Hand-built live snapshot for command tests: space
+    /// s1 (proj) with shell t1 + agents t2/t4, space s2
+    /// (other) with agent-less shell t3.
+    fn manual_snap() -> Value {
+        json!({
+            "type": "snapshot", "version": 1, "live": true,
+            "source": "test",
+            "machines": [],
+            "spaces": [
+                {"id": "s1", "label": "proj", "machine": "local",
+                 "dir": "/home/u/proj", "status": null, "panes": 3},
+                {"id": "s2", "label": "other", "machine": "local",
+                 "dir": "/home/u/other", "status": null, "panes": 1},
+            ],
+            "panes": [
+                {"address": "t1", "label": "shell",
+                 "cwd": "/home/u/proj", "status": null,
+                 "machine": "local", "space": "s1", "agent": null},
+                {"address": "t2", "label": "claude",
+                 "cwd": "/home/u/proj", "status": "blocked",
+                 "machine": "local", "space": "s1",
+                 "agent": {"kind": "claude", "reach": null,
+                           "reach_actor": null}},
+                {"address": "t4", "label": "codex",
+                 "cwd": "/home/u/proj", "status": null,
+                 "machine": "local", "space": "s1",
+                 "agent": {"kind": "codex", "reach": null,
+                           "reach_actor": null}},
+                {"address": "t3", "label": "shell2",
+                 "cwd": "/home/u/other", "status": null,
+                 "machine": "local", "space": "s2", "agent": null},
+            ],
+            "handover": null,
+        })
+    }
+
+    type Delivered = RefCell<Vec<(String, String)>>;
+
+    /// handle_request with capturing deliver + spawn-none.
+    fn req(
+        line: &str,
+        snapshot: &Value,
+        frontend: &mut FrontendState,
+        conn_id: u64,
+        handover: &Mutex<Option<Handover>>,
+        delivered: &Delivered,
+    ) -> (Value, Vec<Value>, Vec<Value>) {
+        let deliver = |addr: &str, text: &str| {
+            delivered
+                .borrow_mut()
+                .push((addr.to_string(), text.to_string()));
+            Ok(())
+        };
+        let spawn = |_cwd: Option<&str>| Ok(None);
+        handle_request(
+            line, snapshot, frontend, conn_id, handover, &deliver,
+            &spawn,
+        )
+    }
+
+    fn no_handover() -> Mutex<Option<Handover>> {
+        Mutex::new(None)
+    }
+
     #[test]
-    fn hello_echoes_id_and_advertises_read_only() {
-        let snap = snapshot_value(&fixture(), &HashMap::new());
-        let out = handle_line(
-            r#"{"id":7,"type":"hello","version":1,"frontend":"test","capabilities":["snapshot"],"future_field":true}"#,
-            &snap,
+    fn hello_advertises_commands_and_records_frontend() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut fe = FrontendState::default();
+        let (out, self_ev, bcast) = req(
+            r#"{"id":7,"type":"hello","version":1,"frontend":"  vscode  ","future_field":true}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
         );
         assert_eq!(out["id"], 7);
         assert_eq!(out["type"], "hello");
         assert_eq!(out["version"], 1);
-        assert_eq!(out["read_only"], true);
-        assert!(out["capabilities"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| c == "snapshot"));
+        assert_eq!(out["read_only"], false);
+        assert_eq!(
+            out["capabilities"],
+            json!(["snapshot", "events", "notify", "focus",
+                   "ask", "send", "handover", "space",
+                   "open-terminal"])
+        );
+        assert_eq!(fe.name, "vscode");
+        assert!(self_ev.is_empty() && bcast.is_empty());
+        // Name capped at 64 chars; missing name defaults.
+        let long = "x".repeat(100);
+        let mut fe2 = FrontendState::default();
+        req(
+            &json!({"type": "hello", "frontend": long}).to_string(),
+            &snap, &mut fe2, 2, &handover, &delivered,
+        );
+        assert_eq!(fe2.name.chars().count(), 64);
+        let mut fe3 = FrontendState::default();
+        req(
+            r#"{"type":"hello"}"#,
+            &snap, &mut fe3, 3, &handover, &delivered,
+        );
+        assert_eq!(fe3.name, "frontend");
         // Wrong version is a named error, not a guess.
-        let bad = handle_line(
+        let (bad, _, _) = req(
             r#"{"id":"x","type":"hello","version":99}"#,
-            &snap,
+            &snap, &mut fe, 1, &handover, &delivered,
         );
         assert_eq!(bad["type"], "error");
         assert_eq!(bad["id"], "x");
@@ -845,7 +1975,7 @@ mod tests {
             "t1".to_string(),
             ReachInfo { actor: Some("t2".into()), write: false },
         );
-        let snap = snapshot_value(&fixture(), &reaches);
+        let snap = snapshot_value(&fixture(), &reaches, None);
         assert_eq!(snap["live"], true);
         assert_eq!(snap["handover"], Value::Null);
         assert_eq!(snap["machines"][0]["id"], "local");
@@ -864,13 +1994,48 @@ mod tests {
         assert_eq!(panes[1]["status"], "blocked");
         assert_eq!(panes[1]["agent"]["kind"], "claude");
         assert_eq!(panes[1]["agent"]["reach"], Value::Null);
-        // Snapshot request echoes id, ignores unknown fields.
-        let out = handle_line(
+    }
+
+    #[test]
+    fn snapshot_handover_value_and_frontend_overlay() {
+        let held = Handover {
+            pane: "t2".into(),
+            owner_id: 9,
+            owner: "vscode".into(),
+            since: 123,
+        };
+        // snapshot_value carries it in both branches.
+        let live = snapshot_value(&fixture(), &HashMap::new(), Some(&held));
+        assert_eq!(
+            live["handover"],
+            json!({"pane": "t2", "owner": "vscode", "since": 123})
+        );
+        let mut dead = fixture();
+        dead.live = false;
+        let not_live =
+            snapshot_value(&dead, &HashMap::new(), Some(&held));
+        assert_eq!(not_live["handover"]["owner"], "vscode");
+        // Snapshot verb overlays current handover + this
+        // frontend's own focus/space, id echoed.
+        let snap = manual_snap();
+        let handover = Mutex::new(Some(held));
+        let delivered = Delivered::default();
+        let mut fe = FrontendState {
+            name: "vscode".into(),
+            focus: Some("t1".into()),
+            space: Some("s1".into()),
+        };
+        let (out, _, _) = req(
             r#"{"id":3,"type":"snapshot","whatever":[1,2]}"#,
-            &snap,
+            &snap, &mut fe, 1, &handover, &delivered,
         );
         assert_eq!(out["id"], 3);
-        assert_eq!(out["panes"].as_array().unwrap().len(), 2);
+        assert_eq!(out["handover"]["pane"], "t2");
+        assert_eq!(
+            out["frontend"],
+            json!({"name": "vscode", "focus": "t1", "space": "s1"})
+        );
+        assert_eq!(out["panes"].as_array().unwrap().len(), 4);
     }
 
     #[test]
@@ -878,7 +2043,7 @@ mod tests {
         let mut snap = fixture();
         snap.live = false;
         snap.diagnostic = vec!["/tmp/x.sock — not found".into()];
-        let out = snapshot_value(&snap, &HashMap::new());
+        let out = snapshot_value(&snap, &HashMap::new(), None);
         assert_eq!(out["live"], false);
         assert!(out["panes"].as_array().unwrap().is_empty());
         assert!(out["machines"].as_array().unwrap().is_empty());
@@ -887,20 +2052,616 @@ mod tests {
 
     #[test]
     fn unknown_verb_and_malformed_json_error() {
-        let snap = snapshot_value(&fixture(), &HashMap::new());
-        for line in [
-            r#"{"id":1,"type":"send","text":"hi"}"#,
-            r#"{"id":1,"type":"ask"}"#,
-            r#"{"id":1}"#,
-        ] {
-            let out = handle_line(line, &snap);
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut fe = FrontendState::default();
+        for line in [r#"{"id":1,"type":"teleport"}"#, r#"{"id":1}"#] {
+            let (out, _, _) =
+                req(line, &snap, &mut fe, 1, &handover, &delivered);
             assert_eq!(out["type"], "error", "{line}");
-            assert!(out["error"].as_str().unwrap().contains("unknown verb"));
+            assert!(
+                out["error"].as_str().unwrap().contains("unknown verb")
+            );
         }
-        let out = handle_line("not json", &snap);
+        let (out, _, _) =
+            req("not json", &snap, &mut fe, 1, &handover, &delivered);
         assert_eq!(out["type"], "error");
         assert_eq!(out["id"], Value::Null);
         assert!(out["error"].as_str().unwrap().contains("malformed"));
+    }
+
+    #[test]
+    fn commands_error_when_not_live() {
+        let mut snap = manual_snap();
+        snap["live"] = json!(false);
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut fe = FrontendState::default();
+        for verb in [
+            "focus", "space", "ask", "send", "handover",
+            "open-terminal",
+        ] {
+            let line = json!({"id": 1, "type": verb}).to_string();
+            let (out, _, _) =
+                req(&line, &snap, &mut fe, 1, &handover, &delivered);
+            assert_eq!(out["type"], "error", "{verb}");
+            assert_eq!(
+                out["error"],
+                format!(
+                    "hc not connected: {verb} needs a live hc snapshot"
+                )
+            );
+        }
+        assert!(delivered.borrow().is_empty());
+    }
+
+    #[test]
+    fn focus_sets_state_self_event_and_isolation() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut a = FrontendState::default();
+        let mut b = FrontendState::default();
+        let (out, self_ev, bcast) = req(
+            r#"{"id":1,"type":"focus","pane":"t3"}"#,
+            &snap, &mut a, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["verb"], "focus");
+        assert_eq!(out["pane"], "t3");
+        assert_eq!(a.focus.as_deref(), Some("t3"));
+        assert_eq!(a.space.as_deref(), Some("s2"));
+        assert_eq!(self_ev.len(), 1);
+        assert_eq!(self_ev[0]["event"], "focus.changed");
+        assert_eq!(self_ev[0]["pane"], "t3");
+        assert_eq!(self_ev[0]["space"], "s2");
+        assert!(bcast.is_empty());
+        // Other frontend untouched.
+        assert_eq!(b.focus, None);
+        assert_eq!(b.space, None);
+        // Bad pane named; missing pane errors; state kept.
+        for line in [
+            r#"{"type":"focus","pane":"nope"}"#,
+            r#"{"type":"focus"}"#,
+            r#"{"type":"focus","pane":42}"#,
+        ] {
+            let (out, self_ev, _) =
+                req(line, &snap, &mut b, 2, &handover, &delivered);
+            assert_eq!(out["type"], "error", "{line}");
+            assert!(self_ev.is_empty());
+        }
+        let (out, _, _) = req(
+            r#"{"type":"focus","pane":"nope"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert!(out["error"].as_str().unwrap().contains("nope"));
+        assert_eq!(a.focus.as_deref(), Some("t3"));
+    }
+
+    #[test]
+    fn space_switch_sets_space_only_and_isolation() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut a = FrontendState {
+            focus: Some("t1".into()),
+            space: Some("s1".into()),
+            ..Default::default()
+        };
+        let mut b = FrontendState::default();
+        let (out, self_ev, _) = req(
+            r#"{"id":2,"type":"space","action":"switch","space":"s2"}"#,
+            &snap, &mut a, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["verb"], "space");
+        assert_eq!(out["space"], "s2");
+        assert_eq!(a.space.as_deref(), Some("s2"));
+        assert_eq!(a.focus.as_deref(), Some("t1"), "focus unmoved");
+        assert_eq!(self_ev[0]["event"], "space.changed");
+        assert_eq!(self_ev[0]["space"], "s2");
+        assert_eq!(b.space, None);
+        // Omitted action defaults to switch.
+        let (out, _, _) = req(
+            r#"{"type":"space","space":"s1"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        // Bad action / unknown / missing space error.
+        for line in [
+            r#"{"type":"space","action":"delete","space":"s1"}"#,
+            r#"{"type":"space","space":"nope"}"#,
+            r#"{"type":"space"}"#,
+        ] {
+            let (out, self_ev, _) =
+                req(line, &snap, &mut b, 2, &handover, &delivered);
+            assert_eq!(out["type"], "error", "{line}");
+            assert!(self_ev.is_empty());
+        }
+        let (out, _, _) = req(
+            r#"{"type":"space","space":"nope"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert!(out["error"].as_str().unwrap().contains("nope"));
+    }
+
+    #[test]
+    fn ask_explicit_pane_exact_format() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut fe = FrontendState {
+            name: "vscode".into(),
+            ..Default::default()
+        };
+        let (out, _, _) = req(
+            r#"{"id":5,"type":"ask","pane":"t2","text":"why red?"}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["verb"], "ask");
+        assert_eq!(out["pane"], "t2");
+        assert_eq!(out["label"], "claude");
+        assert_eq!(
+            delivered.borrow().as_slice(),
+            [(
+                "t2".to_string(),
+                "[ask · vscode · proj · human] why red?".to_string()
+            )]
+        );
+        // Explicit non-agent pane is allowed; unknown named.
+        let (out, _, _) = req(
+            r#"{"type":"ask","pane":"t3","text":"hi"}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
+        );
+        assert_eq!(out["pane"], "t3");
+        assert_eq!(
+            delivered.borrow()[1].1,
+            "[ask · vscode · other · human] hi"
+        );
+        let (out, _, _) = req(
+            r#"{"type":"ask","pane":"nope","text":"hi"}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "error");
+        assert!(out["error"].as_str().unwrap().contains("nope"));
+    }
+
+    #[test]
+    fn ask_master_resolution_and_errors() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        // Focused shell in s1: first agent in space (t2).
+        let mut fe = FrontendState {
+            name: "vscode".into(),
+            focus: Some("t1".into()),
+            space: Some("s1".into()),
+        };
+        let (out, _, _) = req(
+            r#"{"type":"ask","text":"status?"}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
+        );
+        assert_eq!(out["pane"], "t2");
+        // Focused agent wins over first agent.
+        fe.focus = Some("t4".into());
+        let (out, _, _) = req(
+            r#"{"type":"ask","text":"status?"}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
+        );
+        assert_eq!(out["pane"], "t4");
+        // Space-only frontend (no focus): space master.
+        let mut fe2 = FrontendState {
+            space: Some("s1".into()),
+            ..Default::default()
+        };
+        let (out, _, _) = req(
+            r#"{"type":"ask","text":"status?"}"#,
+            &snap, &mut fe2, 2, &handover, &delivered,
+        );
+        assert_eq!(out["pane"], "t2");
+        // Focused pane's space used when space unset.
+        let mut fe3 = FrontendState {
+            focus: Some("t1".into()),
+            ..Default::default()
+        };
+        let (out, _, _) = req(
+            r#"{"type":"ask","text":"status?"}"#,
+            &snap, &mut fe3, 3, &handover, &delivered,
+        );
+        assert_eq!(out["pane"], "t2");
+        // Agent-less space: named error, nothing delivered.
+        let before = delivered.borrow().len();
+        let mut fe4 = FrontendState {
+            space: Some("s2".into()),
+            ..Default::default()
+        };
+        let (out, _, _) = req(
+            r#"{"type":"ask","text":"anyone?"}"#,
+            &snap, &mut fe4, 4, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "error");
+        assert!(out["error"]
+            .as_str()
+            .unwrap()
+            .contains("no agent to ask in space s2"));
+        // No focus, no space, no pane.
+        let mut fe5 = FrontendState::default();
+        let (out, _, _) = req(
+            r#"{"type":"ask","text":"anyone?"}"#,
+            &snap, &mut fe5, 5, &handover, &delivered,
+        );
+        assert_eq!(
+            out["error"],
+            "no agent to ask: focus a pane, switch space, or pass pane"
+        );
+        assert_eq!(delivered.borrow().len(), before);
+    }
+
+    #[test]
+    fn ask_rejects_empty_and_too_long_and_deliver_error() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut fe = FrontendState::default();
+        for line in [
+            r#"{"type":"ask","pane":"t2","text":""}"#,
+            r#"{"type":"ask","pane":"t2","text":"   "}"#,
+            r#"{"type":"ask","pane":"t2"}"#,
+        ] {
+            let (out, _, _) =
+                req(line, &snap, &mut fe, 1, &handover, &delivered);
+            assert_eq!(out["type"], "error", "{line}");
+        }
+        let long = "x".repeat(PAYLOAD_LIMIT + 1);
+        let line =
+            json!({"type": "ask", "pane": "t2", "text": long}).to_string();
+        let (out, _, _) =
+            req(&line, &snap, &mut fe, 1, &handover, &delivered);
+        assert_eq!(out["type"], "error");
+        assert!(delivered.borrow().is_empty());
+        // Deliver failure names ask + reason.
+        let deliver = |_: &str, _: &str| Err("hc said no".to_string());
+        let spawn = |_: Option<&str>| Ok(None);
+        let (out, _, _) = handle_request(
+            r#"{"type":"ask","pane":"t2","text":"hi"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn,
+        );
+        assert_eq!(out["type"], "error");
+        let msg = out["error"].as_str().unwrap();
+        assert!(msg.contains("ask") && msg.contains("hc said no"), "{msg}");
+    }
+
+    #[test]
+    fn send_payload_formatting_exact() {
+        assert_eq!(
+            format_send_payload("text", Some("hello"), None, None)
+                .unwrap(),
+            "hello"
+        );
+        assert_eq!(
+            format_send_payload("file", None, Some("/a/b.rs"), None)
+                .unwrap(),
+            "[file] /a/b.rs"
+        );
+        assert_eq!(
+            format_send_payload(
+                "file",
+                Some("look here"),
+                Some("/a/b.rs"),
+                None
+            )
+            .unwrap(),
+            "[file] /a/b.rs\nlook here"
+        );
+        assert_eq!(
+            format_send_payload("selection", Some("code"), None, None)
+                .unwrap(),
+            "[selection]\ncode"
+        );
+        assert_eq!(
+            format_send_payload(
+                "selection",
+                Some("code"),
+                Some("/a/b.rs"),
+                None
+            )
+            .unwrap(),
+            "[selection /a/b.rs]\ncode"
+        );
+        assert_eq!(
+            format_send_payload(
+                "selection",
+                Some("code"),
+                Some("/a/b.rs"),
+                Some(&json!({"start": 3, "end": 9}))
+            )
+            .unwrap(),
+            "[selection /a/b.rs:3-9]\ncode"
+        );
+        // Bad kind / missing fields / bad range / too large.
+        assert!(format_send_payload("image", Some("x"), None, None)
+            .is_err());
+        assert!(format_send_payload("text", None, None, None).is_err());
+        assert!(format_send_payload("text", Some(""), None, None).is_err());
+        assert!(format_send_payload("file", Some("n"), None, None)
+            .is_err());
+        assert!(format_send_payload("selection", None, None, None)
+            .is_err());
+        assert!(format_send_payload(
+            "selection",
+            Some("code"),
+            Some("/a/b.rs"),
+            Some(&json!({"start": 9, "end": 3}))
+        )
+        .is_err());
+        assert!(format_send_payload(
+            "selection",
+            Some("code"),
+            Some("/a/b.rs"),
+            Some(&json!({"start": "3", "end": 9}))
+        )
+        .is_err());
+        let long = "x".repeat(PAYLOAD_LIMIT + 1);
+        assert!(format_send_payload("text", Some(&long), None, None)
+            .is_err());
+    }
+
+    #[test]
+    fn send_delivers_and_validates() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut fe = FrontendState::default();
+        let (out, _, _) = req(
+            r#"{"id":8,"type":"send","pane":"t2","kind":"selection","path":"/a/b.rs","range":{"start":1,"end":2},"text":"code"}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["verb"], "send");
+        assert_eq!(out["pane"], "t2");
+        assert_eq!(out["kind"], "selection");
+        assert_eq!(
+            delivered.borrow().as_slice(),
+            [("t2".to_string(), "[selection /a/b.rs:1-2]\ncode".into())]
+        );
+        for line in [
+            r#"{"type":"send","pane":"t2","kind":"image","text":"x"}"#,
+            r#"{"type":"send","pane":"nope","kind":"text","text":"x"}"#,
+            r#"{"type":"send","kind":"text","text":"x"}"#,
+            r#"{"type":"send","pane":"t2","text":"x"}"#,
+        ] {
+            let (out, _, _) =
+                req(line, &snap, &mut fe, 1, &handover, &delivered);
+            assert_eq!(out["type"], "error", "{line}");
+        }
+        assert_eq!(delivered.borrow().len(), 1);
+    }
+
+    #[test]
+    fn handover_request_conflict_release_and_send_guard() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut a = FrontendState {
+            name: "vscode".into(),
+            ..Default::default()
+        };
+        let mut b = FrontendState {
+            name: "other-fe".into(),
+            ..Default::default()
+        };
+        // Release with nothing held errors.
+        let (out, _, _) = req(
+            r#"{"type":"handover","action":"release"}"#,
+            &snap, &mut a, 1, &handover, &delivered,
+        );
+        assert_eq!(out["error"], "handover: nothing held");
+        // Unknown/missing action errors.
+        for line in [
+            r#"{"type":"handover","action":"steal","pane":"t2"}"#,
+            r#"{"type":"handover","pane":"t2"}"#,
+            r#"{"type":"handover","action":"request"}"#,
+            r#"{"type":"handover","action":"request","pane":"nope"}"#,
+        ] {
+            let (out, _, bcast) =
+                req(line, &snap, &mut a, 1, &handover, &delivered);
+            assert_eq!(out["type"], "error", "{line}");
+            assert!(bcast.is_empty());
+        }
+        // A takes t2: reply + broadcast to everyone.
+        let (out, _, bcast) = req(
+            r#"{"id":9,"type":"handover","action":"request","pane":"t2"}"#,
+            &snap, &mut a, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["verb"], "handover");
+        assert_eq!(out["action"], "request");
+        assert_eq!(out["pane"], "t2");
+        assert_eq!(out["owner"], "vscode");
+        assert_eq!(bcast.len(), 1);
+        assert_eq!(bcast[0]["event"], "handover.changed");
+        assert_eq!(bcast[0]["handover"]["pane"], "t2");
+        assert_eq!(bcast[0]["handover"]["owner"], "vscode");
+        assert!(bcast[0]["handover"]["since"].as_u64().is_some());
+        // B cannot steal, cannot release A's hold.
+        let (out, _, _) = req(
+            r#"{"type":"handover","action":"request","pane":"t1"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "error");
+        assert!(out["error"]
+            .as_str()
+            .unwrap()
+            .contains("handover held by vscode on pane t2"));
+        let (out, _, _) = req(
+            r#"{"type":"handover","action":"release"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "error");
+        assert!(out["error"].as_str().unwrap().contains("vscode"));
+        // Guard: B's send to t2 blocked, A's allowed,
+        // B's ask to t2 still allowed, B's send elsewhere ok.
+        let (out, _, _) = req(
+            r#"{"type":"send","pane":"t2","kind":"text","text":"x"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "error");
+        assert!(out["error"]
+            .as_str()
+            .unwrap()
+            .contains("handed over to vscode"));
+        let (out, _, _) = req(
+            r#"{"type":"send","pane":"t2","kind":"text","text":"mine"}"#,
+            &snap, &mut a, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        let (out, _, _) = req(
+            r#"{"type":"ask","pane":"t2","text":"please?"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok", "ask allowed during handover");
+        let (out, _, _) = req(
+            r#"{"type":"send","pane":"t1","kind":"text","text":"x"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        // A re-requests a different pane: hold moves.
+        let (out, _, bcast) = req(
+            r#"{"type":"handover","action":"request","pane":"t1"}"#,
+            &snap, &mut a, 1, &handover, &delivered,
+        );
+        assert_eq!(out["pane"], "t1");
+        assert_eq!(bcast[0]["handover"]["pane"], "t1");
+        // A releases: broadcast null.
+        let (out, _, bcast) = req(
+            r#"{"type":"handover","action":"release"}"#,
+            &snap, &mut a, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["action"], "release");
+        assert_eq!(out["pane"], "t1");
+        assert_eq!(bcast[0]["handover"], Value::Null);
+        assert!(handover.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn disconnect_releases_only_owners_handover() {
+        let handover = Mutex::new(Some(Handover {
+            pane: "t2".into(),
+            owner_id: 7,
+            owner: "vscode".into(),
+            since: 1,
+        }));
+        // Someone else disconnecting changes nothing.
+        assert!(release_handover_on_disconnect(&handover, 8).is_none());
+        assert!(handover.lock().unwrap().is_some());
+        let event = release_handover_on_disconnect(&handover, 7)
+            .expect("owner disconnect broadcasts");
+        assert_eq!(event["event"], "handover.changed");
+        assert_eq!(event["handover"], Value::Null);
+        assert_eq!(event["reason"], "disconnect");
+        assert!(handover.lock().unwrap().is_none());
+        assert!(release_handover_on_disconnect(&handover, 7).is_none());
+    }
+
+    #[test]
+    fn open_terminal_cwd_precedence_and_validation() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let spawned: RefCell<Vec<Option<String>>> = RefCell::default();
+        let deliver = |_: &str, _: &str| Ok(());
+        let spawn = |cwd: Option<&str>| {
+            spawned.borrow_mut().push(cwd.map(str::to_string));
+            Ok(None)
+        };
+        let mut fe = FrontendState {
+            focus: Some("t3".into()), // cwd /home/u/other
+            space: Some("s1".into()), // dir /home/u/proj
+            ..Default::default()
+        };
+        // Explicit cwd wins, validated as a real directory.
+        let (out, _, _) = handle_request(
+            r#"{"id":4,"type":"open-terminal","cwd":"/tmp"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn,
+        );
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["verb"], "open-terminal");
+        assert_eq!(out["cwd"], "/tmp");
+        assert_eq!(out["pane"], Value::Null);
+        assert!(out["note"]
+            .as_str()
+            .unwrap()
+            .contains("snapshot.invalidated"));
+        // Focused pane cwd beats space dir.
+        let (out, _, _) = handle_request(
+            r#"{"type":"open-terminal"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn,
+        );
+        assert_eq!(out["cwd"], "/home/u/other");
+        // No focus: given space dir; else frontend space dir.
+        fe.focus = None;
+        let (out, _, _) = handle_request(
+            r#"{"type":"open-terminal","space":"s2"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn,
+        );
+        assert_eq!(out["cwd"], "/home/u/other");
+        let (out, _, _) = handle_request(
+            r#"{"type":"open-terminal"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn,
+        );
+        assert_eq!(out["cwd"], "/home/u/proj");
+        // Nothing known: cwd None (hc default).
+        let mut bare = FrontendState::default();
+        let (out, _, _) = handle_request(
+            r#"{"type":"open-terminal"}"#,
+            &snap, &mut bare, 2, &handover, &deliver, &spawn,
+        );
+        assert_eq!(out["cwd"], Value::Null);
+        assert_eq!(
+            spawned.borrow().as_slice(),
+            [
+                Some("/tmp".to_string()),
+                Some("/home/u/other".to_string()),
+                Some("/home/u/other".to_string()),
+                Some("/home/u/proj".to_string()),
+                None,
+            ]
+        );
+        // Bad explicit cwd (missing / not a directory) and
+        // unknown space error by name, spawn not called.
+        for line in [
+            r#"{"type":"open-terminal","cwd":"/no/such/dir-626"}"#,
+            r#"{"type":"open-terminal","cwd":"/dev/null"}"#,
+            r#"{"type":"open-terminal","space":"nope"}"#,
+        ] {
+            let (out, _, _) = handle_request(
+                line, &snap, &mut fe, 1, &handover, &deliver, &spawn,
+            );
+            assert_eq!(out["type"], "error", "{line}");
+        }
+        assert_eq!(spawned.borrow().len(), 5);
+        // Spawn reporting an address / spawn failure.
+        let spawn_addr = |_: Option<&str>| Ok(Some("t9".to_string()));
+        let (out, _, _) = handle_request(
+            r#"{"type":"open-terminal","cwd":"/tmp"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn_addr,
+        );
+        assert_eq!(out["pane"], "t9");
+        let spawn_err =
+            |_: Option<&str>| Err("no hc binary found".to_string());
+        let (out, _, _) = handle_request(
+            r#"{"type":"open-terminal","cwd":"/tmp"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn_err,
+        );
+        assert_eq!(out["type"], "error");
+        assert!(out["error"]
+            .as_str()
+            .unwrap()
+            .contains("no hc binary found"));
+        let _ = &delivered;
     }
 
     #[test]
@@ -912,8 +2673,9 @@ mod tests {
                 s
             },
             &HashMap::new(),
+            None,
         );
-        let after = snapshot_value(&fixture(), &HashMap::new());
+        let after = snapshot_value(&fixture(), &HashMap::new(), None);
         let events = notify_events(&pane_statuses(&before), &after);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["event"], "notify");

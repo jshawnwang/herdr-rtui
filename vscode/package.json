@@ -4,7 +4,16 @@
     "onCommand:herdr-rtui.refresh",
     "onCommand:herdr-rtui.connect",
     "onCommand:herdr-rtui.openTui",
-    "onCommand:herdr-rtui.showPane"
+    "onCommand:herdr-rtui.showPane",
+    "onCommand:herdr-rtui.focusPane",
+    "onCommand:herdr-rtui.ask",
+    "onCommand:herdr-rtui.sendText",
+    "onCommand:herdr-rtui.sendSelection",
+    "onCommand:herdr-rtui.sendFile",
+    "onCommand:herdr-rtui.switchSpace",
+    "onCommand:herdr-rtui.handoverRequest",
+    "onCommand:herdr-rtui.handoverRelease",
+    "onCommand:herdr-rtui.openTerminal"
   ],
   "categories": [
     "Other"
@@ -28,7 +37,53 @@
       },
       {
         "command": "herdr-rtui.showPane",
+        "icon": "$(info)",
         "title": "herdr-rtui: Show Pane"
+      },
+      {
+        "command": "herdr-rtui.focusPane",
+        "icon": "$(target)",
+        "title": "herdr-rtui: Focus Pane"
+      },
+      {
+        "command": "herdr-rtui.ask",
+        "icon": "$(comment-discussion)",
+        "title": "herdr-rtui: Ask Agent"
+      },
+      {
+        "command": "herdr-rtui.sendText",
+        "icon": "$(send)",
+        "title": "herdr-rtui: Send Text to Pane"
+      },
+      {
+        "command": "herdr-rtui.sendSelection",
+        "icon": "$(list-selection)",
+        "title": "herdr-rtui: Send Selection to Pane"
+      },
+      {
+        "command": "herdr-rtui.sendFile",
+        "icon": "$(file)",
+        "title": "herdr-rtui: Send File to Pane"
+      },
+      {
+        "command": "herdr-rtui.switchSpace",
+        "icon": "$(arrow-swap)",
+        "title": "herdr-rtui: Switch Space"
+      },
+      {
+        "command": "herdr-rtui.handoverRequest",
+        "icon": "$(key)",
+        "title": "herdr-rtui: Request Handover"
+      },
+      {
+        "command": "herdr-rtui.handoverRelease",
+        "icon": "$(close)",
+        "title": "herdr-rtui: Release Handover"
+      },
+      {
+        "command": "herdr-rtui.openTerminal",
+        "icon": "$(add)",
+        "title": "herdr-rtui: Open Terminal"
       }
     ],
     "configuration": {
@@ -57,6 +112,66 @@
       "title": "herdr-rtui"
     },
     "menus": {
+      "editor/context": [
+        {
+          "command": "herdr-rtui.sendSelection",
+          "group": "herdr@1",
+          "when": "editorHasSelection"
+        },
+        {
+          "command": "herdr-rtui.sendFile",
+          "group": "herdr@2"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "herdr-rtui.sendFile",
+          "group": "herdr@1",
+          "when": "resourceScheme == file"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "herdr-rtui.focusPane",
+          "group": "herdr@1",
+          "when": "view == herdr-rtui.spaces && viewItem == herdrPane"
+        },
+        {
+          "command": "herdr-rtui.ask",
+          "group": "herdr@2",
+          "when": "view == herdr-rtui.spaces && viewItem == herdrPane"
+        },
+        {
+          "command": "herdr-rtui.sendText",
+          "group": "herdr@3",
+          "when": "view == herdr-rtui.spaces && viewItem == herdrPane"
+        },
+        {
+          "command": "herdr-rtui.handoverRequest",
+          "group": "herdr@4",
+          "when": "view == herdr-rtui.spaces && viewItem == herdrPane"
+        },
+        {
+          "command": "herdr-rtui.handoverRelease",
+          "group": "herdr@5",
+          "when": "view == herdr-rtui.spaces && viewItem == herdrPane"
+        },
+        {
+          "command": "herdr-rtui.showPane",
+          "group": "herdr@6",
+          "when": "view == herdr-rtui.spaces && viewItem == herdrPane"
+        },
+        {
+          "command": "herdr-rtui.switchSpace",
+          "group": "herdr@1",
+          "when": "view == herdr-rtui.spaces && viewItem == herdrSpace"
+        },
+        {
+          "command": "herdr-rtui.openTerminal",
+          "group": "herdr@2",
+          "when": "view == herdr-rtui.spaces && viewItem == herdrSpace"
+        }
+      ],
       "view/title": [
         {
           "command": "herdr-rtui.refresh",
@@ -71,6 +186,21 @@
         {
           "command": "herdr-rtui.openTui",
           "group": "navigation@3",
+          "when": "view == herdr-rtui.spaces"
+        },
+        {
+          "command": "herdr-rtui.ask",
+          "group": "navigation@4",
+          "when": "view == herdr-rtui.spaces"
+        },
+        {
+          "command": "herdr-rtui.switchSpace",
+          "group": "navigation@5",
+          "when": "view == herdr-rtui.spaces"
+        },
+        {
+          "command": "herdr-rtui.openTerminal",
+          "group": "navigation@6",
           "when": "view == herdr-rtui.spaces"
         }
       ]
@@ -95,7 +225,7 @@
       ]
     }
   },
-  "description": "Read-only sidebar for herdr-rtui spaces and panes, via the headless protocol",
+  "description": "Sidebar and commands for herdr-rtui spaces and panes — focus, ask, send, handover, open terminal — via the headless protocol",
   "displayName": "herdr-rtui",
   "engines": {
     "vscode": "^1.85.0"
@@ -112,5 +242,5 @@
     "package": "npx --yes @vscode/vsce package",
     "test": "node --test 'test/*.test.js'"
   },
-  "version": "0.0.1"
+  "version": "0.1.0"
 }

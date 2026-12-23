@@ -1,11 +1,11 @@
-# herdr-rtui — VS Code extension（唯讀側邊欄）
+# herdr-rtui — VS Code extension（側邊欄 + commands）
 
 [English](README.md)
 
 herdr-rtui 的 VS Code 家族 frontend。它透過 owner-only Unix socket
 （JSON-lines protocol v1，refs #617）跟 `herdr-rtui --headless`
 溝通——不直接連 herdr-core——並在 activity bar 顯示你的 spaces
-和 panes（refs #620）。
+和 panes，還有可以操作它們的 commands（refs #620/#626）。
 
 純 JavaScript、零 runtime 相依、沒有 build 步驟。
 
@@ -18,16 +18,30 @@ herdr-rtui 的 VS Code 家族 frontend。它透過 owner-only Unix socket
 - **即時更新**：`snapshot.invalidated` 事件會重新抓 snapshot
   （debounced）；pane 進入 `blocked` 時跳出警告通知。headless
   server 消失時以 backoff 重連。
-- **Status bar**：連線狀態、pane 數量、blocked 數量。點擊重新整理。
-- **Open TUI in Terminal**：在整合終端機開啟完整的 herdr-rtui
-  TUI——真正要互動時的逃生口。
+- **點擊 pane 就 focus 它**（per-frontend focus；樹上會標示
+  focused pane 和目前 space）。
+- **Ask**：`herdr-rtui: Ask`——選一個 pane（agents 優先）或讓
+  server 解析該 space 的 master agent，輸入問題；送達時會框成
+  `[ask · vscode · <space> · human] ...`。沒有已知 agent 就誠實
+  回 error，永遠不猜 shell。
+- **Send**：`Send Text`、`Send Selection`（editor 右鍵選單；
+  路徑 + 行號範圍 + 選取文字）、`Send File`（Explorer/editor
+  右鍵；只有路徑參照，永遠不讀檔案內容）。
+- **Switch Space**：per-frontend 目前 space（其他 frontend
+  保持自己的）。
+- **Handover**：request/release 一個 pane 的 one-writer hold。
+  別人 hold 中時，Send 到該 pane 會回 error 並指名 owner；Ask
+  永遠不被擋。樹和 status bar 會顯示 owner；斷線自動 release。
+- **Open Terminal**：透過 hc 開一個真的 terminal（cwd = 第一個
+  workspace folder，否則用 server 的 focused-pane/space
+  fallback）。**Open TUI in Terminal** 仍是完整 TUI 的逃生口。
+- **Status bar**：連線、pane 數量、blocked 數量、focused
+  pane、handover owner。點擊重新整理。
+- 沒有預設 keybindings（永遠不偷打字）；commands 在 palette、
+  view title、樹的右鍵選單、editor/Explorer 右鍵選單。Server
+  error 原文顯示。
 
-## 它還不做什麼
-
-唯讀就是唯讀。protocol 目前沒有任何 command，所以點擊 pane
-只會顯示已知資訊：不能 focus、不能 send/ask、沒有 HANDOVER。
-這些會隨後續 protocol slice 到來。沒有 marketplace 發布；
-這只是內部 `.vsix`。
+沒有 marketplace 發布；這只是內部 `.vsix`。
 
 ## 使用
 
@@ -43,7 +57,7 @@ herdr-rtui 的 VS Code 家族 frontend。它透過 owner-only Unix socket
 2. 從打包好的 `.vsix` 安裝 extension：
 
    ```sh
-   code --install-extension herdr-rtui-0.0.1.vsix
+   code --install-extension herdr-rtui-0.1.0.vsix
    ```
 
    在瀏覽器版的 VS Code 家族編輯器（例如 Cloud Shell Editor）
