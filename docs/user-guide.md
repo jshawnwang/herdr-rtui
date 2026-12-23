@@ -11,6 +11,7 @@ This guide is for humans. Agents: run `herdr-rtui --skill`, or read
 
 ## Contents
 
+- [Our own features beside upstream's](#our-own-features-beside-upstreams)
 - [Install](#install)
 - [First run: demo vs real hc](#first-run-demo-vs-real-hc)
 - [Using the TUI](#using-the-tui)
@@ -55,10 +56,36 @@ archive) or a repo checkout (`cargo run -p herdr-rtui -- ...`).
 | #18 | Zellij-style borders + tight padding | [Configuration](#configuration) | `herdr-rtui --demo --border-style rounded --padding 0` |
 | #19 | Termux (Android arm64) | [Termux](#termux-android) | in Termux: `sh scripts/install-termux.sh` |
 
-Current release: **v0.2.9** (`herdr-rtui --version`). 38 mods ship in
+Current release: **v0.2.11** (`herdr-rtui --version`). 38 mods ship in
 `mods/` (37 runnable + the converter fixture); each is
 snapshotted in CI, previewed in the gallery, and labelled
 for herdr-app support there and in `mods/README.md`.
+
+## Our own features beside upstream's
+
+herdr-app is our upstream and compatibility is the goal, so shared
+things are labelled shared — not claimed as ours. The rtui column is
+what this terminal client adds; each row points at the guide section
+that documents it. We do not run the herdr-app GUI, so upstream GUI
+behaviour is **UNVERIFIED** unless a source in this repo says
+otherwise (`docs/compat-test-report.md`, this guide); never read
+"no equivalent in in-repo upstream docs" as "upstream can't". The
+same table lives in `README.md` / `README.zh-TW.md` and in
+`herdr-rtui --skill` (`skills/herdr-rtui/SKILL.md`); keep all three
+in sync when a feature ships or changes (refs #595).
+
+| Feature | upstream (herdr-app / hc) | rtui (ours) |
+|---|---|---|
+| Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format; font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (settings table below), ASCII icon/motion escape hatches (`"icons": "ascii"`, `"motion": false`) — [Configuration](#configuration) |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` — [Mods](#mods), [herdr-app compat](#herdr-app-compat) |
+| Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour (#525/#526/#457/#592); no equivalent in in-repo upstream docs (GUI UNVERIFIED) — [Using the TUI](#using-the-tui), [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
+| Layout | layout presets + switch | tab = pin + layout, space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks (#497/#553/#556) — [Using the TUI](#using-the-tui), [Layouts](#layouts) |
+| Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) — [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
+| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) — [Mods](#mods) |
+| Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472) |
+| Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
+| Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
+| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 38 bundled mods (37 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
 
@@ -142,11 +169,11 @@ cd herdr-rtui-<tag>-x86_64-unknown-linux-musl
 Every merge to `main` auto-builds a Linux x86_64 musl-only dev
 build and publishes it to the rolling `dev` prerelease (fixed
 tag and asset name, replaced each merge; version-stamped like
-`0.2.10-pr111-12122229` — next patch after the last release
-(`0.2.9`), merged PR number, then Asia/Taipei `MMDDHHMM`,
+`0.2.12-prNNN-MMDDHHMM` — next patch after the last release
+(`0.2.11`), merged PR number, then Asia/Taipei `MMDDHHMM`,
 so `--version` names the PR it came from; as a semver
-prerelease of `0.2.10` it sorts after `0.2.9` and before
-`0.2.10`). It is a prerelease, never the stable
+prerelease of `0.2.12` it sorts after `0.2.11` and before
+`0.2.12`). It is a prerelease, never the stable
 "Latest" release, and npm is not published from it. Download
 with plain `wget`, no GitHub login needed:
 
@@ -474,7 +501,7 @@ spaces/machines sidebar with `show_sidebar` (below) or
 | `Backspace`/`Delete`, `←`/`→`, `Home`/`End`, `Ctrl+A/E/U/K/W` (Pane) | The program's own editing keys when attached; draft-line editing in demo/fallback |
 | `Ctrl+B ?` (`prefix+?`) | Keyboard-shortcut help overlay (#152): grouped keys (move/focus, prefix, terminal pane, resize/mouse) plus your own keys.json/mod bindings, naming the configured prefix; rows are dynamic — binding overrides, settings remap/disable, and `hotkeys: false` replace the default claim instead of contradicting it. Built in, works with no mod open; `Esc`/`q`/`?` or a click closes it without quitting, `j`/`k` scrolls. The prefix is the legacy-herdr prefix, configurable with `"prefix"` in settings.json (default `ctrl+b`) |
 | `Ctrl+B m` (`prefix+m`) / click docked mod title | With pinned mods configured, `prefix+m` toggles the first pinned dock and the picker lives in the `≡` menu (refs #557, see pinned mods below); otherwise mod picker (#175/#195): modal overlay listing a `(none — close mod)` row first, then bundled (mods next to the binary) + installed (rtui home) mods grouped, current marked `●`; type to filter, `j`/`k` (filter empty) or arrows move, `Enter`/click opens the mod without restart: overlay-declaring mods (`overlay:{...}`, e.g. braille-clock — renamed from example-clock, old name still works as an alias in picker search, `--mod`, and settings) float as overlays (#192), other mods dock by manifest `place`/`size` (right split at `size` columns by default; `bottom`/`left`/`top` dock on that side, `main` replaces the main area for layout presets, `none` shows no pane). Choosing None or re-selecting the current dock mod closes the dock and restores the full-width terminal; open overlay windows stay. Opening a non-focusable mod does not steal typing; a focusable mod takes Focus=Mod. `prefix+h`/`l` moves terminal ↔ right dock. `Esc` cancels, `Shift+S` saves highlighted mod as settings default (on None: clears the saved default). Opening is session-only otherwise; load failure keeps the old mod and shows the error. Never lists cwd mods (#120) or herdr-app home mods (#132 import-only); installed shadows bundled by name |
-| `Ctrl+B d` (`prefix+d`) / click dir badge | Open the dir mod for the focused pane's directory (refs #576, only when settings `dir_mods` are configured; otherwise the key is unclaimed and mod hotkeys may use it). Badge shows when the focused local pane is in a configured dir/subdir, longest match wins, others in the `≡` menu; badge only, never auto-open. Bind `dir_mod` in keys.json to move it |
+| `Ctrl+B d` (`prefix+d`) / click dir/project badge | Open the dir/project mod for the focused pane's directory (refs #576/#582). Claimed only while a badge matches (or settings `dir_mods` are configured); with no badge the key is unclaimed and mod hotkeys may use it. Settings match: longest dir wins. Project match: nearest `.herdr-mods/` wins, the `"primary": true` mod badges (refs #598; else first by name), others in the `≡` menu; first open asks trust. Badge only, never auto-open. Bind `dir_mod` in keys.json to move it |
 | `Ctrl+B L` (`prefix+shift+l`) | Switch layout (#194/#195): cycles the six bundled presets + rtui-home `layouts/*.json` (`main` first, then alphabetical, wrapping; rtui-home shadows a preset of the same name), applying the root theme/colors and switching to the referenced mod docked by its manifest `place`/`size` without restart — layout presets are `place: main` and fill the main area, a layout referencing a `place: right` mod opens its right dock, and a layout with no referenced mod is look-only (the current dock is left as-is). Session-only — settings.json is never rewritten, restart/reload returns to the settings layout/mod. Load failure (broken layout JSON, missing/broken mod) keeps the old layout/mod/dock/palette and reports in the status bar. `prefix+l` stays spatial focus-right (#163); plain Ctrl+L stays with the program. Upstream parity: `layout.switch` in your keys.json (e.g. upstream's `ctrl-shift-l`) does the same, `layout.switch:<name>` / `{command:"layout.switch",args:{name:"board"}}` switches to a named layout; hr ships no chord defaults. Never reads cwd layouts or the herdr-app home (#120/#132) |
 | `Ctrl+B b` (`prefix+b`) | Hide/show the left machine/space/pane sidebar; the terminal pane takes the full width. Built in, keys.json/mod bindings still win, `hotkeys` remap/disable applies. Focus never stays on the hidden sidebar (Tab/Esc skip it) |
 | `Esc` (Mod) | Back to the sidebar; Esc never quits — in the sidebar it clears machine focus / active space; in TYPE Smart Esc: shell prompt Esc=COMMAND, vim/less/unknown Esc to program (pill shows rule; tcsh vi-mode/ssh/agent can fool detection), `prefix+Esc` always backs out |
@@ -577,16 +604,18 @@ for both, and herdr-app ignores keys it does not know.
 | `mod_sizes` (rtui extension) | Per-mod dock size in cells, e.g. `{"braille-clock": 36}`: written by `{`/`}`/drag resize, wins over that mod's manifest `size` only. Manifest `size` over 100 is read as upstream pixels (~10px per cell) |
 | `pinned_mods` (rtui extension) | Pinned mod buttons (refs #557): array of mod names/paths or `{mod, icon, ascii, label, show}`; cap 4 shown, overflow named in the `≡` menu; `--pinned-mod` adds more. See pinned mods below |
 | `dir_mods` (rtui extension) | Dir mods (refs #576): array of `{dir, mod}`, e.g. `[{"dir":"~/work/app","mod":"files"}]`. When the focused local pane's root cwd is `dir` or a subdir, one badge shows in the status bar (longest dir wins, other matches named in the `≡` menu); click or `prefix+d` opens the mod. Badge only — never auto-opens, no mod code runs until you open it. `dir` must be absolute or `~/...` (relative refused, reported in `--check`); local machine only; a missing mod badges with `!` and `--check` reports it. See dir mods below |
+| `project_mods` (rtui extension) | Project mods (refs #582), `true` (default) / `false`: discover `<project>/.herdr-mods/<name>/mod.json` + `mod.js` by walking up from the focused local pane's cwd (nearest `.herdr-mods/` wins, subdirs inherit, walk stops at `$HOME`). Badge only — no mod code runs on cd/badge/hover/`--check`; first open asks trust (mods are not sandboxed), allow remembers project dir + whole-directory content hash in the rtui home, any file change asks again, deny is remembered and quiet, revoke in the `≡` menu. A project mod with `"primary": true` in `mod.json` wins the badge over name order (refs #598). Settings `dir_mods` wins the badge; name collisions label `(project)`; symlink escapes and malformed manifests are refused with a warning badge. `false` disables discovery entirely. See project mods below |
 | `main_split` (legacy, ignored) | Pre-#195 top-strip percent. `0` matches the new no-mod default; any saved value is reported ignored in `--check` and never reinterpreted as a dock size — remove it; dock sizes live in `mod_sizes` |
 | `border_style` (rtui extension) | Pane border lines, Zellij-style: `rounded` (default, `╭─╮│╰─╯`), `plain`, `heavy`, `double`, or `none`; CLI `--border-style` wins; invalid values are reported in `--check` and fall back to `rounded`. Title sits in the top border; focused pane is accent+bold, unfocused dim. Colors: `colors.border` / `colors.border_focus` (rtui extension token; focus defaults to `accent`) |
-| `icons` (rtui extension) | Chrome status symbols: `unicode` (default, `● ○ ! ✓ × ?`, agent pane `◆` in sidebar/stack title list) or `ascii` (`* o ! + x ?`, agent pane `@`) for fonts without the shapes; CLI `--icons` wins; invalid values are reported in `--check` and fall back to `unicode`. Colors are semantic (green live/working/done, amber blocked, red error, dim idle/demo/unknown), shape always differs, never color alone, and the status word joins icon+color where there is room (sidebar rows only for working/blocked — live/idle/done/error/unknown are icon+color only there; pane title and wide status bar keep the word) |
-| `motion` (rtui extension) | One-icon motion (refs #450), `true` (default) / `false`: motion lives in the existing status cell, zero extra space — a working plain pane's icon spins (braille, `-\|/` ascii; a working agent keeps `◆`, colour carries status), a blocked (needs-you) `!`/`◆` pulses bold/dim and its machine/space fold marker + needs-you strip pulse with it (marker pulses only when something inside is blocked), idle/done/error stay still. 8 fps wake only while a working/blocked pane exists; idle-only pauses (no motion wake). `--snapshot` always draws the resting frame, so snapshots stay deterministic. `"motion": false` keeps every icon still; non-boolean values are reported in `--check` and fall back to `true` |
+| `icons` (rtui extension) | Chrome status symbols: `unicode` (default, `● ○ ! ✓ × ?`, agent pane `◆` in sidebar/stack title list) or `ascii` (`* o ! + x ?`, agent pane `@`) for fonts without the shapes; CLI `--icons` wins; invalid values are reported in `--check` and fall back to `unicode`. Plain-pane colors are semantic (green live/working/done, amber blocked, red error, dim idle/demo/unknown); an agent `◆`/`@` instead carries that agent's identity hue (see `agent_colors`), status shown by the word + vivid working / dim idle, with amber blocked and red error overriding identity. When an agent reaches into another pane (hc `reach_events`; older cores show nothing), the target row shows `◎` reading / `◉` co-working in the actor's colour — ring is your pane, centre is the agent, hollow looking in, filled inside (ascii `o`/`*`; unknown actor grey, pill `? ◎ …`). The status bar pill names who → where with +N for more reaches, toasts fire on start/op-change/end only, focus/TYPE never move, and blocked amber still wins. Attribution is self-reported caller: awareness, not security. Agents reach in one command, no socket/session discovery: `herdr-rtui reach read <pane>` (◎), `herdr-rtui reach send <pane> <text...>` sends + waits for the turn + prints the screen back (◉), `herdr-rtui reach keys <pane> enter`; stay in the read → send → read loop on the same pane address instead of attaching. Caller passes through from `$HC_TERMINAL_ID` in-pane; absent = unknown `? ◎`. Shape always differs, never color alone, and the status word joins icon+color where there is room (sidebar rows only for working/blocked — live/idle/done/error/unknown are icon+color only there; pane title and wide status bar keep the word) |
+| `motion` (rtui extension) | One-icon motion (refs #450), `true` (default) / `false`: motion lives in the existing status cell, zero extra space — a working plain pane's icon spins (braille, `-\|/` ascii; a working agent keeps `◆` in its identity colour), a blocked (needs-you) `!`/`◆` pulses bold/dim and its machine/space fold marker + needs-you strip pulse with it (marker pulses only when something inside is blocked), idle/done/error stay still. 8 fps wake only while a working/blocked pane exists; idle-only pauses (no motion wake). `--snapshot` always draws the resting frame, so snapshots stay deterministic. `"motion": false` keeps every icon still; non-boolean values are reported in `--check` and fall back to `true` |
 | `pane_graphics` (rtui extension) | Kitty graphics in the attached pane (refs #456), `true` (default) / `false`: rtui probes the outer terminal once at startup and answers the program's kitty query only when the outer terminal answers kitty itself; images are re-emitted as unicode-placeholder cells in the pane grid, so scroll/resize/split/stack clip them like text and pane switch deletes them. Attached (selected) pane only — non-selected split panes are polling and show no image, nothing replays from before attach. The outer terminal needs kitty graphics with unicode placeholders; that feature is not reliably detectable (some terminals never advertise it), so a kitty terminal without placeholders shows blank reserved rows instead of the image. Direct transmission only (`t=d`; file/shared-memory/temp-file refused with an error reply), per-image/total/count caps with eviction, image ids remapped so a pane program cannot delete or replace images it does not own, sixel/iTerm2 not yet, programs emitting their own placeholder placements (`U=1`) unsupported this slice, mouse-selection copy over an image includes placeholder characters. No kitty outer (or `"pane_graphics": false`): the query is never answered, programs fall back themselves, and the image rows stay reserved blank. Non-boolean values are reported in `--check` and fall back to `true` |
 | `mod_graphics` (rtui extension) | Mod `svg(path)` / `image(path)` as real pixels in kitty terminals (refs #465), `true` (default) / `false`: `svg` is a theme-tinted icon mask (inherits text color), `image("chart.svg")` keeps source colors, rasterized at the reserved capped cells (32x6 max, same reservation as glyph fallback ◆/▦, no layout jump) and painted as placeholder cells in dock + overlay. Assets resolve against the mod root (`..`/absolute refused, missing file named in place), external SVG references/`data:` refused, scripts never run, `<text>` renders in the system sans font (host loads system fonts once; no usable font = `<text>` renders nothing, keep a text-to-path/mod `text()` fallback for must-not-vanish labels; `<!--hr-font-text-->`/`<!--hr-font-fallback-->` marker layers let a mod ship both and the host keeps one by font availability), PNG/JPEG `image()` stays glyph for now, caps svg 2 MiB / 32 live / 16 MiB cache with glyph fallback over cap. `--check`/`--snapshot`/demo never rasterize or upload. Non-boolean reported in `--check`, falls back to `true` |
 | `paint_graphics` (rtui extension) | Canvas/`paint_path` backend (refs #513): `"auto"` (default) = kitty true pixels when the outer terminal answered the kitty probe and `mod_graphics` is on, braille otherwise; `"kitty"` = canvas pixels whenever the probe answered, even with `mod_graphics: false` (`svg`/`image` still follow `mod_graphics`, pane images still follow `pane_graphics`); `"braille"` = never kitty for canvas. Same allocated cells in both backends, no layout jump; first frame and the frame after a resize are braille while the canvas rect is recorded, then pixels at exactly that rect. Caps 80x40 cells / 8 live canvas uploads, over cap stays braille. Demo/snapshot/check never upload. Invalid values are reported in `--check` and fall back to `"auto"` |
 | `stack_default` (rtui extension) | Stack mode default at launch / in new tabs, `true` (default) / `false` (refs #427): with stack on, `prefix+c` adds a pane in the same tab and one pane shows no title row; `prefix+Shift+s` toggles per tab for the session only, restart returns to this default. Non-boolean values are reported in `--check` and fall back to `true` |
 | `which_key` / `which_key_delay_ms` (rtui extension) | After pressing the prefix and pausing (default 800 ms), a which-key menu lists the next keys from your effective bindings (remaps/disables honored); press a key to run it, Esc cancels. Fast typists never see it. `which_key: false` disables |
 | `space_color` / `space_colors` (rtui extension) | Per-machine/space identity color: `space_color: "auto"` (default) gives each machine and each machine+space a deterministic hue from a curated palette (same machine/space, same color, every session; the same space name on two machines differs); `"off"` disables both. `space_colors: {"api": "#rrggbb"}` overrides per space name, `{"build-box/api": "#rrggbb"}` per machine+space (qualified wins). Applied to space name, active tab fill, focused border, mode pill, brand — hue only, geometry never moves; state symbols keep their state colors. CLI `--space-color auto\|off` wins; invalid values fall back to `auto` with a `--check` error |
+| `agent_colors` (rtui extension) | Per-agent identity colour (refs #592): each agent pane's `◆` (ascii `@`) gets its own hue from a curated 8-colour palette (teal/blue/violet/pink/green/cyan/indigo/lime; no red/amber — reserved), deterministic per agent pane and least-used first so two live agents do not collide while a hue is free; same pane, same colour every session. Status moves off hue: the status word + vivid (live/working/done) / dim (idle/unknown) identity colour, and blocked overrides in amber pulsing `◆` (respects `"motion": false`), error in red. A known helper — an agent in an agent-made worktree (provenance marker) in a repo space with a master agent in the main worktree group — gets a dimmer variant of the master's hue (same family, lightness/saturation step in dark and light; idle adds dim on top) and consumes no palette hue; multiple helpers of one master share the dim family colour, the label tells them apart. Unknown provenance, human-made worktree, non-git space, or no master present keeps its own colour; a family is never guessed. Override per agent name: `"agent_colors": {"claude": "violet"}` (hue name or `#rrggbb`, matched case-insensitively against the detected agent program, then the pane label; an override wins even if two agents share it). Colour is never alone — `◆`/`@` shape, label and status word carry the meaning in ascii mode and light themes (light variants of each hue). Invalid entries are reported in `--check` and skipped |
 | `space_fold` (rtui extension) | Sidebar space folding: `"manual"` (default) folds only on marker click or `h`/`l` (space-name click enters the space stack, refs #556); `"accordion"` keeps only the active space expanded — switching space (`s`, click, `space.next`/`prev`/`select`) or moving selection into another space folds the rest. Fold state is session-only, never persisted; invalid values are reported in `--check` and fall back to `"manual"` (refs #311) |
 | `click_bar` (rtui extension) | Mouse-clickable chrome symbols (refs #301): `"full"` (default) shows tab `+`/`×`, merged-row/pane-header `\|`/`-`/`↗`/`×` (merged row fits all six icons at 60 cols; compact drops maximize only on split headers), mod `◆`/`×`, status only `≡`/`◀` 3-cell touch targets + CM menu (help/refresh/mod picker in the `≡` menu); `"compact"` drops maximize into the `≡` menu (also automatic under 80 columns); `"off"` removes the symbols (keyboard only, `prefix+=` menu still works). `--click-bar full\|compact\|off` mirrors it; invalid values are reported in `--check` and fall back to `"full"` |
 | `debug_overlay` (rtui extension) | `false` (default): DBG overlay starts closed, `prefix+Shift+d` / `≡` menu toggles it for the session. `true`: starts open at TUI launch (refs #470). Non-boolean values are reported in `--check` and fall back to `false`. Separate from `--debug` |
@@ -841,8 +870,10 @@ error), dim `○` idle, green `✓` done, red `×` error,
 `"icons": "ascii"` / `--icons ascii` switches to `* o ! + x ?`
 for fonts without the shapes). An agent pane instead shows
 `◆` (ascii `@`) in the sidebar/stack title icon cell,
-replacing the status symbol: colour carries status (green
-live/working, amber pulsing blocked, dim idle, red error),
+replacing the status symbol: colour is which agent (own
+identity hue per agent, see `agent_colors` below), status
+is the word + vivid working / dim idle, and amber pulsing
+blocked / red error override the identity colour,
 a working agent keeps `◆` (no spinner), custom pane names
 are kept, and pane header/status bar symbols are unchanged. The status word follows the
 symbol where it fits whole (sidebar row only for
@@ -1412,6 +1443,94 @@ Host modules:
   never matches local dirs. At 60/80/100 columns status
   segments shrink first; too narrow for the badge, the
   menu row and `prefix+d` still open it.
+  Project mods (refs #582): the mod lives in the project
+  itself, like `AGENTS.md` — no global install, no
+  settings entry:
+
+  ```text
+  ~/work/app/
+    AGENTS.md
+    .herdr-mods/
+      waveform/   mod.json + mod.js
+      trace/      mod.json + mod.js
+  ```
+
+  Discovery walks up from the focused local pane's root
+  cwd; the nearest ancestor `.herdr-mods/` wins and
+  subdirectories inherit. The walk stops at `$HOME`:
+  `~/.herdr-mods` badges only the home directory itself,
+  never every directory under it (a global mod belongs
+  installed in the rtui home). Each `<name>/` with
+  `mod.json` + `mod.js` (`main.js` also accepted, same
+  package format as installed mods) is one project mod.
+  One badge shows — deterministic, never reordering —
+  with the other project mods named as `≡` menu rows;
+  hover names the mod, project dir, and trust state.
+  Which mod badges (refs #598): a mod whose `mod.json`
+  says `"primary": true` wins regardless of name, so
+  renaming a folder is not the lever. No primary
+  anywhere: first by name, as before. More than one
+  primary: first by name among the primaries badges,
+  and `--check` names the conflict and the winner
+  instead of silently picking. Only boolean `true`
+  counts — `"primary": "yes"` (or any other type) is
+  ignored, not an error: the mod still loads, it just
+  does not claim the badge. A refused primary
+  (symlink escape, oversized tree) or a trust-denied
+  primary keeps the badge, honest `!` / dim-denied,
+  with no silent fall-through to another mod; a
+  manifest too broken to read cannot claim primary at
+  all, and `--check` says the manifest error plainly.
+  `primary` is a project-mod field: installed/bundled
+  mods ignore it. Badge only: nothing auto-opens, and **no
+  mod code runs on cd, badge, hover, or `--check`** —
+  the manifest is parsed as data only (icon/label
+  strings are length-capped and control chars stripped
+  before they reach the terminal). Discovery stats and
+  hashes on cwd/focus change only, cached, so idle CPU
+  is unchanged; a `.herdr-mods/` created while sitting
+  in the dir appears on the next cd/focus change or
+  config reload (`prefix+Shift+r`).
+  **Trust:** mods are not sandboxed (`exec` can run
+  arbitrary commands), so the first open asks
+  "Run project mod `waveform` from ~/work/app? Mods are
+  not sandboxed." (`y` allow, `n`/`Esc`/`Enter`/`q` deny —
+  deny is the safe default; the buttons are clickable
+  too). Untrusted badges carry a lock marker (`🔒`,
+  ascii `L`). Allow remembers the **project directory +
+  hash of the whole mod directory** (every file,
+  recursively — editing a helper re-prompts, not just
+  `mod.js`) in `project-mod-trust.json` in the rtui
+  home, never in the repo; unchanged code opens without
+  asking, across restarts. Deny is remembered too: the
+  badge stays but draws dim and quiet, and clicking
+  names the deny instead of re-asking. The `≡` menu has
+  a `revoke trust:` row for each remembered decision —
+  revoking forgets it, so the next open asks again
+  (revoking a running mod does not close it; it gates
+  the next open). Settings `dir_mods` wins the badge
+  over project mods in the same directory
+  (user-declared beats repo-declared); project mods are
+  still named in the menu and open from there.
+  `"project_mods": false` in settings disables discovery
+  entirely (no badge, `prefix+d` unclaimed when no
+  `dir_mods` are configured). `prefix+d` is claimed
+  only while a dir/project badge matches the focused
+  pane (or `dir_mods` are configured, as before); with
+  no badge it stays free for mod hotkeys — bind
+  `dir_mod` in keys.json to move it, a user binding
+  always wins. Honest limits v1: local machine only (a
+  remote pane whose cwd happens to match a local path
+  never badges); a name collision with a
+  bundled/installed/pinned mod is labelled `(project)`
+  everywhere and never shadows it; a symlink escaping
+  the project directory, a malformed manifest, a
+  missing entry, or an oversized mod tree (over 256
+  files / 4 MiB / 8 levels) is refused with a `!`
+  warning badge and the reason in hover/menu/`--check`
+  — never a crash, never code run. `--check` run inside
+  a project lists its project mods, trust state, and
+  which one is primary (naming any primary conflict).
   Data is the host's current hc snapshot,
   refreshed on load, hot reload, selection/focus change, output
   polls, live events, and manual refresh. `terminals()` entries:

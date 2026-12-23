@@ -135,6 +135,11 @@ USAGE:
   herdr-rtui --list-mods            list bundled + installed mods, exit
   herdr-rtui --run-mod <path> -- <args>
                                     headless QuickJS CLI entry, exit
+  herdr-rtui reach read <pane>      read another pane (◎), exit
+  herdr-rtui reach send <pane> <text...>
+                                    send + wait turn + read back (◉)
+  herdr-rtui reach keys <pane> <key...>
+                                    press keys + read back
 
 RUN:
   --mod <path|name> mod.js to render, or a bundled/installed mod
@@ -212,7 +217,24 @@ MODS:
                     bindable dir_mod). cd out removes the
                     badge, never closes an open dock; a
                     missing mod badges with ! and --check
-                    reports it (refs #576)
+                    reports it (refs #576). Project mods
+                    (refs #582): <project>/.herdr-mods/<name>/
+                    mod.json+mod.js badges when the focused
+                    local pane cd's into the project/subdir
+                    (nearest .herdr-mods/ wins, walk stops at
+                    $HOME; "primary": true in mod.json
+                    chooses the badge, else first by name,
+                    refs #598) — badge only, no code runs
+                    on cd/badge/hover/--check; first
+                    click or prefix+d asks trust (mods
+                    are not
+                    sandboxed), allow remembers project dir +
+                    content hash in the rtui home, any file
+                    change asks again, deny is remembered and
+                    quiet, revoke in the ≡ menu; settings
+                    dir_mods wins the badge, name collisions
+                    label (project), symlink escapes refused,
+                    "project_mods": false disables discovery
   --list-mods       list bundled mods (next to the binary)
                     + installed mods (rtui home; app home
                     import-only), grouped, with entry, exit
@@ -358,8 +380,10 @@ None or re-selecting it closes it. With pinned mods
 (--pinned-mod / settings "pinned_mods") prefix+m toggles
 the first pinned dock instead and the picker lives in the
 ≡ menu; pinned buttons sit left of ≡ with icon+badge. Dir mods
-(settings "dir_mods") badge the focused pane's directory, click
-or prefix+d opens. Mod hot-reloads on save.
+(settings "dir_mods") and project mods (.herdr-mods/ in the
+project, trust prompt before first run) badge the focused
+pane's directory, click or prefix+d opens. Mod hot-reloads
+on save.
 
 EXAMPLES:
   herdr-rtui --demo
@@ -694,6 +718,9 @@ impl Args {
             icon: v.get("icon").and_then(|x| x.as_str()).map(str::to_string),
             ascii: v.get("ascii").and_then(|x| x.as_str()).map(str::to_string),
             label: v.get("label").and_then(|x| x.as_str()).map(str::to_string),
+            // Explicit overlay mod, not a project mod:
+            // "primary" (#598) does not apply here.
+            primary: false,
             overlay: Some(overlay),
             manifest_error: None,
         })
@@ -782,7 +809,17 @@ fn parse_args() -> Result<Option<Args>, String> {
         overrides: config::Overrides::default(),
         cfg: config::Config::default(),
     };
-    let mut it = std::env::args().skip(1);
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str) == Some("reach") {
+        match hc::reach_verb(&raw[1..]) {
+            Ok(text) => {
+                print_text(&text);
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let mut it = raw.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -3102,6 +3139,7 @@ fn draw_picker(
                 match source {
                     config::ModSourceKind::Bundled => "Bundled",
                     config::ModSourceKind::Installed => "Installed",
+                    config::ModSourceKind::Project => "Project",
                 },
                 accent.add_modifier(Modifier::BOLD),
             ))),
@@ -3269,6 +3307,18 @@ enum ChromeKind {
     /// shows only for the longest match of the focused
     /// pane's dir; other matches are menu rows.
     DirMod(usize),
+    /// Project mod badge / menu row (refs #582): index
+    /// into the cached discovery for the focused pane;
+    /// click opens it through the trust gate. The badge
+    /// shows only for the first by name; others are menu
+    /// rows. `usize::MAX` = discovery-level refusal.
+    ProjectMod(usize),
+    /// Menu-only: forget a project mod's trust decision
+    /// (refs #582 revoke / re-ask path).
+    ProjectRevoke(usize),
+    /// Trust prompt buttons (refs #582).
+    TrustAllow,
+    TrustDeny,
     ReportIssue,
     /// Menu-only: DBG overlay toggle (refs #470).
     DebugOverlay,
@@ -3603,10 +3653,120 @@ struct App {
     /// stack (refs #556); a second click on the same
     /// space within the window starts the rename.
     last_space_click: Option<(SpaceId, std::time::Instant)>,
+    /// Project-mod discovery cache (refs #582): keyed by
+    /// focused pane cwd, so stat/hash runs on cwd/focus
+    /// change only, never per frame (idle CPU, #564).
+    /// Interior mutability: draw paths take `&App`.
+    project_cache:
+        std::cell::RefCell<Option<(String, config::ProjectDiscovery)>>,
+    /// Trust prompt (refs #582): the project mod awaiting
+    /// an allow/deny decision. Modal; no code has run.
+    trust_prompt: Option<config::ProjectMod>,
     /// DBG overlay (refs #470), session-only.
     debug: DebugState,
     /// Sharing host/guest UI (refs #472), session-only.
     sharing: sharing::State,
+    /// Live reach leases (refs #592 slice 2): who is
+    /// reading/co-working in which pane, from hc reach
+    /// events. Empty on old cores (no reach UI).
+    reaches: Vec<ReachState>,
+}
+
+/// One live reach lease as rtui shows it (refs #592).
+#[derive(Debug, Clone, PartialEq)]
+struct ReachState {
+    actor: Option<String>,
+    target: String,
+    write: bool,
+}
+
+/// Apply one reach event; returns toast text on
+/// start/upgrade/end, None when nothing visibly changed.
+fn apply_reach(
+    reaches: &mut Vec<ReachState>,
+    actor: Option<String>,
+    target: String,
+    write: bool,
+    start: bool,
+    snap: &hc::Snapshot,
+    cfg: &config::Config,
+) -> Option<String> {
+    let pos = reaches
+        .iter()
+        .position(|r| r.actor == actor && r.target == target);
+    if !start {
+        let old = pos.map(|i| reaches.remove(i))?;
+        return Some(reach_text(&old, snap, cfg, true));
+    }
+    match pos {
+        Some(i) if reaches[i].write == write => None,
+        Some(i) => {
+            reaches[i].write = write;
+            Some(reach_text(&reaches[i].clone(), snap, cfg, false))
+        }
+        None => {
+            let r = ReachState { actor, target, write };
+            let text = reach_text(&r, snap, cfg, false);
+            reaches.push(r);
+            Some(text)
+        }
+    }
+}
+
+/// `◆claude ◎ bash · reading` / `◆claude ◉ bash ·
+/// co-working` / `? ◎ bash · reading` (unknown actor).
+fn reach_text(
+    r: &ReachState,
+    snap: &hc::Snapshot,
+    cfg: &config::Config,
+    ended: bool,
+) -> String {
+    let name = |addr: &str| {
+        snap.terminals
+            .iter()
+            .find(|t| t.address == addr)
+            .map(|t| ask_agent_label(t))
+            .unwrap_or_else(|| addr.to_string())
+    };
+    let who = match &r.actor {
+        Some(a) => format!("{}{}", agent_marker(cfg.icons), name(a)),
+        None => "?".to_string(),
+    };
+    let glyph = reach_glyph(r.write, cfg.icons);
+    let verb = if ended {
+        "done"
+    } else if r.write {
+        "co-working"
+    } else {
+        "reading"
+    };
+    format!("{who} {glyph} {} \u{00b7} {verb}", name(&r.target))
+}
+
+/// B1 reach glyph (refs #592): ring = human's pane,
+/// centre = agent; hollow = looking in (reading),
+/// filled = inside co-working (writing). Ascii o/*.
+fn reach_glyph(write: bool, icons: config::IconSet) -> &'static str {
+    match (icons, write) {
+        (config::IconSet::Ascii, false) => "o",
+        (config::IconSet::Ascii, true) => "*",
+        (_, false) => "\u{25ce}",
+        (_, true) => "\u{25c9}",
+    }
+}
+
+/// Pill text for live reaches: latest first, +N more.
+fn reach_pill(
+    reaches: &[ReachState],
+    snap: &hc::Snapshot,
+    cfg: &config::Config,
+) -> Option<String> {
+    let latest = reaches.last()?;
+    let mut text = reach_text(latest, snap, cfg, false);
+    if reaches.len() > 1 {
+        text += &format!(" +{}", reaches.len() - 1);
+    }
+    Some(text)
 }
 
 impl Default for App {
@@ -3680,8 +3840,11 @@ impl Default for App {
             name_picker: None,
             pane_picker: None,
             last_space_click: None,
+            project_cache: std::cell::RefCell::new(None),
+            trust_prompt: None,
             debug: DebugState::default(),
             sharing: sharing::State::default(),
+            reaches: Vec::new(),
         }
     }
 }
@@ -8113,6 +8276,7 @@ fn list_mods_cmd(args: &Args) -> Result<(), String> {
             match source {
                 config::ModSourceKind::Bundled => "bundled",
                 config::ModSourceKind::Installed => "installed",
+                config::ModSourceKind::Project => "project",
             },
             group.len()
         ));
@@ -8378,6 +8542,12 @@ fn check(args: &Args) -> Result<(), String> {
     let mut out = String::new();
     let _ = writeln!(out, "herdr-rtui {VERSION} --check");
     out.push_str(&args.cfg.report_text());
+    // Project mods (refs #582): discovery from the
+    // directory --check runs in, trust state named, no
+    // project code runs here.
+    if let Ok(cwd) = std::env::current_dir() {
+        out.push_str(&args.cfg.project_mods_report(&cwd));
+    }
     let (hotkeys, notes) = args.cfg.resolve_mod_hotkeys(&watcher.hotkeys);
     out.push_str(&args.cfg.effective_key_table(&hotkeys, &notes));
     let _ = writeln!(out, "hc: {}", snap.source);
@@ -11035,8 +11205,10 @@ fn status_kind(status: Option<&str>) -> Option<StatusKind> {
 
 /// Agent pane marker (refs #551, design C): `◆`
 /// replaces the status symbol in the sidebar / stack
-/// title icon cell (ascii `@`); colour carries status.
-/// Pane header / status bar keep their symbols.
+/// title icon cell (ascii `@`); colour is the agent's
+/// identity hue (refs #592), status is word + vivid/dim,
+/// blocked/error override in amber/red. Pane header /
+/// status bar keep their symbols.
 fn agent_marker(icons: config::IconSet) -> &'static str {
     match icons {
         config::IconSet::Unicode => "\u{25c6}",
@@ -11205,23 +11377,231 @@ fn status_span(kind: StatusKind, cfg: &config::Config) -> Span<'static> {
     Span::styled(motion_symbol(kind, cfg, phase), style)
 }
 
-/// Sidebar / stack-title icon cell (refs #551): an
-/// agent pane shows `◆` (ascii `@`) replacing the
-/// status symbol — colour carries status (green
-/// live/working, amber pulsing blocked, dim
-/// idle/unknown, red error), and a working agent keeps
-/// `◆`, the spinner never replaces it. Plain shells
-/// keep their symbols + spinner. None = no icon cell
-/// (plain pane, no reported status).
+/// Curated per-agent identity hues (refs #592 slice 1):
+/// (name, dark, light). Eight hues, no red/amber —
+/// reserved for error/blocked, which override identity.
+/// Names are the `agent_colors` config vocabulary
+/// (`config::AGENT_COLOR_NAMES`, same order).
+const AGENT_HUES: [(&str, &str, &str); 8] = [
+    ("teal", "#2dd4bf", "#0f766e"),
+    ("blue", "#60a5fa", "#2563eb"),
+    ("violet", "#a78bfa", "#7c3aed"),
+    ("pink", "#f472b6", "#db2777"),
+    ("green", "#4ade80", "#15803d"),
+    ("cyan", "#22d3ee", "#0891b2"),
+    ("indigo", "#818cf8", "#4f46e5"),
+    ("lime", "#a3e635", "#4d7c0f"),
+];
+
+fn agent_hue_hex(index: usize, cfg: &config::Config) -> &'static str {
+    let (_, dark, light) = AGENT_HUES[index % AGENT_HUES.len()];
+    if palette_is_light(cfg) { light } else { dark }
+}
+
+/// Config override for one agent (refs #592):
+/// `agent_colors` matches the detected agent program
+/// first, then the display label, case-insensitive.
+/// Returns (hex, palette index when a named hue, so the
+/// assignment can count it as used). A `#rrggbb`
+/// override wins as-is, even red/amber — user's call.
+fn agent_override(
+    t: &hc::Entry,
+    cfg: &config::Config,
+) -> Option<(String, Option<usize>)> {
+    let keys = [
+        t.agent_name.as_deref().map(str::to_lowercase),
+        Some(ask_agent_label(t).to_lowercase()),
+    ];
+    let value = keys.into_iter().flatten()
+        .find_map(|k| cfg.agent_colors.get(&k))?;
+    if let Some(index) = AGENT_HUES.iter().position(|(n, _, _)| n == value) {
+        Some((agent_hue_hex(index, cfg).to_string(), Some(index)))
+    } else {
+        Some((value.clone(), None))
+    }
+}
+
+/// Dimmer family variant of a master hue (refs #592,
+/// helper decision): same hue, clear lightness +
+/// saturation step — darker/desaturated on dark themes,
+/// lighter/desaturated on light themes, so a helper
+/// reads as the master's team at lower rank in both.
+/// Idle adds the DIM modifier on top (agent_identity_style),
+/// staying distinct from an idle master (full hue + DIM)
+/// and from blocked amber.
+fn agent_family_hex(master_hex: &str, cfg: &config::Config) -> String {
+    let v = u32::from_str_radix(master_hex.trim_start_matches('#'), 16)
+        .unwrap_or(0);
+    let (r, g, b) = (
+        (v >> 16 & 255) as f32,
+        (v >> 8 & 255) as f32,
+        (v & 255) as f32,
+    );
+    let grey = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    // Desaturate 30% toward grey, then step lightness:
+    // x0.58 on dark, +45% toward white on light.
+    let mix = |c: f32| {
+        let c = c + (grey - c) * 0.30;
+        if palette_is_light(cfg) {
+            c + (255.0 - c) * 0.45
+        } else {
+            c * 0.58
+        }
+    };
+    format!(
+        "#{:02x}{:02x}{:02x}",
+        mix(r).round() as u32,
+        mix(g).round() as u32,
+        mix(b).round() as u32
+    )
+}
+
+/// Git facts the colour assignment needs per pane:
+/// (repo common dir, main worktree?, agent-made?).
+type AgentGitFacts = (String, bool, bool);
+
+/// Per-agent identity colours for a snapshot (refs
+/// #592): address -> hex, agent panes only. Deterministic:
+/// agents are assigned in address order, each preferring
+/// the hash hue of `agent@address` (same pane, same
+/// colour every session while the terminal lives), but
+/// least-used hue wins so two live agents do not collide
+/// while a free hue exists. Config overrides are placed
+/// first and count as used; two agents overridden to the
+/// same hue share it (the override wins).
+///
+/// Helpers (maintainer decision): an agent in an
+/// agent-made worktree (provenance marker, refs #553)
+/// whose repo space has a master agent in the main
+/// worktree group gets a dimmer variant of the master's
+/// hue and consumes no palette hue; multiple helpers of
+/// one master share that dim family colour (label tells
+/// them apart). Unknown provenance, human-made worktree,
+/// non-git space, or no master present: own colour as
+/// normal — a family is never guessed, and a helper
+/// never becomes master. A config override for the
+/// helper still wins over the family colour.
+fn agent_colors_with(
+    snap: &hc::Snapshot,
+    cfg: &config::Config,
+    git_of: impl Fn(&hc::Entry) -> Option<AgentGitFacts>,
+) -> std::collections::BTreeMap<String, String> {
+    let mut agents: Vec<&hc::Entry> = snap.terminals.iter()
+        .filter(|t| ask_is_agent(t)).collect();
+    agents.sort_by(|a, b| a.address.cmp(&b.address));
+    // Known helper -> its master (first main-group agent
+    // in address order in the same repo; selection never
+    // recolours anyone).
+    let mut helper_of: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for t in &agents {
+        let Some((common, _, agent_made)) = git_of(t) else { continue };
+        if !agent_made {
+            continue;
+        }
+        if let Some(master) = agents.iter().find(|m| {
+            m.address != t.address
+                && git_of(m).is_some_and(|(c, main, _)| main && c == common)
+        }) {
+            helper_of.insert(t.address.clone(), master.address.clone());
+        }
+    }
+    let mut counts = [0usize; 8];
+    let mut out = std::collections::BTreeMap::new();
+    for t in &agents {
+        if let Some((hex, index)) = agent_override(t, cfg) {
+            if let Some(index) = index {
+                counts[index] += 1;
+            }
+            out.insert(t.address.clone(), hex);
+        }
+    }
+    for t in &agents {
+        if out.contains_key(&t.address) || helper_of.contains_key(&t.address) {
+            continue;
+        }
+        let who = t.agent_name.clone()
+            .unwrap_or_else(|| ask_agent_label(t)).to_lowercase();
+        let preferred = space_hue_index(&format!("agent:{who}@{}", t.address));
+        let index = (0..AGENT_HUES.len())
+            .min_by_key(|&i| {
+                (counts[i], (i + AGENT_HUES.len() - preferred) % AGENT_HUES.len())
+            })
+            .unwrap_or(preferred);
+        counts[index] += 1;
+        out.insert(t.address.clone(), agent_hue_hex(index, cfg).to_string());
+    }
+    for t in &agents {
+        if out.contains_key(&t.address) {
+            continue;
+        }
+        if let Some(master_hex) =
+            helper_of.get(&t.address).and_then(|m| out.get(m)).cloned()
+        {
+            out.insert(t.address.clone(), agent_family_hex(&master_hex, cfg));
+        }
+    }
+    out
+}
+
+fn agent_colors(
+    snap: &hc::Snapshot,
+    cfg: &config::Config,
+) -> std::collections::BTreeMap<String, String> {
+    agent_colors_with(snap, cfg, |t| {
+        terminal_git(snap, t)
+            .map(|git| (git.common_dir, git.main_worktree, git.agent_made))
+    })
+}
+
+/// Identity hex for one terminal, None for plain panes.
+/// Recomputes the snapshot assignment (few agents, cheap)
+/// so every surface agrees on the same colour.
+fn agent_color_hex(
+    snap: &hc::Snapshot,
+    t: &hc::Entry,
+    cfg: &config::Config,
+) -> Option<String> {
+    agent_colors(snap, cfg).remove(&t.address)
+}
+
+/// Agent icon/word style (refs #592): identity hue,
+/// vivid (bold) while live/working/done, dim identity
+/// while idle/unknown/demo/no status. Blocked overrides
+/// in amber and error in red — needs-you and failure
+/// win over identity. Colour is never alone: `◆`/`@`
+/// shape, label and status word carry the meaning.
+fn agent_identity_style(
+    kind: StatusKind,
+    hex: &str,
+    cfg: &config::Config,
+) -> Style {
+    match kind {
+        StatusKind::Blocked | StatusKind::Error => status_style(kind, cfg),
+        StatusKind::Live | StatusKind::Working | StatusKind::Done => {
+            Style::default().fg(color(hex)).add_modifier(Modifier::BOLD)
+        }
+        StatusKind::Idle | StatusKind::Demo | StatusKind::Unknown => {
+            Style::default().fg(color(hex)).add_modifier(Modifier::DIM)
+        }
+    }
+}
+
+/// Sidebar / stack-title icon cell (refs #551, #592): an
+/// agent pane (`agent_hex` = its identity colour) shows
+/// `◆` (ascii `@`) replacing the status symbol, and a
+/// working agent keeps `◆`, the spinner never replaces
+/// it. Plain shells keep their symbols + spinner. None
+/// = no icon cell (plain pane, no reported status).
 fn pane_icon_span(
     kind: Option<StatusKind>,
-    agent: bool,
+    agent_hex: Option<&str>,
     cfg: &config::Config,
 ) -> Option<Span<'static>> {
-    if agent {
+    if let Some(hex) = agent_hex {
         let kind = kind.unwrap_or(StatusKind::Idle);
         let style = pulse_style(
-            status_style(kind, cfg),
+            agent_identity_style(kind, hex, cfg),
             cfg,
             kind == StatusKind::Blocked,
         );
@@ -11546,8 +11926,8 @@ fn badge_layout(
     // Left of the dir badge / pinned block when present,
     // else one gap left of the icon cluster / CM slot
     // (refs #355, #576).
-    let right = dir_badge_layout(cfg, app, snap, layout, width)
-        .map(|(x, _, _)| x)
+    let right = door_layout(cfg, app, snap, layout, width)
+        .map(|(x, _, _, _)| x)
         .or_else(|| pinned_layout(cfg, app, width).first().map(|b| b.x))
         .unwrap_or_else(|| (width as usize).saturating_sub(3 + icons));
     let x = right.checked_sub( cells + 1)?;
@@ -11925,25 +12305,177 @@ fn dir_badge_text(cfg: &config::Config, entry: &config::DirMod) -> String {
     format!("{glyph}{suffix}")
 }
 
-/// Dir badge geometry (refs #576): `(x, cells, text)`,
-/// one gap left of the pinned block / menu cluster, so
-/// essential chrome never moves and status segments
-/// shrink first (the reserve accounts for it). `None`
-/// when there is no winner or the bar is too narrow to
-/// keep the mode pill readable — the menu row and
-/// `prefix+d` still open it then, named honestly.
-fn dir_badge_layout(
+/// Project mods for the focused pane (refs #582),
+/// cached by cwd: discovery (stat + manifest parse +
+/// content hash) runs on cwd/focus change only, never
+/// per frame and never runs mod code. Focused local
+/// pane only, same rule as dir mods — a remote cwd is a
+/// remote path and must not badge a local project.
+fn project_mods_here(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+) -> config::ProjectDiscovery {
+    let cwd = if !cfg.project_mods || app.pin_unavailable(snap).is_some() {
+        None
+    } else {
+        snap.terminals.get(app.selected).and_then(|t| {
+            if terminal_machine_id(snap, t) != "local" {
+                None
+            } else {
+                terminal_dir(t).map(str::to_string)
+            }
+        })
+    };
+    let Some(cwd) = cwd else {
+        return config::ProjectDiscovery::default();
+    };
+    if let Some((key, found)) = app.project_cache.borrow().as_ref() {
+        if *key == cwd {
+            return found.clone();
+        }
+    }
+    let found = cfg.project_mods_for(&cwd);
+    *app.project_cache.borrow_mut() = Some((cwd, found.clone()));
+    found
+}
+
+/// Force re-discovery for the focused pane (refs #582):
+/// opening a project mod always re-stats + re-hashes, so
+/// a code change while sitting in the dir re-prompts
+/// instead of trusting the badge-time cache.
+fn project_mods_refresh(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+) -> config::ProjectDiscovery {
+    *app.project_cache.borrow_mut() = None;
+    project_mods_here(cfg, app, snap)
+}
+
+/// The one badge door for the focused pane (refs #576 +
+/// #582): a settings `dir_mods` match wins over project
+/// mods (user-declared beats repo-declared; project mods
+/// stay named in the ≡ menu). With no settings match,
+/// mods[0] badges — discovery orders primaries first
+/// (refs #598), then by name — unless it is already the
+/// shown dock. A refused/denied primary is still
+/// mods[0]: honest badge, no fall-through. A
+/// discovery-level refusal badges as a warning door so
+/// it is never silent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BadgeDoor {
+    Dir(usize),
+    Project(usize),
+    ProjectError,
+}
+
+impl BadgeDoor {
+    fn kind(self) -> ChromeKind {
+        match self {
+            BadgeDoor::Dir(idx) => ChromeKind::DirMod(idx),
+            BadgeDoor::Project(idx) => ChromeKind::ProjectMod(idx),
+            BadgeDoor::ProjectError => ChromeKind::ProjectMod(usize::MAX),
+        }
+    }
+}
+
+fn badge_door(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+) -> Option<BadgeDoor> {
+    if !dir_mod_matches(cfg, app, snap).is_empty() {
+        return dir_badge_winner(cfg, app, snap, layout).map(BadgeDoor::Dir);
+    }
+    let found = project_mods_here(cfg, app, snap);
+    if let Some(first) = found.mods.first() {
+        if layout.mod_shown()
+            && layout.mod_name.as_deref() == Some(first.identity().as_str())
+        {
+            return None;
+        }
+        return Some(BadgeDoor::Project(0));
+    }
+    if found.error.is_some() {
+        return Some(BadgeDoor::ProjectError);
+    }
+    None
+}
+
+/// Project badge text (refs #582): manifest glyph +
+/// lock marker while untrusted (`🔒` / ascii `L`),
+/// `!` on refusal, plain once trusted. Denied keeps
+/// the lock but draws dim (quiet). Glyph shortens
+/// before the marker ever drops.
+fn project_badge_text(
+    cfg: &config::Config,
+    entry: &config::ProjectMod,
+) -> String {
+    let suffix = if entry.error.is_some() {
+        "!"
+    } else if entry.trust == config::ProjectTrust::Allowed {
+        ""
+    } else if cfg.icons == config::IconSet::Ascii {
+        "L"
+    } else {
+        "\u{1f512}"
+    };
+    let mut glyph = entry.glyph(cfg.icons);
+    while display_width(&glyph) + display_width(suffix) > 8
+        && glyph.chars().count() > 1
+    {
+        glyph.pop();
+    }
+    format!("{glyph}{suffix}")
+}
+
+fn door_text(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    door: BadgeDoor,
+) -> String {
+    match door {
+        BadgeDoor::Dir(idx) => dir_badge_text(cfg, &cfg.dir_mods[idx]),
+        BadgeDoor::Project(idx) => {
+            let found = project_mods_here(cfg, app, snap);
+            found
+                .mods
+                .get(idx)
+                .map(|m| project_badge_text(cfg, m))
+                .unwrap_or_default()
+        }
+        BadgeDoor::ProjectError => {
+            if cfg.icons == config::IconSet::Ascii {
+                "M!".into()
+            } else {
+                "\u{25c6}!".into()
+            }
+        }
+    }
+}
+
+/// Badge door geometry (refs #576/#582): `(x, cells,
+/// text, door)`, one gap left of the pinned block /
+/// menu cluster, so essential chrome never moves and
+/// status segments shrink first (the reserve accounts
+/// for it). `None` when there is no door or the bar is
+/// too narrow to keep the mode pill readable — the
+/// menu row and `prefix+d` still open it then.
+fn door_layout(
     cfg: &config::Config,
     app: &App,
     snap: &hc::Snapshot,
     layout: &LayoutState,
     width: u16,
-) -> Option<(usize, usize, String)> {
+) -> Option<(usize, usize, String, BadgeDoor)> {
     if !cfg.show_status_bar || width < 24 {
         return None;
     }
-    let winner = dir_badge_winner(cfg, app, snap, layout)?;
-    let text = dir_badge_text(cfg, &cfg.dir_mods[winner]);
+    let door = badge_door(cfg, app, snap, layout)?;
+    let text = door_text(cfg, app, snap, door);
     let cells = display_width(&text);
     let icons = status_icon_span(cfg, width);
     let right = pinned_layout(cfg, app, width)
@@ -11954,7 +12486,22 @@ fn dir_badge_layout(
     if x < 12 {
         return None;
     }
-    Some((x, cells, text))
+    Some((x, cells, text, door))
+}
+
+/// Settings dir badge geometry only (refs #576 tests).
+#[cfg(test)]
+fn dir_badge_layout(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+    layout: &LayoutState,
+    width: u16,
+) -> Option<(usize, usize, String)> {
+    match door_layout(cfg, app, snap, layout, width) {
+        Some((x, cells, text, BadgeDoor::Dir(_))) => Some((x, cells, text)),
+        _ => None,
+    }
 }
 
 /// Dir hover/menu hint (refs #576): names the mod, the
@@ -11973,6 +12520,47 @@ fn dir_hint(cfg: &config::Config, idx: usize) -> String {
             entry.dir,
             prefix_short_label(&cfg.prefix)
         )
+    }
+}
+
+/// Whether `prefix+d` is claimed by core right now
+/// (refs #576/#582): dir_mods configured (as before), or
+/// a project badge door matches the focused pane. With
+/// no door the chord stays free for mod hotkeys.
+fn dir_door_claimed(
+    cfg: &config::Config,
+    app: &App,
+    snap: &hc::Snapshot,
+) -> bool {
+    if !cfg.dir_mods.is_empty() {
+        return true;
+    }
+    let found = project_mods_here(cfg, app, snap);
+    !found.mods.is_empty() || found.error.is_some()
+}
+
+/// Project hover/menu hint (refs #582): names the
+/// project dir + trust state + keyboard route. A
+/// refused/denied mod says so instead of promising
+/// an open.
+fn project_hint(cfg: &config::Config, entry: &config::ProjectMod) -> String {
+    let project = entry.project_dir.display();
+    if let Some(error) = &entry.error {
+        format!("project {project} \u{b7} {error}")
+    } else {
+        match entry.trust {
+            config::ProjectTrust::Allowed => format!(
+                "project {project} \u{b7} trusted \u{b7} click or {} d opens",
+                prefix_short_label(&cfg.prefix)
+            ),
+            config::ProjectTrust::Denied => format!(
+                "project {project} \u{b7} denied \u{b7} revoke trust in menu to re-ask"
+            ),
+            config::ProjectTrust::Untrusted => format!(
+                "project {project} \u{b7} untrusted \u{b7} click or {} d asks first",
+                prefix_short_label(&cfg.prefix)
+            ),
+        }
     }
 }
 
@@ -12133,17 +12721,29 @@ fn terminal_row_text(t: &hc::Entry, budget: usize) -> String {
 /// Sidebar row with a colored status symbol: prefix + symbol
 /// + ellipsized rest, total never over `width` cells, so a
 /// long label can hide neither the symbol nor the border.
-/// Agent panes show `◆` in the symbol cell (refs #551).
+/// Agent panes show `◆` in the symbol cell (refs #551),
+/// in their identity colour (refs #592).
 fn sidebar_status_line(
     prefix: &str,
     kind: Option<StatusKind>,
-    agent: bool,
+    agent_hex: Option<&str>,
+    reach: Option<(bool, &str)>,
     rest: &str,
     width: usize,
     style: Style,
     cfg: &config::Config,
 ) -> Line<'static> {
-    let Some(mut sym) = pane_icon_span(kind, agent, cfg) else {
+    // Reach (refs #592): target row shows ◎/◉ in the
+    // actor's colour; blocked amber still wins.
+    let reach_sym = reach
+        .filter(|_| kind != Some(StatusKind::Blocked))
+        .map(|(write, hex)| {
+            Span::styled(
+                reach_glyph(write, cfg.icons),
+                Style::default().fg(color(hex)).add_modifier(Modifier::BOLD),
+            )
+        });
+    let Some(mut sym) = reach_sym.or_else(|| pane_icon_span(kind, agent_hex, cfg)) else {
         let text = ellipsize(&format!("{prefix}{rest}"), width);
         // Selected row: highlight fills the full inner width
         // (no > marker; fill + bold is the cue).
@@ -12171,10 +12771,15 @@ fn sidebar_status_line(
         Span::styled(format!(" {}", ellipsize(rest, budget)), style),
     ];
     if show_word {
-        let mut w = Span::styled(
-            format!(" {word}"),
-            status_style(kind.unwrap_or(StatusKind::Idle), cfg),
-        );
+        // Status word follows the icon: identity hue for
+        // agents (amber/red still override), status
+        // colour for plain panes (refs #592).
+        let kind = kind.unwrap_or(StatusKind::Idle);
+        let word_style = match agent_hex {
+            Some(hex) => agent_identity_style(kind, hex, cfg),
+            None => status_style(kind, cfg),
+        };
+        let mut w = Span::styled(format!(" {word}"), word_style);
         if let Some(bg) = style.bg {
             w.style = w.style.bg(bg);
         }
@@ -14191,6 +14796,7 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         ChromeKind::RemoveTabOnly => if ascii { "x" } else { "\u{00d7}" },
         ChromeKind::CloseTab(_)
         | ChromeKind::ClosePane(_)
+        | ChromeKind::ProjectRevoke(_)
         | ChromeKind::CloseMod => {
             if ascii { "x" } else { "\u{00d7}" }
         }
@@ -14227,6 +14833,9 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         | ChromeKind::PinnedMod(_)
         | ChromeKind::PinnedOverflow
         | ChromeKind::DirMod(_)
+        | ChromeKind::ProjectMod(_)
+        | ChromeKind::TrustAllow
+        | ChromeKind::TrustDeny
         | ChromeKind::ReportIssue
         | ChromeKind::ModeType
         | ChromeKind::ModeCommand
@@ -14273,6 +14882,36 @@ fn chrome_targets(
     snap: &hc::Snapshot,
     layout: &LayoutState,
 ) -> Vec<ChromeTarget> {
+    // Trust prompt is modal (refs #582): only its two
+    // buttons are clickable, in every click_bar mode.
+    if app.trust_prompt.is_some() {
+        let rect = trust_prompt_rect(frame);
+        if rect.width < 30 || rect.height < 7 {
+            return Vec::new();
+        }
+        return vec![
+            ChromeTarget {
+                kind: ChromeKind::TrustAllow,
+                x: rect.x + 2,
+                y: rect.y + 5,
+                w: 22,
+                glyph: "[y] Allow and remember".into(),
+                label: "allow project mod".into(),
+                hint: "y".into(),
+                enabled: true,
+            },
+            ChromeTarget {
+                kind: ChromeKind::TrustDeny,
+                x: rect.x + 27,
+                y: rect.y + 5,
+                w: 12,
+                glyph: "[n/Esc] Deny".into(),
+                label: "deny project mod".into(),
+                hint: "n / Esc".into(),
+                enabled: true,
+            },
+        ];
+    }
     if cfg.click_bar == config::ClickBar::Off || frame.width < 40 || frame.height < 5 {
         return Vec::new();
     }
@@ -14666,27 +15305,47 @@ fn chrome_targets(
                 enabled: true,
             });
         }
-        // Dir mod badge (refs #576): one badge for the
-        // longest dir match of the focused pane, left of
-        // the pinned block; hover names mod + dir + key,
-        // click opens. click_bar=off returns no targets
-        // above (badge still renders, prefix+d and the
-        // menu row still open it).
-        if let (Some(winner), Some((x, cells, text))) = (
-            dir_badge_winner(cfg, app, snap, layout),
-            dir_badge_layout(cfg, app, snap, layout, geo.status_bar.width),
-        ) {
+        // Dir/project badge door (refs #576/#582): one
+        // badge for the focused pane, left of the pinned
+        // block; hover names mod + dir + trust + key,
+        // click opens (project mods through the trust
+        // gate). click_bar=off returns no targets above
+        // (badge still renders, prefix+d and the menu
+        // row still open it).
+        if let Some((x, cells, text, door)) =
+            door_layout(cfg, app, snap, layout, geo.status_bar.width)
+        {
+            let (label, hint) = match door {
+                BadgeDoor::Dir(idx) => (
+                    format!("{} dir mod", cfg.dir_mods[idx].display_label()),
+                    dir_hint(cfg, idx),
+                ),
+                BadgeDoor::Project(idx) => {
+                    let found = project_mods_here(cfg, app, snap);
+                    match found.mods.get(idx) {
+                        Some(m) => (
+                            format!("{} project mod", m.display_label()),
+                            project_hint(cfg, m),
+                        ),
+                        None => ("project mod".into(), String::new()),
+                    }
+                }
+                BadgeDoor::ProjectError => {
+                    let found = project_mods_here(cfg, app, snap);
+                    (
+                        "project mods refused".into(),
+                        found.error.clone().unwrap_or_default(),
+                    )
+                }
+            };
             out.push(ChromeTarget {
-                kind: ChromeKind::DirMod(winner),
+                kind: door.kind(),
                 x: geo.status_bar.x + x as u16,
                 y: geo.status_bar.y,
                 w: cells as u16,
                 glyph: text,
-                label: format!(
-                    "{} dir mod",
-                    cfg.dir_mods[winner].display_label()
-                ),
-                hint: dir_hint(cfg, winner),
+                label,
+                hint,
                 enabled: true,
             });
         }
@@ -14800,8 +15459,8 @@ fn status_chrome_reserve(
     // Dir badge (refs #576) + setBadge slot reserve
     // their cells + one gap each; segments shrink.
     base + pinned_cells
-        + dir_badge_layout(cfg, app, snap, layout, width)
-            .map(|(_, cells, _)| cells + 1)
+        + door_layout(cfg, app, snap, layout, width)
+            .map(|(_, cells, _, _)| cells + 1)
             .unwrap_or(0)
         + badge_layout(cfg, app, snap, layout, width)
             .map(|(_, cells, _)| cells + 1)
@@ -15112,6 +15771,67 @@ fn menu_items(
                 ),
             );
             at += 1;
+        }
+    }
+    // Project mods (refs #582): every discovered mod is
+    // a menu row (the badge is one door, the rest are
+    // named here — also when a settings dir mod wins
+    // the badge), plus a revoke row for each remembered
+    // decision. Keyboard route at any width.
+    {
+        let found = project_mods_here(cfg, app, snap);
+        if !found.mods.is_empty() || found.error.is_some() {
+            let mut at = items
+                .iter()
+                .position(|(_, _, kind, _)| *kind == ChromeKind::CloseMod)
+                .map(|i| {
+                    i + 1
+                        + cfg.pinned_mods.len()
+                        + usize::from(!cfg.pinned_overflow.is_empty())
+                        + dir_mod_matches(cfg, app, snap).len()
+                })
+                .unwrap_or(items.len());
+            if let Some(error) = &found.error {
+                items.insert(
+                    at,
+                    (
+                        "project mods refused".into(),
+                        error.clone(),
+                        ChromeKind::ProjectMod(usize::MAX),
+                        true,
+                    ),
+                );
+                at += 1;
+            }
+            for (idx, entry) in found.mods.iter().enumerate() {
+                items.insert(
+                    at,
+                    (
+                        format!("project mod: {}", entry.display_label()),
+                        project_hint(cfg, entry),
+                        ChromeKind::ProjectMod(idx),
+                        true,
+                    ),
+                );
+                at += 1;
+                if entry.trust != config::ProjectTrust::Untrusted
+                    || entry.changed
+                {
+                    items.insert(
+                        at,
+                        (
+                            format!(
+                                "revoke trust: {}",
+                                entry.display_label()
+                            ),
+                            "forget decision; next open asks again".into(),
+                            ChromeKind::ProjectRevoke(idx),
+                            true,
+                        ),
+                    );
+                    at += 1;
+                }
+            }
         }
     }
     // Mod badge (refs #355): keyboard route to the badge
@@ -15689,7 +16409,7 @@ fn hover_tooltip_icon_name(kind: ChromeKind) -> &'static str {
         ChromeKind::StackPane(_) => "stack",
         ChromeKind::PinPane(_) | ChromeKind::PinTab(_) => "pin",
         ChromeKind::ToggleSidebar => "sidebar",
-        ChromeKind::ModPicker | ChromeKind::DirMod(_) => "mod-picker",
+        ChromeKind::ModPicker | ChromeKind::DirMod(_) | ChromeKind::ProjectMod(_) => "mod-picker",
         ChromeKind::Menu => "menu",
         ChromeKind::Help => "help",
         ChromeKind::Refresh => "refresh",
@@ -16601,6 +17321,84 @@ fn draw_name_picker(
     f.render_widget(Paragraph::new(lines).block(block), rect);
 }
 
+/// Trust prompt geometry (refs #582): centered, wide
+/// enough for the project path at 60 cols, buttons on
+/// the last inner row (chrome targets share this).
+fn trust_prompt_rect(frame: ratatui::layout::Rect) -> ratatui::layout::Rect {
+    let width = 66.min(frame.width.saturating_sub(4)).max(30.min(frame.width));
+    let height = 7.min(frame.height);
+    ratatui::layout::Rect {
+        x: frame.x + frame.width.saturating_sub(width) / 2,
+        y: frame.y + frame.height.saturating_sub(height) / 2,
+        width,
+        height,
+    }
+}
+
+/// Trust prompt overlay (refs #582): first open of a
+/// project mod asks, naming mod + project dir + the
+/// not-sandboxed fact. Deny is the safe default
+/// (Enter/Esc/n); allow remembers dir + content hash.
+fn draw_trust_prompt(f: &mut Frame, cfg: &config::Config, app: &App) {
+    let Some(entry) = &app.trust_prompt else { return };
+    let rect = trust_prompt_rect(f.area());
+    if rect.width < 30 || rect.height < 7 {
+        return;
+    }
+    let accent = color(&cfg.palette.accent);
+    let dim = Style::default().fg(color(&cfg.palette.dim));
+    let normal = Style::default().fg(color(&cfg.palette.foreground));
+    let inner_w = rect.width.saturating_sub(2) as usize;
+    let project = entry.project_dir.display().to_string();
+    let run = ellipsize(
+        &format!(
+            " Run project mod `{}` from {}?",
+            entry.display_label(),
+            project
+        ),
+        inner_w,
+    );
+    let detail = if entry.changed {
+        " Its files changed since your last decision.".to_string()
+    } else {
+        format!(
+            " Remembered for this dir + content hash ({}).",
+            entry
+                .hash
+                .as_deref()
+                .map(|h| &h[..8.min(h.len())])
+                .unwrap_or("-")
+        )
+    };
+    let lines = vec![
+        Line::from(Span::styled(run, normal.add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(
+            " Mods are not sandboxed: it can run commands.",
+            normal,
+        )),
+        Line::from(Span::styled(ellipsize(&detail, inner_w), dim)),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(
+                " [y] Allow and remember",
+                Style::default().fg(accent).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("   [n/Esc] Deny", normal),
+        ]),
+    ];
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(accent))
+        .title(" project mod trust ")
+        .style(
+            Style::default()
+                .fg(color(&cfg.palette.foreground))
+                .bg(color(&cfg.palette.chrome)),
+        );
+    f.render_widget(Clear, rect);
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
 /// ≡ menu overlay (refs #301), anchored top-right under
 /// the tab bar. Rows: glyph, label, shortcut hint right;
 /// disabled rows dim. Drawn above panes, below help/picker.
@@ -16641,6 +17439,20 @@ fn draw_menu(
                     .get(*idx)
                     .map(|d| dir_badge_text(cfg, d))
                     .unwrap_or_default()
+            } else if let ChromeKind::ProjectMod(idx) = kind {
+                if *idx == usize::MAX {
+                    if cfg.icons == config::IconSet::Ascii {
+                        "M!".into()
+                    } else {
+                        "\u{25c6}!".into()
+                    }
+                } else {
+                    project_mods_here(cfg, app, snap)
+                        .mods
+                        .get(*idx)
+                        .map(|m| project_badge_text(cfg, m))
+                        .unwrap_or_default()
+                }
             } else if *kind == ChromeKind::ModBadge {
                 app.badge
                     .as_ref()
@@ -17034,7 +17846,7 @@ fn help_sections(
     // Teach the agent marker in the active icon set
     // (refs #551): `◆` unicode, `@` ascii.
     let ask_what = format!(
-        "?ask agent (@ pick; {} = agent pane, colour = status) \u{b7} /commands Agent handover/helper, rtui split/name/help",
+        "?ask agent (@ pick; {} = agent pane, colour = which agent, word = status) \u{b7} /commands Agent handover/helper, rtui split/name/help",
         agent_marker(cfg.icons)
     );
     vec![
@@ -17278,14 +18090,16 @@ fn help_sections(
                             "pinned_mod"
                         },
                     )],),
-                // Dir mods (refs #576): prefix+d is claimed
-                // only when dir_mods are configured, so the
-                // help/which-key row exists only then.
-                if cfg.dir_mods.is_empty() {
+                // Dir/project mods (refs #576/#582):
+                // prefix+d is claimed only while a badge
+                // matches (or dir_mods are configured), so
+                // the help/which-key row exists only when
+                // either feature can badge.
+                if cfg.dir_mods.is_empty() && !cfg.project_mods {
                     Vec::new()
                 } else {
-                    g("d", "open dir mod for focused pane dir (badge click too)", &[
-                        e("prefix+d", "d", "open dir mod for focused pane dir", "dir_mod"),
+                    g("d", "open dir/project mod for focused pane dir (badge click too)", &[
+                        e("prefix+d", "d", "open dir/project mod for focused pane dir", "dir_mod"),
                     ])
                 },
                 g("z", "zoom focused surface (toggle)", &[
@@ -17810,6 +18624,7 @@ struct DebugFields {
     ver: String,
     size: String,
     size_compact: String,
+    gfx: String,
 }
 
 /// Build DBG rows fitting `inner_w` cells exactly:
@@ -17857,6 +18672,7 @@ fn debug_rows(f: &DebugFields, inner_w: usize, icons: config::IconSet) -> Vec<St
         }
     }
     rows.push(line);
+    rows.push(label("gfx", &ellipsize_middle(&f.gfx, budget, ascii)));
     if inner_w >= 32 {
         rows.push(label("fps", &f.fps));
         rows.push(label("ver", &f.ver));
@@ -17978,6 +18794,15 @@ fn draw_debug(
             "{}{times}{}{sep}pane {pw}{times}{ph}",
             area.width, area.height
         ),
+        gfx: {
+            let d = mod_graphics::gfx_diag();
+            format!("cell {}x{} live {} {:.1}MiB var {}/{:.1}MiB up {} del {} id {} {}x{} png {}",
+                d.cell_px.0, d.cell_px.1, d.live,
+                d.live_bytes as f64 / 1048576.0, d.retained,
+                d.retained_bytes as f64 / 1048576.0,
+                d.uploads, d.deletes, d.last_id,
+                d.last_cols, d.last_rows, d.last_png)
+        },
     };
     let width = debug_panel_width(area.width);
     let inner_w = width.saturating_sub(2) as usize;
@@ -18195,6 +19020,9 @@ fn draw(
     } else {
         sidebar_text_width
     };
+    // Per-agent identity colours (refs #592), assigned
+    // once per frame so every row agrees.
+    let agent_hexes = agent_colors(snap, cfg);
     let items: Vec<Line> = all_sidebar_rows
         [sidebar_start..(sidebar_start + sidebar_height).min(all_sidebar_rows.len())]
         .iter()
@@ -18281,7 +19109,21 @@ fn draw(
                 sidebar_status_line(
                     indent,
                     status_kind(t.status.as_deref()),
-                    ask_is_agent(t),
+                    agent_hexes.get(&t.address).map(String::as_str),
+                    app.reaches
+                        .iter()
+                        .rev()
+                        .find(|r| r.target == t.address)
+                        .map(|r| {
+                            (
+                                r.write,
+                                r.actor
+                                    .as_deref()
+                                    .and_then(|a| agent_hexes.get(a))
+                                    .map(String::as_str)
+                                    .unwrap_or("#8a8f98"),
+                            )
+                        }),
                     &text,
                     sidebar_text_width,
                     if editing.is_some() {
@@ -18488,10 +19330,11 @@ fn draw(
                 let mut spans = vec![
                     Span::styled(format!("{marker} "), base),
                     {
-                        // Agent title rows show `◆`
-                        // (refs #551); shells unchanged.
-                        let agent = term.is_some_and(ask_is_agent);
-                        let mut sym = pane_icon_span(Some(kind), agent, cfg)
+                        // Agent title rows show `◆` in the
+                        // agent's identity colour (refs
+                        // #551, #592); shells unchanged.
+                        let hex = term.and_then(|t| agent_color_hex(snap, t, cfg));
+                        let mut sym = pane_icon_span(Some(kind), hex.as_deref(), cfg)
                             .unwrap_or_else(|| status_span(kind, cfg));
                         sym.style = sym.style.bg(base.bg.unwrap());
                         sym
@@ -18501,7 +19344,11 @@ fn draw(
                 let used: usize = spans.iter().map(|sp| display_width(&sp.content)).sum();
                 let word = status_word(kind);
                 if used + 1 + display_width(word) <= width {
-                    let mut w = Span::styled(format!(" {word}"), status_style(kind, cfg));
+                    let word_style = match term.and_then(|t| agent_color_hex(snap, t, cfg)) {
+                        Some(hex) => agent_identity_style(kind, &hex, cfg),
+                        None => status_style(kind, cfg),
+                    };
+                    let mut w = Span::styled(format!(" {word}"), word_style);
                     w.style = w.style.bg(base.bg.unwrap());
                     spans.push(w);
                 }
@@ -18674,8 +19521,9 @@ fn draw(
                     ));
                     spans.push(Span::raw(" "));
                 }
+                let agent_hex = term.and_then(|t| agent_color_hex(snap, t, cfg));
                 if let Some(sym) =
-                    pane_icon_span(kind, term.is_some_and(ask_is_agent), cfg)
+                    pane_icon_span(kind, agent_hex.as_deref(), cfg)
                 {
                     spans.push(sym);
                     spans.push(Span::raw(" "));
@@ -18687,9 +19535,13 @@ fn draw(
                         .add_modifier(Modifier::BOLD),
                 ));
                 if let Some(k) = kind {
+                    let word_style = match &agent_hex {
+                        Some(hex) => agent_identity_style(k, hex, cfg),
+                        None => status_style(k, cfg),
+                    };
                     spans.push(Span::styled(
                         format!(" {}", status_word(k)),
-                        status_style(k, cfg),
+                        word_style,
                     ));
                 }
                 spans
@@ -19408,7 +20260,7 @@ fn draw(
         // Compact detail: │ and · carry no padding spaces;
         // normal connected state earns no cells at all
         // (see status_detail).
-        let detail = status_detail(
+        let detail = reach_pill(&app.reaches, snap, cfg).unwrap_or_else(|| status_detail(
             snap.live,
             snap.hc_missing,
             &snap.source,
@@ -19426,7 +20278,7 @@ fn draw(
             } else {
                 0
             },
-        );
+        ));
         let count = format!(
             "│{} term{}",
             snap.terminals.len(),
@@ -19639,21 +20491,38 @@ fn draw(
                 slot,
             );
         }
-        // Dir mod badge (refs #576): accent text on
-        // chrome (a door, not yet open — the shown dock
-        // earns the pill), warning amber when the mod is
-        // missing; hover halo / press accent like pinned
-        // buttons. Rendered in every click_bar mode.
-        if let (Some(winner), Some((x, cells, text))) = (
-            dir_badge_winner(cfg, app, snap, layout),
-            dir_badge_layout(cfg, app, snap, layout, geo.status_bar.width),
-        ) {
-            let kind = ChromeKind::DirMod(winner);
+        // Dir/project badge door (refs #576/#582): accent
+        // text on chrome (a door, not yet open — the shown
+        // dock earns the pill), warning amber when the mod
+        // is missing/refused, dim when a project mod was
+        // denied (badge stays but quiet); hover halo /
+        // press accent like pinned buttons. Rendered in
+        // every click_bar mode.
+        if let Some((x, cells, text, door)) =
+            door_layout(cfg, app, snap, layout, geo.status_bar.width)
+        {
+            let kind = door.kind();
             let accent = color(&cfg.palette.accent);
-            let mut style = if cfg.dir_mods[winner].missing() {
+            let (warning, quiet) = match door {
+                BadgeDoor::Dir(idx) => (cfg.dir_mods[idx].missing(), false),
+                BadgeDoor::Project(idx) => {
+                    let found = project_mods_here(cfg, app, snap);
+                    match found.mods.get(idx) {
+                        Some(m) => (
+                            m.error.is_some(),
+                            m.trust == config::ProjectTrust::Denied,
+                        ),
+                        None => (true, false),
+                    }
+                }
+                BadgeDoor::ProjectError => (true, false),
+            };
+            let mut style = if warning {
                 status_style(StatusKind::Blocked, cfg)
                     .bg(chrome)
                     .add_modifier(Modifier::BOLD)
+            } else if quiet {
+                Style::default().fg(color(&cfg.palette.dim)).bg(chrome)
             } else {
                 Style::default().fg(accent).bg(chrome)
                     .add_modifier(Modifier::BOLD)
@@ -19830,6 +20699,9 @@ fn draw(
             &overlays.names(),
         );
     }
+    // Trust prompt (refs #582): modal over everything;
+    // no project code has run while it is up.
+    draw_trust_prompt(f, cfg, app);
     selection_wrap
 }
 
@@ -21413,6 +22285,56 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     ChromeKind::DirMod(idx) => {
                         dir_open!(idx);
                     }
+                    ChromeKind::ProjectMod(idx) => {
+                        project_open!(idx);
+                    }
+                    ChromeKind::ProjectRevoke(idx) => {
+                        app.menu = None;
+                        let entry = project_mods_here(&args.cfg, &app, &snap)
+                            .mods
+                            .get(idx)
+                            .cloned();
+                        match entry {
+                            Some(entry) => {
+                                match config::revoke_project_trust(
+                                    &args.cfg.rtui_home,
+                                    &entry.project_dir,
+                                    &entry.name,
+                                ) {
+                                    Ok(true) => {
+                                        *app.project_cache.borrow_mut() =
+                                            None;
+                                        last_action = Some(format!(
+                                            "trust revoked: {} \u{2014} next open asks again",
+                                            entry.display_label()
+                                        ));
+                                    }
+                                    Ok(false) => {
+                                        last_action = Some(format!(
+                                            "no trust decision for {}",
+                                            entry.display_label()
+                                        ));
+                                    }
+                                    Err(e) => {
+                                        last_action = Some(format!(
+                                            "revoke trust failed: {e}"
+                                        ));
+                                    }
+                                }
+                            }
+                            None => {
+                                last_action = Some(
+                                    "no project mod for this pane".into(),
+                                );
+                            }
+                        }
+                    }
+                    ChromeKind::TrustAllow => {
+                        trust_decide!(true);
+                    }
+                    ChromeKind::TrustDeny => {
+                        trust_decide!(false);
+                    }
                     ChromeKind::ModBadge => {
                         app.menu = None;
                         if let Some(badge) = app.badge.clone() {
@@ -21708,6 +22630,198 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 ));
                             }
                         }
+                    }
+                }
+                watcher.set_data(herdr_data(&snap, &app, &args));
+            }};
+        }
+        // Open a fresh project mod entry (refs #582):
+        // refusal/denied/untrusted never run code; allowed
+        // reuses the picker route (overlay floats, dock by
+        // manifest, failure keeps the previous dock).
+        macro_rules! project_open_entry {
+            ($entry:expr) => {{
+                let entry: config::ProjectMod = $entry;
+                if let Some(error) = &entry.error {
+                    last_action = Some(format!(
+                        "project mod {} refused: {error} \u{2014} previous dock kept",
+                        entry.display_label()
+                    ));
+                } else if let Some(id) = overlays
+                    .overlays
+                    .iter()
+                    .find(|o| o.name == entry.identity())
+                    .map(|o| o.id.clone())
+                {
+                    overlays.raise(&id);
+                    last_action = Some(format!(
+                        "mod: {} (project {})",
+                        entry.display_label(),
+                        entry.project_dir.display()
+                    ));
+                } else if layout.mod_shown()
+                    && layout.mod_name.as_deref()
+                        == Some(entry.identity().as_str())
+                {
+                    app.focus_pane = FocusPane::Mod;
+                    last_action = Some(format!(
+                        "mod: {} (project {})",
+                        entry.display_label(),
+                        entry.project_dir.display()
+                    ));
+                } else if layout.mod_dock == ModDock::None
+                    && layout.mod_name.as_deref()
+                        == Some(entry.identity().as_str())
+                {
+                    last_action = Some(format!(
+                        "project mod {} already running (place none, no pane)",
+                        entry.display_label()
+                    ));
+                } else {
+                    match entry.trust {
+                        config::ProjectTrust::Allowed => {
+                            let mut info = entry.info.clone();
+                            info.name = entry.identity();
+                            info.main = entry.entry.clone();
+                            picker_choose!(info);
+                        }
+                        config::ProjectTrust::Denied => {
+                            last_action = Some(format!(
+                                "project mod {} denied \u{2014} revoke trust in the menu to re-ask",
+                                entry.display_label()
+                            ));
+                        }
+                        config::ProjectTrust::Untrusted => {
+                            last_action = Some(format!(
+                                "trust prompt: run project mod {} from {}? y allow, n deny",
+                                entry.display_label(),
+                                entry.project_dir.display()
+                            ));
+                            app.trust_prompt = Some(entry);
+                        }
+                    }
+                }
+            }};
+        }
+        // Open a project mod by badge/menu index (refs
+        // #582): re-discover first (fresh hash + trust),
+        // so a code change while sitting in the dir
+        // re-prompts instead of running on a stale allow.
+        macro_rules! project_open {
+            ($idx:expr) => {{
+                app.menu = None;
+                let idx: usize = $idx;
+                if idx == usize::MAX {
+                    let found = project_mods_refresh(&args.cfg, &app, &snap);
+                    last_action = Some(format!(
+                        "project mods refused: {}",
+                        found.error.as_deref().unwrap_or("discovery failed")
+                    ));
+                } else {
+                    let snapshot = project_mods_here(&args.cfg, &app, &snap)
+                        .mods
+                        .get(idx)
+                        .cloned();
+                    match snapshot {
+                        Some(before) => {
+                            let found = project_mods_refresh(
+                                &args.cfg, &app, &snap,
+                            );
+                            match found.mods.into_iter().find(|m| {
+                                m.name == before.name
+                                    && m.project_dir == before.project_dir
+                            }) {
+                                Some(entry) => {
+                                    project_open_entry!(entry);
+                                }
+                                None => {
+                                    last_action = Some(format!(
+                                        "project mod {} is gone \u{2014} badge refreshed",
+                                        before.display_label()
+                                    ));
+                                }
+                            }
+                        }
+                        None => {
+                            last_action = Some(
+                                "no project mod for this pane".into(),
+                            );
+                        }
+                    }
+                }
+                watcher.set_data(herdr_data(&snap, &app, &args));
+            }};
+        }
+        // Trust prompt decision (refs #582): allow records
+        // dir+hash then opens (re-checking the hash did
+        // not change under the prompt); deny records and
+        // stays quiet. A store failure is named, never
+        // silent — allow still opens this once, because
+        // the user just said yes to this exact code.
+        macro_rules! trust_decide {
+            ($allowed:expr) => {{
+                let allowed: bool = $allowed;
+                if let Some(entry) = app.trust_prompt.take() {
+                    let recorded = match &entry.hash {
+                        Some(hash) => config::record_project_trust(
+                            &args.cfg.rtui_home,
+                            &entry.project_dir,
+                            &entry.name,
+                            hash,
+                            allowed,
+                        )
+                        .map(|_| ())
+                        .map_err(|e| e),
+                        None => Err("no content hash".into()),
+                    };
+                    *app.project_cache.borrow_mut() = None;
+                    if allowed {
+                        let found = project_mods_refresh(
+                            &args.cfg, &app, &snap,
+                        );
+                        match found.mods.into_iter().find(|m| {
+                            m.name == entry.name
+                                && m.project_dir == entry.project_dir
+                        }) {
+                            Some(fresh) if fresh.hash == entry.hash => {
+                                let mut fresh = fresh;
+                                // The user allowed this exact
+                                // hash; open even if recording
+                                // it failed (named below).
+                                fresh.trust = config::ProjectTrust::Allowed;
+                                project_open_entry!(fresh);
+                                if let Err(e) = recorded {
+                                    last_action = Some(format!(
+                                        "{} \u{b7} trust not remembered: {e}",
+                                        last_action.take().unwrap_or_default()
+                                    ));
+                                }
+                            }
+                            Some(fresh) => {
+                                last_action = Some(format!(
+                                    "project mod {} changed under the prompt \u{2014} asking again",
+                                    fresh.display_label()
+                                ));
+                                app.trust_prompt = Some(fresh);
+                            }
+                            None => {
+                                last_action = Some(format!(
+                                    "project mod {} is gone \u{2014} nothing ran",
+                                    entry.display_label()
+                                ));
+                            }
+                        }
+                    } else {
+                        last_action = Some(match recorded {
+                            Ok(()) => format!(
+                                "project mod {} denied \u{2014} badge stays quiet; revoke trust in the menu to re-ask",
+                                entry.display_label()
+                            ),
+                            Err(e) => format!(
+                                "project mod {} denied (not remembered: {e})",
+                                entry.display_label()
+                            ),
+                        });
                     }
                 }
                 watcher.set_data(herdr_data(&snap, &app, &args));
@@ -22275,7 +23389,17 @@ fn run_tui(mut args: Args) -> Result<(), String> {
             let mut foreground_only = true;
             while let Ok(ev) = events_rx.try_recv() {
                 match ev {
+                    hc::LiveEvent::Reach { actor, target, write, start } => {
+                        if let Some(toast) = apply_reach(
+                            &mut app.reaches, actor, target, write, start,
+                            &snap, &args.cfg,
+                        ) {
+                            last_action = Some(toast);
+                        }
+                        frame_dirty = true;
+                    }
                     hc::LiveEvent::Subscribed => {
+                        app.reaches.clear();
                         snap.stale = false;
                         feed_state = Some("events: live".into());
                         frame_dirty = true;
@@ -22289,6 +23413,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         events_changed = true;
                     }
                     hc::LiveEvent::Disconnected(e) => {
+                        app.reaches.clear();
                         app.debug.reconnects =
                             app.debug.reconnects.saturating_add(1);
                         snap.stale = true;
@@ -24005,6 +25130,26 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             }
                             continue;
                         }
+                        // Trust prompt modal (refs #582):
+                        // y allows + remembers, n/Esc/Enter
+                        // denies (safe default). Nothing else
+                        // reaches the panes while it is up.
+                        if app.trust_prompt.is_some() {
+                            match key.code {
+                                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                                    trust_decide!(true);
+                                }
+                                KeyCode::Esc
+                                | KeyCode::Enter
+                                | KeyCode::Char('n')
+                                | KeyCode::Char('N')
+                                | KeyCode::Char('q') => {
+                                    trust_decide!(false);
+                                }
+                                _ => {}
+                            }
+                            continue;
+                        }
                         // Close warning modal (refs #497):
                         // Cancel default, y confirms.
                         if app.close_warn.is_some() {
@@ -24372,7 +25517,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                 args.cfg.hotkeys_enabled,
                                                 &args.cfg.hotkey_remap,
                                                 !args.cfg.pinned_mods.is_empty(),
-                                                !args.cfg.dir_mods.is_empty(),
+                                                dir_door_claimed(&args.cfg, &app, &snap),
                                             )
                                         })
                                         .or_else(|| mod_bindings.get(&chord).cloned());
@@ -24564,7 +25709,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                     args.cfg.hotkeys_enabled,
                                                     &args.cfg.hotkey_remap,
                                                     !args.cfg.pinned_mods.is_empty(),
-                                                    !args.cfg.dir_mods.is_empty(),
+                                                    dir_door_claimed(&args.cfg, &app, &snap),
                                                 )
                                             })
                                             .or_else(|| mod_bindings.get(c).cloned())
@@ -25360,34 +26505,51 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     }
                                 }
                                 config::Action::DirMod => {
-                                    // Refs #576: open the
-                                    // longest dir match for
-                                    // the focused pane; no
-                                    // match names the dirs
-                                    // honestly, never guesses.
-                                    if args.cfg.dir_mods.is_empty() {
-                                        last_action = Some(
-                                            "no dir mods configured \u{2014} settings dir_mods [{dir,mod}]"
-                                                .into(),
-                                        );
-                                    } else {
-                                        match dir_mod_matches(
-                                            &args.cfg, &app, &snap,
-                                        )
-                                        .first()
-                                        {
-                                            Some(&idx) => {
-                                                dir_open!(idx);
-                                            }
-                                            None => {
+                                    // Refs #576/#582: open the
+                                    // badge door for the focused
+                                    // pane — settings dir match
+                                    // wins, else first project
+                                    // mod through the trust gate;
+                                    // no door names both honestly.
+                                    match dir_mod_matches(
+                                        &args.cfg, &app, &snap,
+                                    )
+                                    .first()
+                                    {
+                                        Some(&idx) => {
+                                            dir_open!(idx);
+                                        }
+                                        None => {
+                                            let found = project_mods_here(
+                                                &args.cfg, &app, &snap,
+                                            );
+                                            if !found.mods.is_empty() {
+                                                project_open!(0);
+                                            } else if found.error.is_some() {
+                                                project_open!(usize::MAX);
+                                            } else if !args.cfg.project_mods
+                                                && args.cfg.dir_mods.is_empty()
+                                            {
+                                                last_action = Some(
+                                                    "no dir mods configured and project_mods off \u{2014} settings dir_mods [{dir,mod}]"
+                                                        .into(),
+                                                );
+                                            } else {
                                                 last_action = Some(format!(
-                                                    "no dir mod for this pane \u{2014} configured: {}",
-                                                    args.cfg
-                                                        .dir_mods
-                                                        .iter()
-                                                        .map(|d| d.dir.as_str())
-                                                        .collect::<Vec<_>>()
-                                                        .join(", ")
+                                                    "no dir/project mod for this pane{}",
+                                                    if args.cfg.dir_mods.is_empty() {
+                                                        String::new()
+                                                    } else {
+                                                        format!(
+                                                            " \u{2014} configured: {}",
+                                                            args.cfg
+                                                                .dir_mods
+                                                                .iter()
+                                                                .map(|d| d.dir.as_str())
+                                                                .collect::<Vec<_>>()
+                                                                .join(", ")
+                                                        )
+                                                    }
                                                 ));
                                             }
                                         }
@@ -25611,6 +26773,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     // keep their session flag.
                                     app.stack_default =
                                         args.cfg.stack_default;
+                                    // Project discovery re-runs
+                                    // after reload (refs #582):
+                                    // a .herdr-mods/ created
+                                    // while sitting in the dir
+                                    // appears here.
+                                    *app.project_cache.borrow_mut() = None;
                                     last_action = Some(format!(
                                         "config reloaded (theme {})",
                                         args.cfg.palette.name
@@ -31106,6 +32274,266 @@ mod tests {
     }
 
     #[test]
+    fn project_mod_badge_door_menu_and_trust_582() {
+        // Refs #582: subdir inherits the project badge
+        // (lock while untrusted), settings dir_mods wins
+        // the badge but project stays in the menu, denied
+        // is quiet with a revoke row, remote never badges,
+        // trust prompt buttons are the only chrome.
+        let base = std::env::temp_dir().join(format!(
+            "herdr-rtui-project582-main-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let project = base.join("work/app");
+        let rtui = base.join("rtui");
+        for (path, text) in [
+            (
+                project.join(".herdr-mods/wave/mod.json"),
+                r#"{"place":"right","icon":"W","ascii":"wav","label":"Wave"}"#,
+            ),
+            (
+                project.join(".herdr-mods/wave/mod.js"),
+                "export default v_flex([])",
+            ),
+            (
+                project.join(".herdr-mods/alpha/mod.js"),
+                "export default v_flex([])",
+            ),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        std::fs::create_dir_all(project.join("src")).unwrap();
+        let cfg = config::Config {
+            rtui_home: rtui.clone(),
+            ..Default::default()
+        };
+        let layout = LayoutState::from_cfg(&cfg);
+        let mut snap = hc::demo_snapshot("demo");
+        snap.terminals[0].root_cwd =
+            Some(project.join("src").display().to_string());
+        snap.terminals[0].cwd = snap.terminals[0].root_cwd.clone();
+        let mut app = App::default();
+        app.selected = 0;
+        // First by name (alpha) badges, lock marker shown.
+        assert_eq!(
+            badge_door(&cfg, &app, &snap, &layout),
+            Some(BadgeDoor::Project(0))
+        );
+        for width in [60u16, 80, 100] {
+            let (_, _, text, door) =
+                door_layout(&cfg, &app, &snap, &layout, width).unwrap();
+            assert_eq!(door, BadgeDoor::Project(0), "{width}");
+            assert!(text.contains('\u{1f512}'), "{width}: {text}");
+            let frame = ratatui::layout::Rect::new(0, 0, width, 24);
+            let t = chrome_targets(frame, &cfg, &app, &snap, &layout)
+                .into_iter()
+                .find(|t| t.kind == ChromeKind::ProjectMod(0))
+                .unwrap_or_else(|| panic!("{width}: project target"));
+            assert!(t.label.contains("alpha"), "{}", t.label);
+            assert!(t.hint.contains("untrusted"), "{}", t.hint);
+        }
+        let ascii = config::Config {
+            icons: config::IconSet::Ascii,
+            ..cfg.clone()
+        };
+        let (_, _, text, _) =
+            door_layout(&ascii, &app, &snap, &layout, 80).unwrap();
+        assert!(text.ends_with('L'), "ascii lock: {text}");
+        // Menu names both project mods, no revoke yet.
+        let items = menu_items(&cfg, &app, &snap, &layout);
+        let rows: Vec<_> = items
+            .iter()
+            .filter(|(_, _, k, _)| {
+                matches!(
+                    k,
+                    ChromeKind::ProjectMod(_) | ChromeKind::ProjectRevoke(_)
+                )
+            })
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[0].0.contains("alpha") && rows[1].0.contains("Wave"));
+        // Settings dir_mods wins the badge; project rows stay.
+        let mut settings = cfg.clone();
+        settings.dir_mods = vec![config::DirMod {
+            dir: project.display().to_string(),
+            dir_path: std::fs::canonicalize(&project).unwrap(),
+            name: "files".into(),
+            mod_ref: "files".into(),
+            path: Some(std::path::PathBuf::from("/bin/sh")),
+            icon: Some("F".into()),
+            ascii: Some("fil".into()),
+            label: Some("files".into()),
+        }];
+        assert_eq!(
+            badge_door(&settings, &app, &snap, &layout),
+            Some(BadgeDoor::Dir(0))
+        );
+        assert!(menu_items(&settings, &app, &snap, &layout)
+            .iter()
+            .any(|(label, _, k, _)| {
+                label.contains("project mod:")
+                    && matches!(k, ChromeKind::ProjectMod(_))
+            }));
+        // Denied alpha: badge stays (quiet), revoke row appears.
+        let found = project_mods_here(&cfg, &app, &snap);
+        let alpha = &found.mods[0];
+        config::record_project_trust(
+            &rtui,
+            &alpha.project_dir,
+            &alpha.name,
+            alpha.hash.as_deref().unwrap(),
+            false,
+        )
+        .unwrap();
+        *app.project_cache.borrow_mut() = None;
+        assert_eq!(
+            badge_door(&cfg, &app, &snap, &layout),
+            Some(BadgeDoor::Project(0))
+        );
+        assert!(menu_items(&cfg, &app, &snap, &layout).iter().any(
+            |(label, _, k, _)| {
+                label.contains("revoke trust:")
+                    && matches!(k, ChromeKind::ProjectRevoke(0))
+            }
+        ));
+        // Remote pane never badges a local project.
+        snap.terminals[0].machine = Some("box".into());
+        snap.terminals[0].address = "box/t1".into();
+        assert_eq!(badge_door(&cfg, &app, &snap, &layout), None);
+        snap.terminals[0].machine = None;
+        snap.terminals[0].address = "t1".into();
+        // Trust prompt: only allow/deny chrome targets.
+        app.trust_prompt =
+            Some(project_mods_here(&cfg, &app, &snap).mods[1].clone());
+        let frame = ratatui::layout::Rect::new(0, 0, 80, 24);
+        let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+        assert_eq!(targets.len(), 2, "{targets:?}");
+        assert_eq!(targets[0].kind, ChromeKind::TrustAllow);
+        assert_eq!(targets[1].kind, ChromeKind::TrustDeny);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn project_mod_primary_badge_door_598() {
+        // Refs #598: the primary mod badges over name
+        // order at 60/80/100 + ascii, menu follows the
+        // same order, settings dir_mods still wins, and
+        // a denied primary keeps the door (no
+        // fall-through to alpha).
+        let base = std::env::temp_dir().join(format!(
+            "herdr-rtui-project598-main-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let project = base.join("work/app");
+        let rtui = base.join("rtui");
+        for (path, text) in [
+            (
+                project.join(".herdr-mods/wave/mod.json"),
+                r#"{"place":"right","icon":"W","ascii":"wav","label":"Wave","primary":true}"#,
+            ),
+            (
+                project.join(".herdr-mods/wave/mod.js"),
+                "export default v_flex([])",
+            ),
+            (
+                project.join(".herdr-mods/alpha/mod.json"),
+                r#"{"place":"right","icon":"A","ascii":"alp","label":"Alpha"}"#,
+            ),
+            (
+                project.join(".herdr-mods/alpha/mod.js"),
+                "export default v_flex([])",
+            ),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let cfg = config::Config {
+            rtui_home: rtui.clone(),
+            ..Default::default()
+        };
+        let layout = LayoutState::from_cfg(&cfg);
+        let mut snap = hc::demo_snapshot("demo");
+        snap.terminals[0].root_cwd =
+            Some(project.display().to_string());
+        snap.terminals[0].cwd = snap.terminals[0].root_cwd.clone();
+        let mut app = App::default();
+        app.selected = 0;
+        for width in [60u16, 80, 100] {
+            let (_, _, text, door) =
+                door_layout(&cfg, &app, &snap, &layout, width).unwrap();
+            assert_eq!(door, BadgeDoor::Project(0), "{width}");
+            assert!(text.starts_with('W'), "{width}: {text}");
+            let frame = ratatui::layout::Rect::new(0, 0, width, 24);
+            let t = chrome_targets(frame, &cfg, &app, &snap, &layout)
+                .into_iter()
+                .find(|t| t.kind == ChromeKind::ProjectMod(0))
+                .unwrap_or_else(|| panic!("{width}: primary target"));
+            assert!(t.label.contains("Wave"), "{width}: {}", t.label);
+        }
+        let ascii = config::Config {
+            icons: config::IconSet::Ascii,
+            ..cfg.clone()
+        };
+        let (_, _, text, _) =
+            door_layout(&ascii, &app, &snap, &layout, 80).unwrap();
+        assert_eq!(text, "wavL", "ascii primary badge");
+        // Menu order follows badge order: wave, then alpha.
+        let rows: Vec<String> = menu_items(&cfg, &app, &snap, &layout)
+            .into_iter()
+            .filter(|(_, _, k, _)| {
+                matches!(k, ChromeKind::ProjectMod(_))
+            })
+            .map(|(label, _, _, _)| label)
+            .collect();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[0].contains("Wave") && rows[1].contains("Alpha"),
+                "{rows:?}");
+        // Settings dir_mods still wins the badge.
+        let mut settings = cfg.clone();
+        settings.dir_mods = vec![config::DirMod {
+            dir: project.display().to_string(),
+            dir_path: std::fs::canonicalize(&project).unwrap(),
+            name: "files".into(),
+            mod_ref: "files".into(),
+            path: Some(std::path::PathBuf::from("/bin/sh")),
+            icon: Some("F".into()),
+            ascii: Some("fil".into()),
+            label: Some("files".into()),
+        }];
+        assert_eq!(
+            badge_door(&settings, &app, &snap, &layout),
+            Some(BadgeDoor::Dir(0))
+        );
+        // Denied primary keeps the door; alpha never badges.
+        let found = project_mods_here(&cfg, &app, &snap);
+        let wave = &found.mods[0];
+        assert_eq!(wave.name, "wave");
+        config::record_project_trust(
+            &rtui,
+            &wave.project_dir,
+            &wave.name,
+            wave.hash.as_deref().unwrap(),
+            false,
+        )
+        .unwrap();
+        *app.project_cache.borrow_mut() = None;
+        assert_eq!(
+            badge_door(&cfg, &app, &snap, &layout),
+            Some(BadgeDoor::Project(0))
+        );
+        let found = project_mods_here(&cfg, &app, &snap);
+        assert_eq!(found.mods[0].name, "wave");
+        assert_eq!(
+            found.mods[0].trust,
+            config::ProjectTrust::Denied
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn mod_badge_frame_widths_and_modes() {
         // #355 drawn frame: badge visible at 60/80/100 in
         // full/compact/off, ascii maps the glyph, CM and
@@ -31995,6 +33423,7 @@ mod tests {
             ver: "0.2.11-pr470".into(),
             size: "term 100\u{d7}24 \u{b7} pane 80\u{d7}20".into(),
             size_compact: "60\u{d7}24 \u{b7} pane 40\u{d7}20".into(),
+            gfx: "cell 10x20 live 1 2.5MiB".into(),
         };
         for (term_w, inner) in [(100u16, 36usize), (80, 32), (60, 28)] {
             assert_eq!(debug_panel_width(term_w) as usize - 2, inner);
@@ -32037,6 +33466,7 @@ mod tests {
                 ver: "0.2.11".into(),
                 size: String::new(),
                 size_compact: String::new(),
+                gfx: String::new(),
             }
         };
         let rows = debug_rows(&ascii_fields, 36, config::IconSet::Ascii);
@@ -32610,37 +34040,45 @@ mod tests {
             ..cfg.clone()
         };
         // Icon cell: agent `◆` (ascii `@`), colour =
-        // status; working agent never spins away, plain
-        // shell keeps symbol + spinner.
+        // identity (refs #592); working agent never spins
+        // away, plain shell keeps symbol + spinner.
+        let hex = "#a78bfa";
         set_motion_phase(1);
-        let working = pane_icon_span(Some(StatusKind::Working), true, &cfg).unwrap();
+        let working = pane_icon_span(Some(StatusKind::Working), Some(hex), &cfg).unwrap();
         assert_eq!(working.content, "\u{25c6}");
-        assert_eq!(working.style.fg, status_style(StatusKind::Working, &cfg).fg);
+        assert_eq!(working.style.fg, Some(color(hex)));
+        assert!(working.style.add_modifier.contains(Modifier::BOLD));
         let shell_working =
-            pane_icon_span(Some(StatusKind::Working), false, &cfg).unwrap();
+            pane_icon_span(Some(StatusKind::Working), None, &cfg).unwrap();
         assert_ne!(shell_working.content, "\u{25c6}");
         assert_ne!(shell_working.content, "\u{25cf}", "shell still spins");
         set_motion_phase(0);
-        for (kind, style_kind) in [
-            (StatusKind::Live, StatusKind::Live),
-            (StatusKind::Blocked, StatusKind::Blocked),
-            (StatusKind::Idle, StatusKind::Idle),
-            (StatusKind::Error, StatusKind::Error),
+        // Vivid identity while live/working; blocked
+        // amber and error red override identity; idle is
+        // dim identity, not palette dim (refs #592).
+        for (kind, fg) in [
+            (StatusKind::Live, Some(color(hex))),
+            (StatusKind::Blocked, status_style(StatusKind::Blocked, &cfg).fg),
+            (StatusKind::Idle, Some(color(hex))),
+            (StatusKind::Error, status_style(StatusKind::Error, &cfg).fg),
         ] {
-            let span = pane_icon_span(Some(kind), true, &cfg).unwrap();
+            let span = pane_icon_span(Some(kind), Some(hex), &cfg).unwrap();
             assert_eq!(span.content, "\u{25c6}", "{kind:?}");
-            assert_eq!(span.style.fg, status_style(style_kind, &cfg).fg, "{kind:?}");
+            assert_eq!(span.style.fg, fg, "{kind:?}");
         }
-        let no_status = pane_icon_span(None, true, &cfg).unwrap();
+        let idle = pane_icon_span(Some(StatusKind::Idle), Some(hex), &cfg).unwrap();
+        assert!(idle.style.add_modifier.contains(Modifier::DIM));
+        let no_status = pane_icon_span(None, Some(hex), &cfg).unwrap();
         assert_eq!(no_status.content, "\u{25c6}");
-        assert_eq!(no_status.style.fg, status_style(StatusKind::Idle, &cfg).fg);
-        assert!(pane_icon_span(None, false, &cfg).is_none());
+        assert_eq!(no_status.style.fg, Some(color(hex)));
+        assert!(no_status.style.add_modifier.contains(Modifier::DIM));
+        assert!(pane_icon_span(None, None, &cfg).is_none());
         assert_eq!(
-            pane_icon_span(Some(StatusKind::Idle), true, &ascii).unwrap().content,
+            pane_icon_span(Some(StatusKind::Idle), Some(hex), &ascii).unwrap().content,
             "@"
         );
         assert_eq!(
-            pane_icon_span(Some(StatusKind::Idle), false, &cfg).unwrap().content,
+            pane_icon_span(Some(StatusKind::Idle), None, &cfg).unwrap().content,
             "\u{25cb}",
             "plain shell unchanged"
         );
@@ -32653,20 +34091,20 @@ mod tests {
         let text = |line: &Line| {
             line.spans.iter().map(|sp| sp.content.as_ref()).collect::<String>()
         };
-        let row = |kind, agent, name, cfg: &config::Config| {
+        let row = |kind, agent: Option<&str>, name, cfg: &config::Config| {
             text(&sidebar_status_line(
-                "    ", kind, agent, name, 16, Style::default(), cfg,
+                "    ", kind, agent, None, name, 16, Style::default(), cfg,
             ))
         };
-        assert_eq!(row(Some(StatusKind::Working), true, "a1", &cfg), "    \u{25c6} a1 working");
-        assert_eq!(row(Some(StatusKind::Blocked), true, "a1", &cfg), "    \u{25c6} a1 blocked");
-        assert_eq!(row(Some(StatusKind::Idle), true, "a1", &cfg), "    \u{25c6} a1");
-        assert_eq!(row(Some(StatusKind::Working), true, "a1", &ascii), "    @ a1 working");
+        assert_eq!(row(Some(StatusKind::Working), Some(hex), "a1", &cfg), "    \u{25c6} a1 working");
+        assert_eq!(row(Some(StatusKind::Blocked), Some(hex), "a1", &cfg), "    \u{25c6} a1 blocked");
+        assert_eq!(row(Some(StatusKind::Idle), Some(hex), "a1", &cfg), "    \u{25c6} a1");
+        assert_eq!(row(Some(StatusKind::Working), Some(hex), "a1", &ascii), "    @ a1 working");
         let mut snap = hc::demo_snapshot("demo");
         snap.terminals[0].name_override = Some("myname".into());
         assert_eq!(terminal_row_text(&snap.terminals[0], 16), "myname");
         assert_eq!(
-            row(Some(StatusKind::Working), true, "myname", &cfg),
+            row(Some(StatusKind::Working), Some(hex), "myname", &cfg),
             "    \u{25c6} myname"
         );
         // Folded count suffix: `◆n` only folded + >0.
@@ -32823,6 +34261,208 @@ mod tests {
         let all = frame(&folded_zero, &cfg, 80);
         assert!(all.contains("scratch (1)"), "folded zero:\n{all}");
         assert!(!all.contains("\u{25c6}0"), "zero agents no suffix:\n{all}");
+    }
+
+        #[test]
+    fn reach_ui_592() {
+        // B1 glyphs + ascii, pill/toast text, lease apply.
+        let cfg = config::Config::default();
+        assert_eq!(reach_glyph(false, cfg.icons), "\u{25ce}");
+        assert_eq!(reach_glyph(true, cfg.icons), "\u{25c9}");
+        assert_eq!(reach_glyph(false, config::IconSet::Ascii), "o");
+        assert_eq!(reach_glyph(true, config::IconSet::Ascii), "*");
+        let snap = hc::demo_snapshot("demo");
+        let mut reaches = Vec::new();
+        let t = apply_reach(&mut reaches, Some("t1".into()), "t2".into(), false, true, &snap, &cfg);
+        assert!(t.unwrap().contains("\u{25ce}"), "reading toast");
+        // Repeat start silent; upgrade speaks; end clears.
+        assert!(apply_reach(&mut reaches, Some("t1".into()), "t2".into(), false, true, &snap, &cfg).is_none());
+        let t = apply_reach(&mut reaches, Some("t1".into()), "t2".into(), true, true, &snap, &cfg);
+        assert!(t.unwrap().contains("co-working"));
+        assert!(reach_pill(&reaches, &snap, &cfg).unwrap().contains("\u{25c9}"));
+        let t = apply_reach(&mut reaches, Some("t1".into()), "t2".into(), true, false, &snap, &cfg);
+        assert!(t.unwrap().contains("done"));
+        assert!(reaches.is_empty() && reach_pill(&reaches, &snap, &cfg).is_none());
+        // Unknown actor honest.
+        let t = apply_reach(&mut reaches, None, "t2".into(), false, true, &snap, &cfg);
+        assert!(t.unwrap().starts_with("? \u{25ce}"));
+        // Sidebar: reach glyph in actor colour, blocked wins.
+        let line = sidebar_status_line("    ", Some(StatusKind::Idle), None, Some((false, "#f472b6")), "bash", 16, Style::default(), &cfg);
+        assert!(line.spans.iter().any(|sp| sp.content.as_ref() == "\u{25ce}"));
+        let line = sidebar_status_line("    ", Some(StatusKind::Blocked), Some("#f472b6"), Some((true, "#f472b6")), "bash", 16, Style::default(), &cfg);
+        assert!(!line.spans.iter().any(|sp| sp.content.as_ref() == "\u{25c9}"), "blocked amber wins");
+    }
+
+#[test]
+    fn agent_colour_592() {
+        let cfg = config::Config::default();
+        // Palette: 8 named hues, names match config
+        // vocabulary, no red/amber hex in either variant.
+        assert_eq!(AGENT_HUES.len(), 8);
+        for (i, (name, dark, light)) in AGENT_HUES.iter().enumerate() {
+            assert_eq!(*name, config::AGENT_COLOR_NAMES[i]);
+            for hex in [dark, light] {
+                let v = u32::from_str_radix(&hex[1..], 16).unwrap();
+                let (r, g, b) = (
+                    (v >> 16 & 255) as f32 / 255.0,
+                    (v >> 8 & 255) as f32 / 255.0,
+                    (v & 255) as f32 / 255.0,
+                );
+                let max = r.max(g).max(b);
+                let min = r.min(g).min(b);
+                let hue = if max == min {
+                    0.0
+                } else if max == r {
+                    60.0 * ((g - b) / (max - min)).rem_euclid(6.0)
+                } else if max == g {
+                    60.0 * ((b - r) / (max - min) + 2.0)
+                } else {
+                    60.0 * ((r - g) / (max - min) + 4.0)
+                };
+                assert!(
+                    !(hue < 15.0 || hue > 345.0 || (25.0..55.0).contains(&hue)),
+                    "{name} {hex} hue {hue} reads red/amber"
+                );
+            }
+        }
+        // Two agents (demo claude/codex) get different
+        // colours; plain shell gets none; assignment is
+        // stable across recomputation (restart) and list
+        // order.
+        let snap = hc::demo_snapshot("demo");
+        let map = agent_colors(&snap, &cfg);
+        assert_eq!(map.len(), 2, "{map:?}");
+        assert_ne!(map["t1"], map["t2"]);
+        assert_eq!(map, agent_colors(&snap, &cfg));
+        let mut shuffled = snap.clone();
+        shuffled.terminals.reverse();
+        assert_eq!(map, agent_colors(&shuffled, &cfg));
+        assert!(agent_color_hex(&snap, &snap.terminals[2], &cfg).is_none());
+        // Same program twice: least-used keeps them apart.
+        let mut two = snap.clone();
+        two.terminals[1].label = "t2 claude".into();
+        let map2 = agent_colors(&two, &cfg);
+        assert_ne!(map2["t1"], map2["t2"], "two claude panes differ");
+        // Config override wins (named hue + hex), and a
+        // named override counts as used for the others.
+        let mut over = cfg.clone();
+        over.agent_colors.insert("claude".into(), "violet".into());
+        let map3 = agent_colors(&snap, &over);
+        assert_eq!(map3["t1"], "#a78bfa");
+        assert_ne!(map3["t2"], "#a78bfa");
+        over.agent_colors.insert("codex".into(), "#123456".into());
+        assert_eq!(agent_colors(&snap, &over)["t2"], "#123456");
+        // More agents than hues: counts stay balanced
+        // (least-used), never a pile on one hue.
+        let mut many = snap.clone();
+        many.terminals.clear();
+        for i in 1..=16 {
+            let mut t = snap.terminals[0].clone();
+            t.address = format!("t{i}");
+            t.label = format!("t{i} claude");
+            many.terminals.push(t);
+        }
+        let map4 = agent_colors(&many, &cfg);
+        let mut counts = std::collections::BTreeMap::new();
+        for hex in map4.values() {
+            *counts.entry(hex.clone()).or_insert(0usize) += 1;
+        }
+        assert_eq!(counts.len(), 8, "{counts:?}");
+        assert!(counts.values().all(|&c| c == 2), "{counts:?}");
+        // Blocked overrides identity in amber and pulses
+        // only with motion on; motion off = steady amber.
+        let hex = map["t1"].as_str();
+        set_motion_phase(2);
+        let blocked = pane_icon_span(Some(StatusKind::Blocked), Some(hex), &cfg).unwrap();
+        assert_eq!(blocked.style.fg, status_style(StatusKind::Blocked, &cfg).fg);
+        assert!(blocked.style.add_modifier.contains(Modifier::DIM), "pulse dim half");
+        let still = config::Config { motion: false, ..cfg.clone() };
+        let blocked_still =
+            pane_icon_span(Some(StatusKind::Blocked), Some(hex), &still).unwrap();
+        assert!(blocked_still.style.add_modifier.contains(Modifier::BOLD));
+        assert!(!blocked_still.style.add_modifier.contains(Modifier::DIM));
+        set_motion_phase(0);
+        // Light theme: same agent, light variant of its hue.
+        let mut light_cfg = cfg.clone();
+        light_cfg.palette.background = "#ffffff".into();
+        assert!(palette_is_light(&light_cfg));
+        let light_map = agent_colors(&snap, &light_cfg);
+        let dark_index = AGENT_HUES.iter().position(|(_, d, _)| *d == map["t1"]).unwrap();
+        assert_eq!(light_map["t1"], AGENT_HUES[dark_index].2);
+        assert_ne!(light_map["t1"], light_map["t2"]);
+        // Helpers (maintainer decision): known agent-made
+        // worktree + master in main group = dimmer master
+        // family, no palette hue consumed; unknown
+        // provenance / no master = own colour; override
+        // wins over family.
+        let mut team = snap.clone();
+        team.terminals.clear();
+        for i in 1..=9 {
+            let mut t = snap.terminals[0].clone();
+            t.address = format!("t{i}");
+            t.label = format!("t{i} claude");
+            team.terminals.push(t);
+        }
+        // t1 master (main), t2 known helper, t3..t9 others.
+        let facts = |t: &hc::Entry| -> Option<AgentGitFacts> {
+            match t.address.as_str() {
+                "t1" => Some(("/repo/.git".into(), true, false)),
+                "t2" => Some(("/repo/.git".into(), false, true)),
+                _ => None,
+            }
+        };
+        let map5 = agent_colors_with(&team, &cfg, facts);
+        assert_eq!(map5["t2"], agent_family_hex(&map5["t1"], &cfg));
+        assert_ne!(map5["t2"], map5["t1"]);
+        let own: std::collections::BTreeSet<&String> = (1..=9)
+            .filter(|i| *i != 2)
+            .map(|i| &map5[&format!("t{i}")])
+            .collect();
+        assert_eq!(own.len(), 8, "helper consumed no hue: {map5:?}");
+        // Family step is clear in dark and light, and an
+        // idle helper (family + DIM) differs from idle
+        // master (hue + DIM) and blocked amber.
+        for c in [&cfg, &light_cfg] {
+            let fam = agent_family_hex(&map5["t1"], c);
+            assert_ne!(fam, map5["t1"]);
+            let idle_helper =
+                pane_icon_span(Some(StatusKind::Idle), Some(&fam), c).unwrap();
+            assert!(idle_helper.style.add_modifier.contains(Modifier::DIM));
+            assert_ne!(idle_helper.style.fg, Some(color(&map5["t1"])));
+            let blocked =
+                pane_icon_span(Some(StatusKind::Blocked), Some(&fam), c).unwrap();
+            assert_eq!(blocked.style.fg, status_style(StatusKind::Blocked, c).fg);
+        }
+        // Unknown provenance (human-made worktree): own.
+        let human = |t: &hc::Entry| -> Option<AgentGitFacts> {
+            match t.address.as_str() {
+                "t1" => Some(("/repo/.git".into(), true, false)),
+                "t2" => Some(("/repo/.git".into(), false, false)),
+                _ => None,
+            }
+        };
+        let map6 = agent_colors_with(&team, &cfg, human);
+        assert_ne!(map6["t2"], agent_family_hex(&map6["t1"], &cfg));
+        assert!(AGENT_HUES.iter().any(|(_, d, _)| *d == map6["t2"]));
+        // No master present: helper keeps own colour.
+        let no_master = |t: &hc::Entry| -> Option<AgentGitFacts> {
+            (t.address == "t2")
+                .then(|| ("/repo/.git".into(), false, true))
+        };
+        let map7 = agent_colors_with(&team, &cfg, no_master);
+        assert!(AGENT_HUES.iter().any(|(_, d, _)| *d == map7["t2"]));
+        // Override for the helper wins over family.
+        let mut over2 = cfg.clone();
+        over2.agent_colors.insert("claude".into(), "violet".into());
+        // All panes are claude here, so name the helper
+        // pane distinctly and override by its label.
+        let mut team2 = team.clone();
+        team2.terminals[1].label = "t2 helperx".into();
+        team2.terminals[1].agent_name = Some("helperx".into());
+        over2.agent_colors.clear();
+        over2.agent_colors.insert("helperx".into(), "cyan".into());
+        let map8 = agent_colors_with(&team2, &over2, facts);
+        assert_eq!(map8["t2"], "#22d3ee", "override wins over family");
     }
 
     #[test]
@@ -37968,7 +39608,7 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
             line.spans.iter().map(|sp| sp.content.as_ref()).collect::<String>()
         };
         let row = |kind, name| {
-            text(&sidebar_status_line("    ", Some(kind), false, name, 16, Style::default(), &cfg))
+            text(&sidebar_status_line("    ", Some(kind), None, None, name, 16, Style::default(), &cfg))
         };
         assert_eq!(row(StatusKind::Live, "a1"), "    \u{25cf} a1");
         assert_eq!(row(StatusKind::Idle, "a1"), "    \u{25cb} a1");

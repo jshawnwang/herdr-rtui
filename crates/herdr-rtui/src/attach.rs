@@ -257,7 +257,7 @@ fn run_attach(
     // terminal.attach on channel 0.
     let attach_req = serde_json::json!({
         "jsonrpc": "2.0", "id": 2, "method": "terminal.attach",
-        "params": {"terminal": address, "cols": cols, "rows": rows},
+        "params": {"terminal": address, "cols": cols, "rows": rows, "caller": "client:herdr-rtui"},
     })
     .to_string();
     if let Err(e) = stream.write_all(&encode_frame(0, KIND_DATA, attach_req.as_bytes())) {

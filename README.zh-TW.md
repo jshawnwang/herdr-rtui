@@ -74,7 +74,7 @@ agent skill：`herdr-rtui --skill`
 （[skills/herdr-rtui/SKILL.md](skills/herdr-rtui/SKILL.md)）·
 `herdr-rtui --help` 可看分組旗標與範例。
 
-狀態：**v0.2.9。** 預設側邊欄 + 終端機（啟用 mod 前不顯示 mod 面板；
+狀態：**v0.2.11。** 預設側邊欄 + 終端機（啟用 mod 前不顯示 mod 面板；
 啟用後依 manifest `place`/`size` dock 在右側，#195），採 Zellij 風格的連通邊框、
 分頁列與狀態列；mods 支援 ES module imports、PTY pane、async mods、
 透過 `events.subscribe` 的即時更新、給 herdr-app 風格 mods 的
@@ -83,7 +83,7 @@ approximated / not supported
 的 `convert-mod` 工具、herdr-app 風格設定、舊版 prefix 熱鍵、
 滑鼠選取複製、六種版面預設、檔案 + git diff 檢視器、應用內
 changelog 檢視器、每個 space 的識別色（依名稱決定、固定不變，
-`"space_color": "off"` 可關閉）、精簡的彩色狀態符號（側邊欄/stack 標題列 `◆` = agent pane，顏色 = 狀態——綠 live/working、琥珀脈動 blocked、暗 idle、紅 error，ascii `@`；plain shell 保留 `●` live/working、`!` blocked、
+`"space_color": "off"` 可關閉）、精簡的彩色狀態符號（側邊欄/stack 標題列 `◆` = agent pane，顏色 = 哪個 agent——每個 agent 從 8 色 palette 分到自己的色相、重啟不變（已知 helper 在 agent-made worktree 內則用 master 色相的暗版；provenance 不明或沒有 master 時保留自己的顏色），`"agent_colors": {"claude": "violet"}` 可覆寫；狀態看文字 + working 鮮明 / idle 暗，琥珀脈動 blocked 與紅 error 覆蓋識別色，ascii `@`；當 agent 伸手進另一個 pane（hc reach events），目標列以該 agent 的顏色顯示 `◎` 讀取中 / `◉` 共同工作中（圓環 = 你的 pane、中心 = agent；ascii `o`/`*`，actor 不明時灰色 + `?`），狀態列顯示誰 → 哪裡，琥珀 blocked 仍優先，agent 一個指令就能 reach（`herdr-rtui reach read <pane>` / `reach send <pane> <text...>` 送出+等 turn+讀回，pane 內 caller 自動）；plain shell 保留 `●` live/working、`!` blocked、
 `○` idle/demo、`✓` done、`×` error、`?` unknown——到處都是
 icon + color，有空間時再加上狀態文字；字型缺字形時可用
 "icons": "ascii"`；同一格的一圖示動態——working 旋轉、blocked
@@ -109,7 +109,21 @@ badge/警告保持即時），`prefix+m` 切換第一個釘選 mod（選擇器�
 在聚焦的本機 pane cd 進設定目錄/子目錄時於狀態列顯示 badge——最長目錄勝出，
 其他符合者在 `≡` 選單具名，只顯示 badge（永不自動開啟，點擊或 `prefix+d`
 前不執行 mod 程式碼，`prefix+d` 只在有設定時才佔用），cd 出去 badge 消失且
-永不關閉已開啟的 dock，mod 缺失時 badge 顯示 `!` 且 `--check` 會報告；
+永不關閉已開啟的 dock，mod 缺失時 badge 顯示 `!` 且 `--check` 會報告；專案 mod
+（refs #582）住在專案本身裡——
+`<project>/.herdr-mods/<name>/mod.json` + `mod.js`，像
+`AGENTS.md` 一樣——cd 進去就顯示 badge（最近的 `.herdr-mods/`
+勝出，子目錄繼承，往上找停在 `$HOME`；`mod.json` 裡有
+`"primary": true` 的 mod 顯示 badge（refs #598），沒有的話
+依名稱第一個，其他在 `≡` 選單具名），只顯示 badge，
+cd/badge/hover/`--check`
+都不執行 mod 程式碼；第一次點擊或 `prefix+d` 會先問信任
+（**mod 不是沙箱化的**），允許會把專案目錄 + 整個 mod 目錄的
+內容 hash 記在 rtui home，任何檔案變更都會再問一次，
+拒絕也會被記住且 badge 保持安靜，可在 `≡` 選單撤銷信任，
+設定 `dir_mods` 的 badge 優先，名稱衝突標示 `(project)`，
+逃出專案目錄的 symlink 會被拒絕，
+`"project_mods": false` 完全停用探索；
 chrome 圖示平時轉淡、hover 時 X-style——鮮明顏色（關閉 `×` 只在
 hover 時變紅）、光暈延伸到 padding 格、較粗字形（`×`→`✕`、
 `|`→`┃`、`-`→`━`、`+`→`✚`、`≡`→`☰`）、按下更亮、停用轉淡並說明原因
@@ -144,6 +158,31 @@ pane 中顯示 `terminal.read` 輸出、從聚焦的 pane 執行
 socket 回應時，側邊欄資料是 demo 資料並會如此標示。每個功能的
 逐步說明：[使用者指南的功能索引](docs/user-guide.md#feature-index-by-issue)
 與[功能導覽](docs/user-guide.md#feature-tour-step-by-step)。
+
+## 我們自己的功能，對照 upstream
+
+herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示為
+共享——不宣稱是我們的。rtui 欄是這個終端機 client 新增的。
+我們沒有跑 herdr-app GUI，所以 upstream GUI 行為是
+**UNVERIFIED（未驗證）**，除非本 repo 內的來源另有說明
+（`docs/compat-test-report.md`、[使用者指南](docs/user-guide.md#our-own-features-beside-upstreams)，英文）；
+「repo 內的 upstream 文件沒有對應功能」不等於「upstream 做不到」。
+同一張表也放在使用者指南與 `herdr-rtui --skill`
+（`skills/herdr-rtui/SKILL.md`）；功能推出或變更時三處要同步
+（refs #595）。
+
+| 功能 | upstream（herdr-app / hc） | rtui（我們的） |
+|---|---|---|
+| 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口（`"icons": "ascii"`、`"motion": false`） |
+| JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
+| 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
+| 版面 | layout presets + switch | tab = pin + layout、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks（#497/#553/#556） |
+| 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active（#301/#486/#571） |
+| 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573） |
+| 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
+| 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
+| Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
+| Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 38 個內建 mods（37 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
 
 ## 分享一個 pane（refs #472）
 
@@ -289,14 +328,14 @@ wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-d
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-./herdr-rtui-v*/herdr-rtui --version   # 例如 herdr-rtui 0.2.10-pr111-12122229
+./herdr-rtui-v*/herdr-rtui --version   # 例如 herdr-rtui 0.2.12-prNNN-MMDDHHMM
 ```
 
-版本排序為 `0.2.10` > `0.2.10-prNNN` > `0.2.9`：連字號使 dev
-版本戳記成為下一個 patch（`0.2.10`）的 semver prerelease，因此它
-排在上一個正式版（`0.2.9`）之後、`0.2.10` 本身之前。波浪號
-（`0.2.10~prNNN`）是 Debian 式的排序，不是 semver；點號形式則會
-排在 `0.2.9` 之後，因此兩者都不採用。
+版本排序為 `0.2.12` > `0.2.12-prNNN` > `0.2.11`：連字號使 dev
+版本戳記成為下一個 patch（`0.2.12`）的 semver prerelease，因此它
+排在上一個正式版（`0.2.11`）之後、`0.2.12` 本身之前。波浪號
+（`0.2.12~prNNN`）是 Debian 式的排序，不是 semver；點號形式則會
+排在 `0.2.11` 之後，因此兩者都不採用。
 
 平台說明，誠實版：macOS 透過與 Linux 相同的 Unix socket 與
 `hc` 通訊。Windows 上還沒有驗證過的 `hc` 傳輸（named pipe /
@@ -1327,7 +1366,7 @@ herd invite，不是人），堅持測試與 snapshot，讓它必須
 — Shawn (jshawnwang), 2026-12-11
 
 更新：之後它用真實 upstream `hc` 0.1.23 測試（issue
-#3）、以 v0.1.0 發布，並成長到 v0.2.9——見 changelog。
+#3）、以 v0.1.0 發布，並成長到 v0.2.11——見 changelog。
 Vibe 把它做出來；驗證讓它成真。
 
 而驗證本身也得到了幫助：當專案一直做出「demo 很好、但還不

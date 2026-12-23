@@ -77,7 +77,7 @@ presets: Herdr / Terminals / Code / Board / Pasture / 1998) · agent skill: `her
 ([skills/herdr-rtui/SKILL.md](skills/herdr-rtui/SKILL.md)) ·
 `herdr-rtui --help` for grouped flags and examples.
 
-Status: **v0.2.9.** Sidebar + terminal by default (no mod pane until
+Status: **v0.2.11.** Sidebar + terminal by default (no mod pane until
 one is enabled, docked right by manifest `place`/`size`, #195), Zellij-style connected
 borders, tab bar, and status bar; ES module imports for mods, a PTY
 pane, async mods, live updates via `events.subscribe`, a gpui-shell
@@ -87,7 +87,7 @@ not supported, herdr-app-like
 config, legacy prefix hotkeys, mouse select-and-copy, six layout
 presets, a files + git-diff viewer, an in-app changelog viewer, a
 per-space identity colors (deterministic hue per space,
-`"space_color": "off"` to disable), compact colored status symbols (`◆` = agent pane in the sidebar/stack title list, colour = status — green live/working, amber pulsing blocked, dim idle, red error, ascii `@`; plain shells keep `●` live/working, `!` blocked,
+`"space_color": "off"` to disable), compact colored status symbols (`◆` = agent pane in the sidebar/stack title list, colour = which agent — each agent gets its own hue from an 8-colour palette, stable across restarts (a known helper in an agent-made worktree instead gets a dimmer variant of its master's hue; unknown provenance or no master keeps its own colour), `"agent_colors": {"claude": "violet"}` to override; status is the word + vivid working / dim idle, amber pulsing blocked and red error override the identity colour, ascii `@`; when an agent reaches into another pane (hc reach events), the target row shows `◎` reading / `◉` co-working in that agent's colour (ring = your pane, centre = the agent; ascii `o`/`*`, unknown actor grey + `?`), the status bar names who → where, blocked amber still wins, and agents reach in one command (`herdr-rtui reach read <pane>` / `reach send <pane> <text...>` send+wait+read, caller automatic in-pane); plain shells keep `●` live/working, `!` blocked,
 `○` idle/demo, `✓` done, `×` error, `?` unknown — icon + color
 everywhere, plus the status word where there is room;
 "icons": "ascii"` for fonts without the shapes; one-icon motion
@@ -121,7 +121,21 @@ cd's into a configured dir/subdir — longest match wins, others
 named in the `≡` menu, badge only (never auto-open, no mod code
 until click or `prefix+d`, claimed only when configured), cd
 out removes the badge and never closes an open dock, a missing
-mod badges `!` and `--check` reports it; chrome icons rest dim and
+mod badges `!` and `--check` reports it; project mods
+(refs #582) live in the project itself —
+`<project>/.herdr-mods/<name>/mod.json` + `mod.js`, like
+`AGENTS.md` — and badge on cd-in (nearest `.herdr-mods/`
+wins, subdirs inherit, walk stops at `$HOME`; the mod
+with `"primary": true` in its `mod.json` badges (refs
+#598), else first by name, others in the `≡` menu),
+badge only, no mod code running on cd/badge/hover/`--check`; first click
+or `prefix+d` asks trust (**mods are not sandboxed**),
+allow remembers project dir + whole-directory content
+hash in the rtui home so any file change asks again,
+deny is remembered and quiet, revoke in the `≡` menu,
+settings `dir_mods` wins the badge, name collisions label
+`(project)`, symlink escapes are refused,
+`"project_mods": false` disables discovery; chrome icons rest dim and
 hover X-style — vivid colour (close `×` red on hover only), halo
 into the padding cells, heavier glyph (`×`→`✕`, `|`→`┃`, `-`→`━`,
 `+`→`✚`, `≡`→`☰`), press brighter, disabled dim with the reason —
@@ -163,6 +177,32 @@ answers, sidebar data is demo data and is labelled as such. Step-by-step
 instructions for every feature: the
 [user guide's feature index](docs/user-guide.md#feature-index-by-issue)
 and [feature tour](docs/user-guide.md#feature-tour-step-by-step).
+
+## Our own features beside upstream's
+
+herdr-app is our upstream and compatibility is the goal, so shared
+things are labelled shared — not claimed as ours. The rtui column is
+what this terminal client adds. We do not run the herdr-app GUI, so
+upstream GUI behaviour is **UNVERIFIED** unless a source in this repo
+says otherwise (`docs/compat-test-report.md`, the
+[user guide](docs/user-guide.md#our-own-features-beside-upstreams));
+never read "no equivalent in in-repo upstream docs" as "upstream
+can't". The same table lives in the user guide and in
+`herdr-rtui --skill` (`skills/herdr-rtui/SKILL.md`); keep all three
+in sync when a feature ships or changes (refs #595).
+
+| Feature | upstream (herdr-app / hc) | rtui (ours) |
+|---|---|---|
+| Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format; font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches (`"icons": "ascii"`, `"motion": false`) |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
+| Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
+| Layout | layout presets + switch | tab = pin + layout, space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks (#497/#553/#556) |
+| Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) |
+| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) |
+| Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
+| Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` |
+| Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) |
+| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 38 bundled mods (37 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) |
 
 ## Sharing a pane (refs #472)
 
@@ -304,14 +344,14 @@ wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-d
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-./herdr-rtui-v*/herdr-rtui --version   # e.g. herdr-rtui 0.2.10-pr111-12122229
+./herdr-rtui-v*/herdr-rtui --version   # e.g. herdr-rtui 0.2.12-prNNN-MMDDHHMM
 ```
 
-Version ordering is `0.2.10` > `0.2.10-prNNN` > `0.2.9`: the hyphen
-makes the dev stamp a semver prerelease of the next patch (`0.2.10`),
-so it sorts after the last release (`0.2.9`) and before `0.2.10` itself.
-A tilde (`0.2.10~prNNN`) is Debian-style ordering, not semver, and a dot
-form would sort after `0.2.9`, so neither is used.
+Version ordering is `0.2.12` > `0.2.12-prNNN` > `0.2.11`: the hyphen
+makes the dev stamp a semver prerelease of the next patch (`0.2.12`),
+so it sorts after the last release (`0.2.11`) and before `0.2.12` itself.
+A tilde (`0.2.12~prNNN`) is Debian-style ordering, not semver, and a dot
+form would sort after `0.2.11`, so neither is used.
 
 Platform notes, honestly: macOS talks to `hc` over the same Unix
 socket as Linux. On Windows there is no verified `hc` transport
@@ -1459,7 +1499,7 @@ vibe got it built; verification is what will make it real.
 — Shawn (jshawnwang), 2026-12-11
 
 Update: it was then tested against a real upstream `hc` 0.1.23
-(issue #3), shipped as v0.1.0, and grew to v0.2.9 — see the
+(issue #3), shipped as v0.1.0, and grew to v0.2.11 — see the
 changelog. The vibe got it built; verification made it real.
 
 And the verification itself got help: when the project kept

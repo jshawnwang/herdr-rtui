@@ -22,19 +22,19 @@
 # transport/build (Windows, Android/Termux).
 set -eu
 HC_VERSION="0.1.23"
-HC_FORK_COMMIT="41a592fc986102d81f7f520e876489e646e2c867"
+HC_FORK_COMMIT="74576b35bca4dd3b9f9afbf910368a6d448cd7ed"
 target="${1:?rust target required}"
 pkg="${2:?package dir required}"
 case "$target" in
   x86_64-unknown-linux-gnu|x86_64-unknown-linux-musl)
     hc_target="linux-x86_64"
-    sha="6a306cc6e828ec36a195000002926235c932439b788645114e2344f4c42c91fa"
-    url="https://github.com/jshawnwang/herdr-core/releases/download/dev-41a592fc9861/herdr-core-${hc_target}.tar.gz"
+    sha="23e7e704ebc3a8485ac4425d9d10f89feb8051feee0d5bd7d7b33d747de22671"
+    url="https://github.com/jshawnwang/herdr-core/releases/download/dev-74576b35bca4/herdr-core-${hc_target}.tar.gz"
     source_desc="fork jshawnwang/herdr-core commit ${HC_FORK_COMMIT}" ;;
   aarch64-unknown-linux-musl)
     hc_target="linux-aarch64"
-    sha="f8dc3e4a5921769e358426651e82b02b53e520c01259c30096e2480339a86507"
-    url="https://github.com/jshawnwang/herdr-core/releases/download/dev-41a592fc9861/herdr-core-${hc_target}.tar.gz"
+    sha="dc0b602433b1cd2034f024f59162d607c71d6055e6231cc2c7beb45a5ac7f221"
+    url="https://github.com/jshawnwang/herdr-core/releases/download/dev-74576b35bca4/herdr-core-${hc_target}.tar.gz"
     source_desc="fork jshawnwang/herdr-core commit ${HC_FORK_COMMIT}" ;;
   aarch64-apple-darwin)
     hc_target="macos-aarch64"
