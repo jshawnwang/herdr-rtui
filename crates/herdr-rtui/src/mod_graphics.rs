@@ -72,9 +72,16 @@ const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
 /// base on hover-enter and re-uploading it on leave
 /// (and vice versa) churned kitty placements and
 /// flickered, worst when the upload raced an
-/// agent-refresh frame. Bounded; oldest variant is
-/// released (deleted next frame) past the cap.
+/// agent-refresh frame. Bounded by count AND decoded
+/// bytes (refs #610): at a large pane/cell size each
+/// full-panel variant is MiBs of terminal-side RGBA,
+/// so base + 5 pre-warmed variants held 24 MiB. Past
+/// the byte budget a variant is first-use only (hover
+/// uploads it once, oldest retained variant released);
+/// pre-warm never re-adds a released variant, so idle
+/// and refresh frames still upload/delete nothing.
 const MAX_RETAINED_VARIANTS: usize = 16;
+const MAX_RETAINED_VARIANT_BYTES: usize = 12 * 1024 * 1024;
 
 struct Cached {
     png: Vec<u8>,
@@ -397,13 +404,8 @@ impl ModGraphics {
                 if let Some((src, state)) = &outline {
                     let mut vkey = key.clone();
                     vkey.src = src.clone();
-                    if self.ensure_inline(frame, &vkey, node, cell_px, Some(state))
-                        && !self.retained_variants.contains(&vkey)
-                    {
-                        self.retained_variants.push(vkey);
-                        while self.retained_variants.len() > MAX_RETAINED_VARIANTS {
-                            self.retained_variants.remove(0);
-                        }
+                    if self.ensure_inline(frame, &vkey, node, cell_px, Some(state)) {
+                        self.retain_variant(vkey);
                     }
                 }
                 // Pre-warm hover variants (refs #581):
@@ -422,15 +424,22 @@ impl ModGraphics {
                         if let Some(src) = st.variant_src(node, &key) {
                             let mut vkey = key.clone();
                             vkey.src = src;
-                            if self.ensure_inline(
-                                frame, &vkey, node, cell_px, Some(&st))
-                                && !self.retained_variants.contains(&vkey)
+                            // Byte budget (refs #610): skip
+                            // pre-warm past it instead of
+                            // retain-then-release, which
+                            // would re-upload every frame.
+                            // The variant stays first-use:
+                            // hovering it ensures + retains
+                            // it, releasing the oldest.
+                            if self.retained_variants.contains(&vkey)
+                                || self.variant_bytes()
+                                    + self.variant_rgba_bytes(&key, cell_px)
+                                    <= MAX_RETAINED_VARIANT_BYTES
                             {
-                                self.retained_variants.push(vkey);
-                                while self.retained_variants.len()
-                                    > MAX_RETAINED_VARIANTS
+                                if self.ensure_inline(
+                                    frame, &vkey, node, cell_px, Some(&st))
                                 {
-                                    self.retained_variants.remove(0);
+                                    self.retain_variant(vkey);
                                 }
                             }
                         }
@@ -484,10 +493,7 @@ impl ModGraphics {
                 frame.failed.insert(key.clone());
                 return false;
             }
-            let w = (u32::from(key.cols) * u32::from(cell_px.0.max(1)))
-                .min(MAX_RASTER_PX);
-            let h = (u32::from(key.rows) * u32::from(cell_px.1.max(1)))
-                .min(MAX_RASTER_PX);
+            let (w, h) = raster_dims(key.cols, key.rows, cell_px);
             let png = match outline {
                 Some(state) => rasterize_svg_text_fit_outline(
                     svg,
@@ -711,6 +717,52 @@ impl ModGraphics {
         (Some(id), out)
     }
 
+    /// Decoded RGBA bytes of one variant of `key` at
+    /// `cell_px` (same dims ensure_inline rasterizes).
+    fn variant_rgba_bytes(
+        &self,
+        key: &ImageKey,
+        cell_px: (u16, u16),
+    ) -> usize {
+        let (w, h) = raster_dims(key.cols, key.rows, cell_px);
+        (w * h * 4) as usize
+    }
+
+    /// Decoded bytes of all retained variants (cached
+    /// accounting; a variant whose cache entry was
+    /// evicted counts 0 — it is not live either).
+    fn variant_bytes(&self) -> usize {
+        self.retained_variants
+            .iter()
+            .filter_map(|k| self.cache.get(k))
+            .map(|c| c.rgba_bytes)
+            .sum()
+    }
+
+    /// Keep `vkey` uploaded beside its base, releasing
+    /// oldest retained variants past the count/byte
+    /// caps (refs #581/#610). Released variants leave
+    /// the frame keep-set, so take_deletes deletes them
+    /// after draw; the base and the just-retained
+    /// (displayed) variant are never released here.
+    fn retain_variant(&mut self, vkey: ImageKey) {
+        if !self.retained_variants.contains(&vkey) {
+            self.retained_variants.push(vkey.clone());
+        }
+        while self.retained_variants.len() > MAX_RETAINED_VARIANTS
+            || self.variant_bytes() > MAX_RETAINED_VARIANT_BYTES
+        {
+            let Some(pos) = self
+                .retained_variants
+                .iter()
+                .position(|k| *k != vkey)
+            else {
+                break;
+            };
+            self.retained_variants.remove(pos);
+        }
+    }
+
     /// Evict oldest non-live cache entries over budget,
     /// never `keep`: the just-inserted key is not live
     /// yet, and at large panel sizes base + pre-warmed
@@ -777,6 +829,25 @@ fn collect_canvas<'a>(
         }
         _ => {}
     }
+}
+
+/// Raster dims for a cols x rows picture at `cell_px`,
+/// capped at MAX_RASTER_PX on the long side with aspect
+/// preserved (refs #610, same rule canvas already used).
+/// Capping each side independently turned a large
+/// 96x32 panel at cell 20x40 into a 1024x1024 square
+/// (4 MiB decoded per upload, letterbox waste stretched
+/// over a 3:2 rect); proportional is 1024x683
+/// (2.67 MiB) with the same content resolution. Under
+/// the cap dims are exact, so normal sizes are unchanged.
+fn raster_dims(cols: u16, rows: u16, cell_px: (u16, u16)) -> (u32, u32) {
+    let w = u32::from(cols) * u32::from(cell_px.0.max(1));
+    let h = u32::from(rows) * u32::from(cell_px.1.max(1));
+    let scale = (f64::from(MAX_RASTER_PX) / f64::from(w.max(h).max(1))).min(1.0);
+    (
+        ((f64::from(w) * scale).round() as u32).max(1),
+        ((f64::from(h) * scale).round() as u32).max(1),
+    )
 }
 
 /// Rasterize one canvas node to PNG at its allocated cells
@@ -1045,8 +1116,7 @@ fn rasterize(
         // text mentioning data: without href still renders.
         // The refuse-resolvers below are the hard guarantee.
     }
-    let w = (u32::from(key.cols) * u32::from(cell_px.0.max(1))).min(MAX_RASTER_PX);
-    let h = (u32::from(key.rows) * u32::from(cell_px.1.max(1))).min(MAX_RASTER_PX);
+    let (w, h) = raster_dims(key.cols, key.rows, cell_px);
     if w == 0 || h == 0 {
         return None;
     }
@@ -2013,6 +2083,95 @@ mod tests {
                 "base pixels at {cells:?}");
             mg.note_canvas_seen(&f);
             let _ = mg.take_deletes(&f);
+        }
+    }
+
+    #[test]
+    fn large_panel_variants_stay_within_byte_budget() {
+        // Refs #610: 96x32 panel at cell 20x40 used to
+        // rasterize base + 5 pre-warmed variants at
+        // 1024x1024 (4 MiB decoded each, 24 MiB live).
+        // Proportional cap + retained-variant byte
+        // budget: 1024x683 (2.67 MiB), base + 4 variants
+        // live (13.3 MiB), 5th region first-use only,
+        // refresh/leave frames upload/delete nothing
+        // (no pre-warm churn), resize never panics.
+        assert_eq!(raster_dims(96, 32, (20, 40)), (1024, 683));
+        assert_eq!(raster_dims(96, 32, (10, 20)), (960, 640),
+            "normal size unchanged");
+        let dir = std::env::temp_dir();
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" \
+            viewBox=\"0 0 100 80\" width=\"100\" height=\"80\">\
+            <rect width=\"100\" height=\"80\" fill=\"#12351f\"/></svg>";
+        let mut img = ratatui_shell::image_svg(svg, "flow");
+        img.px_w = Some(100);
+        img.px_h = Some(80);
+        img.click_regions = (0..5).map(|i| ClickRegion {
+            id: format!("n{i}"),
+            action: format!("pick:n{i}"),
+            x: 0.05 + 0.18 * i as f32, y: 0.1, w: 0.15, h: 0.4,
+            active: false,
+        }).collect();
+        let tree = ratatui_shell::v_flex(vec![img]);
+        let node = &tree.children[0];
+        let image = node.image_key((20, 40)).unwrap().src;
+        let state = |i: usize| RegionState {
+            image: image.clone(),
+            region: node.click_regions[i].clone(),
+            pressed: false,
+        };
+        let mut mg = ModGraphics::new();
+        let mut frame = |mg: &mut ModGraphics,
+                         st: Option<RegionState>,
+                         cells: (u16, u16)| {
+            let f = mg.prepare(&[("dock", &tree, &dir)],
+                (20, 40), (200, 200, 200), true, true, st);
+            let id = f.lookup("dock", node, None, cells, (20, 40), &[0]);
+            mg.note_canvas_seen(&f);
+            let up = f.uploads.len();
+            let del = mg.take_deletes(&f);
+            (up, del, id)
+        };
+        // Rect-recording frame, then base + pre-warm.
+        let _ = frame(&mut mg, None, (96, 32));
+        let (up, del, id) = frame(&mut mg, None, (96, 32));
+        assert!(up > 0 && del.is_empty() && id.is_some());
+        assert_eq!(mg.live.len(), 5, "base + 4 variants, not 6");
+        assert!(mg.variant_bytes() <= MAX_RETAINED_VARIANT_BYTES,
+            "variant bytes {} over budget", mg.variant_bytes());
+        let live_bytes: usize = mg.cache.values()
+            .map(|c| c.rgba_bytes).sum();
+        assert!(live_bytes < 14 * 1024 * 1024,
+            "live decoded {live_bytes} (was 24 MiB)");
+        // Refresh + pre-warmed hover: id-swap only.
+        for st in [None, Some(state(0)), Some(state(3)), None] {
+            let (up, del, id) = frame(&mut mg, st, (96, 32));
+            assert_eq!((up, del.len()), (0, 0), "no churn");
+            assert!(id.is_some());
+        }
+        // 5th region is first-use: one upload, oldest
+        // retained variant released (one delete), budget
+        // still held; then refresh/leave are silent.
+        let (up, del, id) = frame(&mut mg, Some(state(4)), (96, 32));
+        assert!(up > 0 && id.is_some(), "first-use uploads once");
+        assert_eq!(String::from_utf8_lossy(&del).matches("a=d").count(), 1,
+            "oldest variant released, base kept");
+        assert!(mg.variant_bytes() <= MAX_RETAINED_VARIANT_BYTES);
+        assert_eq!(mg.live.len(), 5);
+        for st in [Some(state(4)), None, Some(state(4)), None] {
+            let (up, del, id) = frame(&mut mg, st, (96, 32));
+            assert_eq!((up, del.len()), (0, 0),
+                "released variant is not re-pre-warmed");
+            assert!(id.is_some());
+        }
+        // Resize sequence at large cell_px: base pixels
+        // every size, no panic (refs #608 path).
+        for cells in [(80, 28), (96, 32), (60, 24), (96, 32)] {
+            let _ = frame(&mut mg, None, cells);
+            let (_, _, id) = frame(&mut mg, None, cells);
+            assert!(id.is_some(), "base pixels at {cells:?}");
+            assert!(mg.variant_bytes()
+                <= MAX_RETAINED_VARIANT_BYTES);
         }
     }
 }
