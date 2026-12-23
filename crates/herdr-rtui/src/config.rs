@@ -1833,7 +1833,7 @@ fn normalize_abs_path(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
-            Component::RootDir => out.push("/"),
+            Component::RootDir => out.push(std::path::MAIN_SEPARATOR_STR),
             Component::CurDir => {}
             Component::ParentDir => {
                 out.pop();
@@ -1843,9 +1843,45 @@ fn normalize_abs_path(path: &Path) -> PathBuf {
         }
     }
     if out.as_os_str().is_empty() {
-        out.push("/");
+        out.push(std::path::MAIN_SEPARATOR_STR);
     }
     out
+}
+
+/// Canonicalize as much of `path` as exists (refs
+/// #613): nearest existing ancestor canonicalizes
+/// (macOS /var -> /private/var, Windows verbatim
+/// prefix + separators), missing tail components
+/// re-append lexically. A not-yet-existing subdir of
+/// a real project still discovers with the canonical
+/// project identity trust is recorded under.
+fn canonicalize_lenient(path: &Path) -> PathBuf {
+    let normalized = normalize_abs_path(path);
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur: &Path = &normalized;
+    loop {
+        if let Ok(canon) = std::fs::canonicalize(cur) {
+            let mut out = normalize_abs_path(&canon);
+            for part in tail.iter().rev() {
+                out.push(part);
+            }
+            return normalize_abs_path(&out);
+        }
+        match (cur.parent(), cur.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name.to_os_string());
+                cur = parent;
+            }
+            _ => return normalized,
+        }
+    }
+}
+
+/// Absolute dir identity on either family (refs
+/// #539/#613): native absolute, or Unix-absolute
+/// (`/work/app`) viewed from a Windows client.
+fn is_abs_dir_str(dir: &str) -> bool {
+    Path::new(dir).is_absolute() || dir.starts_with('/')
 }
 
 /// Expand a configured `dir_mods` dir (refs #576): `~`
@@ -1869,17 +1905,13 @@ pub fn expand_dir_mod_dir(dir: &str) -> Option<PathBuf> {
             path.push(rest);
         }
         path
-    } else if Path::new(dir).is_absolute() {
+    } else if is_abs_dir_str(dir) {
         PathBuf::from(dir)
     } else {
         return None;
     };
     let normalized = normalize_abs_path(&expanded);
-    Some(
-        std::fs::canonicalize(&normalized)
-            .map(|p| normalize_abs_path(&p))
-            .unwrap_or(normalized),
-    )
+    Some(canonicalize_lenient(&normalized))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -3061,9 +3093,7 @@ pub fn discover_project_mods(
     {
         return out;
     }
-    let cwd_canon = std::fs::canonicalize(cwd)
-        .map(|p| normalize_abs_path(&p))
-        .unwrap_or_else(|_| normalize_abs_path(cwd));
+    let cwd_canon = canonicalize_lenient(cwd);
     let home = std::fs::canonicalize(user_home())
         .map(|p| normalize_abs_path(&p))
         .ok();
@@ -5679,16 +5709,14 @@ impl Config {
     pub fn dir_mod_matches(&self, cwd: &str) -> Vec<usize> {
         if self.dir_mods.is_empty()
             || cwd.chars().any(char::is_control)
-            || !Path::new(cwd).is_absolute()
+            || !is_abs_dir_str(cwd)
         {
             return Vec::new();
         }
         let cwd = normalize_abs_path(Path::new(cwd));
         // A symlinked cwd spelling (logical cd) should
         // still match a canonical configured dir.
-        let cwd_canon = std::fs::canonicalize(&cwd)
-            .map(|p| normalize_abs_path(&p))
-            .unwrap_or_else(|_| cwd.clone());
+        let cwd_canon = canonicalize_lenient(&cwd);
         let mut hits: Vec<usize> = self
             .dir_mods
             .iter()
