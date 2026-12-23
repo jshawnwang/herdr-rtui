@@ -55,7 +55,8 @@ mod graphics;
 // Mod svg()/image() rasterize + upload (refs #465).
 mod mod_graphics;
 mod hc;
-// Read-only headless protocol slice 1 (refs #617).
+// Headless protocol v1: snapshot/events + commands
+// (refs #617, #626).
 mod headless;
 mod overlay;
 mod sharing;
@@ -132,12 +133,13 @@ USAGE:
   herdr-rtui --debug [OPTIONS]      hc discovery/auto-launch
                                     trace, no TTY, exit
   herdr-rtui --snapshot [OPTIONS]   one 100x30 frame as text, exit
-  herdr-rtui --headless [OPTIONS]   read-only protocol server
-                                    (refs #617): 0600 Unix socket,
-                                    JSON-lines hello/snapshot +
-                                    invalidated/notify events;
-                                    no commands yet, never
-                                    auto-launches hc
+  herdr-rtui --headless [OPTIONS]   headless protocol server
+                                    (refs #617, #626): 0600 Unix
+                                    socket, JSON-lines
+                                    hello/snapshot + invalidated/
+                                    notify events + focus/space/
+                                    ask/send/handover/open-terminal
+                                    commands; never auto-launches hc
   herdr-rtui --install-mod <path|name> [--force] [--dry-run]
                                     install a mod, exit
   herdr-rtui --list-mods            list bundled + installed mods, exit
@@ -175,15 +177,18 @@ RUN:
                     capture). Test trigger, no picker
   --session <name>  hc session name (else $HC_SESSION, else default)
   --socket <path>   hc socket path (else $HC_SOCKET, else search)
-  --headless        serve the read-only headless protocol
-                    (slice 1, refs #617) for frontends:
-                    hello + full snapshot (machines/
-                    spaces/panes) + snapshot.invalidated
-                    / notify events over JSON-lines.
-                    No ask/send/HANDOVER commands yet;
-                    unknown verbs error. Same-machine
-                    only; Windows named pipe later
-                    (UNVERIFIED)
+  --headless        serve the headless protocol v1
+                    (refs #617, commands refs #626) for
+                    frontends: hello + full snapshot
+                    (machines/spaces/panes) +
+                    snapshot.invalidated / notify events
+                    + focus/space/ask/send/handover/
+                    open-terminal commands over
+                    JSON-lines. Not read-only: ask/send
+                    deliver to panes, handover is the
+                    one-writer typing ownership. Unknown
+                    verbs error. Same-machine only;
+                    Windows named pipe later (UNVERIFIED)
   --headless-socket <path>
                     headless socket path (default
                     $XDG_RUNTIME_DIR/herdr-rtui/<session>.sock,
@@ -412,7 +417,7 @@ EXAMPLES:
   herdr-rtui --check
   herdr-rtui --debug                       # why is hc not found/live?
   herdr-rtui --snapshot --demo
-  herdr-rtui --headless             # read-only protocol server
+  herdr-rtui --headless             # headless protocol server
   herdr-rtui --mod mods/braille-clock/mod.js
   herdr-rtui --mod mods/legacy-hotkeys/mod.js   # ctrl+b prefix keys
   herdr-rtui --changelog                        # what's new, embedded
@@ -453,7 +458,7 @@ struct Args {
     check: bool,
     debug: bool,
     snapshot: bool,
-    /// --headless: read-only protocol server (refs #617).
+    /// --headless: protocol server (refs #617, #626).
     headless: bool,
     /// --headless-socket <path>: headless socket override.
     headless_socket: Option<PathBuf>,
@@ -40402,6 +40407,8 @@ fn main() {
             hc_socket: args.cfg.socket.clone(),
             session: args.cfg.session.clone(),
             known_agents: args.cfg.known_agents.clone(),
+            hc_path: args.cfg.hc_path.clone(),
+            core: args.cfg.core.clone(),
         })
     } else if (args.force || args.dry_run) && args.install_mod.is_none() {
         Err("--force and --dry-run only apply to --install-mod".to_string())
