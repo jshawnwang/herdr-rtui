@@ -329,6 +329,15 @@ export function flowchartSvg(g, selectedRef, sourceLabel) {
     if (summary)
       label2(summary, p.cx, ly + 22, SUB, MUTED, "middle",
         Math.max(40, diamond ? p.w * 0.55 : p.w - 24), 11);
+    if (n.monitor) {
+      // Monitor badge (refs #625): pill on the node's
+      // top-right corner, eye dot + label, both font layers.
+      const bw = 74, bx = p.x + p.w - bw + 10, by = p.y - 11;
+      out.push(`<rect x="${bx}" y="${by}" width="${bw}" height="22" rx="11" ` +
+        `fill="#12303d" stroke="#00d4ff" stroke-width="1.5"/>`);
+      out.push(`<circle cx="${bx + 14}" cy="${by + 11}" r="4" fill="#00d4ff"/>`);
+      label2("monitor", bx + 24, by + 16, 13, INK, "start", bw - 28, 10);
+    }
   }
   out.push("<!--hr-font-text-->", ...textLayer, "<!--/hr-font-text-->");
   out.push("<!--hr-font-fallback-->", ...strokeLayer,

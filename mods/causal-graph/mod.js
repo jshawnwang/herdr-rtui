@@ -4,7 +4,9 @@
 // and honest unknowns; the detail panel wraps the full claim.
 //
 // Input: `causal-graph.json` in the selected terminal's
-// workdir (guarded readFile(), read-only, 64 KiB cap), else
+// workdir (guarded readFile(), read-only, 64 KiB cap; a
+// generic flow/manifest JSON imports directly too, refs
+// #625, see flow.js), else `causal-flow.json`, else
 // `causal-graph.mmd` (Mermaid subset, see mermaid.js), or any
 // other workdir *.json/*.mmd picked by click, or props().path
 // when opened as an overlay. With no file it shows the
@@ -36,6 +38,7 @@
 import { action, files, props, readFile, setBadge, theme } from "herdr";
 import { v_flex, h_flex, div, text, paragraph, button, image } from "ratatui-shell";
 import { mermaidExport, parseMermaid } from "./mermaid.js";
+import { isFlowJson, parseFlow } from "./flow.js";
 import { flowchartSvg } from "./flowchart.js";
 
 const SAMPLE = {
@@ -90,7 +93,7 @@ let graph = null;       // parsed causal-graph/v1 object
 let sourceLabel = "";   // where graph came from, shown honestly
 let loadError = "";     // invalid file: shown, never silently sampled
 let selected = 0;       // index into visible steps
-let panel = "detail";   // detail | graph | evidence | unknowns | mermaid
+let panel = "detail";   // detail | graph | inputs | evidence | unknowns | mermaid
 let filter = "all";     // all | bad | unknown
 let ascii = false;
 let mermaidScroll = 0; // first export line shown in mermaid panel
@@ -109,9 +112,12 @@ function loadFrom(path) {
   try {
     const file = readFile(path);
     if (file.truncated) throw new Error(path + " over 64 KiB cap");
-    const g = path.endsWith(".mmd")
-      ? parseMermaid(file.text, path)
-      : JSON.parse(file.text);
+    let g;
+    if (path.endsWith(".mmd")) g = parseMermaid(file.text, path);
+    else {
+      const raw = JSON.parse(file.text);
+      g = isFlowJson(raw) ? parseFlow(raw, path) : raw;
+    }
     const bad = validate(g);
     if (bad) throw new Error(path + ": " + bad);
     graph = g; sourceLabel = path; loadError = "";
@@ -133,8 +139,9 @@ function loadDefault() {
   try { names = files(".").filter((f) => !f.is_dir).map((f) => f.path); }
   catch (e) { names = []; }
   if (names.includes("causal-graph.json")) loadFrom("causal-graph.json");
+  else if (names.includes("causal-flow.json")) loadFrom("causal-flow.json");
   else if (names.includes("causal-graph.mmd")) loadFrom("causal-graph.mmd");
-  else loadSample("sample · no causal-graph.json/.mmd in workdir");
+  else loadSample("sample · no causal-graph.json/causal-flow.json/.mmd in workdir");
 }
 try { loadDefault(); } catch (e) {
   graph = null; loadError = String((e && e.message) || e);
@@ -174,13 +181,16 @@ action("causal_prev", () => move(-1));
 action("causal_next_bad", () => jumpBad(1));
 action("causal_prev_bad", () => jumpBad(-1));
 const cyclePanel = () => {
+  const hasInputs = graph && (graph.inputs || []).length;
   panel = panel === "detail" ? "graph"
-    : panel === "graph" ? "evidence"
+    : panel === "graph" ? (hasInputs ? "inputs" : "evidence")
+    : panel === "inputs" ? "evidence"
     : panel === "evidence" ? "unknowns"
     : panel === "unknowns" ? "mermaid" : "detail";
 };
 action("causal_panel", cyclePanel);
 action("causal_graph", () => { panel = "graph"; });
+action("causal_inputs", () => { panel = "inputs"; });
 action("causal_evidence", () => { panel = "evidence"; });
 action("causal_unknowns", () => { panel = "unknowns"; });
 action("causal_mermaid", () => { panel = "mermaid"; mermaidScroll = 0; });
@@ -293,6 +303,16 @@ export default function render() {
         String((e && e.message) || e) + " — stepper still works",
         { fg: t.blocked })];
     }
+  } else if (panel === "inputs") {
+    const inputs = graph.inputs || [];
+    panelLines = inputs.length
+      ? [paragraph("declared inputs — values are never required or read here",
+          { fg: t.muted }),
+        ...inputs.map((inp) => paragraph(
+          (inp.required ? "* " : "  ") + inp.label + " · " + inp.type +
+          (inp.required ? " · required" : " · optional") +
+          (inp.placeholder ? "\n    e.g. " + inp.placeholder : "")))]
+      : [paragraph("No inputs declared in this source.", { fg: t.muted })];
   } else if (panel === "mermaid") {
     const out = mermaidExport(graph);
     const lines = out.text.trimEnd().split("\n");
@@ -346,6 +366,7 @@ export default function render() {
   return v_flex([
     text(title, { bold: true, fg: t.accent }),
     paragraph(sourceLabel +
+      (meta.agent ? " · agent " + meta.agent : "") +
       (meta.first_bad_time ? " · first bad " + meta.first_bad_time : "") +
       (filter !== "all" ? " · filter " + filter : ""),
       { fg: t.muted }),
@@ -364,6 +385,10 @@ export default function render() {
     h_flex([
       button("graph", "causal_graph",
         { weight: 0, active: panel === "graph" }),
+      ...((graph.inputs || []).length
+        ? [button("inputs", "causal_inputs",
+            { weight: 0, active: panel === "inputs" })]
+        : []),
       button("< bad", "causal_prev_bad", { weight: 0 }),
       button("bad >", "causal_next_bad", { weight: 0 }),
       button("proof", "causal_evidence",

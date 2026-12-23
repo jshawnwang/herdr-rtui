@@ -1,0 +1,64 @@
+{
+    "agent": "example-agent",
+    "flow": {
+        "edges": [
+            {
+                "from": "start",
+                "to": "checks"
+            },
+            {
+                "label": "artifact",
+                "source": "build",
+                "target": "publish"
+            }
+        ],
+        "nodes": [
+            {
+                "id": "start",
+                "kind": "step",
+                "label": "Start"
+            },
+            {
+                "id": "checks",
+                "kind": "decision",
+                "label": "Checks pass?",
+                "no": "stop",
+                "yes": "build"
+            },
+            {
+                "id": "build",
+                "kind": "job",
+                "label": "Build package",
+                "monitor": true
+            },
+            {
+                "id": "publish",
+                "kind": "job",
+                "label": "Publish"
+            },
+            {
+                "id": "stop",
+                "kind": "step",
+                "label": "Stop and report"
+            }
+        ]
+    },
+    "inputs": [
+        {
+            "id": "version",
+            "label": "Version",
+            "placeholder": "0.0.0",
+            "required": true,
+            "type": "text"
+        },
+        {
+            "id": "artifacts",
+            "label": "Artifact paths",
+            "placeholder": "dist/",
+            "required": false,
+            "type": "paths"
+        }
+    ],
+    "schema": 1,
+    "title": "Synthetic release flow"
+}
