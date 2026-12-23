@@ -468,7 +468,8 @@ def check_frame_nonsense(snap, label):
     first_row = lines[1] if len(lines) > 1 else ""
     status_row = lines[-1] if lines else ""
     chrome_ok = (
-        "t1 \u2691 \u25a4 | - \u2197 \u00d7" in bar_row
+        "t1 \u25a4 | - \u2197 \u00d7" in bar_row
+        and "\u2691" in bar_row
         and bar_row.startswith(">_ +")
         and "machines" not in snap
         and "\u25be local" in first_row
