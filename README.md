@@ -77,7 +77,7 @@ presets: Herdr / Terminals / Code / Board / Pasture / 1998) · agent skill: `her
 ([skills/herdr-rtui/SKILL.md](skills/herdr-rtui/SKILL.md)) ·
 `herdr-rtui --help` for grouped flags and examples.
 
-Status: **v0.2.11.** Sidebar + terminal by default (no mod pane until
+Status: **v0.2.12.** Sidebar + terminal by default (no mod pane until
 one is enabled, docked right by manifest `place`/`size`, #195), Zellij-style connected
 borders, tab bar, and status bar; ES module imports for mods, a PTY
 pane, async mods, live updates via `events.subscribe`, a gpui-shell
@@ -344,14 +344,14 @@ wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-d
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-./herdr-rtui-v*/herdr-rtui --version   # e.g. herdr-rtui 0.2.12-prNNN-MMDDHHMM
+./herdr-rtui-v*/herdr-rtui --version   # e.g. herdr-rtui 0.2.13-prNNN-MMDDHHMM
 ```
 
-Version ordering is `0.2.12` > `0.2.12-prNNN` > `0.2.11`: the hyphen
-makes the dev stamp a semver prerelease of the next patch (`0.2.12`),
-so it sorts after the last release (`0.2.11`) and before `0.2.12` itself.
-A tilde (`0.2.12~prNNN`) is Debian-style ordering, not semver, and a dot
-form would sort after `0.2.11`, so neither is used.
+Version ordering is `0.2.13` > `0.2.13-prNNN` > `0.2.12`: the hyphen
+makes the dev stamp a semver prerelease of the next patch (`0.2.13`),
+so it sorts after the last release (`0.2.12`) and before `0.2.13` itself.
+A tilde (`0.2.13~prNNN`) is Debian-style ordering, not semver, and a dot
+form would sort after `0.2.12`, so neither is used.
 
 Platform notes, honestly: macOS talks to `hc` over the same Unix
 socket as Linux. On Windows there is no verified `hc` transport
