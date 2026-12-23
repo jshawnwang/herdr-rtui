@@ -23,7 +23,12 @@ trap 'rm -rf "$work_dir"' EXIT
 
 ndk="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-${ANDROID_NDK_HOME:-}}}"
 if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
-    ndk=$(ls -d /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+    for sdk in "${ANDROID_SDK_ROOT:-}" "${ANDROID_HOME:-}" \
+        "$HOME/.local/share/android-sdk" /usr/local/lib/android/sdk; do
+        [ -n "$sdk" ] && [ -d "$sdk/ndk" ] || continue
+        ndk=$(ls -d "$sdk"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+        [ -n "$ndk" ] && [ -d "$ndk" ] && break
+    done
 fi
 if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
     echo "error: Android NDK not found (set ANDROID_NDK_HOME)" >&2
