@@ -1,0 +1,85 @@
+# herdr-rtui — VS Code extension (read-only sidebar)
+
+[繁體中文](README.zh-TW.md)
+
+A VS Code-family frontend for herdr-rtui. It talks to
+`herdr-rtui --headless` over its owner-only Unix socket (JSON-lines
+protocol v1, refs #617) — never directly to herdr-core — and shows
+your spaces and panes in the activity bar (refs #620).
+
+Plain JavaScript, zero runtime dependencies, no build step.
+
+## What it does
+
+- **Spaces tree**: spaces as roots (machine, pane count, blocked
+  count), panes below them (label + address, status, agent kind and
+  reach when known, cwd on hover). Status icons: blocked = warning,
+  working = sync, idle/done = pass, anything else = plain circle.
+- **Live updates**: `snapshot.invalidated` events re-fetch the
+  snapshot (debounced); a pane entering `blocked` raises a warning
+  notification. Reconnects with backoff if the headless server goes
+  away.
+- **Status bar**: connection state, pane count, blocked count.
+  Click to refresh.
+- **Open TUI in Terminal**: opens the full herdr-rtui TUI in an
+  integrated terminal — the escape hatch for actually interacting.
+
+## What it does not do (yet)
+
+Read-only means read-only. The protocol has no commands yet, so
+clicking a pane only shows what is known about it: no focus, no
+send/ask, no HANDOVER. Those arrive with later protocol slices.
+There is no marketplace release; this is an internal `.vsix` only.
+
+## Use
+
+1. Start the backend against a running herdr-core:
+
+   ```sh
+   herdr-rtui --headless
+   ```
+
+   It never auto-launches herdr-core and never serves demo data;
+   until hc appears the sidebar says so honestly (`live:false`).
+
+2. Install the extension from a packaged `.vsix`:
+
+   ```sh
+   code --install-extension herdr-rtui-0.0.1.vsix
+   ```
+
+   In a browser-hosted VS Code-family editor (for example Cloud
+   Shell Editor), use its "Install from VSIX" upload if it offers
+   one — UNVERIFIED there so far.
+
+3. Open the herdr-rtui activity-bar icon. It connects on activation
+   (`herdrRtui.autoConnect`, default on).
+
+## Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `herdrRtui.socketPath` | `""` | Headless socket path. Empty derives it from the session, same as the server: `$XDG_RUNTIME_DIR/herdr-rtui/<session>.sock`, else `${XDG_STATE_HOME:-~/.local/state}/herdr-rtui/<session>.sock`. |
+| `herdrRtui.session` | `"default"` | Session name for the derived socket path; also passed to the TUI. |
+| `herdrRtui.binaryPath` | `"herdr-rtui"` | Binary used by Open TUI in Terminal. |
+| `herdrRtui.autoConnect` | `true` | Connect when the extension activates. |
+
+## Develop
+
+```sh
+cd vscode
+node --test 'test/*.test.js'   # client unit tests, fake socket server
+npx --yes @vscode/vsce package # build the internal .vsix
+```
+
+The client half (`HeadlessClient` in `extension.js`) loads under
+plain Node without VS Code, which is how the tests and the real-hc
+evidence harness drive it.
+
+## Limits
+
+- Same machine only: the headless socket is a local Unix socket and
+  is never exposed to the network. Remote frontends come through a
+  separately authenticated bridge later.
+- UNVERIFIED: VS Code GUI run, Cloud Shell Editor / Workstations,
+  Windows (named pipe later), remote/SSH windows, marketplace.

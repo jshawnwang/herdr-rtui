@@ -1,0 +1,116 @@
+{
+  "activationEvents": [
+    "onView:herdr-rtui.spaces",
+    "onCommand:herdr-rtui.refresh",
+    "onCommand:herdr-rtui.connect",
+    "onCommand:herdr-rtui.openTui",
+    "onCommand:herdr-rtui.showPane"
+  ],
+  "categories": [
+    "Other"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "herdr-rtui.refresh",
+        "icon": "$(refresh)",
+        "title": "herdr-rtui: Refresh"
+      },
+      {
+        "command": "herdr-rtui.connect",
+        "icon": "$(plug)",
+        "title": "herdr-rtui: Connect"
+      },
+      {
+        "command": "herdr-rtui.openTui",
+        "icon": "$(terminal)",
+        "title": "herdr-rtui: Open TUI in Terminal"
+      },
+      {
+        "command": "herdr-rtui.showPane",
+        "title": "herdr-rtui: Show Pane"
+      }
+    ],
+    "configuration": {
+      "properties": {
+        "herdrRtui.autoConnect": {
+          "default": true,
+          "description": "Connect to the headless socket when the extension activates.",
+          "type": "boolean"
+        },
+        "herdrRtui.binaryPath": {
+          "default": "herdr-rtui",
+          "description": "herdr-rtui binary used by the Open TUI command.",
+          "type": "string"
+        },
+        "herdrRtui.session": {
+          "default": "default",
+          "description": "herdr session name used to derive the headless socket path and passed to the TUI.",
+          "type": "string"
+        },
+        "herdrRtui.socketPath": {
+          "default": "",
+          "description": "Path to the herdr-rtui --headless Unix socket. Empty means derive it from the session name, same as the server.",
+          "type": "string"
+        }
+      },
+      "title": "herdr-rtui"
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "herdr-rtui.refresh",
+          "group": "navigation@1",
+          "when": "view == herdr-rtui.spaces"
+        },
+        {
+          "command": "herdr-rtui.connect",
+          "group": "navigation@2",
+          "when": "view == herdr-rtui.spaces"
+        },
+        {
+          "command": "herdr-rtui.openTui",
+          "group": "navigation@3",
+          "when": "view == herdr-rtui.spaces"
+        }
+      ]
+    },
+    "views": {
+      "herdr-rtui": [
+        {
+          "contextualTitle": "herdr-rtui Spaces",
+          "icon": "media/icon.svg",
+          "id": "herdr-rtui.spaces",
+          "name": "Spaces"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "icon": "media/icon.svg",
+          "id": "herdr-rtui",
+          "title": "herdr-rtui"
+        }
+      ]
+    }
+  },
+  "description": "Read-only sidebar for herdr-rtui spaces and panes, via the headless protocol",
+  "displayName": "herdr-rtui",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "license": "Apache-2.0",
+  "main": "./extension.js",
+  "name": "herdr-rtui",
+  "publisher": "jshawnwang",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jshawnwang/herdr-rtui.git"
+  },
+  "scripts": {
+    "package": "npx --yes @vscode/vsce package",
+    "test": "node --test 'test/*.test.js'"
+  },
+  "version": "0.0.1"
+}
