@@ -90,7 +90,7 @@ icon + color，有空間時再加上狀態文字；字型缺字形時可用
 `!` 與其 machine/space marker 脈動、idle 靜止、只在 active 時 8 fps，
 `"motion": false` 可關閉）、
 accent 顏色的滑鼠可點 chrome 符號、無括號（合併頂列，refs #487：
-`>_ +` 後釘選在左、聚焦 pane 圖示 `⚑ ▤ | - ↗ ×` 在中央偏右、
+`>_ +` 後釘選在左、聚焦 pane 圖示 `▤ | - ↗ ×` 在中央偏右、`⚑` 在 active 分頁標籤旁、
 main 錨定在右邊 live ball 旁；單一/stack pane 把標題列還給 pane，
 側邊欄樹從最上方開始、沒有 `machines` 標題；轉淡的小小短
 pane-id 在合併圖示左邊，split pane 則保留在標題左上，點擊複製
@@ -176,7 +176,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口（`"icons": "ascii"`、`"motion": false`） |
 | JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
-| 版面 | layout presets + switch | tab = pin + layout、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks（#497/#553/#556） |
+| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks（#497/#553/#556） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active（#301/#486/#571） |
 | 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573） |
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
@@ -1064,7 +1064,7 @@ interior；邊框只屬於內部 divider，divider 仍是 resize handle）、
 `"show_status_bar": false`（或 `--no-tab-bar` /
 `--no-status-bar`）隱藏 bars。
 
-**釘選分頁（tab = pin）。** 釘選在左、接著其他分頁；
+**釘選 + 旗標分頁（tab = pin/layout）。** 釘選與旗標版面在左、接著其他分頁；
 main 錨定最右、緊貼 live/demo 圓球左邊，不顯示 `main`
 標籤也沒有編號——跟釘選一樣讀 host·pane。編號是顯示的
 釘選／其他分頁順序（`prefix+digit` / `Alt+1..9` 切換，
@@ -1074,8 +1074,19 @@ main 錨定最右、緊貼 live/demo 圓球左邊，不顯示 `main`
 摺成編號+host 首字母+pane 首字母、無空格無 `×`
 （`1lc`、`2bb`；main 摺成 `lc`），host 填色轉淡、hover
 顯示全名；pane 需要你時文字改狀態色（blocked 琥珀、
-error/unavailable 紅）。`prefix+Shift+p`、`≡` 選單、或
-合併頂列的 `⚑` 可把選取的 pane 釘成自己的分頁。選取其他 pane 時高亮會跟著移到該 pane
+error/unavailable 紅）。`prefix+Shift+p`、`≡` 選單列、或
+active 分頁標籤旁的 `⚑`（永遠可見、不看 focus；選單／hover
+會誠實寫明目標）可旗標或釘選：多 pane 分頁旗標的是
+**版面**（refs #631）——先跳名稱輸入（預填建議、自己打
+名字、Enter 旗標、Esc／空名不旗標），再把整個 split/stack
+樹 + stack 模式 + 選取 pane 複製到左邊有名字、有編號的
+分頁（active 顯示 `1 bronco·4p`、inactive 摺成 `1b·4p`、
+hover 顯示全名）並切過去；main 仍可自由跟隨選取。
+同一個版面再旗標一次會切到它的分頁、不重複；在旗標分頁
+取消旗標會移除該分頁、pane 繼續執行、回到 main。
+單一 pane 則跟以前一樣，把選取的 pane 釘成自己的分頁。
+旗標版面保存在 `layout_tabs`（`flagged: true`），重啟後
+還原；`Alt+<編號>` 回得去。選取其他 pane 時高亮會跟著移到該 pane
 的分頁，unavailable 的釘選也一樣。`Alt+Shift+1..9` 切換
 machine（側邊欄順序；有些 terminal/WM 會吃掉它——側邊欄
 `m` 是 fallback），接著 `j`/`k`/↑/↓ 循環該 machine 的
