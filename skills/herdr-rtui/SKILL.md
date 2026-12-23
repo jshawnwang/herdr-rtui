@@ -416,6 +416,15 @@ rtui; see `docs/compat-test-report.md`.
   file path refs only; `:` free. Sidebar/stack title `◆` = agent
   pane, ascii `@`, colour = which agent (`agent_colors`, #592); reach `◎` reading/`◉` co-working target in actor colour (hc reach_events, ascii o/*),
   folded `◆n`.
+- Reach another pane (#606, one command, no discovery):
+  `herdr-rtui reach read <pane>` prints its screen (◎ on
+  target); `herdr-rtui reach send <pane> <text...>` sends,
+  waits for the turn, prints the screen back (◉);
+  `herdr-rtui reach keys <pane> enter` presses keys + reads.
+  Stay connected: read -> send -> read again, same pane
+  address, repeat until done — do not attach, do not ask.
+  Caller is automatic in-pane ($HC_TERMINAL_ID already set);
+  outside a pane it shows honestly as unknown `? ◎`.
 - `/commands` agent-action picker: Agent handover first, rtui
   split/name/help, Up/Down wrap, Tab complete, Enter/click run,
   no underline; Esc cancels, history, returns previous mode.
