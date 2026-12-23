@@ -1040,7 +1040,7 @@ pub fn read_terminal_socket(path: &PathBuf, address: &str) -> Result<Vec<String>
         let result = rpc_call(
             path,
             "terminal.read",
-            json!({"terminal": address, "lines": 0}),
+            json!({"terminal": address, "lines": 0, "caller": "client:herdr-rtui"}),
             READ_TIMEOUT_MS,
         )?;
         return decode_read_result(&result);
@@ -1061,7 +1061,7 @@ pub fn send_line(socket: &PathBuf, address: &str, text: &str) -> Result<(), Stri
         rpc_call(
             socket,
             "terminal.send",
-            json!({"terminal": address, "text": text}),
+            json!({"terminal": address, "text": text, "caller": "client:herdr-rtui"}),
             65_000,
         )?;
         Ok(())
@@ -1085,7 +1085,7 @@ pub fn send_keys(socket: &PathBuf, address: &str, keys: &[&str]) -> Result<(), S
         rpc_call(
             socket,
             "terminal.keys",
-            json!({"terminal": address, "keys": keys}),
+            json!({"terminal": address, "keys": keys, "caller": "client:herdr-rtui"}),
             65_000,
         )?;
         Ok(())
