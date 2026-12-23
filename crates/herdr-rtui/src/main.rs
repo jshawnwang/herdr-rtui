@@ -55,8 +55,6 @@ mod graphics;
 // Mod svg()/image() rasterize + upload (refs #465).
 mod mod_graphics;
 mod hc;
-// Read-only headless protocol slice 1 (refs #617).
-mod headless;
 mod overlay;
 mod sharing;
 mod xwindow;
@@ -132,12 +130,6 @@ USAGE:
   herdr-rtui --debug [OPTIONS]      hc discovery/auto-launch
                                     trace, no TTY, exit
   herdr-rtui --snapshot [OPTIONS]   one 100x30 frame as text, exit
-  herdr-rtui --headless [OPTIONS]   read-only protocol server
-                                    (refs #617): 0600 Unix socket,
-                                    JSON-lines hello/snapshot +
-                                    invalidated/notify events;
-                                    no commands yet, never
-                                    auto-launches hc
   herdr-rtui --install-mod <path|name> [--force] [--dry-run]
                                     install a mod, exit
   herdr-rtui --list-mods            list bundled + installed mods, exit
@@ -175,20 +167,6 @@ RUN:
                     capture). Test trigger, no picker
   --session <name>  hc session name (else $HC_SESSION, else default)
   --socket <path>   hc socket path (else $HC_SOCKET, else search)
-  --headless        serve the read-only headless protocol
-                    (slice 1, refs #617) for frontends:
-                    hello + full snapshot (machines/
-                    spaces/panes) + snapshot.invalidated
-                    / notify events over JSON-lines.
-                    No ask/send/HANDOVER commands yet;
-                    unknown verbs error. Same-machine
-                    only; Windows named pipe later
-                    (UNVERIFIED)
-  --headless-socket <path>
-                    headless socket path (default
-                    $XDG_RUNTIME_DIR/herdr-rtui/<session>.sock,
-                    else ${XDG_STATE_HOME:-~/.local/state}/
-                    herdr-rtui/<session>.sock; 0600)
 
 MODS:
   --install-mod <path|name>
@@ -412,7 +390,6 @@ EXAMPLES:
   herdr-rtui --check
   herdr-rtui --debug                       # why is hc not found/live?
   herdr-rtui --snapshot --demo
-  herdr-rtui --headless             # read-only protocol server
   herdr-rtui --mod mods/braille-clock/mod.js
   herdr-rtui --mod mods/legacy-hotkeys/mod.js   # ctrl+b prefix keys
   herdr-rtui --changelog                        # what's new, embedded
@@ -453,10 +430,6 @@ struct Args {
     check: bool,
     debug: bool,
     snapshot: bool,
-    /// --headless: read-only protocol server (refs #617).
-    headless: bool,
-    /// --headless-socket <path>: headless socket override.
-    headless_socket: Option<PathBuf>,
     report_issue: bool,
     /// --join <invite>: start in guest view (refs #472).
     join_invite: Option<String>,
@@ -824,8 +797,6 @@ fn parse_args() -> Result<Option<Args>, String> {
         check: false,
         debug: false,
         snapshot: false,
-        headless: false,
-        headless_socket: None,
         report_issue: false,
         join_invite: None,
         install_mod: None,
@@ -870,12 +841,6 @@ fn parse_args() -> Result<Option<Args>, String> {
             "--check" => a.check = true,
             "--debug" => a.debug = true,
             "--snapshot" => a.snapshot = true,
-            "--headless" => a.headless = true,
-            "--headless-socket" => {
-                a.headless_socket = Some(PathBuf::from(
-                    it.next().ok_or("--headless-socket needs a path")?,
-                ));
-            }
             "--report-issue" => a.report_issue = true,
             "--install-mod" => {
                 a.install_mod = Some(PathBuf::from(
@@ -37400,8 +37365,6 @@ mod tests {
             check: true,
             debug: false,
             snapshot: false,
-            headless: false,
-            headless_socket: None,
             report_issue: false,
             join_invite: None,
             install_mod: None,
@@ -37435,8 +37398,6 @@ mod tests {
             check: true,
             debug: false,
             snapshot: false,
-            headless: false,
-            headless_socket: None,
             report_issue: false,
             join_invite: None,
             install_mod: None,
@@ -37468,8 +37429,6 @@ mod tests {
             check: true,
             debug: false,
             snapshot: false,
-            headless: false,
-            headless_socket: None,
             report_issue: false,
             join_invite: None,
             install_mod: None,
@@ -37520,8 +37479,6 @@ mod tests {
             check: true,
             debug: false,
             snapshot: false,
-            headless: false,
-            headless_socket: None,
             report_issue: false,
             join_invite: None,
             install_mod: None,
@@ -37548,8 +37505,6 @@ mod tests {
                 check: true,
                 debug: false,
                 snapshot: false,
-                headless: false,
-                headless_socket: None,
                 report_issue: false,
             join_invite: None,
             install_mod: None,
@@ -37662,8 +37617,6 @@ mod tests {
             check: false,
             debug: false,
             snapshot: false,
-            headless: false,
-            headless_socket: None,
             report_issue: true,
             join_invite: None,
             install_mod: None,
@@ -40379,31 +40332,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let result = if args.headless_socket.is_some() && !args.headless {
-        Err("--headless-socket only applies with --headless".to_string())
-    } else if args.headless
-        && (args.demo
-            || args.check
-            || args.snapshot
-            || args.debug
-            || args.report_issue
-            || args.install_mod.is_some()
-            || args.list_mods
-            || args.run_mod.is_some()
-            || args.join_invite.is_some()
-            || args.x_window.is_some()
-            || args.mod_path.is_some()
-            || !args.pinned_cli.is_empty())
-    {
-        Err("--headless cannot combine with --demo/--check/--snapshot/--debug/--report-issue/--install-mod/--list-mods/--run-mod/--join/--x-window/--mod/--pinned-mod".to_string())
-    } else if args.headless {
-        headless::run(headless::HeadlessOpts {
-            socket: args.headless_socket.clone(),
-            hc_socket: args.cfg.socket.clone(),
-            session: args.cfg.session.clone(),
-            known_agents: args.cfg.known_agents.clone(),
-        })
-    } else if (args.force || args.dry_run) && args.install_mod.is_none() {
+    let result = if (args.force || args.dry_run) && args.install_mod.is_none() {
         Err("--force and --dry-run only apply to --install-mod".to_string())
     } else if let Some(src) = &args.install_mod {
         install_mod_cmd(&args, src)
