@@ -83,7 +83,7 @@ approximated / not supported
 的 `convert-mod` 工具、herdr-app 風格設定、舊版 prefix 熱鍵、
 滑鼠選取複製、六種版面預設、檔案 + git diff 檢視器、應用內
 changelog 檢視器、每個 space 的識別色（依名稱決定、固定不變，
-`"space_color": "off"` 可關閉）、精簡的彩色狀態符號（側邊欄/stack 標題列 `◆` = agent pane，顏色 = 哪個 agent——每個 agent 從 8 色 palette 分到自己的色相、重啟不變（已知 helper 在 agent-made worktree 內則用 master 色相的暗版；provenance 不明或沒有 master 時保留自己的顏色），`"agent_colors": {"claude": "violet"}` 可覆寫；狀態看文字 + working 鮮明 / idle 暗，琥珀脈動 blocked 與紅 error 覆蓋識別色，ascii `@`；當 agent 伸手進另一個 pane（hc reach events），目標列以該 agent 的顏色顯示 `◎` 讀取中 / `◉` 共同工作中（圓環 = 你的 pane、中心 = agent；ascii `o`/`*`，actor 不明時灰色 + `?`），狀態列顯示誰 → 哪裡，琥珀 blocked 仍優先；plain shell 保留 `●` live/working、`!` blocked、
+`"space_color": "off"` 可關閉）、精簡的彩色狀態符號（側邊欄/stack 標題列 `◆` = agent pane，顏色 = 哪個 agent——每個 agent 從 8 色 palette 分到自己的色相、重啟不變（已知 helper 在 agent-made worktree 內則用 master 色相的暗版；provenance 不明或沒有 master 時保留自己的顏色），`"agent_colors": {"claude": "violet"}` 可覆寫；狀態看文字 + working 鮮明 / idle 暗，琥珀脈動 blocked 與紅 error 覆蓋識別色，ascii `@`；當 agent 伸手進另一個 pane（hc reach events），目標列以該 agent 的顏色顯示 `◎` 讀取中 / `◉` 共同工作中（圓環 = 你的 pane、中心 = agent；ascii `o`/`*`，actor 不明時灰色 + `?`），狀態列顯示誰 → 哪裡，琥珀 blocked 仍優先，agent 一個指令就能 reach（`herdr-rtui reach read <pane>` / `reach send <pane> <text...>` 送出+等 turn+讀回，pane 內 caller 自動）；plain shell 保留 `●` live/working、`!` blocked、
 `○` idle/demo、`✓` done、`×` error、`?` unknown——到處都是
 icon + color，有空間時再加上狀態文字；字型缺字形時可用
 "icons": "ascii"`；同一格的一圖示動態——working 旋轉、blocked
@@ -175,7 +175,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 |---|---|---|
 | 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口（`"icons": "ascii"`、`"motion": false`） |
 | JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
-| 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示（#525/#526/#457/#592）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
+| 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
 | 版面 | layout presets + switch | tab = pin + layout、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks（#497/#553/#556） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active（#301/#486/#571） |
 | 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573） |

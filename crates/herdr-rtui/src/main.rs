@@ -135,6 +135,11 @@ USAGE:
   herdr-rtui --list-mods            list bundled + installed mods, exit
   herdr-rtui --run-mod <path> -- <args>
                                     headless QuickJS CLI entry, exit
+  herdr-rtui reach read <pane>      read another pane (◎), exit
+  herdr-rtui reach send <pane> <text...>
+                                    send + wait turn + read back (◉)
+  herdr-rtui reach keys <pane> <key...>
+                                    press keys + read back
 
 RUN:
   --mod <path|name> mod.js to render, or a bundled/installed mod
@@ -804,7 +809,17 @@ fn parse_args() -> Result<Option<Args>, String> {
         overrides: config::Overrides::default(),
         cfg: config::Config::default(),
     };
-    let mut it = std::env::args().skip(1);
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str) == Some("reach") {
+        match hc::reach_verb(&raw[1..]) {
+            Ok(text) => {
+                print_text(&text);
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    let mut it = raw.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "-h" | "--help" => {
