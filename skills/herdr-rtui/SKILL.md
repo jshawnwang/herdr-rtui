@@ -51,7 +51,10 @@ Layout + spaces (guide: Using the TUI; Configuration)
   `prefix+Shift+N` (`space_names`) (#497/#553).
 - Stack on by default (`"stack_default": false` opts out),
   `prefix+c` = new pane in stack; space stack `~` / click space
-  name, view-only (#427/#556). No split limit.
+  name, view-only (#427/#556). No split limit; splitting a
+  pane outside the active tree follows it to its own tab
+  (owning layout tab, else new tab named for the pane),
+  previous tree preserved (#630).
 - Alt layers: Alt+↑/↓ pane, Alt+←/→ tab, Alt+Shift+↑/↓ space,
   Alt+Shift+←/→ machine; nothing-to-switch passes to the program
   (#457). Stable sidebar order, never reorders under you.
@@ -67,9 +70,7 @@ Mouse + graphics (guide: Keyboard, mouse, and legacy hotkeys; Mods)
   (#456/#465/#513).
 - Inline `image({svg, alt, w, h, regions})`: real SVG pixels,
   system-font `<text>` with stroke fallback, click regions select
-  (causal-graph/flowchart node click) (#567/#570/#571/#573);
-  causal-graph also imports generic flow JSON (decision diamond,
-  monitor badge, inputs panel) (#625).
+  (causal-graph/flowchart node click) (#567/#570/#571/#573).
 - Host button feedback: every mod button gets hover/pressed/active
   by default; disabled gets none (#571).
 
