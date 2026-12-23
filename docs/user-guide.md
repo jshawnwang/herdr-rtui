@@ -1081,8 +1081,21 @@ fails if the two surfaces drift or a mod is unlabelled.
 The `causal-graph` mod (refs #558) is a read-only stepper for
 `causal-graph/v1` JSON: it loads `causal-graph.json` from the
 selected terminal's workdir (guarded `readFile()`), else
-`causal-graph.mmd`, else a click-picked workdir `*.json`/`*.mmd`,
-else the synthetic sample. The mermaid panel exports flowchart
+`causal-flow.json`, else `causal-graph.mmd`, else a click-picked
+workdir `*.json`/`*.mmd`, else the synthetic sample. A generic
+flow/manifest JSON (`schema: 1`, refs #625) imports directly:
+title/agent in the header, an inputs panel (label/type/required;
+values are never required or read), `flow.nodes` with
+step/decision/job kinds (decision = diamond, `monitor: true` =
+badge), tolerant edges (`edges|links|transitions`, from/to or
+source/target, optional label/on, node next/yes/no branches;
+dangling/unsupported = load error naming it, never a partial
+graph), no status in file = unknown (optional status honoured),
+stepper in node order with confidence unknown and no invented
+evidence. Synthetic example: copy
+`mods/causal-graph/example-flow.json` to `causal-flow.json` in a
+terminal's workdir. Tests: `node
+scripts/test-causal-graph-flow.mjs`. The mermaid panel exports flowchart
 text (nodes, labelled edges, ok/bad/unknown/info classes) to
 copy — there is no write-file host API, so nothing is written.
 Import parses a documented Mermaid subset (`flowchart`/`graph`
