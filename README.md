@@ -947,8 +947,10 @@ semantics: closing a tab kills its unshared panes,
 shared panes survive; mouse tab close warns first when
 multi-pane or busy (dies/survives listed, Cancel
 default), hotkey `prefix+Shift+X` closes directly; pane × kills
-everywhere; remove-from-layout and menu remove-tab-only
-keep panes running. `prefix+a` adds an existing pane
+everywhere — closing the focused pane lands on the previous
+remaining pane in the same tab, the count drops, and no ghost
+title stays there (other layouts keep an unavailable slot);
+remove-from-layout and menu remove-tab-only keep panes running. `prefix+a` adds an existing pane
 (by machine/dir) or a new pane to the layout — already
 present focuses it, once per layout; `prefix+Shift+M`
 moves the focused pane to another/new tab, move only.
