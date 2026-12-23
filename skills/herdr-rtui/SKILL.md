@@ -49,6 +49,11 @@ Layout + spaces (guide: Using the TUI; Configuration)
   are `↳ branch` groups), exact dir outside git; `cd` moves the
   pane; bookmarks (`prefix+B`, `bookmarks`); naming `prefix+n` /
   `prefix+Shift+N` (`space_names`) (#497/#553).
+- Close pane (`×` / menu) kills everywhere, lands on the
+  previous remaining pane in the same tab, count drops, no
+  ghost title there; other layouts keep an unavailable slot,
+  pin tabs unchanged; `prefix+x` removes from layout only
+  (#629).
 - Stack on by default (`"stack_default": false` opts out),
   `prefix+c` = new pane in stack; space stack `~` / click space
   name, view-only (#427/#556). No split limit.

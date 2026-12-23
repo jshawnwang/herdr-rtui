@@ -5441,6 +5441,257 @@ impl App {
         }
         Some((dies, survives))
     }
+    /// Previous-else-next alive neighbour of `target`
+    /// in `order` (refs #629, Shawn pick A: previous
+    /// remaining pane, next only when no previous).
+    fn neighbor_in_order(
+        order: &[String],
+        target: &str,
+        alive: &dyn Fn(&str) -> bool,
+    ) -> Option<String> {
+        let pos = order.iter().position(|a| a == target)?;
+        order[..pos]
+            .iter()
+            .rev()
+            .find(|a| alive(a))
+            .or_else(|| order[pos + 1..].iter().find(|a| alive(a)))
+            .cloned()
+    }
+    /// Panes a refresh proves dead (refs #629): live
+    /// before and after, absent after, and their machine
+    /// still answers (local, or listed connected) — a
+    /// pane absent because its machine went offline is
+    /// not proven dead and keeps its unavailable slot.
+    /// Synthesized unavailable slots and starting
+    /// placeholders are never "gone" here.
+    fn refresh_gone_panes(
+        before: &hc::Snapshot,
+        after: &hc::Snapshot,
+    ) -> Vec<String> {
+        if !before.live || !after.live {
+            return Vec::new();
+        }
+        let nodes = machine_nodes(after);
+        before
+            .terminals
+            .iter()
+            .filter(|t| {
+                t.status.as_deref() != Some("unavailable")
+                    && !hc::is_pending_address(&t.address)
+                    && !after.terminals.iter().any(|x| x.address == t.address)
+            })
+            .filter(|t| {
+                let machine = terminal_machine_id(before, t);
+                machine == "local"
+                    || nodes.iter().any(|n| {
+                        n.id == machine
+                            && n.entry.is_some()
+                            && matches!(
+                                n.state,
+                                MachineState::Connected | MachineState::Local
+                            )
+                    })
+            })
+            .map(|t| t.address.clone())
+            .collect()
+    }
+    /// Close-pane fallback (refs #629, pick A), shared
+    /// by pane `×`/menu kill, demo kill, unavailable
+    /// slot removal, and refresh-proven external death:
+    /// dead leaves leave the ACTIVE tab's tree (count
+    /// drops, no ghost title there; other layouts keep
+    /// their unavailable slot, pin tabs untouched).
+    /// Closing a non-focused pane never moves focus.
+    /// Closing the focused pane lands on the previous
+    /// remaining pane in the same tab, else the next,
+    /// else the previous/next pane in the same space —
+    /// never the global-index successor in another
+    /// space while panes remain here. Only an emptied
+    /// non-main tab falls back to the previous tab, and
+    /// no panes at all to the sidebar. Landing is
+    /// COMMAND so typing never leaks into the neighbour.
+    fn reconcile_gone_panes(
+        &mut self,
+        before: &hc::Snapshot,
+        after: &hc::Snapshot,
+        gone: &[String],
+        selected_before: Option<&str>,
+    ) -> bool {
+        if gone.is_empty() {
+            return false;
+        }
+        // Pin tab unchanged: a gone pinned pane stays an
+        // honest unavailable pin, never a fallback jump.
+        if self.tabs.get(self.active_tab).is_some_and(|t| t.pin.is_some()) {
+            return false;
+        }
+        let alive = |addr: &str| {
+            after.terminals.iter().any(|t| {
+                t.address == addr
+                    && t.status.as_deref() != Some("unavailable")
+            })
+        };
+        let selected_before = selected_before.map(str::to_string);
+        let tree_order = self
+            .split
+            .as_ref()
+            .map(|t| t.terminals())
+            .unwrap_or_default();
+        let gone_leaves: Vec<String> = tree_order
+            .iter()
+            .filter(|a| gone.contains(a))
+            .cloned()
+            .collect();
+        let selected_gone = selected_before
+            .as_ref()
+            .is_some_and(|a| gone.contains(a));
+        if gone_leaves.is_empty() && !selected_gone {
+            // Non-focused death outside the tree: keep
+            // focus on the same pane across the refresh.
+            if let Some(addr) = &selected_before {
+                if let Some(i) =
+                    after.terminals.iter().position(|t| &t.address == addr)
+                {
+                    self.selected = i;
+                }
+            }
+            return false;
+        }
+        // Remove dead leaves from the active tree only.
+        if let Some(tree) = &mut self.split {
+            for addr in &gone_leaves {
+                tree.remove(addr);
+            }
+            if tree.pane_count() <= 1 {
+                self.split = None;
+            }
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.split = self.split.clone();
+        }
+        if !selected_gone {
+            if let Some(addr) = &selected_before {
+                if let Some(i) =
+                    after.terminals.iter().position(|t| &t.address == addr)
+                {
+                    self.selected = i;
+                }
+            }
+            self.clamp(after.terminals.len());
+            return true;
+        }
+        let target = selected_before.clone().unwrap_or_default();
+        // Same tab first, then same space, then (only
+        // when nothing remains here) any remaining pane.
+        let space_order: Vec<String> = before
+            .terminals
+            .iter()
+            .find(|t| t.address == target)
+            .map(|sel| {
+                let space = terminal_space_id(before, sel);
+                before
+                    .terminals
+                    .iter()
+                    .filter(|t| terminal_space_id(before, t) == space)
+                    .map(|t| t.address.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let global_order: Vec<String> = before
+            .terminals
+            .iter()
+            .map(|t| t.address.clone())
+            .collect();
+        let tree_emptied =
+            !tree_order.is_empty() && self.split.is_none()
+                && tree_order.iter().all(|a| !alive(a));
+        // Same tab first. An emptied tab falls back to
+        // the previous tab before any same-space pane
+        // outside the tab (below); no-tree views use
+        // the same-space neighbour directly.
+        let neighbor = Self::neighbor_in_order(&tree_order, &target, &alive);
+        if let Some(addr) = neighbor {
+            if let Some(i) =
+                after.terminals.iter().position(|t| t.address == addr)
+            {
+                self.selected = i;
+                self.sidebar_scroll = None;
+                if let Some(t) = after.terminals.get(i) {
+                    self.active_space =
+                        Some(terminal_space_id(after, t));
+                }
+                if self.focus_pane == FocusPane::Pane {
+                    self.enter_command(after);
+                }
+            }
+            return true;
+        }
+        // Emptied non-main tab: previous tab, honestly.
+        if tree_emptied
+            && self.tabs.len() > 1
+            && !is_main_tab(self, self.active_tab)
+            && self.space_stack.is_none()
+            && !after.terminals.is_empty()
+        {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                tab.selected_address = None;
+            }
+            self.active_tab = if self.active_tab > 0 {
+                self.active_tab - 1
+            } else {
+                1
+            };
+            self.load_tab(after);
+            // Land inside that tab's tree when it has one.
+            if let Some(tree) = self.split.clone() {
+                let cur = after
+                    .terminals
+                    .get(self.selected)
+                    .map(|t| t.address.clone());
+                if !cur.is_some_and(|a| tree.contains(&a)) {
+                    if let Some(first) =
+                        tree.terminals().into_iter().find(|a| alive(a))
+                    {
+                        if let Some(i) = after
+                            .terminals
+                            .iter()
+                            .position(|t| t.address == first)
+                        {
+                            self.selected = i;
+                        }
+                    }
+                }
+            }
+            self.sidebar_scroll = None;
+            if self.focus_pane == FocusPane::Pane {
+                self.enter_command(after);
+            }
+            return true;
+        }
+        if let Some(addr) =
+            Self::neighbor_in_order(&space_order, &target, &alive)
+                .or_else(|| {
+                    Self::neighbor_in_order(&global_order, &target, &alive)
+                })
+        {
+            if let Some(i) =
+                after.terminals.iter().position(|t| t.address == addr)
+            {
+                self.selected = i;
+                self.sidebar_scroll = None;
+                if let Some(t) = after.terminals.get(i) {
+                    self.active_space =
+                        Some(terminal_space_id(after, t));
+                }
+                if self.focus_pane == FocusPane::Pane {
+                    self.enter_command(after);
+                }
+            }
+            return true;
+        }
+        self.clamp(after.terminals.len());
+        true
+    }
     /// Unavailable slots (refs #497): split leaves
     /// whose pane is gone get an honest placeholder
     /// entry, remove-only, never respawned/replaced.
@@ -15065,7 +15316,7 @@ fn chrome_targets(
                 y,
                 "close pane",
                 if close_enabled {
-                    format!("{prefix} x (terminal keeps running)")
+                    "kills everywhere".into()
                 } else {
                     "last pane of last tab \u{2014} cannot close".into()
                 },
@@ -15637,7 +15888,7 @@ fn menu_items(
         (
             "close pane".into(),
             if close_pane_ok {
-                format!("{prefix} x")
+                "kills everywhere".into()
             } else {
                 "last pane of last tab".into()
             },
@@ -18050,7 +18301,7 @@ fn help_sections(
                             "new pane in stack / new tab (stack off)",
                             "new_tab_or_stack_pane",
                         ),
-                        e("prefix+x", "x", "close split pane, else tab", "close_tab"),
+                        e("prefix+x", "x", "remove pane from layout, else close tab", "close_tab"),
                     ],
                 ),
                 g(
@@ -21477,14 +21728,6 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         }
                     }
                 }
-                let prev_selected = app.selected;
-                if let Some(address) = selected_address {
-                    if let Some(i) =
-                        fresh.terminals.iter().position(|t| t.address == address)
-                    {
-                        app.selected = i;
-                    }
-                }
                 for (address, dir) in kept_root_cwd {
                     if let Some(t) = fresh
                         .terminals
@@ -21494,6 +21737,26 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         if t.root_cwd.is_none() {
                             t.root_cwd = Some(dir);
                         }
+                    }
+                }
+                let prev_selected = app.selected;
+                // External pane death / kill refresh
+                // (refs #629): while `app.selected` still
+                // indexes the old snapshot, remove dead
+                // leaves from the active tab and land on
+                // the previous remaining pane there —
+                // never the global-index successor in
+                // another space. Offline-machine panes
+                // are not proven dead (see helper).
+                let gone = App::refresh_gone_panes(&snap, &fresh);
+                if !gone.is_empty() {
+                    app.reconcile_gone_panes(&snap, &fresh, &gone, selected_address.as_deref());
+                }
+                if let Some(address) = selected_address {
+                    if let Some(i) =
+                        fresh.terminals.iter().position(|t| t.address == address)
+                    {
+                        app.selected = i;
                     }
                 }
                 for (address, output, read_error) in kept_output {
@@ -26437,34 +26700,92 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 }
                                 config::Action::KillPane(i) => {
                                     // Pane x kills everywhere
-                                    // (refs #497); other
+                                    // (refs #497/#629); other
                                     // layouts keep unavailable
                                     // slot. Unavailable slot x
-                                    // removes slot only.
+                                    // removes slot only. Every
+                                    // path lands via
+                                    // reconcile_gone_panes:
+                                    // previous pane in the same
+                                    // tab, count drops, no ghost.
                                     if let Some(t) = snap.terminals.get(i).cloned() {
+                                        let before = snap.clone();
+                                        let selected_before = snap
+                                            .terminals
+                                            .get(app.selected)
+                                            .map(|x| x.address.clone());
                                         if t.status.as_deref() == Some("unavailable") {
-                                            for tab in &mut app.tabs {
-                                                if let Some(tree) = &mut tab.split {
-                                                    tree.remove(&t.address);
+                                            // Explicit slot removal
+                                            // clears every layout;
+                                            // the active leaf is
+                                            // the helper's, so its
+                                            // neighbour rule runs.
+                                            for (idx, tab) in app.tabs.iter_mut().enumerate() {
+                                                if idx != app.active_tab {
+                                                    if let Some(tree) = &mut tab.split {
+                                                        tree.remove(&t.address);
+                                                    }
                                                 }
                                             }
-                                            if let Some(tree) = &mut app.split {
-                                                tree.remove(&t.address);
-                                            }
                                             snap.terminals.retain(|x| x.address != t.address);
-                                            app.clamp(snap.terminals.len());
+                                            if !app.reconcile_gone_panes(
+                                                &before,
+                                                &snap,
+                                                std::slice::from_ref(&t.address),
+                                                selected_before.as_deref(),
+                                            ) {
+                                                if let Some(tree) = &mut app.split {
+                                                    tree.remove(&t.address);
+                                                    if tree.pane_count() <= 1 {
+                                                        app.split = None;
+                                                    }
+                                                }
+                                                app.clamp(snap.terminals.len());
+                                            }
                                             last_action = Some("unavailable slot removed".into());
                                         } else if snap.live {
                                             match hc::kill_terminal(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref(), args.cfg.socket.as_deref(), args.cfg.session.as_deref(), &t.address) {
                                                 Ok(()) => {
                                                     refresh_all!();
+                                                    // Refresh already
+                                                    // reconciled a
+                                                    // proven-dead pane;
+                                                    // an explicit kill
+                                                    // the refresh could
+                                                    // not prove (machine
+                                                    // went offline) still
+                                                    // leaves the active
+                                                    // tab here.
+                                                    let machine = terminal_machine_id(&before, &t);
+                                                    let proven = snap.live
+                                                        && (machine == "local"
+                                                            || machine_nodes(&snap).iter().any(|n| {
+                                                                n.id == machine
+                                                                    && n.entry.is_some()
+                                                                    && matches!(n.state, MachineState::Connected | MachineState::Local)
+                                                            }));
+                                                    if !proven
+                                                        && !snap.terminals.iter().any(|x| x.address == t.address)
+                                                    {
+                                                        app.reconcile_gone_panes(
+                                                            &before,
+                                                            &snap,
+                                                            std::slice::from_ref(&t.address),
+                                                            selected_before.as_deref(),
+                                                        );
+                                                    }
                                                     last_action = Some(format!("pane killed everywhere: {}", t.address));
                                                 }
                                                 Err(e) => last_action = Some(format!("kill failed: {e}")),
                                             }
                                         } else {
                                             snap.terminals.retain(|x| x.address != t.address);
-                                            app.clamp(snap.terminals.len());
+                                            app.reconcile_gone_panes(
+                                                &before,
+                                                &snap,
+                                                std::slice::from_ref(&t.address),
+                                                selected_before.as_deref(),
+                                            );
                                             last_action = Some("demo pane killed".into());
                                         }
                                     }
@@ -35463,6 +35784,256 @@ mod tests {
         app2.sync_unavailable_slots(&mut snap);
         let slot = snap.terminals.iter().find(|t| t.address == "t1").unwrap();
         assert_eq!(slot.status.as_deref(), Some("unavailable"));
+    }
+
+
+    /// Interleaved spaces (refs #629): alpha tree
+    /// a1..a4, beta panes between them in global order,
+    /// so a closed pane's global-index successor is in
+    /// another space. Shared tab also references a4.
+    fn close629_fixture(stack: bool) -> (App, hc::Snapshot) {
+        let mut terminals = Vec::new();
+        for n in 1..=4 {
+            for (addr, space) in
+                [(format!("a{n}"), "alpha"), (format!("b{n}"), "beta")]
+            {
+                let mut e = entry(&format!("{addr} shell"), &addr);
+                e.space = Some(space.into());
+                terminals.push(e);
+            }
+        }
+        let mut snap = hc::demo_snapshot("test");
+        snap.live = true;
+        snap.terminals = terminals;
+        snap.machines = Vec::new();
+        let tree = PaneTree::Row(
+            (1..=4)
+                .map(|n| (0.25, PaneTree::leaf(&format!("a{n}"))))
+                .collect(),
+        );
+        let mut app = App::default();
+        let mut work = TabState::new("work");
+        work.split = Some(tree.clone());
+        work.stack = stack;
+        app.tabs.push(work);
+        let mut shared = TabState::new("shared");
+        shared.split = Some(PaneTree::pair("a4", SplitDir::Horizontal, "b4"));
+        app.tabs.push(shared);
+        app.active_tab = 1;
+        app.split = Some(tree);
+        app.stack = stack;
+        app.focus_pane = FocusPane::Pane;
+        app.active_space = Some(terminal_space_id(
+            &snap,
+            snap.terminals.iter().find(|t| t.address == "a4").unwrap(),
+        ));
+        (app, snap)
+    }
+
+    #[test]
+    fn close_pane_fallback_629() {
+        // (gone, selected, lands, stack): latest, middle,
+        // first, non-focused; stack and split alike.
+        for (gone, selected, lands, stack) in [
+            ("a4", "a4", "a3", true),
+            ("a4", "a4", "a3", false),
+            ("a2", "a2", "a1", false),
+            ("a1", "a1", "a2", true),
+            ("a4", "a2", "a2", true),
+        ] {
+            let (mut app, before) = close629_fixture(stack);
+            app.selected = before
+                .terminals
+                .iter()
+                .position(|t| t.address == selected)
+                .unwrap();
+            let mut after = before.clone();
+            after.terminals.retain(|t| t.address != gone);
+            // Refresh-proven death and explicit kill share
+            // this helper; both routes assert here.
+            assert_eq!(
+                App::refresh_gone_panes(&before, &after),
+                vec![gone.to_string()],
+                "{gone} proven gone"
+            );
+            assert!(app.reconcile_gone_panes(
+                &before,
+                &after,
+                &[gone.to_string()],
+                Some(selected),
+            ));
+            assert_eq!(
+                after.terminals[app.selected].address, lands,
+                "close {gone} selected {selected} stack={stack}"
+            );
+            assert_eq!(
+                app.shown_space(&after).map(|id| id.name),
+                Some("alpha".to_string()),
+                "space unchanged closing {gone}"
+            );
+            let tree = app.split.as_ref().unwrap();
+            assert_eq!(tree.pane_count(), 3, "count drops closing {gone}");
+            assert!(!tree.contains(gone), "no ghost leaf {gone}");
+            assert_eq!(
+                app.tabs[app.active_tab].split.as_ref().unwrap().terminals(),
+                tree.terminals(),
+                "active tab mirror updated"
+            );
+            // Other layout keeps its unavailable slot.
+            assert!(App::tab_panes(&app.tabs[2]).contains(&"a4".to_string()));
+            app.sync_unavailable_slots(&mut after);
+            if gone == "a4" {
+                let slot = after
+                    .terminals
+                    .iter()
+                    .find(|t| t.address == "a4")
+                    .expect("shared layout slot");
+                assert_eq!(slot.status.as_deref(), Some("unavailable"));
+                assert!(
+                    !app.split.as_ref().unwrap().contains("a4"),
+                    "slot is not in the active tab"
+                );
+            }
+        }
+        // No tree (single view): previous pane in the
+        // same space, never the interleaved successor.
+        for (gone, lands) in [("a2", "a1"), ("a1", "a2")] {
+            let (mut app, before) = close629_fixture(false);
+            app.split = None;
+            app.tabs[1].split = None;
+            app.selected = before
+                .terminals
+                .iter()
+                .position(|t| t.address == gone)
+                .unwrap();
+            let mut after = before.clone();
+            after.terminals.retain(|t| t.address != gone);
+            assert!(app.reconcile_gone_panes(
+                &before,
+                &after,
+                &[gone.to_string()],
+                Some(gone),
+            ));
+            assert_eq!(after.terminals[app.selected].address, lands);
+        }
+        // Honest hint: pane x / menu close kills
+        // everywhere; it is not prefix+x remove-only.
+        let (mut app, snap) = close629_fixture(true);
+        app.selected = 6;
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let targets = chrome_targets(
+            ratatui::layout::Rect::new(0, 0, 100, 30),
+            &cfg,
+            &app,
+            &snap,
+            &layout,
+        );
+        let close = targets
+            .iter()
+            .find(|t| matches!(t.kind, ChromeKind::ClosePane(_)))
+            .expect("close pane chrome");
+        assert_eq!(close.hint, "kills everywhere");
+        let menu = menu_items(&cfg, &app, &snap, &layout);
+        let row = menu.iter().find(|(label, ..)| label == "close pane").unwrap();
+        assert_eq!(row.1, "kills everywhere");
+    }
+
+    #[test]
+    fn close_pane_empty_pin_offline_629() {
+        // Emptied non-main tab: previous tab fallback.
+        let (mut app, before) = close629_fixture(false);
+        app.tabs[0].selected_address = Some("b1".into());
+        let tree = PaneTree::pair("a1", SplitDir::Vertical, "a2");
+        app.split = Some(tree.clone());
+        app.tabs[1].split = Some(tree);
+        app.selected = before
+            .terminals
+            .iter()
+            .position(|t| t.address == "a2")
+            .unwrap();
+        let mut after = before.clone();
+        after
+            .terminals
+            .retain(|t| t.address != "a1" && t.address != "a2");
+        assert!(app.reconcile_gone_panes(
+            &before,
+            &after,
+            &["a1".to_string(), "a2".to_string()],
+            Some("a2"),
+        ));
+        assert_eq!(app.active_tab, 0, "previous tab");
+        assert_eq!(after.terminals[app.selected].address, "b1");
+        assert!(app.tabs[1].split.is_none(), "emptied tab tree cleared");
+        // No panes at all: sidebar, honestly.
+        let (mut app, mut before) = close629_fixture(false);
+        before.terminals.retain(|t| t.address == "a1" || t.address == "a2");
+        app.split = Some(PaneTree::pair("a1", SplitDir::Vertical, "a2"));
+        app.tabs[1].split = app.split.clone();
+        app.selected = 1;
+        let mut after = before.clone();
+        after.terminals.clear();
+        assert!(app.reconcile_gone_panes(
+            &before,
+            &after,
+            &["a1".to_string(), "a2".to_string()],
+            Some("a2"),
+        ));
+        assert_eq!(app.focus_pane, FocusPane::Sidebar);
+        // Pin tab unchanged, active or not.
+        let pin = config::PinnedTab {
+            machine: "local".into(),
+            space: "alpha".into(),
+            address: "a4".into(),
+            name: "a4".into(),
+        };
+        let (mut app, before) = close629_fixture(true);
+        app.tabs.push(TabState::pinned(pin.clone()));
+        app.selected = 6;
+        let mut after = before.clone();
+        after.terminals.retain(|t| t.address != "a4");
+        assert!(app.reconcile_gone_panes(
+            &before,
+            &after,
+            &["a4".to_string()],
+            Some("a4"),
+        ));
+        assert_eq!(after.terminals[app.selected].address, "a3");
+        assert_eq!(
+            app.tabs.last().unwrap().pin.as_ref().unwrap().address,
+            "a4",
+            "pin tab untouched"
+        );
+        let (mut app, before) = close629_fixture(true);
+        app.tabs.push(TabState::pinned(pin));
+        app.active_tab = app.tabs.len() - 1;
+        app.split = None;
+        app.selected = 6;
+        let mut after = before.clone();
+        after.terminals.retain(|t| t.address != "a4");
+        assert!(!app.reconcile_gone_panes(
+            &before,
+            &after,
+            &["a4".to_string()],
+            Some("a4"),
+        ));
+        assert!(app.pin_unavailable(&after).is_some(), "honest unavailable pin");
+        // Offline machine: absence is not proven death;
+        // connected machine: it is.
+        let mut before = hc::demo_snapshot("test");
+        before.live = true;
+        before.terminals = vec![entry("box/t1 shell", "box/t1"), entry("t1 shell", "t1")];
+        before.machines = Vec::new();
+        let mut after = before.clone();
+        after.terminals.retain(|t| t.address == "t1");
+        assert!(App::refresh_gone_panes(&before, &after).is_empty());
+        let mut machine = entry("box", "box");
+        machine.detail = "connected".into();
+        after.machines = vec![machine];
+        assert_eq!(
+            App::refresh_gone_panes(&before, &after),
+            vec!["box/t1".to_string()]
+        );
     }
 
     #[test]
