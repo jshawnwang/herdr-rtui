@@ -86,7 +86,7 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` read-only protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `snapshot.invalidated`/`notify` events; no commands yet (#617) — [Headless protocol](#headless-protocol-refs-617) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + events (#617/#620/#626) — [Headless protocol](#headless-protocol-refs-617) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 38 bundled mods (37 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
@@ -1810,14 +1810,15 @@ them.
 
 ## Headless protocol (refs #617)
 
-Slice 1, read-only. `herdr-rtui --headless [--headless-socket
-<path>]` serves frontends over an owner-only (`0600`) Unix
-socket, one JSON object per line, same-machine only. The first
-frontend is the VS Code-family extension in `vscode/` in this
-repo (refs #620, internal `.vsix` only, read-only sidebar:
-spaces/panes tree, blocked notifications, status bar, Open TUI
-escape hatch; it talks to headless rtui, not directly to hc —
-see `vscode/README.md`). The TUI is not a protocol client.
+`herdr-rtui --headless [--headless-socket <path>]` serves
+frontends over an owner-only (`0600`) Unix socket, one JSON
+object per line, same-machine only. The first frontend is the
+VS Code-family extension in `vscode/` in this repo (refs
+#620/#626, internal `.vsix` only: spaces/panes tree, click to
+focus, ask/send/handover/space/open-terminal commands, blocked
+notifications, status bar, Open TUI escape hatch; it talks to
+headless rtui, not directly to hc — see `vscode/README.md`).
+The TUI is not a protocol client.
 
 - Default socket: `$XDG_RUNTIME_DIR/herdr-rtui/<session>.sock`,
   else `${XDG_STATE_HOME:-~/.local/state}/herdr-rtui/<session>.sock`.
@@ -1830,34 +1831,41 @@ see `vscode/README.md`). The TUI is not a protocol client.
   `live:false`, empty machines/spaces/panes, a `diagnostic`
   list, and hc is picked up when it appears (hc events feed +
   ~2 s poll; bursts coalesce, and `snapshot.invalidated` is
-  only pushed when the snapshot actually changed).
+  only pushed when the snapshot actually changed). Commands
+  against a non-live snapshot error honestly, naming the verb.
 - `--headless` cannot combine with `--demo`/`--check`/
   `--snapshot`/`--debug`/`--run-mod`/mod flags; the error names
   the conflict. `--headless-socket` without `--headless` errors.
 
-Wire (v1). Requests carry any JSON `id`, echoed back; unknown
+Wire (v1, additive: commands joined in refs #626, version
+stays 1). Requests carry any JSON `id`, echoed back; unknown
 fields are ignored everywhere; lines are capped at 1 MiB
-(overlong closes that client only):
+(overlong closes that client only). Command replies are
+`{"type":"ok","verb":...}`; every failure is
+`{"type":"error","error":"<named reason>"}` and the
+connection stays open:
 
 ```jsonc
 -> {"id":1,"type":"hello","version":1,"frontend":"vscode","capabilities":["snapshot","events"]}
-<- {"id":1,"type":"hello","version":1,"capabilities":["snapshot","events","notify"],"read_only":true}
+<- {"id":1,"type":"hello","version":1,"capabilities":["snapshot","events","notify","focus","ask","send","handover","space","open-terminal"],"read_only":false,"frontend":"vscode"}
 -> {"id":2,"type":"snapshot"}
 <- {"id":2,"type":"snapshot","version":1,"live":true,"source":"hc connected (...)",
     "machines":[{"id":"local","label":"local","status":"local","pane_status":null,"panes":1,"agents":0}],
     "spaces":[{"id":"local/dir:/home/u/proj","label":"~/proj","machine":"local","dir":"/home/u/proj","status":null,"panes":1}],
     "panes":[{"address":"t1","label":"shell","cwd":"/home/u/proj","status":null,
               "machine":"local","space":"local/dir:/home/u/proj","agent":null}],
-    "handover":null}
+    "handover":null,"frontend":{"name":"vscode","focus":null,"space":null}}
 <- {"type":"event","event":"snapshot.invalidated"}
 <- {"type":"event","event":"notify","pane":"t2","status":"blocked","label":"claude"}
--> {"id":3,"type":"send","text":"hi"}
-<- {"id":3,"type":"error","error":"unknown verb: send"}
+-> {"id":3,"type":"teleport"}
+<- {"id":3,"type":"error","error":"unknown verb: teleport"}
 ```
 
-- `hello` with a version other than 1 is a named error.
-  `snapshot` before `hello` is answered (read-only, local), but
-  frontends should hello first for capabilities.
+- `hello` with a version other than 1 is a named error. The
+  `frontend` name is recorded per connection (trimmed, capped
+  at 64 chars, default `frontend`) and used as the ask source
+  and handover owner label. Frontends should hello first for
+  capabilities.
 - Machines: `local` synthesized like the sidebar, plus hc
   machines; `status` is `local`/`connected`/`unreachable`/
   `unknown`, `pane_status` the aggregate pane status.
@@ -1869,25 +1877,76 @@ fields are ignored everywhere; lines are capped at 1 MiB
   `machine`, `space` (space id), `agent`. `agent` is `null`
   unless detection knows the kind or hc reported a live reach
   lease into the pane (`reach` `reading`/`co-working`,
-  `reach_actor` the reaching pane address); unknown fields
-  inside `agent` stay `null`, never guessed.
-- `handover` is `null` in slice 1: no frontend owns typing
-  yet. Commands / ask / send / HANDOVER are later slices.
-- Events are pushed unsolicited to every connected client.
-  `notify` fires only on a transition into `blocked` (the
-  needs-you status); already-blocked at connect is snapshot
-  state, not a notify. A dead/slow client is dropped and never
-  blocks others.
-- Malformed JSON returns an error and the connection stays
-  open. Unknown verbs always error, never silently ignored.
-- Windows named pipe and remote access are later, UNVERIFIED.
-  The socket is never exposed to the network; remote frontends
-  will come through a separately authenticated bridge.
+  `reach_actor` the reaching pane); unknown fields inside
+  `agent` stay `null`, never guessed.
+- `frontend` in a snapshot reply is the requesting
+  connection's own state (`name`/`focus`/`space`); focus and
+  space are per-frontend, never shared. `handover` is `null`
+  or `{"pane","owner","since"}` (one writer, below).
+
+Commands (refs #626):
+
+- `focus` `{"type":"focus","pane":"t1"}` — validate the pane
+  exists, set this connection's focus (and its space to the
+  pane's space). Reply `ok` + `pane`; a `focus.changed`
+  event goes to this connection only. Unknown pane errors
+  naming it.
+- `space` `{"type":"space","action":"switch","space":"<id>"}`
+  (`action` may be omitted) — switch this connection's
+  current space only; other frontends are unaffected. Reply
+  `ok` + `space`; `space.changed` to this connection only.
+  This is a protocol verb, not a slash command.
+- `ask` `{"type":"ask","text":"why?","pane":"t2"}` — `pane`
+  optional: without it the target is the master agent of the
+  current/focused space (focused agent first, else the first
+  pane with a known agent kind); no known agent is an honest
+  error, never a guessed shell. Delivered to the pane as
+  `[ask · <frontend> · <space label> · human] <text>` (the
+  TUI ask framing). Reply `ok` + target `pane`/`label`.
+  Empty or over-64-KiB text errors. Ask is never blocked by
+  handover (a question is not a takeover).
+- `send` `{"type":"send","pane":"t1","kind":"text","text":"ls"}`
+  — kinds: `text` (delivered as-is), `file`
+  (`{"kind":"file","path":"/x/y.rs","text":"look"}` delivers
+  `[file] /x/y.rs` plus the text on the next line; the server
+  never reads the file, the payload is a reference), and
+  `selection` (`[selection <path>:<start>-<end>]` header, then
+  the text; path/range optional). Payload cap 64 KiB. One
+  writer: sending to a pane handed over to a different
+  frontend errors naming the owner; the owner may send.
+- `handover` `{"type":"handover","action":"request","pane":"t1"}`
+  / `{"action":"release"}` — one writer across frontends.
+  Request grants when free (re-request by the owner moves the
+  hold); held by another frontend it errors naming the owner
+  and pane, never steals. Release is owner-only. Grant and
+  release broadcast `handover.changed` to every client, and
+  disconnecting releases the hold automatically.
+- `open-terminal` `{"type":"open-terminal","cwd":"/x","space":"<id>"}`
+  — spawn a real terminal through hc. Cwd precedence:
+  explicit `cwd` (must exist and be a directory), else the
+  focused pane's cwd, else the given/current space's dir,
+  else hc's default. Reply `ok` + `cwd`, plus `pane` when hc
+  reports the new address, else a `note` to watch
+  `snapshot.invalidated`.
+- Delivery (`ask`/`send` via hc `terminal.send`, spawn via
+  `hc run`) runs on the requesting client's thread with no
+  shared locks held: a slow pane can delay that client's next
+  reply, never other frontends or the refresh loop.
+
+Events: `snapshot.invalidated` and `notify` broadcast to
+every client (`notify` only on a transition into `blocked`;
+already-blocked at connect is state, not a notify);
+`handover.changed` broadcasts; `focus.changed`/`space.changed`
+go to the owning connection only. Malformed JSON errors and
+the connection stays open; unknown verbs always error.
+Windows named pipe and remote access are later, UNVERIFIED.
+The socket is never exposed to the network; remote frontends
+will come through a separately authenticated bridge.
 
 Try it: `herdr-rtui --headless` in one terminal (against a
 running hc), then `python3 scripts/headless-test-client.py`
 (stdlib only; `--wait 30` waits for the next pushed event,
-`--send '<json>'` sends one extra raw line).
+`--send '<json>'` sends one extra raw line, e.g. a command).
 
 ## Diagnostics
 
