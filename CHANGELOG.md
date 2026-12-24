@@ -899,4 +899,3 @@ view on it, with JavaScript mods.
   (no fetch, no async `hc` calls from mods).
 - Terminal output still arrives via `terminal.read` polling;
   events carry facts, not screen bytes.
-- Android bundled front door parity (refs #600 slice 1, #637): local and CI Android builds share the bundled hc/rtui/BusyBox front-door build path and parity guards. Owner waived device-proof gate for merge/release. UNVERIFIED: real-device APK install/launch, 
