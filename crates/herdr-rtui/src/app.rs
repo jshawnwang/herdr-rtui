@@ -7,7 +7,7 @@
 //! Stock upstream: works — rtui view state, no upstream shape changed.
 
 use crate::{config, hc, sharing};
-use crate::{Duration, GroupInfo, HOVER_GRACE_MS, MachineInfo, ModDock, RenameTarget, SidebarRow, SpaceInfo, SplitDir, dir_space_id, handover_writer_label, is_main_anchor, is_main_tab, pane_short_id, pin_label, pin_of, reconcile_space_stack, sidebar_rows, space_stack_view_only_refusal, spaces_of, tab_number, terminal_git, terminal_row_text, terminal_space_id};
+use crate::{Duration, GroupInfo, HOVER_GRACE_MS, MachineInfo, ModDock, RenameTarget, SidebarRow, SpaceInfo, SplitDir, dir_space_id, handover_writer_label, is_main_anchor, is_main_tab, pane_short_id, pin_label, pin_of, exit_space_stack, leave_space_stack, reconcile_space_stack, sidebar_rows, space_stack_view_only_refusal, spaces_of, tab_number, terminal_git, terminal_row_text, terminal_space_id};
 use crate::{FocusDir, Args, AskLine, ChromeKind, DebugState, HerdrData, HerdrEntry, MachineState, ModBadge, ModPicker, FloatPane, PaneTree, PathBuf, SpaceId, SpaceRename, SpaceStackState, TabState, agent_marker, ask_agent_label, help_sections, llm_config_path, machine_nodes, prefix_label, prefix_spec, report_issue_url, report_markdown, terminal_machine_id, terminal_space};
 
 pub(crate) fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
@@ -882,6 +882,9 @@ impl App {
     /// cycle only that machine's panes, Enter focuses.
     pub(crate) fn switch_machine(&mut self, snap: &hc::Snapshot, idx: usize) -> Option<String> {
         let node = machine_nodes(snap).into_iter().nth(idx)?;
+        // A machine switch leaves a space stack
+        // (refs #644); no such machine keeps it.
+        leave_space_stack(self);
         self.machine_switch = Some(idx);
         self.selected_machine = Some(idx);
         self.folded_machines.remove(&node.id);
@@ -2143,7 +2146,19 @@ impl App {
     }
     pub(crate) fn save_tab(&mut self, snap: &hc::Snapshot) {
         self.note_tree_focus(snap);
-        let addr = self.selected_address(snap);
+        // Space stack is a view-only overlay (refs
+        // #644): saving its return tab keeps the return
+        // pane, never the expanded member, so a switch /
+        // close / persist while stacked cannot write the
+        // overlay into the tab (or its persisted layout).
+        let addr = match &self.space_stack {
+            Some(st) if st.return_tab == self.active_tab => {
+                st.return_address
+                    .clone()
+                    .or_else(|| self.selected_address(snap))
+            }
+            _ => self.selected_address(snap),
+        };
         let main = is_main_tab(self, self.active_tab);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             // A pinned tab keeps its pane address even
@@ -2247,14 +2262,25 @@ impl App {
         };
     }
     /// Switch to tab `idx` (click / Alt+1..9 /
-    /// prefix+1..9). False if out of range, or already
-    /// active with nothing to restore (refs #639).
+    /// prefix+1..9 / PinTab chrome / mod `tab.select`).
+    /// False if out of range, or already active with
+    /// nothing to restore (refs #639). A space stack
+    /// exits here uniformly (refs #644): pressing any
+    /// tab — the active one included — leaves the
+    /// overlay, restoring the return tab + pane first
+    /// so the tab left behind saves its return pane;
+    /// an out-of-range press fails and keeps the stack.
     pub(crate) fn switch_tab(&mut self, idx: usize, snap: &hc::Snapshot) -> bool {
         self.tab_restore_notice = None;
         if idx >= self.tabs.len() {
             return false;
         }
+        let exited = exit_space_stack(self, snap);
         if idx == self.active_tab {
+            if let Some(msg) = exited {
+                self.tab_restore_notice = Some(msg);
+                return true;
+            }
             return self.restore_active_tab(snap);
         }
         self.save_tab(snap);
@@ -2485,8 +2511,14 @@ impl App {
     /// Open a new tab (menu/mod `tab.new`, or prefix+c
     /// with stack off, after its terminal spawned) and
     /// make it active with a clean input/split. The new
-    /// tab starts at the stack default (refs #427).
+    /// tab starts at the stack default (refs #427). A
+    /// space stack exits first (refs #644), restoring
+    /// its return tab + pane so that tab saves exactly
+    /// where the overlay was entered from. (prefix+c
+    /// while space-stacked joins the stack instead and
+    /// never reaches here.)
     pub(crate) fn new_tab(&mut self, name: &str, snap: &hc::Snapshot) {
+        exit_space_stack(self, snap);
         self.save_tab(snap);
         let mut tab = TabState::new(name);
         tab.stack = self.stack_default;
@@ -2508,13 +2540,17 @@ impl App {
     /// unremovable and the last tab stays (refs #640):
     /// returns false so the caller can say so honestly.
     /// A flagged/pinned tab named "main" closes as
-    /// before — only the anchor is guarded.
+    /// before — only the anchor is guarded. A space
+    /// stack leaves with the tab (refs #644) — the
+    /// landing neighbour stands, no return restore
+    /// into a closed tab; a refused close keeps it.
     pub(crate) fn close_tab(&mut self, snap: &hc::Snapshot) -> bool {
         if self.tabs.len() < 2
             || self.tabs.get(self.active_tab).is_some_and(is_main_anchor)
         {
             return false;
         }
+        leave_space_stack(self);
         self.tabs.remove(self.active_tab);
         self.active_tab = self.active_tab.min(self.tabs.len() - 1);
         self.reorder_tabs();
@@ -2821,6 +2857,9 @@ impl App {
         if self.select_space(snap, id).is_none() {
             return false;
         }
+        // Landed mod space switch leaves a space
+        // stack (refs #644).
+        leave_space_stack(self);
         self.force_leave_pin_tab(snap);
         self.zoom = None;
         self.land_command(snap);
@@ -3410,6 +3449,14 @@ impl App {
             }
         });
         let new_active = order.iter().position(|&i| i == self.active_tab).unwrap_or(0);
+        // A space stack's return tab follows its tab
+        // through the reorder (refs #644), never the
+        // index it happened to sit at on entry.
+        if let Some(st) = &mut self.space_stack {
+            if let Some(pos) = order.iter().position(|&i| i == st.return_tab) {
+                st.return_tab = pos;
+            }
+        }
         let old = std::mem::take(&mut self.tabs);
         self.tabs = order.into_iter().map(|i| old[i].clone()).collect();
         self.active_tab = new_active;
@@ -3546,12 +3593,17 @@ impl App {
     /// keeps running; last tab converts back to main).
     /// Else pin the selected pane into a new tab and
     /// switch to it; already-pinned switches to its tab.
+    /// A space stack leaves on every landing (refs
+    /// #644) — pinning acts on the expanded pane the
+    /// user sees, its source tab saves the return pane;
+    /// a refused pin keeps the stack.
     pub(crate) fn toggle_pin(&mut self, snap: &hc::Snapshot) -> String {
         if self.tabs[self.active_tab].pin.is_some() {
             let label = self.tabs[self.active_tab].name.clone();
             if self.tabs.len() > 1 {
                 self.close_tab(snap);
             } else {
+                leave_space_stack(self);
                 self.tabs[0].pin = None;
                 self.tabs[0].name = "main".into();
             }
@@ -3577,6 +3629,7 @@ impl App {
         let pin = pin_of(snap, t);
         let label = pin_label(&pin);
         self.save_tab(snap);
+        leave_space_stack(self);
         self.tabs.push(TabState::pinned(pin));
         self.active_tab = self.tabs.len() - 1;
         self.reorder_tabs();
@@ -3662,11 +3715,12 @@ impl App {
     /// refs #631). Flagged tab: unflag. Multi-pane:
     /// name prompt first, then copy (commit_flag_layout).
     /// Already-flagged same layout: switch, no prompt,
-    /// no duplicate. Single pane: pin as before.
+    /// no duplicate. Single pane: pin as before. A
+    /// space stack leaves on every landing (refs #644)
+    /// instead of refusing: unflag/pin/switch clear it
+    /// at their landing, the name prompt keeps it until
+    /// commit so Esc cancels back into the stack.
     pub(crate) fn toggle_flag(&mut self, snap: &hc::Snapshot) -> String {
-        if self.space_stack.is_some() {
-            return "space stack is view-only \u{2014} ~ exits before flagging".into();
-        }
         if self.tabs[self.active_tab].flagged {
             return self.unflag_layout(snap);
         }
@@ -3729,6 +3783,10 @@ impl App {
         let count = self.active_pane_count();
         let selected = self.layout_selected_address(snap);
         self.save_tab(snap);
+        // Flagging lands on the flagged tab; a space
+        // stack leaves here (refs #644), its source tab
+        // already saved with the return pane.
+        leave_space_stack(self);
         let mut tab = TabState::new(name);
         tab.flagged = true;
         tab.split = self.split.clone();
@@ -3755,6 +3813,9 @@ impl App {
         let count = self.active_pane_count();
         let selected = self.layout_selected_address(snap)
             .or_else(|| self.selected_address(snap));
+        // Unflagging lands on main; a space stack
+        // leaves with the flagged tab (refs #644).
+        leave_space_stack(self);
         self.tabs.remove(idx);
         let main = match (0..self.tabs.len()).find(|&i| is_main_tab(self, i)) {
             Some(i) => i,

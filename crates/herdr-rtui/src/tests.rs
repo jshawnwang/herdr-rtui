@@ -7681,6 +7681,360 @@
     }
 
     #[test]
+    fn space_stack_exit_uniform_switch_paths_644() {
+        // refs #644 F8: exit/restore lives in
+        // switch_tab/close_tab/new_tab uniformly —
+        // tab press (active included), Alt+digit,
+        // prefix+digit, PinTab chrome, Alt+arrows,
+        // menu/mod new/close, toggle pin/flag all exit
+        // consistently; a failed cycle/press keeps the
+        // stack; sidebar space-click on a pin tab
+        // restores the return tab. Nothing persisted
+        // wrongly: the return tab saves its return
+        // pane, never the expanded member.
+        let mk = |addr: &str, dir: &str| {
+            let mut e = entry(&format!("{addr} shell"), addr);
+            e.cwd = Some(dir.into());
+            e.root_cwd = Some(dir.into());
+            e
+        };
+        let snap = hc::Snapshot {
+            source: "hc connected (test)".into(),
+            live: true,
+            terminals: vec![
+                mk("t1", "/tmp/alpha"),
+                mk("t2", "/tmp/alpha"),
+                mk("t3", "/tmp/beta"),
+                mk("t4", "/tmp/beta"),
+            ],
+            machines: Vec::new(),
+            socket: None,
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        };
+        let alpha = terminal_space_id(&snap, &snap.terminals[0]);
+        // Stacked on main (return main/t3, expanded t2)
+        // with a plain `work` tab saved on t4. Tabs
+        // reorder work-first, main last.
+        let stacked = |snap: &hc::Snapshot| {
+            let mut app = App {
+                selected: 2,
+                focus_pane: FocusPane::Pane,
+                ..Default::default()
+            };
+            let mut work = TabState::new("work");
+            work.selected_address = Some("t4".into());
+            app.tabs.push(work);
+            app.reorder_tabs();
+            app.active_tab = app
+                .tabs
+                .iter()
+                .position(|t| t.name == "main")
+                .unwrap();
+            enter_space_stack(&mut app, snap, &alpha).unwrap();
+            cycle_stack(&mut app, snap, true);
+            assert_eq!(snap.terminals[app.selected].address, "t2");
+            app
+        };
+        let addr = |app: &App| snap.terminals[app.selected].address.clone();
+
+        // Tab press to another tab: exits, lands its
+        // saved pane, main saved its return pane.
+        let mut app = stacked(&snap);
+        let work = app.tabs.iter().position(|t| t.name == "work").unwrap();
+        assert!(app.switch_tab(work, &snap));
+        assert!(app.space_stack.is_none());
+        assert_eq!(addr(&app), "t4");
+        let main = app.tabs.iter().position(|t| t.name == "main").unwrap();
+        assert_eq!(
+            app.tabs[main].selected_address.as_deref(),
+            Some("t3"),
+            "return tab saves return pane, not expanded t2"
+        );
+        // Active tab press exits restoring return pane.
+        let mut app = stacked(&snap);
+        assert!(app.switch_tab(app.active_tab, &snap));
+        assert!(app.space_stack.is_none());
+        assert_eq!(addr(&app), "t3");
+        assert!(app.tab_switch_label().contains("stack off"));
+        // Out-of-range press fails and keeps the stack.
+        let mut app = stacked(&snap);
+        assert!(!app.switch_tab(9, &snap));
+        assert!(app.space_stack.is_some());
+        assert_eq!(addr(&app), "t2");
+        // Alt+1 / prefix+1 composition (tab_index_for_
+        // number + switch_tab, both call sites) and
+        // PinTab chrome (switch_tab on the pin index).
+        let mut app = stacked(&snap);
+        let idx = tab_index_for_number(&app, 0).unwrap();
+        assert_eq!(app.tabs[idx].name, "work", "Alt+1 = work");
+        assert!(app.switch_tab(idx, &snap));
+        assert!(app.space_stack.is_none());
+        assert_eq!(addr(&app), "t4");
+        let mut app = App {
+            selected: 2,
+            focus_pane: FocusPane::Pane,
+            ..Default::default()
+        };
+        app.toggle_pin(&snap); // pin t3, lands pin tab
+        assert!(app.switch_tab(app.tabs.len() - 1, &snap), "to main");
+        app.selected = 2;
+        enter_space_stack(&mut app, &snap, &alpha).unwrap();
+        let pin = app.tabs.iter().position(|t| t.pin.is_some()).unwrap();
+        assert!(app.switch_tab(pin, &snap), "PinTab chrome press");
+        assert!(app.space_stack.is_none());
+        assert_eq!(addr(&app), "t3", "pin tab lands its pane");
+        // Alt+arrows tab cycle exits; failed cycle
+        // (1 tab) keeps the stack and the expanded pane.
+        for action in [config::Action::TabNext, config::Action::TabPrev] {
+            let mut app = stacked(&snap);
+            let msg = apply_direction_action(&action, &mut app, &snap)
+                .expect("tab cycle lands");
+            assert!(app.space_stack.is_none(), "{msg}");
+            assert_eq!(app.tabs[app.active_tab].name, "work");
+            assert_eq!(addr(&app), "t4");
+        }
+        let mut app = App {
+            selected: 2,
+            focus_pane: FocusPane::Pane,
+            ..Default::default()
+        };
+        enter_space_stack(&mut app, &snap, &alpha).unwrap();
+        assert!(
+            apply_direction_action(&config::Action::TabNext, &mut app, &snap)
+                .is_none(),
+            "1 tab: nothing to cycle"
+        );
+        assert!(app.space_stack.is_some(), "failed cycle keeps stack");
+        // Space cycle lands + leaves; 1-space machine
+        // cycle fails and keeps it. Machine cycle with
+        // one machine likewise.
+        let mut app = stacked(&snap);
+        let msg = apply_direction_action(
+            &config::Action::SpaceNext,
+            &mut app,
+            &snap,
+        )
+        .expect("space cycle lands");
+        assert!(app.space_stack.is_none(), "{msg}");
+        assert_eq!(addr(&app), "t3", "beta first pane");
+        let mut app = stacked(&snap);
+        assert!(
+            apply_direction_action(
+                &config::Action::MachineNext,
+                &mut app,
+                &snap,
+            )
+            .is_none(),
+            "1 machine: nothing to cycle"
+        );
+        assert!(app.space_stack.is_some(), "failed machine cycle keeps");
+        let alpha_only = hc::Snapshot {
+            terminals: snap.terminals[..2].to_vec(),
+            ..snap.clone()
+        };
+        let mut app = App {
+            selected: 0,
+            focus_pane: FocusPane::Pane,
+            ..Default::default()
+        };
+        enter_space_stack(&mut app, &alpha_only, &alpha).unwrap();
+        assert!(
+            apply_direction_action(
+                &config::Action::SpaceNext,
+                &mut app,
+                &alpha_only,
+            )
+            .is_none(),
+            "1 space: nothing to cycle"
+        );
+        assert!(app.space_stack.is_some(), "failed space cycle keeps");
+        // Menu/mod new tab (new_tab) exits restoring
+        // the return tab first, so main saves t3.
+        let mut app = stacked(&snap);
+        app.new_tab("shell", &snap);
+        assert!(app.space_stack.is_none());
+        assert_eq!(app.tabs[app.active_tab].name, "shell");
+        let main = app.tabs.iter().position(|t| t.name == "main").unwrap();
+        assert_eq!(app.tabs[main].selected_address.as_deref(), Some("t3"));
+        // Menu close (close_tab) leaves with the tab;
+        // refused close on main keeps the stack.
+        let mut app = stacked(&snap);
+        assert!(!app.close_tab(&snap), "main anchor stays");
+        assert!(app.space_stack.is_some(), "refused close keeps stack");
+        let work = app.tabs.iter().position(|t| t.name == "work").unwrap();
+        app.active_tab = work;
+        app.load_tab(&snap);
+        // Return tab is still main; closing work lands
+        // the neighbour with the stack off.
+        assert!(app.close_tab(&snap));
+        assert!(app.space_stack.is_none());
+        assert_eq!(app.tabs[app.active_tab].name, "main");
+        // Persist while stacked: save/layout keep the
+        // return pane, never the expanded member.
+        let mut app = stacked(&snap);
+        app.save_tab(&snap);
+        let main = app.tabs.iter().position(|t| t.name == "main").unwrap();
+        assert_eq!(app.tabs[main].selected_address.as_deref(), Some("t3"));
+        let layouts = app.layout_tabs(&snap);
+        assert_eq!(layouts.len(), 1, "work only, main exempt");
+        assert_eq!(layouts[0].selected.as_deref(), Some("t4"));
+        assert!(app.space_stack.is_some(), "saving does not exit");
+    }
+
+    #[test]
+    fn space_stack_exit_pin_flag_and_pin_tab_click_644() {
+        // refs #644: toggle pin/flag exit consistently
+        // (no view-only refusal), and a sidebar space
+        // click on a pin tab restores the return tab.
+        let mk = |addr: &str, dir: &str| {
+            let mut e = entry(&format!("{addr} shell"), addr);
+            e.cwd = Some(dir.into());
+            e.root_cwd = Some(dir.into());
+            e
+        };
+        let snap = hc::Snapshot {
+            source: "hc connected (test)".into(),
+            live: true,
+            terminals: vec![
+                mk("t1", "/tmp/alpha"),
+                mk("t2", "/tmp/alpha"),
+                mk("t3", "/tmp/beta"),
+                mk("t4", "/tmp/beta"),
+            ],
+            machines: Vec::new(),
+            socket: None,
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        };
+        let alpha = terminal_space_id(&snap, &snap.terminals[0]);
+        let addr = |app: &App| snap.terminals[app.selected].address.clone();
+        // Pin the expanded pane: stack off, pin tab
+        // active, source tab saved its return pane.
+        let mut app = App {
+            selected: 2,
+            focus_pane: FocusPane::Pane,
+            ..Default::default()
+        };
+        enter_space_stack(&mut app, &snap, &alpha).unwrap();
+        cycle_stack(&mut app, &snap, true); // expanded t2
+        let msg = app.toggle_flag(&snap); // single pane = pin
+        assert!(msg.contains("pinned"), "{msg}");
+        assert!(app.space_stack.is_none());
+        assert_eq!(addr(&app), "t2", "pin acts on the expanded pane");
+        assert!(app.tabs[app.active_tab].pin.is_some());
+        let main = app.tabs.iter().position(|t| t.name == "main").unwrap();
+        assert_eq!(app.tabs[main].selected_address.as_deref(), Some("t3"));
+        // Already pinned: switch there, stack off.
+        let mut app = App {
+            selected: 1,
+            focus_pane: FocusPane::Pane,
+            ..Default::default()
+        };
+        app.toggle_pin(&snap); // pin t2
+        let main = app.tabs.iter().position(|t| t.name == "main").unwrap();
+        assert!(app.switch_tab(main, &snap));
+        app.selected = 2;
+        enter_space_stack(&mut app, &snap, &alpha).unwrap();
+        cycle_stack(&mut app, &snap, true); // expanded t2
+        let msg = app.toggle_pin(&snap);
+        assert!(msg.contains("already pinned"), "{msg}");
+        assert!(app.space_stack.is_none());
+        assert!(app.tabs[app.active_tab].pin.is_some());
+        // Unpin from the pin tab while stacked: tab
+        // closes, stack off, main lands.
+        enter_space_stack(&mut app, &snap, &alpha).unwrap();
+        assert!(app.space_stack.is_some());
+        let msg = app.toggle_pin(&snap);
+        assert!(msg.contains("unpinned"), "{msg}");
+        assert!(app.space_stack.is_none());
+        assert_eq!(app.tabs[app.active_tab].name, "main");
+        // Sidebar space click on a pin tab: enter
+        // stacks alpha, force-leave lands main, `~`
+        // exit restores the pin tab + its pane.
+        let cfg = config::Config::default();
+        let mut app = App {
+            selected: 2,
+            focus_pane: FocusPane::Pane,
+            ..Default::default()
+        };
+        app.toggle_pin(&snap); // pin t3, active pin tab
+        assert!(app.tabs[app.active_tab].pin.is_some());
+        let (msg, _) =
+            sidebar_click(&mut app, &snap, &cfg, SidebarHit::Space(0));
+        assert!(msg.unwrap().contains("stack (2 terminals)"));
+        assert!(app.space_stack.is_some());
+        assert!(app.force_leave_pin_tab(&snap), "picked pane leaves pin");
+        assert_eq!(app.tabs[app.active_tab].name, "main");
+        assert_eq!(addr(&app), "t1", "expanded alpha pane on main");
+        let msg = toggle_space_stack(&mut app, &snap);
+        assert!(msg.contains("stack off"), "{msg}");
+        assert!(app.space_stack.is_none());
+        assert!(
+            app.tabs[app.active_tab].pin.is_some(),
+            "exit restores the return pin tab"
+        );
+        assert_eq!(addr(&app), "t3", "exit restores the return pane");
+        // Flag a multi-pane layout while stacked: the
+        // prompt keeps the stack (Esc cancels back),
+        // commit lands flagged with the stack off and
+        // the source tab saved on its return pane.
+        let mut app = App {
+            selected: 2,
+            focus_pane: FocusPane::Pane,
+            split: Some(PaneTree::pair("t3", SplitDir::Vertical, "t4")),
+            ..Default::default()
+        };
+        app.tabs[0].selected_address = Some("t3".into());
+        enter_space_stack(&mut app, &snap, &alpha).unwrap();
+        let msg = app.toggle_flag(&snap);
+        assert!(msg.contains("Enter flags"), "{msg}");
+        assert!(app.space_rename.is_some());
+        assert!(app.space_stack.is_some(), "prompt keeps stack");
+        app.space_rename = None; // Esc cancel
+        assert!(app.space_stack.is_some(), "cancel keeps stack");
+        app.toggle_flag(&snap); // prompt again
+        let msg = app.commit_flag_layout(&snap, "bronco");
+        assert!(msg.contains("flagged bronco"), "{msg}");
+        assert!(app.space_stack.is_none());
+        assert!(app.tabs[app.active_tab].flagged);
+        assert_eq!(addr(&app), "t3", "flagged tab in-tree selection");
+        let main = app.tabs.iter().position(|t| t.name == "main").unwrap();
+        assert_eq!(app.tabs[main].selected_address.as_deref(), Some("t3"));
+        // Unflag while stacked: main lands, stack off.
+        enter_space_stack(&mut app, &snap, &alpha).unwrap();
+        let msg = app.toggle_flag(&snap);
+        assert!(msg.contains("unflagged bronco"), "{msg}");
+        assert!(app.space_stack.is_none());
+        assert_eq!(app.tabs[app.active_tab].name, "main");
+        assert_eq!(addr(&app), "t3");
+        // Already-flagged same layout while stacked:
+        // switch there, stack off, no duplicate.
+        let mut app = App {
+            selected: 2,
+            focus_pane: FocusPane::Pane,
+            split: Some(PaneTree::pair("t3", SplitDir::Vertical, "t4")),
+            ..Default::default()
+        };
+        app.commit_flag_layout(&snap, "bronco");
+        let main = app.tabs.iter().position(|t| t.name == "main").unwrap();
+        assert!(app.switch_tab(main, &snap));
+        app.selected = 2;
+        enter_space_stack(&mut app, &snap, &alpha).unwrap();
+        let msg = app.toggle_flag(&snap);
+        assert!(msg.contains("already flagged"), "{msg}");
+        assert!(app.space_stack.is_none());
+        assert!(app.tabs[app.active_tab].flagged);
+        assert_eq!(
+            app.tabs.iter().filter(|t| t.flagged).count(),
+            1,
+            "no duplicate flagged tab"
+        );
+    }
+
+    #[test]
     fn spaces_cache_invalidates_566() {
         // Cached spaces() (refs #566) must never serve
         // stale rows: status, cwd and bookmark changes

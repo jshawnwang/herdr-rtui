@@ -8,7 +8,7 @@
 //! Stock upstream: works — rtui space model over upstream terminals.
 
 use crate::{config, hc, App};
-use crate::{Borders, Color, FocusPane, Geometry, GroupInfo, Line, MachineInfo, Modifier, SpaceId, SpaceInfo, SpaceRename, Span, StatusKind, Style, agent_identity_style, color, count_suffix, display_width, ellipsize, enter_space_stack, fit_label, outer_borders, palette_is_light, pane_icon_span, pulse_style, reach_glyph, sidebar_title_rows, sidebar_word_allowed, status_kind, status_style, status_word, terminal_git, terminal_space_id};
+use crate::{Borders, Color, FocusPane, Geometry, GroupInfo, Line, MachineInfo, Modifier, SpaceId, SpaceInfo, SpaceRename, Span, StatusKind, Style, agent_identity_style, color, count_suffix, display_width, ellipsize, enter_space_stack, leave_space_stack, fit_label, outer_borders, palette_is_light, pane_icon_span, pulse_style, reach_glyph, sidebar_title_rows, sidebar_word_allowed, status_kind, status_style, status_word, terminal_git, terminal_space_id};
 
 /// One sidebar row (refs #349): machine -> spaces -> all
 /// panes, one icon per line (fold marker on machine/space
@@ -398,7 +398,7 @@ pub(crate) fn sidebar_click(
                         false,
                     );
                 }
-                app.space_stack = None;
+                leave_space_stack(app);
                 app.bookmark_spawn = Some(sp.id.clone());
                 return (
                     Some(format!("bookmark {}: starting shell\u{2026}", sp.id.label())),

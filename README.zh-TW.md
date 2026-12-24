@@ -177,7 +177,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式 + settings mod（herdr-app GUI 未驗證）；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口，`/config` Settings\|Keys hub：scalar key 可即時編輯並儲存，Keys 有效綁定表唯讀（#636） |
 | JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
-| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁（#497/#553/#556/#630/#639/#640/#641/#642） |
+| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致（#497/#553/#556/#630/#639/#640/#641/#642/#644） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active（#301/#486/#571） |
 | 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573） |
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
@@ -884,7 +884,12 @@ hc 沒有列出 machine 時會合成 local machine，
 標題列，pane 很多時標題列上限半個高度並顯示 `+N more`，
 `prefix+c` 在該 space 目錄 spawn 並以展開狀態加入；stack 中明確
 split beside/below 會被拒絕（view-only——先按 `~` 離開，再在 tab
-裡 split）。雙擊
+裡 split）。任何 tab 按壓（包含 active tab）、
+`Alt+1..9`／`prefix+1..9`、`Alt+←`／`Alt+→`、menu／mod
+開／關 tab、pin／flag 切換，都用同樣方式離開 stack
+（refs #644）——失敗的 cycle 或超出範圍的按壓會保留
+stack；即使 space 點擊是從 pin tab 開始，離開也回到
+原本的 tab + pane。雙擊
 space 名稱仍是改名；點空 bookmark 仍在該處 spawn。
 `m` 切換 machine（`j`/`k` 選它的 pane、`Enter` 聚焦；
 `Alt+Shift+1..9` 直接切），`f` 把其他 machine 摺疊來聚焦它。滑鼠滾輪在側邊欄

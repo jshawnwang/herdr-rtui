@@ -163,7 +163,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, canvas/`svg()`/inline image regions |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, stack on by default, space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab (#630/#640/#641) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, stack on by default, space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab, space-stack exit uniform across tab/Alt/prefix/menu/mod paths (#630/#640/#641/#644) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine |
@@ -499,6 +499,10 @@ rtui; see `docs/compat-test-report.md`.
 - Space stack (#556): click space name or COMMAND `~` stacks that
   space's live panes view-only (`~` exits restoring tab+pane;
   TYPE `~` is the program's; only `▾`/`▸` icon folds).
+  Exit is uniform (#644): any tab press (active included),
+  Alt/prefix+number, Alt+←/→, menu/mod new/close, pin/flag
+  toggle all leave it; failed cycle/out-of-range press keeps
+  it; pin-tab space click still restores its return tab.
 - `j`/`k`/arrows select in COMMAND; `r` refresh; `Ctrl+B q`
   (`prefix+q`) quits; plain `q` does not.
 - `prefix+m` mod picker: bundled+installed, filter, Enter opens
