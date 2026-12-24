@@ -76,7 +76,7 @@ in sync when a feature ships or changes (refs #595).
 
 | Feature | upstream (herdr-app / hc) | rtui (ours) |
 |---|---|---|
-| Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format; font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (settings table below), ASCII icon/motion escape hatches (`"icons": "ascii"`, `"motion": false`) — [Configuration](#configuration) |
+| Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (settings table below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) — [Configuration](#configuration) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` — [Mods](#mods), [herdr-app compat](#herdr-app-compat) |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour (#525/#526/#457/#592); no equivalent in in-repo upstream docs (GUI UNVERIFIED) — [Using the TUI](#using-the-tui), [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, main anchor unremovable/unrenamable (#497/#553/#556/#630/#639/#640) — [Using the TUI](#using-the-tui), [Layouts](#layouts) |
@@ -583,6 +583,34 @@ line when width allows.
 Missing or malformed files are reported in
 `--check` and that layer falls back — config problems never crash the
 TUI, and demo mode is unaffected.
+
+In COMMAND, `/config` opens the Settings|Keys hub (refs #636; also
+in the `/` picker rtui group after split/name/help, exact verb wins,
+TYPE `/` untouched, a user keys.json binding still wins). Tab
+switches page, typing filters, Up/Down+j/k move, wheel/click work,
+Esc/q closes restoring previous focus/mode, typing never leaks to
+the pane. Settings rows show effective value + source
+(settings/default/CLI; CLI-overridden says CLI wins this run).
+Left/Right/Enter cycles a safe scalar — theme, appearance, icons,
+motion, which_key, stack_default, space_fold, click_bar,
+border_style, padding, sidebar_width, show_sidebar, show_tab_bar,
+show_status_bar, debug_overlay, project_mods — saving through the
+same settings write-back (unknown keys preserved, missing file
+created) and applying live through the `prefix+Shift+r` reload
+path. `start_mode` saves labelled restart-to-apply. Complex keys
+(colors, pinned_mods, dir_mods, space_colors, agent_colors,
+hotkeys, knownAgents, prefix) are read-only `edit settings.json`.
+`--no-config` is read-only with the reason; an invalid/non-object
+settings.json is shown and never clobbered. Direct form:
+`/config theme paper` sets + saves + applies live
+(`theme=paper · saved`); invalid value or unknown key saves
+nothing and hints allowed values / closest keys; `/config theme`
+opens the panel at that row; Tab completes key names. The Keys
+page is read-only: the effective binding table (Prefix core / user
+scopes / mod / Alt / Locked, chord -> action · source, shadowed/
+disabled/unknown honest), filter by chord/action/scope, title
+names keys.json — edit keys.json by hand; editable keys are a
+later slice. No `/setting`/`/settings` aliases.
 
 Files in the rtui home (same layout in the app home, as import source):
 
