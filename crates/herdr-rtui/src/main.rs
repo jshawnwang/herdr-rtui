@@ -248,6 +248,7 @@ fn main() {
             known_agents: args.cfg.known_agents.clone(),
             hc_path: args.cfg.hc_path.clone(),
             core: args.cfg.core.clone(),
+            mods: headless::mod_catalog(&args.cfg),
         })
     } else if (args.force || args.dry_run) && args.install_mod.is_none() {
         Err("--force and --dry-run only apply to --install-mod".to_string())
