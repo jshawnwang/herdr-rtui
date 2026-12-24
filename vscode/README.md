@@ -72,8 +72,12 @@ There is no marketplace release; this is an internal `.vsix` only.
 2. Install the extension from a packaged `.vsix`:
 
    ```sh
-   code --install-extension herdr-rtui-0.4.0.vsix
+   code --install-extension herdr-rtui-0.2.14.vsix
    ```
+
+   The extension version matches the herdr-rtui release line
+   (0.2.14 pairs with rtui 0.2.14 dev/stable), not its own
+   numbering.
 
    In a browser-hosted VS Code-family editor (for example Cloud
    Shell Editor), use its "Install from VSIX" upload if it offers
