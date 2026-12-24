@@ -2414,7 +2414,7 @@ globalThis.__rtui_hotkeys_json = () => {
   // Host key/click routing into a mod Input (#413). Ops:
   // focus|blur|insert(text)|paste(text)|backspace|delete|
   // left|right|home|end|kill_line|kill_to_end|delete_word|
-  // submit. Editing matches the pane input line (Ctrl+A/E/
+  // set|submit. Editing matches the pane input line (Ctrl+A/E/
   // U/K/W). change fires per value edit with value()
   // already current; submit stays focused, the mod decides
   // clear/blur. Paste folds newlines to spaces, capped.
@@ -2542,6 +2542,20 @@ globalThis.__rtui_hotkeys_json = () => {
           while (start > 0 && !/\s/.test(chars[start - 1])) start--;
           if (start < rec.cursor)
             setChars(chars.slice(0, start).concat(chars.slice(rec.cursor)), start);
+          break;
+        }
+        case "set": {
+          // Replace the whole value (panel wire submit,
+          // refs #673 B2): same cleaning/cap as paste,
+          // change fires via `edited`.
+          const clean = [...(rec.multiline
+            ? String(text ?? "").replace(/\r\n|\r/g, "\n")
+                .replace(/\t/g, "  ")
+                .replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, "")
+            : String(text ?? "").replace(/\r\n|\r|\n|\t/g, " ")
+                .replace(/[\u0000-\u001f\u007f]/g, ""))]
+            .slice(0, 16384);
+          setChars(clean, clean.length);
           break;
         }
         case "submit": fire("submit"); break;
@@ -4362,7 +4376,7 @@ impl ModWatcher {
     /// Dispatch one mod `input` event (#413) into the
     /// `InputState` with this id: op is focus|blur|insert|
     /// paste|backspace|delete|left|right|home|end|kill_line|
-    /// kill_to_end|delete_word|submit, `text` carries
+    /// kill_to_end|delete_word|set|submit, `text` carries
     /// insert/paste payload. Returns true if the state exists
     /// (tree updated in place). Semantic-adapter and
     /// no-QuickJS mods have no input states: false.

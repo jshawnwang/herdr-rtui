@@ -2017,20 +2017,33 @@ Commands (refs #626):
   `mod`/`label`, `pane` when hc reports it, else a `note`.
   Unknown mod, unknown command, or a mod with no `open`
   command errors naming it — never a silent no-op.
-- Declarative panel (refs #673 slice B1): a mod needs no
+- Declarative panel (refs #673 slices B1+B2): a mod needs no
   new API — its existing `render()` tree is the panel.
   `{"type":"mod","action":"panel","mod":"<name>"}` starts
   (or reuses) one backend instance of the mod in headless
   (same QuickJS host as the TUI dock, unsandboxed like
   every mod; only catalog mods) and returns
   `panel:{mod,title,badge,rows,truncated}`: the tree
-  flattened to `text` rows (bold/dim kept) and `button`
+  flattened to `text` rows (bold/dim kept), `button`
   rows (`id` = the mod's action name, `label`, `active`,
-  `disabled`); list/table become text rows. Input,
-  textarea, image/svg, canvas and pty nodes become honest
-  `unsupported` rows (slice B2) — open those in the TUI
-  dock, which paints the same tree as cells.
-  `{"action":"panel-action","button":"<button>"}` clicks:
+  `disabled`), `input` rows (`id`, `value`, `placeholder`,
+  `multiline`, `rows`), `image` rows (`alt`, `src` data
+  URI) and nested `group` rows (`label`, `layout`
+  row/column, `rows`; titled/`h_flex`/`div` containers,
+  depth-capped — a large flowchart stays mod-level:
+  cluster overview + button drill-in, not one huge tree);
+  list/table become text rows. Canvas and pty nodes become
+  honest `unsupported` rows — open those in the TUI dock,
+  which paints the same tree as cells. Images: inline svg
+  sanitized (script/event/`javascript:` stripped) or an
+  asset under the mod root (same refuse-`..` rule),
+  raster png/jpeg/gif/webp magic-sniffed, 256 KiB cap —
+  oversize/unknown/missing is `unsupported` naming why,
+  never a remote fetch or a leaked path.
+  `{"action":"panel-action","button":"<button>"}` clicks and
+  `{"action":"panel-input","input":"<id>","value":"…"}`
+  submits a field (set + submit, the TUI Enter path;
+  value cleaned, 4096-char cap, newline only in textarea):
   the handler runs in the backend, reply carries the new
   tree + live `badge`, and `panel.changed` broadcasts to
   every frontend (one instance, shared counter).
@@ -2041,9 +2054,10 @@ Commands (refs #626):
   broadcasts; copy/open-url/overlay/run/x-window are
   named in `ignored_effects`, never executed headless;
   async host requests (`herdr.hc`/`exec`/…) reject by
-  name until slice B2. Timers tick when a frontend asks
-  (no background panel ticker in B1). Example:
-  `mods/example-panel` (counter + badge).
+  name for now. Timers tick when a frontend asks
+  (no background panel ticker yet). Example:
+  `mods/example-panel` (counter + name input + image +
+  group + badge).
 - Delivery (`ask`/`send` via hc `terminal.send`, spawn via
   `hc run`) runs on the requesting client's thread with no
   shared locks held: a slow pane can delay that client's next

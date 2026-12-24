@@ -143,11 +143,12 @@ Headless protocol (guide: Headless protocol)
   universal mods: snapshot `mods[]` badge/state/commands
   (badge `"!"` broken/missing, live `setBadge` once a
   backend panel instance runs) + `mod` open (new hc pane,
-  rtui `--mod`) + declarative panel B1 (`mod` panel /
-  panel-action: mod's own render tree as text/button
-  rows, one backend instance shared by frontends,
-  `panel.changed` broadcast; input/image/group honest
-  `unsupported` until B2; example `mods/example-panel`)
+  rtui `--mod`) + declarative panel B1+B2 (`mod` panel /
+  panel-action / panel-input: mod's own render tree as
+  text/button/input/image/group rows, one backend
+  instance shared by frontends, `panel.changed`
+  broadcast; images capped data URIs, canvas/pty honest
+  `unsupported`; example `mods/example-panel`)
   commands + `snapshot.invalidated`/`notify`/
   `handover.changed` events; unknown verb errors, never
   demo data; VS Code extension in `vscode/` (internal

@@ -46,8 +46,9 @@ Plain JavaScript, zero runtime dependencies, no build step.
   to open its declarative panel: a webview rendering the
   same render tree the TUI dock paints as cells, served
   by one backend instance shared by every frontend;
-  buttons click through the protocol and `panel.changed`
-  re-renders. `Open Mod` still opens it in a new hc pane.
+  buttons click and inputs submit (Enter or Submit)
+  through the protocol, images/groups render, and
+  `panel.changed` re-renders. `Open Mod` still opens it in a new hc pane.
   No mod logic (and no mod JS) in this client.
 - **Status bar**: connection, pane count, blocked count, focused
   pane, handover owner. Click to refresh.
@@ -71,7 +72,7 @@ There is no marketplace release; this is an internal `.vsix` only.
 2. Install the extension from a packaged `.vsix`:
 
    ```sh
-   code --install-extension herdr-rtui-0.3.0.vsix
+   code --install-extension herdr-rtui-0.4.0.vsix
    ```
 
    In a browser-hosted VS Code-family editor (for example Cloud

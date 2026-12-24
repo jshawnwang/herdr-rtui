@@ -41,7 +41,8 @@ herdr-rtui 的 VS Code 家族 frontend。它透過 owner-only Unix socket
   live `setBadge`）。點 mod（或 `Open Mod Panel`）開啟
   它的 declarative panel：webview 呈現與 TUI dock 畫成
   cells 相同的 render tree，由所有 frontend 共用的一個
-  backend instance 提供；button 透過 protocol 點擊，
+  backend instance 提供；button 透過 protocol 點擊、
+  input 送出（Enter 或 Submit），image/group 一併呈現，
   `panel.changed` 重新呈現。`Open Mod` 仍可在新的 hc
   pane 開它。這個 client 裡沒有 mod 邏輯（也沒有 mod
   JS）。
@@ -67,7 +68,7 @@ herdr-rtui 的 VS Code 家族 frontend。它透過 owner-only Unix socket
 2. 從打包好的 `.vsix` 安裝 extension：
 
    ```sh
-   code --install-extension herdr-rtui-0.3.0.vsix
+   code --install-extension herdr-rtui-0.4.0.vsix
    ```
 
    在瀏覽器版的 VS Code 家族編輯器（例如 Cloud Shell Editor）
