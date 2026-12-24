@@ -193,7 +193,7 @@ in sync when a feature ships or changes (refs #595).
 
 | Feature | upstream (herdr-app / hc) | rtui (ours) |
 |---|---|---|
-| Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format; font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches (`"icons": "ascii"`, `"motion": false`) |
+| Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub: scalar keys editable live + saved, Keys effective table read-only (#636) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, main anchor unremovable/unrenamable (#497/#553/#556/#630/#639/#640) |
@@ -1143,7 +1143,25 @@ herdrdev/herdr-app master, 2026-12-11: `src/settings.rs`,
   (`--config <file>` layers one more settings file on top;
   `--app-home`, `--theme`, `--session`, `--socket`, `--no-config`
   also exist). Missing/malformed files are reported and that
-  layer falls back — never a crash. `--check` prints the full
+  layer falls back — never a crash. In COMMAND, `/config`
+  opens the Settings|Keys hub (refs #636): Tab switches
+  page, typing filters, Left/Right/Enter changes a safe
+  scalar (theme/appearance/icons/motion/which_key/
+  stack_default/space_fold/click_bar/border_style/padding/
+  sidebar_width/show_sidebar/show_tab_bar/show_status_bar/
+  debug_overlay/project_mods) live through the reload path
+  and saves it to settings.json preserving unknown keys;
+  `start_mode` is labelled restart, complex keys
+  (colors/pinned_mods/dir_mods/space_colors/hotkeys/
+  knownAgents) are read-only `edit settings.json`, a
+  CLI-overridden row says CLI wins, `--no-config` and an
+  invalid settings.json are read-only and never clobbered.
+  `/config <key> <value>` sets directly (invalid/unknown
+  saves nothing and hints), `/config <key>` opens at that
+  row. The Keys page is the read-only effective binding
+  table (Prefix core / user scopes / mod / Locked, source +
+  shadowed/disabled honest; edit keys.json — editable keys
+  are a later slice). `--check` prints the full
   report: applied keys, recognized herdr-app keys with no cell
   equivalent (fonts, sounds, zoom, ...), unknown keys ignored,
   keybindings accepted/ignored, and mods discovered.

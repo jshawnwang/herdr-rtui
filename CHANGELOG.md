@@ -4,6 +4,7 @@
 
 ### Added
 - Windows releases publish both zip and tar.gz archives (same contents; pick either) (refs #652).
+- `/config` Settings|Keys hub (refs #636): COMMAND `/config` (picker rtui group after split/name/help, exact verb wins, TYPE `/` untouched) opens a hub panel — Settings page edits safe scalars live through the reload path and saves settings.json preserving unknown keys (theme/appearance/icons/motion/which_key/stack_default/space_fold/click_bar/border_style/padding/sidebar_width/show_sidebar/show_tab_bar/show_status_bar/debug_overlay/project_mods; start_mode restart-labelled; complex keys read-only `edit settings.json`; effective value + source, CLI wins named; --no-config/invalid file read-only, never clobbered), direct `/config <key> <value>` (invalid/unknown saves nothing + hints) and `/config <key>` at-row, Keys page read-only effective binding table (source/shadowed/disabled honest, edit keys.json). Tab pages, type filters, wheel/click, Esc/q restores focus/mode. Docs EN/繁中 parity + guide + `--skill`. UNVERIFIED: herdr-app GUI, Android/macOS/Windows.
 
 ### Changed
 - Internal only, no behaviour change: the unit tests moved verbatim from `crates/herdr-rtui/src/main.rs` to `crates/herdr-rtui/src/tests.rs`, first slice of splitting `main.rs` into domain modules (refs #653).
