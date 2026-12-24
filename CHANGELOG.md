@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Main top-right identity (refs #627): main always reads full `t81·local·shell` (`t-id·host·pane`) immediately left of the merged-row icons `▤ | - ↗ ×`, which stay fixed at the right edge beside the live/demo ball — no folded `ls`, no width jump on focus (vividness only), a longer identity grows leftward and never moves the icons, narrow widths ellipsize the pane name first, and the standalone center pane-id is gone (clicking the `t81` in the identity copies `local·t81` without selecting or stealing focus; split/zoom keep the header pane-id). Pin tabs unchanged (folded `1lc` stays); main has no close-tab `×` on the identity (`prefix+x`/menu closes it). Docs EN/繁中 parity. UNVERIFIED: Rio/Android/macOS/Windows/real remote host until human review.
+
 ### Added
 - Causal-graph generic flow JSON import (refs #625): the mod imports a generic flow/manifest JSON directly (`schema: 1`, title/agent header, inputs panel with label/type/required — values never required or read, `flow.nodes` step/decision/job with decision = diamond and monitor = badge, tolerant edges `edges|links|transitions` with from/to or source/target + label/on and node next/yes/no branches; dangling/unsupported edge = load error naming it, no partial graph; no status in file = unknown, optional status honoured; stepper is node order, confidence unknown, no invented evidence; Mermaid export works). Loads from `causal-graph.json`/`causal-flow.json` in the workdir or a click-picked JSON; synthetic example `mods/causal-graph/example-flow.json`. Docs EN/繁中 parity. UNVERIFIED: reporter's real flow file until tried there.
 

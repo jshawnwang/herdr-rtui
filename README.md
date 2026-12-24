@@ -95,13 +95,17 @@ in the same cell — working spins, blocked `!` and its machine/space
 marker pulse, idle still, 8 fps only while active,
 `"motion": false` turns it off),
 mouse-clickable chrome symbols in accent colour, no brackets
-(merged top row, refs #487: `>_ +` then pins left, focused-pane
-icons `▤ | - ↗ ×` right of center, `⚑` beside the active tab label, main anchored right beside the
-live ball; single/stack panes give the header row back to the pane
-and the sidebar tree starts at the top with no `machines` header;
-dim tiny short pane-id sits just left of the merged icons and
-split panes keep it at the header's left-top, click copies full
-`host·pane-id`) — splits act
+(merged top row, refs #487/#627: `>_ +` then pins left, main
+identity always full `t81·local·shell` immediately left of the
+focused-pane icons `▤ | - ↗ ×`, which stay fixed at the right
+edge beside the live ball — a longer identity grows leftward
+and never moves the icons, focus changes vividness only, and
+at narrow widths the pane name ellipsizes first; `⚑` beside
+the active tab label; single/stack panes give the header row
+back to the pane and the sidebar tree starts at the top with
+no `machines` header; clicking the `t81` in the identity
+copies `local·t81`, split panes keep the tiny pane-id at the
+header's left-top) — splits act
 on the clicked/focused pane —
 status-bar only `≡` menu / `◀` sidebar as 3-cell touch targets
 (help/refresh/mod picker live in the `≡` menu, keyboard unchanged), CM opens the menu; a mod can set its own status-bar
@@ -1181,16 +1185,17 @@ dim. Hide the bars with `"show_tab_bar": false` /
 `--no-tab-bar` / `--no-status-bar`).
 
 **Pinned + flagged tabs (tab = pin/layout).** Pins and flagged layouts sit left, then other
-tabs; main anchors most right, just left of the live/demo
-ball, with no `main` label and no number — it reads
-host·pane like a pin. Numbers are the displayed
+tabs; main has no `main` label and no number — it always
+reads full `t-id·host·pane` (for example `t81·local·shell`)
+immediately left of the fixed top-right icons, focused or
+not, growing leftward so the icons never move (refs #627). Numbers are the displayed
 pin/other-tab order (`prefix+digit` / `Alt+1..9` switch,
 pins are 1, 2, …; tab cycle is `Alt+←`/`→`, pin == tab).
 Every tab fills in its host's group colour. Focused
 (active tab + selected pane + Pane focus) a tab reads
-full `host·pane×`; otherwise it folds to
+full `host·pane×`; otherwise a pin folds to
 number+host initial+pane initial with no spaces and no
-`×` (`1lc`, `2bb`; main folds to `lc`), muted host fill,
+`×` (`1lc`, `2bb`), muted host fill — main never folds,
 full name on hover — status colour text when the pane
 needs you (blocked amber, error/unavailable red).
 `prefix+Shift+p`, the `≡` menu row, or the `⚑`

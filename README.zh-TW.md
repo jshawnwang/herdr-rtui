@@ -89,12 +89,13 @@ icon + color，有空間時再加上狀態文字；字型缺字形時可用
 "icons": "ascii"`；同一格的一圖示動態——working 旋轉、blocked
 `!` 與其 machine/space marker 脈動、idle 靜止、只在 active 時 8 fps，
 `"motion": false` 可關閉）、
-accent 顏色的滑鼠可點 chrome 符號、無括號（合併頂列，refs #487：
-`>_ +` 後釘選在左、聚焦 pane 圖示 `▤ | - ↗ ×` 在中央偏右、`⚑` 在 active 分頁標籤旁、
-main 錨定在右邊 live ball 旁；單一/stack pane 把標題列還給 pane，
-側邊欄樹從最上方開始、沒有 `machines` 標題；轉淡的小小短
-pane-id 在合併圖示左邊，split pane 則保留在標題左上，點擊複製
-完整 `host·pane-id`）
+accent 顏色的滑鼠可點 chrome 符號、無括號（合併頂列，refs #487/#627：
+`>_ +` 後釘選在左、main 識別永遠完整顯示 `t81·local·shell`，緊貼在
+聚焦 pane 圖示 `▤ | - ↗ ×` 左邊，圖示固定在右緣 live ball 旁——
+識別變長只往左長、永不移動圖示，focus 只改變鮮明度，窄寬度先省略
+pane 名；`⚑` 在 active 分頁標籤旁；單一/stack pane 把標題列還給 pane，
+側邊欄樹從最上方開始、沒有 `machines` 標題；點擊識別中的 `t81`
+複製 `local·t81`，split pane 則把小小 pane-id 保留在標題左上）
 ——分割作用在被點/聚焦的 pane——狀態列只有 `≡` 選單 / `◀` 側邊欄
 3-cell touch targets（說明/重新整理/mod 選擇器在 `≡` 選單裡，鍵盤不變），CM 開啟選單；
 mod 可用 `setBadge(text)` 設定自己的狀態列 badge 圖示
@@ -1065,14 +1066,15 @@ interior；邊框只屬於內部 divider，divider 仍是 resize handle）、
 `--no-status-bar`）隱藏 bars。
 
 **釘選 + 旗標分頁（tab = pin/layout）。** 釘選與旗標版面在左、接著其他分頁；
-main 錨定最右、緊貼 live/demo 圓球左邊，不顯示 `main`
-標籤也沒有編號——跟釘選一樣讀 host·pane。編號是顯示的
+main 不顯示 `main` 標籤也沒有編號——永遠完整讀
+`t-id·host·pane`（例如 `t81·local·shell`），緊貼固定在右上的
+圖示左邊，不看 focus，往左長所以圖示永不移動（refs #627）。編號是顯示的
 釘選／其他分頁順序（`prefix+digit` / `Alt+1..9` 切換，
 釘選是 1、2、…；tab 循環是 `Alt+←`/`→`，pin == tab）。
 每個分頁用其 host 的群組色填色。聚焦時（active 分頁 +
 選取 pane + Pane focus）顯示全名 `host·pane×`；其他時候
-摺成編號+host 首字母+pane 首字母、無空格無 `×`
-（`1lc`、`2bb`；main 摺成 `lc`），host 填色轉淡、hover
+釘選摺成編號+host 首字母+pane 首字母、無空格無 `×`
+（`1lc`、`2bb`），host 填色轉淡、hover——main 永不摺疊，
 顯示全名；pane 需要你時文字改狀態色（blocked 琥珀、
 error/unavailable 紅）。`prefix+Shift+p`、`≡` 選單列、或
 active 分頁標籤旁的 `⚑`（永遠可見、不看 focus；選單／hover
