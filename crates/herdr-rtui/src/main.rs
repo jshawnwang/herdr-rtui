@@ -365,7 +365,12 @@ there, unflag on it removes the tab (panes keep running,
 land on main). Single pane pins the pane as a tab.
 The ⚑ beside the active tab label and the ≡ menu row
 name the target honestly (flag layout (4 panes) /
-pin pane as tab).
+pin pane as tab). Clicking the active tab, or its
+Alt+number, restores its layout when selection sits
+outside the tree (refs #639); inside the tree it is a
+no-op, and main follows selection unchanged.
+Save/load keep layout tabs in-tree (stranded persisted
+selection repaired on load), main exempt.
 Space stack (refs #556): click a space name, or ~ in
 COMMAND, to stack that space's live panes as titles with
 one expanded (view-only, nothing persisted; ~ again exits
@@ -2874,12 +2879,15 @@ fn pin_folded_label(pin: &config::PinnedTab) -> String {
 
 /// Main tab: anchored most right beside the live/demo
 /// marker, host\u{b7}pane label, no `main`, no number.
+fn is_main_anchor(tab: &TabState) -> bool {
+    // A flagged/pinned tab may be named "main" by the
+    // user; it is still a flagged layout / pin, never
+    // the anchor (refs #640).
+    tab.pin.is_none() && !tab.flagged && tab.name == "main"
+}
+
 fn is_main_tab(app: &App, i: usize) -> bool {
-    // A flagged tab may be named "main" by the user;
-    // it is still a flagged layout, never the anchor.
-    app.tabs.get(i).is_some_and(|t| {
-        t.pin.is_none() && !t.flagged && t.name == "main"
-    })
+    app.tabs.get(i).is_some_and(is_main_anchor)
 }
 
 /// Flag glyph beside the active tab label (refs #631):
@@ -3327,6 +3335,11 @@ enum ChromeKind {
     /// full `host\u{b7}pane-id`, never selects.
     CopyPaneId(usize),
     ClosePane(usize),
+    /// Sidebar unavailable-row `×` (refs #638): one
+    /// cell at the row's right edge, shown when the
+    /// row is selected or hovered. Click closes /
+    /// removes that pane only, never the tab.
+    CloseUnavailable(usize),
     ToggleSidebar,
     ModPicker,
     CloseMod,
@@ -3462,6 +3475,11 @@ struct App {
     /// saves/loads them through `tabs[active_tab]`.
     tabs: Vec<TabState>,
     active_tab: usize,
+    /// Status text for the last active-tab layout
+    /// restore (refs #639), set by `switch_tab` and
+    /// taken by the click / Alt+number caller that
+    /// names the switch; cleared on every switch.
+    tab_restore_notice: Option<String>,
     selected: usize,
     /// Sidebar-selected machine (#71), index into
     /// `machine_nodes(snap)` (local first, then listed,
@@ -3621,6 +3639,13 @@ struct App {
     chrome_ripple: Option<(ChromeKind, u16, u16, std::time::Instant)>,
     /// Pointer cell for mod .hover()/.cursor_pointer().
     pointer: Option<(u16, u16)>,
+    /// Live terminal whose attach was refused (refs
+    /// #638): the pane still exists in hc, but typing
+    /// never reaches it, so close routes treat it as
+    /// unavailable (kill everywhere) instead of the
+    /// prefix+x tab-close trap. Cleared when attach
+    /// data arrives or the hc world changes.
+    attach_unavailable: Option<String>,
     /// Chrome symbol pressed but not yet released: fires
     /// only on same-target release, brighter while held.
     pressed_chrome: Option<ChromeKind>,
@@ -3817,6 +3842,7 @@ impl Default for App {
             input_drafts: Default::default(),
             input_owner: None,
             active_tab: 0,
+            tab_restore_notice: None,
             selected: 0,
             selected_machine: None,
             machine_focus: false,
@@ -3861,6 +3887,7 @@ impl Default for App {
             hover_left_at: None,
             chrome_ripple: None,
             pointer: None,
+            attach_unavailable: None,
             pressed_chrome: None,
             pressed_button: None,
             pressed_flash: None,
@@ -4774,14 +4801,14 @@ impl App {
         }
     }
     /// Start inline rename of the active tab/layout
-    /// (refs #497 picker). Main tab is anchored beside
-    /// the green ball and keeps its name until the
-    /// persistence slice; returns false there.
+    /// (refs #497 picker). The main anchor keeps its
+    /// name (refs #640); returns false there. A
+    /// flagged/pinned tab named "main" renames freely.
     fn start_tab_rename(&mut self) -> bool {
-        let tab = &self.tabs[self.active_tab];
-        if tab.name == "main" && tab.pin.is_none() && !tab.flagged {
+        if is_main_anchor(&self.tabs[self.active_tab]) {
             return false;
         }
+        let tab = &self.tabs[self.active_tab];
         let text = tab.name.clone();
         self.space_rename = Some(SpaceRename {
             target: RenameTarget::Tab(self.active_tab),
@@ -5073,7 +5100,7 @@ impl App {
                 if self.start_tab_rename() {
                     "rename tab \u{2014} type, Enter keeps, Esc cancels, empty clears".into()
                 } else {
-                    "main tab keeps its name until persistence (#497)".into()
+                    "main tab keeps its name \u{2014} it is the anchor".into()
                 }
             }
         };
@@ -5355,15 +5382,40 @@ impl App {
             }
         }
     }
+    /// Remembered in-tree selection for a layout tab
+    /// (refs #639 F3): tree_focus, else the saved
+    /// selection when it is in the tree, else the
+    /// first leaf. Never an outside-tree pane.
+    fn layout_saved_selection(tab: &TabState, tree: &PaneTree) -> String {
+        [tab.tree_focus.clone(), tab.selected_address.clone()]
+            .into_iter()
+            .flatten()
+            .find(|a| tree.contains(a))
+            .unwrap_or_else(|| tree.terminals()[0].clone())
+    }
     fn save_tab(&mut self, snap: &hc::Snapshot) {
         self.note_tree_focus(snap);
         let addr = self.selected_address(snap);
+        let main = is_main_tab(self, self.active_tab);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             // A pinned tab keeps its pane address even
             // while unavailable (selected_address is None
             // then — no typing target, not no identity).
+            // A flagged/ordinary layout tab never saves
+            // an outside-tree selection (refs #639 F3):
+            // stranded selection would corrupt the tab
+            // on the next load/persist, so keep its
+            // remembered in-tree focus instead. Main
+            // follows selection and is exempt.
             tab.selected_address = match &tab.pin {
                 Some(pin) => Some(pin.address.clone()),
+                None if !main && self.split.is_some() => {
+                    let tree = self.split.as_ref().unwrap();
+                    match &addr {
+                        Some(a) if tree.contains(a) => Some(a.clone()),
+                        _ => Some(Self::layout_saved_selection(tab, tree)),
+                    }
+                }
                 None => addr,
             };
             tab.input = self.input.clone();
@@ -5376,14 +5428,62 @@ impl App {
         }
     }
     fn load_tab(&mut self, snap: &hc::Snapshot) {
-        let tab = self.tabs[self.active_tab].clone();
-        self.input = tab.input;
+        let mut tab = self.tabs[self.active_tab].clone();
+        self.input = tab.input.clone();
         self.input_cursor = tab.input_cursor;
-        self.input_drafts = tab.input_drafts;
-        self.input_owner = tab.input_owner;
-        self.split = tab.split;
+        self.input_drafts = tab.input_drafts.clone();
+        self.input_owner = tab.input_owner.clone();
+        self.split = tab.split.clone();
         self.stack = tab.stack;
         self.focus_pane = tab.focus_pane;
+        // Layout-tab load repair (refs #639 F3): a
+        // flagged/ordinary layout tab lands in-tree —
+        // saved selection, else tree_focus, else the
+        // first live leaf — and a stranded saved
+        // selection is repaired in place so the next
+        // persist writes the in-tree pane. Main follows
+        // selection (exempt); pin tabs land on their
+        // pinned pane. No live leaf: keep the in-tree
+        // unavailable slot, never an outside pane.
+        if let Some(pin) = &tab.pin {
+            tab.selected_address = Some(pin.address.clone());
+            self.tabs[self.active_tab].selected_address =
+                tab.selected_address.clone();
+        } else if !is_main_tab(self, self.active_tab) {
+            if let Some(tree) = &tab.split {
+                let live = |a: &str| {
+                    snap.terminals.iter().any(|t| t.address == a)
+                };
+                let candidates = [
+                    tab.selected_address.clone(),
+                    tab.tree_focus.clone(),
+                ];
+                let target = candidates
+                    .iter()
+                    .flatten()
+                    .find(|a| tree.contains(a) && live(a))
+                    .cloned()
+                    .or_else(|| {
+                        tree.terminals().into_iter().find(|a| live(a))
+                    })
+                    .or_else(|| {
+                        candidates
+                            .iter()
+                            .flatten()
+                            .find(|a| tree.contains(a))
+                            .cloned()
+                    })
+                    .unwrap_or_else(|| tree.terminals()[0].clone());
+                if live(&target) {
+                    tab.tree_focus = Some(target.clone());
+                }
+                tab.selected_address = Some(target);
+                self.tabs[self.active_tab].selected_address =
+                    tab.selected_address.clone();
+                self.tabs[self.active_tab].tree_focus =
+                    tab.tree_focus.clone();
+            }
+        }
         if let Some(addr) = &tab.selected_address {
             if let Some(i) = snap.terminals.iter().position(|t| &t.address == addr) {
                 self.selected = i;
@@ -5396,17 +5496,113 @@ impl App {
             None
         };
     }
-    /// Switch to tab `idx` (click / prefix+1..9). False if
-    /// out of range or already active.
+    /// Switch to tab `idx` (click / Alt+1..9 /
+    /// prefix+1..9). False if out of range, or already
+    /// active with nothing to restore (refs #639).
     fn switch_tab(&mut self, idx: usize, snap: &hc::Snapshot) -> bool {
-        if idx >= self.tabs.len() || idx == self.active_tab {
+        self.tab_restore_notice = None;
+        if idx >= self.tabs.len() {
             return false;
+        }
+        if idx == self.active_tab {
+            return self.restore_active_tab(snap);
         }
         self.save_tab(snap);
         self.active_tab = idx;
         self.load_tab(snap);
         self.sidebar_scroll = None;
         true
+    }
+    /// Active-tab restore (refs #639): clicking the
+    /// active tab (or its Alt+number) while selection
+    /// sits outside its split tree brings the layout
+    /// back — selection returns to the tab's remembered
+    /// in-tree pane (`tree_focus`, else its saved
+    /// selection, else the first live tree pane),
+    /// focus lands in the pane in COMMAND, zoom exits
+    /// so the whole layout shows. Selection already
+    /// inside the tree is a no-op (selection and focus
+    /// untouched). Main follows selection by design
+    /// and never restores; a single-pane pin tab
+    /// restores to its pinned pane; a plain single-pane
+    /// tab has no tree identity and is unchanged.
+    /// True only when selection actually moved back.
+    fn restore_active_tab(&mut self, snap: &hc::Snapshot) -> bool {
+        if is_main_tab(self, self.active_tab) {
+            return false;
+        }
+        // Raw selected pane, not `selected_address`:
+        // an unavailable pin makes that None even when
+        // the view sits on a live tree pane.
+        let current = snap
+            .terminals
+            .get(self.selected)
+            .map(|t| t.address.clone());
+        let tab = self.tabs[self.active_tab].clone();
+        let live = |addr: &str| {
+            snap.terminals.iter().any(|t| t.address == addr)
+        };
+        let (target, count) = match &self.split {
+            Some(tree) => {
+                if current.as_ref().is_some_and(|a| tree.contains(a)) {
+                    return false;
+                }
+                let target = [tab.tree_focus.clone(), tab.selected_address.clone()]
+                    .into_iter()
+                    .flatten()
+                    .find(|a| tree.contains(a) && live(a))
+                    .or_else(|| {
+                        tree.terminals().into_iter().find(|a| live(a))
+                    });
+                (target, tree.pane_count())
+            }
+            None => match &tab.pin {
+                Some(pin)
+                    if current.as_deref() != Some(pin.address.as_str())
+                        && live(&pin.address) =>
+                {
+                    (Some(pin.address.clone()), 1)
+                }
+                _ => return false,
+            },
+        };
+        let Some(target) = target else {
+            return false;
+        };
+        let Some(i) = snap
+            .terminals
+            .iter()
+            .position(|t| t.address == target)
+        else {
+            return false;
+        };
+        self.selected = i;
+        self.sidebar_scroll = None;
+        self.zoom = None;
+        self.land_command(snap);
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.selected_address = Some(target);
+        }
+        let number = tab_number(self, self.active_tab)
+            .map(|n| format!("tab {n} "))
+            .unwrap_or_default();
+        self.tab_restore_notice = Some(if count > 1 {
+            format!(
+                "{number}{}\u{b7}{count}p \u{2014} layout restored",
+                tab.name
+            )
+        } else {
+            format!("{number}{} \u{2014} restored", tab.name)
+        });
+        true
+    }
+    /// Status text naming a tab switch: the restore
+    /// notice when the active tab's layout came back
+    /// (refs #639), else the plain tab label.
+    fn tab_switch_label(&mut self) -> String {
+        self.tab_restore_notice
+            .take()
+            .unwrap_or_else(|| self.tab_label())
     }
     /// Tab that owns `target` (refs #630): a layout tree
     /// containing it wins (the active tab's live tree is
@@ -5557,10 +5753,16 @@ impl App {
         self.focus_pane = FocusPane::Pane;
         self.reorder_tabs();
     }
-    /// Close the active tab (prefix+x with no split). The
-    /// last tab stays: returns false so the caller can say so.
+    /// Close the active tab (prefix+x with no split,
+    /// menu remove-only, unpin). The main anchor is
+    /// unremovable and the last tab stays (refs #640):
+    /// returns false so the caller can say so honestly.
+    /// A flagged/pinned tab named "main" closes as
+    /// before — only the anchor is guarded.
     fn close_tab(&mut self, snap: &hc::Snapshot) -> bool {
-        if self.tabs.len() < 2 {
+        if self.tabs.len() < 2
+            || self.tabs.get(self.active_tab).is_some_and(is_main_anchor)
+        {
             return false;
         }
         self.tabs.remove(self.active_tab);
@@ -5579,10 +5781,24 @@ impl App {
     fn layout_tabs(&mut self, snap: &hc::Snapshot) -> Vec<config::LayoutTab> {
         self.save_tab(snap);
         self.tabs.iter()
-            .filter(|t| !(t.name == "main" && t.pin.is_none() && !t.flagged))
+            .filter(|t| !is_main_anchor(t))
             .map(|t| config::LayoutTab {
                 name: t.name.clone(),
-                selected: t.selected_address.clone(),
+                // Persisted selection is in-tree for
+                // layout tabs, the pin for pin tabs
+                // (refs #639 F3); plain tabs unchanged.
+                selected: match (&t.pin, &t.split) {
+                    (Some(pin), _) => Some(pin.address.clone()),
+                    (None, Some(tree)) => Some(
+                        t.selected_address
+                            .clone()
+                            .filter(|a| tree.contains(a))
+                            .unwrap_or_else(|| {
+                                Self::layout_saved_selection(t, tree)
+                            }),
+                    ),
+                    (None, None) => t.selected_address.clone(),
+                },
                 stack: t.stack,
                 split: t.split.as_ref().map(|tr| tr.to_json()),
                 pin: t.pin.clone(),
@@ -5605,6 +5821,25 @@ impl App {
             tab.stack = lt.stack;
             tab.split = lt.split.as_ref().and_then(PaneTree::from_json);
             tab.flagged = lt.flagged;
+            // Persisted stranded selection repaired on
+            // load (refs #639 F3): pin rows land on the
+            // pin, layout rows in-tree (first leaf;
+            // load_tab then falls to the first live
+            // leaf). A plain main row is exempt.
+            if let Some(pin) = &tab.pin {
+                tab.selected_address = Some(pin.address.clone());
+            } else if !(tab.name == "main" && !tab.flagged) {
+                if let Some(tree) = &tab.split {
+                    if !tab
+                        .selected_address
+                        .as_ref()
+                        .is_some_and(|a| tree.contains(a))
+                    {
+                        tab.selected_address =
+                            Some(tree.terminals()[0].clone());
+                    }
+                }
+            }
             self.tabs.push(tab);
         }
         self.reorder_tabs();
@@ -5626,7 +5861,7 @@ impl App {
     /// survive. Main tab never closes.
     fn close_plan(&self, idx: usize) -> Option<(Vec<String>, Vec<String>)> {
         let tab = self.tabs.get(idx)?;
-        if tab.name == "main" && tab.pin.is_none() && !tab.flagged {
+        if is_main_anchor(tab) {
             return None;
         }
         let (mut dies, mut survives) = (Vec::new(), Vec::new());
@@ -5887,6 +6122,121 @@ impl App {
         }
         self.clamp(after.terminals.len());
         true
+    }
+    /// Is this entry unavailable for close routes
+    /// (refs #638)? Either a synthesized slot (pane
+    /// already gone, status `unavailable`) or a live
+    /// terminal whose attach was refused. Both have
+    /// no typing route out (`exit` does nothing), so
+    /// row `×` / menu / prefix+x close that pane
+    /// only and never fall through to closing a tab.
+    fn entry_unavailable(&self, t: &hc::Entry) -> bool {
+        t.status.as_deref() == Some("unavailable")
+            || self.attach_unavailable.as_deref() == Some(t.address.as_str())
+    }
+    /// Selected pane is unavailable (refs #638).
+    fn selected_unavailable(&self, snap: &hc::Snapshot) -> bool {
+        snap.terminals
+            .get(self.selected)
+            .is_some_and(|t| self.entry_unavailable(t))
+    }
+    /// Remove `addr` from every layout (refs #638):
+    /// all tab trees (active mirror included) and
+    /// stale selected addresses. Pin tabs stay: a
+    /// pinned pane that is gone remains an honest
+    /// unavailable pin, never silently dropped.
+    fn remove_pane_from_every_layout(&mut self, addr: &str) {
+        for tab in &mut self.tabs {
+            if tab.pin.is_none() {
+                if let Some(tree) = &mut tab.split {
+                    tree.remove(addr);
+                    if tree.pane_count() <= 1 {
+                        tab.split = None;
+                    }
+                }
+                if tab.selected_address.as_deref() == Some(addr) {
+                    tab.selected_address = None;
+                }
+            }
+        }
+        if let Some(tree) = &mut self.split {
+            tree.remove(addr);
+            if tree.pane_count() <= 1 {
+                self.split = None;
+            }
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if tab.pin.is_none() {
+                tab.split = self.split.clone();
+            }
+        }
+    }
+    /// Explicit unavailable-slot removal (refs #638):
+    /// the slot leaves every layout, the entry leaves
+    /// the snapshot, and focus follows the #629
+    /// neighbour rule when the slot was selected
+    /// (previous remaining pane, same tab/space).
+    /// Closing a non-selected slot never moves focus.
+    /// Returns the honest status line.
+    fn close_unavailable_slot(
+        &mut self,
+        snap: &mut hc::Snapshot,
+        addr: &str,
+    ) -> String {
+        let before = snap.clone();
+        let selected_before = snap
+            .terminals
+            .get(self.selected)
+            .map(|x| x.address.clone());
+        // Other layouts first; the active tree stays
+        // for reconcile's neighbour rule below.
+        for (idx, tab) in self.tabs.iter_mut().enumerate() {
+            if idx != self.active_tab && tab.pin.is_none() {
+                if let Some(tree) = &mut tab.split {
+                    tree.remove(addr);
+                    if tree.pane_count() <= 1 {
+                        tab.split = None;
+                    }
+                }
+                if tab.selected_address.as_deref() == Some(addr) {
+                    tab.selected_address = None;
+                }
+            }
+        }
+        snap.terminals.retain(|x| x.address != addr);
+        let reconciled = self.reconcile_gone_panes(
+            &before,
+            snap,
+            std::slice::from_ref(&addr.to_string()),
+            selected_before.as_deref(),
+        );
+        if !reconciled {
+            // Non-focused slot outside the tree, or an
+            // unavailable pin tab is active: clear the
+            // active layout too and keep the selection
+            // on the same pane it was on.
+            self.remove_pane_from_every_layout(addr);
+            if let Some(sel) = &selected_before {
+                if sel != addr {
+                    if let Some(i) = snap
+                        .terminals
+                        .iter()
+                        .position(|t| &t.address == sel)
+                    {
+                        self.selected = i;
+                    }
+                }
+            }
+            self.clamp(snap.terminals.len());
+        } else {
+            // Reconcile cleared the active tree; make
+            // sure no layout can re-synthesize the slot.
+            self.remove_pane_from_every_layout(addr);
+        }
+        if self.attach_unavailable.as_deref() == Some(addr) {
+            self.attach_unavailable = None;
+        }
+        "unavailable slot removed".into()
     }
     /// Unavailable slots (refs #497): split leaves
     /// whose pane is gone get an honest placeholder
@@ -10810,6 +11160,21 @@ fn commit_rename(
             let Some(tab) = app.tabs.get_mut(*idx) else {
                 return Some("tab name kept (tab gone)".into());
             };
+            // Main is a unique anchor (refs #640): it
+            // keeps its name, and an ordinary tab cannot
+            // be renamed into a second "main". A
+            // flagged/pinned tab named "main" is not the
+            // anchor and renames freely.
+            if is_main_anchor(tab) {
+                return Some(
+                    "main tab keeps its name \u{2014} it is the anchor".into(),
+                );
+            }
+            if name == "main" && tab.pin.is_none() && !tab.flagged {
+                return Some(
+                    "tab name kept: \u{201c}main\u{201d} is the anchor tab \u{2014} pick another name (flagged/pin tabs may use it)".into(),
+                );
+            }
             if name.is_empty() {
                 // Empty clears to the auto name: pin label
                 // or selected pane's first word.
@@ -10827,6 +11192,10 @@ fn commit_rename(
                         })
                         .unwrap_or_else(|| "tab".into()),
                 };
+                if tab.name == "main" && tab.pin.is_none() && !tab.flagged {
+                    // Auto name would mint a second anchor.
+                    tab.name = "tab".into();
+                }
                 Some(format!("tab name cleared: {}", tab.name))
             } else {
                 tab.name = name.clone();
@@ -15618,6 +15987,7 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         ChromeKind::RemoveTabOnly => if ascii { "x" } else { "\u{00d7}" },
         ChromeKind::CloseTab(_)
         | ChromeKind::ClosePane(_)
+        | ChromeKind::CloseUnavailable(_)
         | ChromeKind::ProjectRevoke(_)
         | ChromeKind::CloseMod => {
             if ascii { "x" } else { "\u{00d7}" }
@@ -15841,12 +16211,14 @@ fn chrome_targets(
                     x1 - 2,
                     geo.tab_bar.y,
                     "close tab",
-                    if app.tabs.len() > 1 {
+                    if is_main_tab(app, *i) {
+                        "main tab stays".into()
+                    } else if app.tabs.len() > 1 {
                         format!("{prefix} x closes pane/tab")
                     } else {
                         "last tab \u{2014} cannot close".into()
                     },
-                    app.tabs.len() > 1,
+                    app.tabs.len() > 1 && !is_main_tab(app, *i),
                 );
             }
         }
@@ -15971,17 +16343,30 @@ fn chrome_targets(
                 .get(idx)
                 .map(|t| t.address.clone())
                 .unwrap_or_default();
-            let close_enabled = app
-                .split
-                .as_ref()
-                .is_some_and(|t| t.contains(&address))
+            // Unavailable pane (refs #638) always
+            // closes, even single-tab/outside-tree:
+            // slot removal / kill that pane only.
+            let unavailable = snap
+                .terminals
+                .get(idx)
+                .is_some_and(|t| app.entry_unavailable(t));
+            let slot = snap.terminals.get(idx).is_some_and(|t| {
+                t.status.as_deref() == Some("unavailable")
+            });
+            let close_enabled = unavailable
+                || app
+                    .split
+                    .as_ref()
+                    .is_some_and(|t| t.contains(&address))
                 || app.tabs.len() > 1;
             push!(
                 ChromeKind::ClosePane(idx),
                 right,
                 y,
                 "close pane",
-                if close_enabled {
+                if slot {
+                    "removes unavailable slot".into()
+                } else if close_enabled {
                     "kills everywhere".into()
                 } else {
                     "last pane of last tab \u{2014} cannot close".into()
@@ -16109,6 +16494,64 @@ fn chrome_targets(
                     });
                 }
             }
+        }
+    }
+    // Sidebar unavailable-row `×` (refs #638): one
+    // cell at the row's right edge, only while the
+    // row is selected or the pointer is on the row,
+    // so a stuck pane always shows its close route
+    // without spending a cell on every row. Click
+    // closes/removes that pane only (KillPane);
+    // hover names slot-vs-kill honestly.
+    if cfg.sidebar_visible && geo.sidebar.width >= 10 {
+        let rows = windowed_sidebar_rows(
+            snap,
+            app,
+            sidebar_inner_height(&geo, app),
+        );
+        let right_border = if bordered
+            && outer_borders(geo.sidebar, geo.pane_area)
+                .contains(Borders::RIGHT)
+        {
+            1
+        } else {
+            0
+        };
+        let x = geo.sidebar.x + geo.sidebar.width - 1
+            - right_border
+            - cfg.padding.min(2);
+        for (pos, row) in rows.iter().enumerate() {
+            let SidebarRow::Terminal(i) = row else { continue };
+            let Some(t) = snap.terminals.get(*i) else { continue };
+            if !app.entry_unavailable(t) {
+                continue;
+            }
+            let y = geo.sidebar.y + sidebar_title_rows(app) + pos as u16;
+            let hovered = app.pointer.is_some_and(|(px, py)| {
+                py == y
+                    && px >= geo.sidebar.x
+                    && px < geo.sidebar.x + geo.sidebar.width
+            });
+            if *i != app.selected && !hovered {
+                continue;
+            }
+            let slot = t.status.as_deref() == Some("unavailable");
+            push!(
+                ChromeKind::CloseUnavailable(*i),
+                x,
+                y,
+                if slot {
+                    "remove unavailable slot"
+                } else {
+                    "close unavailable pane"
+                },
+                if slot {
+                    format!("slot only \u{b7} {prefix} x")
+                } else {
+                    format!("kills everywhere \u{b7} {prefix} x")
+                },
+                true,
+            );
         }
     }
     // Mod pane header top-right: picker + close mod.
@@ -16413,7 +16856,16 @@ fn menu_items(
     };
     let (beside_hint, beside_ok) = split_hint(SplitDir::Vertical, "v");
     let (below_hint, below_ok) = split_hint(SplitDir::Horizontal, "-");
-    let close_pane_ok = app.split.as_ref().is_some_and(|t| t.contains(&address))
+    // Unavailable selected pane (refs #638): menu
+    // close is always enabled, including
+    // single-tab/outside-tree — it removes/kills
+    // that pane only, never the tab.
+    let selected_unavailable = app.selected_unavailable(snap);
+    let selected_slot = snap.terminals.get(sel).is_some_and(|t| {
+        t.status.as_deref() == Some("unavailable")
+    });
+    let close_pane_ok = selected_unavailable
+        || app.split.as_ref().is_some_and(|t| t.contains(&address))
         || app.tabs.len() > 1;
     // #427: new tab is always a real tab (hint names
     // prefix+c only while stack is off, when the key
@@ -16494,9 +16946,13 @@ fn menu_items(
         ),
         (
             "remove tab only".into(),
-            "panes keep running".into(),
+            if is_main_tab(app, app.active_tab) {
+                "main tab stays".into()
+            } else {
+                "panes keep running".into()
+            },
             ChromeKind::RemoveTabOnly,
-            app.tabs.len() > 1,
+            app.tabs.len() > 1 && !is_main_tab(app, app.active_tab),
         ),
         (
             "split beside".into(),
@@ -16551,7 +17007,9 @@ fn menu_items(
         ),
         (
             "close pane".into(),
-            if close_pane_ok {
+            if selected_slot {
+                "removes unavailable slot".into()
+            } else if close_pane_ok {
                 "kills everywhere".into()
             } else {
                 "last pane of last tab".into()
@@ -16561,13 +17019,15 @@ fn menu_items(
         ),
         (
             "close tab".into(),
-            if app.tabs.len() > 1 {
+            if is_main_tab(app, app.active_tab) {
+                "main tab stays".into()
+            } else if app.tabs.len() > 1 {
                 "tab \u{00d7}".into()
             } else {
                 "last tab".into()
             },
             ChromeKind::CloseTab(app.active_tab),
-            app.tabs.len() > 1,
+            app.tabs.len() > 1 && !is_main_tab(app, app.active_tab),
         ),
         (
             if cfg.sidebar_visible { "hide sidebar".into() } else { "show sidebar".into() },
@@ -16795,6 +17255,7 @@ fn chrome_hover_glyph(
     let heavy = match kind {
         ChromeKind::CloseTab(_)
         | ChromeKind::ClosePane(_)
+        | ChromeKind::CloseUnavailable(_)
         | ChromeKind::CloseMod => "\u{2715}",
         ChromeKind::SplitBeside(_) => "\u{2503}",
         ChromeKind::SplitBelow(_) => "\u{2501}",
@@ -16814,6 +17275,7 @@ fn chrome_is_close(kind: ChromeKind) -> bool {
         kind,
         ChromeKind::CloseTab(_)
             | ChromeKind::ClosePane(_)
+            | ChromeKind::CloseUnavailable(_)
             | ChromeKind::CloseMod
     )
 }
@@ -17314,6 +17776,7 @@ fn hover_tooltip_icon_name(kind: ChromeKind) -> &'static str {
     match kind {
         ChromeKind::CloseTab(_)
         | ChromeKind::ClosePane(_)
+        | ChromeKind::CloseUnavailable(_)
         | ChromeKind::CloseMod => "close",
         ChromeKind::NewTab
         | ChromeKind::NewStackPane(_)
@@ -18874,8 +19337,8 @@ fn help_sections(
                 ),
                 g(
                     "Alt+1..9",
-                    "switch tab by number (pins/tabs; main unnumbered right)",
-                    &[e("alt+1", "Alt+1..9", "switch tab by number", "")],
+                    "switch tab by number (pins/tabs; main unnumbered right; active tab restores its layout, refs #639)",
+                    &[e("alt+1", "Alt+1..9", "switch tab by number / restore active layout", "")],
                 ),
                 g(
                     "Alt+Down/Up",
@@ -18991,7 +19454,7 @@ fn help_sections(
                             "new pane in stack / new tab (stack off)",
                             "new_tab_or_stack_pane",
                         ),
-                        e("prefix+x", "x", "remove pane from layout, else close tab", "close_tab"),
+                        e("prefix+x", "x", "remove pane from layout, else close tab (main anchor stays); unavailable pane closes only itself", "close_tab"),
                     ],
                 ),
                 g(
@@ -20839,6 +21302,16 @@ fn draw(
             })
             .collect();
         stamp_chrome(f, &targets, app, cfg, color(&cfg.palette.background));
+        // Sidebar unavailable-row `×` (refs #638) on
+        // the sidebar's chrome background.
+        let row_close: Vec<ChromeTarget> =
+            chrome_targets(f.area(), cfg, app, snap, layout)
+                .into_iter()
+                .filter(|t| {
+                    matches!(t.kind, ChromeKind::CloseUnavailable(_))
+                })
+                .collect();
+        stamp_chrome(f, &row_close, app, cfg, color(&cfg.palette.chrome));
     }
 
     if cfg.show_status_bar {
@@ -23136,10 +23609,16 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     ChromeKind::PinTab(i) => {
                         if app.switch_tab(i, &snap) {
                             app.land_command(&snap);
-                            last_action = Some(app.tab_label());
+                            last_action = Some(app.tab_switch_label());
+                        } else if i == app.active_tab {
+                            last_action = Some(format!(
+                                "{} \u{2014} already active",
+                                app.tab_label()
+                            ));
                         }
                     }
-                    ChromeKind::ClosePane(i) => {
+                    ChromeKind::ClosePane(i)
+                    | ChromeKind::CloseUnavailable(i) => {
                         pending_actions
                             .push_back(config::Action::KillPane(i));
                     }
@@ -24480,6 +24959,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         {
                             attach_failed = None;
                         }
+                        if app.attach_unavailable.as_deref()
+                            == Some(address.as_str())
+                        {
+                            app.attach_unavailable = None;
+                        }
                         if let Some((handle, grid)) = &mut attach_state {
                             if handle.address == address {
                                 for seg in graphics_parser.feed(&bytes) {
@@ -24559,6 +25043,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 attempts,
                             ));
                             frame_dirty = true;
+                            // Mirror into App (refs #638)
+                            // so sidebar row / menu /
+                            // prefix+x close routes see
+                            // the unavailable pane.
+                            app.attach_unavailable =
+                                Some(address.clone());
                             last_action = Some(format!(
                                 "attach unavailable for {address} ({reason}) \u{2014} polling + draft row"
                             ));
@@ -24600,6 +25090,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     || snap.socket != attach_prev_socket
                 {
                     attach_failed = None;
+                    app.attach_unavailable = None;
                 }
                 attach_prev_live = snap.live;
                 attach_prev_socket = snap.socket.clone();
@@ -27427,9 +27918,16 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     // Pane x kills everywhere
                                     // (refs #497/#629); other
                                     // layouts keep unavailable
-                                    // slot. Unavailable slot x
-                                    // removes slot only. Every
-                                    // path lands via
+                                    // slot. Unavailable close
+                                    // (refs #638: row x / menu /
+                                    // prefix+x) is explicit:
+                                    // a slot leaves every
+                                    // layout, a live
+                                    // attach-refused terminal
+                                    // is killed everywhere and
+                                    // its layouts cleared so
+                                    // the row cannot return.
+                                    // Every path lands via
                                     // reconcile_gone_panes:
                                     // previous pane in the same
                                     // tab, count drops, no ghost.
@@ -27439,35 +27937,17 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             .terminals
                                             .get(app.selected)
                                             .map(|x| x.address.clone());
+                                        let was_attach_unavailable = app
+                                            .attach_unavailable
+                                            .as_deref()
+                                            == Some(t.address.as_str());
                                         if t.status.as_deref() == Some("unavailable") {
-                                            // Explicit slot removal
-                                            // clears every layout;
-                                            // the active leaf is
-                                            // the helper's, so its
-                                            // neighbour rule runs.
-                                            for (idx, tab) in app.tabs.iter_mut().enumerate() {
-                                                if idx != app.active_tab {
-                                                    if let Some(tree) = &mut tab.split {
-                                                        tree.remove(&t.address);
-                                                    }
-                                                }
-                                            }
-                                            snap.terminals.retain(|x| x.address != t.address);
-                                            if !app.reconcile_gone_panes(
-                                                &before,
-                                                &snap,
-                                                std::slice::from_ref(&t.address),
-                                                selected_before.as_deref(),
-                                            ) {
-                                                if let Some(tree) = &mut app.split {
-                                                    tree.remove(&t.address);
-                                                    if tree.pane_count() <= 1 {
-                                                        app.split = None;
-                                                    }
-                                                }
-                                                app.clamp(snap.terminals.len());
-                                            }
-                                            last_action = Some("unavailable slot removed".into());
+                                            last_action = Some(
+                                                app.close_unavailable_slot(
+                                                    &mut snap,
+                                                    &t.address,
+                                                ),
+                                            );
                                         } else if snap.live {
                                             match hc::kill_terminal(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref(), args.cfg.socket.as_deref(), args.cfg.session.as_deref(), &t.address) {
                                                 Ok(()) => {
@@ -27498,6 +27978,26 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                             std::slice::from_ref(&t.address),
                                                             selected_before.as_deref(),
                                                         );
+                                                    }
+                                                    if was_attach_unavailable {
+                                                        app.remove_pane_from_every_layout(&t.address);
+                                                        app.attach_unavailable = None;
+                                                        // The killed row
+                                                        // must not return
+                                                        // as a slot.
+                                                        snap.terminals.retain(|x| {
+                                                            !(x.address == t.address
+                                                                && x.status.as_deref()
+                                                                    == Some("unavailable"))
+                                                        });
+                                                        if let Some(sel) = &selected_before {
+                                                            if sel != &t.address {
+                                                                if let Some(i) = snap.terminals.iter().position(|x| &x.address == sel) {
+                                                                    app.selected = i;
+                                                                }
+                                                            }
+                                                        }
+                                                        app.clamp(snap.terminals.len());
                                                     }
                                                     last_action = Some(format!("pane killed everywhere: {}", t.address));
                                                 }
@@ -27534,6 +28034,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             "tab closed \u{2014} {}",
                                             app.tab_label()
                                         ));
+                                    } else if is_main_tab(&app, app.active_tab) {
+                                        last_action = Some(
+                                            "main tab stays \u{2014} remove-only cannot remove the anchor".into(),
+                                        );
                                     } else {
                                         last_action = Some("last tab \u{2014} cannot close".into());
                                     }
@@ -27859,17 +28363,25 @@ report_issue_effects(&args, &snap),
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::TabSelect(i) => {
-                                    let switched = tab_index_for_number(&app, i)
-                                        .is_some_and(|j| app.switch_tab(j, &snap));
-                                    if switched {
-                                        refresh_output(&mut snap, app.selected);
-                                        refresh_split_output(&mut snap, &app);
-                                        last_action = Some(app.tab_label());
-                                    } else {
-                                        last_action = Some(format!(
-                                            "{} (menu: new tab)",
-                                            app.tab_label()
-                                        ));
+                                    match tab_index_for_number(&app, i) {
+                                        Some(j) if app.switch_tab(j, &snap) => {
+                                            refresh_output(&mut snap, app.selected);
+                                            refresh_split_output(&mut snap, &app);
+                                            last_action =
+                                                Some(app.tab_switch_label());
+                                        }
+                                        Some(_) => {
+                                            last_action = Some(format!(
+                                                "{} \u{2014} already active",
+                                                app.tab_label()
+                                            ));
+                                        }
+                                        None => {
+                                            last_action = Some(format!(
+                                                "no tab {} (menu: new tab)",
+                                                i + 1
+                                            ));
+                                        }
                                     }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
@@ -27883,6 +28395,19 @@ report_issue_effects(&args, &snap),
                                     // running. Never the mod
                                     // dock — when nothing can
                                     // close, the hint says so.
+                                    // Exception (refs #638): a
+                                    // selected unavailable pane
+                                    // (slot or attach-refused)
+                                    // closes/removes that pane
+                                    // only — never the tab,
+                                    // even outside the tree
+                                    // with other tabs open.
+                                    if app.selected_unavailable(&snap) {
+                                        pending_actions.push_back(
+                                            config::Action::KillPane(app.selected),
+                                        );
+                                        watcher.set_data(herdr_data(&snap, &app, &args));
+                                    } else {
                                     let selected_addr = app.selected_address(&snap);
                                     // Failed placeholder pane
                                     // (refs #478): closing it
@@ -27978,6 +28503,20 @@ report_issue_effects(&args, &snap),
                                             },
                                             app.tab_label()
                                         ));
+                                        } else if is_main_tab(&app, app.active_tab)
+                                            && app.tabs.len() > 1
+                                        {
+                                            // Main anchor (refs
+                                            // #640): prefix+x
+                                            // outside the tree
+                                            // must not remove
+                                            // main. In-tree x
+                                            // above still removes
+                                            // a pane from main's
+                                            // layout.
+                                            last_action = Some(
+                                                "main tab stays \u{2014} prefix+x cannot remove the anchor (select a split pane to remove it from the layout)".into(),
+                                            );
                                         } else if app.tabs.len() > 1 {
                                             // Hotkey close direct
                                             // (refs #497): kill
@@ -28018,6 +28557,7 @@ report_issue_effects(&args, &snap),
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                         true
                                     } {
+                                    }
                                     }
                                 }
                                 config::Action::SpaceRename => {
@@ -28854,6 +29394,15 @@ report_issue_effects(&args, &snap),
                                                         None => Some(app.active_tab),
                                                     };
                                                     match idx {
+                                                        Some(i) if is_main_anchor(&app.tabs[i]) => {
+                                                            msg = Some(fail(&cmd, "main tab keeps its name — it is the anchor".into()));
+                                                        }
+                                                        Some(i) if n.trim() == "main"
+                                                            && app.tabs[i].pin.is_none()
+                                                            && !app.tabs[i].flagged =>
+                                                        {
+                                                            msg = Some(fail(&cmd, "tab name kept: \u{201c}main\u{201d} is the anchor tab — pick another name (flagged/pin tabs may use it)".into()));
+                                                        }
                                                         Some(i) => {
                                                             app.tabs[i].name = n.clone();
                                                             msg = Some(format!("tab renamed: {n} (local)"));
@@ -29378,15 +29927,28 @@ report_issue_effects(&args, &snap),
                         } else if builtin_alt_allowed && alt_digit(&key).is_some()
                         {
                             let idx = alt_digit(&key).unwrap();
-                            if tab_index_for_number(&app, idx)
-                                .is_some_and(|i| app.switch_tab(i, &snap))
-                            {
-                                app.land_command(&snap);
-                                refresh_output(&mut snap, app.selected);
-                                watcher.set_data(herdr_data(&snap, &app, &args));
-                                last_action = Some(app.tab_label());
-                            } else {
-                                last_action = Some(format!("no tab {}", idx + 1));
+                            match tab_index_for_number(&app, idx) {
+                                Some(i) if app.switch_tab(i, &snap) => {
+                                    app.land_command(&snap);
+                                    refresh_output(&mut snap, app.selected);
+                                    refresh_split_output(&mut snap, &app);
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                    last_action = Some(app.tab_switch_label());
+                                }
+                                // Active tab, selection
+                                // already inside: honest
+                                // no-op, not "no tab"
+                                // (refs #639).
+                                Some(_) => {
+                                    last_action = Some(format!(
+                                        "{} \u{2014} already active",
+                                        app.tab_label()
+                                    ));
+                                }
+                                None => {
+                                    last_action =
+                                        Some(format!("no tab {}", idx + 1));
+                                }
                             }
                         } else if builtin_alt_allowed && alt_shift_digit(&key).is_some()
                         {
@@ -30894,7 +31456,12 @@ report_issue_effects(&args, &snap),
                                 // pane click (#59). Copy-id
                                 // is excluded: copying never
                                 // selects or steals focus
-                                // (refs #627).
+                                // (refs #627). The sidebar
+                                // unavailable-row `×`
+                                // deliberately does not
+                                // either (refs #638): closing
+                                // a non-selected stuck row
+                                // must not move focus.
                                 if let ChromeKind::SplitBeside(i)
                                 | ChromeKind::SplitBelow(i)
                                 | ChromeKind::ZoomPane(i)
@@ -31161,12 +31728,16 @@ report_issue_effects(&args, &snap),
                                     {
                                         // Click a tab (#97): switch,
                                         // keeping each tab's own
-                                        // terminal/input/split.
+                                        // terminal/input/split;
+                                        // clicking the active tab
+                                        // restores its layout when
+                                        // selection is outside the
+                                        // tree (refs #639).
                                         // Navigation = COMMAND.
                                         app.land_command(&snap);
                                         refresh_output(&mut snap, app.selected);
                                         refresh_split_output(&mut snap, &app);
-                                        last_action = Some(app.tab_label());
+                                        last_action = Some(app.tab_switch_label());
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                     } else if ratatui_shell::action_at(&hitboxes, mouse.column, mouse.row)
                                         == Some(ratatui_shell::PTY_PANE_ACTION)
@@ -35897,6 +36468,282 @@ mod tests {
         }
     }
     #[test]
+    fn active_tab_restore_639() {
+        // refs #639: clicking the active tab (or its
+        // Alt+number, same switch_tab path) restores
+        // the layout when selection is outside the
+        // tree; inside is a no-op; main is unchanged;
+        // a gone saved pane falls back to the first
+        // live tree pane.
+        let snap = hc::Snapshot {
+            source: "hc connected (test)".into(),
+            live: true,
+            terminals: ["t1", "t2", "t3", "t9"]
+                .iter()
+                .map(|a| entry(&format!("{a} shell"), a))
+                .collect(),
+            machines: Vec::new(),
+            socket: None,
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        };
+        let tree3 = || {
+            let mut tree = PaneTree::leaf("t1");
+            tree.split("t1", SplitDir::Vertical, "t2");
+            tree.split("t2", SplitDir::Horizontal, "t3");
+            tree
+        };
+        let flagged_app = |selected: usize| {
+            let mut tab = TabState::new("bronco");
+            tab.flagged = true;
+            tab.split = Some(tree3());
+            tab.selected_address = Some("t2".into());
+            App {
+                tabs: vec![tab, TabState::new("main")],
+                active_tab: 0,
+                selected,
+                focus_pane: FocusPane::Sidebar,
+                split: Some(tree3()),
+                ..Default::default()
+            }
+        };
+        // Outside (t9): restore to the saved in-tree
+        // pane, COMMAND in the pane, honest notice.
+        let mut app = flagged_app(3);
+        app.set_pane_mode("t2", InputMode::Type);
+        let idx = tab_index_for_number(&app, 0).unwrap();
+        assert_eq!(idx, app.active_tab, "Alt+1 is the active tab");
+        assert!(app.switch_tab(idx, &snap), "active tab restores");
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t2"));
+        assert_eq!(app.focus_pane, FocusPane::Pane);
+        assert_eq!(app.mode(&snap), InputMode::Command);
+        assert_eq!(
+            app.tab_switch_label(),
+            "tab 1 bronco\u{b7}3p \u{2014} layout restored"
+        );
+        // Remembered in-tree focus wins over the older
+        // saved selection (refs #630 tree_focus).
+        let mut app = flagged_app(3);
+        app.tabs[0].tree_focus = Some("t3".into());
+        assert!(app.switch_tab(0, &snap));
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t3"));
+        // Inside the tree: no-op, selection + focus stay.
+        let mut app = flagged_app(1);
+        assert!(!app.switch_tab(0, &snap), "inside-tree no-op");
+        assert_eq!(app.selected, 1);
+        assert_eq!(app.focus_pane, FocusPane::Sidebar);
+        assert!(app.tab_restore_notice.is_none());
+        // Main with a tree, selection outside: unchanged.
+        let mut app = App {
+            selected: 3,
+            focus_pane: FocusPane::Sidebar,
+            split: Some(tree3()),
+            ..Default::default()
+        };
+        assert!(!app.switch_tab(0, &snap), "main never restores");
+        assert_eq!(app.selected, 3);
+        assert_eq!(app.focus_pane, FocusPane::Sidebar);
+        // Saved + remembered panes gone: first live
+        // tree pane (t1 is gone from this snapshot).
+        let gone_snap = hc::Snapshot {
+            terminals: ["t2", "t3", "t9"]
+                .iter()
+                .map(|a| entry(&format!("{a} shell"), a))
+                .collect(),
+            ..snap.clone()
+        };
+        let mut app = flagged_app(2);
+        app.tabs[0].selected_address = Some("t1".into());
+        app.tabs[0].tree_focus = Some("t1".into());
+        assert!(app.switch_tab(0, &gone_snap));
+        assert_eq!(
+            app.selected_address(&gone_snap).as_deref(),
+            Some("t2"),
+            "first live tree pane"
+        );
+        // Single-pane pin tab: restore to the pinned
+        // pane; plain single-pane tab: unchanged.
+        let mut app = App {
+            tabs: vec![
+                TabState::pinned(config::PinnedTab {
+                    machine: "local".into(),
+                    space: "alpha".into(),
+                    address: "t1".into(),
+                    name: "shell".into(),
+                }),
+                TabState::new("main"),
+            ],
+            active_tab: 0,
+            selected: 3,
+            ..Default::default()
+        };
+        assert!(app.switch_tab(0, &snap), "pin tab restores");
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t1"));
+        assert!(app.tab_switch_label().contains("restored"));
+        let mut app = App {
+            tabs: vec![TabState::new("shell"), TabState::new("main")],
+            active_tab: 0,
+            selected: 3,
+            ..Default::default()
+        };
+        app.tabs[0].selected_address = Some("t1".into());
+        assert!(!app.switch_tab(0, &snap), "plain single tab unchanged");
+        assert_eq!(app.selected, 3);
+    }
+    #[test]
+    fn save_load_in_tree_repair_639() {
+        // refs #639 F3 (Shawn pick A): save/load keep
+        // flagged/ordinary layout tabs in-tree; main
+        // exempt; pin tabs already exempt, verified.
+        let snap = hc::Snapshot {
+            source: "hc connected (test)".into(),
+            live: true,
+            terminals: ["t1", "t2", "t3", "t9"]
+                .iter()
+                .map(|a| entry(&format!("{a} shell"), a))
+                .collect(),
+            machines: Vec::new(),
+            socket: None,
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        };
+        let tree3 = || {
+            let mut tree = PaneTree::leaf("t1");
+            tree.split("t1", SplitDir::Vertical, "t2");
+            tree.split("t2", SplitDir::Horizontal, "t3");
+            tree
+        };
+        // Stranded save does not corrupt: flagged and
+        // ordinary layout tabs keep tree_focus, and
+        // the persisted row is in-tree.
+        for flagged in [true, false] {
+            let mut tab = TabState::new("bronco");
+            tab.flagged = flagged;
+            tab.split = Some(tree3());
+            tab.selected_address = Some("t2".into());
+            tab.tree_focus = Some("t3".into());
+            let mut app = App {
+                tabs: vec![tab, TabState::new("main")],
+                active_tab: 0,
+                selected: 3, // t9, outside the tree
+                split: Some(tree3()),
+                ..Default::default()
+            };
+            app.save_tab(&snap);
+            assert_eq!(
+                app.tabs[0].selected_address.as_deref(),
+                Some("t3"),
+                "stranded save keeps tree_focus (flagged={flagged})"
+            );
+            let saved = app.layout_tabs(&snap);
+            assert_eq!(saved[0].selected.as_deref(), Some("t3"));
+        }
+        // Stranded persisted row loads repaired:
+        // restore fixes the row to the first leaf,
+        // switching there lands in-tree.
+        let mut cfg = config::Config::default();
+        cfg.layout_tabs = vec![config::LayoutTab {
+            name: "bronco".into(),
+            selected: Some("t9".into()),
+            stack: false,
+            split: Some(tree3().to_json()),
+            pin: None,
+            flagged: true,
+        }];
+        let mut app = App::default();
+        app.restore_layout_tabs(&cfg);
+        let bronco = app.tabs.iter().position(|t| t.name == "bronco").unwrap();
+        assert_eq!(
+            app.tabs[bronco].selected_address.as_deref(),
+            Some("t1"),
+            "persisted stranded row repaired on load"
+        );
+        assert!(app.switch_tab(bronco, &snap));
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t1"));
+        // In-session stranded load: tree_focus wins,
+        // then first live leaf when that pane is gone.
+        let mut tab = TabState::new("work");
+        tab.split = Some(tree3());
+        tab.selected_address = Some("t9".into());
+        tab.tree_focus = Some("t3".into());
+        let mut app = App {
+            tabs: vec![TabState::new("main"), tab],
+            active_tab: 0,
+            selected: 3,
+            ..Default::default()
+        };
+        assert!(app.switch_tab(1, &snap));
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t3"));
+        assert_eq!(app.tabs[1].selected_address.as_deref(), Some("t3"));
+        let gone_snap = hc::Snapshot {
+            terminals: ["t2", "t3", "t9"]
+                .iter()
+                .map(|a| entry(&format!("{a} shell"), a))
+                .collect(),
+            ..snap.clone()
+        };
+        let mut tab = TabState::new("work");
+        tab.split = Some(tree3());
+        tab.selected_address = Some("t9".into());
+        tab.tree_focus = Some("t1".into()); // gone
+        let mut app = App {
+            tabs: vec![TabState::new("main"), tab],
+            active_tab: 0,
+            selected: 2,
+            ..Default::default()
+        };
+        assert!(app.switch_tab(1, &gone_snap));
+        assert_eq!(
+            app.selected_address(&gone_snap).as_deref(),
+            Some("t2"),
+            "first live leaf fallback"
+        );
+        // Main strand unchanged: save writes the
+        // outside selection, load lands on it.
+        let mut app = App {
+            selected: 3,
+            split: Some(tree3()),
+            ..Default::default()
+        };
+        app.save_tab(&snap);
+        assert_eq!(app.tabs[0].selected_address.as_deref(), Some("t9"));
+        app.selected = 0;
+        app.load_tab(&snap);
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t9"));
+        // Pin exempt, verified: stranded save/load and
+        // a stranded persisted pin row all keep the pin.
+        let pin = config::PinnedTab {
+            machine: "local".into(),
+            space: "alpha".into(),
+            address: "t1".into(),
+            name: "shell".into(),
+        };
+        let mut app = App {
+            tabs: vec![TabState::pinned(pin.clone()), TabState::new("main")],
+            active_tab: 0,
+            selected: 3,
+            ..Default::default()
+        };
+        app.save_tab(&snap);
+        assert_eq!(app.tabs[0].selected_address.as_deref(), Some("t1"));
+        app.load_tab(&snap);
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t1"));
+        let mut cfg = config::Config::default();
+        cfg.layout_tabs = vec![config::LayoutTab {
+            name: "local\u{b7}shell".into(),
+            selected: Some("t9".into()),
+            stack: false,
+            split: None,
+            pin: Some(pin),
+            flagged: false,
+        }];
+        let mut app = App::default();
+        app.restore_layout_tabs(&cfg);
+        assert_eq!(app.tabs[0].selected_address.as_deref(), Some("t1"));
+    }
+    #[test]
     fn tab_label_follows_split_panes() {
         // The tab label follows the panes: `·Np` while
         // split, gone once the last split pane closes;
@@ -36805,6 +37652,106 @@ mod tests {
     }
 
 
+    #[test]
+    fn main_anchor_640() {
+        // Main is a unique unremovable, unrenamable
+        // anchor (refs #640): close_tab (prefix+x
+        // outside the tree, menu remove-only, unpin
+        // route) refuses it while another tab exists,
+        // menu rows say so honestly, and an ordinary
+        // tab cannot be renamed into a second "main".
+        // Flagged/pinned tabs named "main" keep working.
+        let mut snap = hc::demo_snapshot("test");
+        snap.terminals = vec![entry("t1 a", "t1"), entry("t2 b", "t2")];
+        snap.machines = Vec::new();
+        let cfg = config::Config::default();
+        let mut app = App::default();
+        app.tabs.push(TabState::new("work"));
+        app.active_tab = 0;
+        assert!(is_main_tab(&app, 0));
+        assert!(!app.close_tab(&snap), "main+tab: main stays");
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 0);
+        assert!(app.close_plan(0).is_none(), "kill route guarded too");
+        // Menu remove-only / close-tab rows on main:
+        // disabled with the honest hint (Enter/click
+        // reports "remove tab only: main tab stays").
+        let layout = LayoutState::from_cfg(&cfg);
+        let menu = menu_items(&cfg, &app, &snap, &layout);
+        for label in ["remove tab only", "close tab"] {
+            let row = menu.iter().find(|(l, ..)| l == label).unwrap();
+            assert_eq!(row.1, "main tab stays", "{label}");
+            assert!(!row.3, "{label} disabled on main");
+        }
+        // Ordinary tab still closes remove-only.
+        app.active_tab = 1;
+        let menu = menu_items(&cfg, &app, &snap, &layout);
+        let row = menu.iter().find(|(l, ..)| l == "remove tab only").unwrap();
+        assert_eq!(row.1, "panes keep running");
+        assert!(row.3);
+        // Rename ordinary -> "main" refused with hint,
+        // old name kept; another name still works.
+        assert!(app.start_tab_rename());
+        app.space_rename.as_mut().unwrap().text = "main".into();
+        let msg = commit_rename(&mut app, &mut snap, &cfg).unwrap();
+        assert!(msg.contains("anchor"), "{msg}");
+        assert_eq!(app.tabs[1].name, "work");
+        assert!(app.start_tab_rename());
+        app.space_rename.as_mut().unwrap().text = "ops".into();
+        assert!(commit_rename(&mut app, &mut snap, &cfg)
+            .unwrap()
+            .contains("tab renamed: ops"));
+        // The anchor itself cannot be renamed away.
+        app.active_tab = 0;
+        assert!(!app.start_tab_rename(), "anchor unrenamable");
+        // Flagged "main": flags/unflags/persists, is not
+        // the anchor, and close_tab may remove it.
+        let tree = PaneTree::pair("t1", SplitDir::Vertical, "t2");
+        let mut flagged = TabState::new("main");
+        flagged.flagged = true;
+        flagged.split = Some(tree.clone());
+        flagged.selected_address = Some("t1".into());
+        app.tabs.push(flagged);
+        let fi = app.tabs.len() - 1;
+        assert!(!is_main_tab(&app, fi));
+        let saved = app.layout_tabs(&snap);
+        assert!(saved.iter().any(|t| t.flagged && t.name == "main"),
+            "flagged main persists: {saved:?}");
+        app.active_tab = fi;
+        app.split = Some(tree);
+        app.selected = 0;
+        assert!(app.start_tab_rename(), "flagged main renames");
+        app.space_rename.as_mut().unwrap().text = "main".into();
+        assert!(commit_rename(&mut app, &mut snap, &cfg)
+            .unwrap()
+            .contains("tab renamed: main"));
+        let msg = app.toggle_flag(&snap);
+        assert!(msg.contains("unflagged main"), "{msg}");
+        assert!(app.tabs.iter().any(|t| is_main_anchor(t)),
+            "anchor still present after unflag");
+        // Pinned "main": renames and unpins (close_tab)
+        // as before; only the anchor is guarded.
+        let mut pin = TabState::pinned(config::PinnedTab {
+            machine: "local".into(),
+            space: "main".into(),
+            address: "t2".into(),
+            name: "main".into(),
+        });
+        pin.name = "main".into();
+        app.tabs.push(pin);
+        let pi = app.tabs.len() - 1;
+        assert!(!is_main_tab(&app, pi));
+        app.active_tab = pi;
+        app.split = None;
+        assert!(app.start_tab_rename(), "pin main renames");
+        app.space_rename.as_mut().unwrap().text = "main".into();
+        assert!(commit_rename(&mut app, &mut snap, &cfg)
+            .unwrap()
+            .contains("tab renamed: main"));
+        assert!(app.close_tab(&snap), "pin main removable");
+        assert!(app.tabs.iter().any(|t| is_main_anchor(t)));
+    }
+
     /// Interleaved spaces (refs #629): alpha tree
     /// a1..a4, beta panes between them in global order,
     /// so a closed pane's global-index successor is in
@@ -37052,6 +37999,175 @@ mod tests {
             App::refresh_gone_panes(&before, &after),
             vec!["box/t1".to_string()]
         );
+    }
+
+    /// Unavailable row close (refs #638): slot selected
+    /// outside the active tree with >1 tab — row `×`,
+    /// menu, and the prefix+x gate all target that
+    /// pane only; single-tab menu enabled; slot vs
+    /// live attach-refused; neighbour focus.
+    fn unavailable638_fixture() -> (App, hc::Snapshot) {
+        let mut terminals = Vec::new();
+        for addr in ["a1", "a2"] {
+            let mut e = entry(&format!("{addr} shell"), addr);
+            e.space = Some("alpha".into());
+            terminals.push(e);
+        }
+        let mut slot = entry("x1 unavailable", "x1");
+        slot.space = Some("alpha".into());
+        slot.detail = "unavailable".into();
+        slot.status = Some("unavailable".into());
+        terminals.push(slot);
+        let mut a3 = entry("a3 shell", "a3");
+        a3.space = Some("alpha".into());
+        terminals.push(a3);
+        let mut snap = hc::demo_snapshot("test");
+        snap.live = true;
+        snap.terminals = terminals;
+        snap.machines = Vec::new();
+        let tree = PaneTree::Row(vec![
+            (0.34, PaneTree::leaf("a1")),
+            (0.33, PaneTree::leaf("a2")),
+            (0.33, PaneTree::leaf("a3")),
+        ]);
+        let mut app = App::default();
+        let mut work = TabState::new("work");
+        work.split = Some(tree.clone());
+        app.tabs.push(work);
+        let mut shared = TabState::new("shared");
+        shared.split =
+            Some(PaneTree::pair("a3", SplitDir::Horizontal, "x1"));
+        app.tabs.push(shared);
+        app.active_tab = 1;
+        app.split = Some(tree);
+        app.selected = 2; // x1 slot, outside active tree
+        app.focus_pane = FocusPane::Sidebar;
+        (app, snap)
+    }
+
+    #[test]
+    fn unavailable_row_close_638() {
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
+        // Row x: visible when selected, right edge,
+        // honest slot label; hidden when neither
+        // selected nor hovered; back on row hover.
+        let (mut app, snap) = unavailable638_fixture();
+        assert!(app.selected_unavailable(&snap));
+        let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+        let row_x = targets
+            .iter()
+            .find(|t| t.kind == ChromeKind::CloseUnavailable(2))
+            .expect("unavailable row x when selected")
+            .clone();
+        assert!(row_x.enabled);
+        assert_eq!(row_x.label, "remove unavailable slot");
+        assert!(row_x.hint.contains("slot only"), "{}", row_x.hint);
+        let geo = pane_geometry(frame, &cfg, &layout);
+        assert!(
+            row_x.x >= geo.sidebar.x + geo.sidebar.width - 3,
+            "x at row right edge: {} vs sidebar {:?}",
+            row_x.x,
+            geo.sidebar
+        );
+        assert_eq!(
+            chrome_at(frame, &cfg, &app, &snap, &layout, row_x.x, row_x.y)
+                .map(|t| t.kind),
+            Some(ChromeKind::CloseUnavailable(2)),
+            "row x cell clicks"
+        );
+        app.selected = 3;
+        app.pointer = None;
+        assert!(
+            !chrome_targets(frame, &cfg, &app, &snap, &layout)
+                .iter()
+                .any(|t| matches!(t.kind, ChromeKind::CloseUnavailable(_))),
+            "no row x when neither selected nor hovered"
+        );
+        app.pointer = Some((geo.sidebar.x + 5, row_x.y));
+        assert!(
+            chrome_targets(frame, &cfg, &app, &snap, &layout)
+                .iter()
+                .any(|t| t.kind == ChromeKind::CloseUnavailable(2)),
+            "row x on hover"
+        );
+        // Menu close enabled outside tree, >1 tab.
+        let (app, snap) = unavailable638_fixture();
+        let menu = menu_items(&cfg, &app, &snap, &layout);
+        let row = menu.iter().find(|(label, ..)| label == "close pane").unwrap();
+        assert!(row.3, "menu close enabled for unavailable");
+        assert_eq!(row.1, "removes unavailable slot");
+        // Slot removal: only that pane, tab + its panes
+        // untouched, every layout cleared, neighbour
+        // focus = previous remaining pane (a2).
+        let (mut app, mut snap) = unavailable638_fixture();
+        let tabs_before = app.tabs.len();
+        let msg = app.close_unavailable_slot(&mut snap, "x1");
+        assert_eq!(msg, "unavailable slot removed");
+        assert_eq!(app.tabs.len(), tabs_before, "no tab closed");
+        assert_eq!(app.active_tab, 1, "active tab unchanged");
+        assert_eq!(
+            app.split.as_ref().unwrap().terminals(),
+            vec!["a1".to_string(), "a2".into(), "a3".into()],
+            "active tree untouched"
+        );
+        for tab in &app.tabs {
+            assert!(
+                !App::tab_panes(tab).contains(&"x1".to_string()),
+                "slot cleared from every layout"
+            );
+        }
+        assert!(!snap.terminals.iter().any(|t| t.address == "x1"));
+        assert_eq!(
+            snap.terminals[app.selected].address, "a2",
+            "previous remaining pane, same space"
+        );
+        app.sync_unavailable_slots(&mut snap);
+        assert!(
+            !snap.terminals.iter().any(|t| t.address == "x1"),
+            "slot does not return"
+        );
+        // Non-selected slot: focus never moves.
+        let (mut app, mut snap) = unavailable638_fixture();
+        app.selected = 3; // a3
+        app.close_unavailable_slot(&mut snap, "x1");
+        assert_eq!(snap.terminals[app.selected].address, "a3");
+        // Single tab, outside its tree: menu enabled,
+        // removal keeps the tab and its tree.
+        let (mut app, mut snap) = unavailable638_fixture();
+        app.tabs.truncate(1);
+        app.active_tab = 0;
+        app.tabs[0].split = app.split.clone();
+        let menu = menu_items(&cfg, &app, &snap, &layout);
+        let row = menu.iter().find(|(label, ..)| label == "close pane").unwrap();
+        assert!(row.3, "single-tab outside-tree menu close enabled");
+        app.close_unavailable_slot(&mut snap, "x1");
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.split.as_ref().unwrap().pane_count(), 3);
+        assert_eq!(snap.terminals[app.selected].address, "a2");
+        // Live attach-refused terminal: unavailable for
+        // close routes, kill-everywhere wording, and
+        // clearing the refusal restores normal routes.
+        let (mut app, mut snap) = unavailable638_fixture();
+        snap.terminals[2].status = Some("idle".into());
+        snap.terminals[2].label = "x1 shell".into();
+        assert!(!app.selected_unavailable(&snap));
+        app.attach_unavailable = Some("x1".into());
+        assert!(app.selected_unavailable(&snap));
+        let menu = menu_items(&cfg, &app, &snap, &layout);
+        let row = menu.iter().find(|(label, ..)| label == "close pane").unwrap();
+        assert!(row.3);
+        assert_eq!(row.1, "kills everywhere");
+        let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+        let row_x = targets
+            .iter()
+            .find(|t| t.kind == ChromeKind::CloseUnavailable(2))
+            .expect("row x for attach-refused");
+        assert_eq!(row_x.label, "close unavailable pane");
+        assert!(row_x.hint.contains("kills everywhere"));
+        app.attach_unavailable = None;
+        assert!(!app.selected_unavailable(&snap));
     }
 
     #[test]
