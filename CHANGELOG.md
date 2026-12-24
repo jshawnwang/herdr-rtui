@@ -2,12 +2,17 @@
 
 ## Unreleased
 
+## 0.2.13 — 2026-12-24
+
 ### Changed
 - Main top-right identity (refs #627): main always reads full `t81·local·shell` (`t-id·host·pane`) immediately left of the merged-row icons `▤ | - ↗ ×`, which stay fixed at the right edge beside the live/demo ball — no folded `ls`, no width jump on focus (vividness only), a longer identity grows leftward and never moves the icons, narrow widths ellipsize the pane name first, and the standalone center pane-id is gone (clicking the `t81` in the identity copies `local·t81` without selecting or stealing focus; split/zoom keep the header pane-id). Pin tabs unchanged (folded `1lc` stays); main has no close-tab `×` on the identity (`prefix+x`/menu closes it). Docs EN/繁中 parity. UNVERIFIED: Rio/Android/macOS/Windows/real remote host until human review.
 
 ### Added
+- Android bundled front door parity (refs #600 slice 1, #637): local and CI Android builds share the bundled hc/rtui/BusyBox front-door build path and parity guards. Owner waived device-proof gate for merge/release. UNVERIFIED: real-device APK install/launch, tsnet/guest slices not included.
 - Windows releases publish both zip and tar.gz archives (same contents; pick either) (refs #652).
 - `/config` Settings|Keys hub (refs #636): COMMAND `/config` (picker rtui group after split/name/help, exact verb wins, TYPE `/` untouched) opens a hub panel — Settings page edits safe scalars live through the reload path and saves settings.json preserving unknown keys (theme/appearance/icons/motion/which_key/stack_default/space_fold/click_bar/border_style/padding/sidebar_width/show_sidebar/show_tab_bar/show_status_bar/debug_overlay/project_mods; start_mode restart-labelled; complex keys read-only `edit settings.json`; effective value + source, CLI wins named; --no-config/invalid file read-only, never clobbered), direct `/config <key> <value>` (invalid/unknown saves nothing + hints) and `/config <key>` at-row, Keys page read-only effective binding table (source/shadowed/disabled honest, edit keys.json). Tab pages, type filters, wheel/click, Esc/q restores focus/mode. Docs EN/繁中 parity + guide + `--skill`. UNVERIFIED: herdr-app GUI, Android/macOS/Windows.
+- Split follows visible pane (refs #630): split follows the visible pane to its tab.
+- Flag layout tab (refs #631): a multi-pane layout can be flagged into a named tab.
 
 ### Changed
 - Internal only, no behaviour change: the unit tests moved verbatim from `crates/herdr-rtui/src/main.rs` to `crates/herdr-rtui/src/tests.rs`, first slice of splitting `main.rs` into domain modules (refs #653).
@@ -21,9 +26,11 @@
 - Internal only, no behaviour change: the rest of the `main.rs` split landed as one PR with a commit per module (refs #653) — draw status-line/help/which-key/debug and main `draw()` appended to `draw.rs`, then `cli.rs`, `agent.rs`, `picker.rs`, `chrome.rs`, `app.rs`, `host.rs`, `pane_io.rs`, `input.rs` and the whole `run_tui` loop to `run_tui.rs`, all moved verbatim. `main.rs` is now 241 lines (module declarations, re-exports, `main()`); splitting handlers inside `run_tui` is a later step.
 
 ### Fixed
+- Close pane neighbour (refs #629): closing a pane lands focus on the previous pane in the same tab.
 - Unavailable pane close routes (refs #638): a gone slot / attach-refused pane (`exit` does nothing) now shows a `×` at its sidebar row's right edge while selected or hovered; that `×`, menu "close pane" (always enabled for it, incl. single-tab/outside-tree), and `prefix+x` close/remove that pane only, never the tab. Slot leaves every layout, live attach-refused terminal is killed everywhere, status line says which, focus follows the #629 neighbour rule. Docs EN/繁中 parity. UNVERIFIED: Android/remote/cross-machine, Windows/macOS live.
 - Active tab restore (refs #639): clicking the active tab, or pressing its `Alt+<number>` / `prefix+<number>`, restores its layout when selection sits outside the split tree instead of doing nothing — selection returns to the tab's remembered in-tree pane (first live tree pane if that pane is gone), focus lands in the pane in COMMAND, and status reads `tab 2 name·3p — layout restored`. Selection already inside the tree stays a no-op, main follows selection unchanged, and a single-pane pin tab restores to its pinned pane. Save/load likewise keep flagged/ordinary layout tabs in-tree (remembered focus, else first live leaf; a stranded persisted selection is repaired on load), main exempt. Docs EN/繁中 parity + `--skill`/`--help`. UNVERIFIED: Android, cross-machine, Windows/macOS.
 - Main anchor guard (refs #640): the main tab is unremovable and unrenamable — `close_tab` refuses it, so `prefix+x` outside its tree and menu remove-tab-only on main say `main tab stays` instead of removing it (in-tree `prefix+x` still removes a pane from main's layout); menu close-tab / tab `×` on main are disabled with the same hint. Renaming an ordinary tab to `main` is refused with a hint (picker and mod `tab.rename`); a flagged/pinned tab named `main` still flags/unflags/persists and renames freely. Docs EN/繁中 parity. UNVERIFIED: Android/macOS/Windows/cross-machine.
+- Worktree repo identity (refs #613): agent worktree repo directory identity is spelling-invariant (canonical path hash), so lookalike unknown-provenance worktrees are refused on Windows/macOS path spellings too.
 
 ### Added
 - Android bundled front door, local build parity (refs #600 slice 1): `sh android/scripts/build-bundle.sh` stages the same BusyBox + pinned hc + herdr-rtui jniLibs CI stages (new `build-rtui.sh` extracts the cargo step CI used to inline, CI now runs the same script; `verify-bundle.sh` gates aarch64 ELF + size/sha256 and fails naming the missing piece), so a local `assembleDebug`/`assembleRelease` APK launches live against local hc instead of the honest not-bundled fallback, which is preserved for surface-only builds. tsnet/guest are later #600 slices. UNVERIFIED: device live front door from a locally bundled APK, release signing.
@@ -892,3 +899,4 @@ view on it, with JavaScript mods.
   (no fetch, no async `hc` calls from mods).
 - Terminal output still arrives via `terminal.read` polling;
   events carry facts, not screen bytes.
+- Android bundled front door parity (refs #600 slice 1, #637): local and CI Android builds share the bundled hc/rtui/BusyBox front-door build path and parity guards. Owner waived device-proof gate for merge/release. UNVERIFIED: real-device APK install/launch, 
