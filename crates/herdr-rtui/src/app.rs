@@ -332,6 +332,12 @@ pub(crate) struct App {
     /// far it is scrolled. None = closed.
     pub(crate) help: Option<Vec<String>>,
     pub(crate) help_scroll: u16,
+    /// `/config` hub panel (refs #636), None = closed.
+    pub(crate) config_panel: Option<crate::ConfigPanel>,
+    /// Toast for the queued ReloadConfig after a
+    /// `/config` save (refs #636).
+    pub(crate) config_toast: Option<String>,
+    pub(crate) config_apply_key: Option<String>,
     /// Mod picker overlay (#175): Some while open (modal,
     /// like help). None = closed.
     pub(crate) picker: Option<ModPicker>,
@@ -610,6 +616,9 @@ impl Default for App {
             input_cursor: 0,
             help: None,
             help_scroll: 0,
+            config_panel: None,
+            config_toast: None,
+            config_apply_key: None,
             picker: None,
             menu: None,
             pin_fallback_address: None,

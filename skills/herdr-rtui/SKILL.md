@@ -134,7 +134,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 
 | Feature | upstream (herdr-app / hc) | rtui (ours) |
 |---|---|---|
-| Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format; font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches |
+| Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, canvas/`svg()`/inline image regions |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), space = machine + repo, stack on by default, space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable (#630/#640) |
@@ -444,9 +444,19 @@ rtui; see `docs/compat-test-report.md`.
   Caller is automatic in-pane ($HC_TERMINAL_ID already set);
   outside a pane it shows honestly as unknown `? ◎`.
 - `/commands` agent-action picker: Agent handover first, rtui
-  split/name/help, Up/Down wrap, Tab complete, Enter/click run,
-  no underline; Esc cancels, history, returns previous mode.
+  split/name/help/config, Up/Down wrap, Tab complete, Enter/click
+  run, no underline; Esc cancels, history, returns previous mode.
   Help: `/help`, `prefix+?`, menu.
+- `/config` hub (#636): Settings page editable safe scalars live
+  (theme/appearance/icons/motion/which_key/stack_default/
+  space_fold/click_bar/border_style/padding/sidebar_width/
+  show_sidebar/show_tab_bar/show_status_bar/debug_overlay/
+  project_mods; start_mode restart-labelled; complex keys
+  read-only edit settings.json; source settings/default/CLI;
+  --no-config/invalid file read-only, never clobbered), direct
+  `/config <key> <value>` + `/config <key>` at-row, Keys page
+  read-only effective table (edit keys.json). Tab pages, type
+  filters, Left/Right/Enter change, Esc/q close.
 - Smart Esc: TYPE shell-prompt Esc=COMMAND,
   program/full-screen/unknown Esc to program, pill shows rule,
   `smart_esc` bindable; `prefix+Esc` unfocuses to COMMAND.

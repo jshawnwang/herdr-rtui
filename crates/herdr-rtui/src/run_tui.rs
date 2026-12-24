@@ -6,7 +6,7 @@
 //! to `pub(crate)` only where the compiler required it.
 
 use crate::{config, hc, App};
-use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SelectionWrap, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, exit_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, merged_cluster_x, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, sidebar_click, sidebar_inner_height, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_at_snap, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
+use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SelectionWrap, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, exit_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, merged_cluster_x, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, sidebar_click, sidebar_inner_height, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_at_snap, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind,
@@ -3102,6 +3102,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                 let rect = selected_pane_inner(frame, &args.cfg, &layout, &app, &snap)
                     .map(xwindow::CellRect::from);
                 let modal = app.help.is_some()
+                    || app.config_panel.is_some()
                     || app.picker.is_some()
                     || app.menu.is_some()
                     || app.space_rename.is_some()
@@ -3330,6 +3331,159 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                             }
                             continue;
                         }
+                        // `/config` panel (refs #636): modal,
+                        // owns every key; typing filters and
+                        // never leaks to the pane. Tab
+                        // switches Settings|Keys, Left/Right/
+                        // Enter cycle a scalar (save + queued
+                        // live reload), Esc/q closes restoring
+                        // previous focus/mode. j/k move only
+                        // with an empty filter (else they type).
+                        if app.config_panel.is_some()
+                            && !(key.code == KeyCode::F(13)
+                                && !pending_actions.is_empty())
+                        {
+                            let mut apply: Option<(String, String)> = None;
+                            let mut close = false;
+                            {
+                                let panel = app.config_panel.as_mut().unwrap();
+                                match key.code {
+                                    KeyCode::Esc => close = true,
+                                    KeyCode::Tab | KeyCode::BackTab => {
+                                        panel.page = match panel.page {
+                                            ConfigPage::Settings => ConfigPage::Keys,
+                                            ConfigPage::Keys => ConfigPage::Settings,
+                                        };
+                                        panel.sel = 0;
+                                        panel.note = match panel.page {
+                                            ConfigPage::Keys => Some(
+                                                "read-only · edit keys.json".into(),
+                                            ),
+                                            ConfigPage::Settings => {
+                                                args.cfg.config_read_only_reason()
+                                            }
+                                        };
+                                    }
+                                    KeyCode::Down => {
+                                        panel.move_sel(&args.cfg, 1);
+                                    }
+                                    KeyCode::Up => {
+                                        panel.move_sel(&args.cfg, -1);
+                                    }
+                                    KeyCode::PageDown => {
+                                        panel.move_sel(&args.cfg, 10);
+                                    }
+                                    KeyCode::PageUp => {
+                                        panel.move_sel(&args.cfg, -10);
+                                    }
+                                    KeyCode::Left
+                                    | KeyCode::Right
+                                    | KeyCode::Enter => {
+                                        if panel.page == ConfigPage::Keys {
+                                            panel.note = Some(
+                                                "read-only · edit keys.json".into(),
+                                            );
+                                        } else {
+                                            let dir = if key.code == KeyCode::Left {
+                                                -1
+                                            } else {
+                                                1
+                                            };
+                                            let rows =
+                                                panel.filtered_settings(&args.cfg);
+                                            if let Some(row) =
+                                                rows.get(panel.sel.min(rows.len().saturating_sub(1)))
+                                            {
+                                                match config_cycle_value(row, dir) {
+                                                    Some(value) => {
+                                                        apply = Some((
+                                                            row.key.clone(),
+                                                            value,
+                                                        ));
+                                                    }
+                                                    None => {
+                                                        panel.note = Some(format!(
+                                                            "{} · edit settings.json",
+                                                            row.key
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    KeyCode::Backspace => {
+                                        panel.filter.pop();
+                                        panel.sel = 0;
+                                    }
+                                    KeyCode::Char('q')
+                                        if panel.filter.is_empty()
+                                            && key.modifiers.is_empty() =>
+                                    {
+                                        close = true;
+                                    }
+                                    KeyCode::Char('j')
+                                        if panel.filter.is_empty()
+                                            && key.modifiers.is_empty() =>
+                                    {
+                                        panel.move_sel(&args.cfg, 1);
+                                    }
+                                    KeyCode::Char('k')
+                                        if panel.filter.is_empty()
+                                            && key.modifiers.is_empty() =>
+                                    {
+                                        panel.move_sel(&args.cfg, -1);
+                                    }
+                                    KeyCode::Char(c)
+                                        if !key.modifiers.intersects(
+                                            KeyModifiers::CONTROL
+                                                | KeyModifiers::ALT
+                                                | KeyModifiers::SUPER
+                                                | KeyModifiers::META,
+                                        ) && !c.is_control() =>
+                                    {
+                                        panel.filter.push(c);
+                                        panel.sel = 0;
+                                    }
+                                    _ => {}
+                                }
+                                panel.clamp_sel(&args.cfg);
+                            }
+                            if let Some((k, v)) = apply {
+                                match config_apply_change(
+                                    &mut app,
+                                    &args.cfg,
+                                    &k,
+                                    &v,
+                                ) {
+                                    Ok(toast) => {
+                                        if let Some(panel) =
+                                            &mut app.config_panel
+                                        {
+                                            panel.note = Some(toast.clone());
+                                        }
+                                        last_action = Some(toast);
+                                        pending_actions.push_back(
+                                            config::Action::ReloadConfig,
+                                        );
+                                    }
+                                    Err(e) => {
+                                        if let Some(panel) =
+                                            &mut app.config_panel
+                                        {
+                                            panel.note = Some(e.clone());
+                                        }
+                                        last_action = Some(e);
+                                    }
+                                }
+                            }
+                            if close {
+                                config_panel_close(&mut app, &snap);
+                                last_action =
+                                    Some("/config closed".into());
+                            }
+                            watcher.set_data(herdr_data(&snap, &app, &args));
+                            continue;
+                        }
                         // Ask/commands line (refs #526):
                         // while open it owns every key;
                         // nothing leaks to the pane.
@@ -3438,7 +3592,41 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                     // ask Tab with no picker
                                     // completes @-less text
                                     // to nothing (hint).
-                                    let completed = app.ask_line.as_mut().and_then(|l| {
+                                    // `/config <key>` Tab
+                                    // completion (refs #636):
+                                    // unique key prefix completes.
+                                    let config_completed = {
+                                        let text = app
+                                            .ask_line
+                                            .as_ref()
+                                            .map(|l| l.text.trim().to_string())
+                                            .unwrap_or_default();
+                                        let mut parts = text.split_whitespace();
+                                        if parts.next() == Some("config")
+                                            && text.contains(char::is_whitespace)
+                                        {
+                                            let prefix = parts.next().unwrap_or("");
+                                            let hits: Vec<String> = args
+                                                .cfg
+                                                .config_rows()
+                                                .into_iter()
+                                                .map(|r| r.key)
+                                                .filter(|k| k.starts_with(prefix))
+                                                .collect();
+                                            if hits.len() == 1 {
+                                                if let Some(l) = &mut app.ask_line {
+                                                    l.text = format!("config {} ", hits[0]);
+                                                    l.cursor = l.text.chars().count();
+                                                }
+                                                Some(hits[0].clone())
+                                            } else {
+                                                None
+                                            }
+                                        } else {
+                                            None
+                                        }
+                                    };
+                                    let completed = config_completed.or_else(|| app.ask_line.as_mut().and_then(|l| {
                                         if l.kind != AskKind::Command {
                                             return None;
                                         }
@@ -3455,11 +3643,11 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                         } else {
                                             None
                                         }
-                                    });
+                                    }));
                                     keep_msg = Some(match completed {
                                         Some(v) => format!("/{v}"),
                                         None => {
-                                            "commands: handover helper split name help".into()
+                                            "commands: handover helper split name help config".into()
                                         }
                                     });
                                 }
@@ -5979,6 +6167,20 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                         app.pinned_visible = false;
                                     }
                                     app.apply_space_fold_cfg(&args.cfg, &snap);
+                                    // `/config` live extras
+                                    // (refs #636): debug overlay
+                                    // toggles now, sidebar width
+                                    // moves the live layout.
+                                    match app.config_apply_key.take().as_deref() {
+                                        Some("debug_overlay") => {
+                                            app.debug.open = args.cfg.debug_overlay;
+                                        }
+                                        Some("sidebar_width") => {
+                                            layout.sidebar_width =
+                                                args.cfg.sidebar_width.clamp(16, 60);
+                                        }
+                                        _ => {}
+                                    }
                                     // Reload moves only the
                                     // default for new tabs
                                     // (refs #427); live tabs
@@ -5991,10 +6193,14 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                     // while sitting in the dir
                                     // appears here.
                                     *app.project_cache.borrow_mut() = None;
-                                    last_action = Some(format!(
-                                        "config reloaded (theme {})",
-                                        args.cfg.palette.name
-                                    ));
+                                    last_action = Some(
+                                        app.config_toast.take().unwrap_or_else(|| {
+                                            format!(
+                                                "config reloaded (theme {})",
+                                                args.cfg.palette.name
+                                            )
+                                        }),
+                                    );
                                     refresh_all!();
                                 }
                                 config::Action::ReportIssue => {
@@ -8698,6 +8904,126 @@ report_issue_effects(&args, &snap),
                             _ => {}
                         }
                     }
+                    // `/config` panel mouse (refs #636):
+                    // wheel moves selection, click a row
+                    // selects it, click the selected row
+                    // cycles its value, click outside closes.
+                    Event::Mouse(mouse) if app.config_panel.is_some() => {
+                        let frame = last_frame
+                            .as_ref()
+                            .map(|b| b.area)
+                            .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                        let rect = config_panel_rect(frame);
+                        match mouse.kind {
+                            MouseEventKind::ScrollDown => {
+                                if let Some(panel) = &mut app.config_panel {
+                                    panel.move_sel(&args.cfg, 1);
+                                }
+                            }
+                            MouseEventKind::ScrollUp => {
+                                if let Some(panel) = &mut app.config_panel {
+                                    panel.move_sel(&args.cfg, -1);
+                                }
+                            }
+                            MouseEventKind::Down(MouseButton::Left) => {
+                                let inside = mouse.column >= rect.x
+                                    && mouse.column < rect.x + rect.width
+                                    && mouse.row >= rect.y
+                                    && mouse.row < rect.y + rect.height;
+                                if !inside {
+                                    config_panel_close(&mut app, &snap);
+                                    last_action =
+                                        Some("/config closed".into());
+                                } else {
+                                    // Inner row 0 = filter,
+                                    // then the row window.
+                                    let inner_h =
+                                        rect.height.saturating_sub(2) as usize;
+                                    let clicked = (mouse.row as usize)
+                                        .saturating_sub(rect.y as usize + 2);
+                                    let mut apply: Option<(String, String)> =
+                                        None;
+                                    if let Some(panel) =
+                                        &mut app.config_panel
+                                    {
+                                        let total =
+                                            panel.row_count(&args.cfg);
+                                        let (start, count) =
+                                            config_panel_window(
+                                                panel.sel, total, inner_h,
+                                            );
+                                        if clicked < count {
+                                            let idx = start + clicked;
+                                            if idx == panel.sel
+                                                && panel.page
+                                                    == ConfigPage::Settings
+                                            {
+                                                let rows = panel
+                                                    .filtered_settings(
+                                                        &args.cfg,
+                                                    );
+                                                if let Some(row) =
+                                                    rows.get(idx)
+                                                {
+                                                    match config_cycle_value(
+                                                        row, 1,
+                                                    ) {
+                                                        Some(value) => {
+                                                            apply = Some((
+                                                                row.key
+                                                                    .clone(),
+                                                                value,
+                                                            ));
+                                                        }
+                                                        None => {
+                                                            panel.note =
+                                                                Some(format!(
+                                                                    "{} · edit settings.json",
+                                                                    row.key
+                                                                ));
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                panel.sel = idx;
+                                            }
+                                        }
+                                    }
+                                    if let Some((k, v)) = apply {
+                                        match config_apply_change(
+                                            &mut app,
+                                            &args.cfg,
+                                            &k,
+                                            &v,
+                                        ) {
+                                            Ok(toast) => {
+                                                if let Some(panel) =
+                                                    &mut app.config_panel
+                                                {
+                                                    panel.note =
+                                                        Some(toast.clone());
+                                                }
+                                                last_action = Some(toast);
+                                                pending_actions.push_back(
+                                                    config::Action::ReloadConfig,
+                                                );
+                                            }
+                                            Err(e) => {
+                                                if let Some(panel) =
+                                                    &mut app.config_panel
+                                                {
+                                                    panel.note =
+                                                        Some(e.clone());
+                                                }
+                                                last_action = Some(e);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     Event::Mouse(mouse) if app.help.is_some() =>
                         match mouse.kind {
                             MouseEventKind::Down(MouseButton::Left) => {
@@ -10091,7 +10417,7 @@ report_issue_effects(&args, &snap),
                             "guest view is read-only \u{2014} paste is not sent to the host".into(),
                         );
                     }
-                    Event::Paste(_) if app.help.is_some() || app.picker.is_some() || app.menu.is_some() || app.debug.open || app.locked || (overlays.top_modal().is_some() && overlays.top_input().is_none()) => {}
+                    Event::Paste(_) if app.config_panel.is_some() || app.help.is_some() || app.picker.is_some() || app.menu.is_some() || app.debug.open || app.locked || (overlays.top_modal().is_some() && overlays.top_input().is_none()) => {}
                     Event::Paste(text) if app.space_rename.is_some() => {
                         // Paste into rename field: one line,
                         // never the pane.
