@@ -264,9 +264,15 @@ rename returns to the previous mode. In COMMAND, ?
 asks an agent (@ picks files/agents/spaces/panes/
 machines, Up/Down/Tab/Enter chips, Esc cancels; : is
 free) and / opens the agent-action commands picker
-(Agent handover first, rtui split/name/help; Up/Down
+(Agent handover first, rtui split/name/help/config; Up/Down
 wrap, Tab completes, Enter/click runs, Esc cancels).
-Help: /help, prefix+?, menu. No underline on ?// lines.
+Help: /help, prefix+?, menu. /config opens the
+Settings|Keys hub (Tab pages, type filters, Left/Right
+changes a scalar live + saves settings.json, Keys page
+read-only effective bindings; /config <key> <value> sets
+directly, /config <key> opens at that row; complex keys
+edit settings.json, --no-config read-only). No underline
+on ?// lines.
 mode_type /
 mode_command are bindable in keys.json. Ctrl+g locked
 toggle, prefix+q quits, prefix+Shift+d DBG overlay;

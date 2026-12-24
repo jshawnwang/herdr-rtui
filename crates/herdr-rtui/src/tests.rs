@@ -3110,7 +3110,7 @@
         assert!(!help.contains("/ commands"), "{help}");
         assert!(!help.contains(": ask"), "{help}");
         assert_eq!(AskKind::Ask.sigil(), '?');
-        assert_eq!(ASK_VERBS.len(), 5);
+        assert_eq!(ASK_VERBS.len(), 6);
         // / picker: Agent group first (handover + helper
         // real), rtui second, fuzzy filter, no /space.
         let verbs = command_picker_entries("");
@@ -3124,9 +3124,142 @@
         assert_eq!(command_picker_entries("han")[0].token, "/handover");
         assert_eq!(command_picker_entries("hel")[0].token, "/helper");
         assert_eq!(command_picker_entries("help")[0].token, "/help");
+        assert_eq!(verbs[5].token, "/config");
+        assert_eq!(command_picker_entries("config")[0].token, "/config");
+        assert_eq!(command_picker_entries("con")[0].token, "/config");
         assert!(command_picker_entries("space").is_empty());
         assert!(command_picker_entries("delegate").is_empty());
         assert!(verbs.len() <= 8);
+    }
+
+    #[test]
+    fn config_verb_636() {
+        // /config panel + direct form (refs #636 D+K1).
+        let snap = hc::demo_snapshot("demo");
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-config636-main-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("rtui")).unwrap();
+        std::fs::write(
+            dir.join("rtui/settings.json"),
+            r#"{"theme":"ink","unknown_keep":7}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("rtui/keys.json"),
+            r#"{"global":{"ctrl-alt-c":"help","ctrl-alt-d":""}}"#,
+        )
+        .unwrap();
+        let cfg = config::Config::load(&config::Overrides {
+            app_home: Some(dir.join("app")),
+            rtui_home: Some(dir.join("rtui")),
+            ..Default::default()
+        });
+        let bindings = std::collections::BTreeMap::new();
+        let line = |text: &str| {
+            let mut l = AskLine::new(
+                AskKind::Command,
+                FocusPane::Pane,
+                0,
+                InputMode::Command,
+            );
+            l.text = text.to_string();
+            l.cursor = l.text.chars().count();
+            l
+        };
+        // Panel opens, Keys lines carry user + disabled.
+        let mut app = App::default();
+        let (close, keep, action) =
+            run_command_verb(&mut app, &snap, &cfg, &bindings, &line("config"), "config");
+        assert!(close.is_some() && keep.is_none() && action.is_none());
+        let panel = app.config_panel.as_ref().unwrap();
+        assert_eq!(panel.page, ConfigPage::Settings);
+        assert!(panel
+            .keys_lines
+            .iter()
+            .any(|l| l.contains("ctrl-alt-c") && l.contains("help")));
+        assert!(panel
+            .keys_lines
+            .iter()
+            .any(|l| l.contains("ctrl-alt-d") && l.contains("disabled")));
+        assert!(panel
+            .filtered_settings(&cfg)
+            .iter()
+            .any(|r| r.key == "theme" && r.value == "ink"));
+        // Filter + cycle helpers.
+        let mut panel = panel.clone();
+        panel.filter = "icon".into();
+        let rows = panel.filtered_settings(&cfg);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(config_cycle_value(&rows[0], 1).as_deref(), Some("ascii"));
+        assert_eq!(config_cycle_value(&rows[0], -1).as_deref(), Some("ascii"));
+        // /config <key> lands filtered at the row.
+        let mut app = App::default();
+        run_command_verb(
+            &mut app,
+            &snap,
+            &cfg,
+            &bindings,
+            &line("config theme"),
+            "config",
+        );
+        let panel = app.config_panel.as_ref().unwrap();
+        assert_eq!(panel.filter, "theme");
+        assert_eq!(
+            panel.filtered_settings(&cfg)[panel.sel].key,
+            "theme"
+        );
+        // Direct set saves, preserves unknown, queues reload.
+        let mut app = App::default();
+        let (close, keep, action) = run_command_verb(
+            &mut app,
+            &snap,
+            &cfg,
+            &bindings,
+            &line("config theme paper"),
+            "config",
+        );
+        assert_eq!(close.as_deref(), Some("theme=paper · saved"));
+        assert!(keep.is_none());
+        assert_eq!(action, Some(config::Action::ReloadConfig));
+        let text =
+            std::fs::read_to_string(dir.join("rtui/settings.json")).unwrap();
+        assert!(text.contains("\"theme\": \"paper\""), "{text}");
+        assert!(text.contains("unknown_keep"), "{text}");
+        // Invalid + unknown save nothing, hint allowed/closest.
+        for (text_in, needle) in [
+            ("config theme bogus", "allowed:"),
+            ("config them paper", "closest: theme"),
+            ("config colors red", "edit settings.json"),
+        ] {
+            let mut app = App::default();
+            let (close, keep, action) = run_command_verb(
+                &mut app,
+                &snap,
+                &cfg,
+                &bindings,
+                &line(text_in),
+                "config",
+            );
+            assert!(close.is_none() && action.is_none(), "{text_in}");
+            assert!(
+                keep.as_deref().unwrap_or("").contains(needle),
+                "{text_in}: {keep:?}"
+            );
+        }
+        let text =
+            std::fs::read_to_string(dir.join("rtui/settings.json")).unwrap();
+        assert!(text.contains("\"theme\": \"paper\""), "{text}");
+        // Unknown verb hint lists config.
+        let mut app = App::default();
+        let (_, keep, _) =
+            run_command_verb(&mut app, &snap, &cfg, &bindings, &line("bogus"), "bogus");
+        assert!(keep.unwrap().contains("help config"));
+        // Help lists config.
+        let help = help_lines(&cfg, &bindings).join("\n");
+        assert!(help.contains("split/name/help/config"), "{help}");
     }
 
     #[test]

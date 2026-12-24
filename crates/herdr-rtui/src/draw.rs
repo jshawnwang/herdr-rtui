@@ -7,6 +7,7 @@
 //! `pub(crate)` only where the compiler required it.
 
 use crate::{config, hc, App, Frame};
+use crate::draw_config_panel;
 use crate::{AskKind, BadgeDoor, Hitbox, List, Margin, ModDock, PaneStyle, Selection, SelectionWrap, SidebarHit, SidebarRow, agent_color_hex, agent_colors, agent_identity_style, ask_is_agent, attach, badge_kind, badge_layout, badge_style, chrome_compact, cm_active, cm_indicator, cm_state, cm_style, current_space_color, door_layout, draw_ask_line, draw_input_row, draw_picker, draw_tab_bar, group_row_line, handover_writer_label, highlight_selection, input_row_y, machine_row_line, merged_top_row, mod_short_name, overlay, pane_at, pane_geometry_strips, pane_icon_span, pane_short_id, pin_label, pinned_layout, pinned_warning, pulse_style, reach_pill, ripple_step, shell_prompt, sidebar_inner_height, sidebar_rows, sidebar_status_line, sidebar_title_rows, sidebar_window_start, space_row_line_rename, stack_active, stack_layout, status_chrome_reserve, status_kind, status_span, status_symbol, status_word, strip_lines_mod, terminal_git, terminal_row_text, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
 use crate::{FocusPane, HelpSection, InputMode, ModWatcher, Path, PathBuf, VERSION, agent_marker, char_width, chord_label, mod_graphics, pane_title_name, prefix_label, prefix_short_label, selected_pane_inner, space_color_hex, space_color_hex_id, terminal_machine_id};
 use crate::{Block, Borders, ChromeKind, ChromeTarget, Clear, Color, Duration, HOVER_GRACE_MS, HoverPhase, LayoutState, Line, Modifier, Paragraph, RenameTarget, Span, StatusKind, Style, badge_display, blend_color, chrome_glyph, chrome_halo, chrome_hover_glyph, chrome_targets, chrome_vivid, color, dir_badge_text, display_width, ellipsize, fg_on, hover_phase, menu_items, menu_rect, pinned_button_text, project_badge_text, project_mods_here, sharing, status_style};
@@ -188,6 +189,7 @@ pub(crate) fn hover_tooltip_target(
     if modal_open
         || app.menu.is_some()
         || app.help.is_some()
+        || app.config_panel.is_some()
         || app.picker.is_some()
         || app.debug.open
         || app.pressed_chrome.is_some()
@@ -1492,7 +1494,7 @@ pub(crate) fn help_sections(
     // Teach the agent marker in the active icon set
     // (refs #551): `◆` unicode, `@` ascii.
     let ask_what = format!(
-        "?ask agent (@ pick; {} = agent pane, colour = which agent, word = status) \u{b7} /commands Agent handover/helper, rtui split/name/help",
+        "?ask agent (@ pick; {} = agent pane, colour = which agent, word = status) \u{b7} /commands Agent handover/helper, rtui split/name/help/config",
         agent_marker(cfg.icons)
     );
     vec![
@@ -1512,7 +1514,7 @@ pub(crate) fn help_sections(
                     &ask_what,
                     &[
                         e("?", "?", "ask agent line (@ picker)", ""),
-                        e("/", "/", "commands picker (Agent first: handover; rtui split/name/help)", ""),
+                        e("/", "/", "commands picker (Agent first: handover; rtui split/name/help/config)", ""),
                     ],
                 ),
                 g(
@@ -1904,7 +1906,7 @@ pub(crate) fn help_lines(
 /// fast typists never see it. Derived from help_sections
 /// (effective bindings) — remapped/disabled keys are honest.
 pub(crate) fn which_key_visible(app: &App, cfg: &config::Config, now: std::time::Instant) -> bool {
-    cfg.which_key && app.prefix_pending && app.picker.is_none() && app.help.is_none()
+    cfg.which_key && app.prefix_pending && app.picker.is_none() && app.help.is_none() && app.config_panel.is_none()
         && !app.debug.open
         && app.prefix_since.is_some_and(|t| {
             now.duration_since(t) >= Duration::from_millis(cfg.which_key_delay_ms)
@@ -1924,7 +1926,7 @@ pub(crate) fn which_key_deadline(
     cfg: &config::Config,
 ) -> Option<std::time::Instant> {
     if !cfg.which_key || !app.prefix_pending
-        || app.picker.is_some() || app.help.is_some()
+        || app.picker.is_some() || app.help.is_some() || app.config_panel.is_some()
     {
         return None;
     }
@@ -3661,6 +3663,16 @@ pub(crate) fn draw(
                         " mods\u{b7}j/k move\u{b7}Enter switch\u{b7}Esc cancel".into()
                     },
                 )
+            } else if app.config_panel.is_some() {
+                (
+                    InputMode::Command,
+                    "config".into(),
+                    if narrow {
+                        " Tab page\u{b7}Esc close".into()
+                    } else {
+                        " /config\u{b7}Tab Settings|Keys\u{b7}type filter\u{b7}Esc close".into()
+                    },
+                )
             } else if app.help.is_some() {
                 (
                     InputMode::Command,
@@ -4345,6 +4357,7 @@ pub(crate) fn draw(
     if let Some(lines) = &app.help {
         draw_help(f, cfg, lines, app.help_scroll);
     }
+    draw_config_panel(f, cfg, app);
     // Mod picker overlay (#175): modal over everything.
     if let Some(picker) = &app.picker {
         draw_picker(
