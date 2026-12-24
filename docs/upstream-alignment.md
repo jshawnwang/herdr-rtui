@@ -28,7 +28,7 @@ templates, `deny.toml`, `justfile` still missing).
 | --- | --- | --- | --- |
 | License | Apache-2.0, root `LICENSE`, `license.workspace` | Apache-2.0, root `LICENSE`, workspace license | aligned |
 | Workspace | Root package `herdr-app` + `crates/ghostty-sys`, `crates/herdr-shell`; vendored GPUI excluded | Virtual workspace: `crates/herdr-rtui`, `crates/ratatui-shell`, `crates/convert-mod` | close — same `crates/` idea, no root `src/` app |
-| App entry | `src/main.rs` + modules (`settings.rs`, `keys.rs`, `layout.rs`, `mods.rs`, `hc.rs`, `terminal.rs`, …) | `crates/herdr-rtui/src/{main,config,hc}.rs` (main.rs ~2,500 lines) | close — same names where shared (`hc`), `config` vs `settings`/`keys` split |
+| App entry | `src/main.rs` + modules (`settings.rs`, `keys.rs`, `layout.rs`, `mods.rs`, `hc.rs`, `terminal.rs`, …) | `crates/herdr-rtui/src/{main,config,hc,tests,layout,header}.rs` (main.rs ~30,700 lines, splitting into domain modules, refs #653) | close — same names where shared (`hc`), `config` vs `settings`/`keys` split |
 | Shell / mod engine | `crates/herdr-shell` (QuickJS engine, host API, component registry) | `crates/ratatui-shell` (loader/render/workspace) | divergent name, same role — rename candidate, see steps |
 | Terminal backend | `crates/ghostty-sys` + GPUI/wgpu vendored | crossterm + ratatui, no GPU | divergent by design — do not change |
 | Mod API types | `api/herdr.d.ts` + `api/gpui-kit.d.ts`, locked copies in `api/released/`, compat check in CI | No `api/`; API documented in guide/skill, compat via converter report | divergent — biggest merge-back gap |
@@ -302,7 +302,7 @@ tree shape, adapted from pixels to cells:
 | Resize | Drag separator adjusts weights | Not yet — separate follow-up issue; weights are stored so resize needs no model change |
 
 Imported/adapted upstream tests (in
-`crates/herdr-rtui/src/main.rs`):
+`crates/herdr-rtui/src/tests.rs`):
 `splits_reuse_a_same_axis_parent_and_wrap_otherwise`,
 `closing_a_split_gives_its_share_back_to_the_pane_it_came_from`,
 `removing_collapses_single_children_but_keeps_stacks_and_the_root`
