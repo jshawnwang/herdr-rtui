@@ -56,7 +56,10 @@ Layout + spaces (guide: Using the TUI; Configuration)
   (#629).
 - Stack on by default (`"stack_default": false` opts out),
   `prefix+c` = new pane in stack; space stack `~` / click space
-  name, view-only (#427/#556). No split limit.
+  name, view-only (#427/#556). No split limit; splitting a
+  pane outside the active tree follows it to its own tab
+  (owning layout tab, else new tab named for the pane),
+  previous tree preserved (#630).
 - Alt layers: Alt+↑/↓ pane, Alt+←/→ tab, Alt+Shift+↑/↓ space,
   Alt+Shift+←/→ machine; nothing-to-switch passes to the program
   (#457). Stable sidebar order, never reorders under you.

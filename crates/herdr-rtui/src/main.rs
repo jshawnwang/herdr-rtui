@@ -2800,6 +2800,13 @@ struct TabState {
     input: String,
     input_cursor: usize,
     split: Option<PaneTree>,
+    /// Last selected pane inside this tab's split tree
+    /// (refs #630): focus is remembered per layout, so
+    /// leaving the tree (selecting an outside pane,
+    /// splitting it in its own tab) and clicking back
+    /// restores the exact focused pane, not the first.
+    /// Session-only, like stack.
+    tree_focus: Option<String>,
     /// Stack view on for this tab (refs #351): view state
     /// only, session-only, follows the tab's split tree.
     stack: bool,
@@ -2825,6 +2832,7 @@ impl TabState {
             input: String::new(),
             input_cursor: 0,
             split: None,
+            tree_focus: None,
             stack: false,
             focus_pane: FocusPane::Sidebar,
             pin: None,
@@ -4923,6 +4931,22 @@ impl App {
             return format!("already in layout \u{2014} focused {addr}");
         }
         let anchor0 = self.selected_address(snap);
+        // Split follows the visible pane (refs #630):
+        // adding beside an anchor outside the active
+        // tree lands in the anchor's tab, not a focus
+        // no-op; the active tree stays untouched.
+        if let Some(anchor) = &anchor0 {
+            if anchor != &addr {
+                self.prepare_split(snap, anchor);
+            }
+        }
+        if self.split.as_ref().is_some_and(|tr| tr.contains(&addr)) {
+            if let Some(i) = snap.terminals.iter().position(|x| x.address == addr) {
+                self.selected = i;
+            }
+            self.enter_type(snap);
+            return format!("already in layout \u{2014} focused {addr}");
+        }
         match (&mut self.split, anchor0) {
             (Some(tree), Some(anchor)) if tree.contains(&anchor) => {
                 tree.split(&anchor, SplitDir::Vertical, &addr);
@@ -4992,6 +5016,11 @@ impl App {
                 } else {
                     SplitDir::Vertical
                 };
+                // Split follows the visible pane
+                // (refs #630): an edge drop on a pane
+                // outside the active tree lands in that
+                // pane's tab instead of cancelling.
+                self.prepare_split(snap, target);
                 if self.split.as_ref().is_some_and(|tr| tr.contains(addr)) {
                     if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
                         self.selected = i;
@@ -5309,7 +5338,23 @@ impl App {
             tab.stack = cfg.stack_default;
         }
     }
+    /// Record the active tab's last in-tree focus
+    /// (refs #630). Cheap no-op unless selection is
+    /// inside the tree and changed; called per frame
+    /// and on save, so focus is captured before
+    /// selection ever leaves the tree.
+    fn note_tree_focus(&mut self, snap: &hc::Snapshot) {
+        let Some(addr) = self.selected_address(snap) else { return };
+        if self.split.as_ref().is_some_and(|t| t.contains(&addr)) {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                if tab.tree_focus.as_deref() != Some(&addr) {
+                    tab.tree_focus = Some(addr);
+                }
+            }
+        }
+    }
     fn save_tab(&mut self, snap: &hc::Snapshot) {
+        self.note_tree_focus(snap);
         let addr = self.selected_address(snap);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             // A pinned tab keeps its pane address even
@@ -5360,6 +5405,122 @@ impl App {
         self.load_tab(snap);
         self.sidebar_scroll = None;
         true
+    }
+    /// Tab that owns `target` (refs #630): a layout tree
+    /// containing it wins (the active tab's live tree is
+    /// `self.split`), then a pin for it, then an inactive
+    /// non-main single-pane tab showing it. `None` = no
+    /// tab owns it yet.
+    fn split_home_tab(&self, target: &str) -> Option<usize> {
+        if self.split.as_ref().is_some_and(|t| t.contains(target)) {
+            return Some(self.active_tab);
+        }
+        if let Some(i) = self.tabs.iter().enumerate().position(|(i, t)| {
+            i != self.active_tab
+                && t.split.as_ref().is_some_and(|tr| tr.contains(target))
+        }) {
+            return Some(i);
+        }
+        if let Some(i) = self.tabs.iter().position(|t| {
+            t.pin.as_ref().is_some_and(|p| p.address == target)
+        }) {
+            return Some(i);
+        }
+        (0..self.tabs.len()).find(|&i| {
+            i != self.active_tab
+                && self.tabs[i].pin.is_none()
+                && self.tabs[i].name != "main"
+                && self.tabs[i].split.is_none()
+                && self.tabs[i].selected_address.as_deref() == Some(target)
+        })
+    }
+    /// Effective (tree, stack) a split of `target` lands
+    /// in (refs #630): its owning tab's tree/stack, or a
+    /// fresh leaf when unowned (active single splits in
+    /// place; an active tree it is outside of stays
+    /// untouched and the pane gets its own tab). Stack
+    /// view is kept when either side is stacked.
+    fn split_landing(&self, target: &str) -> (PaneTree, bool) {
+        match self.split_home_tab(target) {
+            Some(i) if i == self.active_tab => (
+                self.split
+                    .clone()
+                    .unwrap_or_else(|| PaneTree::leaf(target)),
+                self.stack,
+            ),
+            Some(i) => (
+                self.tabs[i]
+                    .split
+                    .clone()
+                    .unwrap_or_else(|| PaneTree::leaf(target)),
+                self.stack || self.tabs[i].stack,
+            ),
+            None => (PaneTree::leaf(target), self.stack),
+        }
+    }
+    /// Split follows the visible pane (refs #630):
+    /// make `target`'s tab active before splitting it —
+    /// switch to the tab that owns it, or give an
+    /// unowned pane outside the active tree its own tab
+    /// named for the pane (`t92`, label `t92·2p` after
+    /// the split). The tab left behind keeps its tree
+    /// exactly; its selection points back into that
+    /// tree so clicking back restores the layout
+    /// instead of the alone view. Nothing is hidden
+    /// or evicted. Caller checks `split_refusal`
+    /// first, so a refused split moves nothing.
+    fn prepare_split(&mut self, snap: &hc::Snapshot, target: &str) {
+        let keep_stack = self.stack;
+        let prev = self.active_tab;
+        // Click-back focus: the tab's remembered
+        // in-tree pane (refs #630), first pane only
+        // when none was ever recorded.
+        let prev_tree_first = self.split.as_ref().filter(|t| !t.contains(target)).map(|t| {
+            self.tabs[prev]
+                .tree_focus
+                .clone()
+                .filter(|a| t.contains(a))
+                .unwrap_or_else(|| t.terminals()[0].clone())
+        });
+        match self.split_home_tab(target) {
+            Some(i) if i == prev => {}
+            Some(i) => {
+                self.switch_tab(i, snap);
+                self.stack = keep_stack || self.stack;
+                if let Some(first) = prev_tree_first {
+                    if let Some(tab) = self.tabs.get_mut(prev) {
+                        tab.selected_address = Some(first);
+                    }
+                }
+            }
+            None if self.split.is_some() => {
+                self.save_tab(snap);
+                if let Some(first) = prev_tree_first {
+                    if let Some(tab) = self.tabs.get_mut(prev) {
+                        tab.selected_address = Some(first);
+                    }
+                }
+                let mut tab = TabState::new(pane_short_id(target));
+                tab.selected_address = Some(target.to_string());
+                tab.stack = keep_stack;
+                tab.focus_pane = FocusPane::Pane;
+                self.tabs.push(tab);
+                self.input_drafts.clear();
+                self.input_owner = None;
+                self.active_tab = self.tabs.len() - 1;
+                self.input.clear();
+                self.input_cursor = 0;
+                self.split = None;
+                self.stack = keep_stack;
+                self.focus_pane = FocusPane::Pane;
+                self.reorder_tabs();
+            }
+            None => {}
+        }
+        if let Some(i) = snap.terminals.iter().position(|t| t.address == target) {
+            self.selected = i;
+        }
+        self.zoom = None;
     }
     fn cycle_tab(&mut self, forward: bool, snap: &hc::Snapshot) -> bool {
         if self.tabs.len() < 2 {
@@ -15254,11 +15415,14 @@ fn close_nothing_hint(mod_shown: bool, prefix: &str) -> String {
 
 /// Refusal feedback for `prefix+v`/`prefix+-` when the
 /// split cannot happen honestly (#293). There is no
-/// pane-count limit and nothing is ever evicted; a split
-/// is refused before anything spawns only when the
-/// target pane is outside this tab's tree (splitting it
-/// would strand the tree) or a resulting pane would be
-/// smaller than 8x4 cells at the current size. `output`
+/// pane-count limit and nothing is ever evicted; a
+/// target outside the active tab's tree is not refused
+/// — the split follows the visible pane to its own
+/// tab (refs #630, see `prepare_split`), and the size
+/// check runs against that landing tree. A split is
+/// refused before anything spawns only when a
+/// resulting pane would be smaller than 8x4 cells at
+/// the current size. `output`
 /// is the current terminal-pane area (None when a mod
 /// fills the main area); `prefix` is the configured
 /// chord's display name, never hard-coded.
@@ -15284,18 +15448,7 @@ fn split_refusal(
     if app.space_stack.is_some() {
         return Some(space_stack_view_only_refusal());
     }
-    let mut tree = match &app.split {
-        Some(tree) => {
-            if !tree.contains(target) {
-                return Some(format!(
-                    "split refused \u{2014} {target} is outside this tab's {}-pane tree; select a split pane first (click / {prefix} hjkl), nothing hidden",
-                    tree.pane_count()
-                ));
-            }
-            tree.clone()
-        }
-        None => PaneTree::leaf(target),
-    };
+    let (mut tree, stacked) = app.split_landing(target);
     let output = match output {
         Some(output) => output,
         None => {
@@ -15315,7 +15468,7 @@ fn split_refusal(
     // the 8x4 tree check would refuse splits that render
     // fine. Refuse only when the expanded pane itself
     // would be unusable.
-    if app.stack && app.zoom.is_none() {
+    if stacked && app.zoom.is_none() {
         // Collapsed title rows only; expanded header is
         // its title row (#351).
         let n = tree.pane_count().saturating_sub(1);
@@ -16115,11 +16268,9 @@ fn menu_items(
     // #427: new tab is always a real tab (hint names
     // prefix+c only while stack is off, when the key
     // means that); new pane in stack is the mouse path
-    // for prefix+c while stacked.
-    let in_tree_or_single = app
-        .split
-        .as_ref()
-        .is_none_or(|t| t.contains(&address));
+    // for prefix+c while stacked. Outside the tree it
+    // still works — the split follows the visible
+    // pane to its tab (refs #630).
     let mut items = vec![
         (
             "TYPE in pane".into(),
@@ -16159,13 +16310,11 @@ fn menu_items(
                 format!("{prefix} c")
             } else if !app.stack {
                 format!("stack off \u{2014} {prefix} Shift+s")
-            } else if !in_tree_or_single {
-                "select a split pane first".into()
             } else {
                 format!("{prefix} c")
             },
             ChromeKind::NewStackPane(sel),
-            app.space_stack.is_some() || (app.stack && in_tree_or_single),
+            app.space_stack.is_some() || app.stack,
         ),
         (
             "name focused (space/pane)".into(),
@@ -18708,7 +18857,7 @@ fn help_sections(
                 ),
                 g(
                     "v / -",
-                    "split beside/below lands TYPE \u{b7} tree, no limit",
+                    "split beside/below lands TYPE \u{b7} tree, no limit, follows pane to its tab",
                     &[
                         e("prefix+v", "v", "split vertical (beside, tree)", "split_vertical"),
                         e("prefix+-", "-", "split horizontal (below, tree)", "split_horizontal"),
@@ -24578,6 +24727,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 let _ = terminal.backend_mut().flush();
                 pending_uploads.clear();
             }
+            app.note_tree_focus(&snap);
             let draw_started = std::time::Instant::now();
             terminal
                 .draw(|f| {
@@ -27974,6 +28124,18 @@ report_issue_effects(&args, &snap),
                                             }
                                         )
                                     };
+                                    if refusal.is_none() {
+                                        // Split follows the
+                                        // visible pane to its
+                                        // tab (refs #630); a
+                                        // refused split above
+                                        // moved nothing.
+                                        if let (Some(_), Some(prev)) =
+                                            (dir, &prev_address)
+                                        {
+                                            app.prepare_split(&snap, prev);
+                                        }
+                                    }
                                     if let Some(msg) = refusal {
                                         // Refused: nothing spawns,
                                         // every pane stays visible.
@@ -28709,6 +28871,35 @@ report_issue_effects(&args, &snap),
                                                     .and_then(|id| resolve_term(&snap, &id))
                                                     .is_none() {
                                                     msg = Some(fail(&cmd, "unknown pane".into()));
+                                                } else if let Some(refusal) = split_dir.and_then(|d| {
+                                                    // Same honest
+                                                    // refusal as keys
+                                                    // (refs #630):
+                                                    // size/no-area
+                                                    // before spawn;
+                                                    // outside-tree
+                                                    // follows the
+                                                    // pane to its tab.
+                                                    let target = get_s("pane")
+                                                        .and_then(|id| resolve_term(&snap, &id))
+                                                        .and_then(|i| snap.terminals.get(i))
+                                                        .map(|t| t.address.clone())
+                                                        .or_else(|| app.selected_address(&snap))?;
+                                                    let frame = last_frame
+                                                        .as_ref()
+                                                        .map(|b| b.area)
+                                                        .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                                                    let geo = pane_geometry(frame, &args.cfg, &layout);
+                                                    split_refusal(
+                                                        &app,
+                                                        &target,
+                                                        d,
+                                                        geo.output,
+                                                        args.cfg.border_style.border_type().is_some(),
+                                                        &prefix_label(&args.cfg.prefix),
+                                                    )
+                                                }) {
+                                                    msg = Some(fail(&cmd, refusal));
                                                 } else {
                                                     if let Some(id) = get_s("pane") {
                                                         if let Some(idx) = resolve_term(&snap, &id) {
@@ -28879,6 +29070,11 @@ report_issue_effects(&args, &snap),
                                                                 app.split = None;
                                                             }
                                                             if let (Some(d), Some(prev)) = (split_dir, &prev_address) {
+                                                                // Split follows
+                                                                // the pane to
+                                                                // its tab
+                                                                // (refs #630).
+                                                                app.prepare_split(&snap, prev);
                                                                 let new_addr = snap.terminals[idx].address.clone();
                                                                 if new_addr != *prev {
                                                                     match &mut app.split {
@@ -35273,9 +35469,10 @@ mod tests {
     fn split_refusal_only_for_size_or_outside_tree() {
         // No pane-count limit (#293): splitting a 4-pane
         // tree again is fine at 100 cols; refusal is only
-        // for a pane that cannot render at 8x4, a target
-        // outside the tree, or no pane area — before
-        // anything spawns, nothing hidden.
+        // for a pane that cannot render at 8x4 or no pane
+        // area — before anything spawns, nothing hidden.
+        // A target outside the tree is NOT refused: the
+        // split follows it to its own tab (refs #630).
         let area = ratatui::layout::Rect::new(0, 0, 79, 28);
         let mut tree = PaneTree::leaf("t1");
         tree.split("t1", SplitDir::Vertical, "t2");
@@ -35299,18 +35496,160 @@ mod tests {
         assert!(msg.contains("too small to split"), "{msg}");
         assert!(msg.contains("Ctrl+A x"), "configured prefix named: {msg}");
         assert!(!msg.contains("panes max"), "{msg}");
-        // Target outside the tree: refused, tree named.
-        let msg = split_refusal(&app, "t9", SplitDir::Vertical, Some(area), true, "Ctrl+B")
+        // Target outside the tree: allowed beside and
+        // below (refs #630) — it lands in its own tab.
+        for dir in [SplitDir::Vertical, SplitDir::Horizontal] {
+            assert_eq!(
+                split_refusal(&app, "t9", dir, Some(area), true, "Ctrl+B"),
+                None,
+                "outside-tree split allowed"
+            );
+        }
+        // …but the 8x4 size refusal still applies to it.
+        let narrow = ratatui::layout::Rect::new(0, 0, 12, 10);
+        let msg = split_refusal(&app, "t9", SplitDir::Vertical, Some(narrow), true, "Ctrl+B")
             .unwrap();
-        assert!(msg.contains("outside this tab's 4-pane tree"), "{msg}");
+        assert!(msg.contains("too small to split"), "{msg}");
         // No pane area (mod fills main).
         let msg = split_refusal(&app, "t4", SplitDir::Vertical, None, true, "Ctrl+B").unwrap();
         assert!(msg.contains("no terminal pane area"), "{msg}");
         // Help states the tree model too.
         let cfg = config::Config::default();
         let help = help_lines(&cfg, &std::collections::BTreeMap::new()).join("\n");
-        assert!(help.contains("split beside/below lands TYPE \u{b7} tree, no limit"), "{help}");
+        assert!(help.contains("split beside/below lands TYPE \u{b7} tree, no limit, follows pane to its tab"), "{help}");
         assert!(!help.contains("2 panes max"), "{help}");
+    }
+    #[test]
+    fn split_follows_visible_pane_630() {
+        // refs #630 design A: splitting a visible pane
+        // outside the active tab's tree follows it to
+        // its tab (owning layout, else a new tab named
+        // for the pane); the previous tree is preserved
+        // exactly and clicking back restores it.
+        let snap = hc::Snapshot {
+            source: "hc connected (test)".into(),
+            live: true,
+            terminals: ["t1", "t2", "t3", "t4", "t5", "t6", "t9", "t10"]
+                .iter()
+                .map(|a| entry(&format!("{a} shell"), a))
+                .collect(),
+            machines: Vec::new(),
+            socket: None,
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        };
+        let tree4 = || {
+            let mut tree = PaneTree::leaf("t1");
+            tree.split("t1", SplitDir::Vertical, "t2");
+            tree.split("t2", SplitDir::Vertical, "t3");
+            tree.split("t3", SplitDir::Horizontal, "t4");
+            tree
+        };
+        let outside_app = |stack: bool| App {
+            selected: 6, // t9, outside the 4-pane tree
+            focus_pane: FocusPane::Pane,
+            split: Some(tree4()),
+            stack,
+            ..Default::default()
+        };
+        // Unowned pane, stack on: own tab named for the
+        // pane, stack kept, previous tree untouched.
+        let mut app = outside_app(true);
+        // Focus pane 3 of the tree first, then select
+        // the outside pane: click-back must restore
+        // pane 3, not the first pane (refs #630).
+        app.selected = 2; // t3
+        app.note_tree_focus(&snap);
+        app.selected = 6; // t9, outside
+        app.prepare_split(&snap, "t9");
+        assert_eq!(app.tabs.len(), 2, "one new tab, no duplicate");
+        assert_eq!(app.tabs[app.active_tab].name, "t9");
+        assert!(app.split.is_none(), "lands single, then splits");
+        assert!(app.stack, "stacked view kept");
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t9"));
+        let main = app.tabs.iter().find(|t| t.name == "main").unwrap();
+        assert_eq!(
+            main.split.as_ref().unwrap().terminals(),
+            vec!["t1", "t2", "t3", "t4"],
+            "previous 4-pane tree preserved exactly"
+        );
+        // The split itself: label `t9·2p`, honest at
+        // 60/80/100 (regions never overflow the bar).
+        app.split = Some(PaneTree::pair("t9", SplitDir::Vertical, "t10"));
+        app.selected = 7;
+        assert!(
+            tab_labels(&app).iter().any(|l| l.contains("t9\u{b7}2p")),
+            "{:?}",
+            tab_labels(&app)
+        );
+        for w in [60u16, 80, 100] {
+            for (x0, x1, _) in tab_regions_snap(w, &app, 2, Some(&snap), None, true, config::IconSet::Unicode) {
+                assert!(x0 < x1 && x1 <= w, "w={w} region {x0}..{x1}");
+            }
+        }
+        // Clicking back restores layout + count, focus
+        // inside the tree (not the alone view).
+        let main_idx = app.tabs.iter().position(|t| t.name == "main").unwrap();
+        assert!(app.switch_tab(main_idx, &snap));
+        assert_eq!(
+            app.split.as_ref().unwrap().terminals(),
+            vec!["t1", "t2", "t3", "t4"]
+        );
+        assert_eq!(
+            app.selected_address(&snap).as_deref(),
+            Some("t3"),
+            "click-back focus is the remembered pane 3"
+        );
+        // Owned by another layout tab: switch there, no
+        // duplicate tab, split lands in that tree.
+        let mut app = outside_app(false);
+        app.selected = 4; // t5
+        let mut shell = TabState::new("shell");
+        shell.selected_address = Some("t5".into());
+        shell.split = Some(PaneTree::pair("t5", SplitDir::Vertical, "t6"));
+        app.tabs.push(shell);
+        app.prepare_split(&snap, "t5");
+        assert_eq!(app.tabs.len(), 2, "no duplicate tab");
+        assert_eq!(app.tabs[app.active_tab].name, "shell");
+        assert_eq!(app.split.as_ref().unwrap().terminals(), vec!["t5", "t6"]);
+        let main = app.tabs.iter().find(|t| t.name == "main").unwrap();
+        assert_eq!(main.split.as_ref().unwrap().pane_count(), 4);
+        // Pin-owned pane: switch to the pin tab.
+        let mut app = outside_app(false);
+        app.tabs.push(TabState::pinned(config::PinnedTab {
+            machine: "local".into(),
+            space: "alpha".into(),
+            address: "t9".into(),
+            name: "shell".into(),
+        }));
+        app.prepare_split(&snap, "t9");
+        assert_eq!(app.tabs.len(), 2, "pin tab reused");
+        assert!(app.tabs[app.active_tab].pin.is_some());
+        assert!(app.split.is_none());
+        // Drag edge onto an outside pane: lands in its
+        // new tab instead of cancelling.
+        let mut app = outside_app(false);
+        let msg = app.drop_drag(&snap, "t10", "t9", "right");
+        assert!(msg.contains("added t10"), "{msg}");
+        assert_eq!(app.tabs[app.active_tab].name, "t9");
+        assert_eq!(app.split.as_ref().unwrap().terminals(), vec!["t9", "t10"]);
+        // Pane picker add beside an outside anchor.
+        let mut app = outside_app(false);
+        app.pane_picker = Some((false, 8));
+        let msg = app.activate_pane_picker(&snap, 8); // t10 row
+        assert!(msg.contains("added t10"), "{msg}");
+        assert_eq!(app.tabs[app.active_tab].name, "t9");
+        assert_eq!(app.split.as_ref().unwrap().terminals(), vec!["t9", "t10"]);
+        // Menu split rows enabled outside the tree.
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let app = outside_app(true);
+        let items = menu_items(&cfg, &app, &snap, &layout);
+        for label in ["split beside", "split below", "new pane in stack"] {
+            let row = items.iter().find(|(l, _, _, _)| l == label).unwrap();
+            assert!(row.3, "{label} enabled outside tree: {row:?}");
+        }
     }
     #[test]
     fn tab_label_follows_split_panes() {
