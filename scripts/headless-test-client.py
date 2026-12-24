@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tiny test client for the headless protocol (refs #617/#626).
+"""Tiny test client for the headless protocol (refs #617/#626/#673).
 
 Stdlib only. Connects to a `herdr-rtui --headless` Unix socket,
 sends hello + snapshot, prints both replies as JSON, and can
@@ -16,6 +16,7 @@ Usage:
   '{"id":9,"type":"handover","action":"request","pane":"t1"}'
   '{"id":9,"type":"space","action":"switch","space":"local/dir:/x"}'
   '{"id":9,"type":"open-terminal","cwd":"/x"}'
+  '{"id":9,"type":"mod","action":"open","mod":"example-badge"}'
 An unknown verb must come back as an error reply.
 
 Default socket: $XDG_RUNTIME_DIR/herdr-rtui/<session>.sock, else
@@ -79,7 +80,7 @@ def main():
                          "capabilities": ["snapshot", "events", "notify",
                                           "focus", "ask", "send",
                                           "handover", "space",
-                                          "open-terminal"]})
+                                          "open-terminal", "mods"]})
         print("hello:", json.dumps(hello, ensure_ascii=False))
         if hello.get("type") != "hello":
             print("FAIL: hello reply is not a hello", file=sys.stderr)

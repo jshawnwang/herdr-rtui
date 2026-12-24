@@ -1,6 +1,9 @@
 'use strict';
 
-// herdr-rtui VS Code extension, sidebar + commands slice (refs #620, #626).
+// herdr-rtui VS Code extension, sidebar + commands (refs #620, #626)
+// plus universal mods slice A (refs #673): Mods view renders the
+// backend snapshot mods[] badge/state/commands; opening a mod goes
+// through the protocol, no mod logic lives in this client.
 //
 // Plain JavaScript, zero runtime dependencies, no build step. It talks
 // to `herdr-rtui --headless` over its owner-only Unix socket using the
@@ -32,7 +35,7 @@ try {
 const PROTOCOL_VERSION = 1;
 const CAPABILITIES = [
   'snapshot', 'events', 'notify',
-  'focus', 'ask', 'send', 'handover', 'space', 'open-terminal',
+  'focus', 'ask', 'send', 'handover', 'space', 'open-terminal', 'mods',
 ];
 
 /**
@@ -100,6 +103,24 @@ function buildTree(snapshot) {
 function blockedCount(snapshot) {
   const panes = (snapshot && snapshot.panes) || [];
   return panes.filter((p) => p.status === 'blocked').length;
+}
+
+/** Mods from a snapshot, pinned first then label. Pure; exported. */
+function buildModRows(snapshot) {
+  const mods = ((snapshot && snapshot.mods) || []).slice();
+  const pinned = (m) => ((m.state || []).includes('pinned') ? 0 : 1);
+  mods.sort((a, b) => pinned(a) - pinned(b)
+    || String(a.label || a.name).localeCompare(String(b.label || b.name)));
+  return mods;
+}
+
+/** Badge/state description for a mod row. Pure; exported. */
+function modDescription(mod) {
+  const parts = [];
+  if (mod.badge) parts.push(mod.badge);
+  for (const state of mod.state || []) parts.push(state);
+  if (mod.error) parts.push(mod.error);
+  return parts.join(' · ');
 }
 
 function isAgentPane(pane) {
@@ -473,6 +494,16 @@ class HeadlessClient {
     return this._command('open-terminal', extra, true);
   }
 
+  /**
+   * Open a universal mod by name (refs #673 slice A). The server
+   * spawns a real rtui --mod pane; refresh afterwards so the new
+   * pane shows from server truth.
+   */
+  openMod(name) {
+    const mod = name && typeof name === 'object' ? name.name : name;
+    return this._command('mod', { action: 'open', mod }, true);
+  }
+
   dispose() {
     this._disposed = true;
     this._clearReconnect();
@@ -494,6 +525,7 @@ class HeadlessClient {
 
 let activeClient = null;
 let treeProvider = null;
+let modsProvider = null;
 let statusBarItem = null;
 
 function config() {
@@ -758,6 +790,59 @@ class SpacesTreeProvider {
   }
 }
 
+/** Mods view (refs #673): renders snapshot mods[] only. */
+class ModsTreeProvider {
+  constructor() {
+    this._onDidChange = new vscode.EventEmitter();
+    this.onDidChangeTreeData = this._onDidChange.event;
+  }
+
+  refresh() { this._onDidChange.fire(); }
+
+  getTreeItem(node) { return node.item; }
+
+  getChildren() {
+    const snap = treeProvider && treeProvider.snapshot;
+    if (!treeProvider || treeProvider.state !== 'connected' || !snap) {
+      const item = new vscode.TreeItem(
+        'herdr-rtui headless: not connected',
+        vscode.TreeItemCollapsibleState.None);
+      item.iconPath = new vscode.ThemeIcon('plug');
+      item.command = { command: 'herdr-rtui.connect', title: 'Connect' };
+      return [{ item, children: [] }];
+    }
+    const mods = buildModRows(snap);
+    if (mods.length === 0) {
+      const item = new vscode.TreeItem(
+        'No mods', vscode.TreeItemCollapsibleState.None);
+      item.description = 'backend catalog is empty';
+      item.iconPath = new vscode.ThemeIcon('circle-outline');
+      return [{ item, children: [] }];
+    }
+    return mods.map((mod) => {
+      const glyph = mod.icon ? mod.icon + ' ' : '';
+      const item = new vscode.TreeItem(
+        glyph + (mod.label || mod.name),
+        vscode.TreeItemCollapsibleState.None);
+      item.description = modDescription(mod);
+      item.iconPath = new vscode.ThemeIcon(
+        mod.badge ? 'warning' : 'extensions');
+      item.tooltip = [mod.name, mod.source,
+        (mod.commands || []).join(', ') || 'no commands',
+        mod.error].filter(Boolean).join('\n');
+      item.contextValue = 'herdrMod';
+      if ((mod.commands || []).includes('open')) {
+        item.command = {
+          command: 'herdr-rtui.openMod',
+          title: 'Open Mod',
+          arguments: [mod],
+        };
+      }
+      return { item, mod, children: [] };
+    });
+  }
+}
+
 function updateStatusBar() {
   if (!statusBarItem || !treeProvider) return;
   const snap = treeProvider.snapshot;
@@ -796,6 +881,7 @@ function startClient() {
     onSnapshot: (snap) => {
       treeProvider.snapshot = snap;
       treeProvider.refresh();
+      if (modsProvider) modsProvider.refresh();
       updateStatusBar();
     },
     onNotify: (event) => {
@@ -810,12 +896,14 @@ function startClient() {
         treeProvider.snapshot = activeClient.snapshot;
       }
       treeProvider.refresh();
+      if (modsProvider) modsProvider.refresh();
       updateStatusBar();
     },
     onState: (state, detail) => {
       treeProvider.state = state;
       treeProvider.lastError = detail || null;
       treeProvider.refresh();
+      if (modsProvider) modsProvider.refresh();
       updateStatusBar();
     },
     onError: () => { /* state + tree carry the honest status */ },
@@ -842,6 +930,9 @@ function activate(context) {
   treeProvider.socketPath = socketPathFor(config());
   context.subscriptions.push(
     vscode.window.registerTreeDataProvider('herdr-rtui.spaces', treeProvider));
+  modsProvider = new ModsTreeProvider();
+  context.subscriptions.push(
+    vscode.window.registerTreeDataProvider('herdr-rtui.mods', modsProvider));
 
   statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 90);
   statusBarItem.command = 'herdr-rtui.refresh';
@@ -1014,6 +1105,33 @@ function activate(context) {
       vscode.window.showInformationMessage(message);
     }),
 
+    command('herdr-rtui.openMod', async (arg) => {
+      const client = requireClient();
+      if (!client) return;
+      let mod = arg && arg.mod ? arg.mod
+        : (arg && arg.name ? arg : null);
+      if (!mod) {
+        const mods = buildModRows(currentSnapshot())
+          .filter((m) => (m.commands || []).includes('open'));
+        if (mods.length === 0) {
+          throw new Error('no openable mods in snapshot yet — connect / refresh first');
+        }
+        const picked = await vscode.window.showQuickPick(
+          mods.map((m) => ({
+            label: (m.icon ? m.icon + ' ' : '') + (m.label || m.name),
+            description: modDescription(m),
+            mod: m,
+          })),
+          { placeHolder: 'Open mod', matchOnDescription: true });
+        if (!picked) return;
+        mod = picked.mod;
+      }
+      const reply = await client.openMod(mod.name);
+      let message = 'herdr-rtui: mod opened → ' + (mod.label || mod.name);
+      if (reply && reply.note) message += ' — ' + reply.note;
+      vscode.window.showInformationMessage(message);
+    }),
+
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('herdrRtui')) startClient();
     }),
@@ -1034,6 +1152,8 @@ module.exports = {
   defaultSocketPath,
   statusIconName,
   buildTree,
+  buildModRows,
+  modDescription,
   blockedCount,
   sortPanesForPick,
   buildSelectionPayload,
