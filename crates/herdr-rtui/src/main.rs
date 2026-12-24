@@ -365,7 +365,12 @@ there, unflag on it removes the tab (panes keep running,
 land on main). Single pane pins the pane as a tab.
 The ⚑ beside the active tab label and the ≡ menu row
 name the target honestly (flag layout (4 panes) /
-pin pane as tab).
+pin pane as tab). Clicking the active tab, or its
+Alt+number, restores its layout when selection sits
+outside the tree (refs #639); inside the tree it is a
+no-op, and main follows selection unchanged.
+Save/load keep layout tabs in-tree (stranded persisted
+selection repaired on load), main exempt.
 Space stack (refs #556): click a space name, or ~ in
 COMMAND, to stack that space's live panes as titles with
 one expanded (view-only, nothing persisted; ~ again exits
@@ -3460,6 +3465,11 @@ struct App {
     /// saves/loads them through `tabs[active_tab]`.
     tabs: Vec<TabState>,
     active_tab: usize,
+    /// Status text for the last active-tab layout
+    /// restore (refs #639), set by `switch_tab` and
+    /// taken by the click / Alt+number caller that
+    /// names the switch; cleared on every switch.
+    tab_restore_notice: Option<String>,
     selected: usize,
     /// Sidebar-selected machine (#71), index into
     /// `machine_nodes(snap)` (local first, then listed,
@@ -3815,6 +3825,7 @@ impl Default for App {
             input_drafts: Default::default(),
             input_owner: None,
             active_tab: 0,
+            tab_restore_notice: None,
             selected: 0,
             selected_machine: None,
             machine_focus: false,
@@ -5353,15 +5364,40 @@ impl App {
             }
         }
     }
+    /// Remembered in-tree selection for a layout tab
+    /// (refs #639 F3): tree_focus, else the saved
+    /// selection when it is in the tree, else the
+    /// first leaf. Never an outside-tree pane.
+    fn layout_saved_selection(tab: &TabState, tree: &PaneTree) -> String {
+        [tab.tree_focus.clone(), tab.selected_address.clone()]
+            .into_iter()
+            .flatten()
+            .find(|a| tree.contains(a))
+            .unwrap_or_else(|| tree.terminals()[0].clone())
+    }
     fn save_tab(&mut self, snap: &hc::Snapshot) {
         self.note_tree_focus(snap);
         let addr = self.selected_address(snap);
+        let main = is_main_tab(self, self.active_tab);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             // A pinned tab keeps its pane address even
             // while unavailable (selected_address is None
             // then — no typing target, not no identity).
+            // A flagged/ordinary layout tab never saves
+            // an outside-tree selection (refs #639 F3):
+            // stranded selection would corrupt the tab
+            // on the next load/persist, so keep its
+            // remembered in-tree focus instead. Main
+            // follows selection and is exempt.
             tab.selected_address = match &tab.pin {
                 Some(pin) => Some(pin.address.clone()),
+                None if !main && self.split.is_some() => {
+                    let tree = self.split.as_ref().unwrap();
+                    match &addr {
+                        Some(a) if tree.contains(a) => Some(a.clone()),
+                        _ => Some(Self::layout_saved_selection(tab, tree)),
+                    }
+                }
                 None => addr,
             };
             tab.input = self.input.clone();
@@ -5374,14 +5410,62 @@ impl App {
         }
     }
     fn load_tab(&mut self, snap: &hc::Snapshot) {
-        let tab = self.tabs[self.active_tab].clone();
-        self.input = tab.input;
+        let mut tab = self.tabs[self.active_tab].clone();
+        self.input = tab.input.clone();
         self.input_cursor = tab.input_cursor;
-        self.input_drafts = tab.input_drafts;
-        self.input_owner = tab.input_owner;
-        self.split = tab.split;
+        self.input_drafts = tab.input_drafts.clone();
+        self.input_owner = tab.input_owner.clone();
+        self.split = tab.split.clone();
         self.stack = tab.stack;
         self.focus_pane = tab.focus_pane;
+        // Layout-tab load repair (refs #639 F3): a
+        // flagged/ordinary layout tab lands in-tree —
+        // saved selection, else tree_focus, else the
+        // first live leaf — and a stranded saved
+        // selection is repaired in place so the next
+        // persist writes the in-tree pane. Main follows
+        // selection (exempt); pin tabs land on their
+        // pinned pane. No live leaf: keep the in-tree
+        // unavailable slot, never an outside pane.
+        if let Some(pin) = &tab.pin {
+            tab.selected_address = Some(pin.address.clone());
+            self.tabs[self.active_tab].selected_address =
+                tab.selected_address.clone();
+        } else if !is_main_tab(self, self.active_tab) {
+            if let Some(tree) = &tab.split {
+                let live = |a: &str| {
+                    snap.terminals.iter().any(|t| t.address == a)
+                };
+                let candidates = [
+                    tab.selected_address.clone(),
+                    tab.tree_focus.clone(),
+                ];
+                let target = candidates
+                    .iter()
+                    .flatten()
+                    .find(|a| tree.contains(a) && live(a))
+                    .cloned()
+                    .or_else(|| {
+                        tree.terminals().into_iter().find(|a| live(a))
+                    })
+                    .or_else(|| {
+                        candidates
+                            .iter()
+                            .flatten()
+                            .find(|a| tree.contains(a))
+                            .cloned()
+                    })
+                    .unwrap_or_else(|| tree.terminals()[0].clone());
+                if live(&target) {
+                    tab.tree_focus = Some(target.clone());
+                }
+                tab.selected_address = Some(target);
+                self.tabs[self.active_tab].selected_address =
+                    tab.selected_address.clone();
+                self.tabs[self.active_tab].tree_focus =
+                    tab.tree_focus.clone();
+            }
+        }
         if let Some(addr) = &tab.selected_address {
             if let Some(i) = snap.terminals.iter().position(|t| &t.address == addr) {
                 self.selected = i;
@@ -5394,17 +5478,113 @@ impl App {
             None
         };
     }
-    /// Switch to tab `idx` (click / prefix+1..9). False if
-    /// out of range or already active.
+    /// Switch to tab `idx` (click / Alt+1..9 /
+    /// prefix+1..9). False if out of range, or already
+    /// active with nothing to restore (refs #639).
     fn switch_tab(&mut self, idx: usize, snap: &hc::Snapshot) -> bool {
-        if idx >= self.tabs.len() || idx == self.active_tab {
+        self.tab_restore_notice = None;
+        if idx >= self.tabs.len() {
             return false;
+        }
+        if idx == self.active_tab {
+            return self.restore_active_tab(snap);
         }
         self.save_tab(snap);
         self.active_tab = idx;
         self.load_tab(snap);
         self.sidebar_scroll = None;
         true
+    }
+    /// Active-tab restore (refs #639): clicking the
+    /// active tab (or its Alt+number) while selection
+    /// sits outside its split tree brings the layout
+    /// back — selection returns to the tab's remembered
+    /// in-tree pane (`tree_focus`, else its saved
+    /// selection, else the first live tree pane),
+    /// focus lands in the pane in COMMAND, zoom exits
+    /// so the whole layout shows. Selection already
+    /// inside the tree is a no-op (selection and focus
+    /// untouched). Main follows selection by design
+    /// and never restores; a single-pane pin tab
+    /// restores to its pinned pane; a plain single-pane
+    /// tab has no tree identity and is unchanged.
+    /// True only when selection actually moved back.
+    fn restore_active_tab(&mut self, snap: &hc::Snapshot) -> bool {
+        if is_main_tab(self, self.active_tab) {
+            return false;
+        }
+        // Raw selected pane, not `selected_address`:
+        // an unavailable pin makes that None even when
+        // the view sits on a live tree pane.
+        let current = snap
+            .terminals
+            .get(self.selected)
+            .map(|t| t.address.clone());
+        let tab = self.tabs[self.active_tab].clone();
+        let live = |addr: &str| {
+            snap.terminals.iter().any(|t| t.address == addr)
+        };
+        let (target, count) = match &self.split {
+            Some(tree) => {
+                if current.as_ref().is_some_and(|a| tree.contains(a)) {
+                    return false;
+                }
+                let target = [tab.tree_focus.clone(), tab.selected_address.clone()]
+                    .into_iter()
+                    .flatten()
+                    .find(|a| tree.contains(a) && live(a))
+                    .or_else(|| {
+                        tree.terminals().into_iter().find(|a| live(a))
+                    });
+                (target, tree.pane_count())
+            }
+            None => match &tab.pin {
+                Some(pin)
+                    if current.as_deref() != Some(pin.address.as_str())
+                        && live(&pin.address) =>
+                {
+                    (Some(pin.address.clone()), 1)
+                }
+                _ => return false,
+            },
+        };
+        let Some(target) = target else {
+            return false;
+        };
+        let Some(i) = snap
+            .terminals
+            .iter()
+            .position(|t| t.address == target)
+        else {
+            return false;
+        };
+        self.selected = i;
+        self.sidebar_scroll = None;
+        self.zoom = None;
+        self.land_command(snap);
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.selected_address = Some(target);
+        }
+        let number = tab_number(self, self.active_tab)
+            .map(|n| format!("tab {n} "))
+            .unwrap_or_default();
+        self.tab_restore_notice = Some(if count > 1 {
+            format!(
+                "{number}{}\u{b7}{count}p \u{2014} layout restored",
+                tab.name
+            )
+        } else {
+            format!("{number}{} \u{2014} restored", tab.name)
+        });
+        true
+    }
+    /// Status text naming a tab switch: the restore
+    /// notice when the active tab's layout came back
+    /// (refs #639), else the plain tab label.
+    fn tab_switch_label(&mut self) -> String {
+        self.tab_restore_notice
+            .take()
+            .unwrap_or_else(|| self.tab_label())
     }
     /// Tab that owns `target` (refs #630): a layout tree
     /// containing it wins (the active tab's live tree is
@@ -5580,7 +5760,21 @@ impl App {
             .filter(|t| !(t.name == "main" && t.pin.is_none() && !t.flagged))
             .map(|t| config::LayoutTab {
                 name: t.name.clone(),
-                selected: t.selected_address.clone(),
+                // Persisted selection is in-tree for
+                // layout tabs, the pin for pin tabs
+                // (refs #639 F3); plain tabs unchanged.
+                selected: match (&t.pin, &t.split) {
+                    (Some(pin), _) => Some(pin.address.clone()),
+                    (None, Some(tree)) => Some(
+                        t.selected_address
+                            .clone()
+                            .filter(|a| tree.contains(a))
+                            .unwrap_or_else(|| {
+                                Self::layout_saved_selection(t, tree)
+                            }),
+                    ),
+                    (None, None) => t.selected_address.clone(),
+                },
                 stack: t.stack,
                 split: t.split.as_ref().map(|tr| tr.to_json()),
                 pin: t.pin.clone(),
@@ -5603,6 +5797,25 @@ impl App {
             tab.stack = lt.stack;
             tab.split = lt.split.as_ref().and_then(PaneTree::from_json);
             tab.flagged = lt.flagged;
+            // Persisted stranded selection repaired on
+            // load (refs #639 F3): pin rows land on the
+            // pin, layout rows in-tree (first leaf;
+            // load_tab then falls to the first live
+            // leaf). A plain main row is exempt.
+            if let Some(pin) = &tab.pin {
+                tab.selected_address = Some(pin.address.clone());
+            } else if !(tab.name == "main" && !tab.flagged) {
+                if let Some(tree) = &tab.split {
+                    if !tab
+                        .selected_address
+                        .as_ref()
+                        .is_some_and(|a| tree.contains(a))
+                    {
+                        tab.selected_address =
+                            Some(tree.terminals()[0].clone());
+                    }
+                }
+            }
             self.tabs.push(tab);
         }
         self.reorder_tabs();
@@ -18724,8 +18937,8 @@ fn help_sections(
                 ),
                 g(
                     "Alt+1..9",
-                    "switch tab by number (pins/tabs; main unnumbered right)",
-                    &[e("alt+1", "Alt+1..9", "switch tab by number", "")],
+                    "switch tab by number (pins/tabs; main unnumbered right; active tab restores its layout, refs #639)",
+                    &[e("alt+1", "Alt+1..9", "switch tab by number / restore active layout", "")],
                 ),
                 g(
                     "Alt+Down/Up",
@@ -22985,7 +23198,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     ChromeKind::PinTab(i) => {
                         if app.switch_tab(i, &snap) {
                             app.land_command(&snap);
-                            last_action = Some(app.tab_label());
+                            last_action = Some(app.tab_switch_label());
+                        } else if i == app.active_tab {
+                            last_action = Some(format!(
+                                "{} \u{2014} already active",
+                                app.tab_label()
+                            ));
                         }
                     }
                     ChromeKind::ClosePane(i) => {
@@ -27708,17 +27926,25 @@ report_issue_effects(&args, &snap),
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
                                 config::Action::TabSelect(i) => {
-                                    let switched = tab_index_for_number(&app, i)
-                                        .is_some_and(|j| app.switch_tab(j, &snap));
-                                    if switched {
-                                        refresh_output(&mut snap, app.selected);
-                                        refresh_split_output(&mut snap, &app);
-                                        last_action = Some(app.tab_label());
-                                    } else {
-                                        last_action = Some(format!(
-                                            "{} (menu: new tab)",
-                                            app.tab_label()
-                                        ));
+                                    match tab_index_for_number(&app, i) {
+                                        Some(j) if app.switch_tab(j, &snap) => {
+                                            refresh_output(&mut snap, app.selected);
+                                            refresh_split_output(&mut snap, &app);
+                                            last_action =
+                                                Some(app.tab_switch_label());
+                                        }
+                                        Some(_) => {
+                                            last_action = Some(format!(
+                                                "{} \u{2014} already active",
+                                                app.tab_label()
+                                            ));
+                                        }
+                                        None => {
+                                            last_action = Some(format!(
+                                                "no tab {} (menu: new tab)",
+                                                i + 1
+                                            ));
+                                        }
                                     }
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
@@ -29227,15 +29453,28 @@ report_issue_effects(&args, &snap),
                         } else if builtin_alt_allowed && alt_digit(&key).is_some()
                         {
                             let idx = alt_digit(&key).unwrap();
-                            if tab_index_for_number(&app, idx)
-                                .is_some_and(|i| app.switch_tab(i, &snap))
-                            {
-                                app.land_command(&snap);
-                                refresh_output(&mut snap, app.selected);
-                                watcher.set_data(herdr_data(&snap, &app, &args));
-                                last_action = Some(app.tab_label());
-                            } else {
-                                last_action = Some(format!("no tab {}", idx + 1));
+                            match tab_index_for_number(&app, idx) {
+                                Some(i) if app.switch_tab(i, &snap) => {
+                                    app.land_command(&snap);
+                                    refresh_output(&mut snap, app.selected);
+                                    refresh_split_output(&mut snap, &app);
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                    last_action = Some(app.tab_switch_label());
+                                }
+                                // Active tab, selection
+                                // already inside: honest
+                                // no-op, not "no tab"
+                                // (refs #639).
+                                Some(_) => {
+                                    last_action = Some(format!(
+                                        "{} \u{2014} already active",
+                                        app.tab_label()
+                                    ));
+                                }
+                                None => {
+                                    last_action =
+                                        Some(format!("no tab {}", idx + 1));
+                                }
                             }
                         } else if builtin_alt_allowed && alt_shift_digit(&key).is_some()
                         {
@@ -31008,12 +31247,16 @@ report_issue_effects(&args, &snap),
                                     {
                                         // Click a tab (#97): switch,
                                         // keeping each tab's own
-                                        // terminal/input/split.
+                                        // terminal/input/split;
+                                        // clicking the active tab
+                                        // restores its layout when
+                                        // selection is outside the
+                                        // tree (refs #639).
                                         // Navigation = COMMAND.
                                         app.land_command(&snap);
                                         refresh_output(&mut snap, app.selected);
                                         refresh_split_output(&mut snap, &app);
-                                        last_action = Some(app.tab_label());
+                                        last_action = Some(app.tab_switch_label());
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                     } else if ratatui_shell::action_at(&hitboxes, mouse.column, mouse.row)
                                         == Some(ratatui_shell::PTY_PANE_ACTION)
@@ -35650,6 +35893,282 @@ mod tests {
             let row = items.iter().find(|(l, _, _, _)| l == label).unwrap();
             assert!(row.3, "{label} enabled outside tree: {row:?}");
         }
+    }
+    #[test]
+    fn active_tab_restore_639() {
+        // refs #639: clicking the active tab (or its
+        // Alt+number, same switch_tab path) restores
+        // the layout when selection is outside the
+        // tree; inside is a no-op; main is unchanged;
+        // a gone saved pane falls back to the first
+        // live tree pane.
+        let snap = hc::Snapshot {
+            source: "hc connected (test)".into(),
+            live: true,
+            terminals: ["t1", "t2", "t3", "t9"]
+                .iter()
+                .map(|a| entry(&format!("{a} shell"), a))
+                .collect(),
+            machines: Vec::new(),
+            socket: None,
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        };
+        let tree3 = || {
+            let mut tree = PaneTree::leaf("t1");
+            tree.split("t1", SplitDir::Vertical, "t2");
+            tree.split("t2", SplitDir::Horizontal, "t3");
+            tree
+        };
+        let flagged_app = |selected: usize| {
+            let mut tab = TabState::new("bronco");
+            tab.flagged = true;
+            tab.split = Some(tree3());
+            tab.selected_address = Some("t2".into());
+            App {
+                tabs: vec![tab, TabState::new("main")],
+                active_tab: 0,
+                selected,
+                focus_pane: FocusPane::Sidebar,
+                split: Some(tree3()),
+                ..Default::default()
+            }
+        };
+        // Outside (t9): restore to the saved in-tree
+        // pane, COMMAND in the pane, honest notice.
+        let mut app = flagged_app(3);
+        app.set_pane_mode("t2", InputMode::Type);
+        let idx = tab_index_for_number(&app, 0).unwrap();
+        assert_eq!(idx, app.active_tab, "Alt+1 is the active tab");
+        assert!(app.switch_tab(idx, &snap), "active tab restores");
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t2"));
+        assert_eq!(app.focus_pane, FocusPane::Pane);
+        assert_eq!(app.mode(&snap), InputMode::Command);
+        assert_eq!(
+            app.tab_switch_label(),
+            "tab 1 bronco\u{b7}3p \u{2014} layout restored"
+        );
+        // Remembered in-tree focus wins over the older
+        // saved selection (refs #630 tree_focus).
+        let mut app = flagged_app(3);
+        app.tabs[0].tree_focus = Some("t3".into());
+        assert!(app.switch_tab(0, &snap));
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t3"));
+        // Inside the tree: no-op, selection + focus stay.
+        let mut app = flagged_app(1);
+        assert!(!app.switch_tab(0, &snap), "inside-tree no-op");
+        assert_eq!(app.selected, 1);
+        assert_eq!(app.focus_pane, FocusPane::Sidebar);
+        assert!(app.tab_restore_notice.is_none());
+        // Main with a tree, selection outside: unchanged.
+        let mut app = App {
+            selected: 3,
+            focus_pane: FocusPane::Sidebar,
+            split: Some(tree3()),
+            ..Default::default()
+        };
+        assert!(!app.switch_tab(0, &snap), "main never restores");
+        assert_eq!(app.selected, 3);
+        assert_eq!(app.focus_pane, FocusPane::Sidebar);
+        // Saved + remembered panes gone: first live
+        // tree pane (t1 is gone from this snapshot).
+        let gone_snap = hc::Snapshot {
+            terminals: ["t2", "t3", "t9"]
+                .iter()
+                .map(|a| entry(&format!("{a} shell"), a))
+                .collect(),
+            ..snap.clone()
+        };
+        let mut app = flagged_app(2);
+        app.tabs[0].selected_address = Some("t1".into());
+        app.tabs[0].tree_focus = Some("t1".into());
+        assert!(app.switch_tab(0, &gone_snap));
+        assert_eq!(
+            app.selected_address(&gone_snap).as_deref(),
+            Some("t2"),
+            "first live tree pane"
+        );
+        // Single-pane pin tab: restore to the pinned
+        // pane; plain single-pane tab: unchanged.
+        let mut app = App {
+            tabs: vec![
+                TabState::pinned(config::PinnedTab {
+                    machine: "local".into(),
+                    space: "alpha".into(),
+                    address: "t1".into(),
+                    name: "shell".into(),
+                }),
+                TabState::new("main"),
+            ],
+            active_tab: 0,
+            selected: 3,
+            ..Default::default()
+        };
+        assert!(app.switch_tab(0, &snap), "pin tab restores");
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t1"));
+        assert!(app.tab_switch_label().contains("restored"));
+        let mut app = App {
+            tabs: vec![TabState::new("shell"), TabState::new("main")],
+            active_tab: 0,
+            selected: 3,
+            ..Default::default()
+        };
+        app.tabs[0].selected_address = Some("t1".into());
+        assert!(!app.switch_tab(0, &snap), "plain single tab unchanged");
+        assert_eq!(app.selected, 3);
+    }
+    #[test]
+    fn save_load_in_tree_repair_639() {
+        // refs #639 F3 (Shawn pick A): save/load keep
+        // flagged/ordinary layout tabs in-tree; main
+        // exempt; pin tabs already exempt, verified.
+        let snap = hc::Snapshot {
+            source: "hc connected (test)".into(),
+            live: true,
+            terminals: ["t1", "t2", "t3", "t9"]
+                .iter()
+                .map(|a| entry(&format!("{a} shell"), a))
+                .collect(),
+            machines: Vec::new(),
+            socket: None,
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        };
+        let tree3 = || {
+            let mut tree = PaneTree::leaf("t1");
+            tree.split("t1", SplitDir::Vertical, "t2");
+            tree.split("t2", SplitDir::Horizontal, "t3");
+            tree
+        };
+        // Stranded save does not corrupt: flagged and
+        // ordinary layout tabs keep tree_focus, and
+        // the persisted row is in-tree.
+        for flagged in [true, false] {
+            let mut tab = TabState::new("bronco");
+            tab.flagged = flagged;
+            tab.split = Some(tree3());
+            tab.selected_address = Some("t2".into());
+            tab.tree_focus = Some("t3".into());
+            let mut app = App {
+                tabs: vec![tab, TabState::new("main")],
+                active_tab: 0,
+                selected: 3, // t9, outside the tree
+                split: Some(tree3()),
+                ..Default::default()
+            };
+            app.save_tab(&snap);
+            assert_eq!(
+                app.tabs[0].selected_address.as_deref(),
+                Some("t3"),
+                "stranded save keeps tree_focus (flagged={flagged})"
+            );
+            let saved = app.layout_tabs(&snap);
+            assert_eq!(saved[0].selected.as_deref(), Some("t3"));
+        }
+        // Stranded persisted row loads repaired:
+        // restore fixes the row to the first leaf,
+        // switching there lands in-tree.
+        let mut cfg = config::Config::default();
+        cfg.layout_tabs = vec![config::LayoutTab {
+            name: "bronco".into(),
+            selected: Some("t9".into()),
+            stack: false,
+            split: Some(tree3().to_json()),
+            pin: None,
+            flagged: true,
+        }];
+        let mut app = App::default();
+        app.restore_layout_tabs(&cfg);
+        let bronco = app.tabs.iter().position(|t| t.name == "bronco").unwrap();
+        assert_eq!(
+            app.tabs[bronco].selected_address.as_deref(),
+            Some("t1"),
+            "persisted stranded row repaired on load"
+        );
+        assert!(app.switch_tab(bronco, &snap));
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t1"));
+        // In-session stranded load: tree_focus wins,
+        // then first live leaf when that pane is gone.
+        let mut tab = TabState::new("work");
+        tab.split = Some(tree3());
+        tab.selected_address = Some("t9".into());
+        tab.tree_focus = Some("t3".into());
+        let mut app = App {
+            tabs: vec![TabState::new("main"), tab],
+            active_tab: 0,
+            selected: 3,
+            ..Default::default()
+        };
+        assert!(app.switch_tab(1, &snap));
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t3"));
+        assert_eq!(app.tabs[1].selected_address.as_deref(), Some("t3"));
+        let gone_snap = hc::Snapshot {
+            terminals: ["t2", "t3", "t9"]
+                .iter()
+                .map(|a| entry(&format!("{a} shell"), a))
+                .collect(),
+            ..snap.clone()
+        };
+        let mut tab = TabState::new("work");
+        tab.split = Some(tree3());
+        tab.selected_address = Some("t9".into());
+        tab.tree_focus = Some("t1".into()); // gone
+        let mut app = App {
+            tabs: vec![TabState::new("main"), tab],
+            active_tab: 0,
+            selected: 2,
+            ..Default::default()
+        };
+        assert!(app.switch_tab(1, &gone_snap));
+        assert_eq!(
+            app.selected_address(&gone_snap).as_deref(),
+            Some("t2"),
+            "first live leaf fallback"
+        );
+        // Main strand unchanged: save writes the
+        // outside selection, load lands on it.
+        let mut app = App {
+            selected: 3,
+            split: Some(tree3()),
+            ..Default::default()
+        };
+        app.save_tab(&snap);
+        assert_eq!(app.tabs[0].selected_address.as_deref(), Some("t9"));
+        app.selected = 0;
+        app.load_tab(&snap);
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t9"));
+        // Pin exempt, verified: stranded save/load and
+        // a stranded persisted pin row all keep the pin.
+        let pin = config::PinnedTab {
+            machine: "local".into(),
+            space: "alpha".into(),
+            address: "t1".into(),
+            name: "shell".into(),
+        };
+        let mut app = App {
+            tabs: vec![TabState::pinned(pin.clone()), TabState::new("main")],
+            active_tab: 0,
+            selected: 3,
+            ..Default::default()
+        };
+        app.save_tab(&snap);
+        assert_eq!(app.tabs[0].selected_address.as_deref(), Some("t1"));
+        app.load_tab(&snap);
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t1"));
+        let mut cfg = config::Config::default();
+        cfg.layout_tabs = vec![config::LayoutTab {
+            name: "local\u{b7}shell".into(),
+            selected: Some("t9".into()),
+            stack: false,
+            split: None,
+            pin: Some(pin),
+            flagged: false,
+        }];
+        let mut app = App::default();
+        app.restore_layout_tabs(&cfg);
+        assert_eq!(app.tabs[0].selected_address.as_deref(), Some("t1"));
     }
     #[test]
     fn tab_label_follows_split_panes() {
