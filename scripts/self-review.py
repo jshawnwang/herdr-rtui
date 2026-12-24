@@ -627,6 +627,7 @@ MOD_MARKERS = {
     # Badge slot in the status bar, left of the ≡ cluster
     # (refs #355): "○  ≡   ◀  CM" proves icon + position.
     "example-badge": ["badge — status-bar icon", "badge: ○", "[ Cycle badge ]", "○  ≡   ◀  CM"],
+    "example-panel": ["panel — one tree, every frontend", "count: 0", "[ Increment ]", "[ Reset ]"],
     "example-progress": ["progress", "0%", "[ Pause ]", "[ Reset ]"],
     "example-flowchart": ["[ Prompt", "Blocked?", "release pipeline"],
     "example-help": ["Mode / move (COMMAND)", "Prefix: Ctrl+B COMMAND, then", "this help (toggle)"],

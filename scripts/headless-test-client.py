@@ -17,6 +17,8 @@ Usage:
   '{"id":9,"type":"space","action":"switch","space":"local/dir:/x"}'
   '{"id":9,"type":"open-terminal","cwd":"/x"}'
   '{"id":9,"type":"mod","action":"open","mod":"example-badge"}'
+  '{"id":9,"type":"mod","action":"panel","mod":"example-panel"}'
+  '{"id":9,"type":"mod","action":"panel-action","mod":"example-panel","button":"panel_increment"}'
 An unknown verb must come back as an error reply.
 
 Default socket: $XDG_RUNTIME_DIR/herdr-rtui/<session>.sock, else
@@ -80,7 +82,7 @@ def main():
                          "capabilities": ["snapshot", "events", "notify",
                                           "focus", "ask", "send",
                                           "handover", "space",
-                                          "open-terminal", "mods"]})
+                                          "open-terminal", "mods", "panel"]})
         print("hello:", json.dumps(hello, ensure_ascii=False))
         if hello.get("type") != "hello":
             print("FAIL: hello reply is not a hello", file=sys.stderr)
