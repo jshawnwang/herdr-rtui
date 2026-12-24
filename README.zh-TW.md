@@ -176,7 +176,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式 + settings mod（herdr-app GUI 未驗證）；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口，`/config` Settings\|Keys hub：scalar key 可即時編輯並儲存，Keys 有效綁定表唯讀（#636） |
 | JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
-| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁（#497/#553/#556/#630） |
+| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、main anchor 不可移除／不可改名（#497/#553/#556/#630/#639/#640） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active（#301/#486/#571） |
 | 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573） |
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
@@ -317,7 +317,7 @@ macOS Apple Silicon + Intel、Windows x86_64。`convert-mod` 也會一併
 | Linux x86_64（musl，靜態） | `herdr-rtui-<tag>-x86_64-unknown-linux-musl.tar.gz` |
 | macOS Apple Silicon | `herdr-rtui-<tag>-aarch64-apple-darwin.tar.gz` |
 | macOS Intel | `herdr-rtui-<tag>-x86_64-apple-darwin.tar.gz` |
-| Windows x86_64 | `herdr-rtui-<tag>-x86_64-pc-windows-msvc.zip` |
+| Windows x86_64 | `herdr-rtui-<tag>-x86_64-pc-windows-msvc.zip` 或 `herdr-rtui-<tag>-x86_64-pc-windows-msvc.tar.gz`（內容相同，擇一即可） |
 | Android arm64（Termux） | `herdr-rtui-<tag>-aarch64-linux-android.tar.gz` |
 
 Dev 建置（僅 Linux x86_64 musl，每次合併到 `main` 自動重建，
@@ -859,7 +859,7 @@ pane 列改 pane 名（`rtui.name` hc label；清空即移除）。
 `prefix+,` 改目前 space 的名，雙擊 space 列相同。
 `prefix+Shift+N` 開啟命名選單（space / pane / tab 三列，
 顯示目前名稱，方向鍵 + Enter，Esc 取消），是可探索的路徑，
-包含 tab/layout 改名（隨 tab 持久化；main tab 保持錨定；`prefix+n` 在 Mod focus 與選到 machine 列時會明說）。
+包含 tab/layout 改名（隨 tab 持久化；main tab 保持錨定並保留名稱；把一般 tab 改名為 `main` 會被拒絕並顯示提示，flagged/pin tab 可用此名；`prefix+n` 在 Mod focus 與選到 machine 列時會明說）。
 Bookmark dir（refs #497）：`prefix+Shift+B`（或選單）把目前
 space 的 machine+dir 存入/移除設定 `bookmarks`，以星號標示；
 空的 bookmark 保留為 space 列，點按/Enter 在該 dir 開 pane；
@@ -872,7 +872,11 @@ unavailable 列，仍可移除。Tab/layout 跨重啟持久化（設定
 Cancel 為預設），hotkey `prefix+Shift+X` 直接關；pane × 全域殺——關閉 focus 中的
 pane 會落在同一 tab 的前一個 pane，數量減少，該 tab 不留 ghost title
 （其他 layout 保留 unavailable slot）；remove-from-layout
-與選單 remove-tab-only 保持 pane 運行。`prefix+a` 將既有 pane（依 machine/dir）或新 pane 加入 layout — 已存在則 focus，每 layout 一次；`prefix+Shift+M` 將 focus pane 移到其他/新 tab，只移動。拖側邊欄 pane 進 layout：邊緣 split、中心 swap、放到 tab 上移動；ghost 預覽顯示 zone，Esc/外面取消。沒有已知 dir 的 terminal（demo、舊
+與選單 remove-tab-only 保持 pane 運行；兩者都不移除 main anchor（在 main 的 tree 外按 `prefix+x`、或在 main 上用選單 remove-only，都會顯示 `main tab stays`）。Unavailable pane
+（消失的 slot 或 attach 被拒）在選取/hover 時，側邊欄列右緣
+顯示 `×`；該 `×`、選單「close pane」（對它永遠啟用）與
+`prefix+x` 都只關/移除該 pane，永不關 tab——slot 從每個
+layout 移除，live terminal 全域殺（refs #638）。`prefix+a` 將既有 pane（依 machine/dir）或新 pane 加入 layout — 已存在則 focus，每 layout 一次；`prefix+Shift+M` 將 focus pane 移到其他/新 tab，只移動。拖側邊欄 pane 進 layout：邊緣 split、中心 swap、放到 tab 上移動；ghost 預覽顯示 zone，Esc/外面取消。沒有已知 dir 的 terminal（demo、舊
 hc）保持舊分組（record space，否則 cwd 資料夾，否則
 `main`），用相同按鍵改名。新 pane 在來源 pane 目前的 root dir 開啟。誠實的
 限制：rtui 啟動（或重啟）時若前景子程式正在跑，pane 先依
@@ -1100,7 +1104,14 @@ hover 顯示全名）並切過去；main 仍可自由跟隨選取。
 取消旗標會移除該分頁、pane 繼續執行、回到 main。
 單一 pane 則跟以前一樣，把選取的 pane 釘成自己的分頁。
 旗標版面保存在 `layout_tabs`（`flagged: true`），重啟後
-還原；`Alt+<編號>` 回得去。選取其他 pane 時高亮會跟著移到該 pane
+還原；`Alt+<編號>` 回得去。點 active 分頁、或按它的
+`Alt+<編號>`，當選取在版面樹外時會還原版面（refs #639）：
+選取回到該分頁記住的樹內 pane（該 pane 不在時用第一個還活著的
+樹內 pane）、focus 落在 COMMAND、status 顯示
+`tab 2 name·3p — layout restored`；選取已在樹內時不動作，
+main 仍跟隨選取不變。儲存／載入旗標或一般版面分頁時，選取同樣
+保持在樹內（記住的 focus，否則第一個還活著的 leaf；已擱淺的
+persisted 選取在載入時修復），main 不受影響。選取其他 pane 時高亮會跟著移到該 pane
 的分頁，unavailable 的釘選也一樣。`Alt+Shift+1..9` 切換
 machine（側邊欄順序；有些 terminal/WM 會吃掉它——側邊欄
 `m` 是 fallback），接著 `j`/`k`/↑/↓ 循環該 machine 的

@@ -196,7 +196,7 @@ in sync when a feature ships or changes (refs #595).
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub: scalar keys editable live + saved, Keys effective table read-only (#636) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab (#497/#553/#556/#630) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, main anchor unremovable/unrenamable (#497/#553/#556/#630/#639/#640) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
@@ -332,7 +332,7 @@ and `mods/`; verify with `SHA256SUMS.txt`):
 | Linux x86_64 (musl, static) | `herdr-rtui-<tag>-x86_64-unknown-linux-musl.tar.gz` |
 | macOS Apple Silicon | `herdr-rtui-<tag>-aarch64-apple-darwin.tar.gz` |
 | macOS Intel | `herdr-rtui-<tag>-x86_64-apple-darwin.tar.gz` |
-| Windows x86_64 | `herdr-rtui-<tag>-x86_64-pc-windows-msvc.zip` |
+| Windows x86_64 | `herdr-rtui-<tag>-x86_64-pc-windows-msvc.zip` or `herdr-rtui-<tag>-x86_64-pc-windows-msvc.tar.gz` (same contents — pick either) |
 | Android arm64 (Termux) | `herdr-rtui-<tag>-aarch64-linux-android.tar.gz` |
 
 Dev build (Linux x86_64 musl only, rebuilt on every merge to
@@ -931,7 +931,9 @@ space, and double-clicking a space row does the same.
 tab rows with current names, arrows + Enter, Esc
 cancels) for the discoverable path, including tab/layout
 rename, persisted with the tab (main tab stays
-anchored; Mod focus and a selected machine row say so
+anchored and keeps its name; renaming an ordinary tab
+to `main` is refused with a hint — flagged/pin tabs
+may use the name; Mod focus and a selected machine row say so
 honestly for `prefix+n`). Bookmark dirs (refs #497):
 `prefix+Shift+B` (or menu) saves/removes the current
 space's machine+dir in settings `bookmarks`, shown with
@@ -950,7 +952,15 @@ default), hotkey `prefix+Shift+X` closes directly; pane × kills
 everywhere — closing the focused pane lands on the previous
 remaining pane in the same tab, the count drops, and no ghost
 title stays there (other layouts keep an unavailable slot);
-remove-from-layout and menu remove-tab-only keep panes running. `prefix+a` adds an existing pane
+remove-from-layout and menu remove-tab-only keep panes running;
+neither removes the main anchor (`prefix+x` outside its
+tree and menu remove-only on main say `main tab stays`).
+An unavailable pane (gone slot or attach refused) shows a
+`×` at its sidebar row's right edge while selected/hovered;
+that `×`, menu "close pane" (always enabled for it), and
+`prefix+x` close/remove that pane only, never the tab —
+slot leaves every layout, live terminal killed everywhere
+(refs #638). `prefix+a` adds an existing pane
 (by machine/dir) or a new pane to the layout — already
 present focuses it, once per layout; `prefix+Shift+M`
 moves the focused pane to another/new tab, move only.
@@ -1227,7 +1237,16 @@ flagged tab removes it, panes keep running, and lands
 on main. A single pane pins the selected pane into its
 own tab, as before. Flagged layouts persist in
 `layout_tabs` (`flagged: true`) across restart;
-`Alt+<number>` returns.
+`Alt+<number>` returns. Clicking the active tab, or pressing
+its `Alt+<number>`, restores its layout when selection sits
+outside the tree (refs #639): selection returns to the tab's
+remembered in-tree pane (first live tree pane if that is gone),
+focus lands in COMMAND, status reads `tab 2 name·3p — layout
+restored`; selection already inside the tree is a no-op, and
+main follows selection unchanged. Saving/loading a flagged or
+ordinary layout tab likewise keeps its selection in-tree
+(remembered focus, else first live leaf; a stranded persisted
+selection is repaired on load), main exempt.
 Selecting another pane moves the highlight to that pane's
 tab, even from an unavailable pin. `Alt+Shift+1..9`
 switches machine (sidebar order; some terminals/WMs eat
