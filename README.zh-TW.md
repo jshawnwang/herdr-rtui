@@ -176,7 +176,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口（`"icons": "ascii"`、`"motion": false`） |
 | JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
-| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面（#497/#553/#556/#630/#639） |
+| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、main anchor 不可移除／不可改名（#497/#553/#556/#630/#639/#640） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active（#301/#486/#571） |
 | 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573） |
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
@@ -859,7 +859,7 @@ pane 列改 pane 名（`rtui.name` hc label；清空即移除）。
 `prefix+,` 改目前 space 的名，雙擊 space 列相同。
 `prefix+Shift+N` 開啟命名選單（space / pane / tab 三列，
 顯示目前名稱，方向鍵 + Enter，Esc 取消），是可探索的路徑，
-包含 tab/layout 改名（隨 tab 持久化；main tab 保持錨定；`prefix+n` 在 Mod focus 與選到 machine 列時會明說）。
+包含 tab/layout 改名（隨 tab 持久化；main tab 保持錨定並保留名稱；把一般 tab 改名為 `main` 會被拒絕並顯示提示，flagged/pin tab 可用此名；`prefix+n` 在 Mod focus 與選到 machine 列時會明說）。
 Bookmark dir（refs #497）：`prefix+Shift+B`（或選單）把目前
 space 的 machine+dir 存入/移除設定 `bookmarks`，以星號標示；
 空的 bookmark 保留為 space 列，點按/Enter 在該 dir 開 pane；
@@ -872,7 +872,7 @@ unavailable 列，仍可移除。Tab/layout 跨重啟持久化（設定
 Cancel 為預設），hotkey `prefix+Shift+X` 直接關；pane × 全域殺——關閉 focus 中的
 pane 會落在同一 tab 的前一個 pane，數量減少，該 tab 不留 ghost title
 （其他 layout 保留 unavailable slot）；remove-from-layout
-與選單 remove-tab-only 保持 pane 運行。Unavailable pane
+與選單 remove-tab-only 保持 pane 運行；兩者都不移除 main anchor（在 main 的 tree 外按 `prefix+x`、或在 main 上用選單 remove-only，都會顯示 `main tab stays`）。Unavailable pane
 （消失的 slot 或 attach 被拒）在選取/hover 時，側邊欄列右緣
 顯示 `×`；該 `×`、選單「close pane」（對它永遠啟用）與
 `prefix+x` 都只關/移除該 pane，永不關 tab——slot 從每個

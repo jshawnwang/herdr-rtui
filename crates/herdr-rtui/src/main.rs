@@ -2879,12 +2879,15 @@ fn pin_folded_label(pin: &config::PinnedTab) -> String {
 
 /// Main tab: anchored most right beside the live/demo
 /// marker, host\u{b7}pane label, no `main`, no number.
+fn is_main_anchor(tab: &TabState) -> bool {
+    // A flagged/pinned tab may be named "main" by the
+    // user; it is still a flagged layout / pin, never
+    // the anchor (refs #640).
+    tab.pin.is_none() && !tab.flagged && tab.name == "main"
+}
+
 fn is_main_tab(app: &App, i: usize) -> bool {
-    // A flagged tab may be named "main" by the user;
-    // it is still a flagged layout, never the anchor.
-    app.tabs.get(i).is_some_and(|t| {
-        t.pin.is_none() && !t.flagged && t.name == "main"
-    })
+    app.tabs.get(i).is_some_and(is_main_anchor)
 }
 
 /// Flag glyph beside the active tab label (refs #631):
@@ -4796,14 +4799,14 @@ impl App {
         }
     }
     /// Start inline rename of the active tab/layout
-    /// (refs #497 picker). Main tab is anchored beside
-    /// the green ball and keeps its name until the
-    /// persistence slice; returns false there.
+    /// (refs #497 picker). The main anchor keeps its
+    /// name (refs #640); returns false there. A
+    /// flagged/pinned tab named "main" renames freely.
     fn start_tab_rename(&mut self) -> bool {
-        let tab = &self.tabs[self.active_tab];
-        if tab.name == "main" && tab.pin.is_none() && !tab.flagged {
+        if is_main_anchor(&self.tabs[self.active_tab]) {
             return false;
         }
+        let tab = &self.tabs[self.active_tab];
         let text = tab.name.clone();
         self.space_rename = Some(SpaceRename {
             target: RenameTarget::Tab(self.active_tab),
@@ -5095,7 +5098,7 @@ impl App {
                 if self.start_tab_rename() {
                     "rename tab \u{2014} type, Enter keeps, Esc cancels, empty clears".into()
                 } else {
-                    "main tab keeps its name until persistence (#497)".into()
+                    "main tab keeps its name \u{2014} it is the anchor".into()
                 }
             }
         };
@@ -5748,10 +5751,16 @@ impl App {
         self.focus_pane = FocusPane::Pane;
         self.reorder_tabs();
     }
-    /// Close the active tab (prefix+x with no split). The
-    /// last tab stays: returns false so the caller can say so.
+    /// Close the active tab (prefix+x with no split,
+    /// menu remove-only, unpin). The main anchor is
+    /// unremovable and the last tab stays (refs #640):
+    /// returns false so the caller can say so honestly.
+    /// A flagged/pinned tab named "main" closes as
+    /// before — only the anchor is guarded.
     fn close_tab(&mut self, snap: &hc::Snapshot) -> bool {
-        if self.tabs.len() < 2 {
+        if self.tabs.len() < 2
+            || self.tabs.get(self.active_tab).is_some_and(is_main_anchor)
+        {
             return false;
         }
         self.tabs.remove(self.active_tab);
@@ -5770,7 +5779,7 @@ impl App {
     fn layout_tabs(&mut self, snap: &hc::Snapshot) -> Vec<config::LayoutTab> {
         self.save_tab(snap);
         self.tabs.iter()
-            .filter(|t| !(t.name == "main" && t.pin.is_none() && !t.flagged))
+            .filter(|t| !is_main_anchor(t))
             .map(|t| config::LayoutTab {
                 name: t.name.clone(),
                 // Persisted selection is in-tree for
@@ -5850,7 +5859,7 @@ impl App {
     /// survive. Main tab never closes.
     fn close_plan(&self, idx: usize) -> Option<(Vec<String>, Vec<String>)> {
         let tab = self.tabs.get(idx)?;
-        if tab.name == "main" && tab.pin.is_none() && !tab.flagged {
+        if is_main_anchor(tab) {
             return None;
         }
         let (mut dies, mut survives) = (Vec::new(), Vec::new());
@@ -11149,6 +11158,21 @@ fn commit_rename(
             let Some(tab) = app.tabs.get_mut(*idx) else {
                 return Some("tab name kept (tab gone)".into());
             };
+            // Main is a unique anchor (refs #640): it
+            // keeps its name, and an ordinary tab cannot
+            // be renamed into a second "main". A
+            // flagged/pinned tab named "main" is not the
+            // anchor and renames freely.
+            if is_main_anchor(tab) {
+                return Some(
+                    "main tab keeps its name \u{2014} it is the anchor".into(),
+                );
+            }
+            if name == "main" && tab.pin.is_none() && !tab.flagged {
+                return Some(
+                    "tab name kept: \u{201c}main\u{201d} is the anchor tab \u{2014} pick another name (flagged/pin tabs may use it)".into(),
+                );
+            }
             if name.is_empty() {
                 // Empty clears to the auto name: pin label
                 // or selected pane's first word.
@@ -11166,6 +11190,10 @@ fn commit_rename(
                         })
                         .unwrap_or_else(|| "tab".into()),
                 };
+                if tab.name == "main" && tab.pin.is_none() && !tab.flagged {
+                    // Auto name would mint a second anchor.
+                    tab.name = "tab".into();
+                }
                 Some(format!("tab name cleared: {}", tab.name))
             } else {
                 tab.name = name.clone();
@@ -16075,12 +16103,14 @@ fn chrome_targets(
                     x1 - 2,
                     geo.tab_bar.y,
                     "close tab",
-                    if app.tabs.len() > 1 {
+                    if is_main_tab(app, *i) {
+                        "main tab stays".into()
+                    } else if app.tabs.len() > 1 {
                         format!("{prefix} x closes pane/tab")
                     } else {
                         "last tab \u{2014} cannot close".into()
                     },
-                    app.tabs.len() > 1,
+                    app.tabs.len() > 1 && !is_main_tab(app, *i),
                 );
             }
         }
@@ -16766,9 +16796,13 @@ fn menu_items(
         ),
         (
             "remove tab only".into(),
-            "panes keep running".into(),
+            if is_main_tab(app, app.active_tab) {
+                "main tab stays".into()
+            } else {
+                "panes keep running".into()
+            },
             ChromeKind::RemoveTabOnly,
-            app.tabs.len() > 1,
+            app.tabs.len() > 1 && !is_main_tab(app, app.active_tab),
         ),
         (
             "split beside".into(),
@@ -16835,13 +16869,15 @@ fn menu_items(
         ),
         (
             "close tab".into(),
-            if app.tabs.len() > 1 {
+            if is_main_tab(app, app.active_tab) {
+                "main tab stays".into()
+            } else if app.tabs.len() > 1 {
                 "tab \u{00d7}".into()
             } else {
                 "last tab".into()
             },
             ChromeKind::CloseTab(app.active_tab),
-            app.tabs.len() > 1,
+            app.tabs.len() > 1 && !is_main_tab(app, app.active_tab),
         ),
         (
             if cfg.sidebar_visible { "hide sidebar".into() } else { "show sidebar".into() },
@@ -19268,7 +19304,7 @@ fn help_sections(
                             "new pane in stack / new tab (stack off)",
                             "new_tab_or_stack_pane",
                         ),
-                        e("prefix+x", "x", "remove pane from layout, else close tab; unavailable pane closes only itself", "close_tab"),
+                        e("prefix+x", "x", "remove pane from layout, else close tab (main anchor stays); unavailable pane closes only itself", "close_tab"),
                     ],
                 ),
                 g(
@@ -27847,6 +27883,10 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             "tab closed \u{2014} {}",
                                             app.tab_label()
                                         ));
+                                    } else if is_main_tab(&app, app.active_tab) {
+                                        last_action = Some(
+                                            "main tab stays \u{2014} remove-only cannot remove the anchor".into(),
+                                        );
                                     } else {
                                         last_action = Some("last tab \u{2014} cannot close".into());
                                     }
@@ -28312,6 +28352,20 @@ report_issue_effects(&args, &snap),
                                             },
                                             app.tab_label()
                                         ));
+                                        } else if is_main_tab(&app, app.active_tab)
+                                            && app.tabs.len() > 1
+                                        {
+                                            // Main anchor (refs
+                                            // #640): prefix+x
+                                            // outside the tree
+                                            // must not remove
+                                            // main. In-tree x
+                                            // above still removes
+                                            // a pane from main's
+                                            // layout.
+                                            last_action = Some(
+                                                "main tab stays \u{2014} prefix+x cannot remove the anchor (select a split pane to remove it from the layout)".into(),
+                                            );
                                         } else if app.tabs.len() > 1 {
                                             // Hotkey close direct
                                             // (refs #497): kill
@@ -29189,6 +29243,15 @@ report_issue_effects(&args, &snap),
                                                         None => Some(app.active_tab),
                                                     };
                                                     match idx {
+                                                        Some(i) if is_main_anchor(&app.tabs[i]) => {
+                                                            msg = Some(fail(&cmd, "main tab keeps its name — it is the anchor".into()));
+                                                        }
+                                                        Some(i) if n.trim() == "main"
+                                                            && app.tabs[i].pin.is_none()
+                                                            && !app.tabs[i].flagged =>
+                                                        {
+                                                            msg = Some(fail(&cmd, "tab name kept: \u{201c}main\u{201d} is the anchor tab — pick another name (flagged/pin tabs may use it)".into()));
+                                                        }
                                                         Some(i) => {
                                                             app.tabs[i].name = n.clone();
                                                             msg = Some(format!("tab renamed: {n} (local)"));
@@ -37343,6 +37406,106 @@ mod tests {
         assert_eq!(slot.status.as_deref(), Some("unavailable"));
     }
 
+
+    #[test]
+    fn main_anchor_640() {
+        // Main is a unique unremovable, unrenamable
+        // anchor (refs #640): close_tab (prefix+x
+        // outside the tree, menu remove-only, unpin
+        // route) refuses it while another tab exists,
+        // menu rows say so honestly, and an ordinary
+        // tab cannot be renamed into a second "main".
+        // Flagged/pinned tabs named "main" keep working.
+        let mut snap = hc::demo_snapshot("test");
+        snap.terminals = vec![entry("t1 a", "t1"), entry("t2 b", "t2")];
+        snap.machines = Vec::new();
+        let cfg = config::Config::default();
+        let mut app = App::default();
+        app.tabs.push(TabState::new("work"));
+        app.active_tab = 0;
+        assert!(is_main_tab(&app, 0));
+        assert!(!app.close_tab(&snap), "main+tab: main stays");
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.active_tab, 0);
+        assert!(app.close_plan(0).is_none(), "kill route guarded too");
+        // Menu remove-only / close-tab rows on main:
+        // disabled with the honest hint (Enter/click
+        // reports "remove tab only: main tab stays").
+        let layout = LayoutState::from_cfg(&cfg);
+        let menu = menu_items(&cfg, &app, &snap, &layout);
+        for label in ["remove tab only", "close tab"] {
+            let row = menu.iter().find(|(l, ..)| l == label).unwrap();
+            assert_eq!(row.1, "main tab stays", "{label}");
+            assert!(!row.3, "{label} disabled on main");
+        }
+        // Ordinary tab still closes remove-only.
+        app.active_tab = 1;
+        let menu = menu_items(&cfg, &app, &snap, &layout);
+        let row = menu.iter().find(|(l, ..)| l == "remove tab only").unwrap();
+        assert_eq!(row.1, "panes keep running");
+        assert!(row.3);
+        // Rename ordinary -> "main" refused with hint,
+        // old name kept; another name still works.
+        assert!(app.start_tab_rename());
+        app.space_rename.as_mut().unwrap().text = "main".into();
+        let msg = commit_rename(&mut app, &mut snap, &cfg).unwrap();
+        assert!(msg.contains("anchor"), "{msg}");
+        assert_eq!(app.tabs[1].name, "work");
+        assert!(app.start_tab_rename());
+        app.space_rename.as_mut().unwrap().text = "ops".into();
+        assert!(commit_rename(&mut app, &mut snap, &cfg)
+            .unwrap()
+            .contains("tab renamed: ops"));
+        // The anchor itself cannot be renamed away.
+        app.active_tab = 0;
+        assert!(!app.start_tab_rename(), "anchor unrenamable");
+        // Flagged "main": flags/unflags/persists, is not
+        // the anchor, and close_tab may remove it.
+        let tree = PaneTree::pair("t1", SplitDir::Vertical, "t2");
+        let mut flagged = TabState::new("main");
+        flagged.flagged = true;
+        flagged.split = Some(tree.clone());
+        flagged.selected_address = Some("t1".into());
+        app.tabs.push(flagged);
+        let fi = app.tabs.len() - 1;
+        assert!(!is_main_tab(&app, fi));
+        let saved = app.layout_tabs(&snap);
+        assert!(saved.iter().any(|t| t.flagged && t.name == "main"),
+            "flagged main persists: {saved:?}");
+        app.active_tab = fi;
+        app.split = Some(tree);
+        app.selected = 0;
+        assert!(app.start_tab_rename(), "flagged main renames");
+        app.space_rename.as_mut().unwrap().text = "main".into();
+        assert!(commit_rename(&mut app, &mut snap, &cfg)
+            .unwrap()
+            .contains("tab renamed: main"));
+        let msg = app.toggle_flag(&snap);
+        assert!(msg.contains("unflagged main"), "{msg}");
+        assert!(app.tabs.iter().any(|t| is_main_anchor(t)),
+            "anchor still present after unflag");
+        // Pinned "main": renames and unpins (close_tab)
+        // as before; only the anchor is guarded.
+        let mut pin = TabState::pinned(config::PinnedTab {
+            machine: "local".into(),
+            space: "main".into(),
+            address: "t2".into(),
+            name: "main".into(),
+        });
+        pin.name = "main".into();
+        app.tabs.push(pin);
+        let pi = app.tabs.len() - 1;
+        assert!(!is_main_tab(&app, pi));
+        app.active_tab = pi;
+        app.split = None;
+        assert!(app.start_tab_rename(), "pin main renames");
+        app.space_rename.as_mut().unwrap().text = "main".into();
+        assert!(commit_rename(&mut app, &mut snap, &cfg)
+            .unwrap()
+            .contains("tab renamed: main"));
+        assert!(app.close_tab(&snap), "pin main removable");
+        assert!(app.tabs.iter().any(|t| is_main_anchor(t)));
+    }
 
     /// Interleaved spaces (refs #629): alpha tree
     /// a1..a4, beta panes between them in global order,
