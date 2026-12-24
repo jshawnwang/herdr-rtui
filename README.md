@@ -196,7 +196,7 @@ in sync when a feature ships or changes (refs #595).
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format; font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches (`"icons": "ascii"`, `"motion": false`) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab (#497/#553/#556/#630) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout (#497/#553/#556/#630/#639) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
@@ -1215,7 +1215,16 @@ flagged tab removes it, panes keep running, and lands
 on main. A single pane pins the selected pane into its
 own tab, as before. Flagged layouts persist in
 `layout_tabs` (`flagged: true`) across restart;
-`Alt+<number>` returns.
+`Alt+<number>` returns. Clicking the active tab, or pressing
+its `Alt+<number>`, restores its layout when selection sits
+outside the tree (refs #639): selection returns to the tab's
+remembered in-tree pane (first live tree pane if that is gone),
+focus lands in COMMAND, status reads `tab 2 name·3p — layout
+restored`; selection already inside the tree is a no-op, and
+main follows selection unchanged. Saving/loading a flagged or
+ordinary layout tab likewise keeps its selection in-tree
+(remembered focus, else first live leaf; a stranded persisted
+selection is repaired on load), main exempt.
 Selecting another pane moves the highlight to that pane's
 tab, even from an unavailable pin. `Alt+Shift+1..9`
 switches machine (sidebar order; some terminals/WMs eat
