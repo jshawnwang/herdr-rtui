@@ -9,6 +9,9 @@ on:
     paths:
       - "docs/**"
       - "assets/**"
+      - "crates/**"
+      - "scripts/build-principles.py"
+      - "scripts/check-module-principles.py"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
   # Redeploy after each dev build so the unkernel try page
@@ -40,6 +43,28 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: pages-rustdoc
+
+      # Rustdoc book (refs #672): principle docstring headers
+      # generated into _site/rustdoc, warning-free gate, built
+      # from this exact commit. Internal architecture, not a
+      # public API (banner in the crate front page).
+      - name: Build rustdoc book
+        run: |
+          python3 scripts/check-module-principles.py
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items
+          mkdir -p _site/rustdoc
+          cp -r target/doc/. _site/rustdoc/
+          echo "built from ${GITHUB_SHA}" > _site/rustdoc/built-from.txt
+          printf '%s\n' '<!DOCTYPE html><meta charset="utf-8"><title>herdr-rtui rustdoc</title><meta http-equiv="refresh" content="0; url=herdr_rtui/index.html"><a href="herdr_rtui/index.html">herdr-rtui rustdoc</a>' > _site/rustdoc/index.html
+          ls _site/rustdoc/herdr_rtui/index.html _site/rustdoc/built-from.txt
 
       - name: Assemble site
         run: |
