@@ -165,7 +165,7 @@ herdr-rtui --skill                  # agent-readable skill text</code></pre>
     <p><strong>大多數人：最新穩定版。</strong>想要最新修正或測試變更：dev 版。</p>
     <div class="card">
       <h3>最新穩定版 · v0.2.13</h3>
-      <p>GitHub Latest + npm <code>latest</code>，Linux gnu/musl、aarch64 musl、macOS Intel、Android/Termux + Android APK 側載（Ghostty 終端機，testing）— <strong>v0.2.13 無 Windows 與 macOS arm64 版</strong>（同一個 fixture 測試讓兩個平台失敗；修正已在 release 後 merge，封存檔下一版回歸；這兩個平台此版 npm install 會失敗），release 附 <code>SHA256SUMS.txt</code>。Linux/macOS 封存檔與 npm 附帶 herdr-core (hc)，直接執行。舊 glibc Linux 請強制 musl 版：<code>HERDR_RTUI_TARGET=x86_64-unknown-linux-musl</code>。</p>
+      <p>GitHub Latest + npm <code>latest</code>，Linux gnu/musl、aarch64 musl、macOS arm64+Intel、Windows x64 zip+tar.gz、Android/Termux + Android APK 側載（Ghostty 終端機，testing）— <strong>v0.2.13 無 Windows 與 macOS arm64 版</strong>（同一個 fixture 測試讓兩個平台失敗；修正已在 release 後 merge，封存檔下一版回歸；這兩個平台此版 npm install 會失敗），release 附 <code>SHA256SUMS.txt</code>。Linux/macOS 封存檔與 npm 附帶 herdr-core (hc)，直接執行。舊 glibc Linux 請強制 musl 版：<code>HERDR_RTUI_TARGET=x86_64-unknown-linux-musl</code>。</p>
       <pre><button class="copy" type="button" data-copied="已複製" data-failed="複製失敗">複製</button><code>npm install -g herdr-rtui
 herdr-rtui --version</code></pre>
       <p><a href="https://github.com/jshawnwang/herdr-rtui/releases/latest">Latest release + 校驗碼</a></p>
