@@ -239,13 +239,16 @@ terminal。Universal mods（refs #673）：snapshot
 `dir-triggered`、`panel`）、`commands`（可開時
 `["open","panel"]`）；`{"type":"mod","action":"open","mod":"<name>"}`
 在新的 hc pane 裡跑 rtui `--mod` 開它。Declarative panel
-（slice B1）：`{"action":"panel"}` 回傳 mod 自己的 render
+（slice B1+B2）：`{"action":"panel"}` 回傳 mod 自己的 render
 tree——就是 TUI dock 畫成 cells 的同一個 tree——以
-text/button rows 形式由一個所有 frontend 共用的 backend
-instance 提供，`{"action":"panel-action","button":"<button>"}`
-點擊它（`panel.changed` 廣播）。Input/image/group rows 在
-slice B2 前誠實標 `unsupported`。未知 mod/command/button 回
-error。VS Code extension 以 Mods view + panel webview 呈現；
+text/button/input/image/group rows 形式由一個所有 frontend
+共用的 backend instance 提供，
+`{"action":"panel-action","button":"<button>"}` 點擊它、
+`{"action":"panel-input","input":"<id>","value":"…"}` 送出欄位
+（`panel.changed` 廣播）。Image 以有上限的 data URI 傳送
+（svg 已消毒、raster 以 magic bytes 判型；過大/未知格式與
+canvas/pty 誠實標 `unsupported`）。未知
+mod/command/button/input 回 error。VS Code extension 以 Mods view + panel webview 呈現；
 client 裡沒有 mod 邏輯。試 `mods/example-panel`。回覆是 `{"type":"ok","verb":...}` 或指名的
 `{"type":"error",...}`；未知欄位會被忽略，未知 verb 回
 error，malformed JSON 回 error 但不關連線。完整參考：user

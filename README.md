@@ -263,14 +263,16 @@ panel instance runs it — then its live `setBadge` shows),
 `state` (source, `pinned`, `pinned-active`, `dir-triggered`,
 `panel`), and `commands` (`["open","panel"]` when openable);
 `{"type":"mod","action":"open","mod":"<name>"}` opens it in a
-new hc pane running rtui `--mod`. Declarative panel (slice
-B1): `{"action":"panel"}` returns the mod's own render tree —
-the same tree the TUI dock paints as cells — as text/button
-rows from one backend instance shared by every frontend, and
-`{"action":"panel-action","button":"<button>"}` clicks it
-(`panel.changed` broadcasts). Input/image/group rows are
-honest `unsupported` until slice B2. Unknown
-mod/command/button errors. The VS Code extension renders a
+new hc pane running rtui `--mod`. Declarative panel (slices
+B1+B2): `{"action":"panel"}` returns the mod's own render tree —
+the same tree the TUI dock paints as cells — as text/button/
+input/image/group rows from one backend instance shared by
+every frontend; `{"action":"panel-action","button":"<button>"}`
+clicks it and `{"action":"panel-input","input":"<id>",
+"value":"…"}` submits a field (`panel.changed` broadcasts).
+Images travel as capped data URIs (svg sanitized, raster
+magic-sniffed; oversize/unknown stays honest `unsupported`,
+canvas/pty likewise). Unknown mod/command/button/input errors. The VS Code extension renders a
 Mods view + panel webview; no mod logic lives in the client.
 Try `mods/example-panel`.
 Replies are `{"type":"ok","verb":...}` or a named
