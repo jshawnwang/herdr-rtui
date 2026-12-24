@@ -2335,6 +2335,66 @@ impl Default for Config {
     }
 }
 
+
+/// One `/config` Settings row (refs #636).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfigRow {
+    pub key: String,
+    /// Effective value as shown / typed.
+    pub value: String,
+    /// `settings` | `default` | `CLI`.
+    pub source: String,
+    pub hint: String,
+    /// Allowed values for Left/Right cycling; empty =
+    /// read-only complex key.
+    pub values: Vec<String>,
+    pub editable: bool,
+    /// Saves now, applies on restart (labelled, never
+    /// faked as live).
+    pub restart: bool,
+}
+
+/// Closest `/config` keys for an unknown-key hint:
+/// prefix/substring hits first, then small edit distance.
+pub fn closest_config_keys(rows: &[ConfigRow], key: &str) -> Vec<String> {
+    let key_l = key.to_lowercase();
+    let mut scored: Vec<(usize, String)> = rows
+        .iter()
+        .map(|r| {
+            let k = r.key.to_lowercase();
+            let score = if k.starts_with(&key_l) || key_l.starts_with(&k) {
+                0
+            } else if k.contains(&key_l) || key_l.contains(&k) {
+                1
+            } else {
+                2 + edit_distance(&k, &key_l)
+            };
+            (score, r.key.clone())
+        })
+        .filter(|(score, _)| *score <= 5)
+        .collect();
+    scored.sort();
+    scored.into_iter().take(3).map(|(_, k)| k).collect()
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i];
+        for j in 1..=b.len() {
+            cur.push(
+                (prev[j] + 1)
+                    .min(cur[j - 1] + 1)
+                    .min(prev[j - 1] + usize::from(a[i - 1] != b[j - 1])),
+            );
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
 /// CLI overrides that beat every config layer.
 #[derive(Debug, Default, Clone)]
 pub struct Overrides {
@@ -5931,6 +5991,240 @@ impl Config {
         Ok(path)
     }
 
+
+    /// Persist one `/config` scalar (refs #636) through
+    /// the same write-back as resize/pins: unknown keys
+    /// preserved, missing file created, invalid/non-object
+    /// file is an error and is never clobbered.
+    pub fn persist_setting(&self, key: &str, value: Value) -> Result<PathBuf, String> {
+        self.persist_settings(&[(key, value)])
+    }
+
+    /// keys.json path for the `/config` Keys page title
+    /// (refs #636 K1 read-only). Empty rtui home = no path
+    /// (never cwd-relative, #120).
+    pub fn keys_path(&self) -> Option<PathBuf> {
+        (!self.rtui_home.as_os_str().is_empty())
+            .then(|| self.rtui_home.join("keys.json"))
+    }
+
+    /// Why `/config` cannot save, if it cannot: `--no-config`
+    /// (no persist path) or an existing settings file that
+    /// is not a JSON object (shown, never clobbered).
+    pub fn config_read_only_reason(&self) -> Option<String> {
+        let Some(path) = &self.persist_path else {
+            return Some(if self.report.sources.iter().any(|s| s == "(--no-config)") {
+                "read-only · --no-config".into()
+            } else {
+                "read-only · no config file".into()
+            });
+        };
+        match std::fs::read_to_string(path) {
+            Ok(text) => match serde_json::from_str::<Value>(&text) {
+                Ok(Value::Object(_)) => None,
+                _ => Some(format!(
+                    "read-only · {} is not a JSON object · not changed",
+                    path.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string())
+                )),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => Some(format!("read-only · {}: {e}", path.display())),
+        }
+    }
+
+    /// Theme names `/config theme` can set: presets plus
+    /// `themes/<name>.json` in the rtui home, sorted.
+    pub fn theme_names(&self) -> Vec<String> {
+        let mut names: Vec<String> =
+            ["graphite", "ink", "moss", "paper"].iter().map(|s| s.to_string()).collect();
+        if !self.rtui_home.as_os_str().is_empty() {
+            if let Ok(entries) = std::fs::read_dir(self.rtui_home.join("themes")) {
+                let mut custom: Vec<String> = entries
+                    .flatten()
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        name.strip_suffix(".json").map(str::to_string)
+                    })
+                    .filter(|n| valid_mod_name(n) && !names.contains(n))
+                    .collect();
+                custom.sort();
+                names.extend(custom);
+            }
+        }
+        names
+    }
+
+    /// Source of one effective setting for `/config`:
+    /// `CLI` when a flag won, `settings` when the settings
+    /// file (or a settings layer) set it, else `default`.
+    fn config_source(&self, key: &str) -> &'static str {
+        let cli = self.report.applied.iter().any(|a| {
+            a.starts_with(&format!("{key}=")) && a.ends_with("(cli)")
+        });
+        if cli {
+            return "CLI";
+        }
+        let in_file = self.persist_path.as_ref().is_some_and(|path| {
+            std::fs::read_to_string(path)
+                .ok()
+                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+                .and_then(|v| v.as_object().map(|m| m.contains_key(key)))
+                .unwrap_or(false)
+        });
+        if in_file
+            || self.report.applied.iter().any(|a| {
+                a == key
+                    || (a.starts_with(&format!("{key}="))
+                        && a.ends_with("(settings)"))
+            })
+        {
+            "settings"
+        } else {
+            "default"
+        }
+    }
+
+    /// `/config` Settings rows (refs #636): safe scalars
+    /// editable live through reload, restart-only keys
+    /// labelled, complex keys read-only. Effective value
+    /// + source on every row.
+    pub fn config_rows(&self) -> Vec<ConfigRow> {
+        let boolv = |b: bool| if b { "true" } else { "false" }.to_string();
+        let bools = || vec!["true".to_string(), "false".to_string()];
+        let mut rows: Vec<ConfigRow> = Vec::new();
+        let mut push = |key: &str,
+                        value: String,
+                        values: Vec<String>,
+                        hint: &str,
+                        restart: bool| {
+            let source = self.config_source(key).to_string();
+            let hint = if source == "CLI" {
+                format!("{hint} · CLI wins this run")
+            } else {
+                hint.to_string()
+            };
+            rows.push(ConfigRow {
+                key: key.to_string(),
+                value,
+                source,
+                hint,
+                values,
+                editable: true,
+                restart,
+            });
+        };
+        push("theme", self.palette.name.clone(), self.theme_names(), "preset or themes/<name>.json", false);
+        push(
+            "appearance",
+            self.base_appearance.clone().unwrap_or_else(|| "dark".into()),
+            vec!["dark".into(), "light".into(), "system".into()],
+            "dark/light theme pair half",
+            false,
+        );
+        push("icons", self.icons.name().into(), vec!["unicode".into(), "ascii".into()], "status symbols", false);
+        push("motion", boolv(self.motion), bools(), "spinner/pulse motion", false);
+        push("which_key", boolv(self.which_key), bools(), "prefix pause menu", false);
+        push("stack_default", boolv(self.stack_default), bools(), "new tabs stacked", false);
+        push("space_fold", self.space_fold.name().into(), vec!["manual".into(), "accordion".into()], "sidebar folding", false);
+        push("click_bar", self.click_bar.name().into(), vec!["full".into(), "compact".into(), "off".into()], "clickable chrome", false);
+        push(
+            "border_style",
+            self.border_style.name().into(),
+            vec!["rounded".into(), "plain".into(), "heavy".into(), "double".into(), "none".into()],
+            "pane borders",
+            false,
+        );
+        push("padding", self.padding.to_string(), vec!["0".into(), "1".into(), "2".into()], "pane padding cells", false);
+        push(
+            "sidebar_width",
+            self.sidebar_width.to_string(),
+            (16..=60).map(|w| w.to_string()).collect(),
+            "sidebar cells 16-60",
+            false,
+        );
+        push("show_sidebar", boolv(self.sidebar_visible), bools(), "left sidebar", false);
+        push("show_tab_bar", boolv(self.show_tab_bar), bools(), "top tab bar", false);
+        push("show_status_bar", boolv(self.show_status_bar), bools(), "bottom status bar", false);
+        push(
+            "start_mode",
+            match self.start_mode {
+                StartMode::Command => "command",
+                StartMode::Type => "type",
+            }
+            .into(),
+            vec!["command".into(), "type".into()],
+            "restart to apply",
+            true,
+        );
+        push("debug_overlay", boolv(self.debug_overlay), bools(), "DBG overlay on", false);
+        push("project_mods", boolv(self.project_mods), bools(), ".herdr-mods/ discovery", false);
+        // Complex keys: shown, never faked as editable.
+        let complex: Vec<(&str, String)> = vec![
+            ("colors", format!("{} override(s)", self.base_colors.len())),
+            ("pinned_mods", format!("{} pinned", self.pinned_mods.len())),
+            ("dir_mods", format!("{} dir badge(s)", self.dir_mods.len())),
+            ("space_colors", format!("{} override(s)", self.space_colors.len())),
+            ("agent_colors", format!("{} override(s)", self.agent_colors.len())),
+            (
+                "hotkeys",
+                if self.hotkeys_enabled { "on".into() } else { "off".into() },
+            ),
+            ("knownAgents", format!("{} extra", self.known_agents.len())),
+            ("prefix", self.prefix.describe()),
+        ];
+        for (key, value) in complex {
+            rows.push(ConfigRow {
+                key: key.to_string(),
+                value,
+                source: self.config_source(key).to_string(),
+                hint: "edit settings.json".into(),
+                values: Vec::new(),
+                editable: false,
+                restart: false,
+            });
+        }
+        rows
+    }
+
+    /// Validate one `/config <key> <value>` (refs #636):
+    /// Ok(JSON value to persist) or an error naming the
+    /// allowed values / closest keys. Saves nothing itself.
+    pub fn validate_config_value(&self, key: &str, value: &str) -> Result<Value, String> {
+        let rows = self.config_rows();
+        let Some(row) = rows.iter().find(|r| r.key == key) else {
+            let close = closest_config_keys(&rows, key);
+            return Err(if close.is_empty() {
+                format!("unknown key {key} · /config lists keys")
+            } else {
+                format!("unknown key {key} · closest: {}", close.join(" "))
+            });
+        };
+        if !row.editable {
+            return Err(format!("{key} · edit settings.json (read-only here)"));
+        }
+        let value = value.trim();
+        if !row.values.iter().any(|v| v == value) {
+            // sidebar_width: name the range, not 45 values.
+            let allowed = if key == "sidebar_width" {
+                "16-60".to_string()
+            } else {
+                row.values.join("|")
+            };
+            return Err(format!("{key}={value} invalid · allowed: {allowed}"));
+        }
+        Ok(match key {
+            "padding" | "sidebar_width" => {
+                Value::from(value.parse::<u64>().unwrap_or(0))
+            }
+            "motion" | "which_key" | "stack_default" | "show_sidebar"
+            | "show_tab_bar" | "show_status_bar" | "debug_overlay"
+            | "project_mods" => Value::from(value == "true"),
+            _ => Value::from(value),
+        })
+    }
+
     /// Effective key table for `--check` (#163 PR2): grouped
     /// by Prefix core / user scopes / mod / Locked, each row
     /// naming its source (user/core/mod) and shadowed,
@@ -8706,6 +9000,106 @@ mod tests {
         assert_eq!(cfg.core.as_deref(), Some("~/bin/herdr-core"));
         assert_eq!(cfg.core_source.as_deref(), Some("settings.json"));
         assert!(!cfg.report.unknown.contains(&"core".to_string()));
+    }
+
+    #[test]
+    fn config_rows_636() {
+        // Rows: editable scalars with effective value +
+        // source, restart labelled, complex read-only.
+        let rtui = tmp("config636");
+        write(
+            &rtui.join("settings.json"),
+            r##"{"theme":"paper","icons":"ascii","motion":false,"unknown_keep":123,"colors":{"accent":"#112233"}}"##,
+        );
+        let cfg = Config::load(&Overrides {
+            app_home: Some(rtui.join("app")),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        });
+        let rows = cfg.config_rows();
+        let row = |k: &str| rows.iter().find(|r| r.key == k).unwrap().clone();
+        assert_eq!(row("theme").value, "paper");
+        assert_eq!(row("theme").source, "settings");
+        assert!(row("theme").editable);
+        assert_eq!(row("icons").value, "ascii");
+        assert_eq!(row("motion").value, "false");
+        assert_eq!(row("which_key").source, "default");
+        assert!(row("start_mode").restart);
+        assert!(!row("colors").editable);
+        assert_eq!(row("colors").hint, "edit settings.json");
+        assert!(!row("knownAgents").editable);
+        // CLI source wins and is named.
+        let cfg_cli = Config::load(&Overrides {
+            app_home: Some(rtui.join("app")),
+            rtui_home: Some(rtui.clone()),
+            theme: Some("ink".into()),
+            ..Default::default()
+        });
+        let rows = cfg_cli.config_rows();
+        let theme = rows.iter().find(|r| r.key == "theme").unwrap();
+        assert_eq!(theme.value, "ink");
+        assert_eq!(theme.source, "CLI");
+        assert!(theme.hint.contains("CLI wins"), "{}", theme.hint);
+        // Validate: ok / invalid lists allowed / unknown
+        // names closest / complex read-only.
+        assert_eq!(
+            cfg.validate_config_value("theme", "paper").unwrap(),
+            Value::from("paper")
+        );
+        assert_eq!(
+            cfg.validate_config_value("motion", "true").unwrap(),
+            Value::from(true)
+        );
+        assert_eq!(
+            cfg.validate_config_value("sidebar_width", "24").unwrap(),
+            Value::from(24)
+        );
+        let err = cfg.validate_config_value("theme", "bogus").unwrap_err();
+        assert!(err.contains("allowed:"), "{err}");
+        assert!(err.contains("paper"), "{err}");
+        let err = cfg.validate_config_value("them", "paper").unwrap_err();
+        assert!(err.contains("closest: theme"), "{err}");
+        let err = cfg.validate_config_value("colors", "x").unwrap_err();
+        assert!(err.contains("edit settings.json"), "{err}");
+        let err = cfg
+            .validate_config_value("sidebar_width", "99")
+            .unwrap_err();
+        assert!(err.contains("16-60"), "{err}");
+        // Persist preserves unknown keys.
+        cfg.persist_setting("icons", Value::from("unicode")).unwrap();
+        let text = fs::read_to_string(rtui.join("settings.json")).unwrap();
+        assert!(text.contains("unknown_keep"), "{text}");
+        assert!(text.contains("\"icons\": \"unicode\""), "{text}");
+        // Invalid existing file: read-only reason, never
+        // clobbered.
+        write(&rtui.join("settings.json"), "not json {");
+        let cfg_bad = Config::load(&Overrides {
+            app_home: Some(rtui.join("app")),
+            rtui_home: Some(rtui.clone()),
+            ..Default::default()
+        });
+        assert!(cfg_bad
+            .config_read_only_reason()
+            .unwrap()
+            .contains("not a JSON object"));
+        assert!(cfg_bad
+            .persist_setting("theme", Value::from("ink"))
+            .is_err());
+        assert_eq!(
+            fs::read_to_string(rtui.join("settings.json")).unwrap(),
+            "not json {"
+        );
+        // --no-config read-only.
+        let cfg_nc = Config::load(&Overrides {
+            no_config: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            cfg_nc.config_read_only_reason().as_deref(),
+            Some("read-only · --no-config")
+        );
+        // Keys path.
+        assert_eq!(cfg.keys_path(), Some(rtui.join("keys.json")));
     }
 
 }

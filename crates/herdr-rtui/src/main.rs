@@ -333,9 +333,15 @@ rename returns to the previous mode. In COMMAND, ?
 asks an agent (@ picks files/agents/spaces/panes/
 machines, Up/Down/Tab/Enter chips, Esc cancels; : is
 free) and / opens the agent-action commands picker
-(Agent handover first, rtui split/name/help; Up/Down
+(Agent handover first, rtui split/name/help/config; Up/Down
 wrap, Tab completes, Enter/click runs, Esc cancels).
-Help: /help, prefix+?, menu. No underline on ?// lines.
+Help: /help, prefix+?, menu. /config opens the
+Settings|Keys hub (Tab pages, type filters, Left/Right
+changes a scalar live + saves settings.json, Keys page
+read-only effective bindings; /config <key> <value> sets
+directly, /config <key> opens at that row; complex keys
+edit settings.json, --no-config read-only). No underline
+on ?// lines.
 mode_type /
 mode_command are bindable in keys.json. Ctrl+g locked
 toggle, prefix+q quits, prefix+Shift+d DBG overlay;
@@ -2442,6 +2448,7 @@ const ASK_VERBS: &[(&str, AskChipKind, &str)] = &[
     ("split", AskChipKind::VerbRtui, "split pane beside (lands TYPE)"),
     ("name", AskChipKind::VerbRtui, "name focused thing"),
     ("help", AskChipKind::VerbRtui, "keyboard help (/help, prefix+?, menu)"),
+    ("config", AskChipKind::VerbRtui, "settings + keys panel (/config key value)"),
 ];
 
 /// `/` picker entries: fuzzy over verbs, Agent group
@@ -3580,6 +3587,12 @@ struct App {
     /// far it is scrolled. None = closed.
     help: Option<Vec<String>>,
     help_scroll: u16,
+    /// `/config` hub panel (refs #636), None = closed.
+    config_panel: Option<ConfigPanel>,
+    /// Toast for the queued ReloadConfig after a
+    /// `/config` save (refs #636).
+    config_toast: Option<String>,
+    config_apply_key: Option<String>,
     /// Mod picker overlay (#175): Some while open (modal,
     /// like help). None = closed.
     picker: Option<ModPicker>,
@@ -3850,6 +3863,9 @@ impl Default for App {
             input_cursor: 0,
             help: None,
             help_scroll: 0,
+            config_panel: None,
+            config_toast: None,
+            config_apply_key: None,
             picker: None,
             menu: None,
             pin_fallback_address: None,
@@ -17021,6 +17037,7 @@ fn hover_tooltip_target(
     if modal_open
         || app.menu.is_some()
         || app.help.is_some()
+        || app.config_panel.is_some()
         || app.picker.is_some()
         || app.debug.open
         || app.pressed_chrome.is_some()
@@ -18008,20 +18025,387 @@ fn run_command_verb(
                 None,
             )
         }
+        "config" => {
+            // `/config` hub (refs #636, D+K1): no args =
+            // panel, one arg = panel at that row, two =
+            // direct set (save + live reload). Unknown /
+            // invalid saves nothing and hints.
+            let args: Vec<&str> = line.text.trim().split_whitespace().skip(1).collect();
+            match args.as_slice() {
+                [] => {
+                    app.config_panel = Some(ConfigPanel::new(
+                        cfg,
+                        mod_bindings,
+                        line,
+                        String::new(),
+                    ));
+                    (Some("/config \u{b7} Settings | Keys \u{b7} Tab page \u{b7} Esc close".into()), None, None)
+                }
+                [key] => {
+                    let rows = cfg.config_rows();
+                    if rows.iter().any(|r| r.key == *key) {
+                        app.config_panel = Some(ConfigPanel::new(
+                            cfg,
+                            mod_bindings,
+                            line,
+                            (*key).to_string(),
+                        ));
+                        (Some(format!("/config {key}")), None, None)
+                    } else {
+                        let close = config::closest_config_keys(&rows, key);
+                        (
+                            None,
+                            Some(if close.is_empty() {
+                                format!("unknown key {key} \u{b7} /config lists keys")
+                            } else {
+                                format!("unknown key {key} \u{b7} closest: {}", close.join(" "))
+                            }),
+                            None,
+                        )
+                    }
+                }
+                [key, value] => match config_apply_change(app, cfg, key, value) {
+                    Ok(toast) => (
+                        Some(toast),
+                        None,
+                        Some(config::Action::ReloadConfig),
+                    ),
+                    Err(e) => (None, Some(e), None),
+                },
+                _ => (
+                    None,
+                    Some("usage: /config [key [value]]".into()),
+                    None,
+                ),
+            }
+        }
         "" => (
             None,
-            Some("commands: handover helper split name help".into()),
+            Some("commands: handover helper split name help config".into()),
             None,
         ),
         other => (
             None,
             Some(format!(
-                "unknown verb /{other} \u{b7} handover helper split name help"
+                "unknown verb /{other} \u{b7} handover helper split name help config"
             )),
             None,
         ),
     }
 }
+
+
+/// `/config` hub panel (refs #636, K1): Settings page
+/// editable live, Keys page read-only effective table.
+/// Modal like help: typing filters, never leaks to pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfigPage {
+    Settings,
+    Keys,
+}
+
+#[derive(Debug, Clone)]
+struct ConfigPanel {
+    page: ConfigPage,
+    filter: String,
+    sel: usize,
+    note: Option<String>,
+    return_focus: FocusPane,
+    return_selected: usize,
+    return_mode: InputMode,
+    /// Effective key table lines at open (same data as
+    /// `--check`), headers included.
+    keys_lines: Vec<String>,
+}
+
+impl ConfigPanel {
+    fn new(
+        cfg: &config::Config,
+        mod_bindings: &std::collections::BTreeMap<config::Chord, config::Action>,
+        line: &AskLine,
+        filter: String,
+    ) -> Self {
+        let keys_lines = cfg
+            .effective_key_table(mod_bindings, &[])
+            .lines()
+            .map(|l| l.trim_end().to_string())
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        let mut panel = ConfigPanel {
+            page: ConfigPage::Settings,
+            filter,
+            sel: 0,
+            note: cfg.config_read_only_reason(),
+            return_focus: line.return_focus,
+            return_selected: line.return_selected,
+            return_mode: line.return_mode,
+            keys_lines,
+        };
+        // `/config <key>` lands on that exact row.
+        if !panel.filter.is_empty() {
+            let rows = panel.filtered_settings(cfg);
+            if let Some(i) = rows.iter().position(|r| r.key == panel.filter) {
+                panel.sel = i;
+            }
+        }
+        panel
+    }
+
+    fn filtered_settings(&self, cfg: &config::Config) -> Vec<config::ConfigRow> {
+        let f = self.filter.to_lowercase();
+        cfg.config_rows()
+            .into_iter()
+            .filter(|r| {
+                f.is_empty()
+                    || r.key.to_lowercase().contains(&f)
+                    || r.value.to_lowercase().contains(&f)
+            })
+            .collect()
+    }
+
+    fn filtered_keys(&self) -> Vec<String> {
+        let f = self.filter.to_lowercase();
+        self.keys_lines
+            .iter()
+            .filter(|l| f.is_empty() || l.to_lowercase().contains(&f))
+            .cloned()
+            .collect()
+    }
+
+    fn row_count(&self, cfg: &config::Config) -> usize {
+        match self.page {
+            ConfigPage::Settings => self.filtered_settings(cfg).len(),
+            ConfigPage::Keys => self.filtered_keys().len(),
+        }
+    }
+
+    fn clamp_sel(&mut self, cfg: &config::Config) {
+        let n = self.row_count(cfg);
+        self.sel = if n == 0 { 0 } else { self.sel.min(n - 1) };
+    }
+
+    fn move_sel(&mut self, cfg: &config::Config, delta: i32) {
+        let n = self.row_count(cfg);
+        if n == 0 {
+            self.sel = 0;
+            return;
+        }
+        let cur = self.sel.min(n - 1) as i32;
+        self.sel = (cur + delta).rem_euclid(n as i32) as usize;
+    }
+}
+
+/// Next/previous allowed value for a row (wrap).
+fn config_cycle_value(row: &config::ConfigRow, dir: i32) -> Option<String> {
+    if !row.editable || row.values.is_empty() {
+        return None;
+    }
+    let idx = row.values.iter().position(|v| v == &row.value);
+    let next = match idx {
+        Some(i) => (i as i32 + dir).rem_euclid(row.values.len() as i32) as usize,
+        None if dir >= 0 => 0,
+        None => row.values.len() - 1,
+    };
+    Some(row.values[next].clone())
+}
+
+fn config_panel_rect(frame: ratatui::layout::Rect) -> ratatui::layout::Rect {
+    let width = 84.min(frame.width.saturating_sub(4)).max(20.min(frame.width));
+    let height = 22.min(frame.height.saturating_sub(2)).max(6.min(frame.height));
+    ratatui::layout::Rect {
+        x: frame.x + frame.width.saturating_sub(width) / 2,
+        y: frame.y + frame.height.saturating_sub(height) / 2,
+        width,
+        height,
+    }
+}
+
+/// Visible row window: (start, count) keeping sel visible.
+fn config_panel_window(sel: usize, total: usize, inner_h: usize) -> (usize, usize) {
+    // Inner: filter line + footer line + rows.
+    let rows_h = inner_h.saturating_sub(2).max(1);
+    if total <= rows_h {
+        return (0, total);
+    }
+    let start = sel.saturating_sub(rows_h - 1).min(total - rows_h);
+    (start, rows_h)
+}
+
+fn draw_config_panel(f: &mut Frame, cfg: &config::Config, app: &App) {
+    let Some(panel) = &app.config_panel else { return };
+    let area = f.area();
+    if area.width < 20 || area.height < 6 {
+        return;
+    }
+    let rect = config_panel_rect(area);
+    let inner_w = rect.width.saturating_sub(2) as usize;
+    let inner_h = rect.height.saturating_sub(2) as usize;
+    let accent = color(&cfg.palette.accent);
+    let dim = Style::default().fg(color(&cfg.palette.dim));
+    let normal = Style::default().fg(color(&cfg.palette.foreground));
+    let sel_style = Style::default()
+        .fg(accent)
+        .bg(color(&cfg.palette.selection))
+        .add_modifier(Modifier::BOLD);
+    let (page_label, path) = match panel.page {
+        ConfigPage::Settings => (
+            "Settings | Keys",
+            cfg.persist_path
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "settings.json".into()),
+        ),
+        ConfigPage::Keys => (
+            "Settings | Keys",
+            cfg.keys_path()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "keys.json".into()),
+        ),
+    };
+    let _ = page_label;
+    let title = format!(
+        " /config \u{b7} {} \u{b7} {} \u{b7} Esc close ",
+        match panel.page {
+            ConfigPage::Settings => "[Settings] Keys",
+            ConfigPage::Keys => "Settings [Keys]",
+        },
+        ellipsize_middle(&path, inner_w.saturating_sub(38).max(10), cfg.icons == config::IconSet::Ascii)
+    );
+    let mut lines: Vec<Line> = Vec::new();
+    let filter_text = if panel.filter.is_empty() {
+        " filter: type to filter".to_string()
+    } else {
+        format!(" filter: {}\u{2588}", panel.filter)
+    };
+    lines.push(Line::from(Span::styled(
+        ellipsize(&filter_text, inner_w),
+        dim,
+    )));
+    match panel.page {
+        ConfigPage::Settings => {
+            let rows = panel.filtered_settings(cfg);
+            let (start, count) = config_panel_window(panel.sel, rows.len(), inner_h);
+            for (i, row) in rows.iter().enumerate().skip(start).take(count) {
+                let marker = if i == panel.sel { ">" } else { " " };
+                let edit = if row.editable { "\u{2190}/\u{2192}" } else { "  " };
+                let text = format!(
+                    " {marker} {:<18} {:<12} {:<8} {edit} {}",
+                    row.key, row.value, row.source, row.hint
+                );
+                lines.push(Line::from(Span::styled(
+                    ellipsize(&text, inner_w),
+                    if i == panel.sel { sel_style } else { normal },
+                )));
+            }
+            if rows.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    "  no key matches filter",
+                    dim,
+                )));
+            }
+        }
+        ConfigPage::Keys => {
+            let rows = panel.filtered_keys();
+            let (start, count) = config_panel_window(panel.sel, rows.len(), inner_h);
+            for (i, row) in rows.iter().enumerate().skip(start).take(count) {
+                let marker = if i == panel.sel { ">" } else { " " };
+                let header = row.trim_start().starts_with('[')
+                    || row.starts_with("keys effective");
+                let style = if i == panel.sel {
+                    sel_style
+                } else if header {
+                    dim.add_modifier(Modifier::BOLD)
+                } else {
+                    normal
+                };
+                lines.push(Line::from(Span::styled(
+                    ellipsize(&format!(" {marker} {}", row.trim()), inner_w),
+                    style,
+                )));
+            }
+            if rows.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    "  no binding matches filter",
+                    dim,
+                )));
+            }
+        }
+    }
+    // Footer: note/error wins, else page hints.
+    let footer = match &panel.note {
+        Some(note) => format!(" {note}"),
+        None => match panel.page {
+            ConfigPage::Settings => {
+                " Tab Keys \u{b7} \u{2191}/\u{2193} move \u{b7} \u{2190}/\u{2192}/Enter change \u{b7} Esc/q close".into()
+            }
+            ConfigPage::Keys => {
+                " Tab Settings \u{b7} read-only \u{b7} edit keys.json \u{b7} Esc/q close".into()
+            }
+        },
+    };
+    while lines.len() + 1 < inner_h {
+        lines.push(Line::from(""));
+    }
+    lines.push(Line::from(Span::styled(ellipsize(&footer, inner_w), dim)));
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(accent))
+        .title(ellipsize(&title, inner_w))
+        .style(
+            Style::default()
+                .fg(color(&cfg.palette.foreground))
+                .bg(color(&cfg.palette.chrome)),
+        );
+    f.render_widget(Clear, rect);
+    f.render_widget(Paragraph::new(lines).block(block), rect);
+}
+
+/// Close the panel, restoring previous focus/mode.
+fn config_panel_close(app: &mut App, snap: &hc::Snapshot) {
+    let Some(panel) = app.config_panel.take() else { return };
+    if !snap.terminals.is_empty() {
+        app.selected = panel.return_selected.min(snap.terminals.len() - 1);
+    }
+    app.focus_pane = panel.return_focus;
+    if panel.return_mode == InputMode::Type && app.enter_type(snap) {
+    } else {
+        app.enter_command(snap);
+        if panel.return_focus != FocusPane::Pane {
+            app.focus_pane = panel.return_focus;
+        }
+    }
+}
+
+/// Persist one `/config` change + queue the live reload
+/// (refs #636). Returns the toast/note text. The reload
+/// itself runs through Action::ReloadConfig so its
+/// reconciliations are exactly prefix+Shift+r's.
+fn config_apply_change(
+    app: &mut App,
+    cfg: &config::Config,
+    key: &str,
+    value: &str,
+) -> Result<String, String> {
+    if let Some(reason) = cfg.config_read_only_reason() {
+        return Err(reason);
+    }
+    let json = cfg.validate_config_value(key, value)?;
+    cfg.persist_setting(key, json)?;
+    let row = cfg.config_rows().into_iter().find(|r| r.key == key);
+    let cli = row.as_ref().is_some_and(|r| r.source == "CLI");
+    let restart = row.as_ref().is_some_and(|r| r.restart);
+    let toast = if cli {
+        format!("{key}={value} \u{b7} saved \u{b7} CLI wins this run")
+    } else if restart {
+        format!("{key}={value} \u{b7} saved \u{b7} restart to apply")
+    } else {
+        format!("{key}={value} \u{b7} saved")
+    };
+    app.config_toast = Some(toast.clone());
+    app.config_apply_key = Some(key.to_string());
+    Ok(toast)
+}
+
 
 
 /// Name picker overlay (refs #497): space / pane / tab
@@ -18637,7 +19021,7 @@ fn help_sections(
     // Teach the agent marker in the active icon set
     // (refs #551): `◆` unicode, `@` ascii.
     let ask_what = format!(
-        "?ask agent (@ pick; {} = agent pane, colour = which agent, word = status) \u{b7} /commands Agent handover/helper, rtui split/name/help",
+        "?ask agent (@ pick; {} = agent pane, colour = which agent, word = status) \u{b7} /commands Agent handover/helper, rtui split/name/help/config",
         agent_marker(cfg.icons)
     );
     vec![
@@ -18657,7 +19041,7 @@ fn help_sections(
                     &ask_what,
                     &[
                         e("?", "?", "ask agent line (@ picker)", ""),
-                        e("/", "/", "commands picker (Agent first: handover; rtui split/name/help)", ""),
+                        e("/", "/", "commands picker (Agent first: handover; rtui split/name/help/config)", ""),
                     ],
                 ),
                 g(
@@ -19049,7 +19433,7 @@ fn help_lines(
 /// fast typists never see it. Derived from help_sections
 /// (effective bindings) — remapped/disabled keys are honest.
 fn which_key_visible(app: &App, cfg: &config::Config, now: std::time::Instant) -> bool {
-    cfg.which_key && app.prefix_pending && app.picker.is_none() && app.help.is_none()
+    cfg.which_key && app.prefix_pending && app.picker.is_none() && app.help.is_none() && app.config_panel.is_none()
         && !app.debug.open
         && app.prefix_since.is_some_and(|t| {
             now.duration_since(t) >= Duration::from_millis(cfg.which_key_delay_ms)
@@ -19069,7 +19453,7 @@ fn which_key_deadline(
     cfg: &config::Config,
 ) -> Option<std::time::Instant> {
     if !cfg.which_key || !app.prefix_pending
-        || app.picker.is_some() || app.help.is_some()
+        || app.picker.is_some() || app.help.is_some() || app.config_panel.is_some()
     {
         return None;
     }
@@ -20796,6 +21180,16 @@ fn draw(
                         " mods\u{b7}j/k move\u{b7}Enter switch\u{b7}Esc cancel".into()
                     },
                 )
+            } else if app.config_panel.is_some() {
+                (
+                    InputMode::Command,
+                    "config".into(),
+                    if narrow {
+                        " Tab page\u{b7}Esc close".into()
+                    } else {
+                        " /config\u{b7}Tab Settings|Keys\u{b7}type filter\u{b7}Esc close".into()
+                    },
+                )
             } else if app.help.is_some() {
                 (
                     InputMode::Command,
@@ -21480,6 +21874,7 @@ fn draw(
     if let Some(lines) = &app.help {
         draw_help(f, cfg, lines, app.help_scroll);
     }
+    draw_config_panel(f, cfg, app);
     // Mod picker overlay (#175): modal over everything.
     if let Some(picker) = &app.picker {
         draw_picker(
@@ -24798,6 +25193,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                 let rect = selected_pane_inner(frame, &args.cfg, &layout, &app, &snap)
                     .map(xwindow::CellRect::from);
                 let modal = app.help.is_some()
+                    || app.config_panel.is_some()
                     || app.picker.is_some()
                     || app.menu.is_some()
                     || app.space_rename.is_some()
@@ -25026,6 +25422,159 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             }
                             continue;
                         }
+                        // `/config` panel (refs #636): modal,
+                        // owns every key; typing filters and
+                        // never leaks to the pane. Tab
+                        // switches Settings|Keys, Left/Right/
+                        // Enter cycle a scalar (save + queued
+                        // live reload), Esc/q closes restoring
+                        // previous focus/mode. j/k move only
+                        // with an empty filter (else they type).
+                        if app.config_panel.is_some()
+                            && !(key.code == KeyCode::F(13)
+                                && !pending_actions.is_empty())
+                        {
+                            let mut apply: Option<(String, String)> = None;
+                            let mut close = false;
+                            {
+                                let panel = app.config_panel.as_mut().unwrap();
+                                match key.code {
+                                    KeyCode::Esc => close = true,
+                                    KeyCode::Tab | KeyCode::BackTab => {
+                                        panel.page = match panel.page {
+                                            ConfigPage::Settings => ConfigPage::Keys,
+                                            ConfigPage::Keys => ConfigPage::Settings,
+                                        };
+                                        panel.sel = 0;
+                                        panel.note = match panel.page {
+                                            ConfigPage::Keys => Some(
+                                                "read-only · edit keys.json".into(),
+                                            ),
+                                            ConfigPage::Settings => {
+                                                args.cfg.config_read_only_reason()
+                                            }
+                                        };
+                                    }
+                                    KeyCode::Down => {
+                                        panel.move_sel(&args.cfg, 1);
+                                    }
+                                    KeyCode::Up => {
+                                        panel.move_sel(&args.cfg, -1);
+                                    }
+                                    KeyCode::PageDown => {
+                                        panel.move_sel(&args.cfg, 10);
+                                    }
+                                    KeyCode::PageUp => {
+                                        panel.move_sel(&args.cfg, -10);
+                                    }
+                                    KeyCode::Left
+                                    | KeyCode::Right
+                                    | KeyCode::Enter => {
+                                        if panel.page == ConfigPage::Keys {
+                                            panel.note = Some(
+                                                "read-only · edit keys.json".into(),
+                                            );
+                                        } else {
+                                            let dir = if key.code == KeyCode::Left {
+                                                -1
+                                            } else {
+                                                1
+                                            };
+                                            let rows =
+                                                panel.filtered_settings(&args.cfg);
+                                            if let Some(row) =
+                                                rows.get(panel.sel.min(rows.len().saturating_sub(1)))
+                                            {
+                                                match config_cycle_value(row, dir) {
+                                                    Some(value) => {
+                                                        apply = Some((
+                                                            row.key.clone(),
+                                                            value,
+                                                        ));
+                                                    }
+                                                    None => {
+                                                        panel.note = Some(format!(
+                                                            "{} · edit settings.json",
+                                                            row.key
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    KeyCode::Backspace => {
+                                        panel.filter.pop();
+                                        panel.sel = 0;
+                                    }
+                                    KeyCode::Char('q')
+                                        if panel.filter.is_empty()
+                                            && key.modifiers.is_empty() =>
+                                    {
+                                        close = true;
+                                    }
+                                    KeyCode::Char('j')
+                                        if panel.filter.is_empty()
+                                            && key.modifiers.is_empty() =>
+                                    {
+                                        panel.move_sel(&args.cfg, 1);
+                                    }
+                                    KeyCode::Char('k')
+                                        if panel.filter.is_empty()
+                                            && key.modifiers.is_empty() =>
+                                    {
+                                        panel.move_sel(&args.cfg, -1);
+                                    }
+                                    KeyCode::Char(c)
+                                        if !key.modifiers.intersects(
+                                            KeyModifiers::CONTROL
+                                                | KeyModifiers::ALT
+                                                | KeyModifiers::SUPER
+                                                | KeyModifiers::META,
+                                        ) && !c.is_control() =>
+                                    {
+                                        panel.filter.push(c);
+                                        panel.sel = 0;
+                                    }
+                                    _ => {}
+                                }
+                                panel.clamp_sel(&args.cfg);
+                            }
+                            if let Some((k, v)) = apply {
+                                match config_apply_change(
+                                    &mut app,
+                                    &args.cfg,
+                                    &k,
+                                    &v,
+                                ) {
+                                    Ok(toast) => {
+                                        if let Some(panel) =
+                                            &mut app.config_panel
+                                        {
+                                            panel.note = Some(toast.clone());
+                                        }
+                                        last_action = Some(toast);
+                                        pending_actions.push_back(
+                                            config::Action::ReloadConfig,
+                                        );
+                                    }
+                                    Err(e) => {
+                                        if let Some(panel) =
+                                            &mut app.config_panel
+                                        {
+                                            panel.note = Some(e.clone());
+                                        }
+                                        last_action = Some(e);
+                                    }
+                                }
+                            }
+                            if close {
+                                config_panel_close(&mut app, &snap);
+                                last_action =
+                                    Some("/config closed".into());
+                            }
+                            watcher.set_data(herdr_data(&snap, &app, &args));
+                            continue;
+                        }
                         // Ask/commands line (refs #526):
                         // while open it owns every key;
                         // nothing leaks to the pane.
@@ -25134,7 +25683,41 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     // ask Tab with no picker
                                     // completes @-less text
                                     // to nothing (hint).
-                                    let completed = app.ask_line.as_mut().and_then(|l| {
+                                    // `/config <key>` Tab
+                                    // completion (refs #636):
+                                    // unique key prefix completes.
+                                    let config_completed = {
+                                        let text = app
+                                            .ask_line
+                                            .as_ref()
+                                            .map(|l| l.text.trim().to_string())
+                                            .unwrap_or_default();
+                                        let mut parts = text.split_whitespace();
+                                        if parts.next() == Some("config")
+                                            && text.contains(char::is_whitespace)
+                                        {
+                                            let prefix = parts.next().unwrap_or("");
+                                            let hits: Vec<String> = args
+                                                .cfg
+                                                .config_rows()
+                                                .into_iter()
+                                                .map(|r| r.key)
+                                                .filter(|k| k.starts_with(prefix))
+                                                .collect();
+                                            if hits.len() == 1 {
+                                                if let Some(l) = &mut app.ask_line {
+                                                    l.text = format!("config {} ", hits[0]);
+                                                    l.cursor = l.text.chars().count();
+                                                }
+                                                Some(hits[0].clone())
+                                            } else {
+                                                None
+                                            }
+                                        } else {
+                                            None
+                                        }
+                                    };
+                                    let completed = config_completed.or_else(|| app.ask_line.as_mut().and_then(|l| {
                                         if l.kind != AskKind::Command {
                                             return None;
                                         }
@@ -25151,11 +25734,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         } else {
                                             None
                                         }
-                                    });
+                                    }));
                                     keep_msg = Some(match completed {
                                         Some(v) => format!("/{v}"),
                                         None => {
-                                            "commands: handover helper split name help".into()
+                                            "commands: handover helper split name help config".into()
                                         }
                                     });
                                 }
@@ -27662,6 +28245,20 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                         app.pinned_visible = false;
                                     }
                                     app.apply_space_fold_cfg(&args.cfg, &snap);
+                                    // `/config` live extras
+                                    // (refs #636): debug overlay
+                                    // toggles now, sidebar width
+                                    // moves the live layout.
+                                    match app.config_apply_key.take().as_deref() {
+                                        Some("debug_overlay") => {
+                                            app.debug.open = args.cfg.debug_overlay;
+                                        }
+                                        Some("sidebar_width") => {
+                                            layout.sidebar_width =
+                                                args.cfg.sidebar_width.clamp(16, 60);
+                                        }
+                                        _ => {}
+                                    }
                                     // Reload moves only the
                                     // default for new tabs
                                     // (refs #427); live tabs
@@ -27674,10 +28271,14 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     // while sitting in the dir
                                     // appears here.
                                     *app.project_cache.borrow_mut() = None;
-                                    last_action = Some(format!(
-                                        "config reloaded (theme {})",
-                                        args.cfg.palette.name
-                                    ));
+                                    last_action = Some(
+                                        app.config_toast.take().unwrap_or_else(|| {
+                                            format!(
+                                                "config reloaded (theme {})",
+                                                args.cfg.palette.name
+                                            )
+                                        }),
+                                    );
                                     refresh_all!();
                                 }
                                 config::Action::ReportIssue => {
@@ -30323,6 +30924,126 @@ report_issue_effects(&args, &snap),
                             _ => {}
                         }
                     }
+                    // `/config` panel mouse (refs #636):
+                    // wheel moves selection, click a row
+                    // selects it, click the selected row
+                    // cycles its value, click outside closes.
+                    Event::Mouse(mouse) if app.config_panel.is_some() => {
+                        let frame = last_frame
+                            .as_ref()
+                            .map(|b| b.area)
+                            .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                        let rect = config_panel_rect(frame);
+                        match mouse.kind {
+                            MouseEventKind::ScrollDown => {
+                                if let Some(panel) = &mut app.config_panel {
+                                    panel.move_sel(&args.cfg, 1);
+                                }
+                            }
+                            MouseEventKind::ScrollUp => {
+                                if let Some(panel) = &mut app.config_panel {
+                                    panel.move_sel(&args.cfg, -1);
+                                }
+                            }
+                            MouseEventKind::Down(MouseButton::Left) => {
+                                let inside = mouse.column >= rect.x
+                                    && mouse.column < rect.x + rect.width
+                                    && mouse.row >= rect.y
+                                    && mouse.row < rect.y + rect.height;
+                                if !inside {
+                                    config_panel_close(&mut app, &snap);
+                                    last_action =
+                                        Some("/config closed".into());
+                                } else {
+                                    // Inner row 0 = filter,
+                                    // then the row window.
+                                    let inner_h =
+                                        rect.height.saturating_sub(2) as usize;
+                                    let clicked = (mouse.row as usize)
+                                        .saturating_sub(rect.y as usize + 2);
+                                    let mut apply: Option<(String, String)> =
+                                        None;
+                                    if let Some(panel) =
+                                        &mut app.config_panel
+                                    {
+                                        let total =
+                                            panel.row_count(&args.cfg);
+                                        let (start, count) =
+                                            config_panel_window(
+                                                panel.sel, total, inner_h,
+                                            );
+                                        if clicked < count {
+                                            let idx = start + clicked;
+                                            if idx == panel.sel
+                                                && panel.page
+                                                    == ConfigPage::Settings
+                                            {
+                                                let rows = panel
+                                                    .filtered_settings(
+                                                        &args.cfg,
+                                                    );
+                                                if let Some(row) =
+                                                    rows.get(idx)
+                                                {
+                                                    match config_cycle_value(
+                                                        row, 1,
+                                                    ) {
+                                                        Some(value) => {
+                                                            apply = Some((
+                                                                row.key
+                                                                    .clone(),
+                                                                value,
+                                                            ));
+                                                        }
+                                                        None => {
+                                                            panel.note =
+                                                                Some(format!(
+                                                                    "{} · edit settings.json",
+                                                                    row.key
+                                                                ));
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                panel.sel = idx;
+                                            }
+                                        }
+                                    }
+                                    if let Some((k, v)) = apply {
+                                        match config_apply_change(
+                                            &mut app,
+                                            &args.cfg,
+                                            &k,
+                                            &v,
+                                        ) {
+                                            Ok(toast) => {
+                                                if let Some(panel) =
+                                                    &mut app.config_panel
+                                                {
+                                                    panel.note =
+                                                        Some(toast.clone());
+                                                }
+                                                last_action = Some(toast);
+                                                pending_actions.push_back(
+                                                    config::Action::ReloadConfig,
+                                                );
+                                            }
+                                            Err(e) => {
+                                                if let Some(panel) =
+                                                    &mut app.config_panel
+                                                {
+                                                    panel.note =
+                                                        Some(e.clone());
+                                                }
+                                                last_action = Some(e);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
                     Event::Mouse(mouse) if app.help.is_some() =>
                         match mouse.kind {
                             MouseEventKind::Down(MouseButton::Left) => {
@@ -31705,7 +32426,7 @@ report_issue_effects(&args, &snap),
                             "guest view is read-only \u{2014} paste is not sent to the host".into(),
                         );
                     }
-                    Event::Paste(_) if app.help.is_some() || app.picker.is_some() || app.menu.is_some() || app.debug.open || app.locked || (overlays.top_modal().is_some() && overlays.top_input().is_none()) => {}
+                    Event::Paste(_) if app.config_panel.is_some() || app.help.is_some() || app.picker.is_some() || app.menu.is_some() || app.debug.open || app.locked || (overlays.top_modal().is_some() && overlays.top_input().is_none()) => {}
                     Event::Paste(text) if app.space_rename.is_some() => {
                         // Paste into rename field: one line,
                         // never the pane.
@@ -34964,7 +35685,7 @@ mod tests {
         assert!(!help.contains("/ commands"), "{help}");
         assert!(!help.contains(": ask"), "{help}");
         assert_eq!(AskKind::Ask.sigil(), '?');
-        assert_eq!(ASK_VERBS.len(), 5);
+        assert_eq!(ASK_VERBS.len(), 6);
         // / picker: Agent group first (handover + helper
         // real), rtui second, fuzzy filter, no /space.
         let verbs = command_picker_entries("");
@@ -34978,9 +35699,142 @@ mod tests {
         assert_eq!(command_picker_entries("han")[0].token, "/handover");
         assert_eq!(command_picker_entries("hel")[0].token, "/helper");
         assert_eq!(command_picker_entries("help")[0].token, "/help");
+        assert_eq!(verbs[5].token, "/config");
+        assert_eq!(command_picker_entries("config")[0].token, "/config");
+        assert_eq!(command_picker_entries("con")[0].token, "/config");
         assert!(command_picker_entries("space").is_empty());
         assert!(command_picker_entries("delegate").is_empty());
         assert!(verbs.len() <= 8);
+    }
+
+    #[test]
+    fn config_verb_636() {
+        // /config panel + direct form (refs #636 D+K1).
+        let snap = hc::demo_snapshot("demo");
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-config636-main-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("rtui")).unwrap();
+        std::fs::write(
+            dir.join("rtui/settings.json"),
+            r#"{"theme":"ink","unknown_keep":7}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("rtui/keys.json"),
+            r#"{"global":{"ctrl-alt-c":"help","ctrl-alt-d":""}}"#,
+        )
+        .unwrap();
+        let cfg = config::Config::load(&config::Overrides {
+            app_home: Some(dir.join("app")),
+            rtui_home: Some(dir.join("rtui")),
+            ..Default::default()
+        });
+        let bindings = std::collections::BTreeMap::new();
+        let line = |text: &str| {
+            let mut l = AskLine::new(
+                AskKind::Command,
+                FocusPane::Pane,
+                0,
+                InputMode::Command,
+            );
+            l.text = text.to_string();
+            l.cursor = l.text.chars().count();
+            l
+        };
+        // Panel opens, Keys lines carry user + disabled.
+        let mut app = App::default();
+        let (close, keep, action) =
+            run_command_verb(&mut app, &snap, &cfg, &bindings, &line("config"), "config");
+        assert!(close.is_some() && keep.is_none() && action.is_none());
+        let panel = app.config_panel.as_ref().unwrap();
+        assert_eq!(panel.page, ConfigPage::Settings);
+        assert!(panel
+            .keys_lines
+            .iter()
+            .any(|l| l.contains("ctrl-alt-c") && l.contains("help")));
+        assert!(panel
+            .keys_lines
+            .iter()
+            .any(|l| l.contains("ctrl-alt-d") && l.contains("disabled")));
+        assert!(panel
+            .filtered_settings(&cfg)
+            .iter()
+            .any(|r| r.key == "theme" && r.value == "ink"));
+        // Filter + cycle helpers.
+        let mut panel = panel.clone();
+        panel.filter = "icon".into();
+        let rows = panel.filtered_settings(&cfg);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(config_cycle_value(&rows[0], 1).as_deref(), Some("ascii"));
+        assert_eq!(config_cycle_value(&rows[0], -1).as_deref(), Some("ascii"));
+        // /config <key> lands filtered at the row.
+        let mut app = App::default();
+        run_command_verb(
+            &mut app,
+            &snap,
+            &cfg,
+            &bindings,
+            &line("config theme"),
+            "config",
+        );
+        let panel = app.config_panel.as_ref().unwrap();
+        assert_eq!(panel.filter, "theme");
+        assert_eq!(
+            panel.filtered_settings(&cfg)[panel.sel].key,
+            "theme"
+        );
+        // Direct set saves, preserves unknown, queues reload.
+        let mut app = App::default();
+        let (close, keep, action) = run_command_verb(
+            &mut app,
+            &snap,
+            &cfg,
+            &bindings,
+            &line("config theme paper"),
+            "config",
+        );
+        assert_eq!(close.as_deref(), Some("theme=paper · saved"));
+        assert!(keep.is_none());
+        assert_eq!(action, Some(config::Action::ReloadConfig));
+        let text =
+            std::fs::read_to_string(dir.join("rtui/settings.json")).unwrap();
+        assert!(text.contains("\"theme\": \"paper\""), "{text}");
+        assert!(text.contains("unknown_keep"), "{text}");
+        // Invalid + unknown save nothing, hint allowed/closest.
+        for (text_in, needle) in [
+            ("config theme bogus", "allowed:"),
+            ("config them paper", "closest: theme"),
+            ("config colors red", "edit settings.json"),
+        ] {
+            let mut app = App::default();
+            let (close, keep, action) = run_command_verb(
+                &mut app,
+                &snap,
+                &cfg,
+                &bindings,
+                &line(text_in),
+                "config",
+            );
+            assert!(close.is_none() && action.is_none(), "{text_in}");
+            assert!(
+                keep.as_deref().unwrap_or("").contains(needle),
+                "{text_in}: {keep:?}"
+            );
+        }
+        let text =
+            std::fs::read_to_string(dir.join("rtui/settings.json")).unwrap();
+        assert!(text.contains("\"theme\": \"paper\""), "{text}");
+        // Unknown verb hint lists config.
+        let mut app = App::default();
+        let (_, keep, _) =
+            run_command_verb(&mut app, &snap, &cfg, &bindings, &line("bogus"), "bogus");
+        assert!(keep.unwrap().contains("help config"));
+        // Help lists config.
+        let help = help_lines(&cfg, &bindings).join("\n");
+        assert!(help.contains("split/name/help/config"), "{help}");
     }
 
     #[test]
