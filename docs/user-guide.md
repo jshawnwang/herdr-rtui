@@ -80,13 +80,13 @@ in sync when a feature ships or changes (refs #595).
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (settings table below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) — [Configuration](#configuration) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` — [Mods](#mods), [herdr-app compat](#herdr-app-compat) |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour (#525/#526/#457/#592); no equivalent in in-repo upstream docs (GUI UNVERIFIED) — [Using the TUI](#using-the-tui), [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable (#497/#553/#556/#630/#639/#640/#642) — [Using the TUI](#using-the-tui), [Layouts](#layouts) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab (#497/#553/#556/#630/#639/#640/#641/#642) — [Using the TUI](#using-the-tui), [Layouts](#layouts) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) — [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) — [Mods](#mods) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + events (#617/#620/#626) — [Headless protocol](#headless-protocol-refs-617) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open (#617/#620/#626/#673) — [Headless protocol](#headless-protocol-refs-617) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 38 bundled mods (37 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
@@ -1810,6 +1810,12 @@ async (any context, max 16 pending) and failures surface as
 status/toast — never fake success. Unsupported/unknown
 commands toast honestly. `herdr.commands()` lists the
 supported subset; `run("refresh")` is an rtui extension.
+Addressed `tab.close`/`pane.close`/`tab.select`/`terminal.pin`
+resolve the target pane's owning tab or refuse honestly —
+never the active tab by accident; close is view-only (the
+terminal keeps running, `terminal.kill` kills), pinning does
+not switch tabs, and `space.select` by id leaves a pin tab
+like the index route (refs #641).
 Visual approximations: `.rounded*()` draws ╭╮╰╯ border corners
 (per-corner variants; borderless cards unchanged, no invented
 border; flush-shared corners stay frame junctions;
@@ -1869,7 +1875,7 @@ frontends over an owner-only (`0600`) Unix socket, one JSON
 object per line, same-machine only. The first frontend is the
 VS Code-family extension in `vscode/` in this repo (refs
 #620/#626, internal `.vsix` only: spaces/panes tree, click to
-focus, ask/send/handover/space/open-terminal commands, blocked
+focus, ask/send/handover/space/open-terminal commands, Mods view (universal mods), blocked
 notifications, status bar, Open TUI escape hatch; it talks to
 headless rtui, not directly to hc — see `vscode/README.md`).
 The TUI is not a protocol client.
@@ -1901,7 +1907,7 @@ connection stays open:
 
 ```jsonc
 -> {"id":1,"type":"hello","version":1,"frontend":"vscode","capabilities":["snapshot","events"]}
-<- {"id":1,"type":"hello","version":1,"capabilities":["snapshot","events","notify","focus","ask","send","handover","space","open-terminal"],"read_only":false,"frontend":"vscode"}
+<- {"id":1,"type":"hello","version":1,"capabilities":["snapshot","events","notify","focus","ask","send","handover","space","open-terminal","mods"],"read_only":false,"frontend":"vscode"}
 -> {"id":2,"type":"snapshot"}
 <- {"id":2,"type":"snapshot","version":1,"live":true,"source":"hc connected (...)",
     "machines":[{"id":"local","label":"local","status":"local","pane_status":null,"panes":1,"agents":0}],
@@ -1982,6 +1988,33 @@ Commands (refs #626):
   else hc's default. Reply `ok` + `cwd`, plus `pane` when hc
   reports the new address, else a `note` to watch
   `snapshot.invalidated`.
+- Universal mods (refs #673 slice A): snapshot `mods[]` is
+  the backend config catalog — every bundled/installed mod
+  plus pinned/dir mods not installed where config can see.
+  Each entry: `name`, `label` (manifest label/title, else
+  name), `icon`/`ascii`, `source`, `badge`, `state`,
+  `commands`, `error`. `badge` is `"!"` only for a broken
+  manifest, a missing entry file, or a not-installed
+  pinned/dir mod, else `null`: a running mod's live
+  `setBadge` text lives in its TUI process, headless cannot
+  see it yet, and it is never guessed (sharing it is slice B
+  backend-host work). `state` is config truth: source
+  (`bundled`/`installed`), `pinned`, `pinned-active`
+  (remembered dock state), `dir-triggered`; whether a mod
+  is running in some TUI is unknown and not claimed.
+  `commands` is `["open"]` when the mod can really open,
+  else empty with `error` naming why. The catalog is built
+  at headless startup; a config change needs a restart.
+  Project mods (`.herdr-mods/`, trust-gated) are not in the
+  catalog yet.
+- `mod` `{"type":"mod","action":"open","mod":"<name>"}`
+  (`action` may be omitted) — open a universal mod: a new
+  hc pane running this binary with `--mod <name>` (session/
+  socket ride along), so the mod runs once in a real rtui
+  backend and every frontend sees the pane. Reply `ok` +
+  `mod`/`label`, `pane` when hc reports it, else a `note`.
+  Unknown mod, unknown command, or a mod with no `open`
+  command errors naming it — never a silent no-op.
 - Delivery (`ask`/`send` via hc `terminal.send`, spawn via
   `hc run`) runs on the requesting client's thread with no
   shared locks held: a slow pane can delay that client's next
