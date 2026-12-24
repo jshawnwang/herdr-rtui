@@ -403,6 +403,21 @@ check("split: no merged cluster in tab row",
       "▤ | - ↗ ×" not in top, top)
 check("split: per-pane header icons stay",
       tui.screen.text().count("▤") >= 2)
+# Split header pane-id click copies only, no select/
+# focus steal (refs #627): find a header `tN` cell.
+hdr = None
+for r in range(tui.screen.rows):
+    m = re.search(r"\bt(\d+)\b", tui.screen.line(r))
+    if r > 0 and m:
+        hdr = (m.start(), r, m.group(1))
+        break
+tui.raw = b""
+if hdr:
+    tui.send(click(hdr[0] + 1, hdr[1] + 1), 1.0)
+osc52 = b"\x1b]52;c;" + base64.b64encode(
+    f"local·t{hdr[2]}".encode()) + b"\x07" if hdr else b""
+check("split header id click: OSC 52 copies, no select",
+      bool(hdr) and osc52 in tui.raw, f"hdr={hdr}")
 tui.send(b"i", 0.5)
 tui.send(b"echo SPLIT-MARKER-$((40+3))\r", 1.2)
 check("split: typing reaches focused pane",
