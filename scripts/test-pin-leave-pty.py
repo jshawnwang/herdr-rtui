@@ -5,14 +5,15 @@ Usage:
   python3 scripts/test-pin-leave-pty.py <rtui-bin> <hc-bin>
   CAST_OUT=/path/file.cast python3 scripts/test-pin-leave-pty.py ...
 Exit 0 = all pass. Isolated HOME/session; real hc + sh.
-Seeds pane1/pane2/pane3/zpane/pinme, builds a 3-pane tree
-in main (prefix+c x2, stack off), flags it as `bronco`,
-pins `pinme` as its own tab, then from the pin tab:
+Seeds pane1/pane2/pane3/zpane/pinme, pins `pinme` as its
+own tab (tab 1), builds a 3-pane tree in main (prefix+c
+x2, stack off) and flags it as `bronco` (tab 2), then
+from the pin tab:
   1. sidebar-click a bronco-owned pane -> bronco tab,
      layout shown, that pane selected;
   2. back on the pin, sidebar-click an unowned pane ->
      main (bronco folded, its saved selection intact);
-  3. Alt+1 -> bronco layout back, in-tree pane selected.
+  3. Alt+2 -> bronco layout back, in-tree pane selected.
 """
 import fcntl
 import json
@@ -146,18 +147,20 @@ time.sleep(2)
 # row5, pane3 t3 row6, zpane t4 row7, pinme t5 row8;
 # prefix+c spawns t6/t7 below them. Bronco tree = t1+t6+t7.
 frames = run_steps([
+    ("pickpinme", click(10, 8), 1.0),  # pinme alone on main
+    ("pinned", b"\x02P", 1.5),         # single pane: pin tab 1
+    ("main", b"\x1b[1;3C", 1.0),       # Alt+Right: pin -> main
+    ("pickpane1", click(10, 4), 1.0),  # pane1 alone on main
     ("spawn1", b"\x02c", 2.0),
     ("spawn2", b"\x02c", 2.0),
     ("stackoff", b"\x02S", 1.0),
     ("flagprompt", b"\x02P", 1.0),
-    ("flagged", b"bronco\r", 1.5),
-    ("main", b"\x1b[1;3C", 1.0),       # Alt+Right: bronco -> main
-    ("pickpinme", click(10, 8), 1.0),  # pinme alone on main
-    ("pinned", b"\x02P", 1.5),         # single pane: pin tab
+    ("flagged", b"bronco\r", 1.5),     # bronco tab 2
+    ("backpin", b"\x1b1", 1.0),        # Alt+1: pin tab
     ("owned", click(10, 4), 1.5),      # pane1: bronco-owned
-    ("backpin", b"\x1b2", 1.0),        # Alt+2: pin tab
+    ("backpin2", b"\x1b1", 1.0),       # Alt+1: pin tab again
     ("unowned", click(10, 5), 1.5),    # pane2: in no layout
-    ("return", b"\x1b1", 1.5),         # Alt+1: bronco again
+    ("return", b"\x1b2", 1.5),         # Alt+2: bronco again
 ])
 for label, frame in frames.items():
     print(f"--- {label} top: {frame.splitlines()[0][:110] if frame.splitlines() else ''!r}")
@@ -168,18 +171,19 @@ check("pinme pinned as own tab (local·pinme active)",
       "local\u00b7pinme" in frames["pinned"], frames["pinned"][-900:])
 check("pin -> bronco-owned pane lands bronco layout",
       "bronco\u00b73p" in frames["owned"]
-      and "1b\u00b73p" not in frames["owned"],
+      and "2b\u00b73p" not in frames["owned"],
       frames["owned"][-900:])
-check("Alt+2 returns to pin tab",
-      "local\u00b7pinme" in frames["backpin"], frames["backpin"][-900:])
+check("Alt+1 returns to pin tab",
+      "local\u00b7pinme" in frames["backpin"]
+      and "2b\u00b73p" in frames["backpin"], frames["backpin"][-900:])
 check("pin -> unowned pane lands main, bronco folded",
       "t2\u00b7local\u00b7pane2" in frames["unowned"]
-      and "1b\u00b73p" in frames["unowned"]
+      and "2b\u00b73p" in frames["unowned"]
       and "bronco\u00b73p" not in frames["unowned"],
       frames["unowned"][-900:])
 check("bronco saved selection uncorrupted (layout back in-tree)",
       "bronco\u00b73p" in frames["return"]
-      and "t2\u00b7local\u00b7pane2" not in frames["return"],
+      and "COMMAND \u00b7 pane1" in frames["return"],
       frames["return"][-900:])
 
 if CAST_OUT:
