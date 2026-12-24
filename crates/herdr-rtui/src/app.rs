@@ -3447,12 +3447,17 @@ impl App {
     }
     /// Leaving a pinned tab by selecting another pane
     /// (sidebar j/k/click, space switch, Alt jump,
-    /// needs-you click) moves to the first non-pin tab
-    /// with that pane selected, so the tab highlight
-    /// follows the pane instead of staying on the old
-    /// pin (refs #402). An unavailable pin stays while
-    /// merely viewed (selection is only the fallback
-    /// index), but selecting another pane leaves it.
+    /// needs-you click) lands on that pane's owning
+    /// layout/flagged tab — its layout shown, the pane
+    /// selected — or on main when no layout owns it, so
+    /// the tab highlight follows the pane instead of
+    /// staying on the old pin (refs #402, #642). Never
+    /// the first non-pin tab: landing an unowned pane on
+    /// a flagged layout showed it alone under that tab's
+    /// name and rewrote the layout's saved selection.
+    /// An unavailable pin stays while merely viewed
+    /// (selection is only the fallback index), but
+    /// selecting another pane leaves it.
     pub(crate) fn sync_pin_tab_selection(&mut self, snap: &hc::Snapshot) -> bool {
         self.leave_pin_tab(snap, false)
     }
@@ -3495,13 +3500,36 @@ impl App {
         }
         let focus = self.focus_pane;
         self.save_tab(snap);
-        let target = match self.tabs.iter().position(|t| t.pin.is_none()) {
+        // Owning tab (refs #642, pick B): the first
+        // non-pin tab whose layout tree contains the
+        // picked pane — flagged layouts sit left of
+        // ordinary ones, so a flagged copy wins over
+        // its source tab. No owner: main, which follows
+        // selection by design. Another tab's saved
+        // selection is never rewritten here; load_tab
+        // only repairs a stranded one in-tree (#639),
+        // and the picked pane becomes the live
+        // selection below (in-tree focus is then
+        // remembered by note_tree_focus as usual).
+        let target = match self.tabs.iter().enumerate().position(|(i, t)| {
+            i != self.active_tab
+                && t.pin.is_none()
+                && t.split.as_ref().is_some_and(|tr| tr.contains(&addr))
+        }) {
             Some(i) => i,
-            None => {
-                // Main is leftmost.
-                self.tabs.insert(0, TabState::new("main"));
-                0
-            }
+            None => match self.tabs.iter().position(is_main_anchor) {
+                Some(i) => i,
+                None => {
+                    // No main anchor (pin-only restore):
+                    // recreate it, anchored right.
+                    self.tabs.push(TabState::new("main"));
+                    self.reorder_tabs();
+                    self.tabs
+                        .iter()
+                        .position(is_main_anchor)
+                        .unwrap_or(self.tabs.len() - 1)
+                }
+            },
         };
         self.active_tab = target;
         self.load_tab(snap);

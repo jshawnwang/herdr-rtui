@@ -334,7 +334,11 @@ Alt+number, restores its layout when selection sits
 outside the tree (refs #639); inside the tree it is a
 no-op, and main follows selection unchanged.
 Save/load keep layout tabs in-tree (stranded persisted
-selection repaired on load), main exempt.
+selection repaired on load), main exempt. Selecting
+another pane on a pin tab lands on that pane's owning
+layout/flagged tab (layout shown, pane selected) or
+main when unowned (refs #642) — never the first
+non-pin tab, no other saved selection rewritten.
 Space stack (refs #556): click a space name, or ~ in
 COMMAND, to stack that space's live panes as titles with
 one expanded (view-only, nothing persisted; ~ again exits

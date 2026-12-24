@@ -6642,6 +6642,126 @@
         assert_eq!(app.active_tab, 1);
     }
 
+    #[test]
+    fn pin_leave_lands_owning_tab_or_main_642() {
+        // refs #642 (F4 pick B): leaving a pin tab by
+        // picking another pane lands on that pane's
+        // owning layout/flagged tab (layout shown, pane
+        // selected), else main — never the first
+        // non-pin tab, and another tab's saved
+        // selection is never rewritten by the landing.
+        let snap = hc::Snapshot {
+            source: "test".into(), live: true,
+            terminals: ["t1", "t2", "t3", "t4", "t5"]
+                .iter()
+                .map(|a| entry(&format!("{a} shell"), a))
+                .collect(),
+            machines: vec![], socket: None, diagnostic: vec![],
+            hc_missing: false, stale: false,
+        };
+        let tree3 = || {
+            let mut tree = PaneTree::leaf("t1");
+            tree.split("t1", SplitDir::Vertical, "t2");
+            tree.split("t2", SplitDir::Horizontal, "t3");
+            tree
+        };
+        let pin_tab = |addr: &str| {
+            TabState::pinned(config::PinnedTab {
+                machine: "local".into(), space: "alpha".into(),
+                address: addr.into(), name: "pinme".into(),
+            })
+        };
+        let mut bronco = TabState::new("bronco");
+        bronco.flagged = true;
+        bronco.split = Some(tree3());
+        bronco.selected_address = Some("t2".into());
+        bronco.tree_focus = Some("t2".into());
+        // Flagged copy and its ordinary source both
+        // contain t3: the flagged tab (left) wins.
+        let mut source = TabState::new("source");
+        source.split = Some(tree3());
+        source.selected_address = Some("t1".into());
+        let mut app = App {
+            tabs: vec![bronco, pin_tab("t5"), source, TabState::new("main")],
+            active_tab: 1,
+            selected: 2, // t3, owned by bronco
+            ..Default::default()
+        };
+        assert!(app.force_leave_pin_tab(&snap), "pick leaves pin");
+        assert_eq!(app.tabs[app.active_tab].name, "bronco",
+            "flagged-owned pane lands on its flagged tab");
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t3"));
+        assert_eq!(
+            app.split.as_ref().unwrap().terminals(),
+            vec!["t1", "t2", "t3"],
+            "layout shown, not the pane alone"
+        );
+        assert_eq!(
+            app.tabs[0].selected_address.as_deref(), Some("t2"),
+            "landing does not rewrite saved selection"
+        );
+        // In-tree focus then remembers the pick, and a
+        // later save keeps it in-tree (not corruption).
+        app.note_tree_focus(&snap);
+        assert_eq!(app.tabs[0].tree_focus.as_deref(), Some("t3"));
+        // Back on the pin, pick an unowned pane: main,
+        // and bronco's saved selection is untouched.
+        assert!(app.switch_tab(1, &snap));
+        let bronco_saved = app.tabs[0].selected_address.clone();
+        app.selected = 3; // t4, in no layout
+        assert!(app.force_leave_pin_tab(&snap));
+        assert_eq!(app.tabs[app.active_tab].name, "main",
+            "unowned pane lands on main, not first non-pin");
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t4"));
+        assert!(app.split.is_none(), "main shows the pane alone");
+        assert_eq!(app.tabs[0].selected_address, bronco_saved,
+            "flagged selection uncorrupted");
+        assert!(app.switch_tab(0, &snap));
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t3"),
+            "returning to bronco lands in-tree, not on t4");
+        // Ordinary (unflagged) layout tab owns too.
+        let mut shell = TabState::new("shell");
+        shell.split = Some(PaneTree::pair("t1", SplitDir::Vertical, "t2"));
+        shell.selected_address = Some("t1".into());
+        let mut app = App {
+            tabs: vec![pin_tab("t5"), shell, TabState::new("main")],
+            active_tab: 0,
+            selected: 1, // t2
+            ..Default::default()
+        };
+        assert!(app.sync_pin_tab_selection(&snap));
+        assert_eq!(app.tabs[app.active_tab].name, "shell");
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t2"));
+        // Unavailable pin, explicit pick of an owned
+        // pane: same owning-tab landing.
+        let mut bronco = TabState::new("bronco");
+        bronco.flagged = true;
+        bronco.split = Some(tree3());
+        bronco.selected_address = Some("t1".into());
+        let mut app = App {
+            tabs: vec![bronco, pin_tab("t9"), TabState::new("main")],
+            active_tab: 1,
+            selected: 1, // t2
+            ..Default::default()
+        };
+        assert!(app.pin_unavailable(&snap).is_some());
+        assert!(app.force_leave_pin_tab(&snap));
+        assert_eq!(app.tabs[app.active_tab].name, "bronco");
+        assert_eq!(app.selected_address(&snap).as_deref(), Some("t2"));
+        // Pin-only (no main anchor): main is recreated
+        // anchored right for an unowned pick.
+        let mut app = App {
+            tabs: vec![pin_tab("t5")],
+            active_tab: 0,
+            selected: 3, // t4
+            ..Default::default()
+        };
+        assert!(app.force_leave_pin_tab(&snap));
+        assert_eq!(app.tabs.len(), 2);
+        assert!(app.tabs[0].pin.is_some(), "pin stays left");
+        assert_eq!(app.tabs[app.active_tab].name, "main");
+        assert_eq!(app.active_tab, 1, "main anchored right");
+    }
 
     #[test]
     fn pin_order_pins_others_main_fold_by_focus() {
