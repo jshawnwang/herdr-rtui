@@ -283,7 +283,7 @@ jobs:
           tar -czf "dist/${name}.tar.gz" -C dist "${name}"
           ls -lh dist
 
-      - name: Package (zip)
+      - name: Package (zip + tar.gz)
         if: matrix.archive == 'zip'
         shell: pwsh
         env:
@@ -296,6 +296,7 @@ jobs:
           Copy-Item README.md, CHANGELOG.md "dist/$name/"
           Copy-Item -Recurse mods "dist/$name/"
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+          tar -czf "dist/$name.tar.gz" -C dist "$name"
           Get-ChildItem dist
 
       - name: Upload archive artifact
