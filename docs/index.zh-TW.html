@@ -164,15 +164,15 @@ herdr-rtui --skill                  # agent-readable skill text</code></pre>
     <h2>下載</h2>
     <p><strong>大多數人：最新穩定版。</strong>想要最新修正或測試變更：dev 版。</p>
     <div class="card">
-      <h3>最新穩定版 · v0.2.12</h3>
-      <p>GitHub Latest + npm <code>latest</code>，Linux gnu/musl、aarch64 musl、macOS Intel、Android/Termux + Android APK 側載（Ghostty 終端機，testing）— <strong>v0.2.12 無 Windows 與 macOS arm64 版</strong>（同一個 fixture 測試讓兩個平台失敗；修正已在 release 後 merge，封存檔下一版回歸；這兩個平台此版 npm install 會失敗），release 附 <code>SHA256SUMS.txt</code>。Linux/macOS 封存檔與 npm 附帶 herdr-core (hc)，直接執行。舊 glibc Linux 請強制 musl 版：<code>HERDR_RTUI_TARGET=x86_64-unknown-linux-musl</code>。</p>
+      <h3>最新穩定版 · v0.2.13</h3>
+      <p>GitHub Latest + npm <code>latest</code>，Linux gnu/musl、aarch64 musl、macOS Intel、Android/Termux + Android APK 側載（Ghostty 終端機，testing）— <strong>v0.2.13 無 Windows 與 macOS arm64 版</strong>（同一個 fixture 測試讓兩個平台失敗；修正已在 release 後 merge，封存檔下一版回歸；這兩個平台此版 npm install 會失敗），release 附 <code>SHA256SUMS.txt</code>。Linux/macOS 封存檔與 npm 附帶 herdr-core (hc)，直接執行。舊 glibc Linux 請強制 musl 版：<code>HERDR_RTUI_TARGET=x86_64-unknown-linux-musl</code>。</p>
       <pre><button class="copy" type="button" data-copied="已複製" data-failed="複製失敗">複製</button><code>npm install -g herdr-rtui
 herdr-rtui --version</code></pre>
       <p><a href="https://github.com/jshawnwang/herdr-rtui/releases/latest">Latest release + 校驗碼</a></p>
     </div>
     <div class="card" style="margin-top:.9rem">
       <h3>Dev（滾動 prerelease）</h3>
-      <p>僅 Linux musl（x86_64 + aarch64），每次 merge 到 main 就重建並取代。最新優先、較少測試、無 npm。版本戳記讀法：<code>next-patch-pr&lt;PR&gt;-&lt;MMDDHHMM&gt;</code>（Asia/Taipei）— 例如 <code>0.2.13-prNNN-MMDDHHMM</code> = 下一版 0.2.13、merge 的 PR 編號、Asia/Taipei 日期時間。下載後檢查 <code>--version</code>；戳記較舊表示下載到舊檔。dev prerelease 也附 <code>SHA256SUMS.txt</code>。</p>
+      <p>僅 Linux musl（x86_64 + aarch64），每次 merge 到 main 就重建並取代。最新優先、較少測試、無 npm。版本戳記讀法：<code>next-patch-pr&lt;PR&gt;-&lt;MMDDHHMM&gt;</code>（Asia/Taipei）— 例如 <code>0.2.14-prNNN-MMDDHHMM</code> = 下一版 0.2.14、merge 的 PR 編號、Asia/Taipei 日期時間。下載後檢查 <code>--version</code>；戳記較舊表示下載到舊檔。dev prerelease 也附 <code>SHA256SUMS.txt</code>。</p>
       <p>目前 dev： <code id="dev-version" data-fallback="見下方 dev prerelease">載入中…</code></p>
       <p>x86_64：</p>
       <pre><button class="copy" type="button" data-copied="已複製" data-failed="複製失敗">複製</button><code>wget -O herdr-rtui-dev.tar.gz https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
