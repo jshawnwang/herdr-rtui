@@ -35,7 +35,7 @@ try {
 const PROTOCOL_VERSION = 1;
 const CAPABILITIES = [
   'snapshot', 'events', 'notify',
-  'focus', 'ask', 'send', 'handover', 'space', 'open-terminal', 'mods',
+  'focus', 'ask', 'send', 'handover', 'space', 'open-terminal', 'mods', 'panel',
 ];
 
 /**
@@ -167,6 +167,126 @@ function buildSelectionPayload(filePath, text, range) {
 function paneAddress(pane) {
   if (pane == null) return pane;
   return typeof pane === 'string' ? pane : pane.address;
+}
+
+/** Escape mod text for the panel webview. Pure; exported. */
+function escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Panel webview HTML (refs #673 B1+B2): renders the
+ * backend declarative tree rows — text, buttons, inputs,
+ * images, nested groups. All mod text escaped, no mod JS
+ * runs here; button clicks post {type:'panel-action',id}
+ * and input submits post {type:'panel-input',id,value} to
+ * the extension, which forwards over the protocol. Image
+ * src is accepted only as a data: URI (backend-capped);
+ * anything else renders as alt text. CSP: inline
+ * style/script only with the given nonce, img-src data:.
+ * Pure; exported for tests.
+ */
+function panelRowHtml(row) {
+  if (!row || typeof row !== 'object') return '';
+  if (row.kind === 'group') {
+    const inner = (row.rows || []).map(panelRowHtml).join('\n');
+    const label = row.label
+      ? '<p class="bold">' + escapeHtml(row.label) + '</p>' : '';
+    const cls = row.layout === 'row' ? 'group row' : 'group';
+    return '<section class="' + cls + '">' + label + inner
+      + '</section>';
+  }
+  if (row.kind === 'button') {
+    const cls = row.active ? ' class="active"' : '';
+    const dis = row.disabled ? ' disabled' : '';
+    return '<button data-id="' + escapeHtml(row.id) + '"' + cls + dis
+      + '>' + escapeHtml(row.label) + '</button>';
+  }
+  if (row.kind === 'input') {
+    const id = escapeHtml(row.id);
+    const ph = row.placeholder
+      ? ' placeholder="' + escapeHtml(row.placeholder) + '"' : '';
+    const field = row.multiline
+      ? '<textarea data-input="' + id + '" rows="'
+        + Math.max(1, Math.min(20, row.rows || 3)) + '"' + ph + '>'
+        + escapeHtml(row.value) + '</textarea>'
+      : '<input data-input="' + id + '" type="text" value="'
+        + escapeHtml(row.value) + '"' + ph + '>';
+    return '<div class="field">' + field
+      + '<button data-submit="' + id + '">Submit</button></div>';
+  }
+  if (row.kind === 'image') {
+    const src = typeof row.src === 'string'
+      && row.src.startsWith('data:image/') ? row.src : '';
+    if (!src) {
+      return '<p class="dim">' + escapeHtml(row.alt || 'image')
+        + '</p>';
+    }
+    return '<img src="' + escapeHtml(src) + '" alt="'
+      + escapeHtml(row.alt || '') + '">';
+  }
+  if (row.kind === 'unsupported') {
+    const label = row.text ? row.text + ' \u2014 ' : '';
+    return '<p class="dim">' + escapeHtml(label + (row.note || row.node || 'unsupported')) + '</p>';
+  }
+  const cls = row.bold ? ' class="bold"' : (row.dim ? ' class="dim"' : '');
+  return '<p' + cls + '>' + escapeHtml(row.text) + '</p>';
+}
+
+function buildPanelHtml(panel, nonce) {
+  const rows = (panel && panel.rows) || [];
+  const body = rows.map(panelRowHtml).join('\n');
+  const badge = panel && panel.badge
+    ? ' <span class="badge">' + escapeHtml(panel.badge) + '</span>' : '';
+  const truncated = panel && panel.truncated
+    ? '<p class="dim">panel truncated by the backend row limit</p>' : '';
+  return '<!DOCTYPE html><html><head><meta charset="utf-8">'
+    + '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; '
+    + 'img-src data:; '
+    + 'style-src \'nonce-' + nonce + '\'; script-src \'nonce-' + nonce + '\'">'
+    + '<style nonce="' + nonce + '">'
+    + 'body{font-family:var(--vscode-font-family);color:var(--vscode-foreground);'
+    + 'background:var(--vscode-editor-background);padding:12px}'
+    + 'p{margin:6px 0;white-space:pre-wrap;word-break:break-word}'
+    + '.bold{font-weight:600}.dim{opacity:.65}'
+    + 'button{display:block;margin:6px 0;padding:4px 12px;cursor:pointer;'
+    + 'color:var(--vscode-button-foreground);background:var(--vscode-button-background);'
+    + 'border:1px solid var(--vscode-button-border,transparent);border-radius:2px}'
+    + 'button:hover{background:var(--vscode-button-hoverBackground)}'
+    + 'button.active{outline:1px solid var(--vscode-focusBorder)}'
+    + 'button:disabled{opacity:.5;cursor:default}'
+    + '.badge{font-weight:600}'
+    + '.group{border:1px solid var(--vscode-panel-border);border-radius:4px;'
+    + 'padding:6px 10px;margin:8px 0}'
+    + '.group.row{display:flex;gap:8px;flex-wrap:wrap;align-items:start}'
+    + '.field{display:flex;gap:6px;align-items:start;margin:6px 0}'
+    + '.field input,.field textarea{flex:1;padding:4px 6px;'
+    + 'color:var(--vscode-input-foreground);background:var(--vscode-input-background);'
+    + 'border:1px solid var(--vscode-input-border,transparent);border-radius:2px;'
+    + 'font-family:var(--vscode-font-family)}'
+    + 'img{max-width:100%;height:auto;display:block;margin:6px 0}'
+    + '</style></head><body>'
+    + '<h3>' + escapeHtml(panel && panel.title) + badge + '</h3>'
+    + body + truncated
+    + '<script nonce="' + nonce + '">'
+    + 'const vscode=acquireVsCodeApi();'
+    + 'document.querySelectorAll("button[data-id]").forEach((b)=>{'
+    + 'b.addEventListener("click",()=>vscode.postMessage('
+    + '{type:"panel-action",id:b.dataset.id}));});'
+    + 'document.querySelectorAll("button[data-submit]").forEach((b)=>{'
+    + 'b.addEventListener("click",()=>{'
+    + 'const f=document.querySelector('
+    + '"[data-input=\""+b.dataset.submit+"\"]");'
+    + 'vscode.postMessage({type:"panel-input",'
+    + 'id:b.dataset.submit,value:f?f.value:""});});});'
+    + 'document.querySelectorAll("input[data-input]").forEach((f)=>{'
+    + 'f.addEventListener("keydown",(e)=>{'
+    + 'if(e.key==="Enter")vscode.postMessage({type:"panel-input",'
+    + 'id:f.dataset.input,value:f.value});});});'
+    + '</script></body></html>';
 }
 
 /**
@@ -504,6 +624,32 @@ class HeadlessClient {
     return this._command('mod', { action: 'open', mod }, true);
   }
 
+  /**
+   * Declarative panel tree for a mod (refs #673 B1): the
+   * backend runs the mod once and returns rows/buttons/inputs/images/groups.
+   * No refresh: the reply carries the tree.
+   */
+  modPanel(name) {
+    const mod = name && typeof name === 'object' ? name.name : name;
+    return this._command('mod', { action: 'panel', mod }, false);
+  }
+
+  /** Click one panel button; reply carries the new tree. */
+  modPanelAction(name, id) {
+    const mod = name && typeof name === 'object' ? name.name : name;
+    return this._command(
+      'mod', { action: 'panel-action', mod, button: id }, false);
+  }
+
+  /** Submit one panel input value (refs #673 B2). */
+  modPanelInput(name, id, value) {
+    const mod = name && typeof name === 'object' ? name.name : name;
+    return this._command(
+      'mod',
+      { action: 'panel-input', mod, input: id, value: String(value ?? '') },
+      false);
+  }
+
   dispose() {
     this._disposed = true;
     this._clearReconnect();
@@ -831,7 +977,13 @@ class ModsTreeProvider {
         (mod.commands || []).join(', ') || 'no commands',
         mod.error].filter(Boolean).join('\n');
       item.contextValue = 'herdrMod';
-      if ((mod.commands || []).includes('open')) {
+      if ((mod.commands || []).includes('panel')) {
+        item.command = {
+          command: 'herdr-rtui.openPanel',
+          title: 'Open Mod Panel',
+          arguments: [mod],
+        };
+      } else if ((mod.commands || []).includes('open')) {
         item.command = {
           command: 'herdr-rtui.openMod',
           title: 'Open Mod',
@@ -889,7 +1041,15 @@ function startClient() {
       vscode.window.showWarningMessage(
         'herdr-rtui: pane blocked: ' + label + ' (' + (event.pane || '?') + ')');
     },
-    onEvent: () => {
+    onEvent: (event) => {
+      if (event && event.event === 'panel.changed' && event.panel) {
+        const entry = panelViews.get(event.mod);
+        if (entry) {
+          if (event.closed) entry.panel.dispose();
+          else entry.panel.webview.html =
+            buildPanelHtml(event.panel, panelNonce());
+        }
+      }
       // focus/space/handover events already updated the client's
       // cached snapshot in place; just re-render from it.
       if (activeClient && activeClient.snapshot) {
@@ -922,6 +1082,64 @@ function command(id, handler) {
         'herdr-rtui: ' + (err && err.message ? err.message : String(err)));
     }
   });
+}
+
+const panelViews = new Map();
+
+function panelNonce() {
+  let out = '';
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  for (let i = 0; i < 32; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
+/**
+ * Open/reveal the webview for one mod panel and render
+ * the backend tree. Button clicks go back over the
+ * protocol; panel.changed events re-render. One webview
+ * per mod, matching the one backend instance.
+ */
+async function showPanel(client, mod) {
+  const reply = await client.modPanel(mod.name);
+  let entry = panelViews.get(mod.name);
+  if (!entry) {
+    const webviewPanel = vscode.window.createWebviewPanel(
+      'herdr-rtui.panel',
+      'herdr-rtui: ' + (mod.label || mod.name),
+      vscode.ViewColumn.Beside,
+      { enableScripts: true, retainContextWhenHidden: true });
+    entry = { panel: webviewPanel, mod };
+    panelViews.set(mod.name, entry);
+    webviewPanel.onDidDispose(() => panelViews.delete(mod.name));
+    webviewPanel.webview.onDidReceiveMessage(async (msg) => {
+      if (!msg || !msg.id
+        || (msg.type !== 'panel-action' && msg.type !== 'panel-input')) return;
+      try {
+        const c = requireClient();
+        if (!c) return;
+        const r = msg.type === 'panel-input'
+          ? await c.modPanelInput(mod.name, msg.id, msg.value)
+          : await c.modPanelAction(mod.name, msg.id);
+        if (r.closed) {
+          webviewPanel.dispose();
+          return;
+        }
+        webviewPanel.webview.html = buildPanelHtml(r.panel, panelNonce());
+        if (r.ignored_effects && r.ignored_effects.length) {
+          vscode.window.showInformationMessage(
+            'herdr-rtui: panel effect not executed headless: '
+            + r.ignored_effects.join(', '));
+        }
+      } catch (err) {
+        vscode.window.showErrorMessage(
+          'herdr-rtui: ' + (err && err.message ? err.message : String(err)));
+      }
+    });
+  }
+  entry.panel.webview.html = buildPanelHtml(reply.panel, panelNonce());
+  entry.panel.reveal();
 }
 
 function activate(context) {
@@ -1132,6 +1350,30 @@ function activate(context) {
       vscode.window.showInformationMessage(message);
     }),
 
+    command('herdr-rtui.openPanel', async (arg) => {
+      const client = requireClient();
+      if (!client) return;
+      let mod = arg && arg.mod ? arg.mod
+        : (arg && arg.name ? arg : null);
+      if (!mod) {
+        const mods = buildModRows(currentSnapshot())
+          .filter((m) => (m.commands || []).includes('panel'));
+        if (mods.length === 0) {
+          throw new Error('no panel mods in snapshot yet — connect / refresh first');
+        }
+        const picked = await vscode.window.showQuickPick(
+          mods.map((m) => ({
+            label: (m.icon ? m.icon + ' ' : '') + (m.label || m.name),
+            description: modDescription(m),
+            mod: m,
+          })),
+          { placeHolder: 'Open mod panel', matchOnDescription: true });
+        if (!picked) return;
+        mod = picked.mod;
+      }
+      await showPanel(client, mod);
+    }),
+
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('herdrRtui')) startClient();
     }),
@@ -1154,6 +1396,8 @@ module.exports = {
   buildTree,
   buildModRows,
   modDescription,
+  escapeHtml,
+  buildPanelHtml,
   blockedCount,
   sortPanesForPick,
   buildSelectionPayload,

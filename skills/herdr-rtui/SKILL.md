@@ -45,6 +45,7 @@ Input + agents (guide: Using the TUI; Keyboard, mouse, and legacy hotkeys)
 Layout + spaces (guide: Using the TUI; Configuration)
 
 - Tab = pin + flagged layout (`prefix+Shift+p` multi-pane: name prompt, copy tree+stack+selected to named numbered tab, persists `flagged:true` in `layout_tabs`, unflag keeps panes running; single pane pins; #631). Clicking the active tab or its Alt+number restores its layout when selection is outside the tree (remembered in-tree pane, else first live tree pane; inside-tree no-op; main unchanged; save/load keep layout tabs in-tree, stranded persisted selection repaired on load; #639). Stack persisted per tab (`stack_default` only new tabs/main), restart lands last active tab (`active` row, else main), restore dedupes pins/flagged first-wins, rejects second ordinary main / pin+flagged hybrid / empty-address pin with status+`--check` notice, `pinned_tabs`-only pins merge in, dead single-pane tab = unavailable slot, dead main `main·unavailable` (#645). Persisted `layout_tabs`/`pinned_tabs`,
+- Tab = pin + flagged layout (`prefix+Shift+p` multi-pane: name prompt, copy tree+stack+selected to named numbered tab, persists `flagged:true` in `layout_tabs`, unflag keeps panes running; single pane pins; #631). Clicking the active tab or its Alt+number restores its layout when selection is outside the tree (remembered in-tree pane, else first live tree pane; inside-tree no-op; main unchanged; save/load keep layout tabs in-tree, stranded persisted selection repaired on load; #639). Leaving a pin tab by selecting another pane lands on that pane's owning layout/flagged tab (layout shown, pane selected) or main when unowned — never first non-pin, no other tab's saved selection rewritten (#642). Persisted `layout_tabs`/`pinned_tabs`,
   unavailable slot remove-only); Space = machine + repo (worktrees
   are `↳ branch` groups), exact dir outside git; `cd` moves the
   pane; bookmarks (`prefix+B`, `bookmarks`); naming `prefix+n` /
@@ -108,13 +109,13 @@ Mods (host) (guide: Mod discovery; Mods)
 - Typed host APIs: `herdr.hc`, `herdr.worktree`, `herdr.exec`,
   `herdr.llmComplete`, `herdr.bundle`, overlay windows, canvas(),
   Input/Textarea, files/git read-only, changelog(), notify().
-- Gallery mods (38; `mods/README.md` is the index): `herdr`,
+- Gallery mods (39; `mods/README.md` is the index): `herdr`,
   `example`, `braille-clock`, `paint-clock`, `gameboy`,
   `example-canvas`, `example-paint`, `herdr-cm`, `example-agents`,
   `example-monitor`, `example-help`, `example-theme`,
   `example-layout`, `example-flowchart`, `example-counter`,
   `example-button`, `example-input`, `example-toggle`,
-  `example-badge`, `example-progress`, `example-async`,
+  `example-badge`, `example-panel`, `example-progress`, `example-async`,
   `example-imports`, `example-compat`, `example-stdlib`,
   `example-json`, `example-convert`, `legacy-hotkeys`,
   `layout-herdr`, `layout-terminals`, `layout-code`,
@@ -141,8 +142,14 @@ Headless protocol (guide: Headless protocol)
   `send` (text/file/selection payloads), `handover`
   (one writer, disconnect releases), `open-terminal`,
   universal mods: snapshot `mods[]` badge/state/commands
-  (badge `"!"` broken/missing only, live `setBadge` not
-  claimed) + `mod` open (new hc pane, rtui `--mod`)
+  (badge `"!"` broken/missing, live `setBadge` once a
+  backend panel instance runs) + `mod` open (new hc pane,
+  rtui `--mod`) + declarative panel B1+B2 (`mod` panel /
+  panel-action / panel-input: mod's own render tree as
+  text/button/input/image/group rows, one backend
+  instance shared by frontends, `panel.changed`
+  broadcast; images capped data URIs, canvas/pty honest
+  `unsupported`; example `mods/example-panel`)
   commands + `snapshot.invalidated`/`notify`/
   `handover.changed` events; unknown verb errors, never
   demo data; VS Code extension in `vscode/` (internal
@@ -158,6 +165,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, canvas/`svg()`/inline image regions |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), space = machine + repo, stack on by default, space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable (#630/#640), stack persisted per tab + restart last active (#645) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, stack on by default, space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab (#630/#640/#641) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine |
@@ -355,7 +363,7 @@ export default v_flex([text(source()), table([["terminal","detail"],
   64 KiB read/diff caps. Compat `readTextFile(path)` resolves
   through the same guard; `watchFolder` unsupported. Viewer:
   `mods/files-diff/mod.js` (click select, `prefix+d` toggle).
-- Examples: `mods/README.md` indexes 38 mods (37 runnable + converter
+- Examples: `mods/README.md` indexes 39 mods (38 runnable + converter
   fixture), each labelled herdr-app yes* (gpui style,
   code-compatible, GUI unverified), partial (herdr-cm
   only: live/source imports + relative ./lib unverified

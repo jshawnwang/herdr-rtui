@@ -93,6 +93,9 @@ pub struct ModEntry {
     pub state: Vec<String>,
     pub commands: Vec<String>,
     pub error: Option<String>,
+    /// Entry file for the panel host (refs #673 B1);
+    /// internal, never on the wire.
+    pub path: Option<PathBuf>,
 }
 
 impl ModEntry {
@@ -159,10 +162,11 @@ pub fn mod_catalog(cfg: &crate::config::Config) -> Vec<ModEntry> {
             badge: error.as_ref().map(|_| "!".to_string()),
             state,
             commands: if error.is_none() {
-                vec!["open".into()]
+                vec!["open".into(), "panel".into()]
             } else {
                 Vec::new()
             },
+            path: m.main.clone(),
             error,
         });
     }
@@ -186,8 +190,9 @@ pub fn mod_catalog(cfg: &crate::config::Config) -> Vec<ModEntry> {
             commands: if missing {
                 Vec::new()
             } else {
-                vec!["open".into()]
+                vec!["open".into(), "panel".into()]
             },
+            path: p.path.clone(),
             error: missing.then(|| {
                 "pinned mod not installed where headless can see".into()
             }),
@@ -209,14 +214,828 @@ pub fn mod_catalog(cfg: &crate::config::Config) -> Vec<ModEntry> {
             commands: if missing {
                 Vec::new()
             } else {
-                vec!["open".into()]
+                vec!["open".into(), "panel".into()]
             },
+            path: d.path.clone(),
             error: missing.then(|| {
                 "dir mod not installed where headless can see".into()
             }),
         });
     }
     out
+}
+
+/// Declarative panel (refs #673 slices B1+B2): the mod's
+/// own render tree — the same `UiNode` tree the TUI dock
+/// paints as cells — flattened to wire rows every frontend
+/// can render (VS Code webview first). No new JS API: a mod
+/// written for the dock already declares this tree, so one
+/// backend instance serves all frontends. Rows are text,
+/// buttons, inputs, images and nested groups; canvas/pty
+/// nodes become an honest `unsupported` row, never dropped
+/// silently and never faked.
+pub const PANEL_ROW_LIMIT: usize = 200;
+pub const PANEL_TEXT_LIMIT: usize = 500;
+/// Panel input value cap, chars (wire + submit).
+pub const PANEL_INPUT_LIMIT: usize = 4096;
+/// Panel group nesting cap; deeper containers flatten.
+pub const PANEL_GROUP_DEPTH: usize = 4;
+/// Panel image payload cap, bytes before base64. Bigger
+/// assets stay in the TUI dock (kitty/sixel) and become an
+/// honest `unsupported` row naming the cap.
+pub const PANEL_IMAGE_LIMIT: usize = 256 * 1024;
+
+/// Strip control chars (escape injection from mod text
+/// into a terminal/webview) and cap length.
+fn panel_text(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(PANEL_TEXT_LIMIT)
+        .collect()
+}
+
+/// Button/action id allowlist: the ids mods register
+/// (`badge_cycle`, compat handler ids). Anything else is
+/// not dispatchable from the wire.
+fn panel_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')
+        })
+}
+
+/// Clean a panel input value from the wire: cap chars,
+/// strip controls; newline kept only for textarea.
+fn panel_input_value(s: &str, multiline: bool) -> String {
+    s.chars()
+        .filter(|c| {
+            !c.is_control() || (multiline && *c == '\n')
+        })
+        .take(PANEL_INPUT_LIMIT)
+        .collect()
+}
+
+/// Base64 (standard alphabet, padded) for image data URIs.
+fn panel_b64(bytes: &[u8]) -> String {
+    const T: &[u8] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0),
+                 *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else { '=' });
+        out.push(if chunk.len() > 2 {
+            T[n as usize & 63] as char
+        } else { '=' });
+    }
+    out
+}
+
+/// Sniff a raster image by magic bytes; extension and mod
+/// claims are never trusted for the wire MIME.
+fn panel_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.len() >= 12
+        && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
+    {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Sanitize inline SVG for a webview `<img>` data URI:
+/// drop script/foreignObject elements, event-handler
+/// attributes and `javascript:` hrefs. The webview also
+/// loads it via `<img>` (SVG scripts never run there) with
+/// `img-src data:` CSP; this is defence in depth, and the
+/// TUI rasterizer already refuses external references.
+fn panel_svg_sanitize(svg: &str) -> String {
+    let mut out = String::with_capacity(svg.len());
+    let lower = svg.to_ascii_lowercase();
+    let mut i = 0;
+    while i < svg.len() {
+        // Drop <script>…</script> / <foreignObject>… blocks.
+        let mut dropped = false;
+        for tag in ["script", "foreignobject"] {
+            let open = format!("<{tag}");
+            if lower[i..].starts_with(&open) {
+                let close = format!("</{tag}>");
+                i = lower[i..]
+                    .find(&close)
+                    .map(|p| i + p + close.len())
+                    .unwrap_or(svg.len());
+                dropped = true;
+                break;
+            }
+        }
+        if dropped {
+            continue;
+        }
+        // Drop on*="…" / on*='…' attributes and
+        // href="javascript:…" values inside a tag.
+        if svg[i..].starts_with(|c: char| c.is_ascii_alphabetic())
+            && (out.ends_with(|c: char| c.is_whitespace() || c == '<'))
+        {
+            let rest = &lower[i..];
+            let is_event = rest.starts_with("on")
+                && rest[2..].starts_with(|c: char| c.is_ascii_alphabetic());
+            if is_event {
+                if let Some(eq) = rest.find('=') {
+                    let after = &svg[i + eq + 1..];
+                    let q = after.chars().next();
+                    if let Some(q @ ('"' | '\'')) = q {
+                        if let Some(end) = after[1..].find(q) {
+                            i += eq + 1 + 1 + end + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        let ch = svg[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out.replace("javascript:", "blocked:")
+        .replace("JavaScript:", "blocked:")
+}
+
+/// One image/svg node as a wire row: data URI only, size
+/// capped, asset resolved under the mod root with the
+/// same refuse-`..` rule as the TUI. Anything else is an
+/// honest `unsupported` row naming why — never a remote
+/// fetch, never a leaked file path.
+fn panel_image_row(
+    node: &ratatui_shell::UiNode,
+    root: Option<&std::path::Path>,
+) -> Value {
+    let alt = node
+        .text
+        .as_deref()
+        .map(panel_text)
+        .filter(|t| !t.trim().is_empty());
+    let unsupported = |note: String| {
+        json!({"kind": "unsupported", "node": panel_text(&node.kind),
+               "text": alt, "note": note})
+    };
+    if let Some(svg) = node.svg_text.as_deref().filter(|s| !s.is_empty()) {
+        if svg.len() > PANEL_IMAGE_LIMIT {
+            return unsupported(format!(
+                "inline svg over the {PANEL_IMAGE_LIMIT}-byte \
+                 panel cap; open the mod in the TUI dock"));
+        }
+        let clean = panel_svg_sanitize(svg);
+        return json!({
+            "kind": "image", "alt": alt,
+            "src": format!("data:image/svg+xml;base64,{}",
+                           panel_b64(clean.as_bytes())),
+        });
+    }
+    let Some(src) = node.src.as_deref() else {
+        return unsupported("image has no asset; open the mod \
+                            in the TUI dock".into());
+    };
+    let Some(path) = root
+        .and_then(|r| ratatui_shell::resolve_asset(r, src))
+    else {
+        return unsupported("image asset path refused; open \
+                            the mod in the TUI dock".into());
+    };
+    // Read at most cap+1 bytes: a huge asset must not be
+    // loaded whole just to refuse it.
+    let bytes = std::fs::File::open(&path).and_then(|f| {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        f.take((PANEL_IMAGE_LIMIT + 1) as u64)
+            .read_to_end(&mut buf)?;
+        Ok(buf)
+    });
+    let bytes = match bytes {
+        Ok(b) => b,
+        Err(_) => {
+            return unsupported("image asset missing; open the \
+                                mod in the TUI dock".into())
+        }
+    };
+    if bytes.len() > PANEL_IMAGE_LIMIT {
+        return unsupported(format!(
+            "image over the {PANEL_IMAGE_LIMIT}-byte panel \
+             cap; open the mod in the TUI dock"));
+    }
+    if src.to_ascii_lowercase().ends_with(".svg") {
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return unsupported("svg asset is not utf-8; open \
+                                the mod in the TUI dock".into());
+        };
+        let clean = panel_svg_sanitize(text);
+        return json!({
+            "kind": "image", "alt": alt,
+            "src": format!("data:image/svg+xml;base64,{}",
+                           panel_b64(clean.as_bytes())),
+        });
+    }
+    match panel_image_mime(&bytes) {
+        Some(mime) => json!({
+            "kind": "image", "alt": alt,
+            "src": format!("data:{mime};base64,{}",
+                           panel_b64(&bytes)),
+        }),
+        None => unsupported(
+            "image format not on the panel wire (png/jpeg/\
+             gif/webp/svg); open the mod in the TUI dock"
+                .into()),
+    }
+}
+
+/// Flatten a mod `UiNode` tree to panel rows. Containers
+/// with a title, `h_flex` and `div` become nested `group`
+/// rows (depth + total-row caps; deeper/overflow flattens
+/// or truncates honestly); the root container and plain
+/// `v_flex` flatten so B1 trees keep their shape.
+/// `root` resolves image assets under the mod dir.
+/// Returns (rows, truncated).
+pub fn panel_rows(
+    node: &ratatui_shell::UiNode,
+    root: Option<&std::path::Path>,
+) -> (Vec<Value>, bool) {
+    struct Walk<'a> {
+        root: Option<&'a std::path::Path>,
+        budget: usize,
+        truncated: bool,
+    }
+    impl Walk<'_> {
+        fn push(&mut self, rows: &mut Vec<Value>, row: Value) {
+            if self.budget == 0 {
+                self.truncated = true;
+                return;
+            }
+            self.budget -= 1;
+            rows.push(row);
+        }
+        fn walk(
+            &mut self,
+            node: &ratatui_shell::UiNode,
+            depth: usize,
+            rows: &mut Vec<Value>,
+        ) {
+            match node.kind.as_str() {
+                "v_flex" | "h_flex" | "div" => {
+                    let title = node
+                        .title
+                        .as_deref()
+                        .map(panel_text)
+                        .filter(|t| !t.trim().is_empty());
+                    let grouped = depth > 0
+                        && depth <= PANEL_GROUP_DEPTH
+                        && (title.is_some()
+                            || node.kind != "v_flex");
+                    if grouped {
+                        let mut inner = Vec::new();
+                        for child in &node.children {
+                            self.walk(child, depth + 1, &mut inner);
+                        }
+                        self.push(rows, json!({
+                            "kind": "group",
+                            "label": title,
+                            "layout": if node.kind == "h_flex" {
+                                "row"
+                            } else {
+                                "column"
+                            },
+                            "rows": inner,
+                        }));
+                    } else {
+                        if let Some(title) = title {
+                            self.push(rows, json!({
+                                "kind": "text", "text": title,
+                                "bold": true}));
+                        }
+                        for child in &node.children {
+                            self.walk(child, depth + 1, rows);
+                        }
+                    }
+                }
+                "text" | "paragraph" => {
+                    if let Some(text) = &node.text {
+                        self.push(rows, json!({
+                            "kind": "text",
+                            "text": panel_text(text),
+                            "bold": node.bold,
+                            "dim": node.dim,
+                        }));
+                    }
+                }
+                "button" => {
+                    let label = panel_text(
+                        node.text.as_deref().unwrap_or("button"));
+                    match node.on_click.as_deref() {
+                        Some(id) if panel_id_ok(id) => {
+                            self.push(rows, json!({
+                                "kind": "button", "id": id,
+                                "label": label,
+                                "active": node.active,
+                                "disabled": node.disabled,
+                            }))
+                        }
+                        _ => self.push(rows, json!({
+                            "kind": "text", "text": label,
+                            "dim": true,
+                        })),
+                    }
+                }
+                "input" | "textarea" => {
+                    let multiline = node.kind == "textarea";
+                    match node.input_id.as_deref() {
+                        Some(id) if panel_id_ok(id) => {
+                            self.push(rows, json!({
+                                "kind": "input", "id": id,
+                                "value": panel_input_value(
+                                    node.text.as_deref()
+                                        .unwrap_or(""),
+                                    multiline),
+                                "placeholder": node.placeholder
+                                    .as_deref().map(panel_text),
+                                "multiline": multiline,
+                                "rows": node.input_rows
+                                    .unwrap_or(1).clamp(1, 20),
+                            }))
+                        }
+                        _ => self.push(rows, json!({
+                            "kind": "unsupported",
+                            "node": panel_text(&node.kind),
+                            "text": node.placeholder.as_deref()
+                                .map(panel_text),
+                            "note": "input has no dispatchable \
+                                     id; open the mod in the \
+                                     TUI dock",
+                        })),
+                    }
+                }
+                "image" | "svg" => {
+                    let row = panel_image_row(node, self.root);
+                    self.push(rows, row);
+                }
+                "list" => {
+                    for item in &node.items {
+                        self.push(rows, json!({
+                            "kind": "text",
+                            "text": panel_text(item)}));
+                    }
+                }
+                "table" => {
+                    for row in &node.rows {
+                        let cells: Vec<String> = row
+                            .iter()
+                            .map(|c| panel_text(c))
+                            .collect();
+                        self.push(rows, json!({
+                            "kind": "text",
+                            "text": cells.join(" · ")}));
+                    }
+                }
+                other => {
+                    // canvas/pty_pane: real in the TUI dock,
+                    // not on the panel wire (slice B3 if
+                    // ever); never dropped, never faked.
+                    let label = node
+                        .text
+                        .as_deref()
+                        .map(panel_text)
+                        .filter(|t| !t.trim().is_empty());
+                    self.push(rows, json!({
+                        "kind": "unsupported",
+                        "node": panel_text(other),
+                        "text": label,
+                        "note": "not on the panel wire yet; \
+                                 open the mod in the TUI dock",
+                    }));
+                }
+            }
+        }
+    }
+    let mut walk = Walk {
+        root,
+        budget: PANEL_ROW_LIMIT,
+        truncated: false,
+    };
+    let mut rows = Vec::new();
+    walk.walk(node, 0, &mut rows);
+    (rows, walk.truncated)
+}
+
+/// Collect dispatchable ids of one row kind, recursing
+/// into groups (button/input existence checks).
+fn panel_row_ids(rows: &[Value], kind: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for row in rows {
+        if row.get("kind").and_then(Value::as_str) == Some(kind) {
+            if let Some(id) = row.get("id").and_then(Value::as_str) {
+                out.push(id.to_string());
+            }
+        }
+        if let Some(inner) = row.get("rows").and_then(Value::as_array) {
+            out.extend(panel_row_ids(inner, kind));
+        }
+    }
+    out
+}
+
+/// One backend panel instance: the mod running once in
+/// headless (QuickJS via `ModWatcher`, same host as the
+/// TUI dock), its live badge captured from `setBadge`.
+struct PanelMod {
+    watcher: ratatui_shell::ModWatcher,
+    badge: Option<String>,
+    tree: Value,
+}
+
+/// Backend panel host (refs #673 B1): one instance per
+/// mod name, shared by every frontend — two VS Code
+/// windows see and click the same counter. Effects a
+/// panel mod queues: `setBadge` is captured (live badge
+/// on `mods[]`), `notify` broadcasts; copy/open-url/
+/// overlay/run/x-window/quit are named in the reply as
+/// not executed headless, never silently dropped.
+/// Async host requests (hc/exec/llm/worktree) are
+/// rejected by name so JS promises settle honestly;
+/// wiring them is later backend work.
+pub struct PanelOutcome {
+    pub tree: Value,
+    pub badge: Option<String>,
+    pub changed: bool,
+    pub closed: bool,
+    pub ignored_effects: Vec<String>,
+    pub notifies: Vec<Value>,
+}
+
+pub struct PanelHost {
+    /// QuickJS sessions are not `Send`, so panel mods
+    /// live on one dedicated host thread; frontends talk
+    /// to it over a channel. Spawned lazily on first use.
+    tx: Mutex<Option<std::sync::mpsc::Sender<PanelMsg>>>,
+}
+
+enum PanelMsg {
+    Panel(
+        ModEntry,
+        std::sync::mpsc::Sender<Result<PanelOutcome, String>>,
+    ),
+    Action(
+        ModEntry,
+        String,
+        std::sync::mpsc::Sender<Result<PanelOutcome, String>>,
+    ),
+    Input(
+        ModEntry,
+        String,
+        String,
+        std::sync::mpsc::Sender<Result<PanelOutcome, String>>,
+    ),
+    Badge(
+        String,
+        std::sync::mpsc::Sender<Option<Option<String>>>,
+    ),
+}
+
+impl Default for PanelHost {
+    fn default() -> Self {
+        PanelHost { tx: Mutex::new(None) }
+    }
+}
+
+impl PanelHost {
+    pub fn new() -> Self {
+        PanelHost::default()
+    }
+
+    fn sender(&self) -> std::sync::mpsc::Sender<PanelMsg> {
+        let mut guard = self.tx.lock().unwrap();
+        if let Some(tx) = &*guard {
+            return tx.clone();
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<PanelMsg>();
+        std::thread::spawn(move || {
+            let mut mods: HashMap<String, PanelMod> = HashMap::new();
+            while let Ok(msg) = rx.recv() {
+                match msg {
+                    PanelMsg::Panel(entry, reply) => {
+                        let _ = reply.send(panel_open(&mut mods, &entry));
+                    }
+                    PanelMsg::Action(entry, id, reply) => {
+                        let _ = reply
+                            .send(panel_action(&mut mods, &entry, &id));
+                    }
+                    PanelMsg::Input(entry, id, value, reply) => {
+                        let _ = reply.send(panel_input(
+                            &mut mods, &entry, &id, &value,
+                        ));
+                    }
+                    PanelMsg::Badge(name, reply) => {
+                        let _ = reply.send(
+                            mods.get(&name).map(|m| m.badge.clone()),
+                        );
+                    }
+                }
+            }
+        });
+        *guard = Some(tx.clone());
+        tx
+    }
+
+    /// Live badge for a running panel mod, if any.
+    pub fn badge(&self, name: &str) -> Option<Option<String>> {
+        // Never spawn the host thread just to ask.
+        let tx = self.tx.lock().unwrap().clone()?;
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        tx.send(PanelMsg::Badge(name.to_string(), reply_tx)).ok()?;
+        reply_rx.recv().ok()?
+    }
+
+    pub fn panel(
+        &self,
+        entry: &ModEntry,
+    ) -> Result<PanelOutcome, String> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        self.sender()
+            .send(PanelMsg::Panel(entry.clone(), reply_tx))
+            .map_err(|_| "mod: panel host thread died".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "mod: panel host thread died".to_string())?
+    }
+
+    pub fn action(
+        &self,
+        entry: &ModEntry,
+        id: &str,
+    ) -> Result<PanelOutcome, String> {
+        if !panel_id_ok(id) {
+            return Err(format!("mod: bad panel action id {id:?}"));
+        }
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        self.sender()
+            .send(PanelMsg::Action(
+                entry.clone(),
+                id.to_string(),
+                reply_tx,
+            ))
+            .map_err(|_| "mod: panel host thread died".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "mod: panel host thread died".to_string())?
+    }
+
+    /// Submit one panel input value (refs #673 B2): set
+    /// the field, then fire submit — the same host ops a
+    /// TUI Enter takes.
+    pub fn input(
+        &self,
+        entry: &ModEntry,
+        id: &str,
+        value: &str,
+    ) -> Result<PanelOutcome, String> {
+        if !panel_id_ok(id) {
+            return Err(format!("mod: bad panel input id {id:?}"));
+        }
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        self.sender()
+            .send(PanelMsg::Input(
+                entry.clone(),
+                id.to_string(),
+                value.to_string(),
+                reply_tx,
+            ))
+            .map_err(|_| "mod: panel host thread died".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "mod: panel host thread died".to_string())?
+    }
+}
+
+fn panel_drain(
+    name: &str,
+    panel: &mut PanelMod,
+) -> (Vec<String>, Vec<Value>) {
+    // Reject async host requests by name: a promise
+    // that never settles would hang the mod.
+    for req in panel.watcher.take_requests() {
+        panel.watcher.deliver(
+            req.id,
+            Err(format!(
+                "herdr.{}: not supported in the headless \
+                 panel host yet (refs #673)",
+                req.op
+            )),
+        );
+    }
+    let mut ignored = Vec::new();
+    let mut notifies = Vec::new();
+    for effect in panel.watcher.take_effects() {
+        use ratatui_shell::HostEffect as E;
+        match effect {
+            E::SetBadge(badge) => {
+                panel.badge = badge
+                    .map(|b| panel_text(&b))
+                    .filter(|b| !b.is_empty());
+            }
+            E::Notify { title, body } => notifies.push(json!({
+                "type": "event", "event": "notify",
+                "mod": name,
+                "label": panel_text(&title),
+                "body": panel_text(&body),
+            })),
+            E::CopyText(_) => ignored.push("copyText".into()),
+            E::OpenUrl(_) => ignored.push("openUrl".into()),
+            E::OpenOverlay { .. } => ignored.push("openOverlay".into()),
+            E::CloseOverlay(_) => ignored.push("closeOverlay".into()),
+            E::HandoverState(_) => ignored.push("handoverState".into()),
+            E::Quit => ignored.push("quit".into()),
+            E::CloseSelf => ignored.push("close".into()),
+            E::RunCommand { .. } => ignored.push("run".into()),
+            E::XWindowCapture { .. } => {
+                ignored.push("xWindowCapture".into())
+            }
+            E::XWindowStop => ignored.push("xWindowStop".into()),
+        }
+    }
+    (ignored, notifies)
+}
+
+fn panel_tree_value(name: &str, label: &str, panel: &PanelMod) -> Value {
+    let root = panel.watcher.asset_root();
+    let (rows, truncated) =
+        panel_rows(&panel.watcher.node, Some(&root));
+    json!({
+        "mod": name,
+        "title": panel_text(label),
+        "badge": panel.badge,
+        "rows": rows,
+        "truncated": truncated,
+    })
+}
+
+/// Open (or reuse) the backend instance and return its
+/// current tree. Timers tick on each panel verb
+/// (`poll`), so a clock mod advances when a frontend
+/// looks; there is no background panel ticker in B1.
+fn panel_open(
+    mods: &mut HashMap<String, PanelMod>,
+    entry: &ModEntry,
+) -> Result<PanelOutcome, String> {
+    if !mods.contains_key(&entry.name) {
+        let path = entry.path.as_ref().ok_or_else(|| {
+            format!(
+                "mod: {} has no entry file for a panel: {}",
+                entry.name,
+                entry.error.as_deref().unwrap_or("not installed")
+            )
+        })?;
+        let watcher = ratatui_shell::ModWatcher::new(path.clone())
+            .map_err(|e| {
+                format!("mod: panel {} failed to load: {e}", entry.name)
+            })?;
+        mods.insert(
+            entry.name.clone(),
+            PanelMod { watcher, badge: None, tree: Value::Null },
+        );
+    }
+    let panel = mods.get_mut(&entry.name).unwrap();
+    panel.watcher.poll();
+    let (ignored, notifies) = panel_drain(&entry.name, panel);
+    let tree = panel_tree_value(&entry.name, &entry.label, panel);
+    let changed = tree != panel.tree;
+    panel.tree = tree.clone();
+    Ok(PanelOutcome {
+        tree,
+        badge: panel.badge.clone(),
+        changed,
+        closed: false,
+        ignored_effects: ignored,
+        notifies,
+    })
+}
+
+/// Dispatch one button action id from the current tree.
+/// Unknown id is an explicit error. `close`/`quit` stop
+/// the backend instance.
+fn panel_action(
+    mods: &mut HashMap<String, PanelMod>,
+    entry: &ModEntry,
+    id: &str,
+) -> Result<PanelOutcome, String> {
+    let _ = panel_open(mods, entry)?;
+    let panel = mods.get_mut(&entry.name).unwrap();
+    let root = panel.watcher.asset_root();
+    let (rows, _) = panel_rows(&panel.watcher.node, Some(&root));
+    let known = panel_row_ids(&rows, "button")
+        .iter()
+        .any(|b| b == id);
+    if !known {
+        return Err(format!(
+            "mod: {} panel has no button {id}",
+            entry.name
+        ));
+    }
+    if id == "close" || id == "quit" {
+        let badge = panel.badge.clone();
+        let tree = panel.tree.clone();
+        mods.remove(&entry.name);
+        return Ok(PanelOutcome {
+            tree,
+            badge,
+            changed: true,
+            closed: true,
+            ignored_effects: Vec::new(),
+            notifies: Vec::new(),
+        });
+    }
+    panel.watcher.click(id);
+    panel.watcher.poll();
+    let (ignored, notifies) = panel_drain(&entry.name, panel);
+    let tree = panel_tree_value(&entry.name, &entry.label, panel);
+    let changed = tree != panel.tree;
+    panel.tree = tree.clone();
+    Ok(PanelOutcome {
+        tree,
+        badge: panel.badge.clone(),
+        changed,
+        closed: false,
+        ignored_effects: ignored,
+        notifies,
+    })
+}
+
+/// Submit one input value to the backend instance
+/// (refs #673 B2): `set` replaces the field (change
+/// fires), then `submit` fires — exactly the TUI Enter
+/// path through `ModWatcher::input`. Unknown input id is
+/// an explicit error; value cleaned/capped server-side.
+fn panel_input(
+    mods: &mut HashMap<String, PanelMod>,
+    entry: &ModEntry,
+    id: &str,
+    value: &str,
+) -> Result<PanelOutcome, String> {
+    let _ = panel_open(mods, entry)?;
+    let panel = mods.get_mut(&entry.name).unwrap();
+    let root = panel.watcher.asset_root();
+    let (rows, _) = panel_rows(&panel.watcher.node, Some(&root));
+    // Multiline-ness comes from the tree, not the wire.
+    fn find_input<'a>(rows: &'a [Value], id: &str) -> Option<&'a Value> {
+        rows.iter().find_map(|r| {
+            if r.get("kind").and_then(Value::as_str) == Some("input")
+                && r.get("id").and_then(Value::as_str) == Some(id)
+            {
+                Some(r)
+            } else {
+                r.get("rows")
+                    .and_then(Value::as_array)
+                    .and_then(|inner| find_input(inner, id))
+            }
+        })
+    }
+    let Some(row) = find_input(&rows, id) else {
+        return Err(format!(
+            "mod: {} panel has no input {id}",
+            entry.name
+        ));
+    };
+    let multiline =
+        row.get("multiline").and_then(Value::as_bool) == Some(true);
+    let clean = panel_input_value(value, multiline);
+    if !panel.watcher.input(id, "set", &clean)
+        || !panel.watcher.input(id, "submit", "")
+    {
+        return Err(format!(
+            "mod: {} panel input {id} not dispatchable              (no QuickJS input state)",
+            entry.name
+        ));
+    }
+    panel.watcher.poll();
+    let (ignored, notifies) = panel_drain(&entry.name, panel);
+    let tree = panel_tree_value(&entry.name, &entry.label, panel);
+    let changed = tree != panel.tree;
+    panel.tree = tree.clone();
+    Ok(PanelOutcome {
+        tree,
+        badge: panel.badge.clone(),
+        changed,
+        closed: false,
+        ignored_effects: ignored,
+        notifies,
+    })
 }
 
 /// Per-connection frontend state (refs #626): who this
@@ -731,6 +1550,7 @@ pub fn handle_request(
     spawn: &dyn Fn(Option<&str>) -> Result<Option<String>, String>,
     mods: &[ModEntry],
     open_mod: &dyn Fn(&str) -> Result<Option<String>, String>,
+    panel: &PanelHost,
 ) -> (Value, Vec<Value>, Vec<Value>) {
     let v: Value = match serde_json::from_str(line) {
         Ok(v) => v,
@@ -746,13 +1566,22 @@ pub fn handle_request(
     let verb = v.get("type").and_then(Value::as_str);
     // Commands need real panes to act on; with no live hc
     // snapshot they error by name instead of guessing.
-    if matches!(
+    // `mod panel` / `panel-action` run in the backend
+    // panel host and need no hc; `mod open` spawns a pane
+    // and does. Every other command needs live panes.
+    let mod_needs_live = verb == Some("mod")
+        && !matches!(
+            v.get("action").and_then(Value::as_str),
+            Some("panel" | "panel-action" | "panel-input")
+        );
+    if (matches!(
         verb,
         Some(
             "focus" | "space" | "ask" | "send" | "handover"
-                | "open-terminal" | "mod"
+                | "open-terminal"
         )
-    ) && !snapshot_live(snapshot)
+    ) || mod_needs_live)
+        && !snapshot_live(snapshot)
     {
         return (
             error_reply(
@@ -801,7 +1630,7 @@ pub fn handle_request(
                     "capabilities": [
                         "snapshot", "events", "notify", "focus",
                         "ask", "send", "handover", "space",
-                        "open-terminal", "mods",
+                        "open-terminal", "mods", "panel",
                     ],
                     "read_only": false,
                     "frontend": frontend.name,
@@ -821,6 +1650,36 @@ pub fn handle_request(
                 .as_ref()
                 .map(Handover::to_value)
                 .unwrap_or(Value::Null);
+            // Live panel badge wins over declared state
+            // for a running backend panel mod (#673 B1).
+            if out.get("mods").is_none() {
+                out["mods"] = Value::Array(
+                    mods.iter().map(ModEntry::to_value).collect(),
+                );
+            }
+            if let Some(list) =
+                out.get_mut("mods").and_then(Value::as_array_mut)
+            {
+                for m in list.iter_mut() {
+                    if let Some(name) =
+                        m.get("name").and_then(Value::as_str)
+                    {
+                        if let Some(badge) = panel.badge(name) {
+                            m["badge"] = json!(badge);
+                            if let Some(state) = m
+                                .get_mut("state")
+                                .and_then(Value::as_array_mut)
+                            {
+                                if !state.iter().any(|x| {
+                                    x.as_str() == Some("panel")
+                                }) {
+                                    state.push(json!("panel"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             out["frontend"] = json!({
                 "name": frontend.name,
                 "focus": frontend.focus,
@@ -1453,25 +2312,36 @@ pub fn handle_request(
             }
         }
         Some("mod") => {
-            // Universal mod command (refs #673 slice A):
-            // {"type":"mod","action":"open","mod":"<name>"}.
-            // Action may be omitted (= open, the only
-            // command slice A declares). Unknown mod or
-            // command is an explicit error, never a no-op.
-            if let Some(action) = v.get("action") {
-                if action.as_str() != Some("open") {
-                    return (
-                        error_reply(
-                            &id,
-                            format!(
-                                "mod: unknown command {action}                                  (only open)"
+            // Universal mod command (refs #673):
+            // {"type":"mod","action":"open","mod":"<name>"}
+            // spawns a TUI pane (slice A);
+            // {"action":"panel"} returns the declarative
+            // panel tree from the backend instance and
+            // {"action":"panel-action","id":"<button>"}
+            // clicks it (slice B1). Action may be omitted
+            // (= open). Unknown mod/command/button is an
+            // explicit error, never a no-op.
+            let action = match v.get("action") {
+                None => "open",
+                Some(a) => match a.as_str() {
+                    Some(x @ ("open" | "panel" | "panel-action"
+                        | "panel-input")) => x,
+                    _ => {
+                        return (
+                            error_reply(
+                                &id,
+                                format!(
+                                    "mod: unknown command {a} \
+                                     (open, panel, panel-action, \
+                                      panel-input)"
+                                ),
                             ),
-                        ),
-                        Vec::new(),
-                        Vec::new(),
-                    );
-                }
-            }
+                            Vec::new(),
+                            Vec::new(),
+                        )
+                    }
+                },
+            };
             let name = match v.get("mod").and_then(Value::as_str) {
                 Some(n) if !n.trim().is_empty() => n.to_string(),
                 _ => {
@@ -1498,6 +2368,92 @@ pub fn handle_request(
                     )
                 }
             };
+            if action != "open" {
+                if !entry.commands.iter().any(|c| c == "panel") {
+                    return (
+                        error_reply(
+                            &id,
+                            format!(
+                                "mod: {name} cannot panel: {}",
+                                entry
+                                    .error
+                                    .as_deref()
+                                    .unwrap_or("no panel command")
+                            ),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                }
+                let outcome = match action {
+                    "panel" => panel.panel(entry),
+                    "panel-action" => {
+                        match v.get("button").and_then(Value::as_str) {
+                            Some(button) => {
+                                panel.action(entry, button)
+                            }
+                            None => Err(
+                                "mod: panel-action button required \
+                                 (string button id)"
+                                    .into(),
+                            ),
+                        }
+                    }
+                    _ => match (
+                        v.get("input").and_then(Value::as_str),
+                        v.get("value").and_then(Value::as_str),
+                    ) {
+                        (Some(input), Some(value)) => {
+                            panel.input(entry, input, value)
+                        }
+                        (None, _) => Err(
+                            "mod: panel-input input required \
+                             (string input id)"
+                                .into(),
+                        ),
+                        (_, None) => Err(
+                            "mod: panel-input value required \
+                             (string value)"
+                                .into(),
+                        ),
+                    },
+                };
+                return match outcome {
+                    Ok(out) => {
+                        let mut broadcast = out.notifies.clone();
+                        if out.changed {
+                            broadcast.push(json!({
+                                "type": "event",
+                                "event": "panel.changed",
+                                "mod": name,
+                                "panel": out.tree,
+                                "closed": out.closed,
+                            }));
+                            broadcast.push(json!({
+                                "type": "event",
+                                "event": "snapshot.invalidated",
+                            }));
+                        }
+                        (
+                            json!({
+                                "id": id, "type": "ok",
+                                "verb": "mod", "action": action,
+                                "mod": name, "label": entry.label,
+                                "panel": out.tree,
+                                "badge": out.badge,
+                                "closed": out.closed,
+                                "ignored_effects":
+                                    out.ignored_effects,
+                            }),
+                            Vec::new(),
+                            broadcast,
+                        )
+                    }
+                    Err(e) => {
+                        (error_reply(&id, e), Vec::new(), Vec::new())
+                    }
+                };
+            }
             if !entry.commands.iter().any(|c| c == "open") {
                 return (
                     error_reply(
@@ -1521,7 +2477,9 @@ pub fn handle_request(
                         "action": "open", "mod": name,
                         "label": entry.label, "pane": pane,
                         "note": if pane.is_none() {
-                            json!("opened in a new pane; pane                                    address not reported by hc,                                    watch snapshot.invalidated")
+                            json!("opened in a new pane; pane \
+                                   address not reported by hc, \
+                                   watch snapshot.invalidated")
                         } else {
                             Value::Null
                         },
@@ -1827,6 +2785,7 @@ mod unix {
     fn serve_client(
         shared: SharedState,
         handover: HandoverState,
+        panel: Arc<PanelHost>,
         opts: Arc<HeadlessOpts>,
         id: u64,
         stream: UnixStream,
@@ -1946,6 +2905,7 @@ mod unix {
                 &spawn,
                 &opts.mods,
                 &open_mod,
+                &panel,
             );
             // Reply first, then this client's own events,
             // then broadcasts to everyone (handover owner
@@ -2014,6 +2974,7 @@ mod unix {
             hc_socket_live: None,
         }));
         let handover: HandoverState = Arc::new(Mutex::new(None));
+        let panel: Arc<PanelHost> = Arc::new(PanelHost::new());
         let opts = Arc::new(opts);
         // First snapshot before announcing, so the first
         // client already sees real state (or honest
@@ -2053,11 +3014,12 @@ mod unix {
                         .insert(id, writer.clone());
                     let shared3 = shared.clone();
                     let handover3 = handover.clone();
+                    let panel3 = panel.clone();
                     let opts3 = opts.clone();
                     std::thread::spawn(move || {
                         serve_client(
-                            shared3, handover3, opts3, id, stream,
-                            writer,
+                            shared3, handover3, panel3, opts3, id,
+                            stream, writer,
                         )
                     });
                 }
@@ -2213,7 +3175,7 @@ mod tests {
         let open_mod = |_name: &str| Ok(None);
         handle_request(
             line, snapshot, frontend, conn_id, handover, &deliver,
-            &spawn, &test_mods(), &open_mod,
+            &spawn, &test_mods(), &open_mod, &PanelHost::new(),
         )
     }
 
@@ -2243,7 +3205,7 @@ mod tests {
             out["capabilities"],
             json!(["snapshot", "events", "notify", "focus",
                    "ask", "send", "handover", "space",
-                   "open-terminal", "mods"])
+                   "open-terminal", "mods", "panel"])
         );
         assert_eq!(fe.name, "vscode");
         assert!(self_ev.is_empty() && bcast.is_empty());
@@ -2628,7 +3590,7 @@ mod tests {
         let spawn = |_: Option<&str>| Ok(None);
         let (out, _, _) = handle_request(
             r#"{"type":"ask","pane":"t2","text":"hi"}"#,
-            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
         );
         assert_eq!(out["type"], "error");
         let msg = out["error"].as_str().unwrap();
@@ -2887,7 +3849,7 @@ mod tests {
         // Explicit cwd wins, validated as a real directory.
         let (out, _, _) = handle_request(
             r#"{"id":4,"type":"open-terminal","cwd":"/tmp"}"#,
-            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
         );
         assert_eq!(out["type"], "ok");
         assert_eq!(out["verb"], "open-terminal");
@@ -2900,26 +3862,26 @@ mod tests {
         // Focused pane cwd beats space dir.
         let (out, _, _) = handle_request(
             r#"{"type":"open-terminal"}"#,
-            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
         );
         assert_eq!(out["cwd"], "/home/u/other");
         // No focus: given space dir; else frontend space dir.
         fe.focus = None;
         let (out, _, _) = handle_request(
             r#"{"type":"open-terminal","space":"s2"}"#,
-            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
         );
         assert_eq!(out["cwd"], "/home/u/other");
         let (out, _, _) = handle_request(
             r#"{"type":"open-terminal"}"#,
-            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
         );
         assert_eq!(out["cwd"], "/home/u/proj");
         // Nothing known: cwd None (hc default).
         let mut bare = FrontendState::default();
         let (out, _, _) = handle_request(
             r#"{"type":"open-terminal"}"#,
-            &snap, &mut bare, 2, &handover, &deliver, &spawn, &[], &open_mod_stub,
+            &snap, &mut bare, 2, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
         );
         assert_eq!(out["cwd"], Value::Null);
         assert_eq!(
@@ -2940,7 +3902,7 @@ mod tests {
             r#"{"type":"open-terminal","space":"nope"}"#,
         ] {
             let (out, _, _) = handle_request(
-                line, &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub,
+                line, &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
             );
             assert_eq!(out["type"], "error", "{line}");
         }
@@ -2949,14 +3911,14 @@ mod tests {
         let spawn_addr = |_: Option<&str>| Ok(Some("t9".to_string()));
         let (out, _, _) = handle_request(
             r#"{"type":"open-terminal","cwd":"/tmp"}"#,
-            &snap, &mut fe, 1, &handover, &deliver, &spawn_addr, &[], &open_mod_stub,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn_addr, &[], &open_mod_stub, &PanelHost::new(),
         );
         assert_eq!(out["pane"], "t9");
         let spawn_err =
             |_: Option<&str>| Err("no hc binary found".to_string());
         let (out, _, _) = handle_request(
             r#"{"type":"open-terminal","cwd":"/tmp"}"#,
-            &snap, &mut fe, 1, &handover, &deliver, &spawn_err, &[], &open_mod_stub,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn_err, &[], &open_mod_stub, &PanelHost::new(),
         );
         assert_eq!(out["type"], "error");
         assert!(out["error"]
@@ -2978,8 +3940,9 @@ mod tests {
                 source: "installed".into(),
                 badge: None,
                 state: vec!["installed".into(), "pinned".into()],
-                commands: vec!["open".into()],
+                commands: vec!["open".into(), "panel".into()],
                 error: None,
+                path: None,
             },
             ModEntry {
                 name: "broken".into(),
@@ -2991,6 +3954,7 @@ mod tests {
                 state: vec!["installed".into()],
                 commands: Vec::new(),
                 error: Some("mod.json: bad".into()),
+                path: None,
             },
         ]
     }
@@ -3005,7 +3969,7 @@ mod tests {
         assert_eq!(
             snap["mods"][0]["state"],
             json!(["installed", "pinned"]));
-        assert_eq!(snap["mods"][0]["commands"], json!(["open"]));
+        assert_eq!(snap["mods"][0]["commands"], json!(["open", "panel"]));
         assert_eq!(snap["mods"][1]["badge"], "!");
         assert_eq!(snap["mods"][1]["commands"], json!([]));
         // Open verb: real callback, ok reply names the mod.
@@ -3103,13 +4067,312 @@ mod tests {
             clock.state,
             vec!["bundled", "pinned", "pinned-active",
                  "dir-triggered"]);
-        assert_eq!(clock.commands, vec!["open"]);
+        assert_eq!(clock.commands, vec!["open", "panel"]);
         assert_eq!(catalog[1].badge.as_deref(), Some("!"));
         assert!(catalog[1].commands.is_empty());
         let ghost = &catalog[2];
         assert_eq!(ghost.badge.as_deref(), Some("!"));
         assert!(ghost.error.as_deref().unwrap()
             .contains("not installed"));
+    }
+
+    #[test]
+    fn panel_rows_flatten_validate_and_unsupported() {
+        use ratatui_shell::{button, input, text, v_flex};
+        let mut evil = text("hi\u{1b}[31mred");
+        evil.bold = true;
+        let mut bad_button = button("Nope");
+        bad_button.on_click = Some("bad id!".into());
+        let tree = v_flex(vec![
+            evil,
+            button("Go"),
+            bad_button,
+            input("field", "value"),
+        ]);
+        // button() builder sets on_click from label slug;
+        // set the real action id explicitly.
+        let mut tree = tree;
+        tree.children[1].on_click = Some("go_now".into());
+        let (rows, truncated) = panel_rows(&tree, None);
+        assert!(!truncated);
+        assert_eq!(rows[0]["text"], "hi[31mred");
+        assert_eq!(rows[1]["kind"], "button");
+        assert_eq!(rows[1]["id"], "go_now");
+        // Bad id degrades to dim text, never dispatchable.
+        assert_eq!(rows[2]["kind"], "text");
+        // Input is a real row in B2 (id from the builder).
+        assert_eq!(rows[3]["kind"], "input");
+        assert_eq!(rows[3]["value"], "value");
+        assert!(!panel_id_ok("a b"));
+        assert!(panel_id_ok("badge_cycle"));
+    }
+
+    #[test]
+    fn panel_rows_group_image_and_svg_sanitize() {
+        use ratatui_shell::{button, h_flex, text, v_flex};
+        // Group: titled h_flex nests; root v_flex flattens.
+        let mut group = h_flex(vec![text("a"), button("Go")]);
+        group.title = Some("cluster".into());
+        group.children[1].on_click = Some("go".into());
+        let tree = v_flex(vec![text("top"), group]);
+        let (rows, _) = panel_rows(&tree, None);
+        assert_eq!(rows[0]["kind"], "text");
+        assert_eq!(rows[1]["kind"], "group");
+        assert_eq!(rows[1]["label"], "cluster");
+        assert_eq!(rows[1]["layout"], "row");
+        assert_eq!(panel_row_ids(&rows, "button"), vec!["go"]);
+
+        // Inline SVG: script/event/javascript stripped,
+        // data URI only.
+        let mut img = text("chart");
+        img.kind = "image".into();
+        img.svg_text = Some(
+            "<svg onload=\"evil()\"><script>evil()</script>\
+             <a href=\"javascript:evil()\"><rect/></a></svg>"
+                .into(),
+        );
+        let (rows, _) = panel_rows(&v_flex(vec![img]), None);
+        assert_eq!(rows[0]["kind"], "image");
+        let src = rows[0]["src"].as_str().unwrap();
+        assert!(src.starts_with("data:image/svg+xml;base64,"));
+        // Decode check via sanitize directly (pure).
+        let clean = panel_svg_sanitize(
+            "<svg onload='x()'><script>y</script><rect/></svg>");
+        assert!(!clean.contains("onload"), "{clean}");
+        assert!(!clean.contains("script"), "{clean}");
+        assert!(clean.contains("<rect/>"), "{clean}");
+
+        // Raster asset under mod root: magic-sniffed MIME;
+        // escaping path and unknown format refuse honestly.
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-panel-img-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("dot.png"),
+                       [0x89, b'P', b'N', b'G', 1, 2, 3]).unwrap();
+        std::fs::write(dir.join("x.bin"), b"not an image").unwrap();
+        let mut png = text("dot");
+        png.kind = "image".into();
+        png.src = Some("dot.png".into());
+        let mut bin = text("bin");
+        bin.kind = "image".into();
+        bin.src = Some("x.bin".into());
+        let mut esc = text("esc");
+        esc.kind = "image".into();
+        esc.src = Some("../secret.png".into());
+        let (rows, _) =
+            panel_rows(&v_flex(vec![png, bin, esc]), Some(&dir));
+        assert!(rows[0]["src"].as_str().unwrap()
+            .starts_with("data:image/png;base64,"));
+        assert_eq!(rows[1]["kind"], "unsupported");
+        assert_eq!(rows[2]["kind"], "unsupported");
+        assert!(!rows[2].to_string().contains("secret"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Input value cleaning: controls stripped, newline
+        // only multiline, cap applied.
+        assert_eq!(panel_input_value("a\u{1b}b\nc", false), "abc");
+        assert_eq!(panel_input_value("a\nb", true), "a\nb");
+        assert_eq!(
+            panel_input_value(&"x".repeat(5000), false).len(),
+            PANEL_INPUT_LIMIT);
+    }
+
+    // JS panel host needs QuickJS (input states).
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn panel_input_verb_submits_to_backend_mod() {
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-panel-input-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry_path = dir.join("mod.js");
+        std::fs::write(
+            &entry_path,
+            r#"
+import { View, div } from "gpui-kit";
+import { v_flex, Input, InputState } from "gpui-base";
+export default class M extends View {
+  init() {
+    this.name = InputState.new({ placeholder: "your name" });
+    this.hello = "";
+    this.name.on("submit", (_e, cx) => {
+      this.hello = "hello, " + this.name.value();
+      cx.notify();
+    });
+  }
+  render() {
+    return v_flex().child(Input.new(this.name))
+      .child(div().child(this.hello || "who?"));
+  }
+}
+"#,
+        )
+        .unwrap();
+        let mods = vec![ModEntry {
+            name: "greeter".into(),
+            label: "Greeter".into(),
+            icon: None,
+            ascii: None,
+            source: "installed".into(),
+            badge: None,
+            state: vec!["installed".into()],
+            commands: vec!["open".into(), "panel".into()],
+            error: None,
+            path: Some(entry_path),
+        }];
+        let panel = PanelHost::new();
+        let snap = manual_snap();
+        let handover = no_handover();
+        let mut fe = FrontendState::default();
+        let deliver = |_: &str, _: &str| Ok(());
+        let spawn = |_: Option<&str>| Ok(None);
+        let open_mod = |_: &str| Ok(None);
+        let mut call = |line: &str| {
+            handle_request(
+                line, &snap, &mut fe, 1, &handover, &deliver,
+                &spawn, &mods, &open_mod, &panel,
+            )
+        };
+        let (out, _, _) = call(
+            r#"{"type":"mod","action":"panel","mod":"greeter"}"#);
+        assert_eq!(out["type"], "ok", "{out}");
+        let rows = out["panel"]["rows"].as_array().unwrap();
+        let input = rows.iter()
+            .find(|r| r["kind"] == "input")
+            .expect("input row");
+        assert_eq!(input["placeholder"], "your name");
+        let id = input["id"].as_str().unwrap().to_string();
+        let line = format!(
+            "{{\"type\":\"mod\",\"action\":\"panel-input\",\
+             \"mod\":\"greeter\",\"input\":\"{id}\",\
+             \"value\":\"Shawn\\u001b[31m\"}}");
+        let (out, _, bcast) = call(&line);
+        assert_eq!(out["type"], "ok", "{out}");
+        assert!(out["panel"].to_string()
+            .contains("hello, Shawn[31m"), "{out}");
+        assert!(bcast.iter()
+            .any(|e| e["event"] == "panel.changed"));
+        for (line, needle) in [
+            (r#"{"type":"mod","action":"panel-input","mod":"greeter","input":"nope","value":"x"}"#,
+             "no input nope"),
+            (r#"{"type":"mod","action":"panel-input","mod":"greeter","value":"x"}"#,
+             "input required"),
+            (r#"{"type":"mod","action":"panel-input","mod":"greeter","input":"x"}"#,
+             "value required"),
+        ] {
+            let (out, _, _) = call(line);
+            assert_eq!(out["type"], "error", "{line}");
+            assert!(out["error"].as_str().unwrap()
+                .contains(needle), "{line} -> {out}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // JS panel host needs QuickJS; JSON-tree mods still
+    // panel in --no-default-features builds.
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn panel_verb_runs_backend_mod_and_badge() {
+        // Real mod file on disk, real QuickJS host thread:
+        // panel tree, button action increments, live badge
+        // captured, unknown button/mod explicit errors.
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-panel-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry_path = dir.join("mod.js");
+        std::fs::write(
+            &entry_path,
+            r#"
+import { action, setBadge } from "herdr";
+import { v_flex, text, paragraph, button } from "ratatui-shell";
+let count = 0;
+action("inc", () => { count += 1; setBadge(String(count)); });
+export default function render() {
+  return v_flex([
+    text("counter panel", { bold: true }),
+    paragraph("count: " + count),
+    button("Increment", "inc"),
+    button("Close", "close"),
+  ], { gap: 1 });
+}
+"#,
+        )
+        .unwrap();
+        let mods = vec![ModEntry {
+            name: "counter".into(),
+            label: "Counter".into(),
+            icon: None,
+            ascii: None,
+            source: "installed".into(),
+            badge: None,
+            state: vec!["installed".into()],
+            commands: vec!["open".into(), "panel".into()],
+            error: None,
+            path: Some(entry_path),
+        }];
+        let panel = PanelHost::new();
+        let snap = manual_snap();
+        let handover = no_handover();
+        let mut fe = FrontendState::default();
+        let deliver = |_: &str, _: &str| Ok(());
+        let spawn = |_: Option<&str>| Ok(None);
+        let open_mod = |_: &str| Ok(None);
+        let call = |line: &str, fe: &mut FrontendState| {
+            handle_request(
+                line, &snap, fe, 1, &handover, &deliver, &spawn,
+                &mods, &open_mod, &panel,
+            )
+        };
+        let (out, _, bcast) = call(
+            r#"{"id":1,"type":"mod","action":"panel","mod":"counter"}"#,
+            &mut fe,
+        );
+        assert_eq!(out["type"], "ok", "{out}");
+        assert_eq!(out["panel"]["rows"][1]["text"], "count: 0");
+        assert_eq!(out["panel"]["rows"][2]["id"], "inc");
+        assert!(bcast.iter().any(|e| e["event"] == "panel.changed"));
+        let (out, _, bcast) = call(
+            r#"{"type":"mod","action":"panel-action","mod":"counter","button":"inc"}"#,
+            &mut fe,
+        );
+        assert_eq!(out["panel"]["rows"][1]["text"], "count: 1");
+        assert_eq!(out["badge"], "1");
+        assert!(bcast.iter().any(|e| e["event"] == "panel.changed"));
+        // Snapshot overlay carries the live badge + state.
+        let (out, _, _) = call(r#"{"type":"snapshot"}"#, &mut fe);
+        assert_eq!(out["mods"][0]["badge"], "1");
+        assert!(out["mods"][0]["state"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x == "panel"));
+        // Unknown button / mod / missing id: explicit.
+        for (line, needle) in [
+            (r#"{"type":"mod","action":"panel-action","mod":"counter","button":"nope"}"#,
+             "no button nope"),
+            (r#"{"type":"mod","action":"panel","mod":"ghost"}"#,
+             "unknown mod ghost"),
+            (r#"{"type":"mod","action":"panel-action","mod":"counter"}"#,
+             "button required"),
+        ] {
+            let (out, _, _) = call(line, &mut fe);
+            assert_eq!(out["type"], "error", "{line}");
+            assert!(
+                out["error"].as_str().unwrap().contains(needle),
+                "{line} -> {out}");
+        }
+        // Close stops the backend instance.
+        let (out, _, _) = call(
+            r#"{"type":"mod","action":"panel-action","mod":"counter","button":"close"}"#,
+            &mut fe,
+        );
+        assert_eq!(out["closed"], true);
+        assert_eq!(panel.badge("counter"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

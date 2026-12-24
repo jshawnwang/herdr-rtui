@@ -15,7 +15,8 @@
     "onCommand:herdr-rtui.handoverRelease",
     "onCommand:herdr-rtui.openTerminal",
     "onView:herdr-rtui.mods",
-    "onCommand:herdr-rtui.openMod"
+    "onCommand:herdr-rtui.openMod",
+    "onCommand:herdr-rtui.openPanel"
   ],
   "categories": [
     "Other"
@@ -91,6 +92,11 @@
         "command": "herdr-rtui.openMod",
         "icon": "$(extensions)",
         "title": "herdr-rtui: Open Mod"
+      },
+      {
+        "command": "herdr-rtui.openPanel",
+        "icon": "$(layout-panel)",
+        "title": "herdr-rtui: Open Mod Panel"
       }
     ],
     "configuration": {
@@ -182,6 +188,11 @@
           "command": "herdr-rtui.openMod",
           "group": "herdr@1",
           "when": "view == herdr-rtui.mods && viewItem == herdrMod"
+        },
+        {
+          "command": "herdr-rtui.openPanel",
+          "group": "herdr@2",
+          "when": "view == herdr-rtui.mods && viewItem == herdrMod"
         }
       ],
       "view/title": [
@@ -248,7 +259,7 @@
       ]
     }
   },
-  "description": "Sidebar and commands for herdr-rtui spaces, panes and universal mods \u2014 focus, ask, send, handover, open terminal/mod \u2014 via the headless protocol",
+  "description": "Sidebar and commands for herdr-rtui spaces, panes and universal mods — focus, ask, send, handover, open terminal/mod/panel — via the headless protocol",
   "displayName": "herdr-rtui",
   "engines": {
     "vscode": "^1.85.0"
@@ -265,5 +276,5 @@
     "package": "npx --yes @vscode/vsce package",
     "test": "node --test 'test/*.test.js'"
   },
-  "version": "0.2.0"
+  "version": "0.4.0"
 }

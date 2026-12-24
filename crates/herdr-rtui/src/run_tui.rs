@@ -7192,20 +7192,16 @@ report_issue_effects(&args, &snap),
                                                     }
                                                     seen
                                                 };
-                                                let found = spaces.iter().find(|s| {
-                                                    s.key() == id || s.name == id
-                                                }).cloned();
-                                                match found {
-                                                    Some(sid) => {
-                                                        if app.select_space(&snap, &sid).is_some() {
-                                                            app.land_command(&snap);
+                                                match App::resolve_mod_space(&spaces, &id) {
+                                                    Ok(sid) => {
+                                                        if app.mod_space_select(&snap, &sid) {
                                                             refresh_output(&mut snap, app.selected);
                                                             msg = Some(format!("space: {}", sid.label()));
                                                         } else {
                                                             msg = Some(fail(&cmd, format!("space {id:?} has no selectable terminal")));
                                                         }
                                                     }
-                                                    None => msg = Some(fail(&cmd, format!("unknown space {id:?}"))),
+                                                    Err(e) => msg = Some(fail(&cmd, e)),
                                                 }
                                             } else {
                                                 msg = Some(fail(&cmd, "space.select needs index or id".into()));
@@ -7221,13 +7217,19 @@ report_issue_effects(&args, &snap),
                                             } else if let Some(id) = get_s("id") {
                                                 // Synthesized tab id = terminal
                                                 // index+1 (loader tabs()).
+                                                // Switch to its owning tab
+                                                // (refs #641), never strand
+                                                // the selection on the
+                                                // active tab.
                                                 match resolve_term(&snap, &id) {
-                                                    Some(idx) => {
-                                                        app.selected = idx;
-                                                        app.land_command(&snap);
-                                                        refresh_output(&mut snap, app.selected);
-                                                        msg = Some(format!("tab: {}", snap.terminals[idx].label));
-                                                    }
+                                                    Some(idx) => match app.mod_tab_select(&snap, idx) {
+                                                        Ok(m) => {
+                                                            refresh_output(&mut snap, app.selected);
+                                                            refresh_split_output(&mut snap, &app);
+                                                            msg = Some(m);
+                                                        }
+                                                        Err(e) => msg = Some(fail(&cmd, e)),
+                                                    },
                                                     None => msg = Some(fail(&cmd, format!("unknown tab {id:?}"))),
                                                 }
                                             } else {
@@ -7275,19 +7277,47 @@ report_issue_effects(&args, &snap),
                                             }
                                         }
                                         "tab.close" | "pane.close" => {
-                                            if has("id") || has("pane") {
+                                            // Addressed close resolves
+                                            // the target pane's owning
+                                            // tab or refuses (refs
+                                            // #641); it never queues
+                                            // the generic CloseTab,
+                                            // which kills the active
+                                            // tab's unshared panes
+                                            // when the target sits
+                                            // outside its tree.
+                                            // View-only: the terminal
+                                            // keeps running
+                                            // (`terminal.kill` kills).
+                                            let result = if has("id") || has("pane") {
                                                 let id = get_s("id").or_else(|| get_s("pane")).unwrap_or_default();
                                                 match resolve_term(&snap, &id) {
                                                     Some(idx) => {
-                                                        app.selected = idx;
-                                                        pending_actions.push_back(config::Action::CloseTab);
-                                                        msg = Some("close: view only, terminal keeps running (approx)".into());
+                                                        let addr = snap.terminals[idx].address.clone();
+                                                        if cmd == "tab.close" {
+                                                            app.mod_close_tab(&snap, &addr)
+                                                        } else {
+                                                            app.mod_close_pane(&snap, &addr)
+                                                        }
                                                     }
-                                                    None => msg = Some(fail(&cmd, format!("unknown id {id:?}"))),
+                                                    None => Err(format!("unknown id {id:?}")),
                                                 }
+                                            } else if cmd == "tab.close" {
+                                                app.remove_tab_view(&snap, app.active_tab)
                                             } else {
-                                                pending_actions.push_back(config::Action::CloseTab);
-                                                msg = Some("close: view only, terminal keeps running (approx)".into());
+                                                match app.selected_address(&snap) {
+                                                    Some(addr) => app.mod_close_pane(&snap, &addr),
+                                                    None => Err("no pane selected".into()),
+                                                }
+                                            };
+                                            match result {
+                                                Ok(m) => {
+                                                    refresh_output(&mut snap, app.selected);
+                                                    refresh_split_output(&mut snap, &app);
+                                                    let _ = args.cfg.persist_pinned_tabs(&app.pinned_tabs());
+                                                    msg = Some(format!("{m} (approx)"));
+                                                }
+                                                Err(e) => msg = Some(fail(&cmd, e)),
                                             }
                                         }
                                         "tab.rename" => {
@@ -7341,24 +7371,18 @@ report_issue_effects(&args, &snap),
                                             }
                                         }
                                         "terminal.pin" => {
+                                            // Addressed pane only
+                                            // (refs #641): never
+                                            // toggle the active pin.
                                             match (get_s("terminal"), get_b("pinned")) {
                                                 (Some(id), Some(pinned)) => match resolve_term(&snap, &id) {
-                                                    Some(idx) => {
-                                                        app.selected = idx;
-                                                        let is_pinned = app.tabs.iter().any(|t| {
-                                                            t.pin.as_ref().is_some_and(|p| {
-                                                                p.address == snap.terminals[idx].address
-                                                            })
-                                                        });
-                                                        if is_pinned == pinned {
-                                                            msg = Some(format!("terminal.pin: already {} (local pin approx)",
-                                                                if pinned { "pinned" } else { "unpinned" }));
-                                                        } else {
-                                                            let m = app.toggle_pin(&snap);
+                                                    Some(idx) => match app.mod_set_pinned(&snap, idx, pinned) {
+                                                        Ok(m) => {
                                                             let _ = args.cfg.persist_pinned_tabs(&app.pinned_tabs());
-                                                            msg = Some(format!("{m} (local pin approx)"));
+                                                            msg = Some(m);
                                                         }
-                                                    }
+                                                        Err(e) => msg = Some(fail(&cmd, e)),
+                                                    },
                                                     None => msg = Some(fail(&cmd, format!("unknown terminal {id:?}"))),
                                                 },
                                                 _ => msg = Some(fail(&cmd, "terminal.pin needs terminal + pinned".into())),

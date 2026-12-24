@@ -153,7 +153,7 @@ shows until the tooltip takes over, never both), quit is menu-only, `"click_bar"
 `--click-bar` trims/removes them, compact is automatic under
 80 columns; report issue lives in the `≡` menu plus
 `--report-issue` diagnostics + prefilled issue URL, no mod
-to load), and 38 bundled mods (37 runnable + the converter fixture; start
+to load), and 39 bundled mods (38 runnable + the converter fixture; start
 from the tiny `example-button` / `example-toggle` /
 `example-progress` / `example-input`), each snapshotted in CI, previewed in the
 gallery, and labelled there and in `mods/README.md` for
@@ -201,13 +201,14 @@ in sync when a feature ships or changes (refs #595).
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, main anchor unremovable/unrenamable, stack persisted per tab + restart lands last active tab (#497/#553/#556/#630/#639/#640/#645) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab (#497/#553/#556/#630/#639/#640/#641/#642) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open (#617/#620/#626/#673) |
-| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 38 bundled mods (37 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree (#617/#620/#626/#673) |
+| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) |
 
 ## Headless protocol (refs #617/#620/#626)
 
@@ -256,16 +257,25 @@ server-side); `handover` request/release is one writer across
 frontends — sending to a pane handed over to someone else
 errors naming the owner, ask is never blocked, disconnect
 releases; `open-terminal` spawns a real terminal through hc.
-Universal mods (refs #673 slice A): snapshot `mods[]` lists every
+Universal mods (refs #673): snapshot `mods[]` lists every
 bundled/installed mod with `label`/`icon`/`ascii`, `badge`
-(`"!"` only for broken/missing, else `null` — a running mod's
-live `setBadge` lives in its TUI process and is not claimed
-yet), `state` (source, `pinned`, `pinned-active`,
-`dir-triggered`), and `commands` (`["open"]` when openable);
+(`"!"` only for broken/missing, else `null`, until a backend
+panel instance runs it — then its live `setBadge` shows),
+`state` (source, `pinned`, `pinned-active`, `dir-triggered`,
+`panel`), and `commands` (`["open","panel"]` when openable);
 `{"type":"mod","action":"open","mod":"<name>"}` opens it in a
-new hc pane running rtui `--mod`. Unknown mod/command errors.
-The VS Code extension renders this as a Mods view; no mod logic
-lives in the client.
+new hc pane running rtui `--mod`. Declarative panel (slices
+B1+B2): `{"action":"panel"}` returns the mod's own render tree —
+the same tree the TUI dock paints as cells — as text/button/
+input/image/group rows from one backend instance shared by
+every frontend; `{"action":"panel-action","button":"<button>"}`
+clicks it and `{"action":"panel-input","input":"<id>",
+"value":"…"}` submits a field (`panel.changed` broadcasts).
+Images travel as capped data URIs (svg sanitized, raster
+magic-sniffed; oversize/unknown stays honest `unsupported`,
+canvas/pty likewise). Unknown mod/command/button/input errors. The VS Code extension renders a
+Mods view + panel webview; no mod logic lives in the client.
+Try `mods/example-panel`.
 Replies are `{"type":"ok","verb":...}` or a named
 `{"type":"error",...}`; unknown fields are ignored, unknown
 verbs error, malformed JSON errors without closing the
@@ -664,6 +674,12 @@ async (any context, max 16 pending) and failures surface as
 status/toast — never fake success. Unsupported/unknown
 commands toast honestly. `herdr.commands()` lists the
 supported subset; `run("refresh")` is an rtui extension.
+Addressed `tab.close`/`pane.close`/`tab.select`/`terminal.pin`
+resolve the target pane's owning tab or refuse honestly —
+never the active tab by accident; close is view-only (the
+terminal keeps running, `terminal.kill` kills), pinning does
+not switch tabs, and `space.select` by id leaves a pin tab
+like the index route (refs #641).
 Visual approximations: `.rounded*()` draws ╭╮╰╯ border corners
 (per-corner variants; borderless cards unchanged, no invented
 border; flush-shared corners stay frame junctions), `.opacity(x)` blends fg toward bg/backdrop with a dim
@@ -1329,8 +1345,12 @@ main follows selection unchanged. Saving/loading a flagged or
 ordinary layout tab likewise keeps its selection in-tree
 (remembered focus, else first live leaf; a stranded persisted
 selection is repaired on load), main exempt.
-Selecting another pane moves the highlight to that pane's
-tab, even from an unavailable pin. `Alt+Shift+1..9`
+Selecting another pane while on a pin tab lands on that
+pane's owning layout/flagged tab — layout shown, pane
+selected — or on main when no layout owns it, even from an
+unavailable pin (refs #642); it never lands on the first
+non-pin tab, and no other tab's saved selection is
+rewritten by the landing. `Alt+Shift+1..9`
 switches machine (sidebar order; some terminals/WMs eat
 it — sidebar `m` is the fallback), then `j`/`k`/↑/↓ cycle
 that machine's panes in COMMAND and `Enter` enters TYPE.
