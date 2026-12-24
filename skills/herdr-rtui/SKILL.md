@@ -108,13 +108,13 @@ Mods (host) (guide: Mod discovery; Mods)
 - Typed host APIs: `herdr.hc`, `herdr.worktree`, `herdr.exec`,
   `herdr.llmComplete`, `herdr.bundle`, overlay windows, canvas(),
   Input/Textarea, files/git read-only, changelog(), notify().
-- Gallery mods (38; `mods/README.md` is the index): `herdr`,
+- Gallery mods (39; `mods/README.md` is the index): `herdr`,
   `example`, `braille-clock`, `paint-clock`, `gameboy`,
   `example-canvas`, `example-paint`, `herdr-cm`, `example-agents`,
   `example-monitor`, `example-help`, `example-theme`,
   `example-layout`, `example-flowchart`, `example-counter`,
   `example-button`, `example-input`, `example-toggle`,
-  `example-badge`, `example-progress`, `example-async`,
+  `example-badge`, `example-panel`, `example-progress`, `example-async`,
   `example-imports`, `example-compat`, `example-stdlib`,
   `example-json`, `example-convert`, `legacy-hotkeys`,
   `layout-herdr`, `layout-terminals`, `layout-code`,
@@ -141,8 +141,13 @@ Headless protocol (guide: Headless protocol)
   `send` (text/file/selection payloads), `handover`
   (one writer, disconnect releases), `open-terminal`,
   universal mods: snapshot `mods[]` badge/state/commands
-  (badge `"!"` broken/missing only, live `setBadge` not
-  claimed) + `mod` open (new hc pane, rtui `--mod`)
+  (badge `"!"` broken/missing, live `setBadge` once a
+  backend panel instance runs) + `mod` open (new hc pane,
+  rtui `--mod`) + declarative panel B1 (`mod` panel /
+  panel-action: mod's own render tree as text/button
+  rows, one backend instance shared by frontends,
+  `panel.changed` broadcast; input/image/group honest
+  `unsupported` until B2; example `mods/example-panel`)
   commands + `snapshot.invalidated`/`notify`/
   `handover.changed` events; unknown verb errors, never
   demo data; VS Code extension in `vscode/` (internal
@@ -355,7 +360,7 @@ export default v_flex([text(source()), table([["terminal","detail"],
   64 KiB read/diff caps. Compat `readTextFile(path)` resolves
   through the same guard; `watchFolder` unsupported. Viewer:
   `mods/files-diff/mod.js` (click select, `prefix+d` toggle).
-- Examples: `mods/README.md` indexes 38 mods (37 runnable + converter
+- Examples: `mods/README.md` indexes 39 mods (38 runnable + converter
   fixture), each labelled herdr-app yes* (gpui style,
   code-compatible, GUI unverified), partial (herdr-cm
   only: live/source imports + relative ./lib unverified

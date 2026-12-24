@@ -13,6 +13,7 @@ const path = require('path');
 const {
   HeadlessClient, defaultSocketPath, statusIconName, buildTree, blockedCount,
   sortPanesForPick, buildSelectionPayload, buildModRows, modDescription,
+  escapeHtml, buildPanelHtml,
 } = require('../extension.js');
 
 function snapshotFixture(panes) {
@@ -60,7 +61,7 @@ async function fakeServer(handler) {
         if (msg.type === 'hello') {
           reply({
             id: msg.id, type: 'hello', version: 1, read_only: false, future_field: 1,
-            capabilities: ['snapshot', 'events', 'notify', 'focus', 'ask', 'send', 'handover', 'space', 'open-terminal', 'mods'],
+            capabilities: ['snapshot', 'events', 'notify', 'focus', 'ask', 'send', 'handover', 'space', 'open-terminal', 'mods', 'panel'],
           });
         } else if (msg.type === 'snapshot') {
           reply(Object.assign({ id: msg.id }, snapshotFixture([PANE])));
@@ -81,7 +82,13 @@ async function fakeServer(handler) {
           });
         } else if (msg.type === 'mod') {
           if (msg.mod === 'nope') reply({ id: msg.id, type: 'error', error: 'mod: unknown mod nope' });
-          else reply({ id: msg.id, type: 'ok', verb: 'mod', action: 'open', mod: msg.mod, pane: null });
+          else if (msg.action === 'panel' || msg.action === 'panel-action') {
+            reply({ id: msg.id, type: 'ok', verb: 'mod', action: msg.action,
+              mod: msg.mod, badge: msg.action === 'panel-action' ? '1' : null,
+              panel: { mod: msg.mod, title: 'Panel', badge: null, truncated: false,
+                rows: [{ kind: 'text', text: 'count: ' + (msg.action === 'panel-action' ? 1 : 0) },
+                       { kind: 'button', id: 'inc', label: 'Increment' }] } });
+          } else reply({ id: msg.id, type: 'ok', verb: 'mod', action: 'open', mod: msg.mod, pane: null });
         } else if (msg.type === 'open-terminal') {
           reply({ id: msg.id, type: 'ok', verb: 'open-terminal', pane: 't9', note: 'opened in space' });
         } else {
@@ -345,7 +352,7 @@ test('hello advertises the command capabilities', async () => {
     const hello = server.received.find((m) => m.type === 'hello');
     assert.deepStrictEqual(hello.capabilities, [
       'snapshot', 'events', 'notify',
-      'focus', 'ask', 'send', 'handover', 'space', 'open-terminal', 'mods',
+      'focus', 'ask', 'send', 'handover', 'space', 'open-terminal', 'mods', 'panel',
     ]);
     assert.strictEqual(client.focusedPane, 't1');
     assert.strictEqual(client.space, 'local/dir:/tmp/proj');
@@ -587,4 +594,51 @@ test('openMod sends exact mod verb shape, refreshes, errors verbatim', async () 
     client.dispose();
     await server.close();
   }
+});
+
+test('panel verbs exact shape, no refresh, errors verbatim', async () => {
+  const server = await fakeServer();
+  const client = new HeadlessClient({ socketPath: server.socketPath, reconnect: false });
+  try {
+    client.connect();
+    await waitFor(() => client.state === 'connected' && client.snapshot);
+    const mark = server.received.length;
+    const reply = await client.modPanel('example-panel');
+    assert.strictEqual(reply.panel.rows[0].text, 'count: 0');
+    const acted = await client.modPanelAction('example-panel', 'inc');
+    assert.strictEqual(acted.panel.rows[0].text, 'count: 1');
+    assert.strictEqual(acted.badge, '1');
+    const sent = server.received.slice(mark).map((m) => {
+      const copy = Object.assign({}, m); delete copy.id; return copy;
+    });
+    assert.deepStrictEqual(sent, [
+      { type: 'mod', action: 'panel', mod: 'example-panel' },
+      { type: 'mod', action: 'panel-action', mod: 'example-panel', button: 'inc' },
+    ]);
+    await assert.rejects(client.modPanel('nope'), /unknown mod nope/);
+  } finally {
+    client.dispose();
+    await server.close();
+  }
+});
+
+test('buildPanelHtml escapes mod text, CSP nonce, buttons', () => {
+  const html = buildPanelHtml({
+    title: '<script>alert(1)</script>',
+    badge: '<b>1</b>',
+    truncated: true,
+    rows: [
+      { kind: 'text', text: '<img src=x onerror=alert(1)>', bold: true },
+      { kind: 'button', id: 'inc"onclick="x', label: '<Increment>', active: true },
+      { kind: 'unsupported', node: 'input', text: 'field', note: 'slice B2' },
+    ],
+  }, 'NONCE123');
+  assert.ok(!html.includes('<script>alert(1)</script>'));
+  assert.ok(!html.includes('<img src=x'));
+  assert.ok(html.includes('&lt;script&gt;'));
+  assert.ok(html.includes('data-id="inc&quot;onclick=&quot;x"'));
+  assert.ok(html.includes("script-src 'nonce-NONCE123'"));
+  assert.ok(html.includes('default-src \'none\''));
+  assert.ok(html.includes('panel truncated'));
+  assert.strictEqual(escapeHtml('<a href="x">\''), '&lt;a href=&quot;x&quot;&gt;&#39;');
 });

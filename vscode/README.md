@@ -39,12 +39,16 @@ Plain JavaScript, zero runtime dependencies, no build step.
   workspace folder, else the server's focused-pane/space
   fallback). **Open TUI in Terminal** stays the full-TUI escape
   hatch.
-- **Mods view** (universal mods, refs #673 slice A): every
+- **Mods view** (universal mods, refs #673): every
   backend mod with badge/state from snapshot `mods[]`
   (pinned first; `"!"` = broken/missing, live `setBadge`
-  not claimed yet). Click an openable mod (or `Open Mod`
-  command) to open it through the protocol in a new hc
-  pane. No mod logic in this client.
+  once its panel runs). Click a mod (or `Open Mod Panel`)
+  to open its declarative panel: a webview rendering the
+  same render tree the TUI dock paints as cells, served
+  by one backend instance shared by every frontend;
+  buttons click through the protocol and `panel.changed`
+  re-renders. `Open Mod` still opens it in a new hc pane.
+  No mod logic (and no mod JS) in this client.
 - **Status bar**: connection, pane count, blocked count, focused
   pane, handover owner. Click to refresh.
 - No default keybindings (typing is never stolen); commands live
@@ -67,7 +71,7 @@ There is no marketplace release; this is an internal `.vsix` only.
 2. Install the extension from a packaged `.vsix`:
 
    ```sh
-   code --install-extension herdr-rtui-0.2.0.vsix
+   code --install-extension herdr-rtui-0.3.0.vsix
    ```
 
    In a browser-hosted VS Code-family editor (for example Cloud
