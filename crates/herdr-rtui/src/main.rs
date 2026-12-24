@@ -32976,7 +32976,7 @@ mod tests {
         // pane ellipsizes first (t-id + host whole).
         assert_eq!(
             main_identity_label("t81", "local", "a-very-long-pane-name-here", ""),
-            "t81\u{b7}local\u{b7}a-very-long-pane\u{2026}"
+            "t81\u{b7}local\u{b7}a-very-long-pane-\u{2026}"
         );
         let long = main_identity_label(
             "t81", "a-very-long-host-name-here", "shell", "");
@@ -37663,7 +37663,7 @@ mod tests {
         assert_eq!(tab_index_for_number(&app, 0), Some(0), "Alt+1 pin");
         assert_eq!(tab_index_for_number(&app, 1), None, "main unnumbered");
         let regions = tab_regions_snap(100, &app, 2, Some(&snap), None, true, config::IconSet::Unicode);
-        assert_eq!(regions[1], (79, 97, 1), "main identity beside marker without cluster, grows left: {regions:?}");
+        assert_eq!(regions[1], (80, 97, 1), "main identity beside marker without cluster, grows left: {regions:?}");
         // Other tabs go between pins and main.
         app.new_tab("shell", &snap);
         assert_eq!(
