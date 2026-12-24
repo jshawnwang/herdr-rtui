@@ -950,7 +950,13 @@ default), hotkey `prefix+Shift+X` closes directly; pane × kills
 everywhere — closing the focused pane lands on the previous
 remaining pane in the same tab, the count drops, and no ghost
 title stays there (other layouts keep an unavailable slot);
-remove-from-layout and menu remove-tab-only keep panes running. `prefix+a` adds an existing pane
+remove-from-layout and menu remove-tab-only keep panes running.
+An unavailable pane (gone slot or attach refused) shows a
+`×` at its sidebar row's right edge while selected/hovered;
+that `×`, menu "close pane" (always enabled for it), and
+`prefix+x` close/remove that pane only, never the tab —
+slot leaves every layout, live terminal killed everywhere
+(refs #638). `prefix+a` adds an existing pane
 (by machine/dir) or a new pane to the layout — already
 present focuses it, once per layout; `prefix+Shift+M`
 moves the focused pane to another/new tab, move only.

@@ -53,7 +53,11 @@ Layout + spaces (guide: Using the TUI; Configuration)
   previous remaining pane in the same tab, count drops, no
   ghost title there; other layouts keep an unavailable slot,
   pin tabs unchanged; `prefix+x` removes from layout only
-  (#629).
+  (#629). Unavailable pane (slot/attach-refused): sidebar
+  row right-edge `×` when selected/hovered, menu close
+  always enabled, `prefix+x` closes that pane only, never
+  the tab; slot leaves every layout, live killed
+  everywhere (#638).
 - Stack on by default (`"stack_default": false` opts out),
   `prefix+c` = new pane in stack; space stack `~` / click space
   name, view-only (#427/#556). No split limit; splitting a
