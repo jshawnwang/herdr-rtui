@@ -9,6 +9,11 @@
 //! Wire format (APC, rect in terminal cells, 0-based):
 //! `ESC _ XW;v=1;op=query|start|rect|stop;xid=N;col=N;row=N;cols=N;rows=N;hidden=0|1 ESC \`
 //! Rio answers a query with `ESC _ XW;v=1;op=ack;ok=1 ESC \`.
+//!
+//! Principle: Mods fit the layout (primary), Honesty (secondary).
+//! Class: just-us.
+//! Boundary: gesture-bound sole emitter of the private capture protocol spelling; pane programs can never emit it.
+//! Stock upstream: unavailable honestly without the Rio fork capture support.
 
 /// Cell rectangle handed to Rio.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -1,3 +1,12 @@
+//! Unit tests for the crate modules.
+//!
+//! Principle: Honesty.
+//! Class: glue.
+//! Boundary: evidence only — demo fixtures are labelled
+//! demo and never upgrade a live claim; live behaviour
+//! needs a real hc run.
+//! Stock upstream: works — no upstream shape of its own.
+
     #[test]
     fn program_recovery_keys_and_sidebar_name_first() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

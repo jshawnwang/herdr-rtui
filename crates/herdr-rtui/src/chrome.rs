@@ -1,9 +1,11 @@
-//! Chrome (split, refs #653): clickable chrome
-//! kinds/targets, codemode indicator, mod badges,
-//! pinned/dir/project doors, menu items and hover
-//! timing. Moved verbatim from `main.rs`; visibility
-//! widened to `pub(crate)` only where the compiler
-//! required it.
+//! Chrome: clickable chrome kinds/targets, codemode
+//! indicator, mod badges, pinned/dir/project doors,
+//! menu items and hover timing.
+//!
+//! Principle: UI (primary), Agent communication (secondary), Mods fit the layout (secondary).
+//! Class: identity.
+//! Boundary: clickable chrome targets, badges and doors; colour marks clickable, hover names the action.
+//! Stock upstream: works — rtui chrome only.
 
 use crate::{config, hc, App};
 use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SplitDir, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, main_identity_parts, main_identity_label, outer_borders, pane_geometry, pane_geometry_strips, pin_label, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, split_refusal, stack_active, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_focused_full, tab_identity, tab_number, tab_regions_snap, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
@@ -844,10 +846,10 @@ pub(crate) fn project_mods_refresh(
 /// #582): a settings `dir_mods` match wins over project
 /// mods (user-declared beats repo-declared; project mods
 /// stay named in the ≡ menu). With no settings match,
-/// mods[0] badges — discovery orders primaries first
+/// mods\[0\] badges — discovery orders primaries first
 /// (refs #598), then by name — unless it is already the
 /// shown dock. A refused/denied primary is still
-/// mods[0]: honest badge, no fall-through. A
+/// mods\[0\]: honest badge, no fall-through. A
 /// discovery-level refusal badges as a warning door so
 /// it is never silent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

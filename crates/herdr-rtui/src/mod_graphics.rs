@@ -37,6 +37,11 @@
 //! (causal-graph flowchart, refs #570). Unmarked `<text>`
 //! on a no-font machine renders nothing — documented,
 //! keep a fallback for must-not-vanish labels.
+//!
+//! Principle: Mods fit the layout (primary), UI (secondary).
+//! Class: identity.
+//! Boundary: mod svg/image/canvas rasterize with caps; kitty pixels when the terminal answers, braille at the same cells otherwise.
+//! Stock upstream: degrades honestly — braille fallback, text-first evidence stays readable.
 
 use std::borrow::Cow;
 use std::cell::RefCell;

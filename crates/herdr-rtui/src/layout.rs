@@ -1,7 +1,10 @@
-//! Layout domain (refs #653 slice 2): pane tree, tab state,
-//! stack geometry, dock/sidebar layout state and pane geometry.
-//! Moved verbatim from main.rs; visibility widened to
-//! pub(crate) only where the compiler requires it.
+//! Layout domain: pane tree, tab state, stack geometry,
+//! dock/sidebar layout state and pane geometry.
+//!
+//! Principle: Layout (primary), Don't limit the user (secondary).
+//! Class: identity.
+//! Boundary: pane tree, tab as pin-or-layout, stack and float geometry; any split, refused honestly below minimum size.
+//! Stock upstream: works — rtui layout model over upstream terminals.
 
 use crate::{
     config, exit_space_stack, hc, space_member_indices, terminal_row_text,

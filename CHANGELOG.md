@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Internal only, no behaviour change: every `crates/herdr-rtui/src` module now carries a docstring header naming its Principle, Class, Boundary and stock-upstream behaviour, `main.rs` is the rustdoc book front page grouping modules by principle, and `scripts/check-module-principles.py` plus a warning-free `cargo doc --document-private-items` gate (verify-real + CI) keep code and doc consistent (refs #672 slice 1). the book publishes on GitHub Pages under `rustdoc/` with homepage EN/繁中 and principles-page links (built-from commit recorded); removing the principles md files is a later slice; `docs/project-goal.md` stays.
+
 ### Added
 - Floatable pane (refs #667): `prefix+f` floats the focused split pane as a bordered window over the tiled area (siblings fill its slot, focus/typing preserved, one per tab, drag title to move, corner to resize, click to focus, rect remembered in settings `float_pane_rect`); toggling again lands it in its exact split slot/ratio (tree untouched while floating, like stack/zoom). Single pane, stack/zoom, and a second float in one tab refuse honestly with the route named. `float_toggle` in keys.json remaps/disables it. Docs EN/繁中 parity + guide + `--skill`. UNVERIFIED: Android touch, macOS/Windows geometry, stacked/multiple floats (follow-up).
 

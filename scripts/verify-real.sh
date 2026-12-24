@@ -23,6 +23,9 @@
 #   7. idle-cpu     scripts/test-idle-cpu-pty.py: idle TUI
 #                   must not redraw/re-derive per frame
 #                   (refs #564, human-found 53% CPU)
+#   8. principles   module docstring headers name a known
+#                   Principle/Class (refs #672) and the
+#                   rustdoc book builds warning-free
 #
 # Any gate failing exits nonzero. Nothing here needs a live
 # hc, a TTY, or the network — live-hc proof is separate
@@ -107,6 +110,13 @@ gate "idle-cpu (scripts/test-idle-cpu-pty.py)" $?
 # --- 6. self-review -------------------------------------------
 python3 scripts/self-review.py
 gate "self-review (scripts/self-review.py)" $?
+
+# --- 8. module principles + rustdoc book (refs #672) -----
+python3 scripts/check-module-principles.py
+gate "module-principles (scripts/check-module-principles.py)" $?
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps \
+    --document-private-items >/dev/null
+gate "rustdoc (cargo doc --document-private-items, -D warnings)" $?
 
 # --- 3. no-quickjs (separate target dir: must not overwrite
 #        the QuickJS binary the gates above just verified) ---

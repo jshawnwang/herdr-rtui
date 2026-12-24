@@ -6,7 +6,11 @@
 //! click dispatch re-renders through cx.notify(). Engine/
 //! materialize/typings/component registry remain GPUI-coupled
 //! upstream and cfg'd out; unknown APIs error, never no-op.
-//! Not yet hr's ratatui-shell runtime integration.
+//! Not yet hr's ratatui-shell runtime integration.//!
+//! Principle: Honesty.
+//! Class: give-upstream.
+//! Boundary: proof binary for the vendored headless seam only; not the hr runtime integration.
+//! Stock upstream: degrades honestly — unknown APIs error, never no-op.
 
 fn main() {
     herdr_shell::set_capabilities(herdr_shell::Capabilities::new());

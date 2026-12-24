@@ -1,8 +1,10 @@
-//! Agent detection (split, refs #653): known agent
-//! program names and process-tree matching that
-//! enriches a snapshot. Moved verbatim from
-//! `main.rs`; visibility widened to `pub(crate)` only
-//! where the compiler required it.
+//! Agent detection: known agent program names and
+//! process-tree matching that enriches a snapshot.
+//!
+//! Principle: Input (primary), Agent communication (secondary).
+//! Class: identity.
+//! Boundary: local process/title evidence only; remote agents are not scanned and unknown programs are never guessed.
+//! Stock upstream: works — unknown stays a plain pane.
 
 use crate::hc;
 use std::time::Duration;

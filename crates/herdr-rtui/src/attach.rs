@@ -19,6 +19,11 @@
 //! alt-screen + mouse/bracketed-paste/application-cursor state
 //! + scrollback. Demo/no-hc and attach failure keep the
 //! polling + draft-row fallback, labelled as such.
+//!
+//! Principle: Honesty (primary), Input (secondary).
+//! Class: generic-adoptable.
+//! Boundary: hc attach wire protocol and VT grid stop here; viewer renders the real terminal, never a reconstruction presented as real.
+//! Stock upstream: degrades honestly — without attach, the polling read path is used and labelled by its limits.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::style::{Color, Modifier, Style};

@@ -54,6 +54,11 @@
 //! enable/disable/remap). Unknown keys
 //! are ignored and reported, never fatal; malformed files are
 //! reported and that layer falls back to defaults.
+//!
+//! Principle: Honesty (primary), Fish shell style (secondary), Don't limit the user (secondary).
+//! Class: generic-adoptable.
+//! Boundary: upstream config/keys/mod shapes keep upstream meaning; rtui extensions are additive and marked, own home only, herdr-app home is import-only.
+//! Stock upstream: works — herdr-app config loads; rtui extensions are ignored upstream.
 
 use ratatui_shell::BorderStyle;
 use serde_json::{Map, Value};
@@ -1576,7 +1581,7 @@ pub struct PinnedTab {
 
 /// Persisted tab/layout (refs #497 slice 3): name,
 /// focus address, stack mode, split tree JSON
-/// ({leaf}|{row:[[ratio,node]]}|{col:[...]}), pin.
+/// ({leaf}|{row:\[\[ratio,node\]\]}|{col:[...]}), pin.
 /// `flagged` (refs #631): a named multi-pane layout
 /// copied into its own numbered tab; absent in older
 /// settings files = an ordinary layout tab.
@@ -4296,7 +4301,7 @@ impl Config {
     }
 
     /// `app.theme {name}` (refs #424): preset or
-    /// themes/<name>.json; Err when neither exists.
+    /// themes/`<name>`.json; Err when neither exists.
     pub fn apply_theme(&mut self, name: &str) -> Result<(), String> {
         if !valid_mod_name(name) {
             return Err(format!("theme name {name:?} rejected"));
@@ -4317,7 +4322,7 @@ impl Config {
             self.palette = p;
             return;
         }
-        // themes/<name>.json in rtui home only (#132).
+        // themes/`<name>`.json in rtui home only (#132).
         let path = self.rtui_home.join("themes").join(format!("{name}.json"));
         let mut report = Report::default();
         let theme_map = if self.rtui_home.as_os_str().is_empty() {

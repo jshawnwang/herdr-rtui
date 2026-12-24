@@ -1,5 +1,59 @@
-//! herdr-rtui: a Ratatui client for herdr-core, for machines where
-//! herdr-app (GPUI/wgpu) is too slow on headless / no-GPU machines.
+//! herdr-rtui — GUI is nice. But we're CLI people.
+//! Terminal-first, mod-powered: a character-cell frontend
+//! of herdr-core for headless / no-GPU / SSH machines.
+//!
+//! Match upstream at the boundary — config, mod API,
+//! herdr-core — and diverge in the model: what space and
+//! tab mean. This crate root is the rustdoc book front
+//! page (refs #672): internal architecture, not a public
+//! API, no semver promise. Each module header names its
+//! Principle, Class, Boundary and stock-upstream
+//! behaviour; `scripts/check-module-principles.py` gates
+//! that vocabulary so code and doc cannot drift silently.
+//!
+//! # Principles and their modules
+//!
+//! - **Layout** — pane is the real thing, space is
+//!   derived, tab is a view: [`crate::space`],
+//!   [`crate::layout`], [`crate::git_space`].
+//! - **Input** — mode is a kind of focus, plain typing
+//!   is never stolen: [`crate::input`], [`crate::app`],
+//!   [`crate::command`], [`crate::agent`].
+//! - **Agent communication** — same pane, same work,
+//!   presence visible, point and claim:
+//!   [`crate::sharing`], [`crate::command`],
+//!   [`crate::chrome`], [`crate::status`].
+//! - **UI** — space is expensive, every cell earns its
+//!   place, state at a glance: [mod@crate::draw],
+//!   [`crate::chrome`], [`crate::header`],
+//!   [`crate::sidebar`], [`crate::status`],
+//!   [`crate::picker`].
+//! - **Fish shell style / Don't limit the user** —
+//!   friendly default, ghost preview, forgiving, any
+//!   split, configurable: [`crate::config`],
+//!   [`crate::layout`], [`crate::picker`],
+//!   [`crate::command`].
+//! - **Mods fit the layout** — dock or overlay,
+//!   list-first, text-first evidence:
+//!   [`crate::overlay`], [`crate::picker`],
+//!   [`crate::host`], [`crate::graphics`],
+//!   [`crate::mod_graphics`], [`crate::xwindow`].
+//! - **Honesty** — shipped/picked/UNVERIFIED labelled,
+//!   real over demo, degrade honestly:
+//!   [`crate::hc`], [`crate::config`],
+//!   [`crate::attach`], [`crate::cli`],
+//!   [`crate::pane_io`].
+//! - **Glue** — orchestration only, no domain logic:
+//!   [mod@crate::run_tui].
+//!
+//! Principle: none — composition root and book front page.
+//! Class: glue.
+//! Boundary: module declarations, re-exports and `main()`
+//! dispatch only; behaviour lives in the owning module.
+//! Stock upstream: works — no upstream shape of its own.
+//!
+//! # Behaviour notes
+//!
 //!
 //! Keys (#163, modal slice 1 refs #525): Focus
 //! (Pane/Sidebar/Mod/Overlay) + InputMode (TYPE/COMMAND,

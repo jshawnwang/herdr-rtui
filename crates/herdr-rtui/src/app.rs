@@ -1,8 +1,10 @@
-//! App state (split, refs #653): focus/input types,
-//! the `App` struct, reach state and defaults;
-//! `impl App` appends in the next commit. Moved
-//! verbatim from `main.rs`; visibility widened to
-//! `pub(crate)` only where the compiler required it.
+//! App state: focus/input types, the `App` struct,
+//! reach state and defaults.
+//!
+//! Principle: Input (primary), Layout (secondary).
+//! Class: identity.
+//! Boundary: focus/mode and view state only; live facts come from hc snapshots, rendering lives in draw modules.
+//! Stock upstream: works — rtui view state, no upstream shape changed.
 
 use crate::{config, hc, sharing};
 use crate::{Duration, GroupInfo, HOVER_GRACE_MS, MachineInfo, ModDock, RenameTarget, SidebarRow, SpaceInfo, SplitDir, dir_space_id, handover_writer_label, is_main_anchor, is_main_tab, pane_short_id, pin_label, pin_of, reconcile_space_stack, sidebar_rows, space_stack_view_only_refusal, spaces_of, tab_number, terminal_git, terminal_row_text, terminal_space_id};
