@@ -5,6 +5,9 @@
 ### Added
 - Windows releases publish both zip and tar.gz archives (same contents; pick either) (refs #652).
 
+### Changed
+- Internal only, no behaviour change: the unit tests moved verbatim from `crates/herdr-rtui/src/main.rs` to `crates/herdr-rtui/src/tests.rs`, first slice of splitting `main.rs` into domain modules (refs #653).
+
 ### Fixed
 - Unavailable pane close routes (refs #638): a gone slot / attach-refused pane (`exit` does nothing) now shows a `×` at its sidebar row's right edge while selected or hovered; that `×`, menu "close pane" (always enabled for it, incl. single-tab/outside-tree), and `prefix+x` close/remove that pane only, never the tab. Slot leaves every layout, live attach-refused terminal is killed everywhere, status line says which, focus follows the #629 neighbour rule. Docs EN/繁中 parity. UNVERIFIED: Android/remote/cross-machine, Windows/macOS live.
 - Active tab restore (refs #639): clicking the active tab, or pressing its `Alt+<number>` / `prefix+<number>`, restores its layout when selection sits outside the split tree instead of doing nothing — selection returns to the tab's remembered in-tree pane (first live tree pane if that pane is gone), focus lands in the pane in COMMAND, and status reads `tab 2 name·3p — layout restored`. Selection already inside the tree stays a no-op, main follows selection unchanged, and a single-pane pin tab restores to its pinned pane. Save/load likewise keep flagged/ordinary layout tabs in-tree (remembered focus, else first live leaf; a stranded persisted selection is repaired on load), main exempt. Docs EN/繁中 parity + `--skill`/`--help`. UNVERIFIED: Android, cross-machine, Windows/macOS.
