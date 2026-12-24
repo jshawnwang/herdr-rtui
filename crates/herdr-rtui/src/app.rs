@@ -2620,6 +2620,373 @@ impl App {
         }
         true
     }
+    /// Tab that owns pane `addr` for an addressed mod
+    /// action (refs #641): a layout tree containing it
+    /// wins (active tree first, then inactive, the
+    /// split-follows order of #630), then its pin tab,
+    /// then a single-pane tab showing it. `None` = no
+    /// tab owns it; the caller refuses honestly instead
+    /// of acting on the active tab by accident.
+    pub(crate) fn owning_tab(&self, snap: &hc::Snapshot, addr: &str) -> Option<usize> {
+        if self.split.as_ref().is_some_and(|t| t.contains(addr)) {
+            return Some(self.active_tab);
+        }
+        if let Some(i) = self.tabs.iter().enumerate().position(|(i, t)| {
+            i != self.active_tab
+                && t.split.as_ref().is_some_and(|tr| tr.contains(addr))
+        }) {
+            return Some(i);
+        }
+        if self.float.as_ref().is_some_and(|f| f.address == addr) {
+            return Some(self.active_tab);
+        }
+        if let Some(i) = self.tabs.iter().enumerate().position(|(i, t)| {
+            i != self.active_tab
+                && t.float.as_ref().is_some_and(|f| f.address == addr)
+        }) {
+            return Some(i);
+        }
+        if let Some(i) = self.tabs.iter().position(|t| {
+            t.pin.as_ref().is_some_and(|p| {
+                p.address == addr
+                    && snap
+                        .terminals
+                        .iter()
+                        .find(|e| e.address == addr)
+                        .is_none_or(|e| self.pin_matches(snap, p, e))
+            })
+        }) {
+            return Some(i);
+        }
+        if self.split.is_none()
+            && self.selected_address(snap).as_deref() == Some(addr)
+        {
+            return Some(self.active_tab);
+        }
+        self.tabs.iter().position(|t| {
+            t.pin.is_none()
+                && t.split.is_none()
+                && t.selected_address.as_deref() == Some(addr)
+        })
+    }
+    /// Remove tab `idx` view-only (refs #641): panes
+    /// keep running, main and the last tab stay, an
+    /// inactive removal never moves the active tab or
+    /// the selection. Err names why nothing closed.
+    pub(crate) fn remove_tab_view(
+        &mut self,
+        snap: &hc::Snapshot,
+        idx: usize,
+    ) -> Result<String, String> {
+        if idx >= self.tabs.len() {
+            return Err("no such tab \u{2014} nothing closed".into());
+        }
+        if is_main_tab(self, idx) {
+            return Err("main tab stays \u{2014} nothing closed".into());
+        }
+        if self.tabs.len() < 2 {
+            return Err("last tab stays \u{2014} nothing closed".into());
+        }
+        let name = self.tabs[idx].name.clone();
+        if idx == self.active_tab {
+            self.tabs.remove(idx);
+            self.active_tab = idx.min(self.tabs.len() - 1);
+            self.reorder_tabs();
+            self.load_tab(snap);
+        } else {
+            self.tabs.remove(idx);
+            if idx < self.active_tab {
+                self.active_tab -= 1;
+            }
+            self.reorder_tabs();
+        }
+        Ok(format!(
+            "tab closed (view only, terminal keeps running): {name}"
+        ))
+    }
+    /// Mod `pane.close` by id (refs #641): close only
+    /// the addressed pane's view — remove it from its
+    /// owning layout tree, or remove its single-pane
+    /// (pin/ordinary) tab. Never the active tab's
+    /// panes, never a kill (`terminal.kill` kills);
+    /// no owning tab, main's only pane, and an
+    /// unavailable slot refuse honestly.
+    pub(crate) fn mod_close_pane(
+        &mut self,
+        snap: &hc::Snapshot,
+        addr: &str,
+    ) -> Result<String, String> {
+        if snap.terminals.iter().any(|t| {
+            t.address == addr && t.status.as_deref() == Some("unavailable")
+        }) {
+            return Err(format!(
+                "pane {addr} unavailable \u{2014} nothing closed by mod (prefix+x removes its slot)"
+            ));
+        }
+        let Some(owner) = self.owning_tab(snap, addr) else {
+            return Err(format!(
+                "no tab owns pane {addr} \u{2014} nothing closed"
+            ));
+        };
+        let tree = if owner == self.active_tab {
+            self.split.clone()
+        } else {
+            self.tabs[owner].split.clone()
+        };
+        if let Some(mut tree) = tree.filter(|t| t.contains(addr)) {
+            let name = self.tabs[owner].name.clone();
+            let neighbor = tree.remove(addr);
+            let collapsed = match tree {
+                PaneTree::Leaf(_) => None,
+                tree => Some(tree),
+            };
+            if owner == self.active_tab {
+                self.split = collapsed;
+                if let Some(tab) = self.tabs.get_mut(owner) {
+                    tab.split = self.split.clone();
+                    if tab.tree_focus.as_deref() == Some(addr) {
+                        tab.tree_focus = neighbor.clone();
+                    }
+                    if tab.selected_address.as_deref() == Some(addr) {
+                        tab.selected_address = neighbor.clone();
+                    }
+                }
+                if self.selected_address(snap).as_deref() == Some(addr) {
+                    if let Some(n) = &neighbor {
+                        if let Some(i) =
+                            snap.terminals.iter().position(|t| &t.address == n)
+                        {
+                            self.selected = i;
+                        }
+                    }
+                    self.focus_pane = FocusPane::Pane;
+                }
+            } else if let Some(tab) = self.tabs.get_mut(owner) {
+                tab.split = collapsed;
+                if tab.tree_focus.as_deref() == Some(addr) {
+                    tab.tree_focus = neighbor.clone();
+                }
+                if tab.selected_address.as_deref() == Some(addr) {
+                    tab.selected_address = neighbor;
+                }
+            }
+            if owner == self.active_tab
+                && self.float.as_ref().is_some_and(|f| f.address == addr)
+            {
+                self.float = None;
+            }
+            if let Some(tab) = self.tabs.get_mut(owner) {
+                if tab.float.as_ref().is_some_and(|f| f.address == addr) {
+                    tab.float = None;
+                }
+            }
+            return Ok(format!(
+                "pane closed (view only, terminal keeps running): {addr} removed from {name}"
+            ));
+        }
+        // Floating pane (refs #667) not in the tree:
+        // close only the float view, tab/tree stay.
+        let floated = if owner == self.active_tab {
+            self.float.as_ref().is_some_and(|f| f.address == addr)
+        } else {
+            self.tabs[owner]
+                .float
+                .as_ref()
+                .is_some_and(|f| f.address == addr)
+        };
+        if floated {
+            let name = self.tabs[owner].name.clone();
+            if owner == self.active_tab {
+                self.float = None;
+            }
+            if let Some(tab) = self.tabs.get_mut(owner) {
+                tab.float = None;
+            }
+            return Ok(format!(
+                "pane closed (view only, terminal keeps running): {addr} float removed from {name}"
+            ));
+        }
+        if is_main_tab(self, owner) {
+            return Err(format!(
+                "pane {addr} is the main tab's only pane \u{2014} main stays, nothing closed"
+            ));
+        }
+        self.remove_tab_view(snap, owner)
+    }
+    /// Mod `tab.close` by id (refs #641): the id
+    /// addresses a pane (synthesized tab ids are
+    /// terminal ids); close that pane's owning tab
+    /// view-only, or refuse. The active tab is never
+    /// closed by accident.
+    pub(crate) fn mod_close_tab(
+        &mut self,
+        snap: &hc::Snapshot,
+        addr: &str,
+    ) -> Result<String, String> {
+        let Some(owner) = self.owning_tab(snap, addr) else {
+            return Err(format!(
+                "no tab owns pane {addr} \u{2014} nothing closed"
+            ));
+        };
+        self.remove_tab_view(snap, owner)
+    }
+    /// Mod `tab.select` by id (refs #641): switch to
+    /// the addressed pane's owning tab and select it
+    /// there; an unowned pane lands on main (main
+    /// follows selection), never stranded on the tab
+    /// that happened to be active.
+    pub(crate) fn mod_tab_select(
+        &mut self,
+        snap: &hc::Snapshot,
+        term_idx: usize,
+    ) -> Result<String, String> {
+        let Some(term) = snap.terminals.get(term_idx) else {
+            return Err("no such pane".into());
+        };
+        let addr = term.address.clone();
+        let label = term.label.clone();
+        let owner = self
+            .owning_tab(snap, &addr)
+            .or_else(|| (0..self.tabs.len()).find(|&i| is_main_tab(self, i)));
+        match owner {
+            Some(i) => {
+                if i != self.active_tab {
+                    self.switch_tab(i, snap);
+                }
+            }
+            None => {
+                // Only pin tabs: leaving the pin creates
+                // main, the same landing as a sidebar pick.
+                self.selected = term_idx;
+                self.force_leave_pin_tab(snap);
+            }
+        }
+        self.selected = term_idx;
+        self.land_command(snap);
+        Ok(format!(
+            "tab: {label} ({})",
+            self.tabs[self.active_tab].name
+        ))
+    }
+    /// Mod `space.select` by id (refs #641): the same
+    /// landing as the index route — force-leave a pin
+    /// tab, zoom exits, focus lands in the pane in
+    /// COMMAND. False when the space has no selectable
+    /// terminal.
+    /// Resolve a mod `space.select` id (refs #641):
+    /// exact `machine/name`, name, identity (exact
+    /// dir/repo), or `machine/identity` first; else a
+    /// unique folder basename (`beta` or `local/beta`,
+    /// the id mod `spaces()` synthesizes) — the space
+    /// display name is a fish label (`/t/r/beta`), so
+    /// the folder form must match too. An ambiguous
+    /// basename refuses instead of guessing.
+    pub(crate) fn resolve_mod_space(
+        spaces: &[SpaceId],
+        id: &str,
+    ) -> Result<SpaceId, String> {
+        if let Some(s) = spaces.iter().find(|s| {
+            s.key() == id
+                || s.name == id
+                || s.identity() == id
+                || format!("{}/{}", s.machine, s.identity()) == id
+        }) {
+            return Ok(s.clone());
+        }
+        let base = |s: &SpaceId| {
+            s.identity()
+                .rsplit('/')
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let matches: Vec<&SpaceId> = spaces
+            .iter()
+            .filter(|s| {
+                base(s) == id
+                    || format!("{}/{}", s.machine, base(s)) == id
+            })
+            .collect();
+        match matches.as_slice() {
+            [only] => Ok((*only).clone()),
+            [] => Err(format!("unknown space {id:?}")),
+            many => Err(format!(
+                "space {id:?} is ambiguous ({} spaces) \u{2014} use the exact dir",
+                many.len()
+            )),
+        }
+    }
+    pub(crate) fn mod_space_select(&mut self, snap: &hc::Snapshot, id: &SpaceId) -> bool {
+        if self.select_space(snap, id).is_none() {
+            return false;
+        }
+        self.force_leave_pin_tab(snap);
+        self.zoom = None;
+        self.land_command(snap);
+        true
+    }
+    /// Mod `terminal.pin` (refs #641): pin/unpin the
+    /// addressed pane only — never the active pin.
+    /// Pinning does not switch tabs; unpinning an
+    /// inactive pin leaves the active tab and
+    /// selection alone; unpinning the active pin
+    /// lands on the next tab with that pane selected.
+    pub(crate) fn mod_set_pinned(
+        &mut self,
+        snap: &hc::Snapshot,
+        term_idx: usize,
+        pinned: bool,
+    ) -> Result<String, String> {
+        let Some(term) = snap.terminals.get(term_idx) else {
+            return Err("no such pane".into());
+        };
+        if term.address.is_empty() {
+            return Err("pane has no address".into());
+        }
+        if hc::is_pending_address(&term.address) {
+            return Err(
+                "shell still starting \u{2014} pin it once it is ready".into(),
+            );
+        }
+        let existing = self.tabs.iter().position(|tab| {
+            tab.pin
+                .as_ref()
+                .is_some_and(|p| self.pin_matches(snap, p, term))
+        });
+        match (pinned, existing) {
+            (true, Some(_)) => Ok(
+                "terminal.pin: already pinned (local pin approx)".into(),
+            ),
+            (false, None) => Ok(
+                "terminal.pin: already unpinned (local pin approx)".into(),
+            ),
+            (true, None) => {
+                let pin = pin_of(snap, term);
+                let label = pin_label(&pin);
+                self.tabs.push(TabState::pinned(pin));
+                self.reorder_tabs();
+                Ok(format!("pinned {label} (local pin approx)"))
+            }
+            (false, Some(i)) => {
+                let label = self.tabs[i].name.clone();
+                if self.tabs.len() < 2 {
+                    self.tabs[0].pin = None;
+                    self.tabs[0].name = "main".into();
+                } else {
+                    let was_active = i == self.active_tab;
+                    self.remove_tab_view(snap, i)?;
+                    if was_active {
+                        self.selected = term_idx;
+                        self.land_command(snap);
+                    }
+                }
+                Ok(format!(
+                    "unpinned {label} (terminal still running, local pin approx)"
+                ))
+            }
+        }
+    }
+    /// All pinned tabs, in tab order (for persistence).
     /// All pinned tabs, in tab order (for persistence).
     pub(crate) fn pinned_tabs(&self) -> Vec<config::PinnedTab> {
         self.tabs.iter().filter_map(|t| t.pin.clone()).collect()
@@ -3179,12 +3546,17 @@ impl App {
     }
     /// Leaving a pinned tab by selecting another pane
     /// (sidebar j/k/click, space switch, Alt jump,
-    /// needs-you click) moves to the first non-pin tab
-    /// with that pane selected, so the tab highlight
-    /// follows the pane instead of staying on the old
-    /// pin (refs #402). An unavailable pin stays while
-    /// merely viewed (selection is only the fallback
-    /// index), but selecting another pane leaves it.
+    /// needs-you click) lands on that pane's owning
+    /// layout/flagged tab — its layout shown, the pane
+    /// selected — or on main when no layout owns it, so
+    /// the tab highlight follows the pane instead of
+    /// staying on the old pin (refs #402, #642). Never
+    /// the first non-pin tab: landing an unowned pane on
+    /// a flagged layout showed it alone under that tab's
+    /// name and rewrote the layout's saved selection.
+    /// An unavailable pin stays while merely viewed
+    /// (selection is only the fallback index), but
+    /// selecting another pane leaves it.
     pub(crate) fn sync_pin_tab_selection(&mut self, snap: &hc::Snapshot) -> bool {
         self.leave_pin_tab(snap, false)
     }
@@ -3227,13 +3599,36 @@ impl App {
         }
         let focus = self.focus_pane;
         self.save_tab(snap);
-        let target = match self.tabs.iter().position(|t| t.pin.is_none()) {
+        // Owning tab (refs #642, pick B): the first
+        // non-pin tab whose layout tree contains the
+        // picked pane — flagged layouts sit left of
+        // ordinary ones, so a flagged copy wins over
+        // its source tab. No owner: main, which follows
+        // selection by design. Another tab's saved
+        // selection is never rewritten here; load_tab
+        // only repairs a stranded one in-tree (#639),
+        // and the picked pane becomes the live
+        // selection below (in-tree focus is then
+        // remembered by note_tree_focus as usual).
+        let target = match self.tabs.iter().enumerate().position(|(i, t)| {
+            i != self.active_tab
+                && t.pin.is_none()
+                && t.split.as_ref().is_some_and(|tr| tr.contains(&addr))
+        }) {
             Some(i) => i,
-            None => {
-                // Main is leftmost.
-                self.tabs.insert(0, TabState::new("main"));
-                0
-            }
+            None => match self.tabs.iter().position(is_main_anchor) {
+                Some(i) => i,
+                None => {
+                    // No main anchor (pin-only restore):
+                    // recreate it, anchored right.
+                    self.tabs.push(TabState::new("main"));
+                    self.reorder_tabs();
+                    self.tabs
+                        .iter()
+                        .position(is_main_anchor)
+                        .unwrap_or(self.tabs.len() - 1)
+                }
+            },
         };
         self.active_tab = target;
         self.load_tab(snap);
