@@ -1585,14 +1585,21 @@ pub struct PinnedTab {
 /// `flagged` (refs #631): a named multi-pane layout
 /// copied into its own numbered tab; absent in older
 /// settings files = an ordinary layout tab.
+/// `stack` (refs #645): persisted per tab; `None` only
+/// for a legacy row without the field, which takes
+/// `stack_default` on restore (the default is otherwise
+/// for new tabs and main only). `active` (refs #645):
+/// the last active non-main tab, so restart lands
+/// there; absent/false on every row = main.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayoutTab {
     pub name: String,
     pub selected: Option<String>,
-    pub stack: bool,
+    pub stack: Option<bool>,
     pub split: Option<serde_json::Value>,
     pub pin: Option<PinnedTab>,
     pub flagged: bool,
+    pub active: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -4770,34 +4777,59 @@ impl Config {
             }
         }
         // Persisted tabs/layouts (refs #497 slice 3).
+        // A present-but-invalid pin rejects the whole row
+        // (refs #645): an empty-address pin must never
+        // silently become an ordinary tab. `stack` absent
+        // stays None (legacy row, takes stack_default on
+        // restore); a non-boolean stack/active is reported
+        // and treated as absent/false.
         if let Some(v) = settings.get("layout_tabs") {
             match v.as_array() {
                 Some(rows) => {
                     for row in rows {
+                        let mut bad_bool = false;
                         let tab = (|| {
                             let name = row.get("name")?.as_str()
                                 .filter(|x| !x.trim().is_empty())?.to_string();
-                            let pin = row.get("pin").and_then(|p| {
-                                Some(PinnedTab {
-                                    machine: p.get("machine").and_then(|x| x.as_str()).unwrap_or("local").to_string(),
-                                    space: p.get("space").and_then(|x| x.as_str()).unwrap_or("main").to_string(),
-                                    address: p.get("address")?.as_str()?.to_string(),
-                                    name: p.get("name").and_then(|x| x.as_str()).unwrap_or(&name).to_string(),
-                                })
-                            });
+                            let pin = match row.get("pin") {
+                                None | Some(Value::Null) => None,
+                                Some(p) => Some(PinnedTab {
+                                    machine: p.get("machine").and_then(|x| x.as_str()).filter(|x| !x.trim().is_empty()).unwrap_or("local").to_string(),
+                                    space: p.get("space").and_then(|x| x.as_str()).filter(|x| !x.trim().is_empty()).unwrap_or("main").to_string(),
+                                    address: p.get("address")?.as_str().filter(|x| !x.trim().is_empty())?.to_string(),
+                                    name: p.get("name").and_then(|x| x.as_str()).filter(|x| !x.trim().is_empty()).unwrap_or(&name).to_string(),
+                                }),
+                            };
+                            let mut bool_field = |key: &str| -> Option<bool> {
+                                match row.get(key) {
+                                    None | Some(Value::Null) => None,
+                                    Some(v) => match v.as_bool() {
+                                        Some(b) => Some(b),
+                                        None => { bad_bool = true; None }
+                                    },
+                                }
+                            };
+                            let stack = bool_field("stack");
+                            let active = bool_field("active").unwrap_or(false);
+                            let flagged = bool_field("flagged").unwrap_or(false);
                             Some(LayoutTab {
                                 name,
-                                selected: row.get("selected").and_then(|x| x.as_str()).map(str::to_string),
-                                stack: row.get("stack").and_then(|x| x.as_bool()).unwrap_or(false),
+                                selected: row.get("selected").and_then(|x| x.as_str()).filter(|x| !x.trim().is_empty()).map(str::to_string),
+                                stack,
                                 split: row.get("split").filter(|x| !x.is_null()).cloned(),
                                 pin,
-                                flagged: row.get("flagged").and_then(|x| x.as_bool()).unwrap_or(false),
+                                flagged,
+                                active,
                             })
                         })();
+                        if bad_bool {
+                            self.report.errors.push(
+                                "layout_tabs entry stack/active/flagged must be boolean; treated as absent".into());
+                        }
                         match tab {
                             Some(t) => self.layout_tabs.push(t),
                             None => self.report.errors.push(
-                                "layout_tabs entry must have name; skipped".into()),
+                                "layout_tabs entry must have name and a valid pin address; skipped".into()),
                         }
                     }
                 }
@@ -5973,7 +6005,7 @@ impl Config {
     pub fn persist_layout_tabs(&self, tabs: &[LayoutTab]) -> Result<PathBuf, String> {
         let rows: Vec<Value> = tabs.iter().map(|t| serde_json::json!({
             "name": t.name, "selected": t.selected, "stack": t.stack,
-            "split": t.split, "flagged": t.flagged,
+            "split": t.split, "flagged": t.flagged, "active": t.active,
             "pin": t.pin.as_ref().map(|p| serde_json::json!({
                 "machine": p.machine, "space": p.space,
                 "address": p.address, "name": p.name,
@@ -8952,15 +8984,29 @@ mod tests {
             r#"{"layout_tabs":[
                 {"name":"bronco","selected":"t3","stack":false,
                  "split":{"row":[[0.5,{"leaf":"t1"}],[0.5,{"leaf":"t2"}]]},
-                 "pin":null,"flagged":true},
-                {"name":"old","selected":"t1","stack":true,"split":null,"pin":null}
+                 "pin":null,"flagged":true,"active":true},
+                {"name":"old","selected":"t1","split":null,"pin":null},
+                {"name":"badpin","selected":"t1","stack":true,"split":null,
+                 "pin":{"machine":"local","space":"main","address":"","name":"x"}},
+                {"name":"badbool","selected":"t1","stack":"yes","split":null,"pin":null}
             ]}"#,
         )
         .unwrap();
         cfg.apply_settings(&settings);
-        assert_eq!(cfg.layout_tabs.len(), 2);
+        assert_eq!(cfg.layout_tabs.len(), 3,
+            "empty-address pin row rejected: {:?}", cfg.report.errors);
         assert!(cfg.layout_tabs[0].flagged);
+        assert!(cfg.layout_tabs[0].active, "last-active marker parsed");
+        assert_eq!(cfg.layout_tabs[0].stack, Some(false));
         assert!(!cfg.layout_tabs[1].flagged, "legacy row ordinary");
+        assert_eq!(cfg.layout_tabs[1].stack, None,
+            "legacy row without stack takes stack_default on restore");
+        assert_eq!(cfg.layout_tabs[2].stack, None,
+            "non-boolean stack treated as absent");
+        assert!(cfg.report.errors.iter().any(|e| e.contains("valid pin address")),
+            "{:?}", cfg.report.errors);
+        assert!(cfg.report.errors.iter().any(|e| e.contains("must be boolean")),
+            "{:?}", cfg.report.errors);
         let dir = tmp("flag631");
         let path = dir.join("settings.json");
         write(&path, "{\"sidebar_width\":24}\n");
@@ -8971,6 +9017,7 @@ mod tests {
         cfg.persist_layout_tabs(&cfg.layout_tabs.clone()).unwrap();
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"flagged\": true"), "{text}");
+        assert!(text.contains("\"active\": true"), "{text}");
         assert!(text.contains("\"sidebar_width\": 24"), "keys preserved: {text}");
     }
 
