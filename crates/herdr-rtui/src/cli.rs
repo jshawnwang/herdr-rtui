@@ -61,6 +61,13 @@ USAGE:
   herdr-rtui --debug [OPTIONS]      hc discovery/auto-launch
                                     trace, no TTY, exit
   herdr-rtui --snapshot [OPTIONS]   one 100x30 frame as text, exit
+  herdr-rtui --headless [OPTIONS]   headless protocol server
+                                    (refs #617, #626): 0600 Unix
+                                    socket, JSON-lines
+                                    hello/snapshot + invalidated/
+                                    notify events + focus/space/
+                                    ask/send/handover/open-terminal
+                                    commands; never auto-launches hc
   herdr-rtui --install-mod <path|name> [--force] [--dry-run]
                                     install a mod, exit
   herdr-rtui --list-mods            list bundled + installed mods, exit
@@ -98,6 +105,23 @@ RUN:
                     capture). Test trigger, no picker
   --session <name>  hc session name (else $HC_SESSION, else default)
   --socket <path>   hc socket path (else $HC_SOCKET, else search)
+  --headless        serve the headless protocol v1
+                    (refs #617, commands refs #626) for
+                    frontends: hello + full snapshot
+                    (machines/spaces/panes) +
+                    snapshot.invalidated / notify events
+                    + focus/space/ask/send/handover/
+                    open-terminal commands over
+                    JSON-lines. Not read-only: ask/send
+                    deliver to panes, handover is the
+                    one-writer typing ownership. Unknown
+                    verbs error. Same-machine only;
+                    Windows named pipe later (UNVERIFIED)
+  --headless-socket <path>
+                    headless socket path (default
+                    $XDG_RUNTIME_DIR/herdr-rtui/<session>.sock,
+                    else ${XDG_STATE_HOME:-~/.local/state}/
+                    herdr-rtui/<session>.sock; 0600)
 
 MODS:
   --install-mod <path|name>
@@ -342,6 +366,7 @@ EXAMPLES:
   herdr-rtui --check
   herdr-rtui --debug                       # why is hc not found/live?
   herdr-rtui --snapshot --demo
+  herdr-rtui --headless             # headless protocol server
   herdr-rtui --mod mods/braille-clock/mod.js
   herdr-rtui --mod mods/legacy-hotkeys/mod.js   # ctrl+b prefix keys
   herdr-rtui --changelog                        # what's new, embedded
@@ -382,6 +407,10 @@ pub(crate) struct Args {
     pub(crate) check: bool,
     pub(crate) debug: bool,
     pub(crate) snapshot: bool,
+    /// --headless: protocol server (refs #617, #626).
+    pub(crate) headless: bool,
+    /// --headless-socket <path>: headless socket override.
+    pub(crate) headless_socket: Option<PathBuf>,
     pub(crate) report_issue: bool,
     /// --join <invite>: start in guest view (refs #472).
     pub(crate) join_invite: Option<String>,
@@ -749,6 +778,8 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
         check: false,
         debug: false,
         snapshot: false,
+        headless: false,
+        headless_socket: None,
         report_issue: false,
         join_invite: None,
         install_mod: None,
@@ -793,6 +824,12 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
             "--check" => a.check = true,
             "--debug" => a.debug = true,
             "--snapshot" => a.snapshot = true,
+            "--headless" => a.headless = true,
+            "--headless-socket" => {
+                a.headless_socket = Some(PathBuf::from(
+                    it.next().ok_or("--headless-socket needs a path")?,
+                ));
+            }
             "--report-issue" => a.report_issue = true,
             "--install-mod" => {
                 a.install_mod = Some(PathBuf::from(
