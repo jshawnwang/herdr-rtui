@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Real-hc PTY evidence for the merged top row (refs #487).
+"""Real-hc PTY evidence for the merged top row (refs #487/#627).
 
 Drives the real TUI against a real hc in an isolated session:
-  widths   123/100/80/60: `>_ +`, six fixed pane icons in
-           the tab row, main anchored right with three
-           clear cells after close-pane x, no `machines`
-           header, sidebar tree + pane content from row 1,
-           shell `stty size` rows = outer - tab/status
-  pane-id  dim t1 left of cluster; hover names copy
-           target, click emits OSC 52 for local·t1
+  widths   123/100/80/60: `>_ +`, five pane icons fixed at
+           the right edge, main identity full
+           `t1·local·<pane>` immediately left of them
+           (never folded, no standalone center id), no
+           `machines` header, sidebar tree + pane content
+           from row 1, shell `stty size` rows = outer -
+           tab/status
+  pane-id  t1 inside the identity; hover names copy
+           target, click emits OSC 52 for local·t1 and
+           typing still reaches the pane
   pin      click flag: pin tab appears left, icons stay;
            click flag again: unpin, terminal keeps running
   stack    prefix+c: collapsed strip stays, expanded
@@ -249,8 +252,14 @@ class Tui:
 
 def top_cluster(tui):
     top = tui.screen.line(0)
-    idx = top.find("⚑ ▤ | - ↗ ×")
+    idx = top.find("▤ | - ↗ ×")
     return top, idx
+
+
+def identity_at(top):
+    """(x, text) of the main identity `t1·local·<pane>`."""
+    m = re.search(r"t1·local·\S+", top)
+    return (m.start(), m.group(0)) if m else (-1, "")
 
 
 def stty(tui, tag):
@@ -270,18 +279,20 @@ for width in (123, 100, 80, 60):
     if width != 123:
         tui.resize(width)
     top, idx = top_cluster(tui)
-    check(f"{width} cols: >_ + then six merged icons",
+    check(f"{width} cols: >_ + then merged icons",
           top.startswith(">_ +") and idx > 0, top[:width])
-    check(f"{width} cols: t1 pane-id left of cluster",
-          idx >= 3 and top[idx - 3:idx] == "t1 ",
+    id_x, id_text = identity_at(top)
+    check(f"{width} cols: full main identity left of icons",
+          id_x > 0 and id_x + len(id_text) + 1 == idx
+          and " ls " not in top,
           top[:width])
-    close_x = idx + 10 if idx >= 0 else -1
-    # Focused main tab is the rounded full label at the
-    # right; its left edge sits three clear cells after
-    # close-pane x, so the two x glyphs never read alike.
-    check(f"{width} cols: close-pane x clear of main tab",
-          close_x >= 0 and top[close_x + 1:close_x + 4] == "   "
-          and top[close_x + 4:close_x + 5] == "╭",
+    close_x = idx + 8 if idx >= 0 else -1
+    # Icons fixed at the right edge: close-pane x one
+    # clear cell before the live ball, whatever the
+    # identity length (refs #627).
+    check(f"{width} cols: close-pane x fixed beside live ball",
+          close_x == width - 4 and top[close_x] == "×"
+          and top[close_x + 2] == "●",
           f"close={close_x} top={top!r}")
     check(f"{width} cols: no machines header",
           "machines" not in tui.screen.text())
@@ -294,33 +305,40 @@ for width in (123, 100, 80, 60):
 
 tui.resize(100)
 top, idx = top_cluster(tui)
-# Tiny pane-id: hover names the copy target, click copies
+id_x, _ = identity_at(top)
+# Identity t-id: hover names the copy target, click copies
 # full local·t1 via OSC 52 (raw bytes, screen skips OSC).
 tui.send(move(50, 10), 0.3)
-tui.send(move(idx - 1, 1), 0.2)
+tui.send(move(id_x + 1, 1), 0.2)
 check("hover t1: copy local·t1 tooltip",
       tui.wait_for("copy local·t1 · click copies", 3))
 tui.send(move(50, 10), 0.4)
 top, idx = top_cluster(tui)
+id_x, _ = identity_at(top)
 tui.raw = b""
-tui.send(click(idx - 1, 1), 1.0)
+tui.send(click(id_x + 1, 1), 1.0)
 osc52 = b"\x1b]52;c;" + base64.b64encode(
     "local·t1".encode()) + b"\x07"
 check("click t1: OSC 52 copies local·t1",
       osc52 in tui.raw, repr(tui.raw[-200:]))
 top, idx = top_cluster(tui)
-# Pin by clicking the flag; pin tab appears left of icons.
-tui.send(click(idx + 1, 1), 1.2)
+id_x, _ = identity_at(top)
+# Pin by clicking the flag beside the identity; pin tab
+# appears left, icons stay fixed, identity stays full.
+tui.send(click(id_x - 1, 1), 1.2)
 top, idx2 = top_cluster(tui)
 check("pin click: pin tab left, merged icons stay",
-      idx2 > 0 and ("local·" in top[:idx2] or "1lc" in top[:idx2]),
+      idx2 == idx and ("1 " in top[:idx2] or "1lc" in top[:idx2])
+      and identity_at(top)[0] > 0,
       top)
 check("pin click: terminal keeps running", len(terminals()) == 1)
-# Unpin by clicking the flag again.
-tui.send(click(idx2 + 1, 1), 1.2)
+# Unpin by clicking the flag beside the pin label again.
+flag_x = top.find("⚑")
+tui.send(click(flag_x + 1, 1), 1.2)
 top, idx = top_cluster(tui)
 check("unpin click: pin tab gone, icons stay",
-      idx > 0 and "local·" not in top[:idx] and "1lc" not in top[:idx],
+      idx > 0 and "1lc" not in top[:idx]
+      and identity_at(top)[0] > 0,
       top)
 
 # Stack: prefix+c adds a pane; collapsed strip stays,
@@ -346,7 +364,7 @@ check("stack: expanded rows = outer-3 (strip only)",
 # stays distinct from tab close.
 top, idx = top_cluster(tui)
 tui.send(move(50, 10), 0.3)
-tui.send(move(idx + 11, 1), 0.2)
+tui.send(move(idx + 9, 1), 0.2)
 check("hover close x: close pane tooltip",
       tui.wait_for("close pane ·", 3))
 tui.send(move(50, 10), 0.4)
@@ -367,7 +385,7 @@ check("split: typing reaches focused pane",
 tui.send(b"\x02S", 1.2)
 top, idx = top_cluster(tui)
 check("stack again: merged cluster returns", idx > 0, top)
-split_x = idx + 4  # 0-based cell of |
+split_x = idx + 2  # 0-based cell of |
 tui.send(move(50, 10), 0.3)
 tui.send(move(split_x + 1, 1), 0.2)
 check("hover split beside: tooltip label+shortcut",
