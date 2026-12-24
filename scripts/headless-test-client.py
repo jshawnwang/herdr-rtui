@@ -19,6 +19,7 @@ Usage:
   '{"id":9,"type":"mod","action":"open","mod":"example-badge"}'
   '{"id":9,"type":"mod","action":"panel","mod":"example-panel"}'
   '{"id":9,"type":"mod","action":"panel-action","mod":"example-panel","button":"panel_increment"}'
+  '{"id":9,"type":"mod","action":"panel-input","mod":"example-panel","input":"input-1","value":"Shawn"}'
 An unknown verb must come back as an error reply.
 
 Default socket: $XDG_RUNTIME_DIR/herdr-rtui/<session>.sock, else
