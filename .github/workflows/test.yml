@@ -53,6 +53,14 @@ jobs:
       - name: Mod compat inventory check
         run: python3 scripts/mod-compat.py check
 
+      # Principle docstring gate (refs #672): every module
+      # header names a known Principle/Class, and the
+      # rustdoc book builds warning-free with private items.
+      - name: Module principle headers + rustdoc
+        run: |
+          python3 scripts/check-module-principles.py
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items
+
       - name: Build
         run: cargo build --locked --workspace --target "$TARGET"
 
