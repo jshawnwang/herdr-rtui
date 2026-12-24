@@ -1,0 +1,23 @@
+name: bootstrap-principle-docstring
+on:
+  push:
+    branches: [harry/principle-docstring]
+    paths: [principle-docstring.patch]
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: harry/principle-docstring
+      - name: Apply patch and remove bootstrap files
+        run: |
+          git config user.name "Harry Potter"
+          git config user.email "harry@local"
+          git apply principle-docstring.patch
+          rm principle-docstring.patch .github/workflows/bootstrap-principle-docstring.yml
+          git add -A
+          git commit -m "docs: principle docstring headers + rustdoc gate (refs #672)"
+          git push origin HEAD:harry/principle-docstring
