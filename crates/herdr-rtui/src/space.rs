@@ -284,7 +284,7 @@ impl SpaceId {
     /// Identity kind, so a repo/dir/legacy identity with
     /// the same string never collide: legacy 0, dir 1,
     /// repo 2.
-    fn kind(&self) -> u8 {
+    pub(crate) fn kind(&self) -> u8 {
         if self.repo.is_some() {
             2
         } else if self.dir.is_some() {
