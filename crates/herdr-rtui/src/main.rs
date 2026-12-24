@@ -3325,6 +3325,11 @@ enum ChromeKind {
     /// click copies full `host\u{b7}pane-id`.
     CopyPaneId(usize),
     ClosePane(usize),
+    /// Sidebar unavailable-row `×` (refs #638): one
+    /// cell at the row's right edge, shown when the
+    /// row is selected or hovered. Click closes /
+    /// removes that pane only, never the tab.
+    CloseUnavailable(usize),
     ToggleSidebar,
     ModPicker,
     CloseMod,
@@ -3619,6 +3624,13 @@ struct App {
     chrome_ripple: Option<(ChromeKind, u16, u16, std::time::Instant)>,
     /// Pointer cell for mod .hover()/.cursor_pointer().
     pointer: Option<(u16, u16)>,
+    /// Live terminal whose attach was refused (refs
+    /// #638): the pane still exists in hc, but typing
+    /// never reaches it, so close routes treat it as
+    /// unavailable (kill everywhere) instead of the
+    /// prefix+x tab-close trap. Cleared when attach
+    /// data arrives or the hc world changes.
+    attach_unavailable: Option<String>,
     /// Chrome symbol pressed but not yet released: fires
     /// only on same-target release, brighter while held.
     pressed_chrome: Option<ChromeKind>,
@@ -3859,6 +3871,7 @@ impl Default for App {
             hover_left_at: None,
             chrome_ripple: None,
             pointer: None,
+            attach_unavailable: None,
             pressed_chrome: None,
             pressed_button: None,
             pressed_flash: None,
@@ -5885,6 +5898,121 @@ impl App {
         }
         self.clamp(after.terminals.len());
         true
+    }
+    /// Is this entry unavailable for close routes
+    /// (refs #638)? Either a synthesized slot (pane
+    /// already gone, status `unavailable`) or a live
+    /// terminal whose attach was refused. Both have
+    /// no typing route out (`exit` does nothing), so
+    /// row `×` / menu / prefix+x close that pane
+    /// only and never fall through to closing a tab.
+    fn entry_unavailable(&self, t: &hc::Entry) -> bool {
+        t.status.as_deref() == Some("unavailable")
+            || self.attach_unavailable.as_deref() == Some(t.address.as_str())
+    }
+    /// Selected pane is unavailable (refs #638).
+    fn selected_unavailable(&self, snap: &hc::Snapshot) -> bool {
+        snap.terminals
+            .get(self.selected)
+            .is_some_and(|t| self.entry_unavailable(t))
+    }
+    /// Remove `addr` from every layout (refs #638):
+    /// all tab trees (active mirror included) and
+    /// stale selected addresses. Pin tabs stay: a
+    /// pinned pane that is gone remains an honest
+    /// unavailable pin, never silently dropped.
+    fn remove_pane_from_every_layout(&mut self, addr: &str) {
+        for tab in &mut self.tabs {
+            if tab.pin.is_none() {
+                if let Some(tree) = &mut tab.split {
+                    tree.remove(addr);
+                    if tree.pane_count() <= 1 {
+                        tab.split = None;
+                    }
+                }
+                if tab.selected_address.as_deref() == Some(addr) {
+                    tab.selected_address = None;
+                }
+            }
+        }
+        if let Some(tree) = &mut self.split {
+            tree.remove(addr);
+            if tree.pane_count() <= 1 {
+                self.split = None;
+            }
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            if tab.pin.is_none() {
+                tab.split = self.split.clone();
+            }
+        }
+    }
+    /// Explicit unavailable-slot removal (refs #638):
+    /// the slot leaves every layout, the entry leaves
+    /// the snapshot, and focus follows the #629
+    /// neighbour rule when the slot was selected
+    /// (previous remaining pane, same tab/space).
+    /// Closing a non-selected slot never moves focus.
+    /// Returns the honest status line.
+    fn close_unavailable_slot(
+        &mut self,
+        snap: &mut hc::Snapshot,
+        addr: &str,
+    ) -> String {
+        let before = snap.clone();
+        let selected_before = snap
+            .terminals
+            .get(self.selected)
+            .map(|x| x.address.clone());
+        // Other layouts first; the active tree stays
+        // for reconcile's neighbour rule below.
+        for (idx, tab) in self.tabs.iter_mut().enumerate() {
+            if idx != self.active_tab && tab.pin.is_none() {
+                if let Some(tree) = &mut tab.split {
+                    tree.remove(addr);
+                    if tree.pane_count() <= 1 {
+                        tab.split = None;
+                    }
+                }
+                if tab.selected_address.as_deref() == Some(addr) {
+                    tab.selected_address = None;
+                }
+            }
+        }
+        snap.terminals.retain(|x| x.address != addr);
+        let reconciled = self.reconcile_gone_panes(
+            &before,
+            snap,
+            std::slice::from_ref(&addr.to_string()),
+            selected_before.as_deref(),
+        );
+        if !reconciled {
+            // Non-focused slot outside the tree, or an
+            // unavailable pin tab is active: clear the
+            // active layout too and keep the selection
+            // on the same pane it was on.
+            self.remove_pane_from_every_layout(addr);
+            if let Some(sel) = &selected_before {
+                if sel != addr {
+                    if let Some(i) = snap
+                        .terminals
+                        .iter()
+                        .position(|t| &t.address == sel)
+                    {
+                        self.selected = i;
+                    }
+                }
+            }
+            self.clamp(snap.terminals.len());
+        } else {
+            // Reconcile cleared the active tree; make
+            // sure no layout can re-synthesize the slot.
+            self.remove_pane_from_every_layout(addr);
+        }
+        if self.attach_unavailable.as_deref() == Some(addr) {
+            self.attach_unavailable = None;
+        }
+        "unavailable slot removed".into()
     }
     /// Unavailable slots (refs #497): split leaves
     /// whose pane is gone get an honest placeholder
@@ -15529,6 +15657,7 @@ fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visible: bool) -
         ChromeKind::RemoveTabOnly => if ascii { "x" } else { "\u{00d7}" },
         ChromeKind::CloseTab(_)
         | ChromeKind::ClosePane(_)
+        | ChromeKind::CloseUnavailable(_)
         | ChromeKind::ProjectRevoke(_)
         | ChromeKind::CloseMod => {
             if ascii { "x" } else { "\u{00d7}" }
@@ -15825,17 +15954,30 @@ fn chrome_targets(
                 .get(idx)
                 .map(|t| t.address.clone())
                 .unwrap_or_default();
-            let close_enabled = app
-                .split
-                .as_ref()
-                .is_some_and(|t| t.contains(&address))
+            // Unavailable pane (refs #638) always
+            // closes, even single-tab/outside-tree:
+            // slot removal / kill that pane only.
+            let unavailable = snap
+                .terminals
+                .get(idx)
+                .is_some_and(|t| app.entry_unavailable(t));
+            let slot = snap.terminals.get(idx).is_some_and(|t| {
+                t.status.as_deref() == Some("unavailable")
+            });
+            let close_enabled = unavailable
+                || app
+                    .split
+                    .as_ref()
+                    .is_some_and(|t| t.contains(&address))
                 || app.tabs.len() > 1;
             push!(
                 ChromeKind::ClosePane(idx),
                 right,
                 y,
                 "close pane",
-                if close_enabled {
+                if slot {
+                    "removes unavailable slot".into()
+                } else if close_enabled {
                     "kills everywhere".into()
                 } else {
                     "last pane of last tab \u{2014} cannot close".into()
@@ -15959,6 +16101,64 @@ fn chrome_targets(
                     });
                 }
             }
+        }
+    }
+    // Sidebar unavailable-row `×` (refs #638): one
+    // cell at the row's right edge, only while the
+    // row is selected or the pointer is on the row,
+    // so a stuck pane always shows its close route
+    // without spending a cell on every row. Click
+    // closes/removes that pane only (KillPane);
+    // hover names slot-vs-kill honestly.
+    if cfg.sidebar_visible && geo.sidebar.width >= 10 {
+        let rows = windowed_sidebar_rows(
+            snap,
+            app,
+            sidebar_inner_height(&geo, app),
+        );
+        let right_border = if bordered
+            && outer_borders(geo.sidebar, geo.pane_area)
+                .contains(Borders::RIGHT)
+        {
+            1
+        } else {
+            0
+        };
+        let x = geo.sidebar.x + geo.sidebar.width - 1
+            - right_border
+            - cfg.padding.min(2);
+        for (pos, row) in rows.iter().enumerate() {
+            let SidebarRow::Terminal(i) = row else { continue };
+            let Some(t) = snap.terminals.get(*i) else { continue };
+            if !app.entry_unavailable(t) {
+                continue;
+            }
+            let y = geo.sidebar.y + sidebar_title_rows(app) + pos as u16;
+            let hovered = app.pointer.is_some_and(|(px, py)| {
+                py == y
+                    && px >= geo.sidebar.x
+                    && px < geo.sidebar.x + geo.sidebar.width
+            });
+            if *i != app.selected && !hovered {
+                continue;
+            }
+            let slot = t.status.as_deref() == Some("unavailable");
+            push!(
+                ChromeKind::CloseUnavailable(*i),
+                x,
+                y,
+                if slot {
+                    "remove unavailable slot"
+                } else {
+                    "close unavailable pane"
+                },
+                if slot {
+                    format!("slot only \u{b7} {prefix} x")
+                } else {
+                    format!("kills everywhere \u{b7} {prefix} x")
+                },
+                true,
+            );
         }
     }
     // Mod pane header top-right: picker + close mod.
@@ -16263,7 +16463,16 @@ fn menu_items(
     };
     let (beside_hint, beside_ok) = split_hint(SplitDir::Vertical, "v");
     let (below_hint, below_ok) = split_hint(SplitDir::Horizontal, "-");
-    let close_pane_ok = app.split.as_ref().is_some_and(|t| t.contains(&address))
+    // Unavailable selected pane (refs #638): menu
+    // close is always enabled, including
+    // single-tab/outside-tree — it removes/kills
+    // that pane only, never the tab.
+    let selected_unavailable = app.selected_unavailable(snap);
+    let selected_slot = snap.terminals.get(sel).is_some_and(|t| {
+        t.status.as_deref() == Some("unavailable")
+    });
+    let close_pane_ok = selected_unavailable
+        || app.split.as_ref().is_some_and(|t| t.contains(&address))
         || app.tabs.len() > 1;
     // #427: new tab is always a real tab (hint names
     // prefix+c only while stack is off, when the key
@@ -16401,7 +16610,9 @@ fn menu_items(
         ),
         (
             "close pane".into(),
-            if close_pane_ok {
+            if selected_slot {
+                "removes unavailable slot".into()
+            } else if close_pane_ok {
                 "kills everywhere".into()
             } else {
                 "last pane of last tab".into()
@@ -16645,6 +16856,7 @@ fn chrome_hover_glyph(
     let heavy = match kind {
         ChromeKind::CloseTab(_)
         | ChromeKind::ClosePane(_)
+        | ChromeKind::CloseUnavailable(_)
         | ChromeKind::CloseMod => "\u{2715}",
         ChromeKind::SplitBeside(_) => "\u{2503}",
         ChromeKind::SplitBelow(_) => "\u{2501}",
@@ -16664,6 +16876,7 @@ fn chrome_is_close(kind: ChromeKind) -> bool {
         kind,
         ChromeKind::CloseTab(_)
             | ChromeKind::ClosePane(_)
+            | ChromeKind::CloseUnavailable(_)
             | ChromeKind::CloseMod
     )
 }
@@ -17164,6 +17377,7 @@ fn hover_tooltip_icon_name(kind: ChromeKind) -> &'static str {
     match kind {
         ChromeKind::CloseTab(_)
         | ChromeKind::ClosePane(_)
+        | ChromeKind::CloseUnavailable(_)
         | ChromeKind::CloseMod => "close",
         ChromeKind::NewTab
         | ChromeKind::NewStackPane(_)
@@ -18841,7 +19055,7 @@ fn help_sections(
                             "new pane in stack / new tab (stack off)",
                             "new_tab_or_stack_pane",
                         ),
-                        e("prefix+x", "x", "remove pane from layout, else close tab", "close_tab"),
+                        e("prefix+x", "x", "remove pane from layout, else close tab; unavailable pane closes only itself", "close_tab"),
                     ],
                 ),
                 g(
@@ -20689,6 +20903,16 @@ fn draw(
             })
             .collect();
         stamp_chrome(f, &targets, app, cfg, color(&cfg.palette.background));
+        // Sidebar unavailable-row `×` (refs #638) on
+        // the sidebar's chrome background.
+        let row_close: Vec<ChromeTarget> =
+            chrome_targets(f.area(), cfg, app, snap, layout)
+                .into_iter()
+                .filter(|t| {
+                    matches!(t.kind, ChromeKind::CloseUnavailable(_))
+                })
+                .collect();
+        stamp_chrome(f, &row_close, app, cfg, color(&cfg.palette.chrome));
     }
 
     if cfg.show_status_bar {
@@ -22988,7 +23212,8 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                             last_action = Some(app.tab_label());
                         }
                     }
-                    ChromeKind::ClosePane(i) => {
+                    ChromeKind::ClosePane(i)
+                    | ChromeKind::CloseUnavailable(i) => {
                         pending_actions
                             .push_back(config::Action::KillPane(i));
                     }
@@ -24329,6 +24554,11 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                         {
                             attach_failed = None;
                         }
+                        if app.attach_unavailable.as_deref()
+                            == Some(address.as_str())
+                        {
+                            app.attach_unavailable = None;
+                        }
                         if let Some((handle, grid)) = &mut attach_state {
                             if handle.address == address {
                                 for seg in graphics_parser.feed(&bytes) {
@@ -24408,6 +24638,12 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                 attempts,
                             ));
                             frame_dirty = true;
+                            // Mirror into App (refs #638)
+                            // so sidebar row / menu /
+                            // prefix+x close routes see
+                            // the unavailable pane.
+                            app.attach_unavailable =
+                                Some(address.clone());
                             last_action = Some(format!(
                                 "attach unavailable for {address} ({reason}) \u{2014} polling + draft row"
                             ));
@@ -24449,6 +24685,7 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                     || snap.socket != attach_prev_socket
                 {
                     attach_failed = None;
+                    app.attach_unavailable = None;
                 }
                 attach_prev_live = snap.live;
                 attach_prev_socket = snap.socket.clone();
@@ -27276,9 +27513,16 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                     // Pane x kills everywhere
                                     // (refs #497/#629); other
                                     // layouts keep unavailable
-                                    // slot. Unavailable slot x
-                                    // removes slot only. Every
-                                    // path lands via
+                                    // slot. Unavailable close
+                                    // (refs #638: row x / menu /
+                                    // prefix+x) is explicit:
+                                    // a slot leaves every
+                                    // layout, a live
+                                    // attach-refused terminal
+                                    // is killed everywhere and
+                                    // its layouts cleared so
+                                    // the row cannot return.
+                                    // Every path lands via
                                     // reconcile_gone_panes:
                                     // previous pane in the same
                                     // tab, count drops, no ghost.
@@ -27288,35 +27532,17 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                             .terminals
                                             .get(app.selected)
                                             .map(|x| x.address.clone());
+                                        let was_attach_unavailable = app
+                                            .attach_unavailable
+                                            .as_deref()
+                                            == Some(t.address.as_str());
                                         if t.status.as_deref() == Some("unavailable") {
-                                            // Explicit slot removal
-                                            // clears every layout;
-                                            // the active leaf is
-                                            // the helper's, so its
-                                            // neighbour rule runs.
-                                            for (idx, tab) in app.tabs.iter_mut().enumerate() {
-                                                if idx != app.active_tab {
-                                                    if let Some(tree) = &mut tab.split {
-                                                        tree.remove(&t.address);
-                                                    }
-                                                }
-                                            }
-                                            snap.terminals.retain(|x| x.address != t.address);
-                                            if !app.reconcile_gone_panes(
-                                                &before,
-                                                &snap,
-                                                std::slice::from_ref(&t.address),
-                                                selected_before.as_deref(),
-                                            ) {
-                                                if let Some(tree) = &mut app.split {
-                                                    tree.remove(&t.address);
-                                                    if tree.pane_count() <= 1 {
-                                                        app.split = None;
-                                                    }
-                                                }
-                                                app.clamp(snap.terminals.len());
-                                            }
-                                            last_action = Some("unavailable slot removed".into());
+                                            last_action = Some(
+                                                app.close_unavailable_slot(
+                                                    &mut snap,
+                                                    &t.address,
+                                                ),
+                                            );
                                         } else if snap.live {
                                             match hc::kill_terminal(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref(), args.cfg.socket.as_deref(), args.cfg.session.as_deref(), &t.address) {
                                                 Ok(()) => {
@@ -27347,6 +27573,26 @@ fn run_tui(mut args: Args) -> Result<(), String> {
                                                             std::slice::from_ref(&t.address),
                                                             selected_before.as_deref(),
                                                         );
+                                                    }
+                                                    if was_attach_unavailable {
+                                                        app.remove_pane_from_every_layout(&t.address);
+                                                        app.attach_unavailable = None;
+                                                        // The killed row
+                                                        // must not return
+                                                        // as a slot.
+                                                        snap.terminals.retain(|x| {
+                                                            !(x.address == t.address
+                                                                && x.status.as_deref()
+                                                                    == Some("unavailable"))
+                                                        });
+                                                        if let Some(sel) = &selected_before {
+                                                            if sel != &t.address {
+                                                                if let Some(i) = snap.terminals.iter().position(|x| &x.address == sel) {
+                                                                    app.selected = i;
+                                                                }
+                                                            }
+                                                        }
+                                                        app.clamp(snap.terminals.len());
                                                     }
                                                     last_action = Some(format!("pane killed everywhere: {}", t.address));
                                                 }
@@ -27732,6 +27978,19 @@ report_issue_effects(&args, &snap),
                                     // running. Never the mod
                                     // dock — when nothing can
                                     // close, the hint says so.
+                                    // Exception (refs #638): a
+                                    // selected unavailable pane
+                                    // (slot or attach-refused)
+                                    // closes/removes that pane
+                                    // only — never the tab,
+                                    // even outside the tree
+                                    // with other tabs open.
+                                    if app.selected_unavailable(&snap) {
+                                        pending_actions.push_back(
+                                            config::Action::KillPane(app.selected),
+                                        );
+                                        watcher.set_data(herdr_data(&snap, &app, &args));
+                                    } else {
                                     let selected_addr = app.selected_address(&snap);
                                     // Failed placeholder pane
                                     // (refs #478): closing it
@@ -27867,6 +28126,7 @@ report_issue_effects(&args, &snap),
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                         true
                                     } {
+                                    }
                                     }
                                 }
                                 config::Action::SpaceRename => {
@@ -30740,7 +31000,12 @@ report_issue_effects(&args, &snap),
                                 selection = None;
                                 // Pane symbols focus their
                                 // pane on press, like any
-                                // pane click (#59).
+                                // pane click (#59). The
+                                // sidebar unavailable-row
+                                // `×` deliberately does not
+                                // (refs #638): closing a
+                                // non-selected stuck row
+                                // must not move focus.
                                 if let ChromeKind::SplitBeside(i)
                                 | ChromeKind::SplitBelow(i)
                                 | ChromeKind::ZoomPane(i)
@@ -36807,6 +37072,175 @@ mod tests {
             App::refresh_gone_panes(&before, &after),
             vec!["box/t1".to_string()]
         );
+    }
+
+    /// Unavailable row close (refs #638): slot selected
+    /// outside the active tree with >1 tab — row `×`,
+    /// menu, and the prefix+x gate all target that
+    /// pane only; single-tab menu enabled; slot vs
+    /// live attach-refused; neighbour focus.
+    fn unavailable638_fixture() -> (App, hc::Snapshot) {
+        let mut terminals = Vec::new();
+        for addr in ["a1", "a2"] {
+            let mut e = entry(&format!("{addr} shell"), addr);
+            e.space = Some("alpha".into());
+            terminals.push(e);
+        }
+        let mut slot = entry("x1 unavailable", "x1");
+        slot.space = Some("alpha".into());
+        slot.detail = "unavailable".into();
+        slot.status = Some("unavailable".into());
+        terminals.push(slot);
+        let mut a3 = entry("a3 shell", "a3");
+        a3.space = Some("alpha".into());
+        terminals.push(a3);
+        let mut snap = hc::demo_snapshot("test");
+        snap.live = true;
+        snap.terminals = terminals;
+        snap.machines = Vec::new();
+        let tree = PaneTree::Row(vec![
+            (0.34, PaneTree::leaf("a1")),
+            (0.33, PaneTree::leaf("a2")),
+            (0.33, PaneTree::leaf("a3")),
+        ]);
+        let mut app = App::default();
+        let mut work = TabState::new("work");
+        work.split = Some(tree.clone());
+        app.tabs.push(work);
+        let mut shared = TabState::new("shared");
+        shared.split =
+            Some(PaneTree::pair("a3", SplitDir::Horizontal, "x1"));
+        app.tabs.push(shared);
+        app.active_tab = 1;
+        app.split = Some(tree);
+        app.selected = 2; // x1 slot, outside active tree
+        app.focus_pane = FocusPane::Sidebar;
+        (app, snap)
+    }
+
+    #[test]
+    fn unavailable_row_close_638() {
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 30);
+        // Row x: visible when selected, right edge,
+        // honest slot label; hidden when neither
+        // selected nor hovered; back on row hover.
+        let (mut app, snap) = unavailable638_fixture();
+        assert!(app.selected_unavailable(&snap));
+        let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+        let row_x = targets
+            .iter()
+            .find(|t| t.kind == ChromeKind::CloseUnavailable(2))
+            .expect("unavailable row x when selected")
+            .clone();
+        assert!(row_x.enabled);
+        assert_eq!(row_x.label, "remove unavailable slot");
+        assert!(row_x.hint.contains("slot only"), "{}", row_x.hint);
+        let geo = pane_geometry(frame, &cfg, &layout);
+        assert!(
+            row_x.x >= geo.sidebar.x + geo.sidebar.width - 3,
+            "x at row right edge: {} vs sidebar {:?}",
+            row_x.x,
+            geo.sidebar
+        );
+        assert_eq!(
+            chrome_at(frame, &cfg, &app, &snap, &layout, row_x.x, row_x.y)
+                .map(|t| t.kind),
+            Some(ChromeKind::CloseUnavailable(2)),
+            "row x cell clicks"
+        );
+        app.selected = 3;
+        app.pointer = None;
+        assert!(
+            !chrome_targets(frame, &cfg, &app, &snap, &layout)
+                .iter()
+                .any(|t| matches!(t.kind, ChromeKind::CloseUnavailable(_))),
+            "no row x when neither selected nor hovered"
+        );
+        app.pointer = Some((geo.sidebar.x + 5, row_x.y));
+        assert!(
+            chrome_targets(frame, &cfg, &app, &snap, &layout)
+                .iter()
+                .any(|t| t.kind == ChromeKind::CloseUnavailable(2)),
+            "row x on hover"
+        );
+        // Menu close enabled outside tree, >1 tab.
+        let (app, snap) = unavailable638_fixture();
+        let menu = menu_items(&cfg, &app, &snap, &layout);
+        let row = menu.iter().find(|(label, ..)| label == "close pane").unwrap();
+        assert!(row.3, "menu close enabled for unavailable");
+        assert_eq!(row.1, "removes unavailable slot");
+        // Slot removal: only that pane, tab + its panes
+        // untouched, every layout cleared, neighbour
+        // focus = previous remaining pane (a2).
+        let (mut app, mut snap) = unavailable638_fixture();
+        let tabs_before = app.tabs.len();
+        let msg = app.close_unavailable_slot(&mut snap, "x1");
+        assert_eq!(msg, "unavailable slot removed");
+        assert_eq!(app.tabs.len(), tabs_before, "no tab closed");
+        assert_eq!(app.active_tab, 1, "active tab unchanged");
+        assert_eq!(
+            app.split.as_ref().unwrap().terminals(),
+            vec!["a1".to_string(), "a2".into(), "a3".into()],
+            "active tree untouched"
+        );
+        for tab in &app.tabs {
+            assert!(
+                !App::tab_panes(tab).contains(&"x1".to_string()),
+                "slot cleared from every layout"
+            );
+        }
+        assert!(!snap.terminals.iter().any(|t| t.address == "x1"));
+        assert_eq!(
+            snap.terminals[app.selected].address, "a2",
+            "previous remaining pane, same space"
+        );
+        app.sync_unavailable_slots(&mut snap);
+        assert!(
+            !snap.terminals.iter().any(|t| t.address == "x1"),
+            "slot does not return"
+        );
+        // Non-selected slot: focus never moves.
+        let (mut app, mut snap) = unavailable638_fixture();
+        app.selected = 3; // a3
+        app.close_unavailable_slot(&mut snap, "x1");
+        assert_eq!(snap.terminals[app.selected].address, "a3");
+        // Single tab, outside its tree: menu enabled,
+        // removal keeps the tab and its tree.
+        let (mut app, mut snap) = unavailable638_fixture();
+        app.tabs.truncate(1);
+        app.active_tab = 0;
+        app.tabs[0].split = app.split.clone();
+        let menu = menu_items(&cfg, &app, &snap, &layout);
+        let row = menu.iter().find(|(label, ..)| label == "close pane").unwrap();
+        assert!(row.3, "single-tab outside-tree menu close enabled");
+        app.close_unavailable_slot(&mut snap, "x1");
+        assert_eq!(app.tabs.len(), 1);
+        assert_eq!(app.split.as_ref().unwrap().pane_count(), 3);
+        assert_eq!(snap.terminals[app.selected].address, "a2");
+        // Live attach-refused terminal: unavailable for
+        // close routes, kill-everywhere wording, and
+        // clearing the refusal restores normal routes.
+        let (mut app, mut snap) = unavailable638_fixture();
+        snap.terminals[2].status = Some("idle".into());
+        snap.terminals[2].label = "x1 shell".into();
+        assert!(!app.selected_unavailable(&snap));
+        app.attach_unavailable = Some("x1".into());
+        assert!(app.selected_unavailable(&snap));
+        let menu = menu_items(&cfg, &app, &snap, &layout);
+        let row = menu.iter().find(|(label, ..)| label == "close pane").unwrap();
+        assert!(row.3);
+        assert_eq!(row.1, "kills everywhere");
+        let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+        let row_x = targets
+            .iter()
+            .find(|t| t.kind == ChromeKind::CloseUnavailable(2))
+            .expect("row x for attach-refused");
+        assert_eq!(row_x.label, "close unavailable pane");
+        assert!(row_x.hint.contains("kills everywhere"));
+        app.attach_unavailable = None;
+        assert!(!app.selected_unavailable(&snap));
     }
 
     #[test]
