@@ -4,7 +4,7 @@
 //! pub(crate) only where the compiler requires it.
 
 use crate::{
-    config, exit_space_stack, hc, pane_rects, space_member_indices, terminal_row_text,
+    config, exit_space_stack, hc, space_member_indices, terminal_row_text,
     terminal_space_id, visible_panes, App, FocusPane,
 };
 use ratatui::layout::{Constraint, Direction, Layout};
@@ -226,6 +226,34 @@ impl PaneTree {
         }
         focus
     }
+    /// This tree with `target` pruned (refs #667): the
+    /// tiled remainder while that pane floats. Weights
+    /// are kept as-is (`rects` normalizes by their sum),
+    /// a single-child container collapses, and the
+    /// original tree is untouched — unfloat restores the
+    /// exact slot and ratio by construction. None when
+    /// target is absent or is the only pane.
+    pub(crate) fn without(&self, target: &str) -> Option<PaneTree> {
+        match self {
+            PaneTree::Leaf(a) => {
+                (a != target).then(|| PaneTree::leaf(a))
+            }
+            PaneTree::Row(children) | PaneTree::Column(children) => {
+                let kept: Vec<(f32, PaneTree)> = children
+                    .iter()
+                    .filter_map(|(w, c)| c.without(target).map(|t| (*w, t)))
+                    .collect();
+                match kept.len() {
+                    0 => None,
+                    1 => Some(kept.into_iter().next().unwrap().1),
+                    _ => Some(match self {
+                        PaneTree::Row(_) => PaneTree::Row(kept),
+                        _ => PaneTree::Column(kept),
+                    }),
+                }
+            }
+        }
+    }
     /// Cell rects per leaf, in `terminals()` order.
     /// Sibling panes share the border line when bordered.
     pub(crate) fn rects(
@@ -310,6 +338,128 @@ pub(crate) fn allocate(span: u16, weights: &[f32], bordered: bool) -> Vec<u16> {
     sizes.iter().map(|&v| v.max(0) as u16).collect()
 }
 
+/// The tab's floating terminal pane (refs #667), one
+/// per tab: a split-tree leaf rendered as a bordered
+/// window over the tiled area while its siblings fill
+/// its slot. View state over the untouched tree (like
+/// stack/zoom), so unfloat restores the exact slot.
+/// `rect` is (x, y, w, h) offsets from the output
+/// area; w/h 0 = default centered 60% rect, resolved
+/// by `float_rect` against the live output size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FloatPane {
+    pub(crate) address: String,
+    pub(crate) rect: (u16, u16, u16, u16),
+}
+
+/// Floating window rect inside `output` (refs #667):
+/// default 60% x 60% centered, remembered rect clamped
+/// fully inside, never smaller than 20x6 unless the
+/// output itself is smaller (then it fills it).
+pub(crate) fn float_rect(
+    output: ratatui::layout::Rect,
+    float: &FloatPane,
+) -> ratatui::layout::Rect {
+    let (x, y, w, h) = float.rect;
+    let w = if w == 0 {
+        (output.width * 3 / 5).max(20)
+    } else {
+        w.max(20)
+    }
+    .min(output.width.max(1));
+    let h = if h == 0 {
+        (output.height * 3 / 5).max(6)
+    } else {
+        h.max(6)
+    }
+    .min(output.height.max(1));
+    let x = if float.rect.2 == 0 {
+        (output.width - w) / 2
+    } else {
+        x.min(output.width - w)
+    };
+    let y = if float.rect.3 == 0 {
+        (output.height - h) / 2
+    } else {
+        y.min(output.height - h)
+    };
+    ratatui::layout::Rect {
+        x: output.x + x,
+        y: output.y + y,
+        width: w,
+        height: h,
+    }
+}
+
+/// Toggle the focused pane tiled <-> floating (refs
+/// #667), returning status feedback. Honest refusals:
+/// a single pane has nothing to float over (split
+/// first), stack/zoom own the view until left, and a
+/// second float in one tab is slice-2 scope — the
+/// existing float must land first. Focus/selection
+/// never move: the same pane stays the typing target.
+pub(crate) fn toggle_float(
+    app: &mut App,
+    snap: &hc::Snapshot,
+    prefix: &str,
+    remembered: Option<(u16, u16, u16, u16)>,
+) -> String {
+    let Some(selected) = snap.terminals.get(app.selected) else {
+        return "float: no pane selected".into();
+    };
+    let address = selected.address.clone();
+    // Stale float (its pane was closed/removed while
+    // floating): clear it, never trap the toggle.
+    if app.float.as_ref().is_some_and(|f| {
+        !snap.terminals.iter().any(|t| t.address == f.address)
+            || !app
+                .split
+                .as_ref()
+                .is_some_and(|tree| tree.contains(&f.address))
+    }) {
+        app.float = None;
+    }
+    if let Some(float) = &app.float {
+        if float.address == address {
+            app.float = None;
+            return format!(
+                "pane tiled \u{2014} back in its split slot \u{b7} {prefix} f floats"
+            );
+        }
+        return format!(
+            "float: {} is already floating in this tab (one per tab) \u{2014} select it and {prefix} f to land it first",
+            float.address
+        );
+    }
+    if app.zoom.is_some() {
+        return format!("float: unzoom first ({prefix} z), then {prefix} f");
+    }
+    if app.stack || app.space_stack.is_some() {
+        return format!(
+            "float: leave stack view first ({prefix} Shift+s), then {prefix} f"
+        );
+    }
+    match &app.split {
+        Some(tree) if tree.pane_count() >= 2 && tree.contains(&address) => {}
+        Some(_) => {
+            return "float: select a split pane first (selection is outside this tab's tree)"
+                .into()
+        }
+        None => {
+            return format!(
+                "float: split first ({prefix} v / {prefix} -) \u{2014} a single pane has nothing to float over"
+            )
+        }
+    }
+    app.float = Some(FloatPane {
+        address,
+        rect: remembered.unwrap_or((0, 0, 0, 0)),
+    });
+    format!(
+        "pane floating \u{2014} drag title to move, corner to resize, {prefix} f lands it in its slot"
+    )
+}
+
 /// One switchable tab (#97): its own selected terminal,
 /// input line, split and focus. The terminal itself lives
 /// in hc (or demo list); closing a tab never kills it.
@@ -336,6 +486,10 @@ pub(crate) struct TabState {
     /// Stack view on for this tab (refs #351): view state
     /// only, session-only, follows the tab's split tree.
     pub(crate) stack: bool,
+    /// Floating pane for this tab (refs #667): one per
+    /// tab, session-only like stack; the split tree
+    /// underneath is untouched while it floats.
+    pub(crate) float: Option<FloatPane>,
     pub(crate) focus_pane: FocusPane,
     /// Pinned-tab identity (slice 2, tab = pin):
     /// Some = this tab IS the pin for that pane. Closing
@@ -360,6 +514,7 @@ impl TabState {
             split: None,
             tree_focus: None,
             stack: false,
+            float: None,
             focus_pane: FocusPane::Sidebar,
             pin: None,
             flagged: false,
@@ -586,6 +741,13 @@ pub(crate) fn stack_layout(
 /// selection outside a 2+ tree names the route back
 /// instead of stacking a tree the typing target is not in.
 pub(crate) fn toggle_stack(app: &mut App, snap: &hc::Snapshot, prefix: &str) -> String {
+    // A floating pane owns the tab view (refs #667):
+    // stack title rows over a float would hide it.
+    if app.float.is_some() {
+        return format!(
+            "stack: land the floating pane first ({prefix} f on it), then {prefix} Shift+s"
+        );
+    }
     // Space stack (refs #556) sits over the tab stack:
     // the toggle exits it first, tab flag untouched.
     if app.space_stack.is_some() {
@@ -692,7 +854,7 @@ pub(crate) fn pane_neighbor(
     bordered: bool,
     dir: FocusDir,
 ) -> Option<usize> {
-    let panes = pane_rects(app, snap, output, bordered)?;
+    let panes = visible_panes(app, snap, output, bordered)?;
     let cur = panes.iter().find(|(i, _)| *i == app.selected)?.1;
     let center = |r: ratatui::layout::Rect| {
         (

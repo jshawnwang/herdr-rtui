@@ -6,7 +6,7 @@
 
 use crate::{config, hc, sharing};
 use crate::{Duration, GroupInfo, HOVER_GRACE_MS, MachineInfo, ModDock, RenameTarget, SidebarRow, SpaceInfo, SplitDir, dir_space_id, handover_writer_label, is_main_anchor, is_main_tab, pane_short_id, pin_label, pin_of, reconcile_space_stack, sidebar_rows, space_stack_view_only_refusal, spaces_of, tab_number, terminal_git, terminal_row_text, terminal_space_id};
-use crate::{FocusDir, Args, AskLine, ChromeKind, DebugState, HerdrData, HerdrEntry, MachineState, ModBadge, ModPicker, PaneTree, PathBuf, SpaceId, SpaceRename, SpaceStackState, TabState, agent_marker, ask_agent_label, help_sections, llm_config_path, machine_nodes, prefix_label, prefix_spec, report_issue_url, report_markdown, terminal_machine_id, terminal_space};
+use crate::{FocusDir, Args, AskLine, ChromeKind, DebugState, HerdrData, HerdrEntry, MachineState, ModBadge, ModPicker, FloatPane, PaneTree, PathBuf, SpaceId, SpaceRename, SpaceStackState, TabState, agent_marker, ask_agent_label, help_sections, llm_config_path, machine_nodes, prefix_label, prefix_spec, report_issue_url, report_markdown, terminal_machine_id, terminal_space};
 
 pub(crate) fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
     let cfg = &args.cfg;
@@ -425,6 +425,10 @@ pub(crate) struct App {
     /// title row. View state only, session-only;
     /// saved/loaded with the tab like `split`.
     pub(crate) stack: bool,
+    /// Floating pane for the active tab (refs #667):
+    /// one per tab, session-only; saved/loaded with
+    /// the tab like `split`/`stack`.
+    pub(crate) float: Option<FloatPane>,
     /// Config default for stack at launch / new tabs
     /// (settings `stack_default`, refs #427). Per-tab
     /// toggles never write back here; restart re-reads it.
@@ -641,6 +645,7 @@ impl Default for App {
             prefix_since: None,
             zoom: None,
             stack: false,
+            float: None,
             stack_default: true,
             space_stack: None,
             space_last_used: Default::default(),
@@ -2165,6 +2170,7 @@ impl App {
         tab.input_owner = self.input_owner.clone();
             tab.split = self.split.clone();
             tab.stack = self.stack;
+            tab.float = self.float.clone();
             tab.focus_pane = self.focus_pane;
         }
     }
@@ -2176,6 +2182,7 @@ impl App {
         self.input_owner = tab.input_owner.clone();
         self.split = tab.split.clone();
         self.stack = tab.stack;
+        self.float = tab.float.clone();
         self.focus_pane = tab.focus_pane;
         // Layout-tab load repair (refs #639 F3): a
         // flagged/ordinary layout tab lands in-tree —

@@ -392,6 +392,7 @@ pub(crate) fn mode_after_action(action: &config::Action, app: &mut App, snap: &h
         | A::CloseMod
         | A::ZoomToggle
         | A::StackToggle
+        | A::FloatToggle
         | A::DebugToggle
         | A::PinToggle
         | A::BookmarkToggle

@@ -6,7 +6,7 @@
 //! required it.
 
 use crate::{config, hc, App};
-use crate::{Color, FocusPane, Geometry, KeyModifiers, LayoutState, ModDock, MouseEventKind, ResizeDrag, ResizeKind, attach, clamp_dock_size, clamp_sidebar_width, merged_top_row, pane_geometry_strips, pane_inner_merged, shell_prompt, stack_layout, strip_rows_len, zoomed_geometry_strips};
+use crate::{Color, FocusPane, Geometry, float_rect, KeyModifiers, LayoutState, ModDock, MouseEventKind, ResizeDrag, ResizeKind, attach, clamp_dock_size, clamp_sidebar_width, merged_top_row, pane_geometry_strips, pane_inner_merged, shell_prompt, stack_layout, strip_rows_len, zoomed_geometry_strips};
 use std::time::Duration;
 
 /// Demo-mode submit: echo the line into the terminal's simulated
@@ -113,6 +113,42 @@ pub(crate) fn visible_panes(
     // claims exactly the expanded interior.
     if let Some(stack) = stack_layout(app, snap, output) {
         return Some(vec![stack.expanded]);
+    }
+    // Floating pane (refs #667): siblings render from
+    // the pruned tree and fill the float's slot; the
+    // float itself is appended last so it paints (and
+    // click-tests) above the tiled area. Selection
+    // outside the tree keeps the selected-alone
+    // fallback (float hidden until selection returns).
+    if let (Some(float), Some(tree)) = (&app.float, &app.split) {
+        let selected = snap.terminals.get(app.selected)?;
+        if tree.contains(&selected.address) && tree.contains(&float.address) {
+            if let Some(pruned) = tree.without(&float.address) {
+                let mut out: Vec<(usize, ratatui::layout::Rect)> = Vec::new();
+                let mut ok = true;
+                for (address, rect) in pruned.rects(output, bordered) {
+                    match snap.terminals.iter().position(|t| t.address == address) {
+                        Some(idx) if rect.width >= 3 && rect.height >= 3 => {
+                            out.push((idx, rect))
+                        }
+                        _ => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    if let Some(idx) = snap
+                        .terminals
+                        .iter()
+                        .position(|t| t.address == float.address)
+                    {
+                        out.push((idx, float_rect(output, float)));
+                        return Some(out);
+                    }
+                }
+            }
+        }
     }
     pane_rects(app, snap, output, bordered)
 }

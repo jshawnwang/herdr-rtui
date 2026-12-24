@@ -257,6 +257,12 @@ pub enum Action {
     /// view-only stack over the tab's existing split tree.
     /// `prefix+s` stays legacy settings, never claimed here.
     StackToggle,
+    /// Floatable pane toggle (prefix+f, refs #667): the
+    /// focused terminal pane detaches from the split
+    /// tree into a floating window over the tiled area;
+    /// toggling again returns it to its exact slot.
+    /// One float per tab; bindable as `float_toggle`.
+    FloatToggle,
     /// Debug overlay toggle (prefix+shift+d, refs #470):
     /// temporary DBG panel; session-only, separate from
     /// the `--debug` hc-discovery trace.
@@ -509,6 +515,7 @@ impl Action {
             Action::Menu => "menu".into(),
             Action::ZoomToggle => "zoom_toggle".into(),
             Action::StackToggle => "stack_toggle".into(),
+            Action::FloatToggle => "float_toggle".into(),
             Action::DebugToggle => "debug_overlay".into(),
             Action::PinToggle => "pin_toggle".into(),
             Action::Redraw => "redraw".into(),
@@ -595,6 +602,7 @@ pub fn action_for_command(cmd: &str) -> Action {
         "menu" | "app.menu" => Action::Menu,
         "zoom_toggle" | "zoom.toggle" => Action::ZoomToggle,
         "stack_toggle" | "stack.toggle" => Action::StackToggle,
+        "float_toggle" | "float.toggle" | "pane.float" => Action::FloatToggle,
         "debug_overlay" | "debug.toggle" | "debug_overlay.toggle" => Action::DebugToggle,
         "pin_toggle" | "pin.toggle" => Action::PinToggle,
         "redraw" => Action::Redraw,
@@ -907,6 +915,10 @@ pub fn builtin_prefix_action_pinned(
         // existing split tree; prefix+s (unshifted) stays
         // legacy settings and is never claimed here.
         "s" if chord.shift => Some(Action::StackToggle),
+        // #667: prefix+f floats/unfloats the focused
+        // terminal pane. `f` was unclaimed in the prefix
+        // table (checked against every built-in above).
+        "f" if !chord.shift => Some(Action::FloatToggle),
         // #470: prefix+shift+d toggles the DBG overlay;
         // plain prefix+d stays unclaimed for the program.
         "d" if chord.shift => Some(Action::DebugToggle),
@@ -2225,6 +2237,11 @@ pub struct Config {
     /// Kept overlay windows from settings `overlay_windows`
     /// (#192); reopened at TUI startup.
     pub overlay_windows: Vec<KeptWindow>,
+    /// Remembered floatable-pane rect from settings
+    /// `float_pane_rect` {x,y,w,h} (refs #667), offsets
+    /// from the output area; the next float reopens
+    /// there. None = default centered 60% rect.
+    pub float_pane_rect: Option<(u16, u16, u16, u16)>,
     /// Pinned tabs from settings `pinned_tabs` (slice 2,
     /// rtui extension); restored as tabs at startup.
     pub pinned_tabs: Vec<PinnedTab>,
@@ -2320,6 +2337,7 @@ impl Default for Config {
             hotkey_remap: BTreeMap::new(),
             mods: Vec::new(),
             overlay_windows: Vec::new(),
+            float_pane_rect: None,
             pinned_tabs: Vec::new(),
             layout_tabs: Vec::new(),
             folded_spaces: Vec::new(),
@@ -2515,7 +2533,7 @@ const APPLIED_KEYS: &[&str] = &[
     "theme", "appearance", "colors", "layout", "mod", "session", "socket",
     "sidebar_width", "hotkeys", "prefix", "border_style", "padding",
     "show_tab_bar", "show_status_bar", "show_sidebar", "icons", "click_bar", "space_color", "space_colors", "agent_colors", "space_fold", "which_key", "stack_default", "motion", "pane_graphics", "mod_graphics", "paint_graphics", "debug_overlay", "share_host_pointer", "which_key_delay_ms", "main_split", "mod_sizes",
-    "layout_version", "start_focus", "start_locked", "start_mode", "knownAgents", "known_agents", "overlay_windows", "pinned_tabs",
+    "layout_version", "start_focus", "start_locked", "start_mode", "knownAgents", "known_agents", "overlay_windows", "float_pane_rect", "pinned_tabs",
     "pinned_mods", "dir_mods", "project_mods",
     "pinned_mod_state", "layout_tabs", "folded_spaces", "space_names", "bookmarks",
     "auto_launch_hc", "hc_path", "core", "worktrees",
@@ -4581,6 +4599,28 @@ impl Config {
                     .push("overlay_windows must be an array; ignored".into()),
             }
         }
+        // Floatable pane rect (refs #667): {x,y,w,h}
+        // offsets from the output area; a bad shape is
+        // reported and ignored, never fatal.
+        if let Some(v) = settings.get("float_pane_rect") {
+            let rect = (|| {
+                Some((
+                    u16::try_from(v.get("x")?.as_u64()?).ok()?,
+                    u16::try_from(v.get("y")?.as_u64()?).ok()?,
+                    u16::try_from(v.get("w")?.as_u64()?).ok()?,
+                    u16::try_from(v.get("h")?.as_u64()?).ok()?,
+                ))
+            })();
+            match rect {
+                Some(r) if r.2 >= 10 && r.3 >= 4 => {
+                    self.float_pane_rect = Some(r)
+                }
+                _ => self.report.errors.push(
+                    "float_pane_rect must be {x,y,w>=10,h>=4}; ignored"
+                        .into(),
+                ),
+            }
+        }
         // Pinned tabs (slice 2): [{machine,space,
         // address,name}]; address+name required, machine
         // defaults local, space defaults main. Bad entries
@@ -5682,6 +5722,20 @@ impl Config {
             })
             .collect();
         self.persist_settings(&[("overlay_windows", Value::Array(rows))])
+    }
+
+    /// Persist the floatable-pane rect (refs #667) into
+    /// settings `float_pane_rect`, like overlay_windows.
+    pub fn persist_float_pane_rect(
+        &self,
+        rect: (u16, u16, u16, u16),
+    ) -> Result<PathBuf, String> {
+        self.persist_settings(&[(
+            "float_pane_rect",
+            serde_json::json!({
+                "x": rect.0, "y": rect.1, "w": rect.2, "h": rect.3,
+            }),
+        )])
     }
 
     /// Add one pinned mod (settings or `--pinned-mod`,
