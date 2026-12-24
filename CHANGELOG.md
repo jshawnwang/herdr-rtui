@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- Main anchor guard (refs #640): the main tab is unremovable and unrenamable — `close_tab` refuses it, so `prefix+x` outside its tree and menu remove-tab-only on main say `main tab stays` instead of removing it (in-tree `prefix+x` still removes a pane from main's layout); menu close-tab / tab `×` on main are disabled with the same hint. Renaming an ordinary tab to `main` is refused with a hint (picker and mod `tab.rename`); a flagged/pinned tab named `main` still flags/unflags/persists and renames freely. Docs EN/繁中 parity. UNVERIFIED: Android/macOS/Windows/cross-machine.
+
 ### Added
 - Causal-graph generic flow JSON import (refs #625): the mod imports a generic flow/manifest JSON directly (`schema: 1`, title/agent header, inputs panel with label/type/required — values never required or read, `flow.nodes` step/decision/job with decision = diamond and monitor = badge, tolerant edges `edges|links|transitions` with from/to or source/target + label/on and node next/yes/no branches; dangling/unsupported edge = load error naming it, no partial graph; no status in file = unknown, optional status honoured; stepper is node order, confidence unknown, no invented evidence; Mermaid export works). Loads from `causal-graph.json`/`causal-flow.json` in the workdir or a click-picked JSON; synthetic example `mods/causal-graph/example-flow.json`. Docs EN/繁中 parity. UNVERIFIED: reporter's real flow file until tried there.
 
