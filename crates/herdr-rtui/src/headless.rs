@@ -225,17 +225,25 @@ pub fn mod_catalog(cfg: &crate::config::Config) -> Vec<ModEntry> {
     out
 }
 
-/// Declarative panel (refs #673 slice B1): the mod's own
-/// render tree — the same `UiNode` tree the TUI dock paints
-/// as cells — flattened to wire rows every frontend can
-/// render (VS Code webview first). No new JS API: a mod
+/// Declarative panel (refs #673 slices B1+B2): the mod's
+/// own render tree — the same `UiNode` tree the TUI dock
+/// paints as cells — flattened to wire rows every frontend
+/// can render (VS Code webview first). No new JS API: a mod
 /// written for the dock already declares this tree, so one
-/// backend instance serves all frontends. B1 rows are
-/// text + buttons; input/image/canvas/pty nodes become an
-/// honest `unsupported` row (slice B2), never dropped
+/// backend instance serves all frontends. Rows are text,
+/// buttons, inputs, images and nested groups; canvas/pty
+/// nodes become an honest `unsupported` row, never dropped
 /// silently and never faked.
 pub const PANEL_ROW_LIMIT: usize = 200;
 pub const PANEL_TEXT_LIMIT: usize = 500;
+/// Panel input value cap, chars (wire + submit).
+pub const PANEL_INPUT_LIMIT: usize = 4096;
+/// Panel group nesting cap; deeper containers flatten.
+pub const PANEL_GROUP_DEPTH: usize = 4;
+/// Panel image payload cap, bytes before base64. Bigger
+/// assets stay in the TUI dock (kitty/sixel) and become an
+/// honest `unsupported` row naming the cap.
+pub const PANEL_IMAGE_LIMIT: usize = 256 * 1024;
 
 /// Strip control chars (escape injection from mod text
 /// into a terminal/webview) and cap length.
@@ -257,90 +265,391 @@ fn panel_id_ok(id: &str) -> bool {
         })
 }
 
-/// Flatten a mod `UiNode` tree to panel rows (pure).
-/// Containers recurse; `h_flex` children stay sequential
-/// rows in B1 (layout is the frontend's, content is the
-/// mod's). Returns (rows, truncated).
-pub fn panel_rows(node: &ratatui_shell::UiNode) -> (Vec<Value>, bool) {
-    fn walk(node: &ratatui_shell::UiNode, rows: &mut Vec<Value>) {
-        if rows.len() >= PANEL_ROW_LIMIT {
-            return;
+/// Clean a panel input value from the wire: cap chars,
+/// strip controls; newline kept only for textarea.
+fn panel_input_value(s: &str, multiline: bool) -> String {
+    s.chars()
+        .filter(|c| {
+            !c.is_control() || (multiline && *c == '\n')
+        })
+        .take(PANEL_INPUT_LIMIT)
+        .collect()
+}
+
+/// Base64 (standard alphabet, padded) for image data URIs.
+fn panel_b64(bytes: &[u8]) -> String {
+    const T: &[u8] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0),
+                 *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else { '=' });
+        out.push(if chunk.len() > 2 {
+            T[n as usize & 63] as char
+        } else { '=' });
+    }
+    out
+}
+
+/// Sniff a raster image by magic bytes; extension and mod
+/// claims are never trusted for the wire MIME.
+fn panel_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.len() >= 12
+        && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
+    {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Sanitize inline SVG for a webview `<img>` data URI:
+/// drop script/foreignObject elements, event-handler
+/// attributes and `javascript:` hrefs. The webview also
+/// loads it via `<img>` (SVG scripts never run there) with
+/// `img-src data:` CSP; this is defence in depth, and the
+/// TUI rasterizer already refuses external references.
+fn panel_svg_sanitize(svg: &str) -> String {
+    let mut out = String::with_capacity(svg.len());
+    let lower = svg.to_ascii_lowercase();
+    let mut i = 0;
+    while i < svg.len() {
+        // Drop <script>…</script> / <foreignObject>… blocks.
+        let mut dropped = false;
+        for tag in ["script", "foreignobject"] {
+            let open = format!("<{tag}");
+            if lower[i..].starts_with(&open) {
+                let close = format!("</{tag}>");
+                i = lower[i..]
+                    .find(&close)
+                    .map(|p| i + p + close.len())
+                    .unwrap_or(svg.len());
+                dropped = true;
+                break;
+            }
         }
-        match node.kind.as_str() {
-            "v_flex" | "h_flex" | "div" => {
-                if let Some(title) = &node.title {
-                    let title = panel_text(title);
-                    if !title.trim().is_empty() {
-                        rows.push(json!({"kind": "text", "text": title,
-                                         "bold": true}));
+        if dropped {
+            continue;
+        }
+        // Drop on*="…" / on*='…' attributes and
+        // href="javascript:…" values inside a tag.
+        if svg[i..].starts_with(|c: char| c.is_ascii_alphabetic())
+            && (out.ends_with(|c: char| c.is_whitespace() || c == '<'))
+        {
+            let rest = &lower[i..];
+            let is_event = rest.starts_with("on")
+                && rest[2..].starts_with(|c: char| c.is_ascii_alphabetic());
+            if is_event {
+                if let Some(eq) = rest.find('=') {
+                    let after = &svg[i + eq + 1..];
+                    let q = after.chars().next();
+                    if let Some(q @ ('"' | '\'')) = q {
+                        if let Some(end) = after[1..].find(q) {
+                            i += eq + 1 + 1 + end + 1;
+                            continue;
+                        }
                     }
                 }
-                for child in &node.children {
-                    walk(child, rows);
-                }
             }
-            "text" | "paragraph" => {
-                if let Some(text) = &node.text {
-                    rows.push(json!({
-                        "kind": "text",
-                        "text": panel_text(text),
-                        "bold": node.bold,
-                        "dim": node.dim,
+        }
+        let ch = svg[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out.replace("javascript:", "blocked:")
+        .replace("JavaScript:", "blocked:")
+}
+
+/// One image/svg node as a wire row: data URI only, size
+/// capped, asset resolved under the mod root with the
+/// same refuse-`..` rule as the TUI. Anything else is an
+/// honest `unsupported` row naming why — never a remote
+/// fetch, never a leaked file path.
+fn panel_image_row(
+    node: &ratatui_shell::UiNode,
+    root: Option<&std::path::Path>,
+) -> Value {
+    let alt = node
+        .text
+        .as_deref()
+        .map(panel_text)
+        .filter(|t| !t.trim().is_empty());
+    let unsupported = |note: String| {
+        json!({"kind": "unsupported", "node": panel_text(&node.kind),
+               "text": alt, "note": note})
+    };
+    if let Some(svg) = node.svg_text.as_deref().filter(|s| !s.is_empty()) {
+        if svg.len() > PANEL_IMAGE_LIMIT {
+            return unsupported(format!(
+                "inline svg over the {PANEL_IMAGE_LIMIT}-byte \
+                 panel cap; open the mod in the TUI dock"));
+        }
+        let clean = panel_svg_sanitize(svg);
+        return json!({
+            "kind": "image", "alt": alt,
+            "src": format!("data:image/svg+xml;base64,{}",
+                           panel_b64(clean.as_bytes())),
+        });
+    }
+    let Some(src) = node.src.as_deref() else {
+        return unsupported("image has no asset; open the mod \
+                            in the TUI dock".into());
+    };
+    let Some(path) = root
+        .and_then(|r| ratatui_shell::resolve_asset(r, src))
+    else {
+        return unsupported("image asset path refused; open \
+                            the mod in the TUI dock".into());
+    };
+    // Read at most cap+1 bytes: a huge asset must not be
+    // loaded whole just to refuse it.
+    let bytes = std::fs::File::open(&path).and_then(|f| {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        f.take((PANEL_IMAGE_LIMIT + 1) as u64)
+            .read_to_end(&mut buf)?;
+        Ok(buf)
+    });
+    let bytes = match bytes {
+        Ok(b) => b,
+        Err(_) => {
+            return unsupported("image asset missing; open the \
+                                mod in the TUI dock".into())
+        }
+    };
+    if bytes.len() > PANEL_IMAGE_LIMIT {
+        return unsupported(format!(
+            "image over the {PANEL_IMAGE_LIMIT}-byte panel \
+             cap; open the mod in the TUI dock"));
+    }
+    if src.to_ascii_lowercase().ends_with(".svg") {
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return unsupported("svg asset is not utf-8; open \
+                                the mod in the TUI dock".into());
+        };
+        let clean = panel_svg_sanitize(text);
+        return json!({
+            "kind": "image", "alt": alt,
+            "src": format!("data:image/svg+xml;base64,{}",
+                           panel_b64(clean.as_bytes())),
+        });
+    }
+    match panel_image_mime(&bytes) {
+        Some(mime) => json!({
+            "kind": "image", "alt": alt,
+            "src": format!("data:{mime};base64,{}",
+                           panel_b64(&bytes)),
+        }),
+        None => unsupported(
+            "image format not on the panel wire (png/jpeg/\
+             gif/webp/svg); open the mod in the TUI dock"
+                .into()),
+    }
+}
+
+/// Flatten a mod `UiNode` tree to panel rows. Containers
+/// with a title, `h_flex` and `div` become nested `group`
+/// rows (depth + total-row caps; deeper/overflow flattens
+/// or truncates honestly); the root container and plain
+/// `v_flex` flatten so B1 trees keep their shape.
+/// `root` resolves image assets under the mod dir.
+/// Returns (rows, truncated).
+pub fn panel_rows(
+    node: &ratatui_shell::UiNode,
+    root: Option<&std::path::Path>,
+) -> (Vec<Value>, bool) {
+    struct Walk<'a> {
+        root: Option<&'a std::path::Path>,
+        budget: usize,
+        truncated: bool,
+    }
+    impl Walk<'_> {
+        fn push(&mut self, rows: &mut Vec<Value>, row: Value) {
+            if self.budget == 0 {
+                self.truncated = true;
+                return;
+            }
+            self.budget -= 1;
+            rows.push(row);
+        }
+        fn walk(
+            &mut self,
+            node: &ratatui_shell::UiNode,
+            depth: usize,
+            rows: &mut Vec<Value>,
+        ) {
+            match node.kind.as_str() {
+                "v_flex" | "h_flex" | "div" => {
+                    let title = node
+                        .title
+                        .as_deref()
+                        .map(panel_text)
+                        .filter(|t| !t.trim().is_empty());
+                    let grouped = depth > 0
+                        && depth <= PANEL_GROUP_DEPTH
+                        && (title.is_some()
+                            || node.kind != "v_flex");
+                    if grouped {
+                        let mut inner = Vec::new();
+                        for child in &node.children {
+                            self.walk(child, depth + 1, &mut inner);
+                        }
+                        self.push(rows, json!({
+                            "kind": "group",
+                            "label": title,
+                            "layout": if node.kind == "h_flex" {
+                                "row"
+                            } else {
+                                "column"
+                            },
+                            "rows": inner,
+                        }));
+                    } else {
+                        if let Some(title) = title {
+                            self.push(rows, json!({
+                                "kind": "text", "text": title,
+                                "bold": true}));
+                        }
+                        for child in &node.children {
+                            self.walk(child, depth + 1, rows);
+                        }
+                    }
+                }
+                "text" | "paragraph" => {
+                    if let Some(text) = &node.text {
+                        self.push(rows, json!({
+                            "kind": "text",
+                            "text": panel_text(text),
+                            "bold": node.bold,
+                            "dim": node.dim,
+                        }));
+                    }
+                }
+                "button" => {
+                    let label = panel_text(
+                        node.text.as_deref().unwrap_or("button"));
+                    match node.on_click.as_deref() {
+                        Some(id) if panel_id_ok(id) => {
+                            self.push(rows, json!({
+                                "kind": "button", "id": id,
+                                "label": label,
+                                "active": node.active,
+                                "disabled": node.disabled,
+                            }))
+                        }
+                        _ => self.push(rows, json!({
+                            "kind": "text", "text": label,
+                            "dim": true,
+                        })),
+                    }
+                }
+                "input" | "textarea" => {
+                    let multiline = node.kind == "textarea";
+                    match node.input_id.as_deref() {
+                        Some(id) if panel_id_ok(id) => {
+                            self.push(rows, json!({
+                                "kind": "input", "id": id,
+                                "value": panel_input_value(
+                                    node.text.as_deref()
+                                        .unwrap_or(""),
+                                    multiline),
+                                "placeholder": node.placeholder
+                                    .as_deref().map(panel_text),
+                                "multiline": multiline,
+                                "rows": node.input_rows
+                                    .unwrap_or(1).clamp(1, 20),
+                            }))
+                        }
+                        _ => self.push(rows, json!({
+                            "kind": "unsupported",
+                            "node": panel_text(&node.kind),
+                            "text": node.placeholder.as_deref()
+                                .map(panel_text),
+                            "note": "input has no dispatchable \
+                                     id; open the mod in the \
+                                     TUI dock",
+                        })),
+                    }
+                }
+                "image" | "svg" => {
+                    let row = panel_image_row(node, self.root);
+                    self.push(rows, row);
+                }
+                "list" => {
+                    for item in &node.items {
+                        self.push(rows, json!({
+                            "kind": "text",
+                            "text": panel_text(item)}));
+                    }
+                }
+                "table" => {
+                    for row in &node.rows {
+                        let cells: Vec<String> = row
+                            .iter()
+                            .map(|c| panel_text(c))
+                            .collect();
+                        self.push(rows, json!({
+                            "kind": "text",
+                            "text": cells.join(" · ")}));
+                    }
+                }
+                other => {
+                    // canvas/pty_pane: real in the TUI dock,
+                    // not on the panel wire (slice B3 if
+                    // ever); never dropped, never faked.
+                    let label = node
+                        .text
+                        .as_deref()
+                        .map(panel_text)
+                        .filter(|t| !t.trim().is_empty());
+                    self.push(rows, json!({
+                        "kind": "unsupported",
+                        "node": panel_text(other),
+                        "text": label,
+                        "note": "not on the panel wire yet; \
+                                 open the mod in the TUI dock",
                     }));
                 }
             }
-            "button" => {
-                let label = panel_text(
-                    node.text.as_deref().unwrap_or("button"));
-                match node.on_click.as_deref() {
-                    Some(id) if panel_id_ok(id) => rows.push(json!({
-                        "kind": "button", "id": id, "label": label,
-                        "active": node.active,
-                        "disabled": node.disabled,
-                    })),
-                    _ => rows.push(json!({
-                        "kind": "text", "text": label, "dim": true,
-                    })),
-                }
-            }
-            "list" => {
-                for item in &node.items {
-                    if rows.len() >= PANEL_ROW_LIMIT { break; }
-                    rows.push(json!({"kind": "text",
-                                     "text": panel_text(item)}));
-                }
-            }
-            "table" => {
-                for row in &node.rows {
-                    if rows.len() >= PANEL_ROW_LIMIT { break; }
-                    let cells: Vec<String> =
-                        row.iter().map(|c| panel_text(c)).collect();
-                    rows.push(json!({"kind": "text",
-                                     "text": cells.join(" · ")}));
-                }
-            }
-            other => {
-                // input/textarea/image/svg/canvas/pty_pane:
-                // real in the TUI dock, slice B2 on the wire.
-                let label = node
-                    .text
-                    .as_deref()
-                    .map(panel_text)
-                    .filter(|t| !t.trim().is_empty());
-                rows.push(json!({
-                    "kind": "unsupported",
-                    "node": panel_text(other),
-                    "text": label,
-                    "note": "not on the panel wire yet (slice B2); \
-                             open the mod in the TUI dock",
-                }));
-            }
         }
     }
+    let mut walk = Walk {
+        root,
+        budget: PANEL_ROW_LIMIT,
+        truncated: false,
+    };
     let mut rows = Vec::new();
-    walk(node, &mut rows);
-    let truncated = rows.len() >= PANEL_ROW_LIMIT;
-    (rows, truncated)
+    walk.walk(node, 0, &mut rows);
+    (rows, walk.truncated)
+}
+
+/// Collect dispatchable ids of one row kind, recursing
+/// into groups (button/input existence checks).
+fn panel_row_ids(rows: &[Value], kind: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for row in rows {
+        if row.get("kind").and_then(Value::as_str) == Some(kind) {
+            if let Some(id) = row.get("id").and_then(Value::as_str) {
+                out.push(id.to_string());
+            }
+        }
+        if let Some(inner) = row.get("rows").and_then(Value::as_array) {
+            out.extend(panel_row_ids(inner, kind));
+        }
+    }
+    out
 }
 
 /// One backend panel instance: the mod running once in
@@ -361,7 +670,7 @@ struct PanelMod {
 /// not executed headless, never silently dropped.
 /// Async host requests (hc/exec/llm/worktree) are
 /// rejected by name so JS promises settle honestly;
-/// wiring them is B2 backend work.
+/// wiring them is later backend work.
 pub struct PanelOutcome {
     pub tree: Value,
     pub badge: Option<String>,
@@ -385,6 +694,12 @@ enum PanelMsg {
     ),
     Action(
         ModEntry,
+        String,
+        std::sync::mpsc::Sender<Result<PanelOutcome, String>>,
+    ),
+    Input(
+        ModEntry,
+        String,
         String,
         std::sync::mpsc::Sender<Result<PanelOutcome, String>>,
     ),
@@ -421,6 +736,11 @@ impl PanelHost {
                     PanelMsg::Action(entry, id, reply) => {
                         let _ = reply
                             .send(panel_action(&mut mods, &entry, &id));
+                    }
+                    PanelMsg::Input(entry, id, value, reply) => {
+                        let _ = reply.send(panel_input(
+                            &mut mods, &entry, &id, &value,
+                        ));
                     }
                     PanelMsg::Badge(name, reply) => {
                         let _ = reply.send(
@@ -476,6 +796,32 @@ impl PanelHost {
             .recv()
             .map_err(|_| "mod: panel host thread died".to_string())?
     }
+
+    /// Submit one panel input value (refs #673 B2): set
+    /// the field, then fire submit — the same host ops a
+    /// TUI Enter takes.
+    pub fn input(
+        &self,
+        entry: &ModEntry,
+        id: &str,
+        value: &str,
+    ) -> Result<PanelOutcome, String> {
+        if !panel_id_ok(id) {
+            return Err(format!("mod: bad panel input id {id:?}"));
+        }
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        self.sender()
+            .send(PanelMsg::Input(
+                entry.clone(),
+                id.to_string(),
+                value.to_string(),
+                reply_tx,
+            ))
+            .map_err(|_| "mod: panel host thread died".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "mod: panel host thread died".to_string())?
+    }
 }
 
 fn panel_drain(
@@ -489,7 +835,7 @@ fn panel_drain(
             req.id,
             Err(format!(
                 "herdr.{}: not supported in the headless \
-                 panel host yet (refs #673 slice B2)",
+                 panel host yet (refs #673)",
                 req.op
             )),
         );
@@ -528,7 +874,9 @@ fn panel_drain(
 }
 
 fn panel_tree_value(name: &str, label: &str, panel: &PanelMod) -> Value {
-    let (rows, truncated) = panel_rows(&panel.watcher.node);
+    let root = panel.watcher.asset_root();
+    let (rows, truncated) =
+        panel_rows(&panel.watcher.node, Some(&root));
     json!({
         "mod": name,
         "title": panel_text(label),
@@ -589,11 +937,11 @@ fn panel_action(
 ) -> Result<PanelOutcome, String> {
     let _ = panel_open(mods, entry)?;
     let panel = mods.get_mut(&entry.name).unwrap();
-    let (rows, _) = panel_rows(&panel.watcher.node);
-    let known = rows.iter().any(|r| {
-        r.get("kind").and_then(Value::as_str) == Some("button")
-            && r.get("id").and_then(Value::as_str) == Some(id)
-    });
+    let root = panel.watcher.asset_root();
+    let (rows, _) = panel_rows(&panel.watcher.node, Some(&root));
+    let known = panel_row_ids(&rows, "button")
+        .iter()
+        .any(|b| b == id);
     if !known {
         return Err(format!(
             "mod: {} panel has no button {id}",
@@ -614,6 +962,67 @@ fn panel_action(
         });
     }
     panel.watcher.click(id);
+    panel.watcher.poll();
+    let (ignored, notifies) = panel_drain(&entry.name, panel);
+    let tree = panel_tree_value(&entry.name, &entry.label, panel);
+    let changed = tree != panel.tree;
+    panel.tree = tree.clone();
+    Ok(PanelOutcome {
+        tree,
+        badge: panel.badge.clone(),
+        changed,
+        closed: false,
+        ignored_effects: ignored,
+        notifies,
+    })
+}
+
+/// Submit one input value to the backend instance
+/// (refs #673 B2): `set` replaces the field (change
+/// fires), then `submit` fires — exactly the TUI Enter
+/// path through `ModWatcher::input`. Unknown input id is
+/// an explicit error; value cleaned/capped server-side.
+fn panel_input(
+    mods: &mut HashMap<String, PanelMod>,
+    entry: &ModEntry,
+    id: &str,
+    value: &str,
+) -> Result<PanelOutcome, String> {
+    let _ = panel_open(mods, entry)?;
+    let panel = mods.get_mut(&entry.name).unwrap();
+    let root = panel.watcher.asset_root();
+    let (rows, _) = panel_rows(&panel.watcher.node, Some(&root));
+    // Multiline-ness comes from the tree, not the wire.
+    fn find_input<'a>(rows: &'a [Value], id: &str) -> Option<&'a Value> {
+        rows.iter().find_map(|r| {
+            if r.get("kind").and_then(Value::as_str) == Some("input")
+                && r.get("id").and_then(Value::as_str) == Some(id)
+            {
+                Some(r)
+            } else {
+                r.get("rows")
+                    .and_then(Value::as_array)
+                    .and_then(|inner| find_input(inner, id))
+            }
+        })
+    }
+    let Some(row) = find_input(&rows, id) else {
+        return Err(format!(
+            "mod: {} panel has no input {id}",
+            entry.name
+        ));
+    };
+    let multiline =
+        row.get("multiline").and_then(Value::as_bool) == Some(true);
+    let clean = panel_input_value(value, multiline);
+    if !panel.watcher.input(id, "set", &clean)
+        || !panel.watcher.input(id, "submit", "")
+    {
+        return Err(format!(
+            "mod: {} panel input {id} not dispatchable              (no QuickJS input state)",
+            entry.name
+        ));
+    }
     panel.watcher.poll();
     let (ignored, notifies) = panel_drain(&entry.name, panel);
     let tree = panel_tree_value(&entry.name, &entry.label, panel);
@@ -1163,7 +1572,7 @@ pub fn handle_request(
     let mod_needs_live = verb == Some("mod")
         && !matches!(
             v.get("action").and_then(Value::as_str),
-            Some("panel" | "panel-action")
+            Some("panel" | "panel-action" | "panel-input")
         );
     if (matches!(
         verb,
@@ -1915,14 +2324,16 @@ pub fn handle_request(
             let action = match v.get("action") {
                 None => "open",
                 Some(a) => match a.as_str() {
-                    Some(x @ ("open" | "panel" | "panel-action")) => x,
+                    Some(x @ ("open" | "panel" | "panel-action"
+                        | "panel-input")) => x,
                     _ => {
                         return (
                             error_reply(
                                 &id,
                                 format!(
                                     "mod: unknown command {a} \
-                                     (open, panel, panel-action)"
+                                     (open, panel, panel-action, \
+                                      panel-input)"
                                 ),
                             ),
                             Vec::new(),
@@ -1957,7 +2368,7 @@ pub fn handle_request(
                     )
                 }
             };
-            if action == "panel" || action == "panel-action" {
+            if action != "open" {
                 if !entry.commands.iter().any(|c| c == "panel") {
                     return (
                         error_reply(
@@ -1974,17 +2385,38 @@ pub fn handle_request(
                         Vec::new(),
                     );
                 }
-                let outcome = if action == "panel" {
-                    panel.panel(entry)
-                } else {
-                    match v.get("button").and_then(Value::as_str) {
-                        Some(button) => panel.action(entry, button),
-                        None => Err(
-                            "mod: panel-action button required \
-                             (string button id)"
+                let outcome = match action {
+                    "panel" => panel.panel(entry),
+                    "panel-action" => {
+                        match v.get("button").and_then(Value::as_str) {
+                            Some(button) => {
+                                panel.action(entry, button)
+                            }
+                            None => Err(
+                                "mod: panel-action button required \
+                                 (string button id)"
+                                    .into(),
+                            ),
+                        }
+                    }
+                    _ => match (
+                        v.get("input").and_then(Value::as_str),
+                        v.get("value").and_then(Value::as_str),
+                    ) {
+                        (Some(input), Some(value)) => {
+                            panel.input(entry, input, value)
+                        }
+                        (None, _) => Err(
+                            "mod: panel-input input required \
+                             (string input id)"
                                 .into(),
                         ),
-                    }
+                        (_, None) => Err(
+                            "mod: panel-input value required \
+                             (string value)"
+                                .into(),
+                        ),
+                    },
                 };
                 return match outcome {
                     Ok(out) => {
@@ -3661,18 +4093,180 @@ mod tests {
         // set the real action id explicitly.
         let mut tree = tree;
         tree.children[1].on_click = Some("go_now".into());
-        let (rows, truncated) = panel_rows(&tree);
+        let (rows, truncated) = panel_rows(&tree, None);
         assert!(!truncated);
         assert_eq!(rows[0]["text"], "hi[31mred");
         assert_eq!(rows[1]["kind"], "button");
         assert_eq!(rows[1]["id"], "go_now");
         // Bad id degrades to dim text, never dispatchable.
         assert_eq!(rows[2]["kind"], "text");
-        // Input is honest unsupported in B1, not dropped.
-        assert_eq!(rows[3]["kind"], "unsupported");
-        assert_eq!(rows[3]["node"], "input");
+        // Input is a real row in B2 (id from the builder).
+        assert_eq!(rows[3]["kind"], "input");
+        assert_eq!(rows[3]["value"], "value");
         assert!(!panel_id_ok("a b"));
         assert!(panel_id_ok("badge_cycle"));
+    }
+
+    #[test]
+    fn panel_rows_group_image_and_svg_sanitize() {
+        use ratatui_shell::{button, h_flex, text, v_flex};
+        // Group: titled h_flex nests; root v_flex flattens.
+        let mut group = h_flex(vec![text("a"), button("Go")]);
+        group.title = Some("cluster".into());
+        group.children[1].on_click = Some("go".into());
+        let tree = v_flex(vec![text("top"), group]);
+        let (rows, _) = panel_rows(&tree, None);
+        assert_eq!(rows[0]["kind"], "text");
+        assert_eq!(rows[1]["kind"], "group");
+        assert_eq!(rows[1]["label"], "cluster");
+        assert_eq!(rows[1]["layout"], "row");
+        assert_eq!(panel_row_ids(&rows, "button"), vec!["go"]);
+
+        // Inline SVG: script/event/javascript stripped,
+        // data URI only.
+        let mut img = text("chart");
+        img.kind = "image".into();
+        img.svg_text = Some(
+            "<svg onload=\"evil()\"><script>evil()</script>\
+             <a href=\"javascript:evil()\"><rect/></a></svg>"
+                .into(),
+        );
+        let (rows, _) = panel_rows(&v_flex(vec![img]), None);
+        assert_eq!(rows[0]["kind"], "image");
+        let src = rows[0]["src"].as_str().unwrap();
+        assert!(src.starts_with("data:image/svg+xml;base64,"));
+        // Decode check via sanitize directly (pure).
+        let clean = panel_svg_sanitize(
+            "<svg onload='x()'><script>y</script><rect/></svg>");
+        assert!(!clean.contains("onload"), "{clean}");
+        assert!(!clean.contains("script"), "{clean}");
+        assert!(clean.contains("<rect/>"), "{clean}");
+
+        // Raster asset under mod root: magic-sniffed MIME;
+        // escaping path and unknown format refuse honestly.
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-panel-img-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("dot.png"),
+                       [0x89, b'P', b'N', b'G', 1, 2, 3]).unwrap();
+        std::fs::write(dir.join("x.bin"), b"not an image").unwrap();
+        let mut png = text("dot");
+        png.kind = "image".into();
+        png.src = Some("dot.png".into());
+        let mut bin = text("bin");
+        bin.kind = "image".into();
+        bin.src = Some("x.bin".into());
+        let mut esc = text("esc");
+        esc.kind = "image".into();
+        esc.src = Some("../secret.png".into());
+        let (rows, _) =
+            panel_rows(&v_flex(vec![png, bin, esc]), Some(&dir));
+        assert!(rows[0]["src"].as_str().unwrap()
+            .starts_with("data:image/png;base64,"));
+        assert_eq!(rows[1]["kind"], "unsupported");
+        assert_eq!(rows[2]["kind"], "unsupported");
+        assert!(!rows[2].to_string().contains("secret"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Input value cleaning: controls stripped, newline
+        // only multiline, cap applied.
+        assert_eq!(panel_input_value("a\u{1b}b\nc", false), "abc");
+        assert_eq!(panel_input_value("a\nb", true), "a\nb");
+        assert_eq!(
+            panel_input_value(&"x".repeat(5000), false).len(),
+            PANEL_INPUT_LIMIT);
+    }
+
+    // JS panel host needs QuickJS (input states).
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn panel_input_verb_submits_to_backend_mod() {
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-panel-input-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry_path = dir.join("mod.js");
+        std::fs::write(
+            &entry_path,
+            r#"
+import { View, div } from "gpui-kit";
+import { v_flex, Input, InputState } from "gpui-base";
+export default class M extends View {
+  init() {
+    this.name = InputState.new({ placeholder: "your name" });
+    this.hello = "";
+    this.name.on("submit", (_e, cx) => {
+      this.hello = "hello, " + this.name.value();
+      cx.notify();
+    });
+  }
+  render() {
+    return v_flex().child(Input.new(this.name))
+      .child(div().child(this.hello || "who?"));
+  }
+}
+"#,
+        )
+        .unwrap();
+        let mods = vec![ModEntry {
+            name: "greeter".into(),
+            label: "Greeter".into(),
+            icon: None,
+            ascii: None,
+            source: "installed".into(),
+            badge: None,
+            state: vec!["installed".into()],
+            commands: vec!["open".into(), "panel".into()],
+            error: None,
+            path: Some(entry_path),
+        }];
+        let panel = PanelHost::new();
+        let snap = manual_snap();
+        let handover = no_handover();
+        let mut fe = FrontendState::default();
+        let deliver = |_: &str, _: &str| Ok(());
+        let spawn = |_: Option<&str>| Ok(None);
+        let open_mod = |_: &str| Ok(None);
+        let mut call = |line: &str| {
+            handle_request(
+                line, &snap, &mut fe, 1, &handover, &deliver,
+                &spawn, &mods, &open_mod, &panel,
+            )
+        };
+        let (out, _, _) = call(
+            r#"{"type":"mod","action":"panel","mod":"greeter"}"#);
+        assert_eq!(out["type"], "ok", "{out}");
+        let rows = out["panel"]["rows"].as_array().unwrap();
+        let input = rows.iter()
+            .find(|r| r["kind"] == "input")
+            .expect("input row");
+        assert_eq!(input["placeholder"], "your name");
+        let id = input["id"].as_str().unwrap().to_string();
+        let line = format!(
+            "{{\"type\":\"mod\",\"action\":\"panel-input\",\
+             \"mod\":\"greeter\",\"input\":\"{id}\",\
+             \"value\":\"Shawn\\u001b[31m\"}}");
+        let (out, _, bcast) = call(&line);
+        assert_eq!(out["type"], "ok", "{out}");
+        assert!(out["panel"].to_string()
+            .contains("hello, Shawn[31m"), "{out}");
+        assert!(bcast.iter()
+            .any(|e| e["event"] == "panel.changed"));
+        for (line, needle) in [
+            (r#"{"type":"mod","action":"panel-input","mod":"greeter","input":"nope","value":"x"}"#,
+             "no input nope"),
+            (r#"{"type":"mod","action":"panel-input","mod":"greeter","value":"x"}"#,
+             "input required"),
+            (r#"{"type":"mod","action":"panel-input","mod":"greeter","input":"x"}"#,
+             "value required"),
+        ] {
+            let (out, _, _) = call(line);
+            assert_eq!(out["type"], "error", "{line}");
+            assert!(out["error"].as_str().unwrap()
+                .contains(needle), "{line} -> {out}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // JS panel host needs QuickJS; JSON-tree mods still
