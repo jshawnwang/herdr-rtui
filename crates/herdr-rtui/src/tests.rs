@@ -82,7 +82,6 @@
         let kind = |k: ChromeKind| targets.iter().find(|t| t.kind == k);
         for k in [
             ChromeKind::NewTab,
-            ChromeKind::CloseTab(0),
             ChromeKind::SplitBeside(0),
             ChromeKind::SplitBelow(0),
             ChromeKind::ZoomPane(0),
@@ -93,12 +92,16 @@
         ] {
             assert!(kind(k).is_some(), "missing {k:?}");
         }
-        // Merged top row (refs #446/#487): tiny pane-id
-        // stays, dim just left of the icon cluster;
-        // click copies full host·pane-id.
+        // Merged top row (refs #627): no standalone
+        // center pane-id; the t-id inside the main
+        // identity `t1·local·claude` left of the fixed
+        // cluster copies full host·pane-id. Main has
+        // no close-tab × on the identity.
+        assert!(kind(ChromeKind::CloseTab(0)).is_none());
         let pid = kind(ChromeKind::CopyPaneId(0)).unwrap();
         assert_eq!(pid.y, 0);
-        assert_eq!(pid.glyph, "t1");
+        assert_eq!(pid.glyph, "");
+        assert_eq!(pid.w, 2);
         assert_eq!(pid.label, "copy local\u{b7}t1");
         assert_eq!(pid.hint, "click copies");
         assert_eq!(kind(ChromeKind::NewTab).unwrap().x, 3, "+ after brand");
@@ -120,11 +123,10 @@
         );
         assert!(sb.x < sbl.x && sbl.x < zm.x && zm.x < cp.x, "order | - max x");
         assert_eq!(cp.y, 0, "merged icons in tab row (#487)");
-        assert!(cp.x + 4 < 100, "close-pane x clear of main tab: {}", cp.x);
+        assert_eq!(cp.x, 91, "close-pane x fixed at right edge (demo marker): {}", cp.x);
         assert!(sb.enabled && sbl.enabled, "split enabled: {}", sb.hint);
         assert!(sb.hint.contains("^B"), "shortcut hint: {}", sb.hint);
-        // Last tab: close tab/pane dim with honest hint.
-        assert!(!kind(ChromeKind::CloseTab(0)).unwrap().enabled);
+        // Last tab: close pane dim with honest hint.
         assert!(!cp.enabled && cp.hint.contains("last"), "{}", cp.hint);
         // Hit test round-trips.
         assert_eq!(
@@ -818,30 +820,30 @@
                 xs.windows(2).all(|w| w[1] == w[0] + 2),
                 "{width} fixed slots: {xs:?}"
             );
-            // Tiny pane-id (refs #446) survives the merge:
-            // dim `t1` one clear cell left of the cluster,
-            // click copies `local·t1`, fits at 60 cols.
-            let pid = targets.iter()
-                .find(|t| t.kind == ChromeKind::CopyPaneId(0))
-                .unwrap_or_else(|| panic!("{width} missing copy pane-id"));
-            assert_eq!(pid.y, 0, "{width} pane-id in tab row");
-            assert_eq!(pid.glyph, "t1");
-            assert_eq!(pid.x + pid.w + 1, xs[0], "{width} id left of cluster");
-            assert_eq!(pid.label, "copy local\u{b7}t1");
-            // Main tab anchored right beside the marker,
-            // three clear cells after close-pane ×.
+            // Main identity (refs #627) immediately left
+            // of the fixed cluster, one clear cell; its
+            // t-id is the copy target, no standalone
+            // center id. Icons fixed at the right edge.
             let regions = tab_regions_snap(
                 width, &app, tab_bar_right_len(&snap, &cfg),
                 Some(&snap), merged_cluster_x(&geo, &cfg, &app, &snap), true,
                 cfg.icons,
             );
             let main = regions.iter().find(|(_, _, i)| is_main_tab(&app, *i)).unwrap();
-            assert_eq!(main.0, xs[4] + 4, "{width} close gap: {regions:?} {xs:?}");
+            assert_eq!(main.1 + 1, xs[0], "{width} identity left of cluster: {regions:?} {xs:?}");
             assert_eq!(
-                main.1 as usize,
-                width as usize - tab_bar_right_len(&snap, &cfg) - 1,
-                "{width} main unmoved"
+                xs[4] as usize,
+                width as usize - tab_bar_right_len(&snap, &cfg) - 2,
+                "{width} close-pane x fixed beside marker"
             );
+            let pid = targets.iter()
+                .find(|t| t.kind == ChromeKind::CopyPaneId(0))
+                .unwrap_or_else(|| panic!("{width} missing copy pane-id"));
+            assert_eq!(pid.y, 0, "{width} pane-id in tab row");
+            assert_eq!(pid.glyph, "");
+            assert_eq!(pid.x, main.0 + 2, "{width} t-id after flag in identity");
+            assert_eq!(pid.label, "copy local\u{b7}t1");
+            assert_eq!(pid.hint, "click copies");
             // Interior gains the header row. Compare in
             // the same strip geometry selected_pane_inner
             // uses (demo snapshot reserves a needs-you row).
@@ -886,7 +888,7 @@
         let pid = targets.iter()
             .find(|t| t.kind == ChromeKind::CopyPaneId(1))
             .expect("stack copy pane-id");
-        assert_eq!((pid.y, pid.glyph.as_str()), (0, "t2"));
+        assert_eq!((pid.y, pid.glyph.as_str()), (0, ""));
         assert_eq!(pid.label, "copy local\u{b7}t2");
         // Split view: headers stay, icons on pane rows.
         let split = App {
@@ -908,6 +910,96 @@
         let no_bar = config::Config { show_tab_bar: false, ..cfg.clone() };
         let geo2 = pane_geometry(frame, &no_bar, &layout);
         assert!(!merged_top_row(&geo2, &no_bar, &app, &snap), "no tab bar keeps header");
+    }
+
+    #[test]
+    fn main_identity_627() {
+        // Full `t81·local·shell` left of fixed icons,
+        // focused or unfocused; no folded `ls`, no
+        // standalone center id, pins unchanged.
+        let mut shell = entry("t81 shell", "t81");
+        shell.cwd = Some("/work/alpha".into());
+        let snap = hc::Snapshot {
+            source: "test".into(), live: true,
+            terminals: vec![shell], machines: vec![],
+            socket: None, diagnostic: vec![],
+            hc_missing: false, stale: false,
+        };
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        // Same label text/width across focus.
+        let mut app = App::default();
+        app.focus_pane = FocusPane::Sidebar;
+        let unfocused = tab_labels_snap(&app, Some(&snap), cfg.icons);
+        app.focus_pane = FocusPane::Pane;
+        let focused = tab_labels_snap(&app, Some(&snap), cfg.icons);
+        assert_eq!(unfocused, focused);
+        assert_eq!(unfocused[0], "\u{2691} t81\u{b7}local\u{b7}shell");
+        // Icons fixed at 60/80/100; identity ends one
+        // clear cell left of the cluster; copy target
+        // is the t-id and wins the hit-test there.
+        for width in [60u16, 80, 100] {
+            let frame = ratatui::layout::Rect::new(0, 0, width, 24);
+            let geo = pane_geometry(frame, &cfg, &layout);
+            let cx = merged_cluster_x(&geo, &cfg, &app, &snap).unwrap();
+            assert_eq!(cx, width as usize - 2 - 1 - MERGED_CLUSTER_W);
+            let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+            let close = targets.iter()
+                .find(|t| t.kind == ChromeKind::ClosePane(0)).unwrap();
+            assert_eq!(close.x as usize, width as usize - 4);
+            let copies: Vec<_> = targets.iter()
+                .filter(|t| matches!(t.kind, ChromeKind::CopyPaneId(_)))
+                .collect();
+            assert_eq!(copies.len(), 1, "{width} one copy id, no center standalone");
+            assert_eq!(copies[0].label, "copy local\u{b7}t81");
+            assert_eq!(
+                chrome_at(frame, &cfg, &app, &snap, &layout, copies[0].x, 0)
+                    .unwrap().kind,
+                ChromeKind::CopyPaneId(0),
+                "{width} t-id click copies, not tab switch"
+            );
+            let regions = tab_regions_snap(
+                width, &app, tab_bar_right_len(&snap, &cfg),
+                Some(&snap), Some(cx), true, cfg.icons,
+            );
+            assert_eq!(regions[0].1 as usize + 1, cx, "{width} identity left of icons");
+            assert!(regions[0].1 <= width, "{width} no overflow");
+        }
+        // Long host/pane: grows left, icons unmoved,
+        // pane ellipsizes first (t-id + host whole).
+        assert_eq!(
+            main_identity_label("t81", "local", "a-very-long-pane-name-here", ""),
+            "t81\u{b7}local\u{b7}a-very-long-pane-\u{2026}"
+        );
+        let long = main_identity_label(
+            "t81", "a-very-long-host-name-here", "shell", "");
+        assert!(long.starts_with("t81\u{b7}a-very-long-host"), "{long}");
+        assert!(display_width(&long) <= 28, "{long}");
+        // Narrow with a pin: pin stays folded `1lc`,
+        // identity still full at 60, no overlap.
+        let cfg_pin = config::Config {
+            pinned_tabs: vec![config::PinnedTab {
+                machine: "local".into(), space: "alpha".into(),
+                address: "t81".into(), name: "claude".into(),
+            }],
+            ..Default::default()
+        };
+        let mut app = App::default();
+        app.restore_pins(&cfg_pin);
+        // Main active after restore; identity from the
+        // selected pane, pin folded unchanged.
+        let labels = tab_labels_snap(&app, Some(&snap), cfg.icons);
+        assert_eq!(labels[0], "1lc", "{labels:?}");
+        assert!(labels[1].contains("t81\u{b7}local\u{b7}shell"), "{labels:?}");
+        let frame = ratatui::layout::Rect::new(0, 0, 60, 24);
+        let geo = pane_geometry(frame, &cfg, &layout);
+        let cx = merged_cluster_x(&geo, &cfg, &app, &snap).unwrap();
+        let regions = tab_regions_snap(
+            60, &app, tab_bar_right_len(&snap, &cfg),
+            Some(&snap), Some(cx), true, cfg.icons,
+        );
+        assert!(regions[0].1 < regions[1].0, "pin clear of identity: {regions:?}");
+        assert_eq!(regions[1].1 as usize + 1, cx);
     }
 
     #[test]
@@ -4104,7 +4196,7 @@
         .unwrap();
         let buf = term.backend().buffer();
         let top: String = (0..buf.area.width).map(|x| buf[(x, 0)].symbol()).collect();
-        assert!(top.contains("lc\u{b7}2p"), "main folded anchored: {top:?}");
+        assert!(top.contains("t1\u{b7}local\u{b7}claude\u{b7}2p"), "main identity full, never folded: {top:?}");
         // Closing the split removes the marker everywhere.
         app.split = None;
         assert_eq!(tab_labels(&app), vec!["\u{2691} \u{256d} main \u{256e}".to_string()]);
@@ -5974,7 +6066,7 @@
         assert_eq!(snap.terminals[app.selected].address, "t2");
         let buf = draw_buf(&app);
         let top = row0(&buf);
-        assert!(top.contains("\u{256d} local\u{b7}codex"), "main full host pane no number: {top:?}");
+        assert!(top.contains("t2\u{b7}local\u{b7}codex"), "main identity t-id host pane no number: {top:?}");
         assert!(top.contains("1lc"), "inactive folded 1lc: {top:?}");
         assert!(!top.contains("local\u{b7}claude"), "full only focused/hover: {top:?}");
         let all: String = (0..buf.area.height)
@@ -6105,11 +6197,11 @@
         assert_eq!(app.active_tab, 1);
         let labels = tab_labels_snap(&app, Some(&snap), config::IconSet::Unicode);
         assert_eq!(labels[0], "1lc", "{labels:?}");
-        assert_eq!(labels[1], "\u{2691} lc", "main folded, flag beside label: {labels:?}");
+        assert_eq!(labels[1], "\u{2691} t1\u{b7}local\u{b7}claude", "main identity full unfocused, flag beside label: {labels:?}");
         assert_eq!(tab_index_for_number(&app, 0), Some(0), "Alt+1 pin");
         assert_eq!(tab_index_for_number(&app, 1), None, "main unnumbered");
         let regions = tab_regions_snap(100, &app, 2, Some(&snap), None, true, config::IconSet::Unicode);
-        assert_eq!(regions[1], (93, 97, 1), "main anchored beside marker, flag grows left: {regions:?}");
+        assert_eq!(regions[1], (80, 97, 1), "main identity beside marker without cluster, grows left: {regions:?}");
         // Other tabs go between pins and main.
         app.new_tab("shell", &snap);
         assert_eq!(
@@ -6118,18 +6210,18 @@
         );
         assert_eq!(app.active_tab, 1, "new tab active at its number");
         assert!(app.switch_tab(2, &snap));
-        // No close x on folded pin or folded main
-        // (sidebar focus); focused main keeps x.
+        // No close x on folded pin or on the main
+        // identity (refs #627), focused or not.
         let targets = chrome_targets(
             ratatui::layout::Rect::new(0, 0, 100, 24), &cfg, &app, &snap, &layout);
         assert!(!targets.iter().any(|t| t.kind == ChromeKind::CloseTab(2)));
         assert!(!targets.iter().any(|t| t.kind == ChromeKind::CloseTab(0)));
         app.focus_pane = FocusPane::Pane;
         let labels = tab_labels_snap(&app, Some(&snap), config::IconSet::Unicode);
-        assert!(labels[2].contains("\u{256d} local\u{b7}claude"), "main full no number: {labels:?}");
+        assert_eq!(labels[2], "\u{2691} t1\u{b7}local\u{b7}claude", "main identity same text focused: {labels:?}");
         let targets = chrome_targets(
             ratatui::layout::Rect::new(0, 0, 100, 24), &cfg, &app, &snap, &layout);
-        assert!(targets.iter().any(|t| t.kind == ChromeKind::CloseTab(2)));
+        assert!(!targets.iter().any(|t| t.kind == ChromeKind::CloseTab(2)));
         // Focus pin tab + pane: full label.
         assert!(app.switch_tab(0, &snap));
         app.focus_pane = FocusPane::Pane;
@@ -8321,7 +8413,8 @@
         let cfg = config::Config::default();
         let text = draw_text(&cfg, &App::default());
         let lines: Vec<&str> = text.lines().collect();
-        assert!(lines[0].contains("+") && lines[0].contains("lc ○ demo"), "main folded anchored beside marker (#409): {}", lines[0]);
+        assert!(lines[0].contains("+") && lines[0].contains("t1\u{b7}local\u{b7}claude"), "main identity full left of fixed icons (#627): {}", lines[0]);
+        assert!(!lines[0].contains(" lc "), "no folded ls/lc main: {}", lines[0]);
         // Report issue tab button removed (#398): marker
         // alone at the right; report lives in the menu/CLI.
         assert!(!lines[0].contains("Report issue"), "tab bar: {}", lines[0]);
@@ -8431,10 +8524,10 @@
             "main pane full width from row 1, merged header (#487): {}",
             text.lines().nth(1).unwrap()
         );
-        // No sidebar and no pane header: the selected
-        // pane name/id are not stamped anywhere; main tab
-        // and demo content still identify the frame.
-        assert!(text.lines().next().unwrap().contains("lc \u{25cb} demo"), "{text}");
+        // No sidebar and no pane header: main identity
+        // left of the fixed icons + demo content still
+        // identify the frame (refs #627).
+        assert!(text.lines().next().unwrap().contains("t1\u{b7}local\u{b7}claude \u{25a4} | - \u{2197} \u{d7} \u{25cb} demo"), "{text}");
         assert!(text.contains("hello from t1"), "{text}");
     }
 

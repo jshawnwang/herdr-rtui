@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Changed
+- Main top-right identity (refs #627): main always reads full `t81·local·shell` (`t-id·host·pane`) immediately left of the merged-row icons `▤ | - ↗ ×`, which stay fixed at the right edge beside the live/demo ball — no folded `ls`, no width jump on focus (vividness only), a longer identity grows leftward and never moves the icons, narrow widths ellipsize the pane name first, and the standalone center pane-id is gone (clicking the `t81` in the identity copies `local·t81` without selecting or stealing focus; split/zoom keep the header pane-id). Pin tabs unchanged (folded `1lc` stays); main has no close-tab `×` on the identity (`prefix+x`/menu closes it). Docs EN/繁中 parity. UNVERIFIED: Rio/Android/macOS/Windows/real remote host until human review.
+
 ### Added
 - Windows releases publish both zip and tar.gz archives (same contents; pick either) (refs #652).
 

@@ -6,7 +6,7 @@
 //! required it.
 
 use crate::{config, hc, App};
-use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SplitDir, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, outer_borders, pane_geometry, pane_geometry_strips, pin_label, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, split_refusal, stack_active, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_focused_full, tab_identity, tab_number, tab_regions_snap, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
+use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SplitDir, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, main_identity_parts, main_identity_label, outer_borders, pane_geometry, pane_geometry_strips, pin_label, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, split_refusal, stack_active, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_focused_full, tab_identity, tab_number, tab_regions_snap, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
 use std::time::Duration;
 
 /// M1 mouse-clickable chrome target (refs #301). One kind
@@ -41,8 +41,10 @@ pub(crate) enum ChromeKind {
     /// Inactive pinned tab (refs #402): hover names the
     /// full `machine·name`, click switches to it.
     PinTab(usize),
-    /// Tiny short pane-id in the pane header (refs #446):
-    /// click copies full `host\u{b7}pane-id`.
+    /// Short pane-id (refs #446): pane header in
+    /// split/zoom, the t-id inside the main identity
+    /// in the merged row (refs #627). Click copies
+    /// full `host\u{b7}pane-id`, never selects.
     CopyPaneId(usize),
     ClosePane(usize),
     /// Sidebar unavailable-row `×` (refs #638): one
@@ -1232,9 +1234,14 @@ pub(crate) fn chrome_targets(
         }};
     }
     // Tab bar: `+` right after the brand, pins left,
-    // merged pane icons right of center (refs #487),
-    // main anchored right, tab close × inside each tab.
+    // main identity left of the fixed merged icon
+    // cluster at the right edge (refs #487/#627),
+    // tab close × inside pin/other tabs.
     let cluster_x = merged_cluster_x(&geo, cfg, app, snap);
+    // Merged identity carries the copy target in its
+    // t-id (refs #627); the pane loop then adds no
+    // standalone center pane-id.
+    let mut merged_identity_shown = false;
     if cfg.show_tab_bar && app.zoom.is_none() {
         let right_len = tab_bar_right_len(snap, cfg);
         let regions = tab_regions_snap(
@@ -1263,6 +1270,12 @@ pub(crate) fn chrome_targets(
                     } else {
                         app.tabs[*i].name.clone()
                     })
+                } else if let Some((_, t_id, host, pane)) =
+                    main_identity_parts(app, *i, Some(snap))
+                {
+                    // Main hover names the full identity
+                    // (refs #627), same text as drawn.
+                    Some(main_identity_label(&t_id, &host, &pane, ""))
                 } else {
                     tab_identity(app, *i, Some(snap))
                         .as_ref()
@@ -1283,7 +1296,15 @@ pub(crate) fn chrome_targets(
             }
             let folded_pin = tab_identity(app, *i, Some(snap)).is_some()
                 && !tab_focused_full(app, *i, Some(snap));
-            if x1.saturating_sub(*x0) >= 6 && !folded_pin {
+            // No close × on the main identity (refs
+            // #627): it would overwrite the pane name
+            // or sit ambiguous beside close-pane ×.
+            // Main closes via prefix+x / menu, like a
+            // folded pin has no × either.
+            if x1.saturating_sub(*x0) >= 6
+                && !folded_pin
+                && !is_main_tab(app, *i)
+            {
                 push!(
                     ChromeKind::CloseTab(*i),
                     x1 - 2,
@@ -1319,18 +1340,18 @@ pub(crate) fn chrome_targets(
         }
         // `+` right after the brand (`>_ + 1lc …`,
         // refs #487): a fixed home that never moves as
-        // pins come and go. Main anchors right; the
-        // cluster (when showing) is left of main.
+        // pins come and go. It must not slide under
+        // the main identity or the fixed cluster.
         if !app.tabs.is_empty() {
             let plus_x = brand_width(true) as u16;
-            let limit = cluster_x
-                .map(|cx| cx as u16)
-                .or_else(|| {
-                    regions
-                        .iter()
-                        .find(|(_, _, i)| is_main_tab(app, *i))
-                        .map(|(mx0, _, _)| *mx0)
-                })
+            let main_x0 = regions
+                .iter()
+                .find(|(_, _, i)| is_main_tab(app, *i))
+                .map(|(mx0, _, _)| *mx0);
+            let limit = [cluster_x.map(|cx| cx as u16), main_x0]
+                .into_iter()
+                .flatten()
+                .min()
                 .unwrap_or(frame.width.saturating_sub(right_len as u16));
             if plus_x + 1 < limit {
                 // #427: `+` is always a real tab; prefix+c
@@ -1343,10 +1364,48 @@ pub(crate) fn chrome_targets(
                 push!(ChromeKind::NewTab, plus_x, geo.tab_bar.y, "new tab", hint, true);
             }
         }
+        // Main identity t-id copy target (refs #627):
+        // clicking `t81` in `t81·local·shell` copies
+        // `local·t81`; hover says so. Pushed after the
+        // main-tab hover target so the t-id cells win
+        // the hit-test; glyph empty so the stamp never
+        // restyles the identity fill. Only in the
+        // merged row — split/zoom keep the per-pane
+        // header pane-id. Copy never selects/steals
+        // focus (see the execute handler).
+        if cluster_x.is_some() {
+            if let Some((mx0, mx1, mi)) = regions
+                .iter()
+                .find(|(_, _, i)| is_main_tab(app, *i))
+                .copied()
+            {
+                if let Some((term_idx, t_id, host, _)) =
+                    main_identity_parts(app, mi, Some(snap))
+                {
+                    let flag_w = if mi == app.active_tab { 2 } else { 0 };
+                    let x = mx0 + flag_w;
+                    let w = display_width(&t_id) as u16;
+                    if x + w <= mx1 {
+                        merged_identity_shown = true;
+                        out.push(ChromeTarget {
+                            kind: ChromeKind::CopyPaneId(term_idx),
+                            x,
+                            y: geo.tab_bar.y,
+                            w,
+                            glyph: String::new(),
+                            label: format!("copy {host}\u{b7}{t_id}"),
+                            hint: "click copies".into(),
+                            enabled: true,
+                        });
+                    }
+                }
+            }
+        }
     }
     // Terminal pane icons: merged into the tab row for
-    // single/stack (refs #487, fixed slots ending three
-    // cells before main), else on each split pane's
+    // single/stack (refs #487, fixed slots at the right
+    // edge, main identity left of them refs #627), else
+    // on each split pane's
     // header top-right, flush to the pane's right edge
     // (borderless outer edge, refs #314). Order either
     // way: ⚑ ▤ | - ↗ ×. Both splits are direct buttons
@@ -1494,13 +1553,17 @@ pub(crate) fn chrome_targets(
             // Tiny short pane-id (refs #446): split/zoom
             // first at the header's left-top (`t1 claude
             // \u{25cf}`; stack expanded: after the
-            // \u{25be} marker); merged single/stack
-            // (refs #487) dim just left of the icon
-            // cluster, one clear cell before the flag.
-            // Click copies full host\u{b7}pane-id; title
-            // name drops the address prefix so the id
-            // shows once.
-            if let Some(t) = snap.terminals.get(idx) {
+            // \u{25be} marker). Merged single/stack: the
+            // id lives in the main identity left of the
+            // cluster (refs #627) — no standalone center
+            // id. Only with no main identity does the
+            // merged row keep the dim id left of the
+            // cluster as a fallback. Click copies full
+            // host\u{b7}pane-id; title name drops the
+            // address prefix so the id shows once.
+            if merged && merged_identity_shown {
+                // Identity copy target already pushed.
+            } else if let Some(t) = snap.terminals.get(idx) {
                 let short = pane_short_id(&t.address);
                 if !short.is_empty() {
                     let short_w = display_width(short);

@@ -1253,9 +1253,11 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                             .push_back(config::Action::PinToggle);
                     }
                     ChromeKind::CopyPaneId(i) => {
-                        app.selected = i;
-                        app.sidebar_scroll = None;
-                        app.land_command(&snap);
+                        // Copy only (refs #627): clicking
+                        // the t-id never selects a pane,
+                        // switches tab, or steals typing
+                        // focus — the identity may name a
+                        // pane in another tab.
                         if let Some(t) = snap.terminals.get(i) {
                             let text = pane_copy_id(&snap, t);
                             let backend = terminal.backend_mut();
@@ -1265,7 +1267,6 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                             last_action =
                                 Some(format!("copied {text} (OSC 52)"));
                         }
-                        refresh_output(&mut snap, app.selected);
                     }
                     ChromeKind::PinTab(i) => {
                         if app.switch_tab(i, &snap) {
@@ -9114,17 +9115,19 @@ report_issue_effects(&args, &snap),
                                 selection = None;
                                 // Pane symbols focus their
                                 // pane on press, like any
-                                // pane click (#59). The
-                                // sidebar unavailable-row
-                                // `×` deliberately does not
-                                // (refs #638): closing a
-                                // non-selected stuck row
+                                // pane click (#59). Copy-id
+                                // is excluded: copying never
+                                // selects or steals focus
+                                // (refs #627). The sidebar
+                                // unavailable-row `×`
+                                // deliberately does not
+                                // either (refs #638): closing
+                                // a non-selected stuck row
                                 // must not move focus.
                                 if let ChromeKind::SplitBeside(i)
                                 | ChromeKind::SplitBelow(i)
                                 | ChromeKind::ZoomPane(i)
                                 | ChromeKind::StackPane(i)
-                                | ChromeKind::CopyPaneId(i)
                                 | ChromeKind::ClosePane(i) = target.kind
                                 {
                                     app.selected = i;

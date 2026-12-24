@@ -58,6 +58,72 @@ pub(crate) fn tab_identity(app: &App, i: usize, snap: Option<&hc::Snapshot>) -> 
     Some(pin_of(snap, term))
 }
 
+/// Main identity parts (refs #627): (terminal index,
+/// t-id, host, pane name) for the main tab's pane —
+/// live selection while main is active, its saved
+/// address while a pin/other tab is active. None when
+/// main has no known pane (no snapshot / pane gone);
+/// the label then falls back to the plain tab name.
+pub(crate) fn main_identity_parts(
+    app: &App,
+    i: usize,
+    snap: Option<&hc::Snapshot>,
+) -> Option<(usize, String, String, String)> {
+    if !is_main_tab(app, i) {
+        return None;
+    }
+    let snap = snap?;
+    let identity = tab_identity(app, i, Some(snap))?;
+    let idx = if i == app.active_tab {
+        app.selected
+    } else {
+        let addr = app.tabs[i].selected_address.as_ref()?;
+        snap.terminals.iter().position(|x| &x.address == addr)?
+    };
+    let term = snap.terminals.get(idx)?;
+    Some((
+        idx,
+        pane_short_id(&term.address).to_string(),
+        identity.machine,
+        identity.name,
+    ))
+}
+
+/// Main identity text `t81·local·shell` (refs #627):
+/// always full, focused or not — focus changes
+/// vividness only, never the text or width. Capped so
+/// a long name grows left only so far; the pane name
+/// ellipsizes first, host only when t-id + host alone
+/// bust the cap. `suffix` is the split `·Np` count.
+pub(crate) fn main_identity_label(
+    t_id: &str,
+    host: &str,
+    pane: &str,
+    suffix: &str,
+) -> String {
+    const CAP: usize = 28;
+    let budget = CAP.saturating_sub(display_width(suffix));
+    let prefix = format!("{t_id}\u{b7}{host}\u{b7}");
+    let body = if display_width(&prefix) + display_width(pane) <= budget {
+        format!("{prefix}{pane}")
+    } else if display_width(&prefix) + 2 <= budget {
+        // Pane ellipsizes first, t-id + host stay whole.
+        let pane_budget = budget - display_width(&prefix);
+        format!("{prefix}{}", ellipsize(pane, pane_budget))
+    } else {
+        // Host alone busts the cap: pane drops to `…`,
+        // host ellipsizes, t-id stays whole (copy target).
+        let host_budget = budget
+            .saturating_sub(display_width(t_id) + 4)
+            .max(2);
+        format!(
+            "{t_id}\u{b7}{}\u{b7}\u{2026}",
+            ellipsize(host, host_budget)
+        )
+    };
+    format!("{body}{suffix}")
+}
+
 /// Full identity label/fill only while focused:
 /// pin as above; main active + Pane focus.
 pub(crate) fn tab_focused_full(app: &App, i: usize, snap: Option<&hc::Snapshot>) -> bool {
@@ -120,14 +186,28 @@ pub(crate) fn tab_labels_snap(
                     None => format!("{first}{suffix}"),
                 };
             }
+            // Main identity (refs #627): always full
+            // `t81·local·shell`, focused or unfocused —
+            // no folded `ls`, no caps, no number. Focus
+            // changes fill vividness in draw only. The
+            // flag still sits beside it while main is
+            // the active tab (refs #631).
+            if let Some((_, t_id, host, pane)) =
+                main_identity_parts(app, i, snap)
+            {
+                return format!(
+                    "{flag}{}",
+                    main_identity_label(&t_id, &host, &pane, &suffix)
+                );
+            }
             let identity = tab_identity(app, i, snap);
             let focused = tab_focused_full(app, i, snap);
             let folded = identity.is_some() && !focused;
             if folded {
                 // `1lc`: number+host1+pane1, no spaces,
-                // no x. Main folds to `lc` (no number).
-                // Active folded still shows the flag:
-                // `⚑ ls·4p` (refs #631).
+                // no x. Pins only — main never folds
+                // (refs #627). Active folded pin still
+                // shows the flag: `⚑ 1lc·4p` (refs #631).
                 let id = identity.as_ref().unwrap();
                 return match number {
                     Some(n) => format!("{flag}{n}{}{suffix}", pin_folded_label(id)),
@@ -139,12 +219,11 @@ pub(crate) fn tab_labels_snap(
                 None => t.name.clone(),
             };
             let name = format!("{}{}", ellipsize(&base, 14), suffix);
-            // Focused full: `⚑ ╭ 1 local·claude ╮` (x is
-            // chrome-stamped over the trailing space);
-            // main focused: `⚑ ╭ local·t3 ╮`, no number.
-            // Active-but-unfocused identity tabs already
-            // returned folded above; a non-identity active
-            // tab keeps the caps.
+            // Focused full pin: `⚑ ╭ 1 local·claude ╮`
+            // (x is chrome-stamped over the trailing
+            // space). Main with a known pane returned
+            // its identity above; main without one keeps
+            // the plain caps label (`⚑ ╭ main ╮`).
             if i == app.active_tab {
                 match number {
                     Some(n) => format!("{flag}\u{256d} {n} {name} \u{256e}"),
@@ -206,29 +285,32 @@ pub(crate) fn tab_regions_snap(
 ) -> Vec<(u16, u16, usize)> {
     let labels = tab_labels_snap(app, snap, icons);
     let brand = brand_width(!app.tabs.is_empty());
-    // Main anchors most right, just left beside the
-    // live/demo marker (one gap cell), whatever the
-    // left tabs do (refs #409 variant 2).
+    // Main identity sits immediately left of the
+    // merged icon cluster (one clear cell), growing
+    // leftward as the name lengthens; the icons are
+    // fixed at the right edge and never move for it
+    // (refs #627). Without the cluster (split view,
+    // chrome off, narrow) main anchors most right,
+    // just left beside the live/demo marker.
     let main_idx = (0..app.tabs.len()).rev().find(|&i| is_main_tab(app, i));
     let main_region = main_idx.map(|i| {
         let w = display_width(&labels[i]);
-        let x1 = (width as usize).saturating_sub(right_len + 1);
+        let x1 = match cluster_x {
+            Some(cx) => cx.saturating_sub(1),
+            None => (width as usize).saturating_sub(right_len + 1),
+        };
         let x0 = x1.saturating_sub(w).max(brand);
         (x0 as u16, x1 as u16, i)
     });
     let mut left_end = main_region
         .map(|(x0, _, _)| (x0 as usize).saturating_sub(2))
         .unwrap_or_else(|| (width as usize).saturating_sub(right_len + 1));
-    if let Some(cx) = cluster_x {
-        // Dim tiny pane-id sits one clear cell left of
-        // the cluster (refs #446/#487); reserve it plus
-        // two clear cells so a left tab never slides
-        // under the id or the first pane icon.
-        let id_w = snap
-            .and_then(|s| s.terminals.get(app.selected))
-            .map(|t| display_width(pane_short_id(&t.address)))
-            .unwrap_or(0);
-        left_end = left_end.min(cx.saturating_sub(id_w + 3));
+    if main_region.is_none() {
+        if let Some(cx) = cluster_x {
+            // No main identity: left tabs still window
+            // before the fixed cluster.
+            left_end = left_end.min(cx.saturating_sub(2));
+        }
     }
     let left_start = brand + if plus_shown && !app.tabs.is_empty() { 2 } else { 0 };
     let left: Vec<usize> = (0..app.tabs.len())
@@ -334,9 +416,10 @@ pub(crate) const MERGED_CLUSTER_W: usize = 9;
 /// Left edge of the merged icon cluster, or None when
 /// the cluster is not showing (not merged, click chrome
 /// off, or frame too narrow for chrome). The cluster
-/// ends three clear cells before the main tab so the
-/// close-pane `×` never reads as the tab close `×`;
-/// main itself does not move.
+/// is fixed at the right edge — one clear cell before
+/// the live/demo marker — so a longer main identity
+/// grows leftward and never moves the icons (refs
+/// #627: moving icons are hard to reach).
 pub(crate) fn merged_cluster_x(
     geo: &Geometry,
     cfg: &config::Config,
@@ -351,16 +434,7 @@ pub(crate) fn merged_cluster_x(
     }
     let width = geo.tab_bar.width as usize;
     let right_len = tab_bar_right_len(snap, cfg);
-    let labels = tab_labels_snap(app, Some(snap), cfg.icons);
-    let main_x0 = (0..app.tabs.len())
-        .rev()
-        .find(|&i| is_main_tab(app, i))
-        .map(|i| {
-            let x1 = width.saturating_sub(right_len + 1);
-            x1.saturating_sub(display_width(&labels[i]))
-        })
-        .unwrap_or_else(|| width.saturating_sub(right_len + 1));
-    Some(main_x0.saturating_sub(3 + MERGED_CLUSTER_W))
+    Some(width.saturating_sub(right_len + 1 + MERGED_CLUSTER_W))
 }
 
 /// Sidebar title rows (refs #487): the `machines`
@@ -533,6 +607,18 @@ pub(crate) fn draw_tab_bar(
                 style = style.add_modifier(Modifier::BOLD);
             }
             spans.push(Span::styled(label.clone(), style));
+        } else if is_main_tab(app, *i) && pin.is_some() {
+            // Main identity focused (refs #627): same
+            // full text as unfocused, vividness only —
+            // full host fill + bold, no caps.
+            let fill = host_tint.unwrap_or(space);
+            spans.push(Span::styled(
+                label.clone(),
+                Style::default()
+                    .fg(fg_on(fill))
+                    .bg(fill)
+                    .add_modifier(Modifier::BOLD),
+            ));
         } else if *i == app.active_tab {
             // Rounded caps + fill in the host colour
             // (space colour for non-identity tabs).
@@ -567,17 +653,18 @@ pub(crate) fn draw_tab_bar(
         area,
     );
     // Merged-row abnormal suffix (refs #487), ending two
-    // cells before the tiny pane-id left of the cluster.
+    // clear cells before the main identity (refs #627),
+    // or before the cluster when there is no main.
     if let (Some((text, style)), Some(cx)) = (merged_suffix, cluster_x) {
         let w = display_width(&text);
-        let id_w = snap
-            .terminals
-            .get(app.selected)
-            .map(|t| display_width(pane_short_id(&t.address)))
-            .unwrap_or(0);
-        if cx >= w + id_w + 3 {
+        let anchor = regions
+            .iter()
+            .find(|(_, _, i)| is_main_tab(app, *i))
+            .map(|(x0, _, _)| *x0 as usize)
+            .unwrap_or(cx);
+        if anchor >= w + 2 {
             f.buffer_mut().set_stringn(
-                area.x + (cx - id_w - 3 - w) as u16,
+                area.x + (anchor - 2 - w) as u16,
                 area.y,
                 &text,
                 w,
