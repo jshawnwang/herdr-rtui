@@ -13,6 +13,7 @@
 - Internal only, no behaviour change: space and machine domain moved from `main.rs` to `crates/herdr-rtui/src/space.rs`, fifth slice of the `main.rs` split (refs #653).
 - Internal only, no behaviour change: sidebar rows, click hit-testing and row lines moved from `main.rs` to `crates/herdr-rtui/src/sidebar.rs`, sixth slice of the `main.rs` split (refs #653).
 - Internal only, no behaviour change: status, motion and agent-colour helpers moved from `main.rs` to `crates/herdr-rtui/src/status.rs`, seventh slice of the `main.rs` split (refs #653).
+- Internal only, no behaviour change: draw panels (chrome stamp, hover tooltip, sharing dialog, guest, name picker, trust prompt, menu) moved from `main.rs` to `crates/herdr-rtui/src/draw.rs`, eighth slice part 1 of the `main.rs` split (refs #653).
 
 ### Fixed
 - Unavailable pane close routes (refs #638): a gone slot / attach-refused pane (`exit` does nothing) now shows a `×` at its sidebar row's right edge while selected or hovered; that `×`, menu "close pane" (always enabled for it, incl. single-tab/outside-tree), and `prefix+x` close/remove that pane only, never the tab. Slot leaves every layout, live attach-refused terminal is killed everywhere, status line says which, focus follows the #629 neighbour rule. Docs EN/繁中 parity. UNVERIFIED: Android/remote/cross-machine, Windows/macOS live.
