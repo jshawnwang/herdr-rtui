@@ -1,6 +1,6 @@
 ---
 name: herdr-rtui
-description: Run, configure, diagnose, and write mods for herdr-rtui, the Ratatui character-cell client for herdr-core (hc), including rtui-only modal TYPE/COMMAND/HANDOVER input, ?ask/@ and /commands, Alt navigation, stack and repo spaces, hover/clickable chrome, kitty SVG/image/canvas graphics, pane sharing, and pinned/dir/project mods. Use for --debug/--check/--snapshot/--list-mods verification, config (settings.json/keys.json/themes/mods), JS mods (imports, async, herdr-app compat), convert-mod audits, and demo-vs-live hc troubleshooting.
+description: Run, configure, diagnose, and write mods for herdr-rtui, the Ratatui character-cell client for herdr-core (hc), including rtui-only modal TYPE/COMMAND/HANDOVER input, ?ask/@ and /commands, Alt navigation, stack and repo spaces, hover/clickable chrome, kitty SVG/image/canvas graphics, pane sharing, pinned/dir/project mods, and the --headless protocol (snapshot + focus/ask/send/handover commands) for frontends. Use for --debug/--check/--snapshot/--list-mods verification, config (settings.json/keys.json/themes/mods), JS mods (imports, async, herdr-app compat), convert-mod audits, and demo-vs-live hc troubleshooting.
 ---
 
 # herdr-rtui skill
@@ -132,6 +132,19 @@ Diagnostics (guide: Diagnostics)
 - `--debug` hc discovery trace, DBG overlay `prefix+Shift+d`,
   `--check`/`--snapshot`/`--list-mods`, `--report-issue`.
 
+Headless protocol (guide: Headless protocol)
+
+- `--headless` protocol v1 for frontends (#617/#620/#626):
+  0600 Unix socket JSON-lines `hello`/`snapshot` +
+  `focus`/`space` (per-frontend), `ask` (master-agent
+  resolution, `[ask · <frontend> · <space> · human]`),
+  `send` (text/file/selection payloads), `handover`
+  (one writer, disconnect releases), `open-terminal`
+  commands + `snapshot.invalidated`/`notify`/
+  `handover.changed` events; unknown verb errors, never
+  demo data; VS Code extension in `vscode/` (internal
+  `.vsix`, GUI UNVERIFIED).
+
 Upstream vs ours (shared = shared; herdr-app GUI not run by us,
 so upstream GUI behaviour is UNVERIFIED unless a source in-repo
 says otherwise — `docs/compat-test-report.md`, user guide):
@@ -146,6 +159,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` (this text) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 (#617/#620/#626): 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes, agent reach when hc reports it, per-frontend focus/space, one-writer `handover`) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + events; unknown verb errors, never demo data, Windows/remote UNVERIFIED |
 
 ## Core facts
 
@@ -182,6 +196,10 @@ herdr-rtui --snapshot [--demo] [--mod <path>] # one 100x30 text frame
 herdr-rtui --list-mods               # bundled + installed mods, grouped
 herdr-rtui --install-mod <path|name> [--force] [--dry-run]
 herdr-rtui --run-mod <path> -- <args> # headless mod CLI entry
+herdr-rtui --headless [--headless-socket <path>] # protocol server
+                                     # for frontends (#617/#626);
+                                     # tiny client:
+                                     # scripts/headless-test-client.py
 herdr-rtui --join <invite>           # guest view of a shared pane
 herdr-rtui --changelog               # embedded changelog, plain text
 herdr-rtui --mod mods/changelog/mod.js # in-app changelog viewer
