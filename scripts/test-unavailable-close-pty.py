@@ -190,30 +190,36 @@ def run_phase(label, close):
     drain(1.0)
     # Work tab (prefix+1): tree a1/a2, slot outside it.
     send(b"\x021", 0.8)
-    text = frame_wait(lambda t: f"{dead} unavailable" in t)
+    # Slot row reads just "unavailable" under the main
+    # space (address prefix stripped in row text).
+    text = frame_wait(lambda t: "unavailable" in t)
     check(f"{label}: unavailable slot row visible",
-          f"{dead} unavailable" in text)
+          "unavailable" in text)
     check(f"{label}: work tab 2p", "2p" in text)
-    # Select the slot row: sidebar rows machine/space/
-    # a1/a2/slot at y=1..5 (0-based), click (5,5).
+    # Select the slot row: sidebar rows machine/alpha/
+    # a1/a2/main/slot at y=1..6 (0-based), click (5,6).
+    # The synthesized slot groups under main, as in the
+    # reported photo.
     def click(x, y):
         send(f"\x1b[<0;{x + 1};{y + 1}M".encode(), 0.4)
         send(f"\x1b[<0;{x + 1};{y + 1}m".encode(), 0.6)
-    click(5, 5)
+    click(5, 6)
     text = frame()
     check(f"{label}: slot still there after select",
-          f"{dead} unavailable" in text)
+          "unavailable" in text)
     if close == "row-x":
         # Row x at the sidebar right edge (width 24,
-        # divider at x=23, x cell at x=22), slot row y=5.
-        click(22, 5)
+        # divider at x=23, x cell at x=22), slot row y=6.
+        click(22, 6)
     else:
         send(b"\x02x", 0.9)
     text = frame_wait(lambda t: "unavailable slot removed" in t)
     check(f"{label}: status says slot removed",
           "unavailable slot removed" in text)
+    text = frame()
     check(f"{label}: slot row gone",
-          f"{dead} unavailable" not in text)
+          "?  unavailable" not in text
+          and "?   unavailable" not in text)
     check(f"{label}: work tab still 2p", "2p" in text)
     alive = {term_id(t) for t in terminals()}
     check(f"{label}: live panes untouched in hc",
