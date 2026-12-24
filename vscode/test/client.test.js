@@ -671,3 +671,19 @@ test('buildPanelHtml input/image/group rows, data-uri only', () => {
   assert.ok(html.includes('img-src data:'));
   assert.ok(html.includes('panel-input'));
 });
+
+test('buildPanelHtml generated webview script parses (refs #673)', () => {
+  const html = buildPanelHtml({
+    title: 'Panel',
+    rows: [
+      { kind: 'button', id: 'panel_increment', label: 'Increment' },
+      { kind: 'input', id: 'input-1', value: '', placeholder: 'name', multiline: false, rows: 1 },
+    ],
+  }, 'NONCE123');
+  const m = html.match(/<script nonce="NONCE123">([\s\S]*?)<\/script>/);
+  assert.ok(m, 'webview script present');
+  // Parse only (never run): a SyntaxError here kills every
+  // button/input handler in the real webview (shipped 0.4.0 bug:
+  // \" inside a single-quoted string emitted a bare quote).
+  assert.doesNotThrow(() => new Function(m[1]));
+});
