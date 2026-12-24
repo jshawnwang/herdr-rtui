@@ -1,0 +1,958 @@
+diff --git a/.github/workflows/test.yml b/.github/workflows/test.yml
+index c4a924b..fd67c3c 100644
+--- a/.github/workflows/test.yml
++++ b/.github/workflows/test.yml
+@@ -53,6 +53,14 @@ jobs:
+       - name: Mod compat inventory check
+         run: python3 scripts/mod-compat.py check
+ 
++      # Principle docstring gate (refs #672): every module
++      # header names a known Principle/Class, and the
++      # rustdoc book builds warning-free with private items.
++      - name: Module principle headers + rustdoc
++        run: |
++          python3 scripts/check-module-principles.py
++          RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items
++
+       - name: Build
+         run: cargo build --locked --workspace --target "$TARGET"
+ 
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 46cee63..b8f0220 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -2,6 +2,9 @@
+ 
+ ## Unreleased
+ 
++### Changed
++- Internal only, no behaviour change: every `crates/herdr-rtui/src` module now carries a docstring header naming its Principle, Class, Boundary and stock-upstream behaviour, `main.rs` is the rustdoc book front page grouping modules by principle, and `scripts/check-module-principles.py` plus a warning-free `cargo doc --document-private-items` gate (verify-real + CI) keep code and doc consistent (refs #672 slice 1). Publishing the book on Pages and removing the principles md files are later slices; `docs/project-goal.md` stays.
++
+ ### Added
+ - Floatable pane (refs #667): `prefix+f` floats the focused split pane as a bordered window over the tiled area (siblings fill its slot, focus/typing preserved, one per tab, drag title to move, corner to resize, click to focus, rect remembered in settings `float_pane_rect`); toggling again lands it in its exact split slot/ratio (tree untouched while floating, like stack/zoom). Single pane, stack/zoom, and a second float in one tab refuse honestly with the route named. `float_toggle` in keys.json remaps/disables it. Docs EN/繁中 parity + guide + `--skill`. UNVERIFIED: Android touch, macOS/Windows geometry, stacked/multiple floats (follow-up).
+ 
+diff --git a/crates/convert-mod/src/main.rs b/crates/convert-mod/src/main.rs
+index 3f5f432..a997c0f 100644
+--- a/crates/convert-mod/src/main.rs
++++ b/crates/convert-mod/src/main.rs
+@@ -20,12 +20,18 @@
+ //! gpui imports to `ratatui-shell`.
+ //!
+ //! Usage:
+-//!   convert-mod <input.js> [-o <output.js>] [--report <file>]
+-//!               [--json]
++//!
++//! ```text
++//! convert-mod <input.js> [-o <output.js>] [--report <file>] [--json]
++//! ```
+ //! Without `-o`, converted source goes to stdout and the report
+ //! to stderr. With `-o`, the report goes to stdout (or
+ //! `--report`). Exit code: 0 = nothing unsupported,
+-//! 2 = unsupported findings present, 1 = usage / IO error.
++//! 2 = unsupported findings present, 1 = usage / IO error.//!
++//! Principle: Honesty.
++//! Class: generic-adoptable.
++//! Boundary: converter reports supported/converted/approximated/not-supported with line numbers; nothing is silently dropped.
++//! Stock upstream: works — audits herdr-app mods against the rtui surface.
+ 
+ use std::collections::BTreeMap;
+ use std::process::ExitCode;
+diff --git a/crates/herdr-rtui/src/agent.rs b/crates/herdr-rtui/src/agent.rs
+index 4ec1ca4..60df428 100644
+--- a/crates/herdr-rtui/src/agent.rs
++++ b/crates/herdr-rtui/src/agent.rs
+@@ -1,8 +1,10 @@
+-//! Agent detection (split, refs #653): known agent
+-//! program names and process-tree matching that
+-//! enriches a snapshot. Moved verbatim from
+-//! `main.rs`; visibility widened to `pub(crate)` only
+-//! where the compiler required it.
++//! Agent detection: known agent program names and
++//! process-tree matching that enriches a snapshot.
++//!
++//! Principle: Input (primary), Agent communication (secondary).
++//! Class: identity.
++//! Boundary: local process/title evidence only; remote agents are not scanned and unknown programs are never guessed.
++//! Stock upstream: works — unknown stays a plain pane.
+ 
+ use crate::hc;
+ use std::time::Duration;
+diff --git a/crates/herdr-rtui/src/app.rs b/crates/herdr-rtui/src/app.rs
+index f1d9f93..9b0cc91 100644
+--- a/crates/herdr-rtui/src/app.rs
++++ b/crates/herdr-rtui/src/app.rs
+@@ -1,8 +1,10 @@
+-//! App state (split, refs #653): focus/input types,
+-//! the `App` struct, reach state and defaults;
+-//! `impl App` appends in the next commit. Moved
+-//! verbatim from `main.rs`; visibility widened to
+-//! `pub(crate)` only where the compiler required it.
++//! App state: focus/input types, the `App` struct,
++//! reach state and defaults.
++//!
++//! Principle: Input (primary), Layout (secondary).
++//! Class: identity.
++//! Boundary: focus/mode and view state only; live facts come from hc snapshots, rendering lives in draw modules.
++//! Stock upstream: works — rtui view state, no upstream shape changed.
+ 
+ use crate::{config, hc, sharing};
+ use crate::{Duration, GroupInfo, HOVER_GRACE_MS, MachineInfo, ModDock, RenameTarget, SidebarRow, SpaceInfo, SplitDir, dir_space_id, handover_writer_label, is_main_anchor, is_main_tab, pane_short_id, pin_label, pin_of, reconcile_space_stack, sidebar_rows, space_stack_view_only_refusal, spaces_of, tab_number, terminal_git, terminal_row_text, terminal_space_id};
+diff --git a/crates/herdr-rtui/src/attach.rs b/crates/herdr-rtui/src/attach.rs
+index b2db4d4..3282f40 100644
+--- a/crates/herdr-rtui/src/attach.rs
++++ b/crates/herdr-rtui/src/attach.rs
+@@ -19,6 +19,11 @@
+ //! alt-screen + mouse/bracketed-paste/application-cursor state
+ //! + scrollback. Demo/no-hc and attach failure keep the
+ //! polling + draft-row fallback, labelled as such.
++//!
++//! Principle: Honesty (primary), Input (secondary).
++//! Class: generic-adoptable.
++//! Boundary: hc attach wire protocol and VT grid stop here; viewer renders the real terminal, never a reconstruction presented as real.
++//! Stock upstream: degrades honestly — without attach, the polling read path is used and labelled by its limits.
+ 
+ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
+ use ratatui::style::{Color, Modifier, Style};
+diff --git a/crates/herdr-rtui/src/chrome.rs b/crates/herdr-rtui/src/chrome.rs
+index 9b8c395..34da39b 100644
+--- a/crates/herdr-rtui/src/chrome.rs
++++ b/crates/herdr-rtui/src/chrome.rs
+@@ -1,9 +1,11 @@
+-//! Chrome (split, refs #653): clickable chrome
+-//! kinds/targets, codemode indicator, mod badges,
+-//! pinned/dir/project doors, menu items and hover
+-//! timing. Moved verbatim from `main.rs`; visibility
+-//! widened to `pub(crate)` only where the compiler
+-//! required it.
++//! Chrome: clickable chrome kinds/targets, codemode
++//! indicator, mod badges, pinned/dir/project doors,
++//! menu items and hover timing.
++//!
++//! Principle: UI (primary), Agent communication (secondary), Mods fit the layout (secondary).
++//! Class: identity.
++//! Boundary: clickable chrome targets, badges and doors; colour marks clickable, hover names the action.
++//! Stock upstream: works — rtui chrome only.
+ 
+ use crate::{config, hc, App};
+ use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SplitDir, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, main_identity_parts, main_identity_label, outer_borders, pane_geometry, pane_geometry_strips, pin_label, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, split_refusal, stack_active, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_focused_full, tab_identity, tab_number, tab_regions_snap, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
+@@ -844,10 +846,10 @@ pub(crate) fn project_mods_refresh(
+ /// #582): a settings `dir_mods` match wins over project
+ /// mods (user-declared beats repo-declared; project mods
+ /// stay named in the ≡ menu). With no settings match,
+-/// mods[0] badges — discovery orders primaries first
++/// mods\[0\] badges — discovery orders primaries first
+ /// (refs #598), then by name — unless it is already the
+ /// shown dock. A refused/denied primary is still
+-/// mods[0]: honest badge, no fall-through. A
++/// mods\[0\]: honest badge, no fall-through. A
+ /// discovery-level refusal badges as a warning door so
+ /// it is never silent.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+diff --git a/crates/herdr-rtui/src/cli.rs b/crates/herdr-rtui/src/cli.rs
+index 7ac6168..46ff3b0 100644
+--- a/crates/herdr-rtui/src/cli.rs
++++ b/crates/herdr-rtui/src/cli.rs
+@@ -1,9 +1,12 @@
+-//! CLI surface (split, refs #653): version/skill
+-//! constants, usage, argument parsing, headless mod
+-//! commands, check/debug/report entries and the
+-//! plain-text snapshot entry. Moved verbatim from
+-//! `main.rs`; visibility widened to `pub(crate)` only
+-//! where the compiler required it.
++//! CLI surface: version/skill constants, usage,
++//! argument parsing, headless mod commands,
++//! check/debug/report entries and the plain-text
++//! snapshot entry.
++//!
++//! Principle: Honesty.
++//! Class: generic-adoptable.
++//! Boundary: headless entries (--check/--snapshot/--install-mod/report); demo is labelled demo and install review precedes execution.
++//! Stock upstream: works — no live claim is made from demo data.
+ 
+ use crate::{config, hc, App};
+ use std::io::Write;
+@@ -383,11 +386,11 @@ pub(crate) struct Args {
+     pub(crate) debug: bool,
+     pub(crate) snapshot: bool,
+     pub(crate) report_issue: bool,
+-    /// --join <invite>: start in guest view (refs #472).
++    /// --join `<invite>`: start in guest view (refs #472).
+     pub(crate) join_invite: Option<String>,
+     pub(crate) install_mod: Option<PathBuf>,
+     pub(crate) list_mods: bool,
+-    /// --run-mod <path> -- <args>: headless QuickJS CLI entry
++    /// --run-mod `<path>` -- `<args>`: headless QuickJS CLI entry
+     /// (refs #537), no TTY/hc/demo.
+     pub(crate) run_mod: Option<PathBuf>,
+     pub(crate) run_args: Vec<String>,
+diff --git a/crates/herdr-rtui/src/command.rs b/crates/herdr-rtui/src/command.rs
+index 93a8503..475128b 100644
+--- a/crates/herdr-rtui/src/command.rs
++++ b/crates/herdr-rtui/src/command.rs
+@@ -1,9 +1,11 @@
+-//! Ask / command line (split slice 4, refs #653): `?`
+-//! ask line, `/` agent-action command picker, `@`
+-//! grouped picker, chips and verb dispatch. Moved
+-//! verbatim from `main.rs`; visibility widened to
+-//! `pub(crate)` only where the compiler required it.
+-//! The `/config` panel (refs #636) lives here too.
++//! Ask / command line: `?` ask line, `/` agent-action
++//! command picker, `@` grouped picker, chips and verb
++//! dispatch. The `/config` panel (refs #636) lives here too.
++//!
++//! Principle: Input (primary), Agent communication (secondary).
++//! Class: identity.
++//! Boundary: ?ask never takes over, /commands and @ addressing resolve before Enter; unknown or ambiguous @ sends nothing.
++//! Stock upstream: works locally; agent delivery needs a live hc/agent and says so.
+ 
+ use crate::draw::ellipsize_middle;
+ use crate::{config, hc, App, RenameReturn, Block, Borders, Clear, FocusPane, Frame, InputMode, Line, Modifier, Paragraph, PathBuf, Span, Style, agent_marker, agent_name_matches, agent_program_base, color, display_width, ellipsize, help_lines, local_home, machine_nodes, pane_short_id, pane_title_name, terminal_dir, terminal_git, terminal_space_id};
+diff --git a/crates/herdr-rtui/src/config.rs b/crates/herdr-rtui/src/config.rs
+index be4dbe2..e34b21a 100644
+--- a/crates/herdr-rtui/src/config.rs
++++ b/crates/herdr-rtui/src/config.rs
+@@ -54,6 +54,11 @@
+ //! enable/disable/remap). Unknown keys
+ //! are ignored and reported, never fatal; malformed files are
+ //! reported and that layer falls back to defaults.
++//!
++//! Principle: Honesty (primary), Fish shell style (secondary), Don't limit the user (secondary).
++//! Class: generic-adoptable.
++//! Boundary: upstream config/keys/mod shapes keep upstream meaning; rtui extensions are additive and marked, own home only, herdr-app home is import-only.
++//! Stock upstream: works — herdr-app config loads; rtui extensions are ignored upstream.
+ 
+ use ratatui_shell::BorderStyle;
+ use serde_json::{Map, Value};
+@@ -1576,7 +1581,7 @@ pub struct PinnedTab {
+ 
+ /// Persisted tab/layout (refs #497 slice 3): name,
+ /// focus address, stack mode, split tree JSON
+-/// ({leaf}|{row:[[ratio,node]]}|{col:[...]}), pin.
++/// ({leaf}|{row:\[\[ratio,node\]\]}|{col:[...]}), pin.
+ /// `flagged` (refs #631): a named multi-pane layout
+ /// copied into its own numbered tab; absent in older
+ /// settings files = an ordinary layout tab.
+@@ -4296,7 +4301,7 @@ impl Config {
+     }
+ 
+     /// `app.theme {name}` (refs #424): preset or
+-    /// themes/<name>.json; Err when neither exists.
++    /// themes/`<name>`.json; Err when neither exists.
+     pub fn apply_theme(&mut self, name: &str) -> Result<(), String> {
+         if !valid_mod_name(name) {
+             return Err(format!("theme name {name:?} rejected"));
+@@ -4317,7 +4322,7 @@ impl Config {
+             self.palette = p;
+             return;
+         }
+-        // themes/<name>.json in rtui home only (#132).
++        // themes/`<name>`.json in rtui home only (#132).
+         let path = self.rtui_home.join("themes").join(format!("{name}.json"));
+         let mut report = Report::default();
+         let theme_map = if self.rtui_home.as_os_str().is_empty() {
+diff --git a/crates/herdr-rtui/src/draw.rs b/crates/herdr-rtui/src/draw.rs
+index 3270316..0879a5c 100644
+--- a/crates/herdr-rtui/src/draw.rs
++++ b/crates/herdr-rtui/src/draw.rs
+@@ -1,10 +1,12 @@
+-//! Draw surfaces (split slice 8, refs #653): chrome
+-//! stamping, hover tooltip, sharing dialog, guest,
+-//! name picker, trust prompt and menu panels first;
+-//! status-line/help/which-key/debug and the main
+-//! `draw()` append in following slices. Moved
+-//! verbatim from `main.rs`; visibility widened to
+-//! `pub(crate)` only where the compiler required it.
++//! Draw surfaces: chrome stamping, hover tooltip,
++//! sharing dialog, guest, name picker, trust prompt,
++//! menu panels, status-line/help/which-key/debug and
++//! the main `draw()`.
++//!
++//! Principle: UI (primary), Agent communication (secondary).
++//! Class: identity.
++//! Boundary: rendering surfaces only — space is expensive, one place one job; domain state is owned by its module, not by draw.
++//! Stock upstream: works — character-cell rendering, honest cell approximations.
+ 
+ use crate::{config, hc, App, Frame};
+ use crate::draw_config_panel;
+diff --git a/crates/herdr-rtui/src/git_space.rs b/crates/herdr-rtui/src/git_space.rs
+index 4ffeb69..2a4c600 100644
+--- a/crates/herdr-rtui/src/git_space.rs
++++ b/crates/herdr-rtui/src/git_space.rs
+@@ -11,6 +11,11 @@
+ //! unreadable/invalid `.git`, remote machine — the caller
+ //! only asks for local dirs) returns `None` and the caller
+ //! falls back to the exact-dir space, never a guess.
++//!
++//! Principle: Layout.
++//! Class: identity.
++//! Boundary: pure-filesystem repo recognition; remote or unknown git state falls back to exact dir, never guessed.
++//! Stock upstream: works — exact-dir space outside a local repo.
+ 
+ use std::collections::HashMap;
+ use std::path::{Path, PathBuf};
+diff --git a/crates/herdr-rtui/src/graphics.rs b/crates/herdr-rtui/src/graphics.rs
+index cf36e64..7bc77b4 100644
+--- a/crates/herdr-rtui/src/graphics.rs
++++ b/crates/herdr-rtui/src/graphics.rs
+@@ -23,6 +23,11 @@
+ //!
+ //! Rendering (placeholder cells vs classic placement) is the
+ //! caller's half; this module emits renderer-neutral intents.
++//!
++//! Principle: Mods fit the layout (primary), UI (secondary).
++//! Class: generic-adoptable.
++//! Boundary: viewer-side kitty graphics with caps; hc untouched and forged sequences from pane programs are stripped.
++//! Stock upstream: degrades honestly — braille/text fallback when the terminal does not answer kitty.
+ 
+ use std::collections::HashMap;
+ 
+diff --git a/crates/herdr-rtui/src/hc.rs b/crates/herdr-rtui/src/hc.rs
+index f62137f..6f4fed8 100644
+--- a/crates/herdr-rtui/src/hc.rs
++++ b/crates/herdr-rtui/src/hc.rs
+@@ -38,16 +38,21 @@
+ //!   `agents()`/`spaces()`/`terminals()` are herdr-app *mod* APIs
+ //!   (`api/herdr.d.ts`), not hc RPC methods.
+ //! - Socket: `$HC_SOCKET` overrides; else `$XDG_RUNTIME_DIR/herdr-core/
+-//!   <session>.sock`, else `$TMPDIR/herdr-core/…` (Termux: also
++//!   `&lt;session&gt;.sock`, else `$TMPDIR/herdr-core/…` (Termux: also
+ //!   `$PREFIX/tmp/herdr-core/…`, no `/run/user` there), else
+-//!   `/run/user/<uid>/herdr-core/…`, else the session state dir
+-//!   `~/.local/state/herdr-core/<session>/`.
++//!   `/run/user/&lt;uid&gt;/herdr-core/…`, else the session state dir
++//!   `~/.local/state/herdr-core/&lt;session&gt;/`.
+ //!   Session from `$HC_SESSION`, default `default` (docs/security.md).
+ //!
+ //! `terminals[]` entries are `Terminal` records in the schema
+ //! (`address` "t7", `name`, `status {state, ...}`, `state`, cols/
+ //! rows, …), but none of this has run against a live hc here, so
+ //! decoding stays defensive. Nothing here invents an RPC method.
++//!
++//! Principle: Honesty.
++//! Class: generic-adoptable.
++//! Boundary: upstream herdr-core RPC shapes and types stop at this adapter; rtui extensions are additive rtui.* labels.
++//! Stock upstream: degrades honestly — stock hc works; fork-only features report unavailable with a next action.
+ 
+ use serde_json::Value;
+ use serde_json::json;
+@@ -233,7 +238,7 @@ pub fn socket_candidates_with(
+     socket_override: Option<&std::path::Path>,
+     session_override: Option<&str>,
+ ) -> Vec<PathBuf> {
+-    // /run/user/<uid> without a libc dep: read it from /proc/self.
++    // /run/user/`<uid>` without a libc dep: read it from /proc/self.
+     #[cfg(unix)]
+     let uid = std::fs::read_to_string("/proc/self/status").ok().and_then(|status| {
+         status
+@@ -319,10 +324,10 @@ fn socket_candidates_from(
+ /// one socket the core itself would choose:
+ ///   explicit rtui socket setting, $HC_SOCKET, `socket` in
+ ///   herdr-core config.toml, then the upstream runtime rule
+-///   ($XDG_RUNTIME_DIR/herdr-core/<session>.sock, else
+-///   /run/user/<uid>/… when that dir exists, else
+-///   ${XDG_STATE_HOME:-~/.local/state}/herdr-core/<session>/
+-///   <session>.sock).
++///   ($XDG_RUNTIME_DIR/herdr-core/`<session>`.sock, else
++///   /run/user/`<uid>`/… when that dir exists, else
++///   ${XDG_STATE_HOME:-~/.local/state}/herdr-core/`<session>`/
++///   `<session>`.sock).
+ /// Remaining locations are labelled rtui fallbacks: a core
+ /// started under a different environment (GUI vs ssh, where
+ /// XDG_RUNTIME_DIR differs) listens at one of those, and
+@@ -3299,12 +3304,12 @@ fn scan_other_sessions_from(
+                     let path = entry.path();
+                     let name = entry.file_name().to_string_lossy().into_owned();
+                     // Skip holder sockets
+-                    // (<session>.holder.<rand>.sock): not a
++                    // (`<session>`.holder.<rand>.sock): not a
+                     // client endpoint, probing is noise.
+                     if name.ends_with(".sock") && !name.contains(".holder.") {
+                         paths.push(path);
+                     } else if path.is_dir() {
+-                        // State layout: <session>/<session>.sock;
++                        // State layout: `<session>`/`<session>`.sock;
+                         // list any *.sock inside, capped by the
+                         // overall scan cap below.
+                         if let Ok(inner) = std::fs::read_dir(&path) {
+@@ -5200,7 +5205,7 @@ use std::io::{BufReader, Write};
+         /// Upstream socket rule (herdr-core paths.rs +
+         /// platform/unix.rs endpoints): HC_SOCKET, else
+         /// config.toml socket, else XDG_RUNTIME_DIR, else
+-        /// /run/user/<uid> when it exists, else state dir
++        /// /run/user/`<uid>` when it exists, else state dir
+         /// (XDG_STATE_HOME wins). rtui fallbacks follow,
+         /// labelled.
+         #[test]
+@@ -5219,7 +5224,7 @@ use std::io::{BufReader, Write};
+                 PathBuf::from("/run/user/1000/herdr-core/default.sock")
+             );
+             assert!(traced[0].1.starts_with("upstream:"), "{:?}", traced[0]);
+-            // No runtime dir, /run/user/<uid> absent:
++            // No runtime dir, /run/user/`<uid>` absent:
+             // XDG_STATE_HOME state socket is upstream-chosen.
+             let get = env(&[
+                 ("HOME", "/home/u"),
+diff --git a/crates/herdr-rtui/src/header.rs b/crates/herdr-rtui/src/header.rs
+index f954179..3a49947 100644
+--- a/crates/herdr-rtui/src/header.rs
++++ b/crates/herdr-rtui/src/header.rs
+@@ -1,8 +1,10 @@
+-//! Tab bar / top-row identity (split slice 3, refs #653):
+-//! tab labels, regions, merged top row, right-end marker
+-//! and the tab-bar draw. Moved verbatim from `main.rs`;
+-//! visibility widened to `pub(crate)` only where the
+-//! compiler required it.
++//! Tab bar / top-row identity: tab labels, regions,
++//! merged top row, right-end marker and the tab-bar draw.
++//!
++//! Principle: UI (primary), Layout (secondary).
++//! Class: identity.
++//! Boundary: tab identity and merged top row; every cell earns its place, no duplicated titles.
++//! Stock upstream: works — rtui tab model, upstream shapes unchanged.
+ 
+ use crate::{
+     config, hc, App, FocusPane, Geometry, StatusKind,
+diff --git a/crates/herdr-rtui/src/host.rs b/crates/herdr-rtui/src/host.rs
+index 495e072..f74aaa9 100644
+--- a/crates/herdr-rtui/src/host.rs
++++ b/crates/herdr-rtui/src/host.rs
+@@ -1,8 +1,10 @@
+-//! Host bridge (split, refs #653): mouse selection,
+-//! copy/notify effects and the mod host-request
+-//! dispatcher (hc/worktree/llm). Moved verbatim from
+-//! `main.rs`; visibility widened to `pub(crate)` only
+-//! where the compiler required it.
++//! Host bridge: mouse selection, copy/notify effects
++//! and the mod host-request dispatcher (hc/worktree/llm).
++//!
++//! Principle: Mods fit the layout (primary), Honesty (secondary).
++//! Class: generic-adoptable.
++//! Boundary: mod host bridge with upstream trust shape; effects are gesture-bound and exec is bounded, no invented capability grants.
++//! Stock upstream: works — upstream-shaped host API; unsupported calls reject honestly.
+ 
+ use crate::{config, hc};
+ use crate::{Args, CM_HANDOVER, Modifier, Stdout, Terminal, graphics, report_issue_url, report_markdown};
+diff --git a/crates/herdr-rtui/src/input.rs b/crates/herdr-rtui/src/input.rs
+index a24968a..20e974f 100644
+--- a/crates/herdr-rtui/src/input.rs
++++ b/crates/herdr-rtui/src/input.rs
+@@ -1,9 +1,12 @@
+-//! Input (split, refs #653): hotkey/program key
+-//! dispatch, alt-direction, input row, text width,
+-//! prefix labels, mod input cycling, refusal hints,
+-//! event-refresh timing and key-dispatch resolution.
+-//! Moved verbatim from `main.rs`; visibility widened
+-//! to `pub(crate)` only where the compiler required it.
++//! Input: hotkey/program key dispatch, alt-direction,
++//! input row, text width, prefix labels, mod input
++//! cycling, refusal hints, event-refresh timing and
++//! key-dispatch resolution.
++//!
++//! Principle: Input.
++//! Class: identity.
++//! Boundary: mode is a kind of focus; plain typing is never stolen in TYPE and COMMAND keys never leak to the pane; prefix/help come from real config.
++//! Stock upstream: works — configurable prefix, only prefix+q quits.
+ 
+ use crate::{config, hc, App};
+ use crate::{Frame, KeyCode, KeyModifiers, Line, Modifier, Paragraph, Span, SplitDir, Style, blocked_indices, color, cycle_stack, exit_space_stack, stack_active, stack_indices};
+@@ -844,7 +847,7 @@ pub(crate) fn prefix_label(prefix: &config::Chord) -> String {
+ }
+ 
+ /// Short prefix for space-expensive status/hover hints
+-/// (refs #398): plain Ctrl+<char> reads `^B` (so help is
++/// (refs #398): plain Ctrl+`<char>` reads `^B` (so help is
+ /// `^B?`, 3 cells saved vs `Ctrl+B ?`); any other chord
+ /// keeps the full `prefix_label` so it stays honest.
+ /// Guide/menu/help-overlay notation stays `Ctrl+B`.
+diff --git a/crates/herdr-rtui/src/layout.rs b/crates/herdr-rtui/src/layout.rs
+index 47b200f..5fe7232 100644
+--- a/crates/herdr-rtui/src/layout.rs
++++ b/crates/herdr-rtui/src/layout.rs
+@@ -1,7 +1,10 @@
+-//! Layout domain (refs #653 slice 2): pane tree, tab state,
+-//! stack geometry, dock/sidebar layout state and pane geometry.
+-//! Moved verbatim from main.rs; visibility widened to
+-//! pub(crate) only where the compiler requires it.
++//! Layout domain: pane tree, tab state, stack geometry,
++//! dock/sidebar layout state and pane geometry.
++//!
++//! Principle: Layout (primary), Don't limit the user (secondary).
++//! Class: identity.
++//! Boundary: pane tree, tab as pin-or-layout, stack and float geometry; any split, refused honestly below minimum size.
++//! Stock upstream: works — rtui layout model over upstream terminals.
+ 
+ use crate::{
+     config, exit_space_stack, hc, space_member_indices, terminal_row_text,
+diff --git a/crates/herdr-rtui/src/main.rs b/crates/herdr-rtui/src/main.rs
+index 0132f9b..58d3908 100644
+--- a/crates/herdr-rtui/src/main.rs
++++ b/crates/herdr-rtui/src/main.rs
+@@ -1,5 +1,59 @@
+-//! herdr-rtui: a Ratatui client for herdr-core, for machines where
+-//! herdr-app (GPUI/wgpu) is too slow on headless / no-GPU machines.
++//! herdr-rtui — GUI is nice. But we're CLI people.
++//! Terminal-first, mod-powered: a character-cell frontend
++//! of herdr-core for headless / no-GPU / SSH machines.
++//!
++//! Match upstream at the boundary — config, mod API,
++//! herdr-core — and diverge in the model: what space and
++//! tab mean. This crate root is the rustdoc book front
++//! page (refs #672): internal architecture, not a public
++//! API, no semver promise. Each module header names its
++//! Principle, Class, Boundary and stock-upstream
++//! behaviour; `scripts/check-module-principles.py` gates
++//! that vocabulary so code and doc cannot drift silently.
++//!
++//! # Principles and their modules
++//!
++//! - **Layout** — pane is the real thing, space is
++//!   derived, tab is a view: [`crate::space`],
++//!   [`crate::layout`], [`crate::git_space`].
++//! - **Input** — mode is a kind of focus, plain typing
++//!   is never stolen: [`crate::input`], [`crate::app`],
++//!   [`crate::command`], [`crate::agent`].
++//! - **Agent communication** — same pane, same work,
++//!   presence visible, point and claim:
++//!   [`crate::sharing`], [`crate::command`],
++//!   [`crate::chrome`], [`crate::status`].
++//! - **UI** — space is expensive, every cell earns its
++//!   place, state at a glance: [mod@crate::draw],
++//!   [`crate::chrome`], [`crate::header`],
++//!   [`crate::sidebar`], [`crate::status`],
++//!   [`crate::picker`].
++//! - **Fish shell style / Don't limit the user** —
++//!   friendly default, ghost preview, forgiving, any
++//!   split, configurable: [`crate::config`],
++//!   [`crate::layout`], [`crate::picker`],
++//!   [`crate::command`].
++//! - **Mods fit the layout** — dock or overlay,
++//!   list-first, text-first evidence:
++//!   [`crate::overlay`], [`crate::picker`],
++//!   [`crate::host`], [`crate::graphics`],
++//!   [`crate::mod_graphics`], [`crate::xwindow`].
++//! - **Honesty** — shipped/picked/UNVERIFIED labelled,
++//!   real over demo, degrade honestly:
++//!   [`crate::hc`], [`crate::config`],
++//!   [`crate::attach`], [`crate::cli`],
++//!   [`crate::pane_io`].
++//! - **Glue** — orchestration only, no domain logic:
++//!   [mod@crate::run_tui].
++//!
++//! Principle: none — composition root and book front page.
++//! Class: glue.
++//! Boundary: module declarations, re-exports and `main()`
++//! dispatch only; behaviour lives in the owning module.
++//! Stock upstream: works — no upstream shape of its own.
++//!
++//! # Behaviour notes
++//!
+ //!
+ //! Keys (#163, modal slice 1 refs #525): Focus
+ //! (Pane/Sidebar/Mod/Overlay) + InputMode (TYPE/COMMAND,
+diff --git a/crates/herdr-rtui/src/mod_graphics.rs b/crates/herdr-rtui/src/mod_graphics.rs
+index bdb34c2..5465046 100644
+--- a/crates/herdr-rtui/src/mod_graphics.rs
++++ b/crates/herdr-rtui/src/mod_graphics.rs
+@@ -37,6 +37,11 @@
+ //! (causal-graph flowchart, refs #570). Unmarked `<text>`
+ //! on a no-font machine renders nothing — documented,
+ //! keep a fallback for must-not-vanish labels.
++//!
++//! Principle: Mods fit the layout (primary), UI (secondary).
++//! Class: identity.
++//! Boundary: mod svg/image/canvas rasterize with caps; kitty pixels when the terminal answers, braille at the same cells otherwise.
++//! Stock upstream: degrades honestly — braille fallback, text-first evidence stays readable.
+ 
+ use std::borrow::Cow;
+ use std::cell::RefCell;
+diff --git a/crates/herdr-rtui/src/overlay.rs b/crates/herdr-rtui/src/overlay.rs
+index 05221ae..ac85098 100644
+--- a/crates/herdr-rtui/src/overlay.rs
++++ b/crates/herdr-rtui/src/overlay.rs
+@@ -14,6 +14,11 @@
+ //! only), Esc delivery into a window mod (no keystroke path
+ //! into JS yet — Esc falls through to normal handling and
+ //! never closes a window).
++//!
++//! Principle: Mods fit the layout (primary), UI (secondary).
++//! Class: generic-adoptable.
++//! Boundary: upstream openOverlay semantics in cells; mods dock or overlay instead of replacing the layout, windows never steal the keyboard.
++//! Stock upstream: degrades honestly — cell approximation of pixel overlay geometry.
+ 
+ use crate::config::{Config, KeptWindow, ModInfo, OverlayAt, OverlayKind, OverlaySpec};
+ use ratatui::layout::Rect;
+diff --git a/crates/herdr-rtui/src/pane_io.rs b/crates/herdr-rtui/src/pane_io.rs
+index bf0a95e..0af1864 100644
+--- a/crates/herdr-rtui/src/pane_io.rs
++++ b/crates/herdr-rtui/src/pane_io.rs
+@@ -1,9 +1,11 @@
+-//! Pane I/O (split, refs #653): demo terminals,
+-//! visible-pane geometry, attach mouse forwarding,
+-//! output read polling, colour parsing and resize
+-//! drag. Moved verbatim from `main.rs`; visibility
+-//! widened to `pub(crate)` only where the compiler
+-//! required it.
++//! Pane I/O: demo terminals, visible-pane geometry,
++//! attach mouse forwarding, output read polling,
++//! colour parsing and resize drag.
++//!
++//! Principle: Honesty (primary), Layout (secondary).
++//! Class: identity.
++//! Boundary: pane output/attach forwarding and demo terminals; demo data is labelled demo and never upgrades a live claim.
++//! Stock upstream: degrades honestly — polling read path where attach is unavailable.
+ 
+ use crate::{config, hc, App};
+ use crate::{Color, FocusPane, Geometry, float_rect, KeyModifiers, LayoutState, ModDock, MouseEventKind, ResizeDrag, ResizeKind, attach, clamp_dock_size, clamp_sidebar_width, merged_top_row, pane_geometry_strips, pane_inner_merged, shell_prompt, stack_layout, strip_rows_len, zoomed_geometry_strips};
+diff --git a/crates/herdr-rtui/src/picker.rs b/crates/herdr-rtui/src/picker.rs
+index 8ba9400..655c955 100644
+--- a/crates/herdr-rtui/src/picker.rs
++++ b/crates/herdr-rtui/src/picker.rs
+@@ -1,7 +1,10 @@
+-//! Mod picker (split, refs #653): picker rows,
+-//! filtering, drawing and switching the active mod.
+-//! Moved verbatim from `main.rs`; visibility widened
+-//! to `pub(crate)` only where the compiler required it.
++//! Mod picker: picker rows, filtering, drawing and
++//! switching the active mod.
++//!
++//! Principle: UI (primary), Mods fit the layout (secondary), Fish shell style (secondary).
++//! Class: identity.
++//! Boundary: list-first mod picker with short labels and preview before commit; Esc cancels.
++//! Stock upstream: works — rtui picker over installed mods.
+ 
+ use crate::config;
+ use crate::{Block, Borders, Clear, Frame, HerdrData, Line, ModWatcher, Modifier, Paragraph, Span, Style, color};
+diff --git a/crates/herdr-rtui/src/run_tui.rs b/crates/herdr-rtui/src/run_tui.rs
+index 680432f..17b2839 100644
+--- a/crates/herdr-rtui/src/run_tui.rs
++++ b/crates/herdr-rtui/src/run_tui.rs
+@@ -1,9 +1,10 @@
+-//! TUI event loop (split, refs #653): terminal
+-//! restore guard, no-hc notice/demo confirm and the
+-//! whole `run_tui` loop, moved verbatim from
+-//! `main.rs`. Splitting handlers inside `run_tui` is
+-//! a later, non-verbatim refactor. Visibility widened
+-//! to `pub(crate)` only where the compiler required it.
++//! TUI event loop: terminal restore guard, no-hc
++//! notice/demo confirm and the whole `run_tui` loop.
++//!
++//! Principle: none — orchestration only.
++//! Class: glue.
++//! Boundary: event loop routes to owning modules; new domain behaviour belongs in the owning module, not here.
++//! Stock upstream: works — no upstream shape of its own.
+ 
+ use crate::{config, hc, App};
+ use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SelectionWrap, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, exit_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, merged_cluster_x, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, sidebar_click, sidebar_inner_height, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_at_snap, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
+diff --git a/crates/herdr-rtui/src/sharing.rs b/crates/herdr-rtui/src/sharing.rs
+index 8d6ce88..cf52240 100644
+--- a/crates/herdr-rtui/src/sharing.rs
++++ b/crates/herdr-rtui/src/sharing.rs
+@@ -9,6 +9,11 @@
+ //! and local invites (`hc-share-local://id?socket=…&token=…`)
+ //! over the share's unix socket. Pointer presence is
+ //! presence only: nothing here ever sends program input.
++//!
++//! Principle: Agent communication.
++//! Class: generic-adoptable.
++//! Boundary: scoped single-pane share: token mandatory, expiry first-class, observe/pointer only, never program input; private semantics stay out.
++//! Stock upstream: unavailable honestly on stock hc, with the migrate/restart next action.
+ 
+ use serde_json::{json, Value};
+ use std::io::{BufRead, BufReader, Read, Write};
+diff --git a/crates/herdr-rtui/src/sidebar.rs b/crates/herdr-rtui/src/sidebar.rs
+index 13d1285..f6228a4 100644
+--- a/crates/herdr-rtui/src/sidebar.rs
++++ b/crates/herdr-rtui/src/sidebar.rs
+@@ -1,10 +1,11 @@
+-//! Sidebar domain (split slice 6, refs #653): row
+-//! list, windowing, click hit-testing, and the row
+-//! line builders (machine/group/space/pane) with
+-//! their colours. Moved verbatim from `main.rs`;
+-//! visibility widened to `pub(crate)` only where the
+-//! compiler required it. The sidebar draw itself is
+-//! inline in the main draw and moves with `draw/`.
++//! Sidebar domain: row list, windowing, click
++//! hit-testing, and the row line builders
++//! (machine/group/space/pane) with their colours.
++//!
++//! Principle: UI (primary), Layout (secondary).
++//! Class: identity.
++//! Boundary: sidebar is inventory — where things live; stable order, state at a glance, folded rows keep count and worst status.
++//! Stock upstream: works — rtui space model over upstream terminals.
+ 
+ use crate::{config, hc, App};
+ use crate::{Borders, Color, FocusPane, Geometry, GroupInfo, Line, MachineInfo, Modifier, SpaceId, SpaceInfo, SpaceRename, Span, StatusKind, Style, agent_identity_style, color, count_suffix, display_width, ellipsize, enter_space_stack, fit_label, outer_borders, palette_is_light, pane_icon_span, pulse_style, reach_glyph, sidebar_title_rows, sidebar_word_allowed, status_kind, status_style, status_word, terminal_git, terminal_space_id};
+diff --git a/crates/herdr-rtui/src/space.rs b/crates/herdr-rtui/src/space.rs
+index 3350722..57db2ed 100644
+--- a/crates/herdr-rtui/src/space.rs
++++ b/crates/herdr-rtui/src/space.rs
+@@ -1,10 +1,12 @@
+-//! Space / machine domain (split slice 5, refs #653):
+-//! space identity (machine + dir), labels, spawn
+-//! placeholders, rename commit, machine/space nodes,
+-//! and the space-stack view. Moved verbatim from
+-//! `main.rs`; visibility widened to `pub(crate)` only
+-//! where the compiler required it. Sidebar rows/draw
+-//! are the next slice.
++//! Space / machine domain: space identity
++//! (machine + dir), labels, spawn placeholders,
++//! rename commit, machine/space nodes, and the
++//! space-stack view.
++//!
++//! Principle: Layout.
++//! Class: identity.
++//! Boundary: space is derived (machine + repo/exact dir), not a container; identity labels written to hc are additive rtui.* extensions.
++//! Stock upstream: works — exact-dir fallback when repo identity is unknown.
+ 
+ use crate::{config, git_space, hc, App};
+ use crate::{MachineState, ask_is_agent, is_main_anchor, machine_state, pin_label, terminal_row_text};
+diff --git a/crates/herdr-rtui/src/status.rs b/crates/herdr-rtui/src/status.rs
+index 1e61f3a..e88e943 100644
+--- a/crates/herdr-rtui/src/status.rs
++++ b/crates/herdr-rtui/src/status.rs
+@@ -1,10 +1,11 @@
+-//! Status domain (split slice 7, refs #653): status
+-//! kinds/symbols/styles, motion phase, agent colours,
+-//! label fitting, and the needs-you strip lines.
+-//! Moved verbatim from `main.rs`; visibility widened
+-//! to `pub(crate)` only where the compiler required
+-//! it. Codemode/badge/pinned chrome stays in main
+-//! for a later slice.
++//! Status domain: status kinds/symbols/styles,
++//! motion phase, agent colours, label fitting, and
++//! the needs-you strip lines.
++//!
++//! Principle: UI (primary), Agent communication (secondary).
++//! Class: identity.
++//! Boundary: state at a glance from real status/events; unknown, dead and busy are honest states, never guessed from the screen.
++//! Stock upstream: works — unknown status stays unknown.
+ 
+ use crate::{config, hc, App};
+ use crate::{Duration, Geometry, MachineState, Modifier, Span, Style, ask_agent_label, ask_is_agent, blocked_indices, chord_label, color, display_width, ellipsize, space_hue_index, terminal_git};
+diff --git a/crates/herdr-rtui/src/tests.rs b/crates/herdr-rtui/src/tests.rs
+index 7ecc7fe..5bddbc9 100644
+--- a/crates/herdr-rtui/src/tests.rs
++++ b/crates/herdr-rtui/src/tests.rs
+@@ -1,3 +1,12 @@
++//! Unit tests for the crate modules.
++//!
++//! Principle: Honesty.
++//! Class: glue.
++//! Boundary: evidence only — demo fixtures are labelled
++//! demo and never upgrade a live claim; live behaviour
++//! needs a real hc run.
++//! Stock upstream: works — no upstream shape of its own.
++
+     #[test]
+     fn program_recovery_keys_and_sidebar_name_first() {
+         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+diff --git a/crates/herdr-rtui/src/xwindow.rs b/crates/herdr-rtui/src/xwindow.rs
+index 8d57899..5f85fc1 100644
+--- a/crates/herdr-rtui/src/xwindow.rs
++++ b/crates/herdr-rtui/src/xwindow.rs
+@@ -9,6 +9,11 @@
+ //! Wire format (APC, rect in terminal cells, 0-based):
+ //! `ESC _ XW;v=1;op=query|start|rect|stop;xid=N;col=N;row=N;cols=N;rows=N;hidden=0|1 ESC \`
+ //! Rio answers a query with `ESC _ XW;v=1;op=ack;ok=1 ESC \`.
++//!
++//! Principle: Mods fit the layout (primary), Honesty (secondary).
++//! Class: just-us.
++//! Boundary: gesture-bound sole emitter of the private capture protocol spelling; pane programs can never emit it.
++//! Stock upstream: unavailable honestly without the Rio fork capture support.
+ 
+ /// Cell rectangle handed to Rio.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+diff --git a/crates/herdr-shell-headless/src/main.rs b/crates/herdr-shell-headless/src/main.rs
+index 36c3724..9a4dd68 100644
+--- a/crates/herdr-shell-headless/src/main.rs
++++ b/crates/herdr-shell-headless/src/main.rs
+@@ -6,7 +6,11 @@
+ //! click dispatch re-renders through cx.notify(). Engine/
+ //! materialize/typings/component registry remain GPUI-coupled
+ //! upstream and cfg'd out; unknown APIs error, never no-op.
+-//! Not yet hr's ratatui-shell runtime integration.
++//! Not yet hr's ratatui-shell runtime integration.//!
++//! Principle: Honesty.
++//! Class: give-upstream.
++//! Boundary: proof binary for the vendored headless seam only; not the hr runtime integration.
++//! Stock upstream: degrades honestly — unknown APIs error, never no-op.
+ 
+ fn main() {
+     herdr_shell::set_capabilities(herdr_shell::Capabilities::new());
+diff --git a/crates/ratatui-shell/src/lib.rs b/crates/ratatui-shell/src/lib.rs
+index f9fe552..dc1647b 100644
+--- a/crates/ratatui-shell/src/lib.rs
++++ b/crates/ratatui-shell/src/lib.rs
+@@ -24,7 +24,11 @@
+ //! files, or use the older builder globals + `herdr` global; a
+ //! plain JSON tree also works and is the fallback for
+ //! `--no-default-features` builds. Buttons record click hitboxes
+-//! during render (see `render::Hitbox`).
++//! during render (see `render::Hitbox`).//!
++//! Principle: Mods fit the layout (primary), Honesty (secondary).
++//! Class: generic-adoptable.
++//! Boundary: upstream gpui-shell vocabulary and mod API shapes are mirrored; rtui extensions such as canvas are marked as extensions.
++//! Stock upstream: degrades honestly — pixel values map to cells and unsupported APIs reject instead of faking success.
+ 
+ pub mod adapter;
+ pub mod changelog;
+@@ -1557,7 +1561,7 @@ pub fn validate_open_url(url: &str) -> Result<(), String> {
+     Ok(())
+ }
+ 
+-/// Host[:port] or [IPv6][:port]: dotted labels of
++/// Host\[:port\] or \[IPv6\]\[:port\]: dotted labels of
+ /// alphanumerics/hyphens (or `localhost`), numeric port.
+ fn validate_open_host(authority: &str) -> Result<(), String> {
+     let err = || "openUrl: URL has no valid host".to_string();
+diff --git a/scripts/check-module-principles.py b/scripts/check-module-principles.py
+new file mode 100644
+index 0000000..aa189e5
+--- /dev/null
++++ b/scripts/check-module-principles.py
+@@ -0,0 +1,117 @@
++#!/usr/bin/env python3
++"""Module principle header gate (refs #672).
++
++Every module in crates/herdr-rtui/src carries a docstring
++header naming its Principle, Class, Boundary and
++stock-upstream behaviour, so principles are maintained in
++code and the rustdoc book cannot drift from it. This gate
++fails on a missing header, an unknown principle/class, a
++principle name that no longer exists as a heading in
++docs/principles.md, or stale split-history header text.
++
++Usage:
++    python3 scripts/check-module-principles.py
++    python3 scripts/check-module-principles.py --print-map
++"""
++
++import pathlib
++import re
++import sys
++
++ROOT = pathlib.Path(__file__).resolve().parent.parent
++SRC = ROOT / "crates" / "herdr-rtui" / "src"
++PRINCIPLES_MD = ROOT / "docs" / "principles.md"
++
++# Principle vocabulary -> heading prefix in docs/principles.md.
++# When principles move fully into docstring chapters, this
++# map retargets there; until then the md headings are the
++# check that a renamed principle breaks module headers.
++PRINCIPLES = {
++    "Layout": "## Layout",
++    "Input": "## Input",
++    "Agent communication": "## Agent communication",
++    "UI": "## UI",
++    "Fish shell style": "## Fish shell style",
++    "Don't limit the user": "## Don't limit the user",
++    "Mods fit the layout": "## Mods fit the layout",
++    "Honesty": "## Honesty",
++    "none": None,
++}
++CLASSES = {"identity", "generic-adoptable", "just-us",
++           "give-upstream", "glue"}
++FIELDS = ("Principle", "Class", "Boundary", "Stock upstream")
++STALE = re.compile(
++    r"moved verbatim|visibility widened|split slice|"
++    r"\(split, refs|append in the next commit|"
++    r"append in following slices|stays in main for a later slice")
++
++
++def header_block(text):
++    lines = []
++    for line in text.splitlines():
++        if line.startswith("//!"):
++            lines.append(line[3:].strip())
++        elif lines:
++            break
++        elif line.strip():
++            break
++    return lines
++
++
++def field_value(lines, field):
++    prefix = field + ":"
++    for line in lines:
++        if line.startswith(prefix):
++            return line[len(prefix):].strip().rstrip(".")
++    return None
++
++
++def main():
++    print_map = "--print-map" in sys.argv[1:]
++    headings = PRINCIPLES_MD.read_text() if PRINCIPLES_MD.exists() else ""
++    errors = []
++    rows = []
++    extra = [ROOT / "crates" / "convert-mod" / "src" / "main.rs",
++             ROOT / "crates" / "herdr-shell-headless" / "src" / "main.rs",
++             ROOT / "crates" / "ratatui-shell" / "src" / "lib.rs"]
++    for path in sorted(SRC.glob("*.rs")) + extra:
++        lines = header_block(path.read_text())
++        joined = "\n".join(lines)
++        values = {}
++        for field in FIELDS:
++            values[field] = field_value(lines, field)
++            if not values[field]:
++                errors.append(f"{path.relative_to(ROOT)}: missing '{field}:' header")
++        if STALE.search(joined):
++            errors.append(f"{path.relative_to(ROOT)}: stale split-history header text")
++        principle = values.get("Principle") or ""
++        named = [name for name in PRINCIPLES if name in principle]
++        if principle and not named:
++            errors.append(
++                f"{path.relative_to(ROOT)}: unknown principle in {principle!r}")
++        for name in named:
++            heading = PRINCIPLES[name]
++            if heading and heading not in headings:
++                errors.append(
++                    f"{path.relative_to(ROOT)}: principle {name!r} has no "
++                    f"{heading!r} heading in docs/principles.md")
++        cls = values.get("Class") or ""
++        if cls and cls not in CLASSES:
++            errors.append(f"{path.relative_to(ROOT)}: unknown class {cls!r}")
++        rows.append((str(path.relative_to(ROOT)), principle, cls))
++    if print_map:
++        print("| Module | Principle | Class |")
++        print("| --- | --- | --- |")
++        for name, principle, cls in rows:
++            print(f"| `{name}` | {principle} | {cls} |")
++    if errors:
++        for error in errors:
++            print(f"FAIL module-principles: {error}")
++        return 1
++    print(f"PASS module-principles ({len(rows)} modules, "
++          "principle/class vocabulary + principles.md headings)")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/scripts/verify-real.sh b/scripts/verify-real.sh
+index 59f8ac9..16f43ec 100644
+--- a/scripts/verify-real.sh
++++ b/scripts/verify-real.sh
+@@ -23,6 +23,9 @@
+ #   7. idle-cpu     scripts/test-idle-cpu-pty.py: idle TUI
+ #                   must not redraw/re-derive per frame
+ #                   (refs #564, human-found 53% CPU)
++#   8. principles   module docstring headers name a known
++#                   Principle/Class (refs #672) and the
++#                   rustdoc book builds warning-free
+ #
+ # Any gate failing exits nonzero. Nothing here needs a live
+ # hc, a TTY, or the network — live-hc proof is separate
+@@ -108,6 +111,13 @@ gate "idle-cpu (scripts/test-idle-cpu-pty.py)" $?
+ python3 scripts/self-review.py
+ gate "self-review (scripts/self-review.py)" $?
+ 
++# --- 8. module principles + rustdoc book (refs #672) -----
++python3 scripts/check-module-principles.py
++gate "module-principles (scripts/check-module-principles.py)" $?
++RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps \
++    --document-private-items >/dev/null
++gate "rustdoc (cargo doc --document-private-items, -D warnings)" $?
++
+ # --- 3. no-quickjs (separate target dir: must not overwrite
+ #        the QuickJS binary the gates above just verified) ---
+ CARGO_TARGET_DIR=target/verify-real-noquickjs \
