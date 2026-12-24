@@ -332,7 +332,7 @@ and `mods/`; verify with `SHA256SUMS.txt`):
 | Linux x86_64 (musl, static) | `herdr-rtui-<tag>-x86_64-unknown-linux-musl.tar.gz` |
 | macOS Apple Silicon | `herdr-rtui-<tag>-aarch64-apple-darwin.tar.gz` |
 | macOS Intel | `herdr-rtui-<tag>-x86_64-apple-darwin.tar.gz` |
-| Windows x86_64 | `herdr-rtui-<tag>-x86_64-pc-windows-msvc.zip` |
+| Windows x86_64 | `herdr-rtui-<tag>-x86_64-pc-windows-msvc.zip` or `herdr-rtui-<tag>-x86_64-pc-windows-msvc.tar.gz` (same contents — pick either) |
 | Android arm64 (Termux) | `herdr-rtui-<tag>-aarch64-linux-android.tar.gz` |
 
 Dev build (Linux x86_64 musl only, rebuilt on every merge to
