@@ -39986,10 +39986,10 @@ mod tests {
             "main pane full width from row 1, merged header (#487): {}",
             text.lines().nth(1).unwrap()
         );
-        // No sidebar and no pane header: the selected
-        // pane name/id are not stamped anywhere; main tab
-        // and demo content still identify the frame.
-        assert!(text.lines().next().unwrap().contains("lc \u{25cb} demo"), "{text}");
+        // No sidebar and no pane header: main identity
+        // left of the fixed icons + demo content still
+        // identify the frame (refs #627).
+        assert!(text.lines().next().unwrap().contains("t1\u{b7}local\u{b7}claude \u{25a4} | - \u{2197} \u{d7} \u{25cb} demo"), "{text}");
         assert!(text.contains("hello from t1"), "{text}");
     }
 
