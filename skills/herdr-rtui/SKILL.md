@@ -134,12 +134,15 @@ Diagnostics (guide: Diagnostics)
 
 Headless protocol (guide: Headless protocol)
 
-- `--headless` protocol v1 for frontends (#617/#620/#626):
+- `--headless` protocol v1 for frontends (#617/#620/#626/#673):
   0600 Unix socket JSON-lines `hello`/`snapshot` +
   `focus`/`space` (per-frontend), `ask` (master-agent
   resolution, `[ask · <frontend> · <space> · human]`),
   `send` (text/file/selection payloads), `handover`
-  (one writer, disconnect releases), `open-terminal`
+  (one writer, disconnect releases), `open-terminal`,
+  universal mods: snapshot `mods[]` badge/state/commands
+  (badge `"!"` broken/missing only, live `setBadge` not
+  claimed) + `mod` open (new hc pane, rtui `--mod`)
   commands + `snapshot.invalidated`/`notify`/
   `handover.changed` events; unknown verb errors, never
   demo data; VS Code extension in `vscode/` (internal
@@ -154,12 +157,12 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, canvas/`svg()`/inline image regions |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, stack on by default, space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable (#630/#640) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, stack on by default, space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab (#630/#640/#641) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` (this text) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 (#617/#620/#626): 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes, agent reach when hc reports it, per-frontend focus/space, one-writer `handover`) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + events; unknown verb errors, never demo data, Windows/remote UNVERIFIED |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 (#617/#620/#626/#673): 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes/mods, agent reach when hc reports it, per-frontend focus/space, one-writer `handover`) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal`/`mod` commands + events; unknown verb errors, never demo data, Windows/remote UNVERIFIED |
 
 ## Core facts
 
