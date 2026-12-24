@@ -12,7 +12,7 @@ const path = require('path');
 
 const {
   HeadlessClient, defaultSocketPath, statusIconName, buildTree, blockedCount,
-  sortPanesForPick, buildSelectionPayload,
+  sortPanesForPick, buildSelectionPayload, buildModRows, modDescription,
 } = require('../extension.js');
 
 function snapshotFixture(panes) {
@@ -60,7 +60,7 @@ async function fakeServer(handler) {
         if (msg.type === 'hello') {
           reply({
             id: msg.id, type: 'hello', version: 1, read_only: false, future_field: 1,
-            capabilities: ['snapshot', 'events', 'notify', 'focus', 'ask', 'send', 'handover', 'space', 'open-terminal'],
+            capabilities: ['snapshot', 'events', 'notify', 'focus', 'ask', 'send', 'handover', 'space', 'open-terminal', 'mods'],
           });
         } else if (msg.type === 'snapshot') {
           reply(Object.assign({ id: msg.id }, snapshotFixture([PANE])));
@@ -79,6 +79,9 @@ async function fakeServer(handler) {
               ? { pane: msg.pane, owner: 'vscode', since: 1700000000 }
               : null,
           });
+        } else if (msg.type === 'mod') {
+          if (msg.mod === 'nope') reply({ id: msg.id, type: 'error', error: 'mod: unknown mod nope' });
+          else reply({ id: msg.id, type: 'ok', verb: 'mod', action: 'open', mod: msg.mod, pane: null });
         } else if (msg.type === 'open-terminal') {
           reply({ id: msg.id, type: 'ok', verb: 'open-terminal', pane: 't9', note: 'opened in space' });
         } else {
@@ -342,7 +345,7 @@ test('hello advertises the command capabilities', async () => {
     const hello = server.received.find((m) => m.type === 'hello');
     assert.deepStrictEqual(hello.capabilities, [
       'snapshot', 'events', 'notify',
-      'focus', 'ask', 'send', 'handover', 'space', 'open-terminal',
+      'focus', 'ask', 'send', 'handover', 'space', 'open-terminal', 'mods',
     ]);
     assert.strictEqual(client.focusedPane, 't1');
     assert.strictEqual(client.space, 'local/dir:/tmp/proj');
@@ -547,4 +550,41 @@ test('buildSelectionPayload shape', () => {
       text: 'let x = 1;',
       range: { start: 3, end: 5 },
     });
+});
+
+test('buildModRows pinned first, modDescription badge/state/error', () => {
+  const rows = buildModRows({ mods: [
+    { name: 'zeta', label: 'Zeta', state: ['installed'], badge: null, commands: ['open'] },
+    { name: 'clock', label: 'Clock', state: ['bundled', 'pinned'], badge: null, commands: ['open'] },
+    { name: 'broken', label: 'Broken', state: ['installed'], badge: '!', error: 'mod.json: bad', commands: [] },
+  ] });
+  assert.deepStrictEqual(rows.map((m) => m.name), ['clock', 'broken', 'zeta']);
+  assert.strictEqual(modDescription(rows[0]), 'bundled · pinned');
+  assert.strictEqual(modDescription(rows[1]), '! · installed · mod.json: bad');
+  assert.deepStrictEqual(buildModRows(null), []);
+  assert.deepStrictEqual(buildModRows({}), []);
+});
+
+test('openMod sends exact mod verb shape, refreshes, errors verbatim', async () => {
+  const server = await fakeServer();
+  const client = new HeadlessClient({ socketPath: server.socketPath, reconnect: false });
+  try {
+    client.connect();
+    await waitFor(() => client.state === 'connected' && client.snapshot);
+    const mark = server.received.length;
+    const reply = await client.openMod('example-badge');
+    assert.strictEqual(reply.verb, 'mod');
+    assert.strictEqual(reply.mod, 'example-badge');
+    const sent = server.received.slice(mark).map((m) => {
+      const copy = Object.assign({}, m); delete copy.id; return copy;
+    });
+    assert.deepStrictEqual(sent, [
+      { type: 'mod', action: 'open', mod: 'example-badge' },
+      { type: 'snapshot' },
+    ]);
+    await assert.rejects(client.openMod('nope'), /unknown mod nope/);
+  } finally {
+    client.dispose();
+    await server.close();
+  }
 });
