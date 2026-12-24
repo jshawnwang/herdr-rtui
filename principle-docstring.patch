@@ -1,3 +1,46 @@
+diff --git a/.github/workflows/pages.yml b/.github/workflows/pages.yml
+index 0f61abc..0046ffe 100644
+--- a/.github/workflows/pages.yml
++++ b/.github/workflows/pages.yml
+@@ -9,6 +9,9 @@ on:
+     paths:
+       - "docs/**"
+       - "assets/**"
++      - "crates/**"
++      - "scripts/build-principles.py"
++      - "scripts/check-module-principles.py"
+       - ".github/workflows/pages.yml"
+   workflow_dispatch:
+   # Redeploy after each dev build so the unkernel try page
+@@ -41,6 +44,28 @@ jobs:
+         with:
+           persist-credentials: false
+ 
++      - name: Install stable Rust
++        uses: dtolnay/rust-toolchain@stable
++
++      - name: Cache cargo
++        uses: Swatinem/rust-cache@v2
++        with:
++          key: pages-rustdoc
++
++      # Rustdoc book (refs #672): principle docstring headers
++      # generated into _site/rustdoc, warning-free gate, built
++      # from this exact commit. Internal architecture, not a
++      # public API (banner in the crate front page).
++      - name: Build rustdoc book
++        run: |
++          python3 scripts/check-module-principles.py
++          RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --document-private-items
++          mkdir -p _site/rustdoc
++          cp -r target/doc/. _site/rustdoc/
++          echo "built from ${GITHUB_SHA}" > _site/rustdoc/built-from.txt
++          printf '%s\n' '<!DOCTYPE html><meta charset="utf-8"><title>herdr-rtui rustdoc</title><meta http-equiv="refresh" content="0; url=herdr_rtui/index.html"><a href="herdr_rtui/index.html">herdr-rtui rustdoc</a>' > _site/rustdoc/index.html
++          ls _site/rustdoc/herdr_rtui/index.html _site/rustdoc/built-from.txt
++
+       - name: Assemble site
+         run: |
+           mkdir -p _site/assets/gallery
 diff --git a/.github/workflows/test.yml b/.github/workflows/test.yml
 index c4a924b..fd67c3c 100644
 --- a/.github/workflows/test.yml
@@ -18,7 +61,7 @@ index c4a924b..fd67c3c 100644
          run: cargo build --locked --workspace --target "$TARGET"
  
 diff --git a/CHANGELOG.md b/CHANGELOG.md
-index 46cee63..b8f0220 100644
+index 46cee63..82a192e 100644
 --- a/CHANGELOG.md
 +++ b/CHANGELOG.md
 @@ -2,6 +2,9 @@
@@ -26,7 +69,7 @@ index 46cee63..b8f0220 100644
  ## Unreleased
  
 +### Changed
-+- Internal only, no behaviour change: every `crates/herdr-rtui/src` module now carries a docstring header naming its Principle, Class, Boundary and stock-upstream behaviour, `main.rs` is the rustdoc book front page grouping modules by principle, and `scripts/check-module-principles.py` plus a warning-free `cargo doc --document-private-items` gate (verify-real + CI) keep code and doc consistent (refs #672 slice 1). Publishing the book on Pages and removing the principles md files are later slices; `docs/project-goal.md` stays.
++- Internal only, no behaviour change: every `crates/herdr-rtui/src` module now carries a docstring header naming its Principle, Class, Boundary and stock-upstream behaviour, `main.rs` is the rustdoc book front page grouping modules by principle, and `scripts/check-module-principles.py` plus a warning-free `cargo doc --document-private-items` gate (verify-real + CI) keep code and doc consistent (refs #672 slice 1). the book publishes on GitHub Pages under `rustdoc/` with homepage EN/繁中 and principles-page links (built-from commit recorded); removing the principles md files is a later slice; `docs/project-goal.md` stays.
 +
  ### Added
  - Floatable pane (refs #667): `prefix+f` floats the focused split pane as a bordered window over the tiled area (siblings fill its slot, focus/typing preserved, one per tab, drag title to move, corner to resize, click to focus, rect remembered in settings `float_pane_rect`); toggling again lands it in its exact split slot/ratio (tree untouched while floating, like stack/zoom). Single pane, stack/zoom, and a second float in one tab refuse honestly with the route named. `float_toggle` in keys.json remaps/disables it. Docs EN/繁中 parity + guide + `--skill`. UNVERIFIED: Android touch, macOS/Windows geometry, stacked/multiple floats (follow-up).
@@ -805,6 +848,61 @@ index f9fe552..dc1647b 100644
  /// alphanumerics/hyphens (or `localhost`), numeric port.
  fn validate_open_host(authority: &str) -> Result<(), String> {
      let err = || "openUrl: URL has no valid host".to_string();
+diff --git a/docs/index.html b/docs/index.html
+index 26fe61d..d7dc692 100644
+--- a/docs/index.html
++++ b/docs/index.html
+@@ -81,6 +81,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
+   <span class="brand"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</span>
+   <span class="spacer"></span>
+   <a class="lang" href="principles.html">principles</a>
++  <a class="lang" href="rustdoc/">rustdoc</a>
+   <span><strong>EN</strong> | <a class="lang" href="index.zh-TW.html">繁體中文</a></span>
+   <button id="theme-btn" type="button" data-light="☀ light" data-dark="☾ dark">◐ theme</button>
+   <button id="help-btn" type="button">? help</button>
+@@ -216,7 +217,7 @@ export default v_flex(
+     <p><strong>The dogfood dream: same agent, same pane.</strong> Long term, this is for working together — a human and Muse in the same agent, the same pane, as daily dogfood. Muse works in an hc terminal you watch live, from desktop rtui, the Android app, or the web unkernel page — one session, reached through that Tailscale machine route. You jump in anytime and type in the same pane; when the agent is blocked, you approve from your phone (needs-you inbox, Android notifications). Working / waiting / done comes from hc events, honest status, never screen-guessed. And every friction we hit becomes a herdr bug, filed and fixed — building herdr-rtui inside herdr-rtui. Pieces today: Android app merged, rtui front door/layout in PR, hc fork dev releases live, hc-tailscale in-core on the fork in progress (upstream discussion, no upstream PR yet), unkernel built-in Tailscale client spike started, mod JS/Android bindings design filed. Not shipped end-to-end — that's the looking-forward part. Come watch it happen.</p>
+ 
+     <p><strong>Sharing one pane (refs #472).</strong> Like sharing a screen, but scoped, expiring, revocable — enforced server-side in our hc fork, never by hiding UI. <code>≡</code> → share pane: view or pointer mode (coloured cursor, ping, highlight — presence only, never typing), 15m/1h/8h expiry (default 1h, expired is dead forever), local or LAN route with per-share TLS and a fingerprint-pinned QR + full invite link text (wrapped, never truncated) shown once, copy with <code>c</code> or click. Guests join by pasting the invite and see only that pane, letterboxed, with a countdown banner; revoke cuts them at once. Multiple shares stay isolated. UNVERIFIED: real second device/LAN, Android guest.</p>
+-    <footer>herdr-rtui · Apache-2.0 · frontend of <a href="https://herdr.dev/">herdr-core</a> (Apache-2.0) · built with Ratatui + QuickJS · border inspiration from <a href="https://zellij.dev/">Zellij</a> · also inspired by <a href="https://github.com/treeleaves30760/pairmux">pairmux</a>, by a colleague and good friend · reviews by 麻糬 (my wife's Muse) · idea &amp; self-review loop with thanks to <a href="https://gemini.google.com/">Gemini</a> · <a href="https://github.com/jshawnwang/herdr-rtui/issues">report an issue</a> · <a href="https://github.com/jshawnwang/herdr-rtui">⭐ star us on GitHub</a> · <a href="architecture.html">architecture proposal</a></footer>
++    <footer>herdr-rtui · Apache-2.0 · frontend of <a href="https://herdr.dev/">herdr-core</a> (Apache-2.0) · built with Ratatui + QuickJS · border inspiration from <a href="https://zellij.dev/">Zellij</a> · also inspired by <a href="https://github.com/treeleaves30760/pairmux">pairmux</a>, by a colleague and good friend · reviews by 麻糬 (my wife's Muse) · idea &amp; self-review loop with thanks to <a href="https://gemini.google.com/">Gemini</a> · <a href="https://github.com/jshawnwang/herdr-rtui/issues">report an issue</a> · <a href="https://github.com/jshawnwang/herdr-rtui">⭐ star us on GitHub</a> · <a href="architecture.html">architecture proposal</a> · <a href="rustdoc/">rustdoc</a></footer>
+   </section>
+   </main>
+   <aside class="dock" id="dock">
+diff --git a/docs/index.zh-TW.html b/docs/index.zh-TW.html
+index df47f2b..894cb8e 100644
+--- a/docs/index.zh-TW.html
++++ b/docs/index.zh-TW.html
+@@ -81,6 +81,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
+   <span class="brand"><img src="assets/logo-icon.png" alt="herdr-rtui 標誌" width="22" height="22">herdr-rtui</span>
+   <span class="spacer"></span>
+   <a class="lang" href="principles.zh-TW.html">設計原則</a>
++  <a class="lang" href="rustdoc/">Rust 文件（英文）</a>
+   <span><a class="lang" href="index.html">EN</a> | <strong>繁體中文</strong></span>
+   <button id="theme-btn" type="button" data-light="☀ 淺色" data-dark="☾ 深色">◐ 主題</button>
+   <button id="help-btn" type="button">? 說明</button>
+@@ -216,7 +217,7 @@ export default v_flex(
+     <p><strong>Dogfood 夢想：同一個 agent、同一個 pane。</strong>長遠來看，這是為了一起工作 — 人和 Muse 在同一個 agent、同一個 pane 裡，日常 dogfood。Muse 在 hc 終端機裡工作，你即時看著 — 從桌面 rtui、Android app、或網頁 unkernel — 同一個 session，透過那條 Tailscale machine route 連到。你隨時跳進來、在同一個 pane 打字；agent 卡住時，你從手機核准（needs-you 收件匣、Android 通知）。Working / waiting / done 來自 hc 事件，誠實狀態，絕不靠猜畫面。我們遇到的每個摩擦都變成一個 herdr bug，立案、修好 — 在 herdr-rtui 裡面打造 herdr-rtui。今天的拼圖：Android app 已合併、rtui front door/layout 在 PR 中、hc fork dev release 已上線、fork 上的 hc-tailscale in-core 進行中（上游討論中，尚無上游 PR）、unkernel 內建 Tailscale client spike 已開始、mod JS/Android bindings 設計已立案。還沒端到端出貨 — 這正是「展望」的部分。來一起看著它發生。</p>
+ 
+     <p><strong>分享一個 pane（refs #472）。</strong>像分享螢幕，但有範圍、會到期、可撤銷 — 由我們的 hc fork 在伺服器端強制，不是只藏 UI。<code>≡</code> → share pane：view 或 pointer mode（彩色 cursor、ping、highlight — 只有 presence，永遠不能打字）、15m/1h/8h 到期（預設 1h，到期永遠失效）、local 或 LAN route（per-share TLS、fingerprint 釘住的 QR + 完整 invite link 文字（換行不截斷）只顯示一次，<code>c</code> 或點擊複製）。Guest 貼上 invite 加入，只看得到那個 pane（letterbox + countdown banner）；revoke 立即切斷。多個 share 彼此隔離。UNVERIFIED：真實第二台裝置/LAN、Android guest。</p>
+-    <footer>herdr-rtui · Apache-2.0 · <a href="https://herdr.dev/">herdr-core</a> 的前端（Apache-2.0）· 以 Ratatui + QuickJS 建置 · 邊框靈感來自 <a href="https://zellij.dev/">Zellij</a> · 靈感亦來自同事兼好友的 <a href="https://github.com/treeleaves30760/pairmux">pairmux</a> · 麻糬（太太的 Muse）檢查 · 想法與 self-review 迴圈，謝謝 <a href="https://gemini.google.com/">Gemini</a> · <a href="https://github.com/jshawnwang/herdr-rtui/issues">回報問題</a> · <a href="https://github.com/jshawnwang/herdr-rtui">⭐ 在 GitHub 給我們一顆星</a> · <a href="architecture.zh-TW.html">架構提案</a></footer>
++    <footer>herdr-rtui · Apache-2.0 · <a href="https://herdr.dev/">herdr-core</a> 的前端（Apache-2.0）· 以 Ratatui + QuickJS 建置 · 邊框靈感來自 <a href="https://zellij.dev/">Zellij</a> · 靈感亦來自同事兼好友的 <a href="https://github.com/treeleaves30760/pairmux">pairmux</a> · 麻糬（太太的 Muse）檢查 · 想法與 self-review 迴圈，謝謝 <a href="https://gemini.google.com/">Gemini</a> · <a href="https://github.com/jshawnwang/herdr-rtui/issues">回報問題</a> · <a href="https://github.com/jshawnwang/herdr-rtui">⭐ 在 GitHub 給我們一顆星</a> · <a href="architecture.zh-TW.html">架構提案</a> · <a href="rustdoc/">Rust 文件（英文）</a></footer>
+   </section>
+   </main>
+   <aside class="dock" id="dock">
+diff --git a/scripts/build-principles.py b/scripts/build-principles.py
+index b1b85a9..6d4d11c 100644
+--- a/scripts/build-principles.py
++++ b/scripts/build-principles.py
+@@ -239,7 +239,7 @@ TEMPLATE = """<!DOCTYPE html>
+ </style>
+ </head>
+ <body>
+-<header class="topbar"><a class="brand" href="{home}"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</a><span class="spacer"></span><a class="nav" href="{arch}">{arch_label}</a><a class="nav" href="{other}">{other_label}</a><button id="theme-btn" type="button">☀ light</button></header>
++<header class="topbar"><a class="brand" href="{home}"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</a><span class="spacer"></span><a class="nav" href="{arch}">{arch_label}</a><a class="nav" href="rustdoc/">rustdoc</a><a class="nav" href="{other}">{other_label}</a><button id="theme-btn" type="button">☀ light</button></header>
+ <main>
+ {body}
+ </main>
 diff --git a/scripts/check-module-principles.py b/scripts/check-module-principles.py
 new file mode 100644
 index 0000000..aa189e5
