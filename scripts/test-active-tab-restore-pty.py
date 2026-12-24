@@ -8,7 +8,7 @@ Exit 0 = all pass. Isolated HOME/session; real hc + sh.
 Seeds 3 panes + 1 outside pane, builds a 3-pane tree in
 main (prefix+c x2, stack off), flags it as `bronco`
 (prefix+Shift+p), selects the outside pane in the sidebar
-(shown alone, active tab folded `1b·3p`), then:
+(shown alone while bronco stays the active tab), then:
   1. click the active bronco tab -> layout restored;
   2. select the outside pane again, Alt+1 -> restored;
   3. Alt+1 again inside the tree -> honest no-op.
@@ -169,9 +169,9 @@ joined = "".join(frames)
 restored = "tab 1 bronco\u00b73p \u2014 layout restored"
 check("flagged 3-pane tab built (bronco·3p)",
       "bronco\u00b73p" in joined, joined[-900:])
-check("outside selection folds active tab (1b·3p) before restore",
-      "1b\u00b73p" in joined
-      and joined.find("1b\u00b73p") < joined.find(restored),
+check("outside selection (t4 zpane alone) before restore",
+      (m := re.search(r"t4\s+\u25a4", joined)) is not None
+      and m.start() < joined.find(restored),
       joined[-900:])
 check("click active tab + Alt+1 both restore layout",
       joined.count(restored) >= 2,
