@@ -1,8 +1,10 @@
-//! Tab bar / top-row identity (split slice 3, refs #653):
-//! tab labels, regions, merged top row, right-end marker
-//! and the tab-bar draw. Moved verbatim from `main.rs`;
-//! visibility widened to `pub(crate)` only where the
-//! compiler required it.
+//! Tab bar / top-row identity: tab labels, regions,
+//! merged top row, right-end marker and the tab-bar draw.
+//!
+//! Principle: UI (primary), Layout (secondary).
+//! Class: identity.
+//! Boundary: tab identity and merged top row; every cell earns its place, no duplicated titles.
+//! Stock upstream: works — rtui tab model, upstream shapes unchanged.
 
 use crate::{
     config, hc, App, FocusPane, Geometry, StatusKind,

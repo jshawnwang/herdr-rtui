@@ -9,6 +9,11 @@
 //! and local invites (`hc-share-local://id?socket=…&token=…`)
 //! over the share's unix socket. Pointer presence is
 //! presence only: nothing here ever sends program input.
+//!
+//! Principle: Agent communication.
+//! Class: generic-adoptable.
+//! Boundary: scoped single-pane share: token mandatory, expiry first-class, observe/pointer only, never program input; private semantics stay out.
+//! Stock upstream: unavailable honestly on stock hc, with the migrate/restart next action.
 
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};

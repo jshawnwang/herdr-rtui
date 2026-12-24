@@ -1,10 +1,11 @@
-//! Status domain (split slice 7, refs #653): status
-//! kinds/symbols/styles, motion phase, agent colours,
-//! label fitting, and the needs-you strip lines.
-//! Moved verbatim from `main.rs`; visibility widened
-//! to `pub(crate)` only where the compiler required
-//! it. Codemode/badge/pinned chrome stays in main
-//! for a later slice.
+//! Status domain: status kinds/symbols/styles,
+//! motion phase, agent colours, label fitting, and
+//! the needs-you strip lines.
+//!
+//! Principle: UI (primary), Agent communication (secondary).
+//! Class: identity.
+//! Boundary: state at a glance from real status/events; unknown, dead and busy are honest states, never guessed from the screen.
+//! Stock upstream: works — unknown status stays unknown.
 
 use crate::{config, hc, App};
 use crate::{Duration, Geometry, MachineState, Modifier, Span, Style, ask_agent_label, ask_is_agent, blocked_indices, chord_label, color, display_width, ellipsize, space_hue_index, terminal_git};

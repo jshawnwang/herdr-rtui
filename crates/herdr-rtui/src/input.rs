@@ -1,9 +1,12 @@
-//! Input (split, refs #653): hotkey/program key
-//! dispatch, alt-direction, input row, text width,
-//! prefix labels, mod input cycling, refusal hints,
-//! event-refresh timing and key-dispatch resolution.
-//! Moved verbatim from `main.rs`; visibility widened
-//! to `pub(crate)` only where the compiler required it.
+//! Input: hotkey/program key dispatch, alt-direction,
+//! input row, text width, prefix labels, mod input
+//! cycling, refusal hints, event-refresh timing and
+//! key-dispatch resolution.
+//!
+//! Principle: Input.
+//! Class: identity.
+//! Boundary: mode is a kind of focus; plain typing is never stolen in TYPE and COMMAND keys never leak to the pane; prefix/help come from real config.
+//! Stock upstream: works — configurable prefix, only prefix+q quits.
 
 use crate::{config, hc, App};
 use crate::{Frame, KeyCode, KeyModifiers, Line, Modifier, Paragraph, Span, SplitDir, Style, blocked_indices, color, cycle_stack, exit_space_stack, stack_active, stack_indices};
@@ -844,7 +847,7 @@ pub(crate) fn prefix_label(prefix: &config::Chord) -> String {
 }
 
 /// Short prefix for space-expensive status/hover hints
-/// (refs #398): plain Ctrl+<char> reads `^B` (so help is
+/// (refs #398): plain Ctrl+`<char>` reads `^B` (so help is
 /// `^B?`, 3 cells saved vs `Ctrl+B ?`); any other chord
 /// keeps the full `prefix_label` so it stays honest.
 /// Guide/menu/help-overlay notation stays `Ctrl+B`.

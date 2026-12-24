@@ -23,6 +23,11 @@
 //!
 //! Rendering (placeholder cells vs classic placement) is the
 //! caller's half; this module emits renderer-neutral intents.
+//!
+//! Principle: Mods fit the layout (primary), UI (secondary).
+//! Class: generic-adoptable.
+//! Boundary: viewer-side kitty graphics with caps; hc untouched and forged sequences from pane programs are stripped.
+//! Stock upstream: degrades honestly — braille/text fallback when the terminal does not answer kitty.
 
 use std::collections::HashMap;
 

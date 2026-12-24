@@ -24,7 +24,11 @@
 //! files, or use the older builder globals + `herdr` global; a
 //! plain JSON tree also works and is the fallback for
 //! `--no-default-features` builds. Buttons record click hitboxes
-//! during render (see `render::Hitbox`).
+//! during render (see `render::Hitbox`).//!
+//! Principle: Mods fit the layout (primary), Honesty (secondary).
+//! Class: generic-adoptable.
+//! Boundary: upstream gpui-shell vocabulary and mod API shapes are mirrored; rtui extensions such as canvas are marked as extensions.
+//! Stock upstream: degrades honestly — pixel values map to cells and unsupported APIs reject instead of faking success.
 
 pub mod adapter;
 pub mod changelog;
@@ -1557,7 +1561,7 @@ pub fn validate_open_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Host[:port] or [IPv6][:port]: dotted labels of
+/// Host\[:port\] or \[IPv6\]\[:port\]: dotted labels of
 /// alphanumerics/hyphens (or `localhost`), numeric port.
 fn validate_open_host(authority: &str) -> Result<(), String> {
     let err = || "openUrl: URL has no valid host".to_string();

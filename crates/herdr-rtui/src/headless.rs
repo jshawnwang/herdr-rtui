@@ -23,6 +23,11 @@
 //! Headless never auto-launches hc. Remote access is not
 //! this socket exposed: same-machine only. Windows has no
 //! transport yet (named pipe later, UNVERIFIED).
+//!
+//! Principle: Honesty (primary), Input (secondary), Agent communication (secondary).
+//! Class: generic-adoptable.
+//! Boundary: owner-only same-machine socket serving real hc snapshots, never demo; unknown verbs error, handover is one-writer, remote access is not this socket exposed.
+//! Stock upstream: degrades honestly — no hc means live:false with empty state, never auto-launch; Windows transport UNVERIFIED.
 
 use crate::hc;
 use serde_json::{json, Value};

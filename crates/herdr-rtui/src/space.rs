@@ -1,10 +1,12 @@
-//! Space / machine domain (split slice 5, refs #653):
-//! space identity (machine + dir), labels, spawn
-//! placeholders, rename commit, machine/space nodes,
-//! and the space-stack view. Moved verbatim from
-//! `main.rs`; visibility widened to `pub(crate)` only
-//! where the compiler required it. Sidebar rows/draw
-//! are the next slice.
+//! Space / machine domain: space identity
+//! (machine + dir), labels, spawn placeholders,
+//! rename commit, machine/space nodes, and the
+//! space-stack view.
+//!
+//! Principle: Layout.
+//! Class: identity.
+//! Boundary: space is derived (machine + repo/exact dir), not a container; identity labels written to hc are additive rtui.* extensions.
+//! Stock upstream: works — exact-dir fallback when repo identity is unknown.
 
 use crate::{config, git_space, hc, App};
 use crate::{MachineState, ask_is_agent, is_main_anchor, machine_state, pin_label, terminal_row_text};

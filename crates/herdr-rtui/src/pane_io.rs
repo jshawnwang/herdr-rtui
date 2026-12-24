@@ -1,9 +1,11 @@
-//! Pane I/O (split, refs #653): demo terminals,
-//! visible-pane geometry, attach mouse forwarding,
-//! output read polling, colour parsing and resize
-//! drag. Moved verbatim from `main.rs`; visibility
-//! widened to `pub(crate)` only where the compiler
-//! required it.
+//! Pane I/O: demo terminals, visible-pane geometry,
+//! attach mouse forwarding, output read polling,
+//! colour parsing and resize drag.
+//!
+//! Principle: Honesty (primary), Layout (secondary).
+//! Class: identity.
+//! Boundary: pane output/attach forwarding and demo terminals; demo data is labelled demo and never upgrades a live claim.
+//! Stock upstream: degrades honestly — polling read path where attach is unavailable.
 
 use crate::{config, hc, App};
 use crate::{Color, FocusPane, Geometry, float_rect, KeyModifiers, LayoutState, ModDock, MouseEventKind, ResizeDrag, ResizeKind, attach, clamp_dock_size, clamp_sidebar_width, merged_top_row, pane_geometry_strips, pane_inner_merged, shell_prompt, stack_layout, strip_rows_len, zoomed_geometry_strips};

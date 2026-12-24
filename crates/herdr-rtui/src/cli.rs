@@ -1,9 +1,12 @@
-//! CLI surface (split, refs #653): version/skill
-//! constants, usage, argument parsing, headless mod
-//! commands, check/debug/report entries and the
-//! plain-text snapshot entry. Moved verbatim from
-//! `main.rs`; visibility widened to `pub(crate)` only
-//! where the compiler required it.
+//! CLI surface: version/skill constants, usage,
+//! argument parsing, headless mod commands,
+//! check/debug/report entries and the plain-text
+//! snapshot entry.
+//!
+//! Principle: Honesty.
+//! Class: generic-adoptable.
+//! Boundary: headless entries (--check/--snapshot/--install-mod/report); demo is labelled demo and install review precedes execution.
+//! Stock upstream: works — no live claim is made from demo data.
 
 use crate::{config, hc, App};
 use std::io::Write;
@@ -409,14 +412,14 @@ pub(crate) struct Args {
     pub(crate) snapshot: bool,
     /// --headless: protocol server (refs #617, #626).
     pub(crate) headless: bool,
-    /// --headless-socket <path>: headless socket override.
+    /// --headless-socket `<path>`: headless socket override.
     pub(crate) headless_socket: Option<PathBuf>,
     pub(crate) report_issue: bool,
-    /// --join <invite>: start in guest view (refs #472).
+    /// --join `<invite>`: start in guest view (refs #472).
     pub(crate) join_invite: Option<String>,
     pub(crate) install_mod: Option<PathBuf>,
     pub(crate) list_mods: bool,
-    /// --run-mod <path> -- <args>: headless QuickJS CLI entry
+    /// --run-mod `<path>` -- `<args>`: headless QuickJS CLI entry
     /// (refs #537), no TTY/hc/demo.
     pub(crate) run_mod: Option<PathBuf>,
     pub(crate) run_args: Vec<String>,

@@ -20,12 +20,18 @@
 //! gpui imports to `ratatui-shell`.
 //!
 //! Usage:
-//!   convert-mod <input.js> [-o <output.js>] [--report <file>]
-//!               [--json]
+//!
+//! ```text
+//! convert-mod <input.js> [-o <output.js>] [--report <file>] [--json]
+//! ```
 //! Without `-o`, converted source goes to stdout and the report
 //! to stderr. With `-o`, the report goes to stdout (or
 //! `--report`). Exit code: 0 = nothing unsupported,
-//! 2 = unsupported findings present, 1 = usage / IO error.
+//! 2 = unsupported findings present, 1 = usage / IO error.//!
+//! Principle: Honesty.
+//! Class: generic-adoptable.
+//! Boundary: converter reports supported/converted/approximated/not-supported with line numbers; nothing is silently dropped.
+//! Stock upstream: works — audits herdr-app mods against the rtui surface.
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;

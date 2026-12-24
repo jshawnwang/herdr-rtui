@@ -1,8 +1,10 @@
-//! Host bridge (split, refs #653): mouse selection,
-//! copy/notify effects and the mod host-request
-//! dispatcher (hc/worktree/llm). Moved verbatim from
-//! `main.rs`; visibility widened to `pub(crate)` only
-//! where the compiler required it.
+//! Host bridge: mouse selection, copy/notify effects
+//! and the mod host-request dispatcher (hc/worktree/llm).
+//!
+//! Principle: Mods fit the layout (primary), Honesty (secondary).
+//! Class: generic-adoptable.
+//! Boundary: mod host bridge with upstream trust shape; effects are gesture-bound and exec is bounded, no invented capability grants.
+//! Stock upstream: works — upstream-shaped host API; unsupported calls reject honestly.
 
 use crate::{config, hc};
 use crate::{Args, CM_HANDOVER, Modifier, Stdout, Terminal, graphics, report_issue_url, report_markdown};

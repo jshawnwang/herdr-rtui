@@ -1,10 +1,12 @@
-//! Draw surfaces (split slice 8, refs #653): chrome
-//! stamping, hover tooltip, sharing dialog, guest,
-//! name picker, trust prompt and menu panels first;
-//! status-line/help/which-key/debug and the main
-//! `draw()` append in following slices. Moved
-//! verbatim from `main.rs`; visibility widened to
-//! `pub(crate)` only where the compiler required it.
+//! Draw surfaces: chrome stamping, hover tooltip,
+//! sharing dialog, guest, name picker, trust prompt,
+//! menu panels, status-line/help/which-key/debug and
+//! the main `draw()`.
+//!
+//! Principle: UI (primary), Agent communication (secondary).
+//! Class: identity.
+//! Boundary: rendering surfaces only — space is expensive, one place one job; domain state is owned by its module, not by draw.
+//! Stock upstream: works — character-cell rendering, honest cell approximations.
 
 use crate::{config, hc, App, Frame};
 use crate::draw_config_panel;

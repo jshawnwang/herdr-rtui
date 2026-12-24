@@ -1,7 +1,10 @@
-//! Mod picker (split, refs #653): picker rows,
-//! filtering, drawing and switching the active mod.
-//! Moved verbatim from `main.rs`; visibility widened
-//! to `pub(crate)` only where the compiler required it.
+//! Mod picker: picker rows, filtering, drawing and
+//! switching the active mod.
+//!
+//! Principle: UI (primary), Mods fit the layout (secondary), Fish shell style (secondary).
+//! Class: identity.
+//! Boundary: list-first mod picker with short labels and preview before commit; Esc cancels.
+//! Stock upstream: works — rtui picker over installed mods.
 
 use crate::config;
 use crate::{Block, Borders, Clear, Frame, HerdrData, Line, ModWatcher, Modifier, Paragraph, Span, Style, color};
