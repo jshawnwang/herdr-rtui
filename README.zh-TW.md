@@ -173,7 +173,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 
 | 功能 | upstream（herdr-app / hc） | rtui（我們的） |
 |---|---|---|
-| 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口（`"icons": "ascii"`、`"motion": false`） |
+| 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式 + settings mod（herdr-app GUI 未驗證）；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口，`/config` Settings\|Keys hub：scalar key 可即時編輯並儲存，Keys 有效綁定表唯讀（#636） |
 | JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
 | 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁（#497/#553/#556/#630） |
@@ -1024,7 +1024,21 @@ herdrdev/herdr-app master 驗證：`src/settings.rs`、
   （`--config <file>` 再疊一個 settings 檔在最上；
   `--app-home`、`--theme`、`--session`、`--socket`、
   `--no-config` 也存在）。缺失／格式錯誤的檔案會被報告，
-  該層 fallback——永遠不當機。`--check` 印出完整報告：
+  該層 fallback——永遠不當機。COMMAND 裡 `/config` 開
+  Settings|Keys hub（refs #636）：Tab 切頁、打字篩選、
+  Left/Right/Enter 即時改安全 scalar（theme/appearance/
+  icons/motion/which_key/stack_default/space_fold/click_bar/
+  border_style/padding/sidebar_width/show_sidebar/
+  show_tab_bar/show_status_bar/debug_overlay/project_mods）
+  並存回 settings.json（保留未知 key）；`start_mode` 標示
+  restart，複雜 key（colors/pinned_mods/dir_mods/
+  space_colors/hotkeys/knownAgents）唯讀 `edit settings.json`，
+  CLI 覆寫列會說 CLI wins，`--no-config` 與無效
+  settings.json 唯讀且永不覆寫。`/config <key> <value>`
+  直接設定（無效／未知不存並提示），`/config <key>` 開在
+  該列。Keys 頁是唯讀有效綁定表（Prefix core／user scopes／
+  mod／Locked，來源 + shadowed/disabled 誠實顯示；編輯
+  keys.json，可編輯 keys 是後續 slice）。`--check` 印出完整報告：
   已套用 keys、已辨識但無格等價物的 herdr-app keys
   （fonts、sounds、zoom、...）、被忽略的未知 keys、
   被接受／忽略的 keybindings、以及發現的 mods。
