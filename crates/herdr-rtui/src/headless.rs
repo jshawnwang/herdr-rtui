@@ -6,8 +6,13 @@
 //! pushed `snapshot.invalidated` / `notify` events, plus
 //! commands — per-frontend `focus` / `space`, `ask` (to a
 //! pane or the space's master agent), `send` (text / file /
-//! selection payloads), one-writer `handover`, and
-//! `open-terminal`. An unknown verb is an error, never
+//! selection payloads), one-writer `handover`,
+//! `open-terminal`, and universal mods (refs #673 slice A):
+//! snapshot `mods[]` (badge/state/commands from the backend
+//! config catalog) + `mod` open. Runtime `setBadge` state
+//! lives in a TUI process, so headless badge is declared /
+//! warning state only — never invented; sharing the live
+//! badge is slice B backend-host work. An unknown verb is an error, never
 //! silently ignored. The TUI is not a protocol client; it
 //! keeps its direct hc path. Focus/space are per-connection
 //! frontend state, never shared between frontends; handover
@@ -57,6 +62,161 @@ pub struct HeadlessOpts {
     /// Settings "core" value, for hc binary discovery on
     /// `open-terminal` spawns.
     pub core: Option<String>,
+    /// Universal mod catalog (refs #673 slice A), built
+    /// from config at startup: bundled/installed mods plus
+    /// pinned/dir-triggered state. Static for the server's
+    /// life; a config change needs a headless restart.
+    pub mods: Vec<ModEntry>,
+}
+
+/// One universal mod on the wire (refs #673 slice A).
+/// `badge` is real declared/warning state only: `"!"`
+/// when the manifest is broken, the entry file is
+/// missing, or a pinned/dir mod is not installed; else
+/// null. A running mod's live `setBadge` text lives in
+/// its TUI process and headless cannot see it yet
+/// (slice B), so it is never guessed here. `state`
+/// names config truth: source (`bundled`/`installed`),
+/// `pinned`, `pinned-active` (remembered dock state),
+/// `dir-triggered`. Whether a mod is running in some
+/// TUI is unknown to headless and is not claimed.
+/// `commands` is `["open"]` when the mod can really be
+/// opened, else empty with `error` naming why.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModEntry {
+    pub name: String,
+    pub label: String,
+    pub icon: Option<String>,
+    pub ascii: Option<String>,
+    pub source: String,
+    pub badge: Option<String>,
+    pub state: Vec<String>,
+    pub commands: Vec<String>,
+    pub error: Option<String>,
+}
+
+impl ModEntry {
+    pub fn to_value(&self) -> Value {
+        json!({
+            "name": self.name,
+            "label": self.label,
+            "icon": self.icon,
+            "ascii": self.ascii,
+            "source": self.source,
+            "badge": self.badge,
+            "state": self.state,
+            "commands": self.commands,
+            "error": self.error,
+        })
+    }
+}
+
+/// Build the universal mod catalog from loaded config
+/// (refs #673 slice A): every bundled/installed mod,
+/// annotated with pinned / pinned-active / dir-triggered
+/// state, plus pinned or dir mods that are not installed
+/// where config can see (badge `"!"`, no commands, error
+/// named — the same honesty as the TUI buttons).
+pub fn mod_catalog(cfg: &crate::config::Config) -> Vec<ModEntry> {
+    let pinned_active = cfg
+        .pinned_state
+        .as_ref()
+        .and_then(|s| s.active.as_deref());
+    let mut out: Vec<ModEntry> = Vec::new();
+    for m in &cfg.mods {
+        if out.iter().any(|e| e.name == m.name) {
+            continue;
+        }
+        let mut state = vec![m.source.label().to_string()];
+        if cfg.pinned_mods.iter().any(|p| p.name == m.name)
+            || cfg.pinned_overflow.iter().any(|n| n == &m.name)
+        {
+            state.push("pinned".into());
+        }
+        if pinned_active == Some(m.name.as_str()) {
+            state.push("pinned-active".into());
+        }
+        if cfg.dir_mods.iter().any(|d| d.name == m.name) {
+            state.push("dir-triggered".into());
+        }
+        let error = match (&m.manifest_error, &m.main) {
+            (Some(e), _) => Some(e.clone()),
+            (None, None) => {
+                Some("no mod.js/main.js entry file".into())
+            }
+            (None, Some(_)) => None,
+        };
+        out.push(ModEntry {
+            label: m
+                .label
+                .clone()
+                .or_else(|| m.title.clone())
+                .unwrap_or_else(|| m.name.clone()),
+            name: m.name.clone(),
+            icon: m.icon.clone(),
+            ascii: m.ascii.clone(),
+            source: m.source.label().into(),
+            badge: error.as_ref().map(|_| "!".to_string()),
+            state,
+            commands: if error.is_none() {
+                vec!["open".into()]
+            } else {
+                Vec::new()
+            },
+            error,
+        });
+    }
+    for p in &cfg.pinned_mods {
+        if out.iter().any(|e| e.name == p.name) {
+            continue;
+        }
+        let missing = p.path.as_ref().is_none_or(|path| !path.exists());
+        let mut state = vec!["pinned".to_string()];
+        if pinned_active == Some(p.name.as_str()) {
+            state.push("pinned-active".into());
+        }
+        out.push(ModEntry {
+            label: p.display_label().to_string(),
+            name: p.name.clone(),
+            icon: p.icon.clone(),
+            ascii: p.ascii.clone(),
+            source: "pinned".into(),
+            badge: missing.then(|| "!".to_string()),
+            state,
+            commands: if missing {
+                Vec::new()
+            } else {
+                vec!["open".into()]
+            },
+            error: missing.then(|| {
+                "pinned mod not installed where headless can see".into()
+            }),
+        });
+    }
+    for d in &cfg.dir_mods {
+        if out.iter().any(|e| e.name == d.name) {
+            continue;
+        }
+        let missing = d.missing();
+        out.push(ModEntry {
+            label: d.display_label().to_string(),
+            name: d.name.clone(),
+            icon: d.icon.clone(),
+            ascii: d.ascii.clone(),
+            source: "dir".into(),
+            badge: missing.then(|| "!".to_string()),
+            state: vec!["dir-triggered".into()],
+            commands: if missing {
+                Vec::new()
+            } else {
+                vec!["open".into()]
+            },
+            error: missing.then(|| {
+                "dir mod not installed where headless can see".into()
+            }),
+        });
+    }
+    out
 }
 
 /// Per-connection frontend state (refs #626): who this
@@ -187,7 +347,10 @@ pub fn snapshot_value(
     snap: &hc::Snapshot,
     reaches: &HashMap<String, ReachInfo>,
     handover: Option<&Handover>,
+    mods: &[ModEntry],
 ) -> Value {
+    let mods_value: Vec<Value> =
+        mods.iter().map(ModEntry::to_value).collect();
     let handover_value = handover
         .map(Handover::to_value)
         .unwrap_or(Value::Null);
@@ -201,6 +364,8 @@ pub fn snapshot_value(
             "machines": [],
             "spaces": [],
             "panes": [],
+            // Mods are config truth, known even with no hc.
+            "mods": mods_value,
             "handover": handover_value,
         });
     }
@@ -291,6 +456,7 @@ pub fn snapshot_value(
         "machines": machines,
         "spaces": spaces,
         "panes": panes,
+        "mods": mods_value,
         // Current one-writer owner, or honest null when
         // nobody holds handover.
         "handover": handover_value,
@@ -563,6 +729,8 @@ pub fn handle_request(
     handover: &Mutex<Option<Handover>>,
     deliver: &dyn Fn(&str, &str) -> Result<(), String>,
     spawn: &dyn Fn(Option<&str>) -> Result<Option<String>, String>,
+    mods: &[ModEntry],
+    open_mod: &dyn Fn(&str) -> Result<Option<String>, String>,
 ) -> (Value, Vec<Value>, Vec<Value>) {
     let v: Value = match serde_json::from_str(line) {
         Ok(v) => v,
@@ -582,7 +750,7 @@ pub fn handle_request(
         verb,
         Some(
             "focus" | "space" | "ask" | "send" | "handover"
-                | "open-terminal"
+                | "open-terminal" | "mod"
         )
     ) && !snapshot_live(snapshot)
     {
@@ -633,7 +801,7 @@ pub fn handle_request(
                     "capabilities": [
                         "snapshot", "events", "notify", "focus",
                         "ask", "send", "handover", "space",
-                        "open-terminal",
+                        "open-terminal", "mods",
                     ],
                     "read_only": false,
                     "frontend": frontend.name,
@@ -1284,6 +1452,93 @@ pub fn handle_request(
                 ),
             }
         }
+        Some("mod") => {
+            // Universal mod command (refs #673 slice A):
+            // {"type":"mod","action":"open","mod":"<name>"}.
+            // Action may be omitted (= open, the only
+            // command slice A declares). Unknown mod or
+            // command is an explicit error, never a no-op.
+            if let Some(action) = v.get("action") {
+                if action.as_str() != Some("open") {
+                    return (
+                        error_reply(
+                            &id,
+                            format!(
+                                "mod: unknown command {action}                                  (only open)"
+                            ),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                }
+            }
+            let name = match v.get("mod").and_then(Value::as_str) {
+                Some(n) if !n.trim().is_empty() => n.to_string(),
+                _ => {
+                    return (
+                        error_reply(
+                            &id,
+                            "mod: mod required (string name)".into(),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            let entry = match mods.iter().find(|m| m.name == name) {
+                Some(e) => e,
+                None => {
+                    return (
+                        error_reply(
+                            &id,
+                            format!("mod: unknown mod {name}"),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            if !entry.commands.iter().any(|c| c == "open") {
+                return (
+                    error_reply(
+                        &id,
+                        format!(
+                            "mod: {name} cannot open: {}",
+                            entry
+                                .error
+                                .as_deref()
+                                .unwrap_or("no open command")
+                        ),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                );
+            }
+            match open_mod(&name) {
+                Ok(pane) => (
+                    json!({
+                        "id": id, "type": "ok", "verb": "mod",
+                        "action": "open", "mod": name,
+                        "label": entry.label, "pane": pane,
+                        "note": if pane.is_none() {
+                            json!("opened in a new pane; pane                                    address not reported by hc,                                    watch snapshot.invalidated")
+                        } else {
+                            Value::Null
+                        },
+                    }),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+                Err(e) => (
+                    error_reply(
+                        &id,
+                        format!("mod: open {name} failed: {e}"),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            }
+        }
         Some(other) => (
             error_reply(&id, format!("unknown verb: {other}")),
             Vec::new(),
@@ -1462,6 +1717,7 @@ mod unix {
                 &snap,
                 &guard.reaches,
                 handover.lock().unwrap().as_ref(),
+                &opts.mods,
             );
             let serialized = value.to_string();
             let changed = serialized != guard.serialized;
@@ -1647,6 +1903,39 @@ mod unix {
                 )
                 .map(|()| None)
             };
+            // Open a universal mod (refs #673): a new hc
+            // pane running this same binary with `--mod`,
+            // so the mod runs once in a real rtui backend
+            // and every frontend sees the pane. Session /
+            // socket ride along so it joins this hc.
+            let open_mod = |name: &str| {
+                let exe = std::env::current_exe().map_err(|e| {
+                    format!("current_exe: {e}")
+                })?;
+                let mut argv = vec![exe.display().to_string()];
+                if let Some(session) = &opts.session {
+                    argv.push("--session".into());
+                    argv.push(session.clone());
+                }
+                if let Some(socket) = &opts.hc_socket {
+                    argv.push("--socket".into());
+                    argv.push(socket.display().to_string());
+                }
+                argv.push("--mod".into());
+                argv.push(name.to_string());
+                hc::spawn_terminal_cmd(
+                    opts.hc_path.as_deref(),
+                    opts.core.as_deref(),
+                    opts.hc_socket.as_deref(),
+                    opts.session.as_deref(),
+                    &format!("mod-{name}-{id}"),
+                    None,
+                    None,
+                    &argv,
+                    &[],
+                )
+                .map(|()| None)
+            };
             let (reply, self_events, broadcast_events) = handle_request(
                 line.trim(),
                 &snapshot,
@@ -1655,6 +1944,8 @@ mod unix {
                 &handover,
                 &deliver,
                 &spawn,
+                &opts.mods,
+                &open_mod,
             );
             // Reply first, then this client's own events,
             // then broadcasts to everyone (handover owner
@@ -1714,6 +2005,7 @@ mod unix {
                 },
                 &HashMap::new(),
                 None,
+                &opts.mods,
             ),
             serialized: String::new(),
             statuses: HashMap::new(),
@@ -1918,10 +2210,15 @@ mod tests {
             Ok(())
         };
         let spawn = |_cwd: Option<&str>| Ok(None);
+        let open_mod = |_name: &str| Ok(None);
         handle_request(
             line, snapshot, frontend, conn_id, handover, &deliver,
-            &spawn,
+            &spawn, &test_mods(), &open_mod,
         )
+    }
+
+    fn open_mod_stub(_name: &str) -> Result<Option<String>, String> {
+        Ok(None)
     }
 
     fn no_handover() -> Mutex<Option<Handover>> {
@@ -1946,7 +2243,7 @@ mod tests {
             out["capabilities"],
             json!(["snapshot", "events", "notify", "focus",
                    "ask", "send", "handover", "space",
-                   "open-terminal"])
+                   "open-terminal", "mods"])
         );
         assert_eq!(fe.name, "vscode");
         assert!(self_ev.is_empty() && bcast.is_empty());
@@ -1980,7 +2277,7 @@ mod tests {
             "t1".to_string(),
             ReachInfo { actor: Some("t2".into()), write: false },
         );
-        let snap = snapshot_value(&fixture(), &reaches, None);
+        let snap = snapshot_value(&fixture(), &reaches, None, &test_mods());
         assert_eq!(snap["live"], true);
         assert_eq!(snap["handover"], Value::Null);
         assert_eq!(snap["machines"][0]["id"], "local");
@@ -2010,7 +2307,7 @@ mod tests {
             since: 123,
         };
         // snapshot_value carries it in both branches.
-        let live = snapshot_value(&fixture(), &HashMap::new(), Some(&held));
+        let live = snapshot_value(&fixture(), &HashMap::new(), Some(&held), &[]);
         assert_eq!(
             live["handover"],
             json!({"pane": "t2", "owner": "vscode", "since": 123})
@@ -2018,7 +2315,7 @@ mod tests {
         let mut dead = fixture();
         dead.live = false;
         let not_live =
-            snapshot_value(&dead, &HashMap::new(), Some(&held));
+            snapshot_value(&dead, &HashMap::new(), Some(&held), &test_mods());
         assert_eq!(not_live["handover"]["owner"], "vscode");
         // Snapshot verb overlays current handover + this
         // frontend's own focus/space, id echoed.
@@ -2048,7 +2345,7 @@ mod tests {
         let mut snap = fixture();
         snap.live = false;
         snap.diagnostic = vec!["/tmp/x.sock — not found".into()];
-        let out = snapshot_value(&snap, &HashMap::new(), None);
+        let out = snapshot_value(&snap, &HashMap::new(), None, &[]);
         assert_eq!(out["live"], false);
         assert!(out["panes"].as_array().unwrap().is_empty());
         assert!(out["machines"].as_array().unwrap().is_empty());
@@ -2331,7 +2628,7 @@ mod tests {
         let spawn = |_: Option<&str>| Ok(None);
         let (out, _, _) = handle_request(
             r#"{"type":"ask","pane":"t2","text":"hi"}"#,
-            &snap, &mut fe, 1, &handover, &deliver, &spawn,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub,
         );
         assert_eq!(out["type"], "error");
         let msg = out["error"].as_str().unwrap();
@@ -2590,7 +2887,7 @@ mod tests {
         // Explicit cwd wins, validated as a real directory.
         let (out, _, _) = handle_request(
             r#"{"id":4,"type":"open-terminal","cwd":"/tmp"}"#,
-            &snap, &mut fe, 1, &handover, &deliver, &spawn,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub,
         );
         assert_eq!(out["type"], "ok");
         assert_eq!(out["verb"], "open-terminal");
@@ -2603,26 +2900,26 @@ mod tests {
         // Focused pane cwd beats space dir.
         let (out, _, _) = handle_request(
             r#"{"type":"open-terminal"}"#,
-            &snap, &mut fe, 1, &handover, &deliver, &spawn,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub,
         );
         assert_eq!(out["cwd"], "/home/u/other");
         // No focus: given space dir; else frontend space dir.
         fe.focus = None;
         let (out, _, _) = handle_request(
             r#"{"type":"open-terminal","space":"s2"}"#,
-            &snap, &mut fe, 1, &handover, &deliver, &spawn,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub,
         );
         assert_eq!(out["cwd"], "/home/u/other");
         let (out, _, _) = handle_request(
             r#"{"type":"open-terminal"}"#,
-            &snap, &mut fe, 1, &handover, &deliver, &spawn,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub,
         );
         assert_eq!(out["cwd"], "/home/u/proj");
         // Nothing known: cwd None (hc default).
         let mut bare = FrontendState::default();
         let (out, _, _) = handle_request(
             r#"{"type":"open-terminal"}"#,
-            &snap, &mut bare, 2, &handover, &deliver, &spawn,
+            &snap, &mut bare, 2, &handover, &deliver, &spawn, &[], &open_mod_stub,
         );
         assert_eq!(out["cwd"], Value::Null);
         assert_eq!(
@@ -2643,7 +2940,7 @@ mod tests {
             r#"{"type":"open-terminal","space":"nope"}"#,
         ] {
             let (out, _, _) = handle_request(
-                line, &snap, &mut fe, 1, &handover, &deliver, &spawn,
+                line, &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub,
             );
             assert_eq!(out["type"], "error", "{line}");
         }
@@ -2652,14 +2949,14 @@ mod tests {
         let spawn_addr = |_: Option<&str>| Ok(Some("t9".to_string()));
         let (out, _, _) = handle_request(
             r#"{"type":"open-terminal","cwd":"/tmp"}"#,
-            &snap, &mut fe, 1, &handover, &deliver, &spawn_addr,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn_addr, &[], &open_mod_stub,
         );
         assert_eq!(out["pane"], "t9");
         let spawn_err =
             |_: Option<&str>| Err("no hc binary found".to_string());
         let (out, _, _) = handle_request(
             r#"{"type":"open-terminal","cwd":"/tmp"}"#,
-            &snap, &mut fe, 1, &handover, &deliver, &spawn_err,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn_err, &[], &open_mod_stub,
         );
         assert_eq!(out["type"], "error");
         assert!(out["error"]
@@ -2667,6 +2964,152 @@ mod tests {
             .unwrap()
             .contains("no hc binary found"));
         let _ = &delivered;
+    }
+
+    /// Universal mod catalog fixture (refs #673): one
+    /// openable pinned mod, one broken installed mod.
+    fn test_mods() -> Vec<ModEntry> {
+        vec![
+            ModEntry {
+                name: "example-badge".into(),
+                label: "Badge".into(),
+                icon: Some("\u{25c6}".into()),
+                ascii: Some("bdg".into()),
+                source: "installed".into(),
+                badge: None,
+                state: vec!["installed".into(), "pinned".into()],
+                commands: vec!["open".into()],
+                error: None,
+            },
+            ModEntry {
+                name: "broken".into(),
+                label: "broken".into(),
+                icon: None,
+                ascii: None,
+                source: "installed".into(),
+                badge: Some("!".into()),
+                state: vec!["installed".into()],
+                commands: Vec::new(),
+                error: Some("mod.json: bad".into()),
+            },
+        ]
+    }
+
+    #[test]
+    fn mods_in_snapshot_and_mod_open_verb() {
+        // Snapshot carries mods[] with badge/state/commands.
+        let snap = snapshot_value(
+            &fixture(), &HashMap::new(), None, &test_mods());
+        assert_eq!(snap["mods"][0]["name"], "example-badge");
+        assert_eq!(snap["mods"][0]["badge"], Value::Null);
+        assert_eq!(
+            snap["mods"][0]["state"],
+            json!(["installed", "pinned"]));
+        assert_eq!(snap["mods"][0]["commands"], json!(["open"]));
+        assert_eq!(snap["mods"][1]["badge"], "!");
+        assert_eq!(snap["mods"][1]["commands"], json!([]));
+        // Open verb: real callback, ok reply names the mod.
+        let live = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut fe = FrontendState::default();
+        let (out, _, _) = req(
+            r#"{"id":1,"type":"mod","action":"open","mod":"example-badge"}"#,
+            &live, &mut fe, 1, &handover, &delivered);
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["verb"], "mod");
+        assert_eq!(out["mod"], "example-badge");
+        // Unknown mod / command / broken mod: explicit errors.
+        for (line, needle) in [
+            (r#"{"type":"mod","mod":"nope"}"#, "unknown mod nope"),
+            (r#"{"type":"mod","action":"close","mod":"example-badge"}"#,
+             "unknown command"),
+            (r#"{"type":"mod","mod":"broken"}"#, "cannot open"),
+            (r#"{"type":"mod"}"#, "mod required"),
+        ] {
+            let (out, _, _) = req(
+                line, &live, &mut fe, 1, &handover, &delivered);
+            assert_eq!(out["type"], "error", "{line}");
+            assert!(
+                out["error"].as_str().unwrap().contains(needle),
+                "{line} -> {out}");
+        }
+        // No live hc: mod open errors like other commands,
+        // but snapshot still lists mods (config truth).
+        let dead = json!({"type": "snapshot", "live": false,
+                          "mods": [], "panes": [], "spaces": []});
+        let (out, _, _) = req(
+            r#"{"type":"mod","mod":"example-badge"}"#,
+            &dead, &mut fe, 1, &handover, &delivered);
+        assert_eq!(out["type"], "error");
+        assert!(out["error"].as_str().unwrap()
+            .contains("hc not connected"));
+    }
+
+    #[test]
+    fn mod_catalog_from_config_state_and_badge() {
+        use crate::config::{
+            Config, DirMod, ModInfo, ModSourceKind, PinnedMod,
+            PinnedModState,
+        };
+        let mut cfg = Config::default();
+        cfg.mods = vec![
+            ModInfo {
+                name: "clock".into(),
+                source: ModSourceKind::Bundled,
+                main: Some("mods/clock/mod.js".into()),
+                title: Some("Clock".into()),
+                ..Default::default()
+            },
+            ModInfo {
+                name: "broken".into(),
+                source: ModSourceKind::Installed,
+                manifest_error: Some("mod.json: bad".into()),
+                ..Default::default()
+            },
+        ];
+        cfg.pinned_mods = vec![
+            PinnedMod {
+                name: "clock".into(),
+                mod_ref: "clock".into(),
+                path: Some("mods/clock/mod.js".into()),
+                icon: None, ascii: None, label: None, show: true,
+            },
+            PinnedMod {
+                name: "ghost".into(),
+                mod_ref: "ghost".into(),
+                path: None,
+                icon: None, ascii: None, label: None, show: true,
+            },
+        ];
+        cfg.pinned_state = Some(PinnedModState {
+            active: Some("clock".into()),
+            visible: true,
+        });
+        cfg.dir_mods = vec![DirMod {
+            dir: "/proj".into(),
+            dir_path: "/proj".into(),
+            name: "clock".into(),
+            mod_ref: "clock".into(),
+            path: Some("mods/clock/mod.js".into()),
+            icon: None, ascii: None, label: None,
+        }];
+        let catalog = mod_catalog(&cfg);
+        assert_eq!(catalog.len(), 3);
+        let clock = &catalog[0];
+        assert_eq!(clock.label, "Clock");
+        assert_eq!(clock.badge, None);
+        assert_eq!(
+            clock.state,
+            vec!["bundled", "pinned", "pinned-active",
+                 "dir-triggered"]);
+        assert_eq!(clock.commands, vec!["open"]);
+        assert_eq!(catalog[1].badge.as_deref(), Some("!"));
+        assert!(catalog[1].commands.is_empty());
+        let ghost = &catalog[2];
+        assert_eq!(ghost.badge.as_deref(), Some("!"));
+        assert!(ghost.error.as_deref().unwrap()
+            .contains("not installed"));
     }
 
     #[test]
@@ -2679,8 +3122,9 @@ mod tests {
             },
             &HashMap::new(),
             None,
+            &[],
         );
-        let after = snapshot_value(&fixture(), &HashMap::new(), None);
+        let after = snapshot_value(&fixture(), &HashMap::new(), None, &[]);
         let events = notify_events(&pane_statuses(&before), &after);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["event"], "notify");

@@ -1,4 +1,4 @@
-# herdr-rtui — VS Code extension（側邊欄 + commands）
+# herdr-rtui — VS Code extension（側邊欄 + commands + mods）
 
 [English](README.md)
 
@@ -35,6 +35,12 @@ herdr-rtui 的 VS Code 家族 frontend。它透過 owner-only Unix socket
 - **Open Terminal**：透過 hc 開一個真的 terminal（cwd = 第一個
   workspace folder，否則用 server 的 focused-pane/space
   fallback）。**Open TUI in Terminal** 仍是完整 TUI 的逃生口。
+- **Mods view**（universal mods，refs #673 slice A）：每個
+  backend mod 的 badge/state 來自 snapshot `mods[]`
+  （pinned 優先；`"!"` = 壞掉/缺失，live `setBadge` 尚未
+  宣稱）。點可開的 mod（或 `Open Mod` command）透過
+  protocol 在新的 hc pane 開它。這個 client 裡沒有 mod
+  邏輯。
 - **Status bar**：連線、pane 數量、blocked 數量、focused
   pane、handover owner。點擊重新整理。
 - 沒有預設 keybindings（永遠不偷打字）；commands 在 palette、
@@ -57,7 +63,7 @@ herdr-rtui 的 VS Code 家族 frontend。它透過 owner-only Unix socket
 2. 從打包好的 `.vsix` 安裝 extension：
 
    ```sh
-   code --install-extension herdr-rtui-0.1.0.vsix
+   code --install-extension herdr-rtui-0.2.0.vsix
    ```
 
    在瀏覽器版的 VS Code 家族編輯器（例如 Cloud Shell Editor）

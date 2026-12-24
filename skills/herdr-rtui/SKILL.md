@@ -134,12 +134,15 @@ Diagnostics (guide: Diagnostics)
 
 Headless protocol (guide: Headless protocol)
 
-- `--headless` protocol v1 for frontends (#617/#620/#626):
+- `--headless` protocol v1 for frontends (#617/#620/#626/#673):
   0600 Unix socket JSON-lines `hello`/`snapshot` +
   `focus`/`space` (per-frontend), `ask` (master-agent
   resolution, `[ask · <frontend> · <space> · human]`),
   `send` (text/file/selection payloads), `handover`
-  (one writer, disconnect releases), `open-terminal`
+  (one writer, disconnect releases), `open-terminal`,
+  universal mods: snapshot `mods[]` badge/state/commands
+  (badge `"!"` broken/missing only, live `setBadge` not
+  claimed) + `mod` open (new hc pane, rtui `--mod`)
   commands + `snapshot.invalidated`/`notify`/
   `handover.changed` events; unknown verb errors, never
   demo data; VS Code extension in `vscode/` (internal
@@ -159,7 +162,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` (this text) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 (#617/#620/#626): 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes, agent reach when hc reports it, per-frontend focus/space, one-writer `handover`) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + events; unknown verb errors, never demo data, Windows/remote UNVERIFIED |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 (#617/#620/#626/#673): 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes/mods, agent reach when hc reports it, per-frontend focus/space, one-writer `handover`) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal`/`mod` commands + events; unknown verb errors, never demo data, Windows/remote UNVERIFIED |
 
 ## Core facts
 
