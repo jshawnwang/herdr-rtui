@@ -176,7 +176,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口（`"icons": "ascii"`、`"motion": false`） |
 | JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
-| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁（#497/#553/#556/#630） |
+| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面（#497/#553/#556/#630/#639） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active（#301/#486/#571） |
 | 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573） |
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
@@ -1086,7 +1086,14 @@ hover 顯示全名）並切過去；main 仍可自由跟隨選取。
 取消旗標會移除該分頁、pane 繼續執行、回到 main。
 單一 pane 則跟以前一樣，把選取的 pane 釘成自己的分頁。
 旗標版面保存在 `layout_tabs`（`flagged: true`），重啟後
-還原；`Alt+<編號>` 回得去。選取其他 pane 時高亮會跟著移到該 pane
+還原；`Alt+<編號>` 回得去。點 active 分頁、或按它的
+`Alt+<編號>`，當選取在版面樹外時會還原版面（refs #639）：
+選取回到該分頁記住的樹內 pane（該 pane 不在時用第一個還活著的
+樹內 pane）、focus 落在 COMMAND、status 顯示
+`tab 2 name·3p — layout restored`；選取已在樹內時不動作，
+main 仍跟隨選取不變。儲存／載入旗標或一般版面分頁時，選取同樣
+保持在樹內（記住的 focus，否則第一個還活著的 leaf；已擱淺的
+persisted 選取在載入時修復），main 不受影響。選取其他 pane 時高亮會跟著移到該 pane
 的分頁，unavailable 的釘選也一樣。`Alt+Shift+1..9` 切換
 machine（側邊欄順序；有些 terminal/WM 會吃掉它——側邊欄
 `m` 是 fallback），接著 `j`/`k`/↑/↓ 循環該 machine 的
