@@ -437,7 +437,14 @@ Pane `×` and menu "close pane" kill the pane everywhere;
 closing the focused pane lands on the previous remaining pane
 in the same tab (next if none), the count drops, and no ghost
 title stays in that tab (other layouts keep an unavailable
-slot); `prefix+m` re-selecting the current mod (dock or
+slot). An unavailable pane (gone slot, or attach refused —
+`exit` cannot close it) shows a `×` at the right edge of its
+sidebar row while selected or hovered; that `×`, menu
+"close pane" (always enabled for it, even single-tab /
+outside the active tree), and `prefix+x` each close/remove
+that pane only, never the tab — a slot leaves every layout,
+a live attach-refused terminal is killed everywhere, and
+the status line says which happened (refs #638); `prefix+m` re-selecting the current mod (dock or
 overlay) turns it off, and `(none — turn off mods)` turns off the
 dock plus every open overlay, naming what turned off. A turned-off
 mod does not run timers or hotkeys. If it is the persisted default
