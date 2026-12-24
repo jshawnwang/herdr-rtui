@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- Mod target-tab resolution (refs #641): addressed `herdr.run` `pane.close`/`tab.close` by id now resolve the target pane's owning tab or refuse honestly, instead of selecting the pane and queueing the generic close — which killed the active tab's unshared panes when the target sat outside its tree. Close stays view-only (pane leaves its layout tree / its single-pane tab closes, terminal keeps running; `terminal.kill` kills), main and the last tab stay, an unavailable slot refuses by name. `tab.select` by id switches to the owning tab (unowned lands on main), `space.select` by id force-leaves a pin tab like the index route, and `terminal.pin` pins/unpins only the addressed pane (pinning does not switch tabs; unpinning another pane's pin leaves the active pin alone). Docs EN/繁中 parity + `--skill`. UNVERIFIED: Android, cross-machine, Windows/macOS, herdr-app GUI.
+
 ### Changed
 - Internal only, no behaviour change: every `crates/herdr-rtui/src` module now carries a docstring header naming its Principle, Class, Boundary and stock-upstream behaviour, `main.rs` is the rustdoc book front page grouping modules by principle, and `scripts/check-module-principles.py` plus a warning-free `cargo doc --document-private-items` gate (verify-real + CI) keep code and doc consistent (refs #672 slice 1). the book publishes on GitHub Pages under `rustdoc/` with homepage EN/繁中 and principles-page links (built-from commit recorded); removing the principles md files is a later slice; `docs/project-goal.md` stays.
 
