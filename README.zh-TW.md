@@ -183,7 +183,62 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
 | 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
 | Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
+| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + 事件（#617/#620/#626） |
 | Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 38 個內建 mods（37 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
+
+## Headless protocol（refs #617/#620/#626）
+
+`herdr-rtui --headless` 透過 owner-only（`0600`）Unix socket
+服務其他 frontend（第一個是本 repo `vscode/` 裡的 VS Code 家族
+extension，只有內部 `.vsix`；TUI 本身不是 protocol client），
+JSON-lines，
+只限同一台機器。預設 socket：
+`$XDG_RUNTIME_DIR/herdr-rtui/<session>.sock`，否則
+`${XDG_STATE_HOME:-~/.local/state}/herdr-rtui/<session>.sock`
+（`--headless-socket <path>` 可覆寫；`--session`/`--socket`
+仍決定 hc session/socket）。它永遠不會 auto-launch hc，也永遠
+不送 demo 資料：沒有 hc 回應時回報 `live:false`、空的
+machines/spaces/panes，hc 出現後自動接上。活著的 socket 永遠
+不搶；stale 的會被取代。Ctrl-C/SIGTERM 會移除 socket 檔。
+
+```jsonc
+-> {"id":1,"type":"hello","version":1,"frontend":"vscode","capabilities":["snapshot","events"]}
+<- {"id":1,"type":"hello","version":1,"capabilities":["snapshot","events","notify","focus","ask","send","handover","space","open-terminal"],"read_only":false,"frontend":"vscode"}
+-> {"id":2,"type":"snapshot"}
+<- {"id":2,"type":"snapshot","version":1,"live":true,"source":"hc connected (...)",
+    "machines":[{"id":"local","label":"local","status":"local","pane_status":null,"panes":1,"agents":0}],
+    "spaces":[{"id":"local/dir:/home/u/proj","label":"~/proj","machine":"local","dir":"/home/u/proj","status":null,"panes":1}],
+    "panes":[{"address":"t1","label":"shell","cwd":"/home/u/proj","status":null,
+              "machine":"local","space":"local/dir:/home/u/proj","agent":null}],
+    "handover":null,"frontend":{"name":"vscode","focus":null,"space":null}}
+<- {"type":"event","event":"snapshot.invalidated"}   // 重新要 snapshot
+<- {"type":"event","event":"notify","pane":"t2","status":"blocked","label":"claude"}
+-> {"id":3,"type":"focus","pane":"t1"}
+<- {"id":3,"type":"ok","verb":"focus","pane":"t1"}
+```
+
+Space 的推導跟 TUI 完全一樣（machine + repo / 精確 dir /
+legacy name）。`agent` 除非偵測真的知道 agent kind，或 hc
+回報有 live reach lease 進到該 pane（`reach`：
+`reading`/`co-working`，`reach_actor`：伸進來的 pane），否則
+是 `null`；不知道就保持 `null`，永遠不猜。Commands（refs
+#626）：`focus` 和 `space` 切換是 per-frontend（每個連線有
+自己的 focus/space，在它自己的 snapshot 回覆裡以 `frontend`
+回報）；`ask` 把 `[ask · <frontend> · <space> · human] <text>`
+送到指定 pane 或該 space 的 master agent（沒有已知 agent 就
+誠實回 error）；`send` 送 `text`/`file`/`selection` payload
+（file 是路徑參照，server 永遠不讀檔案內容）；`handover`
+request/release 是跨 frontend 的 one writer——send 到別人
+handover 中的 pane 會回 error 並指名 owner，ask 永遠不被擋，
+斷線自動 release；`open-terminal` 透過 hc 開一個真的
+terminal。回覆是 `{"type":"ok","verb":...}` 或指名的
+`{"type":"error",...}`；未知欄位會被忽略，未知 verb 回
+error，malformed JSON 回 error 但不關連線。完整參考：user
+guide 的 Headless protocol。Windows named pipe 和
+任何遠端暴露都是之後的事、UNVERIFIED；這個 socket 不是
+網路服務。對著跑著的 hc 試：一個 terminal 跑
+`herdr-rtui --headless`，另一個跑
+`python3 scripts/headless-test-client.py`。
 
 ## 分享一個 pane（refs #472）
 
