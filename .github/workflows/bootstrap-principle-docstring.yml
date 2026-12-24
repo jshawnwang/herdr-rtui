@@ -2,7 +2,7 @@ name: bootstrap-principle-docstring
 on:
   push:
     branches: [harry/principle-docstring]
-    paths: [principle-docstring.patch, .github/workflows/bootstrap-principle-docstring.yml]
+    paths: [principle-docstring.patch]
 permissions:
   contents: write
 jobs:
@@ -16,8 +16,8 @@ jobs:
         run: |
           git config user.name "Harry Potter"
           git config user.email "harry@local"
-          git apply principle-docstring.patch
+          git apply --exclude=.github/workflows/test.yml --exclude=.github/workflows/pages.yml principle-docstring.patch
           rm principle-docstring.patch .github/workflows/bootstrap-principle-docstring.yml
           git add -A
-          git commit -m "docs: principle docstring headers + rustdoc gate (refs #672)"
+          git commit -m "docs: principle docstring headers + rustdoc book on Pages (refs #672)"
           git push origin HEAD:harry/principle-docstring
