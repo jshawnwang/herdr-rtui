@@ -68,6 +68,10 @@ Layout + spaces (guide: Using the TUI; Configuration)
   pane outside the active tree follows it to its own tab
   (owning layout tab, else new tab named for the pane),
   previous tree preserved (#630).
+- Floatable pane (`prefix+f`, #667): focused split pane floats as
+  a window over the tiled area, siblings fill its slot, one per
+  tab, drag title/corner resize, rect persisted `float_pane_rect`,
+  unfloat restores exact slot; single pane/stack/zoom refuse.
 - Alt layers: Alt+↑/↓ pane, Alt+←/→ tab, Alt+Shift+↑/↓ space,
   Alt+Shift+←/→ machine; nothing-to-switch passes to the program
   (#457). Stable sidebar order, never reorders under you.
@@ -255,7 +259,7 @@ CLI `--no-tab-bar` / `--no-status-bar` / `--no-sidebar`),
 `layout_version` (written by resize persistence, currently 3).
 Persisted rtui state in the same file: `knownAgents`,
 `space_names`, `bookmarks`, `pinned_tabs`, `layout_tabs`,
-`pinned_mod_state`, `overlay_windows`, `share_host_pointer`.
+`pinned_mod_state`, `overlay_windows`, `float_pane_rect`, `share_host_pointer`.
 Legacy `main_split` is reported ignored in `--check` since #195,
 never reinterpreted. Adjacent panes share border lines with tee
 junctions (`├┤┬┴┼`) when gap/padding are 0.

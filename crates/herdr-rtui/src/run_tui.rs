@@ -6,7 +6,7 @@
 //! to `pub(crate)` only where the compiler required it.
 
 use crate::{config, hc, App};
-use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SelectionWrap, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, exit_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, merged_cluster_x, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, sidebar_click, sidebar_inner_height, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_at_snap, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
+use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SelectionWrap, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, exit_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, merged_cluster_x, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, sidebar_click, sidebar_inner_height, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_at_snap, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind,
@@ -383,6 +383,10 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
     // seeded above from config + manifest (#195), persisted
     // on release / keypress.
     let mut resize_drag: Option<ResizeDrag> = None;
+    // Floatable pane drag (refs #667): (resize?, grab
+    // offset inside the float rect). Title row moves,
+    // bottom-right corner resizes; release persists.
+    let mut float_drag: Option<(bool, u16, u16)> = None;
     // M1 chrome clicks (refs #301) queue the same Action
     // the keyboard would dispatch; the loop feeds them
     // through the one dispatch match next iteration, so
@@ -5657,6 +5661,22 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                     refresh_split_output(&mut snap, &app);
                                     watcher.set_data(herdr_data(&snap, &app, &args));
                                 }
+                                config::Action::FloatToggle => {
+                                    // Floatable pane (refs
+                                    // #667): view state over
+                                    // the untouched split
+                                    // tree; remembered rect
+                                    // seeds the float.
+                                    last_action = Some(toggle_float(
+                                        &mut app,
+                                        &snap,
+                                        &prefix_label(&args.cfg.prefix),
+                                        args.cfg.float_pane_rect,
+                                    ));
+                                    refresh_output(&mut snap, app.selected);
+                                    refresh_split_output(&mut snap, &app);
+                                    watcher.set_data(herdr_data(&snap, &app, &args));
+                                }
                                 config::Action::DebugToggle => {
                                     // DBG overlay (refs #470):
                                     // session-only toggle.
@@ -9623,7 +9643,48 @@ report_issue_effects(&args, &snap),
                             // flush to the dock border stays
                             // clickable, resize keeps the
                             // border line itself.
-                            match if shift_press
+                            // Floatable pane grab (refs
+                            // #667) wins over separator /
+                            // click: title row moves (chrome
+                            // icons at the right stay
+                            // clickable), bottom-right
+                            // corner resizes.
+                            let float_grab = (!shift_press)
+                                .then(|| {
+                                    let float = app.float.as_ref()?;
+                                    let output = geo.output?;
+                                    let rect = float_rect(output, float);
+                                    let corner = mouse.column
+                                        == rect.x + rect.width - 1
+                                        && mouse.row
+                                            == rect.y + rect.height - 1;
+                                    let title = mouse.row == rect.y
+                                        && mouse.column >= rect.x
+                                        && mouse.column
+                                            < rect.x
+                                                + rect.width.saturating_sub(10);
+                                    (corner || title).then(|| {
+                                        (
+                                            corner,
+                                            mouse.column - rect.x,
+                                            mouse.row - rect.y,
+                                            float.address.clone(),
+                                        )
+                                    })
+                                })
+                                .flatten();
+                            if let Some((resize, dx, dy, addr)) = float_grab {
+                                if let Some(idx) = snap
+                                    .terminals
+                                    .iter()
+                                    .position(|t| t.address == addr)
+                                {
+                                    app.selected = idx;
+                                }
+                                app.enter_command(&snap);
+                                float_drag = Some((resize, dx, dy));
+                                selection = None;
+                            } else { match if shift_press
                                 || ratatui_shell::action_at(
                                     &hitboxes, mouse.column, mouse.row,
                                 )
@@ -9869,7 +9930,7 @@ report_issue_effects(&args, &snap),
                                         cross_pane,
                                     });
                                 }
-                            }
+                            } }
                         }
                         MouseEventKind::Drag(MouseButton::Left)
                             if overlays.mouse_drag(mouse.column, mouse.row)
@@ -9888,7 +9949,45 @@ report_issue_effects(&args, &snap),
                             // its pressed paint (refs #571);
                             // release will not click it.
                             app.pressed_button = None;
-                            if let Some(drag) = resize_drag {
+                            if let Some((resize, dx, dy)) = float_drag {
+                                let frame = last_frame
+                                    .as_ref()
+                                    .map(|b| b.area)
+                                    .unwrap_or(ratatui::layout::Rect::new(0, 0, 100, 30));
+                                let geo = pane_geometry_strips(frame, &args.cfg, &layout, strip_rows_len(&snap, &app, &args.cfg));
+                                if let (Some(output), Some(float)) =
+                                    (geo.output, app.float.as_mut())
+                                {
+                                    let rect = float_rect(output, float);
+                                    if resize {
+                                        float.rect.2 = (mouse.column + 1)
+                                            .saturating_sub(rect.x)
+                                            .clamp(20, output.width);
+                                        float.rect.3 = (mouse.row + 1)
+                                            .saturating_sub(rect.y)
+                                            .clamp(6, output.height);
+                                        float.rect.0 = rect.x - output.x;
+                                        float.rect.1 = rect.y - output.y;
+                                    } else {
+                                        float.rect.0 = mouse
+                                            .column
+                                            .saturating_sub(dx)
+                                            .saturating_sub(output.x)
+                                            .min(output.width - rect.width);
+                                        float.rect.1 = mouse
+                                            .row
+                                            .saturating_sub(dy)
+                                            .saturating_sub(output.y)
+                                            .min(output.height - rect.height);
+                                        float.rect.2 = rect.width;
+                                        float.rect.3 = rect.height;
+                                    }
+                                    last_action = Some(format!(
+                                        "floating pane {}x{} \u{2014} release to save",
+                                        float.rect.2, float.rect.3
+                                    ));
+                                }
+                            } else if let Some(drag) = resize_drag {
                                 let frame = last_frame
                                     .as_ref()
                                     .map(|b| b.area)
@@ -10023,7 +10122,26 @@ report_issue_effects(&args, &snap),
                             }
                         }
                         MouseEventKind::Up(MouseButton::Left) => {
-                            if let Some(addr) = app.drag_pane.take() {
+                            if float_drag.take().is_some() {
+                                selection = None;
+                                if let Some(float) = &app.float {
+                                    let rect = float.rect;
+                                    last_action = Some(
+                                        match args
+                                            .cfg
+                                            .persist_float_pane_rect(rect)
+                                        {
+                                            Ok(_) => format!(
+                                                "floating pane {}x{} saved",
+                                                rect.2, rect.3
+                                            ),
+                                            Err(e) => format!(
+                                                "floating pane moved (not saved: {e})"
+                                            ),
+                                        },
+                                    );
+                                }
+                            } else if let Some(addr) = app.drag_pane.take() {
                                 app.drag_ghost = None;
                                 selection = None;
                                 let frame = last_frame.as_ref().map(|b| b.area)

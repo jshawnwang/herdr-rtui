@@ -2461,6 +2461,78 @@
         }
     }
     #[test]
+    fn floatable_pane_toggle_geometry_667() {
+        // Chord: prefix+f (was unclaimed), bindable name.
+        let none = std::collections::BTreeMap::new();
+        assert_eq!(
+            config::builtin_prefix_action(
+                &config::parse_chord("prefix+f").unwrap(), true, &none),
+            Some(config::Action::FloatToggle));
+        assert_eq!(config::Action::FloatToggle.name(), "float_toggle");
+        assert_eq!(config::action_for_command("pane.float"),
+                   config::Action::FloatToggle);
+        let snap = hc::Snapshot {
+            source: "hc connected (test)".into(), live: true,
+            terminals: (1..=3).map(|i| {
+                let mut e = entry(&format!("t{i} shell"), &format!("t{i}"));
+                e.status = Some("idle".into()); e
+            }).collect(),
+            machines: Vec::new(), socket: None, diagnostic: Vec::new(),
+            hc_missing: false, stale: false,
+        };
+        // Single pane: honest refusal, nothing floats.
+        let mut single = App { selected: 0, focus_pane: FocusPane::Pane,
+            ..Default::default() };
+        let msg = toggle_float(&mut single, &snap, "Ctrl+B", None);
+        assert!(single.float.is_none() && msg.contains("split first"), "{msg}");
+        // Two panes: float t2, t1 fills the whole output,
+        // float paints last; unfloat restores exact rects.
+        let tree = PaneTree::pair("t1", SplitDir::Vertical, "t2");
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 24);
+        let output = pane_geometry(frame, &cfg, &layout).output.unwrap();
+        let mut app = App { selected: 1, focus_pane: FocusPane::Pane,
+            split: Some(tree.clone()), ..Default::default() };
+        let tiled = visible_panes(&app, &snap, output, true).unwrap();
+        let msg = toggle_float(&mut app, &snap, "Ctrl+B", None);
+        assert!(msg.contains("floating"), "{msg}");
+        assert_eq!(app.selected, 1, "focus/selection preserved");
+        assert_eq!(app.split.as_ref().unwrap(), &tree, "tree untouched");
+        let panes = visible_panes(&app, &snap, output, true).unwrap();
+        assert_eq!(panes.len(), 2);
+        assert_eq!(panes[0], (0, output), "sibling fills the slot");
+        assert_eq!(panes[1].0, 1, "float last (paints/clicks on top)");
+        let fr = panes[1].1;
+        assert!(fr.x > output.x && fr.y > output.y
+            && fr.x + fr.width < output.x + output.width
+            && fr.y + fr.height < output.y + output.height,
+            "float inset over tiled area: {fr:?}");
+        // Second float refused while one is up.
+        app.selected = 0;
+        let msg = toggle_float(&mut app, &snap, "Ctrl+B", None);
+        assert!(msg.contains("already floating"), "{msg}");
+        // Stack refused while floating.
+        let msg = toggle_stack(&mut app, &snap, "Ctrl+B");
+        assert!(!app.stack && msg.contains("land the floating"), "{msg}");
+        // Land it: exact tiled rects return.
+        app.selected = 1;
+        let msg = toggle_float(&mut app, &snap, "Ctrl+B", None);
+        assert!(app.float.is_none() && msg.contains("tiled"), "{msg}");
+        assert_eq!(visible_panes(&app, &snap, output, true).unwrap(), tiled);
+        // Remembered rect seeds + clamps inside a narrow output.
+        let msg = toggle_float(&mut app, &snap, "Ctrl+B",
+                               Some((90, 20, 40, 12)));
+        assert!(msg.contains("floating"), "{msg}");
+        let narrow = ratatui::layout::Rect::new(0, 0, 50, 14);
+        let fr = float_rect(narrow, app.float.as_ref().unwrap());
+        assert!(fr.x + fr.width <= 50 && fr.y + fr.height <= 14
+            && fr.width >= 20 && fr.height >= 6, "{fr:?}");
+        // Help names the key from the configured prefix.
+        let help = help_lines(&cfg, &Default::default()).join("\n");
+        assert!(help.contains("float/unfloat"), "{help}");
+    }
+    #[test]
     fn stack_default_on_prefix_c_427() {
         let snap = hc::Snapshot {
             source: "hc connected (test)".into(),

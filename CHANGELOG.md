@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- Floatable pane (refs #667): `prefix+f` floats the focused split pane as a bordered window over the tiled area (siblings fill its slot, focus/typing preserved, one per tab, drag title to move, corner to resize, click to focus, rect remembered in settings `float_pane_rect`); toggling again lands it in its exact split slot/ratio (tree untouched while floating, like stack/zoom). Single pane, stack/zoom, and a second float in one tab refuse honestly with the route named. `float_toggle` in keys.json remaps/disables it. Docs EN/繁中 parity + guide + `--skill`. UNVERIFIED: Android touch, macOS/Windows geometry, stacked/multiple floats (follow-up).
+
 ## 0.2.13 — 2026-12-24
 
 ### Changed

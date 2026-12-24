@@ -1763,6 +1763,9 @@ pub(crate) fn help_sections(
                         "stack_toggle",
                     )],
                 ),
+                g("f", "float/unfloat focused pane (one per tab; drag title, corner resize)", &[
+                    e("prefix+f", "f", "float toggle (pane window over split)", "float_toggle"),
+                ]),
                 g(
                     "Shift+p",
                     "flag layout (multi-pane) / pin pane as tab",

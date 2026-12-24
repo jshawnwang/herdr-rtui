@@ -825,6 +825,7 @@ cycles focus. `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc` move focus
 in COMMAND, `prefix+Enter` enters TYPE, `Ctrl+g` toggles locked,
 prefix pause shows which-key, `prefix+z` zoom,
 `prefix+Shift+s` stack on/off (default on, below),
+`prefix+f` floats/unfloats the focused split pane as a window over the tiled area (one per tab; siblings fill its slot, drag title to move, corner to resize, rect remembered in `float_pane_rect`, `float_toggle` remaps it; refs #667),
 `prefix+m` opens the mod picker (bundled + installed mods,
 type to filter, Enter opens the mod docked by its manifest
 `place`/`size` — right split by default; the None row or

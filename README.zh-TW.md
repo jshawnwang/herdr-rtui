@@ -774,7 +774,7 @@ writer；ask 不是接管。延後：agent 接管請求/同意、secret prompt
 Tab/Shift-Tab/Up/Down 進到程式；Smart Esc：TYPE shell prompt Esc=COMMAND，vim/less/全螢幕/未知/ssh/巢狀/agent Esc 給程式，pill `TYPE · shell · Esc=COMMAND` 對 `TYPE · vim · Esc=vim`（限制：tcsh vi-mode、ssh shell、agent TUI 可能騙過偵測；不確定把 Esc 給程式）；COMMAND 裡 plain Tab 循環 focus。
 `prefix+Tab`/`prefix+h/j/k/l`/`prefix+Esc` 在 COMMAND 移動 focus，
 `prefix+Enter` 進入 TYPE，
-`Ctrl+g` 切換 locked、prefix 停頓顯示 which-key、`prefix+z` zoom、`prefix+Shift+s` stack 開/關（預設開，見下），`prefix+m` 開啟 mod picker
+`Ctrl+g` 切換 locked、prefix 停頓顯示 which-key、`prefix+z` zoom、`prefix+Shift+s` stack 開/關（預設開，見下），`prefix+f` 把聚焦的 split pane 浮成視窗蓋在 tiled area 上／落回原位（每分頁一個；siblings 填滿它的位置，拖標題列移動、拖角落縮放，rect 記在 `float_pane_rect`，`float_toggle` 可 remap；refs #667），`prefix+m` 開啟 mod picker
 （bundled + installed mods，打字篩選，Enter 依 manifest `place`/`size` 開啟 mod 並 dock——預設右側分割；None 列或重選目前 mod 則關閉；有釘選 mod 時 `prefix+m` 改為切換第一個釘選 dock，選擇器在 `≡` 選單裡），
 `prefix+L`（`prefix+shift+l`）循環切換 layout（六個 bundled
 preset + rtui home 的 `layouts/*.json`，root look + 引用的
