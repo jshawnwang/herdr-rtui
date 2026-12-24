@@ -57,8 +57,8 @@ archive) or a repo checkout (`cargo run -p herdr-rtui -- ...`).
 | #18 | Zellij-style borders + tight padding | [Configuration](#configuration) | `herdr-rtui --demo --border-style rounded --padding 0` |
 | #19 | Termux (Android arm64) | [Termux](#termux-android) | in Termux: `sh scripts/install-termux.sh` |
 
-Current release: **v0.2.13** (`herdr-rtui --version`). 38 mods ship in
-`mods/` (37 runnable + the converter fixture); each is
+Current release: **v0.2.13** (`herdr-rtui --version`). 39 mods ship in
+`mods/` (38 runnable + the converter fixture); each is
 snapshotted in CI, previewed in the gallery, and labelled
 for herdr-app support there and in `mods/README.md`.
 
@@ -86,8 +86,8 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open (#617/#620/#626/#673) — [Headless protocol](#headless-protocol-refs-617) |
-| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 38 bundled mods (37 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree (#617/#620/#626/#673) — [Headless protocol](#headless-protocol-refs-617) |
+| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
 
@@ -1107,7 +1107,7 @@ submitted lines echo into it.
 
 A mod is a real ES module default-exporting a tree — or a render
 function for async/stateful mods. Start from the examples:
-[`mods/README.md`](../mods/README.md) indexes 38 mods (37 runnable
+[`mods/README.md`](../mods/README.md) indexes 39 mods (38 runnable
 plus the converter fixture)
 (button, toggle, input, badge, progress, counter, clock, paint clock, canvas, agents dashboard, monitor, help, theme, layout, flowchart,
 imports, async, compat, legacy hotkeys, causal-graph, …). Each row is
@@ -1988,23 +1988,25 @@ Commands (refs #626):
   else hc's default. Reply `ok` + `cwd`, plus `pane` when hc
   reports the new address, else a `note` to watch
   `snapshot.invalidated`.
-- Universal mods (refs #673 slice A): snapshot `mods[]` is
+- Universal mods (refs #673): snapshot `mods[]` is
   the backend config catalog — every bundled/installed mod
   plus pinned/dir mods not installed where config can see.
   Each entry: `name`, `label` (manifest label/title, else
   name), `icon`/`ascii`, `source`, `badge`, `state`,
   `commands`, `error`. `badge` is `"!"` only for a broken
   manifest, a missing entry file, or a not-installed
-  pinned/dir mod, else `null`: a running mod's live
-  `setBadge` text lives in its TUI process, headless cannot
-  see it yet, and it is never guessed (sharing it is slice B
-  backend-host work). `state` is config truth: source
-  (`bundled`/`installed`), `pinned`, `pinned-active`
-  (remembered dock state), `dir-triggered`; whether a mod
-  is running in some TUI is unknown and not claimed.
-  `commands` is `["open"]` when the mod can really open,
-  else empty with `error` naming why. The catalog is built
-  at headless startup; a config change needs a restart.
+  pinned/dir mod, else `null` — until a backend panel
+  instance (below) runs the mod, when its live `setBadge`
+  text replaces it (a mod running only in some TUI dock
+  still keeps its badge in that process; never guessed).
+  `state` is config truth: source (`bundled`/`installed`),
+  `pinned`, `pinned-active` (remembered dock state),
+  `dir-triggered`, plus `panel` while a backend panel
+  instance runs; whether a mod is running in some TUI is
+  unknown and not claimed. `commands` is
+  `["open","panel"]` when the mod can really open, else
+  empty with `error` naming why. The catalog is built at
+  headless startup; a config change needs a restart.
   Project mods (`.herdr-mods/`, trust-gated) are not in the
   catalog yet.
 - `mod` `{"type":"mod","action":"open","mod":"<name>"}`
@@ -2015,12 +2017,40 @@ Commands (refs #626):
   `mod`/`label`, `pane` when hc reports it, else a `note`.
   Unknown mod, unknown command, or a mod with no `open`
   command errors naming it — never a silent no-op.
+- Declarative panel (refs #673 slice B1): a mod needs no
+  new API — its existing `render()` tree is the panel.
+  `{"type":"mod","action":"panel","mod":"<name>"}` starts
+  (or reuses) one backend instance of the mod in headless
+  (same QuickJS host as the TUI dock, unsandboxed like
+  every mod; only catalog mods) and returns
+  `panel:{mod,title,badge,rows,truncated}`: the tree
+  flattened to `text` rows (bold/dim kept) and `button`
+  rows (`id` = the mod's action name, `label`, `active`,
+  `disabled`); list/table become text rows. Input,
+  textarea, image/svg, canvas and pty nodes become honest
+  `unsupported` rows (slice B2) — open those in the TUI
+  dock, which paints the same tree as cells.
+  `{"action":"panel-action","button":"<button>"}` clicks:
+  the handler runs in the backend, reply carries the new
+  tree + live `badge`, and `panel.changed` broadcasts to
+  every frontend (one instance, shared counter).
+  `close`/`quit` buttons stop the instance (`closed:true`).
+  Panel verbs need no live hc. Row/text caps and control-
+  character stripping apply server-side; unknown button
+  errors. Effects: `setBadge` captured, `notify`
+  broadcasts; copy/open-url/overlay/run/x-window are
+  named in `ignored_effects`, never executed headless;
+  async host requests (`herdr.hc`/`exec`/…) reject by
+  name until slice B2. Timers tick when a frontend asks
+  (no background panel ticker in B1). Example:
+  `mods/example-panel` (counter + badge).
 - Delivery (`ask`/`send` via hc `terminal.send`, spawn via
   `hc run`) runs on the requesting client's thread with no
   shared locks held: a slow pane can delay that client's next
   reply, never other frontends or the refresh loop.
 
-Events: `snapshot.invalidated` and `notify` broadcast to
+Events: `snapshot.invalidated`, `notify` and
+`panel.changed` broadcast to
 every client (`notify` only on a transition into `blocked`;
 already-blocked at connect is state, not a notify);
 `handover.changed` broadcasts; `focus.changed`/`space.changed`
