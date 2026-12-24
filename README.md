@@ -77,7 +77,7 @@ presets: Herdr / Terminals / Code / Board / Pasture / 1998) · agent skill: `her
 ([skills/herdr-rtui/SKILL.md](skills/herdr-rtui/SKILL.md)) ·
 `herdr-rtui --help` for grouped flags and examples.
 
-Status: **v0.2.13.** Sidebar + terminal by default (no mod pane until
+Status: **v0.2.12.** Sidebar + terminal by default (no mod pane until
 one is enabled, docked right by manifest `place`/`size`, #195), Zellij-style connected
 borders, tab bar, and status bar; ES module imports for mods, a PTY
 pane, async mods, live updates via `events.subscribe`, a gpui-shell
@@ -212,7 +212,7 @@ in sync when a feature ships or changes (refs #595).
 
 Share one pane with one guest, enforced in hc (fork), not by
 hiding UI: `≡` menu → **share pane** — mode `view|pointer`,
-ttl `15m|1h|8h` (default 1h), route `local|LAN`, guest
+ttl `15m|1h|8h` (default 1h), route `local|LAN|tailnet`, guest
 label. The result dialog shows the QR and the full invite
 link text side by side (wrapped, never truncated; stacked
 link-first on narrow terminals, `j`/`k`/wheel scrolls),
@@ -233,7 +233,12 @@ pointer presence (cursor+label, ping on click, drag
 highlight) in pointer mode only; view mode sends nothing.
 Guest typing/paste is never sent to the host program.
 Local invites (`hc-share-local://…`) work on the same
-machine. UNVERIFIED: real second device/LAN, Android guest.
+machine. Tailnet route (refs #600) names this machine's
+system-Tailscale `100.x` address in the invite (same
+transport/policy; embedded tsnet is a later opt-in
+provider); if Tailscale is not up the create refuses
+honestly instead of issuing a LAN invite. UNVERIFIED:
+real second device/LAN/tailnet, Android guest.
 
 Troubleshooting (refs #483): sharing needs the fork hc. If
 the connected hc server is an old/official build, rtui
@@ -348,14 +353,14 @@ wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-d
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-./herdr-rtui-v*/herdr-rtui --version   # e.g. herdr-rtui 0.2.14-prNNN-MMDDHHMM
+./herdr-rtui-v*/herdr-rtui --version   # e.g. herdr-rtui 0.2.13-prNNN-MMDDHHMM
 ```
 
-Version ordering is `0.2.14` > `0.2.14-prNNN` > `0.2.13`: the hyphen
-makes the dev stamp a semver prerelease of the next patch (`0.2.14`),
-so it sorts after the last release (`0.2.13`) and before `0.2.14` itself.
-A tilde (`0.2.14~prNNN`) is Debian-style ordering, not semver, and a dot
-form would sort after `0.2.13`, so neither is used.
+Version ordering is `0.2.13` > `0.2.13-prNNN` > `0.2.12`: the hyphen
+makes the dev stamp a semver prerelease of the next patch (`0.2.13`),
+so it sorts after the last release (`0.2.12`) and before `0.2.13` itself.
+A tilde (`0.2.13~prNNN`) is Debian-style ordering, not semver, and a dot
+form would sort after `0.2.12`, so neither is used.
 
 Platform notes, honestly: macOS talks to `hc` over the same Unix
 socket as Linux. On Windows there is no verified `hc` transport
@@ -1558,7 +1563,7 @@ vibe got it built; verification is what will make it real.
 — Shawn (jshawnwang), 2026-12-11
 
 Update: it was then tested against a real upstream `hc` 0.1.23
-(issue #3), shipped as v0.1.0, and grew to v0.2.13 — see the
+(issue #3), shipped as v0.1.0, and grew to v0.2.12 — see the
 changelog. The vibe got it built; verification made it real.
 
 And the verification itself got help: when the project kept

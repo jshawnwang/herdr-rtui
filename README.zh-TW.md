@@ -74,7 +74,7 @@ agent skill：`herdr-rtui --skill`
 （[skills/herdr-rtui/SKILL.md](skills/herdr-rtui/SKILL.md)）·
 `herdr-rtui --help` 可看分組旗標與範例。
 
-狀態：**v0.2.13。** 預設側邊欄 + 終端機（啟用 mod 前不顯示 mod 面板；
+狀態：**v0.2.12。** 預設側邊欄 + 終端機（啟用 mod 前不顯示 mod 面板；
 啟用後依 manifest `place`/`size` dock 在右側，#195），採 Zellij 風格的連通邊框、
 分頁列與狀態列；mods 支援 ES module imports、PTY pane、async mods、
 透過 `events.subscribe` 的即時更新、給 herdr-app 風格 mods 的
@@ -197,7 +197,7 @@ macOS 內建 official core（fork 尚無 macOS build），這些功能
 把一個 pane 分享給一位 guest，由 hc（fork）在伺服器端強制，
 不是只藏 UI：`≡` 選單 → **share pane** — mode
 `view|pointer`、ttl `15m|1h|8h`（預設 1h）、route
-`local|LAN`、guest label。結果 dialog 並排顯示 QR 和
+`local|LAN|tailnet`、guest label。結果 dialog 並排顯示 QR 和
 完整 invite link 文字（自動換行、永不截斷；窄 terminal
 改上下排、link 在前，`j`/`k`/滾輪捲動），只顯示一次 —
 `c` 或點擊複製完整 invite；它是 secret，請私下傳。
@@ -215,8 +215,7 @@ handshake 時先驗證，之後才送 token。Guest 看到 banner
 以及 pointer mode 才有的彩色 pointer presence（cursor+label、
 點擊 ping、拖曳 highlight）；view mode 不送任何東西。
 Guest 打字/貼上永遠不會送進 host 程式。Local invite
-（`hc-share-local://…`）在同一台機器可用。
-UNVERIFIED：真實第二台裝置/LAN、Android guest。
+（`hc-share-local://…`）在同一台機器可用。Tailnet route（refs #600）把本機 system Tailscale 的 `100.x` 位址寫進 invite（相同 transport/policy；embedded tsnet 是之後的 opt-in provider）；Tailscale 未啟動時 create 會誠實拒絕，不會發 LAN invite 冒充。UNVERIFIED：真實第二台裝置/LAN/tailnet、Android guest。
 
 疑難排解（refs #483）：分享需要 fork hc。若連到的 hc server
 是舊版/official build，rtui 會在 create/list/revoke/extend
@@ -329,14 +328,14 @@ wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-d
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
-./herdr-rtui-v*/herdr-rtui --version   # 例如 herdr-rtui 0.2.14-prNNN-MMDDHHMM
+./herdr-rtui-v*/herdr-rtui --version   # 例如 herdr-rtui 0.2.13-prNNN-MMDDHHMM
 ```
 
-版本排序為 `0.2.14` > `0.2.14-prNNN` > `0.2.13`：連字號使 dev
-版本戳記成為下一個 patch（`0.2.14`）的 semver prerelease，因此它
-排在上一個正式版（`0.2.13`）之後、`0.2.14` 本身之前。波浪號
-（`0.2.14~prNNN`）是 Debian 式的排序，不是 semver；點號形式則會
-排在 `0.2.13` 之後，因此兩者都不採用。
+版本排序為 `0.2.13` > `0.2.13-prNNN` > `0.2.12`：連字號使 dev
+版本戳記成為下一個 patch（`0.2.13`）的 semver prerelease，因此它
+排在上一個正式版（`0.2.12`）之後、`0.2.13` 本身之前。波浪號
+（`0.2.13~prNNN`）是 Debian 式的排序，不是 semver；點號形式則會
+排在 `0.2.12` 之後，因此兩者都不採用。
 
 平台說明，誠實版：macOS 透過與 Linux 相同的 Unix socket 與
 `hc` 通訊。Windows 上還沒有驗證過的 `hc` 傳輸（named pipe /
@@ -1406,7 +1405,7 @@ herd invite，不是人），堅持測試與 snapshot，讓它必須
 — Shawn (jshawnwang), 2026-12-11
 
 更新：之後它用真實 upstream `hc` 0.1.23 測試（issue
-#3）、以 v0.1.0 發布，並成長到 v0.2.13——見 changelog。
+#3）、以 v0.1.0 發布，並成長到 v0.2.12——見 changelog。
 Vibe 把它做出來；驗證讓它成真。
 
 而驗證本身也得到了幫助：當專案一直做出「demo 很好、但還不
