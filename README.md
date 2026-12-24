@@ -200,7 +200,7 @@ in sync when a feature ships or changes (refs #595).
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub: scalar keys editable live + saved, Keys effective table read-only (#636) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, main anchor unremovable/unrenamable (#497/#553/#556/#630/#639/#640) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable (#497/#553/#556/#630/#639/#640/#642) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
@@ -1311,8 +1311,12 @@ main follows selection unchanged. Saving/loading a flagged or
 ordinary layout tab likewise keeps its selection in-tree
 (remembered focus, else first live leaf; a stranded persisted
 selection is repaired on load), main exempt.
-Selecting another pane moves the highlight to that pane's
-tab, even from an unavailable pin. `Alt+Shift+1..9`
+Selecting another pane while on a pin tab lands on that
+pane's owning layout/flagged tab — layout shown, pane
+selected — or on main when no layout owns it, even from an
+unavailable pin (refs #642); it never lands on the first
+non-pin tab, and no other tab's saved selection is
+rewritten by the landing. `Alt+Shift+1..9`
 switches machine (sidebar order; some terminals/WMs eat
 it — sidebar `m` is the fallback), then `j`/`k`/↑/↓ cycle
 that machine's panes in COMMAND and `Enter` enters TYPE.

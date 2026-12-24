@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Fixed
+- Pin-leave landing (refs #642): selecting another pane while on a pin tab (sidebar click/`j`/`k`, space/machine cycle, needs-you jump) now lands on that pane's owning layout/flagged tab — layout shown, pane selected — or on main when no layout owns it, instead of the first non-pin tab (which could show an unowned pane alone under a flagged tab's name and rewrite its saved selection). No other tab's saved selection is rewritten by the landing. Docs EN/繁中 parity + guide + `--skill`/`--help`. UNVERIFIED: Android, cross-machine, Windows/macOS.
+
 ### Changed
 - Internal only, no behaviour change: every `crates/herdr-rtui/src` module now carries a docstring header naming its Principle, Class, Boundary and stock-upstream behaviour, `main.rs` is the rustdoc book front page grouping modules by principle, and `scripts/check-module-principles.py` plus a warning-free `cargo doc --document-private-items` gate (verify-real + CI) keep code and doc consistent (refs #672 slice 1). the book publishes on GitHub Pages under `rustdoc/` with homepage EN/繁中 and principles-page links (built-from commit recorded); removing the principles md files is a later slice; `docs/project-goal.md` stays.
 
