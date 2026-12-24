@@ -317,7 +317,7 @@ macOS Apple Silicon + Intel、Windows x86_64。`convert-mod` 也會一併
 | Linux x86_64（musl，靜態） | `herdr-rtui-<tag>-x86_64-unknown-linux-musl.tar.gz` |
 | macOS Apple Silicon | `herdr-rtui-<tag>-aarch64-apple-darwin.tar.gz` |
 | macOS Intel | `herdr-rtui-<tag>-x86_64-apple-darwin.tar.gz` |
-| Windows x86_64 | `herdr-rtui-<tag>-x86_64-pc-windows-msvc.zip` |
+| Windows x86_64 | `herdr-rtui-<tag>-x86_64-pc-windows-msvc.zip` 或 `herdr-rtui-<tag>-x86_64-pc-windows-msvc.tar.gz`（內容相同，擇一即可） |
 | Android arm64（Termux） | `herdr-rtui-<tag>-aarch64-linux-android.tar.gz` |
 
 Dev 建置（僅 Linux x86_64 musl，每次合併到 `main` 自動重建，
