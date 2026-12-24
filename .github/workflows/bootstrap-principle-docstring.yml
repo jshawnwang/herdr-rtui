@@ -2,7 +2,7 @@ name: bootstrap-principle-docstring
 on:
   push:
     branches: [harry/principle-docstring]
-    paths: [principle-docstring.patch]
+    paths: [principle-docstring.patch, .github/workflows/bootstrap-principle-docstring.yml]
 permissions:
   contents: write
 jobs:
