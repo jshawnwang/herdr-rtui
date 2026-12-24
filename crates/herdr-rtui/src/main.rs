@@ -42,7 +42,7 @@
 //!   real over demo, degrade honestly:
 //!   [`crate::hc`], [`crate::config`],
 //!   [`crate::attach`], [`crate::cli`],
-//!   [`crate::pane_io`].
+//!   [`crate::pane_io`], [`crate::headless`].
 //! - **Glue** — orchestration only, no domain logic:
 //!   [mod@crate::run_tui].
 //!
@@ -115,6 +115,9 @@ mod graphics;
 // Mod svg()/image() rasterize + upload (refs #465).
 mod mod_graphics;
 mod hc;
+// Headless protocol v1: snapshot/events + commands
+// (refs #617, #626).
+mod headless;
 mod header;
 mod host;
 mod layout;
@@ -129,7 +132,7 @@ pub(crate) use command::{
     AskKind, AskChipKind, AskChip, AskLine, ask_fuzzy, ask_is_agent, ask_agent_label, ask_agent_identity, ask_master, ask_source, ask_overlay_title, ask_delivered_text, ask_sent_toast, handover_writer_label, ask_expand_path, ask_picker_entries, ask_at_tokens, ask_resolve_token, ASK_VERBS, command_picker_entries, ask_refresh_picker, ask_picker_rows, ask_line_rect, draw_ask_line, ask_close_return, ask_open, run_command_verb, ConfigPage, ConfigPanel, config_cycle_value, config_panel_rect, config_panel_window, draw_config_panel, config_panel_close, config_apply_change,
 };
 pub(crate) use space::{
-    SpaceStackState, space_member_indices, enter_space_stack, exit_space_stack, toggle_space_stack, reconcile_space_stack, terminal_space, SpaceId, RenameTarget, SpaceRename, MachineInfo, origin_spawn_machine, run_spawn_machine, spawn_failed, PendingSpawn, pending_candidate, swap_placeholder, fail_placeholder, terminal_machine_id, terminal_dir, local_home, fish_label, terminal_git, dir_space_id, terminal_space_id, space_default_name, inherit_space_identity, space_spawn_labels, apply_space_labels, commit_rename, machine_nodes, GroupInfo, SpaceInfo, spaces_of,
+    SpaceStackState, space_member_indices, enter_space_stack, exit_space_stack, toggle_space_stack, reconcile_space_stack, terminal_space, SpaceId, RenameTarget, SpaceRename, MachineInfo, origin_spawn_machine, run_spawn_machine, spawn_failed, PendingSpawn, pending_candidate, swap_placeholder, fail_placeholder, terminal_machine_id, terminal_dir, local_home, fish_label, terminal_git, dir_space_id, terminal_space_id, status_rank, space_default_name, inherit_space_identity, space_spawn_labels, apply_space_labels, commit_rename, machine_nodes, GroupInfo, SpaceInfo, spaces_of,
 };
 pub(crate) use sidebar::{
     SidebarRow, sidebar_rows, sidebar_window_start, sidebar_window, sidebar_scroll_by, sidebar_wheel, windowed_sidebar_rows, sidebar_inner_height, SidebarHit, pane_at, drag_zone, sidebar_click, terminal_row_text, sidebar_status_line, MachineState, machine_state, machine_row_line, group_row_line, space_row_line_rename, SPACE_HUES_DARK, SPACE_HUES_LIGHT, space_hue_index, space_color_hex, space_color_hex_id, machine_color_hex, current_space_color, fg_on, blocked_indices,
@@ -220,7 +223,33 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let result = if (args.force || args.dry_run) && args.install_mod.is_none() {
+    let result = if args.headless_socket.is_some() && !args.headless {
+        Err("--headless-socket only applies with --headless".to_string())
+    } else if args.headless
+        && (args.demo
+            || args.check
+            || args.snapshot
+            || args.debug
+            || args.report_issue
+            || args.install_mod.is_some()
+            || args.list_mods
+            || args.run_mod.is_some()
+            || args.join_invite.is_some()
+            || args.x_window.is_some()
+            || args.mod_path.is_some()
+            || !args.pinned_cli.is_empty())
+    {
+        Err("--headless cannot combine with --demo/--check/--snapshot/--debug/--report-issue/--install-mod/--list-mods/--run-mod/--join/--x-window/--mod/--pinned-mod".to_string())
+    } else if args.headless {
+        headless::run(headless::HeadlessOpts {
+            socket: args.headless_socket.clone(),
+            hc_socket: args.cfg.socket.clone(),
+            session: args.cfg.session.clone(),
+            known_agents: args.cfg.known_agents.clone(),
+            hc_path: args.cfg.hc_path.clone(),
+            core: args.cfg.core.clone(),
+        })
+    } else if (args.force || args.dry_run) && args.install_mod.is_none() {
         Err("--force and --dry-run only apply to --install-mod".to_string())
     } else if let Some(src) = &args.install_mod {
         install_mod_cmd(&args, src)
