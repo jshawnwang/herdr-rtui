@@ -155,7 +155,7 @@ from the same release (`sha256sum -c SHA256SUMS.txt` on Linux/macOS).
 | Linux x86_64 (musl, static) | `herdr-rtui-<tag>-x86_64-unknown-linux-musl.tar.gz` | Old glibc, Alpine, containers, unknown distro — pick this if unsure |
 | macOS Apple Silicon | `herdr-rtui-<tag>-aarch64-apple-darwin.tar.gz` | M-series Macs |
 | macOS Intel | `herdr-rtui-<tag>-x86_64-apple-darwin.tar.gz` | Intel Macs |
-| Windows x86_64 | `herdr-rtui-<tag>-x86_64-pc-windows-msvc.zip` | `herdr-rtui.exe` + `convert-mod.exe`; see Windows note below |
+| Windows x86_64 | `herdr-rtui-<tag>-x86_64-pc-windows-msvc.zip` or `herdr-rtui-<tag>-x86_64-pc-windows-msvc.tar.gz` (same contents — pick either) | `herdr-rtui.exe` + `convert-mod.exe`; see Windows note below |
 | Android arm64 (Termux) | `herdr-rtui-<tag>-aarch64-linux-android.tar.gz` | From v0.2.0, no-QuickJS (JSON-mod) build; or build natively for full JS, see Termux below |
 
 ```sh
