@@ -68,8 +68,11 @@ herdr-rtui 的 VS Code 家族 frontend。它透過 owner-only Unix socket
 2. 從打包好的 `.vsix` 安裝 extension：
 
    ```sh
-   code --install-extension herdr-rtui-0.4.1.vsix
+   code --install-extension herdr-rtui-0.2.14.vsix
    ```
+
+   Extension 版本與 herdr-rtui release line 一致
+   （0.2.14 對應 rtui 0.2.14 dev/stable），不使用自己的編號。
 
    在瀏覽器版的 VS Code 家族編輯器（例如 Cloud Shell Editor）
    中，使用它提供的「Install from VSIX」上傳功能（如果有）——

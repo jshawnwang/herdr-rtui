@@ -276,5 +276,5 @@
     "package": "npx --yes @vscode/vsce package",
     "test": "node --test 'test/*.test.js'"
   },
-  "version": "0.4.1"
+  "version": "0.2.14"
 }
