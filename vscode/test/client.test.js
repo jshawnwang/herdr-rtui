@@ -82,7 +82,7 @@ async function fakeServer(handler) {
           });
         } else if (msg.type === 'mod') {
           if (msg.mod === 'nope') reply({ id: msg.id, type: 'error', error: 'mod: unknown mod nope' });
-          else if (msg.action === 'panel' || msg.action === 'panel-action') {
+          else if (msg.action === 'panel' || msg.action === 'panel-action' || msg.action === 'panel-input') {
             reply({ id: msg.id, type: 'ok', verb: 'mod', action: msg.action,
               mod: msg.mod, badge: msg.action === 'panel-action' ? '1' : null,
               panel: { mod: msg.mod, title: 'Panel', badge: null, truncated: false,
@@ -608,12 +608,14 @@ test('panel verbs exact shape, no refresh, errors verbatim', async () => {
     const acted = await client.modPanelAction('example-panel', 'inc');
     assert.strictEqual(acted.panel.rows[0].text, 'count: 1');
     assert.strictEqual(acted.badge, '1');
+    await client.modPanelInput('example-panel', 'input-1', 'Shawn');
     const sent = server.received.slice(mark).map((m) => {
       const copy = Object.assign({}, m); delete copy.id; return copy;
     });
     assert.deepStrictEqual(sent, [
       { type: 'mod', action: 'panel', mod: 'example-panel' },
       { type: 'mod', action: 'panel-action', mod: 'example-panel', button: 'inc' },
+      { type: 'mod', action: 'panel-input', mod: 'example-panel', input: 'input-1', value: 'Shawn' },
     ]);
     await assert.rejects(client.modPanel('nope'), /unknown mod nope/);
   } finally {
@@ -641,4 +643,31 @@ test('buildPanelHtml escapes mod text, CSP nonce, buttons', () => {
   assert.ok(html.includes('default-src \'none\''));
   assert.ok(html.includes('panel truncated'));
   assert.strictEqual(escapeHtml('<a href="x">\''), '&lt;a href=&quot;x&quot;&gt;&#39;');
+});
+
+test('buildPanelHtml input/image/group rows, data-uri only', () => {
+  const html = buildPanelHtml({
+    title: 'Panel',
+    rows: [
+      { kind: 'group', label: '<cluster>', layout: 'row', rows: [
+        { kind: 'input', id: 'input-1', value: 'a"b', placeholder: 'your <name>', multiline: false, rows: 1 },
+        { kind: 'input', id: 'input-2', value: 'l1\nl2', multiline: true, rows: 3 },
+        { kind: 'image', alt: 'dot', src: 'data:image/png;base64,iVBORw==' },
+        { kind: 'image', alt: 'evil', src: 'https://example.com/x.png' },
+        { kind: 'image', alt: 'evil2', src: 'data:text/html;base64,PHNjcmlwdD4=' },
+      ] },
+    ],
+  }, 'NONCE123');
+  assert.ok(html.includes('<section class="group row">'));
+  assert.ok(html.includes('&lt;cluster&gt;'));
+  assert.ok(html.includes('data-input="input-1"'));
+  assert.ok(html.includes('value="a&quot;b"'));
+  assert.ok(html.includes('placeholder="your &lt;name&gt;"'));
+  assert.ok(html.includes('<textarea data-input="input-2" rows="3">'));
+  assert.ok(html.includes('data-submit="input-1"'));
+  assert.ok(html.includes('<img src="data:image/png;base64,iVBORw=="'));
+  assert.ok(!html.includes('example.com'));
+  assert.ok(!html.includes('data:text/html'));
+  assert.ok(html.includes('img-src data:'));
+  assert.ok(html.includes('panel-input'));
 });
