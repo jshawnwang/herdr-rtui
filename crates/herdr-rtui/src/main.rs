@@ -69,7 +69,7 @@ pub(crate) use layout::{
     FocusDir, SplitDir, PaneTree, TabState, pin_label, pin_folded_label, is_main_anchor, is_main_tab, flag_glyph, tab_number, tab_index_for_number, pin_of, stack_indices, stack_active, stack_layout, toggle_stack, stack_pane_route, run_spawn_opens_new_tab, cycle_stack, pane_neighbor, split_click_index, ModDock, MIN_TERMINAL_WIDTH, MIN_TERMINAL_HEIGHT, NARROW_FALLBACK_HEIGHT, dock_size_cells, clamp_dock_size, step_dock_size, LayoutState, clamp_sidebar_width, step_sidebar_width, dock_label, ResizeKind, ResizeDrag, start_resize_drag, Geometry, pane_geometry, pane_geometry_strips, zoomed_geometry, zoomed_geometry_strips, resize_hit,
 };
 pub(crate) use header::{
-    tab_identity, tab_focused_full, tab_labels, tab_labels_snap, brand_text, brand_width, tab_regions, tab_regions_snap, tab_at, tab_at_snap, merged_top_row, MERGED_CLUSTER_W, merged_cluster_x, sidebar_title_rows, tab_bar_right, tab_bar_right_len, blend_color, draw_tab_bar,
+    tab_identity, main_identity_parts, main_identity_label, tab_focused_full, tab_labels, tab_labels_snap, brand_text, brand_width, tab_regions, tab_regions_snap, tab_at, tab_at_snap, merged_top_row, MERGED_CLUSTER_W, merged_cluster_x, sidebar_title_rows, tab_bar_right, tab_bar_right_len, blend_color, draw_tab_bar,
 };
 pub(crate) use command::{
     AskKind, AskChipKind, AskChip, AskLine, ask_fuzzy, ask_is_agent, ask_agent_label, ask_agent_identity, ask_master, ask_source, ask_overlay_title, ask_delivered_text, ask_sent_toast, handover_writer_label, ask_expand_path, ask_picker_entries, ask_at_tokens, ask_resolve_token, ASK_VERBS, command_picker_entries, ask_refresh_picker, ask_picker_rows, ask_line_rect, draw_ask_line, ask_close_return, ask_open, run_command_verb,
