@@ -135,7 +135,7 @@ hover 時變紅）、光暈延伸到 padding 格、較粗字形（`×`→`✕`�
 `"click_bar": "compact"|"off"` 或 `--click-bar` 可精簡／移除，
 80 欄以下自動 compact；report issue 在 `≡` 選單裡，
 另有 `--report-issue` 診斷資訊 + 預填好的
-issue URL，不必載入 mod），以及 38 個內建 mods（37 個可執行 + converter fixture；可從
+issue URL，不必載入 mod），以及 39 個內建 mods（38 個可執行 + converter fixture；可從
 小巧的 `example-button` / `example-toggle` /
 `example-progress` / `example-input` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
@@ -183,8 +183,8 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
 | 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
 | Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
-| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open（#617/#620/#626/#673） |
-| Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 38 個內建 mods（37 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
+| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree（#617/#620/#626/#673） |
+| Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 39 個內建 mods（38 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
 
 ## Headless protocol（refs #617/#620/#626）
 
@@ -231,16 +231,22 @@ legacy name）。`agent` 除非偵測真的知道 agent kind，或 hc
 request/release 是跨 frontend 的 one writer——send 到別人
 handover 中的 pane 會回 error 並指名 owner，ask 永遠不被擋，
 斷線自動 release；`open-terminal` 透過 hc 開一個真的
-terminal。Universal mods（refs #673 slice A）：snapshot
+terminal。Universal mods（refs #673）：snapshot
 `mods[]` 列出每個 bundled/installed mod，含
 `label`/`icon`/`ascii`、`badge`（只有壞掉/缺失時是 `"!"`，
-否則 `null`——執行中 mod 的 live `setBadge` 在它的 TUI
-process 裡，尚未宣稱）、`state`（source、`pinned`、
-`pinned-active`、`dir-triggered`）、`commands`（可開時
-`["open"]`）；`{"type":"mod","action":"open","mod":"<name>"}`
-在新的 hc pane 裡跑 rtui `--mod` 開它。未知 mod/command 回
-error。VS Code extension 以 Mods view 呈現；client 裡沒有
-mod 邏輯。回覆是 `{"type":"ok","verb":...}` 或指名的
+否則 `null`；backend panel instance 跑起來後顯示它的 live
+`setBadge`）、`state`（source、`pinned`、`pinned-active`、
+`dir-triggered`、`panel`）、`commands`（可開時
+`["open","panel"]`）；`{"type":"mod","action":"open","mod":"<name>"}`
+在新的 hc pane 裡跑 rtui `--mod` 開它。Declarative panel
+（slice B1）：`{"action":"panel"}` 回傳 mod 自己的 render
+tree——就是 TUI dock 畫成 cells 的同一個 tree——以
+text/button rows 形式由一個所有 frontend 共用的 backend
+instance 提供，`{"action":"panel-action","button":"<button>"}`
+點擊它（`panel.changed` 廣播）。Input/image/group rows 在
+slice B2 前誠實標 `unsupported`。未知 mod/command/button 回
+error。VS Code extension 以 Mods view + panel webview 呈現；
+client 裡沒有 mod 邏輯。試 `mods/example-panel`。回覆是 `{"type":"ok","verb":...}` 或指名的
 `{"type":"error",...}`；未知欄位會被忽略，未知 verb 回
 error，malformed JSON 回 error 但不關連線。完整參考：user
 guide 的 Headless protocol。Windows named pipe 和

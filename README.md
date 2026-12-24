@@ -153,7 +153,7 @@ shows until the tooltip takes over, never both), quit is menu-only, `"click_bar"
 `--click-bar` trims/removes them, compact is automatic under
 80 columns; report issue lives in the `≡` menu plus
 `--report-issue` diagnostics + prefilled issue URL, no mod
-to load), and 38 bundled mods (37 runnable + the converter fixture; start
+to load), and 39 bundled mods (38 runnable + the converter fixture; start
 from the tiny `example-button` / `example-toggle` /
 `example-progress` / `example-input`), each snapshotted in CI, previewed in the
 gallery, and labelled there and in `mods/README.md` for
@@ -206,8 +206,8 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open (#617/#620/#626/#673) |
-| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 38 bundled mods (37 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree (#617/#620/#626/#673) |
+| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) |
 
 ## Headless protocol (refs #617/#620/#626)
 
@@ -256,16 +256,23 @@ server-side); `handover` request/release is one writer across
 frontends — sending to a pane handed over to someone else
 errors naming the owner, ask is never blocked, disconnect
 releases; `open-terminal` spawns a real terminal through hc.
-Universal mods (refs #673 slice A): snapshot `mods[]` lists every
+Universal mods (refs #673): snapshot `mods[]` lists every
 bundled/installed mod with `label`/`icon`/`ascii`, `badge`
-(`"!"` only for broken/missing, else `null` — a running mod's
-live `setBadge` lives in its TUI process and is not claimed
-yet), `state` (source, `pinned`, `pinned-active`,
-`dir-triggered`), and `commands` (`["open"]` when openable);
+(`"!"` only for broken/missing, else `null`, until a backend
+panel instance runs it — then its live `setBadge` shows),
+`state` (source, `pinned`, `pinned-active`, `dir-triggered`,
+`panel`), and `commands` (`["open","panel"]` when openable);
 `{"type":"mod","action":"open","mod":"<name>"}` opens it in a
-new hc pane running rtui `--mod`. Unknown mod/command errors.
-The VS Code extension renders this as a Mods view; no mod logic
-lives in the client.
+new hc pane running rtui `--mod`. Declarative panel (slice
+B1): `{"action":"panel"}` returns the mod's own render tree —
+the same tree the TUI dock paints as cells — as text/button
+rows from one backend instance shared by every frontend, and
+`{"action":"panel-action","button":"<button>"}` clicks it
+(`panel.changed` broadcasts). Input/image/group rows are
+honest `unsupported` until slice B2. Unknown
+mod/command/button errors. The VS Code extension renders a
+Mods view + panel webview; no mod logic lives in the client.
+Try `mods/example-panel`.
 Replies are `{"type":"ok","verb":...}` or a named
 `{"type":"error",...}`; unknown fields are ignored, unknown
 verbs error, malformed JSON errors without closing the
