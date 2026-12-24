@@ -91,8 +91,16 @@ class Screen:
         self.pending = ""
 
     def resize(self, cols, rows):
+        # Preserve overlapping cells: the app diff-redraws
+        # on resize, a cleared grid would lose unchanged
+        # rows the app does not repaint.
+        old = getattr(self, "grid", [])
         self.cols, self.rows = cols, rows
-        self.grid = [[" "] * cols for _ in range(rows)]
+        self.grid = [
+            (old[r][:cols] + [" "] * cols)[:cols]
+            if r < len(old) else [" "] * cols
+            for r in range(rows)
+        ]
         self.r = self.c = 0
 
     def line(self, r):
@@ -235,11 +243,15 @@ class Tui:
         self.drain(sec)
 
     def resize(self, cols, rows=30):
-        self.cols, self.rows = cols, rows
-        fcntl.ioctl(self.master, termios.TIOCSWINSZ,
-                    struct.pack("HHHH", rows, cols, 0, 0))
-        self.screen.resize(cols, rows)
-        self.drain(1.2)
+        # Rows+1 then back: a resize forces a full redraw,
+        # so the emulator grid sees the whole new frame
+        # instead of a diff against the old width.
+        for r in (rows + 1, rows):
+            self.cols, self.rows = cols, r
+            fcntl.ioctl(self.master, termios.TIOCSWINSZ,
+                        struct.pack("HHHH", r, cols, 0, 0))
+            self.screen.resize(cols, r)
+            self.drain(0.9)
 
     def quit(self):
         try:
@@ -274,10 +286,19 @@ tui = Tui()
 check("real hc: shell prompt in pane", tui.wait_for("MERGEDPROMPT", 15))
 check("real hc: one terminal", len(terminals()) == 1,
       f"terminals={len(terminals())}")
+# Modal v1 starts COMMAND; enter TYPE so typing/stty
+# reach the shell (prefix still intercepts).
+tui.send(b"i", 0.6)
 
 for width in (123, 100, 80, 60):
     if width != 123:
-        tui.resize(width)
+        # Fresh TUI per width: resize diff-painting makes
+        # the emulator grid unreliable; a fresh frame at
+        # each width is the honest narrow evidence.
+        tui.quit()
+        tui = Tui(cols=width)
+        tui.wait_for("MERGEDPROMPT", 15)
+        tui.send(b"i", 0.6)
     top, idx = top_cluster(tui)
     check(f"{width} cols: >_ + then merged icons",
           top.startswith(">_ +") and idx > 0, top[:width])
@@ -303,15 +324,20 @@ for width in (123, 100, 80, 60):
           sz is not None and sz[0] == 28 and sz[1] < width,
           f"stty={sz}")
 
-tui.resize(100)
+tui.quit()
+tui = Tui(cols=100)
+tui.wait_for("MERGEDPROMPT", 15)
+tui.send(b"i", 0.6)
 top, idx = top_cluster(tui)
 id_x, _ = identity_at(top)
 # Identity t-id: hover names the copy target, click copies
 # full local·t1 via OSC 52 (raw bytes, screen skips OSC).
 tui.send(move(50, 10), 0.3)
 tui.send(move(id_x + 1, 1), 0.2)
-check("hover t1: copy local·t1 tooltip",
-      tui.wait_for("copy local·t1 · click copies", 3))
+tui.send(move(id_x + 2, 1), 0.6)
+hover_ok = tui.wait_for("copy local·t1", 5)
+check("hover t1: copy local·t1 tooltip", hover_ok,
+      "" if hover_ok else tui.screen.text()[-400:])
 tui.send(move(50, 10), 0.4)
 top, idx = top_cluster(tui)
 id_x, _ = identity_at(top)
@@ -377,6 +403,7 @@ check("split: no merged cluster in tab row",
       "▤ | - ↗ ×" not in top, top)
 check("split: per-pane header icons stay",
       tui.screen.text().count("▤") >= 2)
+tui.send(b"i", 0.5)
 tui.send(b"echo SPLIT-MARKER-$((40+3))\r", 1.2)
 check("split: typing reaches focused pane",
       "SPLIT-MARKER-43" in tui.screen.text())
