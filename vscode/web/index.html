@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy"
+  content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data:">
+<title>herdr-rtui panel renderer (standalone)</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:16px;max-width:720px}
+textarea{width:100%;box-sizing:border-box}
+#log{white-space:pre-wrap;background:#111;color:#ddd;padding:8px}
+</style>
+</head>
+<body>
+<h1>Declarative panel renderer — standalone browser client</h1>
+<p>Refs #692 slice 5. Same shared renderer as the VS Code
+webview (<code>../renderer.js</code>), no VS Code APIs.
+Paste a headless panel snapshot JSON (<code>{title,rows}</code>)
+or load the labelled fixture; button/input dispatch is shown
+as the exact protocol verb a host would send. A browser
+cannot open the headless Unix socket directly — a host
+(VS Code, desktop shell, future bridge) owns transport.</p>
+<textarea id="src" rows="8" aria-label="panel snapshot JSON"></textarea>
+<p>
+<button id="render">Render snapshot</button>
+<button id="fixture">Load fixture (all 7 row kinds)</button>
+</p>
+<iframe id="panel" title="panel" sandbox="allow-scripts"
+  style="width:100%;height:480px;border:1px solid #888"></iframe>
+<h2>Dispatch log</h2>
+<div id="log"></div>
+<script src="../renderer.js"></script>
+<script>
+'use strict';
+const R = window.HerdrPanelRenderer;
+const frame = document.getElementById('panel');
+const log = document.getElementById('log');
+let allowed = [];
+window.addEventListener('message', (event) => {
+  if (event.source !== frame.contentWindow) return;
+  const msg = R.validatePanelMessage(event.data, allowed);
+  log.textContent += (msg
+    ? JSON.stringify({ type: 'mod',
+        action: msg.type, mod: '<mod>',
+        ...(msg.type === 'panel-action'
+          ? { button: msg.id }
+          : { input: msg.id, value: msg.value }) })
+    : 'refused dispatch: ' + JSON.stringify(event.data))
+    + '\n';
+});
+function render(panel) {
+  allowed = R.dispatchableIds(panel.rows);
+  frame.srcdoc = R.buildPanelHtml(panel, 'standalone', {
+    hostScript: 'window.__herdrPost=(m)=>'
+      + 'parent.postMessage(m,"*");',
+  });
+}
+document.getElementById('render').addEventListener('click', () => {
+  try {
+    render(JSON.parse(document.getElementById('src').value));
+  } catch (e) {
+    log.textContent += 'bad snapshot JSON: ' + e.message + '\n';
+  }
+});
+document.getElementById('fixture').addEventListener('click', () => {
+  const panel = {
+    title: 'Fixture <panel>', badge: '3', truncated: false,
+    rows: [
+      { kind: 'text', text: 'hello <script>alert(1)</' + 'script>',
+        bold: true },
+      { kind: 'group', label: 'counter', layout: 'row', rows: [
+        { kind: 'button', id: 'inc', label: 'Increment' },
+        { kind: 'button', id: 'reset', label: 'Reset',
+          disabled: true },
+      ] },
+      { kind: 'input', id: 'name', value: '', placeholder: 'name',
+        multiline: false, rows: 1 },
+      { kind: 'image', alt: 'dot',
+        src: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=' },
+      { kind: 'flowchart', text: 'flowchart: 2 nodes, 1 edges',
+        nodes: [{ label: 'a' }, { label: 'b' }], edges: [] },
+      { kind: 'unsupported', node: 'canvas', text: 'clock',
+        note: 'not on the panel wire yet' },
+    ],
+  };
+  document.getElementById('src').value =
+    JSON.stringify(panel, null, 2);
+  render(panel);
+});
+</script>
+</body>
+</html>

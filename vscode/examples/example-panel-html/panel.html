@@ -1,0 +1,21 @@
+<!-- Author-maintained panel.html (refs #692 slice 5).
+     Host injects window.herdrPanel (panel-sdk.js); no
+     token, no network, no remote code. Declarative
+     fallback lives in mod.js render(). -->
+<style>
+  body { font-family: system-ui, sans-serif; padding: 12px; }
+  button { padding: 6px 14px; cursor: pointer; }
+</style>
+<h3>panel.html example</h3>
+<p id="state">waiting for snapshot…</p>
+<button id="inc">Increment</button>
+<script>
+  document.getElementById('inc')
+    .addEventListener('click', () => {
+      window.herdrPanel.action('panel_increment');
+    });
+  window.herdrPanel.onSnapshot((panel) => {
+    document.getElementById('state').textContent =
+      'rows: ' + ((panel && panel.rows) || []).length;
+  });
+</script>
