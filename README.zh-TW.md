@@ -177,7 +177,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式 + settings mod（herdr-app GUI 未驗證）；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口，`/config` Settings\|Keys hub：scalar key 可即時編輯並儲存，Keys 有效綁定表唯讀（#636） |
 | JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
-| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致（#497/#553/#556/#630/#639/#640/#641/#642/#644） |
+| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、stack 依分頁保存＋重啟回到最後 active 分頁、關非 active tab 不移動位置、move/drag 不破壞 pin、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致（#497/#553/#556/#630/#639/#640/#641/#642/#643/#645） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active（#301/#486/#571） |
 | 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573） |
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
@@ -190,7 +190,8 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 
 `herdr-rtui --headless` 透過 owner-only（`0600`）Unix socket
 服務其他 frontend（第一個是本 repo `vscode/` 裡的 VS Code 家族
-extension，只有內部 `.vsix`；TUI 本身不是 protocol client），
+extension；其 `.vsix` 隨 rtui release/dev assets 一起發布、
+版本一致，沒有 marketplace；TUI 本身不是 protocol client），
 JSON-lines，
 只限同一台機器。預設 socket：
 `$XDG_RUNTIME_DIR/herdr-rtui/<session>.sock`，否則
@@ -393,12 +394,14 @@ macOS Apple Silicon + Intel、Windows x86_64。`convert-mod` 也會一併
 | macOS Intel | `herdr-rtui-<tag>-x86_64-apple-darwin.tar.gz` |
 | Windows x86_64 | `herdr-rtui-<tag>-x86_64-pc-windows-msvc.zip` 或 `herdr-rtui-<tag>-x86_64-pc-windows-msvc.tar.gz`（內容相同，擇一即可） |
 | Android arm64（Termux） | `herdr-rtui-<tag>-aarch64-linux-android.tar.gz` |
+| VS Code extension | `herdr-rtui-<version>.vsix`（版本與 release 一致；`code --install-extension`） |
 
 Dev 建置（僅 Linux x86_64 musl，每次合併到 `main` 自動重建，
 滾動式 `dev` prerelease——不是正式版，不需登入 GitHub）：
 
 ```sh
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.14.vsix
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
@@ -948,9 +951,15 @@ space 的 machine+dir 存入/移除設定 `bookmarks`，以星號標示；
 空的 bookmark 保留為 space 列，點按/Enter 在該 dir 開 pane；
 移除永遠不殺 pane；dir 已刪除或 machine 離線時顯示誠實的
 unavailable 列，仍可移除。Tab/layout 跨重啟持久化（設定
-`layout_tabs`：名稱、focus、stack、split tree；main 保持錨定
-並跟隨側邊欄）；消失的 pane 是誠實的 unavailable slot，只能
-移除、永不取代。Close 語意：關 tab 殺未共享 pane，共享 pane
+`layout_tabs`：名稱、focus、stack、split tree、最後 active
+標記；main 保持錨定並跟隨側邊欄）；重啟回到最後 active 分頁，
+每個分頁保留保存的 stacked/split 檢視（`stack_default` 只用於
+新分頁與 main），重複的 pin/旗標版面以第一個為準去重，第二個
+普通 `main`、pin+旗標 hybrid、空 address 的 pin 會被拒絕並在
+狀態列／`--check` 誠實告知，只在 `pinned_tabs` 的 pin 會合併
+進來而非被忽略（refs #645）；消失的 pane——包括死掉的單 pane
+分頁的 pane——是誠實的 unavailable slot，只能移除、永不取代，
+死掉的 main 顯示 `main·unavailable`，永不冒充別的 pane。Close 語意：關 tab 殺未共享 pane，共享 pane
 存活；滑鼠關 tab 在多 pane 或忙碌時先警告（列出 dies/survives，
 Cancel 為預設），hotkey `prefix+Shift+X` 直接關；pane × 全域殺——關閉 focus 中的
 pane 會落在同一 tab 的前一個 pane，數量減少，該 tab 不留 ghost title
@@ -959,7 +968,7 @@ pane 會落在同一 tab 的前一個 pane，數量減少，該 tab 不留 ghost
 （消失的 slot 或 attach 被拒）在選取/hover 時，側邊欄列右緣
 顯示 `×`；該 `×`、選單「close pane」（對它永遠啟用）與
 `prefix+x` 都只關/移除該 pane，永不關 tab——slot 從每個
-layout 移除，live terminal 全域殺（refs #638）。`prefix+a` 將既有 pane（依 machine/dir）或新 pane 加入 layout — 已存在則 focus，每 layout 一次；`prefix+Shift+M` 將 focus pane 移到其他/新 tab，只移動。拖側邊欄 pane 進 layout：邊緣 split、中心 swap、放到 tab 上移動；ghost 預覽顯示 zone，Esc/外面取消。沒有已知 dir 的 terminal（demo、舊
+layout 移除，live terminal 全域殺（refs #638）。`prefix+a` 將既有 pane（依 machine/dir）或新 pane 加入 layout — 已存在則 focus，每 layout 一次；`prefix+Shift+M` 將 focus pane 移到其他/新 tab，只移動。關閉非 active tab（它的 `×` 或關閉警告）不會移動你的位置：active tab、selection 與 focus 都不變。Move/drag 目標不含 pin tab（pin 只保留一個 pane；放到 pin 上會誠實拒絕），把 pinned pane 移出後 pin 仍可進入，move-to-new-tab 即使 flagged tab 共享該 pane 也會落在新 tab，移走最後一個 pane 不留空 tab（main/pin 保留）（refs #643）。拖側邊欄 pane 進 layout：邊緣 split、中心 swap、放到 tab 上移動；ghost 預覽顯示 zone，Esc/外面取消。沒有已知 dir 的 terminal（demo、舊
 hc）保持舊分組（record space，否則 cwd 資料夾，否則
 `main`），用相同按鍵改名。新 pane 在來源 pane 目前的 root dir 開啟。誠實的
 限制：rtui 啟動（或重啟）時若前景子程式正在跑，pane 先依
@@ -1296,7 +1305,7 @@ Settings 也接受 `"start_focus": "pane"|"sidebar"`、
 關閉分割 pane，否則關閉分頁——不會關閉 mod dock
 （`prefix+m` → None 才關閉 mod；終端機繼續運行）——即時模式透過 `hc run --bg`
 啟動 shell、選取並聚焦它，分割保留前一個終端機可見（點擊任一
-pane 選取；分割樹、沒有 pane 數量上限（herdr-app layout 模型：同軸分割重用父層、異軸分割巢狀）——分頁標籤顯示 `·Np`（如 `main·4p`），`prefix+hjkl` 在 COMMAND 聚焦任一 pane，點 pane 裡面進入 TYPE，`Ctrl+B x` 關閉聚焦 pane 並收合父層，絕不默默取代任何 pane（每個 pane 不足 8x4 cells 的分割會在啟動前被拒絕）；選取 split tree 外的 terminal 會單獨顯示它，typing target 永遠可見，分割它會跟著可見 pane 到它自己的分頁（有 layout 分頁就切過去，否則開一個以該 pane 命名的分頁），原分頁的樹完整保留（refs #630），status pill 在每個狀態都會標明模式 + 東西（`TYPE · <thing>`／`COMMAND · <thing>`）；`prefix+Tab`／plain Tab 與 `prefix+Esc`／Esc 會退出 zoom；`prefix+hjkl` 在 zoom 內切換 split pane；每個分頁預設 stack 開（`"stack_default": false` 可關閉預設；單一 pane 不顯示標題列，`prefix+c` 在展開的 pane 之後新增 pane 並展開+聚焦，切回 split 時它在來源 pane 下方）；`prefix+Shift+s` 依分頁在同一棵樹上切換 stack（只限本次 session，重啟回到預設）——collapsed 標題列（`▸` + 狀態 icon/color/文字 + 名稱）依樹順序在上方，選取的 pane 在下方全寬展開、沒有標題列（圖示合併進分頁列，refs #487），點擊標題或 `prefix+j/k` 循環（wrap），`prefix+h/l` 仍是 region focus，pill 顯示 `TYPE · <target>` 或 `COMMAND · <target>`，標題列上限為半高並有誠實的 `+N more` 列，stacked 時 split/close 就地加入/展開，剩一個 pane 時 stack 保持開（不顯示標題列），切換回來還原 exact split 與 weights，keys.json 的 `stack_toggle` 可 remap/disable，`prefix+s` 仍是 legacy settings；`≡` 選單與合併頂列 `▤` 圖示也能切換）；demo 模式
+pane 選取；分割樹、沒有 pane 數量上限（herdr-app layout 模型：同軸分割重用父層、異軸分割巢狀）——分頁標籤顯示 `·Np`（如 `main·4p`），`prefix+hjkl` 在 COMMAND 聚焦任一 pane，點 pane 裡面進入 TYPE，`Ctrl+B x` 關閉聚焦 pane 並收合父層，絕不默默取代任何 pane（每個 pane 不足 8x4 cells 的分割會在啟動前被拒絕）；選取 split tree 外的 terminal 會單獨顯示它，typing target 永遠可見，分割它會跟著可見 pane 到它自己的分頁（有 layout 分頁就切過去，否則開一個以該 pane 命名的分頁），原分頁的樹完整保留（refs #630），status pill 在每個狀態都會標明模式 + 東西（`TYPE · <thing>`／`COMMAND · <thing>`）；`prefix+Tab`／plain Tab 與 `prefix+Esc`／Esc 會退出 zoom；`prefix+hjkl` 在 zoom 內切換 split pane；每個分頁預設 stack 開（`"stack_default": false` 可關閉預設；單一 pane 不顯示標題列，`prefix+c` 在展開的 pane 之後新增 pane 並展開+聚焦，切回 split 時它在來源 pane 下方）；`prefix+Shift+s` 依分頁在同一棵樹上切換 stack（依分頁持久化，refs #645；`stack_default` 只用於新分頁與 main）——collapsed 標題列（`▸` + 狀態 icon/color/文字 + 名稱）依樹順序在上方，選取的 pane 在下方全寬展開、沒有標題列（圖示合併進分頁列，refs #487），點擊標題或 `prefix+j/k` 循環（wrap），`prefix+h/l` 仍是 region focus，pill 顯示 `TYPE · <target>` 或 `COMMAND · <target>`，標題列上限為半高並有誠實的 `+N more` 列，stacked 時 split/close 就地加入/展開，剩一個 pane 時 stack 保持開（不顯示標題列），切換回來還原 exact split 與 weights，keys.json 的 `stack_toggle` 可 remap/disable，`prefix+s` 仍是 legacy settings；`≡` 選單與合併頂列 `▤` 圖示也能切換）；demo 模式
 加上標示 demo 的 pane。新 pane 按鍵與 `prefix+?` 也是內建的，
 所以預設 mod 下就能用（優先序：使用者 keys.json > core
 prefix table > mod hotkeys；mod 綁定 core chord 會被 shadow

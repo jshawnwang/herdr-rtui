@@ -339,6 +339,12 @@ another pane on a pin tab lands on that pane's owning
 layout/flagged tab (layout shown, pane selected) or
 main when unowned (refs #642) — never the first
 non-pin tab, no other saved selection rewritten.
+Closing an inactive tab keeps your place (active tab,
+selection, focus unchanged); move-pane/drag targets
+exclude pin tabs, moving a pinned pane out leaves the
+pin enterable, move-to-new-tab lands on the new tab,
+and moving the last pane out leaves no empty tab
+(refs #643).
 Space stack (refs #556): click a space name, or ~ in
 COMMAND, to stack that space's live panes as titles with
 one expanded (view-only, nothing persisted; ~ again exits
@@ -1341,6 +1347,8 @@ pub(crate) fn check(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
     app.restore_layout_tabs(&args.cfg);
+    app.sync_unavailable_slots(&mut snap);
+    app.load_tab(&snap);
     app.apply_space_fold_cfg(&args.cfg, &snap);
     app.apply_stack_cfg(&args.cfg);
     refresh_output(&mut snap, app.selected);
@@ -1351,6 +1359,9 @@ pub(crate) fn check(args: &Args) -> Result<(), String> {
     let mut out = String::new();
     let _ = writeln!(out, "herdr-rtui {VERSION} --check");
     out.push_str(&args.cfg.report_text());
+    for notice in &app.restore_notices {
+        let _ = writeln!(out, "{notice}");
+    }
     // Project mods (refs #582): discovery from the
     // directory --check runs in, trust state named, no
     // project code runs here.
@@ -1776,6 +1787,8 @@ pub(crate) fn snapshot(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
     app.restore_layout_tabs(&args.cfg);
+    app.sync_unavailable_slots(&mut snap);
+    app.load_tab(&snap);
     app.apply_space_fold_cfg(&args.cfg, &snap);
     app.apply_stack_cfg(&args.cfg);
     app.debug.open = args.cfg.debug_overlay;

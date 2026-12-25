@@ -44,7 +44,7 @@ Input + agents (guide: Using the TUI; Keyboard, mouse, and legacy hotkeys)
 
 Layout + spaces (guide: Using the TUI; Configuration)
 
-- Tab = pin + flagged layout (`prefix+Shift+p` multi-pane: name prompt, copy tree+stack+selected to named numbered tab, persists `flagged:true` in `layout_tabs`, unflag keeps panes running; single pane pins; #631). Clicking the active tab or its Alt+number restores its layout when selection is outside the tree (remembered in-tree pane, else first live tree pane; inside-tree no-op; main unchanged; save/load keep layout tabs in-tree, stranded persisted selection repaired on load; #639). Leaving a pin tab by selecting another pane lands on that pane's owning layout/flagged tab (layout shown, pane selected) or main when unowned — never first non-pin, no other tab's saved selection rewritten (#642). Persisted `layout_tabs`/`pinned_tabs`,
+- Tab = pin + flagged layout (`prefix+Shift+p` multi-pane: name prompt, copy tree+stack+selected to named numbered tab, persists `flagged:true` in `layout_tabs`, unflag keeps panes running; single pane pins; #631). Clicking the active tab or its Alt+number restores its layout when selection is outside the tree (remembered in-tree pane, else first live tree pane; inside-tree no-op; main unchanged; save/load keep layout tabs in-tree, stranded persisted selection repaired on load; #639). Leaving a pin tab by selecting another pane lands on that pane's owning layout/flagged tab (layout shown, pane selected) or main when unowned — never first non-pin, no other tab's saved selection rewritten (#642). Stack persisted per tab (`stack_default` only new tabs/main), restart lands last active tab (`active` row, else main), restore dedupes pins/flagged first-wins, rejects second ordinary main / pin+flagged hybrid / empty-address pin with status+`--check` notice, `pinned_tabs`-only pins merge in, dead single-pane tab = unavailable slot, dead main `main·unavailable` (#645). Persisted `layout_tabs`/`pinned_tabs`,
   unavailable slot remove-only); Space = machine + repo (worktrees
   are `↳ branch` groups), exact dir outside git; `cd` moves the
   pane; bookmarks (`prefix+B`, `bookmarks`); naming `prefix+n` /
@@ -61,8 +61,13 @@ Layout + spaces (guide: Using the TUI; Configuration)
   (#629). Main anchor unremovable/unrenamable: `prefix+x`
   outside its tree + menu remove-only on main say
   `main tab stays`; rename ordinary tab to `main` refused
-  with hint, flagged/pin `main` works (#640).
-- Stack on by default (`"stack_default": false` opts out),
+  with hint, flagged/pin `main` works (#640). Closing an
+  inactive tab keeps active tab/selection/focus; move/drag
+  targets exclude pin tabs, pinned pane moved out leaves
+  the pin enterable, move-to-new-tab lands on the new tab
+  even if a flagged tab shares the pane, last pane out
+  leaves no empty tab (main/pin stay) (#643).
+- Stack on by default in new tabs/main (`"stack_default": false` opts out; restored tabs keep saved stack, #645),
   `prefix+c` = new pane in stack; space stack `~` / click space
   name, view-only (#427/#556). No split limit; splitting a
   pane outside the active tree follows it to its own tab
@@ -151,8 +156,8 @@ Headless protocol (guide: Headless protocol)
   `unsupported`; example `mods/example-panel`)
   commands + `snapshot.invalidated`/`notify`/
   `handover.changed` events; unknown verb errors, never
-  demo data; VS Code extension in `vscode/` (internal
-  `.vsix`, GUI UNVERIFIED).
+  demo data; VS Code extension in `vscode/` (`.vsix` ships
+  with release/dev assets at matching version, GUI UNVERIFIED).
 
 Upstream vs ours (shared = shared; herdr-app GUI not run by us,
 so upstream GUI behaviour is UNVERIFIED unless a source in-repo
@@ -163,7 +168,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, canvas/`svg()`/inline image regions |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, stack on by default, space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab, space-stack exit uniform across tab/Alt/prefix/menu/mod paths (#630/#640/#641/#644) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, stack on by default, space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab, stack persisted per tab + restart last active, inactive close keeps place, move/drag pin-safe, space-stack exit uniform across tab/Alt/prefix/menu/mod paths (#630/#640/#641/#643/#644/#645) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine |

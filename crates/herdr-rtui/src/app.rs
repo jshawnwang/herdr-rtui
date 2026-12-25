@@ -214,6 +214,11 @@ pub(crate) struct App {
     /// taken by the click / Alt+number caller that
     /// names the switch; cleared on every switch.
     pub(crate) tab_restore_notice: Option<String>,
+    /// Honest tab-restore repairs at startup (refs
+    /// #645): duplicate/rejected layout rows and pins
+    /// recovered from `pinned_tabs`, named in the
+    /// status bar and `--check`, never silent.
+    pub(crate) restore_notices: Vec<String>,
     pub(crate) selected: usize,
     /// Sidebar-selected machine (#71), index into
     /// `machine_nodes(snap)` (local first, then listed,
@@ -424,16 +429,18 @@ pub(crate) struct App {
     /// the tab's split tree shown as title rows + one
     /// expanded pane; with one pane it only decides what
     /// `prefix+c` does (pane here vs new tab) and draws no
-    /// title row. View state only, session-only;
-    /// saved/loaded with the tab like `split`.
+    /// title row. View state, persisted per tab in
+    /// `layout_tabs` (refs #645; main takes
+    /// `stack_default`); saved/loaded with the tab.
     pub(crate) stack: bool,
     /// Floating pane for the active tab (refs #667):
     /// one per tab, session-only; saved/loaded with
     /// the tab like `split`/`stack`.
     pub(crate) float: Option<FloatPane>,
-    /// Config default for stack at launch / new tabs
-    /// (settings `stack_default`, refs #427). Per-tab
-    /// toggles never write back here; restart re-reads it.
+    /// Config default for stack in new tabs and main
+    /// (settings `stack_default`, refs #427/#645).
+    /// Restored tabs keep their persisted flag; per-tab
+    /// toggles never write back here.
     pub(crate) stack_default: bool,
     /// Space stack (refs #556): view-only stack of one
     /// space's live panes, over the current tab. Session
@@ -587,6 +594,7 @@ impl Default for App {
             input_owner: None,
             active_tab: 0,
             tab_restore_notice: None,
+            restore_notices: Vec::new(),
             selected: 0,
             selected_machine: None,
             machine_focus: false,
@@ -1596,12 +1604,24 @@ impl App {
     }
     /// Activate a name picker row (refs #497): start
     /// inline rename of that label only.
+    /// Move-pane targets (refs #643 F6): every other
+    /// tab except pin tabs — a pin is one pane by
+    /// definition, so moving a pane onto it would
+    /// give it a tree and break the pin. Flagged /
+    /// layout / main tabs own a tree and may receive.
+    /// Picker rows, picker activation, and drag-to-tab
+    /// all resolve through this one list so their
+    /// row indices can never disagree.
+    pub(crate) fn move_targets(&self) -> Vec<usize> {
+        self.tabs.iter().enumerate()
+            .filter(|(i, t)| *i != self.active_tab && t.pin.is_none())
+            .map(|(i, _)| i).collect()
+    }
     pub(crate) fn pane_picker_rows(&self, snap: &hc::Snapshot) -> Vec<String> {
         let Some((move_mode, _)) = self.pane_picker else { return Vec::new() };
         if move_mode {
-            let mut rows: Vec<String> = self.tabs.iter().enumerate()
-                .filter(|(i, _)| *i != self.active_tab)
-                .map(|(_, t)| format!("move to tab: {}", t.name)).collect();
+            let mut rows: Vec<String> = self.move_targets().iter()
+                .map(|&i| format!("move to tab: {}", self.tabs[i].name)).collect();
             rows.push("move to new tab".into());
             rows
         } else {
@@ -1632,28 +1652,71 @@ impl App {
             let Some(addr) = self.selected_address(snap) else {
                 return "no pane to move".into();
             };
-            let targets: Vec<usize> = self.tabs.iter().enumerate()
-                .filter(|(i, _)| *i != self.active_tab).map(|(i, _)| i).collect();
-            // Remove from current layout (move only).
+            let targets = self.move_targets();
+            let source = self.active_tab;
+            // Remove from the current layout (move only,
+            // refs #643 F6). Capture what remains before
+            // a one-leaf tree collapses to single-pane,
+            // so the source tab keeps an honest selection
+            // instead of an empty selected_address.
             self.save_tab(snap);
+            let source_panes = self.tabs.get(source)
+                .map(Self::tab_panes).unwrap_or_default();
             if let Some(tree) = &mut self.split {
                 tree.remove(&addr);
-                if matches!(self.split, Some(PaneTree::Leaf(_))) { self.split = None; }
             }
-            self.save_tab(snap);
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                if tab.selected_address.as_deref() == Some(&addr) {
-                    tab.selected_address = tab.split.as_ref()
-                        .and_then(|tr| tr.terminals().into_iter().next());
+            let remaining: Vec<String> = self.split.as_ref()
+                .map(|tr| tr.terminals()).unwrap_or_default();
+            if matches!(self.split, Some(PaneTree::Leaf(_))) {
+                self.split = None;
+            }
+            let source_split = self.split.clone();
+            let mut remove_source = false;
+            if let Some(tab) = self.tabs.get_mut(source) {
+                tab.split = source_split;
+                if let Some(pin) = &tab.pin {
+                    // Moving the pinned pane out shares it
+                    // with the target; the pin tab keeps
+                    // its pane and stays enterable, never
+                    // stranded with no selection.
+                    tab.selected_address = Some(pin.address.clone());
+                } else if tab.selected_address.as_deref() == Some(&addr)
+                    || (!remaining.is_empty()
+                        && tab.selected_address.as_ref()
+                            .is_some_and(|a| !remaining.contains(a)))
+                {
+                    tab.selected_address = tab.tree_focus.clone()
+                        .filter(|a| remaining.contains(a))
+                        .or_else(|| remaining.first().cloned());
                 }
+                if tab.tree_focus.as_deref() == Some(&addr) {
+                    tab.tree_focus = remaining.first().cloned();
+                }
+                // Last pane moved out: no empty tab left
+                // behind. The main anchor and pin tabs
+                // are places, not empty layouts, and stay
+                // (refs #640 / pin model).
+                remove_source = remaining.is_empty()
+                    && !source_panes.is_empty()
+                    && source_panes.iter().all(|a| a == &addr)
+                    && tab.pin.is_none()
+                    && !is_main_anchor(tab);
             }
             if sel >= targets.len() {
                 let mut tab = TabState::new("tab");
                 tab.selected_address = Some(addr.clone());
                 self.tabs.push(tab);
-                self.reorder_tabs();
-                let idx = self.tabs.iter().position(|t| t.selected_address.as_deref() == Some(&addr) && t.pin.is_none()).unwrap_or(self.active_tab);
+                let mut idx = self.tabs.len() - 1;
+                if remove_source {
+                    self.tabs.remove(source);
+                    idx -= 1;
+                }
+                // Activate the new tab by identity, never
+                // by searching selected_address: a flagged
+                // tab sharing this pane would match first
+                // after reorder and steal the landing.
                 self.active_tab = idx;
+                self.reorder_tabs();
                 self.load_tab(snap);
                 if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
                     self.selected = i;
@@ -1661,8 +1724,10 @@ impl App {
                 self.enter_type(snap);
                 return format!("moved {addr} to new tab");
             }
-            let idx = targets[sel];
+            let mut idx = targets[sel];
             // Add to target layout beside its focus, once.
+            // Targets exclude pin tabs (move_targets), so
+            // this never gives a pin a tree.
             {
                 let tab = &mut self.tabs[idx];
                 match &mut tab.split {
@@ -1687,6 +1752,12 @@ impl App {
                 tab.selected_address = Some(addr.clone());
             }
             let name = self.tabs[idx].name.clone();
+            if remove_source {
+                self.tabs.remove(source);
+                if source < idx {
+                    idx -= 1;
+                }
+            }
             self.active_tab = idx;
             self.load_tab(snap);
             if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
@@ -1796,6 +1867,22 @@ impl App {
                 } else {
                     SplitDir::Vertical
                 };
+                // A pin tab keeps one pane (refs #643
+                // F6): an edge drop whose split would
+                // land in a pin tab refuses honestly
+                // before switching anywhere, instead of
+                // giving the pin a tree. A target already
+                // inside the active tree splits there as
+                // before, pin tab untouched.
+                let pin_home = self.split_home_tab(target)
+                    .is_some_and(|i| self.tabs[i].pin.is_some());
+                let active_pin = self.tabs.get(self.active_tab)
+                    .is_some_and(|t| t.pin.is_some());
+                if pin_home || (active_pin
+                    && !self.split.as_ref().is_some_and(|tr| tr.contains(target)))
+                {
+                    return "drag cancelled \u{2014} pin tab keeps one pane; drop in a layout or main tab".into();
+                }
                 // Split follows the visible pane
                 // (refs #630): an edge drop on a pane
                 // outside the active tree lands in that
@@ -2107,15 +2194,21 @@ impl App {
     }
 
     /// Take the stack default from cfg at startup
-    /// (refs #427): every restored tab starts at the
-    /// default; later per-tab toggles are session-only.
-    /// Config reload updates only the default for new
-    /// tabs (see ReloadConfig), never a live tab's flag.
+    /// (refs #427/#645): stack is persisted per tab, so
+    /// the default applies only to main (and, via
+    /// `new_tab`, new tabs); a restored tab keeps its
+    /// saved stacked/split view. Config reload updates
+    /// only the default for new tabs (see
+    /// ReloadConfig), never a live tab's flag.
     pub(crate) fn apply_stack_cfg(&mut self, cfg: &config::Config) {
         self.stack_default = cfg.stack_default;
-        self.stack = cfg.stack_default;
         for tab in &mut self.tabs {
-            tab.stack = cfg.stack_default;
+            if is_main_anchor(tab) {
+                tab.stack = cfg.stack_default;
+            }
+        }
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            self.stack = tab.stack;
         }
     }
     /// Record the active tab's last in-tree focus
@@ -2545,16 +2638,41 @@ impl App {
     /// landing neighbour stands, no return restore
     /// into a closed tab; a refused close keeps it.
     pub(crate) fn close_tab(&mut self, snap: &hc::Snapshot) -> bool {
+        self.close_tab_at(self.active_tab, snap)
+    }
+    /// Close tab `idx` (tab \u{00d7} / menu, refs #643 F5).
+    /// Closing an inactive tab is index-preserving:
+    /// the active tab, selection, focus, split, and
+    /// input stay exactly where they were — only the
+    /// active index shifts when a tab before it goes.
+    /// Closing the active tab lands on the neighbour
+    /// as before. The main anchor is unremovable and
+    /// the last tab stays (refs #640).
+    pub(crate) fn close_tab_at(&mut self, idx: usize, snap: &hc::Snapshot) -> bool {
         if self.tabs.len() < 2
-            || self.tabs.get(self.active_tab).is_some_and(is_main_anchor)
+            || self.tabs.get(idx).map_or(true, is_main_anchor)
         {
             return false;
         }
-        leave_space_stack(self);
-        self.tabs.remove(self.active_tab);
-        self.active_tab = self.active_tab.min(self.tabs.len() - 1);
-        self.reorder_tabs();
-        self.load_tab(snap);
+        if idx == self.active_tab {
+            leave_space_stack(self);
+            self.tabs.remove(idx);
+            self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+            self.reorder_tabs();
+            self.load_tab(snap);
+        } else {
+            // Save stack-aware first (return pane),
+            // then the stack leaves with the close
+            // (refs #644); place/selection stand
+            // (refs #643).
+            self.save_tab(snap);
+            leave_space_stack(self);
+            self.tabs.remove(idx);
+            if idx < self.active_tab {
+                self.active_tab -= 1;
+            }
+            self.reorder_tabs();
+        }
         true
     }
     /// Tab that owns pane `addr` for an addressed mod
@@ -2932,13 +3050,16 @@ impl App {
         self.tabs.iter().filter_map(|t| t.pin.clone()).collect()
     }
     /// Persisted tabs/layouts (refs #497 slice 3):
-    /// every non-main tab, name/focus/stack/tree/pin.
-    /// Main stays anchored, follows sidebar.
+    /// every non-main tab, name/focus/stack/tree/pin,
+    /// plus `active` on the last active tab (refs
+    /// #645; main active = no row marked, restart
+    /// lands main). Main stays anchored, follows
+    /// sidebar, and takes `stack_default` at startup.
     pub(crate) fn layout_tabs(&mut self, snap: &hc::Snapshot) -> Vec<config::LayoutTab> {
         self.save_tab(snap);
-        self.tabs.iter()
-            .filter(|t| !is_main_anchor(t))
-            .map(|t| config::LayoutTab {
+        self.tabs.iter().enumerate()
+            .filter(|(_, t)| !is_main_anchor(t))
+            .map(|(i, t)| config::LayoutTab {
                 name: t.name.clone(),
                 // Persisted selection is in-tree for
                 // layout tabs, the pin for pin tabs
@@ -2955,50 +3076,175 @@ impl App {
                     ),
                     (None, None) => t.selected_address.clone(),
                 },
-                stack: t.stack,
+                stack: Some(t.stack),
                 split: t.split.as_ref().map(|tr| tr.to_json()),
                 pin: t.pin.clone(),
                 flagged: t.flagged,
+                active: i == self.active_tab,
             })
             .collect()
     }
+    /// Restore persisted tabs (refs #645): stack is
+    /// per tab (legacy row without it takes
+    /// `stack_default`), restart lands the last active
+    /// tab (`active` row, else main), duplicate
+    /// pins/flagged layouts dedupe first-wins, a second
+    /// ordinary `main`, a pin+flagged hybrid, and an
+    /// empty-address pin are rejected honestly
+    /// (`restore_notices`, never silent), and pins only
+    /// in `pinned_tabs` merge in instead of being
+    /// ignored when `layout_tabs` is non-empty.
     pub(crate) fn restore_layout_tabs(&mut self, cfg: &config::Config) {
         if cfg.layout_tabs.is_empty() {
             self.restore_pins(cfg);
             return;
         }
+        // First `active` row claims the landing tab,
+        // even when that row is rejected/deduped (then
+        // main, or the kept duplicate) — a later active
+        // row never silently takes its place.
+        let mut active_claimed = false;
+        let mut active_idx: Option<usize> = None;
         for lt in &cfg.layout_tabs {
+            let claim = lt.active && !active_claimed;
+            if lt.active && active_claimed {
+                self.restore_notices.push(format!(
+                    "tab restore: {} also marked active; first active tab wins",
+                    lt.name));
+            }
+            active_claimed |= lt.active;
+            if lt.pin.is_some() && lt.flagged {
+                self.restore_notices.push(format!(
+                    "tab restore: {} is both pin and flagged; skipped",
+                    lt.name));
+                continue;
+            }
+            if let Some(pin) = &lt.pin {
+                if pin.address.trim().is_empty() {
+                    self.restore_notices.push(format!(
+                        "tab restore: {} pin has no address; skipped",
+                        lt.name));
+                    continue;
+                }
+                if let Some(i) = self.tabs.iter().position(|t| {
+                    t.pin.as_ref().is_some_and(|p| {
+                        p.machine == pin.machine
+                            && p.address == pin.address
+                    })
+                }) {
+                    self.restore_notices.push(format!(
+                        "tab restore: duplicate pin {} skipped",
+                        pin_label(pin)));
+                    if claim {
+                        active_idx = Some(i);
+                    }
+                    continue;
+                }
+            } else if !lt.flagged && lt.name == "main" {
+                self.restore_notices.push(
+                    "tab restore: second ordinary main tab skipped (main anchor stays)"
+                        .into());
+                continue;
+            }
+            let stack = lt.stack.unwrap_or(cfg.stack_default);
+            let split = lt.split.as_ref().and_then(PaneTree::from_json);
+            if lt.flagged {
+                let dup = self.tabs.iter().position(|t| {
+                    t.flagged && t.stack == stack && match (&t.split, &split) {
+                        (Some(a), Some(b)) => a == b,
+                        (None, None) => {
+                            t.selected_address.is_some()
+                                && t.selected_address == lt.selected
+                        }
+                        _ => false,
+                    }
+                });
+                if let Some(i) = dup {
+                    self.restore_notices.push(format!(
+                        "tab restore: duplicate flagged layout {} skipped",
+                        lt.name));
+                    if claim {
+                        active_idx = Some(i);
+                    }
+                    continue;
+                }
+            }
             let mut tab = match &lt.pin {
                 Some(pin) => TabState::pinned(pin.clone()),
                 None => TabState::new(&lt.name),
             };
             tab.name = lt.name.clone();
             tab.selected_address = lt.selected.clone();
-            tab.stack = lt.stack;
-            tab.split = lt.split.as_ref().and_then(PaneTree::from_json);
+            tab.stack = stack;
+            tab.split = split;
             tab.flagged = lt.flagged;
             // Persisted stranded selection repaired on
             // load (refs #639 F3): pin rows land on the
             // pin, layout rows in-tree (first leaf;
             // load_tab then falls to the first live
-            // leaf). A plain main row is exempt.
+            // leaf).
             if let Some(pin) = &tab.pin {
                 tab.selected_address = Some(pin.address.clone());
-            } else if !(tab.name == "main" && !tab.flagged) {
-                if let Some(tree) = &tab.split {
-                    if !tab
-                        .selected_address
-                        .as_ref()
-                        .is_some_and(|a| tree.contains(a))
-                    {
-                        tab.selected_address =
-                            Some(tree.terminals()[0].clone());
-                    }
+            } else if let Some(tree) = &tab.split {
+                if !tab
+                    .selected_address
+                    .as_ref()
+                    .is_some_and(|a| tree.contains(a))
+                {
+                    tab.selected_address =
+                        Some(tree.terminals()[0].clone());
                 }
+            }
+            if claim {
+                active_idx = Some(self.tabs.len());
             }
             self.tabs.push(tab);
         }
+        // `pinned_tabs` fallback merged, not ignored
+        // (refs #645): the normal overlap (persist
+        // writes both files) dedupes silently; a pin
+        // missing from layout_tabs is recovered and
+        // named. It has no saved stack, so it takes
+        // the default like a legacy row.
+        for pin in &cfg.pinned_tabs {
+            if pin.address.trim().is_empty() {
+                self.restore_notices.push(format!(
+                    "tab restore: pinned_tabs entry {} has no address; skipped",
+                    pin.name));
+                continue;
+            }
+            if self.tabs.iter().any(|t| {
+                t.pin.as_ref().is_some_and(|p| {
+                    p.machine == pin.machine
+                        && p.address == pin.address
+                })
+            }) {
+                continue;
+            }
+            let mut tab = TabState::pinned(pin.clone());
+            tab.stack = cfg.stack_default;
+            self.tabs.push(tab);
+            self.restore_notices.push(format!(
+                "tab restore: pin {} recovered from pinned_tabs",
+                pin_label(pin)));
+        }
+        if !self.tabs.iter().any(is_main_anchor) {
+            self.tabs.push(TabState::new("main"));
+            self.restore_notices.push(
+                "tab restore: main anchor restored".into());
+        }
+        self.active_tab = active_idx.unwrap_or_else(|| {
+            self.tabs.iter().position(is_main_anchor).unwrap_or(0)
+        });
         self.reorder_tabs();
+        // Live view mirrors the landing tab; the caller
+        // then syncs unavailable slots + load_tab(snap)
+        // to resolve the selected pane index.
+        if let Some(tab) = self.tabs.get(self.active_tab) {
+            self.split = tab.split.clone();
+            self.stack = tab.stack;
+            self.focus_pane = tab.focus_pane;
+        }
     }
     /// Panes a tab references: split leaves, else
     /// pin/selected address. Once per layout.
@@ -3394,9 +3640,15 @@ impl App {
         }
         "unavailable slot removed".into()
     }
-    /// Unavailable slots (refs #497): split leaves
-    /// whose pane is gone get an honest placeholder
-    /// entry, remove-only, never respawned/replaced.
+    /// Unavailable slots (refs #497/#645): split
+    /// leaves whose pane is gone, and a dead
+    /// single-pane ordinary/flagged/main tab's saved
+    /// pane, get an honest placeholder entry,
+    /// remove-only, never respawned/replaced — the
+    /// tab lands on its slot, never an arbitrary live
+    /// pane under its name. Pin tabs are excluded:
+    /// an unavailable pin is already honest and a
+    /// synthesized entry would fake it available.
     pub(crate) fn sync_unavailable_slots(&self, snap: &mut hc::Snapshot) {
         let mut missing: Vec<String> = Vec::new();
         for tab in &self.tabs {
@@ -3405,6 +3657,15 @@ impl App {
                     if !snap.terminals.iter().any(|t| t.address == addr)
                         && !missing.contains(&addr) {
                         missing.push(addr);
+                    }
+                }
+            } else if tab.pin.is_none() {
+                if let Some(addr) = &tab.selected_address {
+                    if !addr.trim().is_empty()
+                        && !hc::is_pending_address(addr)
+                        && !snap.terminals.iter().any(|t| &t.address == addr)
+                        && !missing.contains(addr) {
+                        missing.push(addr.clone());
                     }
                 }
             }
@@ -3468,19 +3729,35 @@ impl App {
             && terminal_space_id(snap, t).machine == pin.machine
     }
     /// Restore persisted pins as tabs before `main`
-    /// (slice 2). Active tab stays main; a pin
+    /// (slice 2). Active tab stays main (no `active`
+    /// row exists in the pins-only legacy state); a pin
     /// whose pane is gone still gets its tab
     /// (unavailable state), never silently dropped.
+    /// Duplicates dedupe and an empty-address pin is
+    /// rejected honestly (refs #645); a pins-only tab
+    /// has no saved stack, so it takes the default.
     pub(crate) fn restore_pins(&mut self, cfg: &config::Config) {
         for pin in &cfg.pinned_tabs {
-            if !self.tabs.iter().any(|t| {
+            if pin.address.trim().is_empty() {
+                self.restore_notices.push(format!(
+                    "tab restore: pinned_tabs entry {} has no address; skipped",
+                    pin.name));
+                continue;
+            }
+            if self.tabs.iter().any(|t| {
                 t.pin.as_ref().is_some_and(|p| {
                     p.address == pin.address
                         && p.machine == pin.machine
                 })
             }) {
-                self.tabs.push(TabState::pinned(pin.clone()));
+                self.restore_notices.push(format!(
+                    "tab restore: duplicate pin {} skipped",
+                    pin_label(pin)));
+                continue;
             }
+            let mut tab = TabState::pinned(pin.clone());
+            tab.stack = cfg.stack_default;
+            self.tabs.push(tab);
         }
         self.reorder_tabs();
     }
@@ -3629,8 +3906,13 @@ impl App {
         let pin = pin_of(snap, t);
         let label = pin_label(&pin);
         self.save_tab(snap);
+        // A newly pinned tab is a new tab: it seeds
+        // `stack_default` (refs #645), then persists
+        // its own flag like every other tab.
         leave_space_stack(self);
-        self.tabs.push(TabState::pinned(pin));
+        let mut tab = TabState::pinned(pin);
+        tab.stack = self.stack_default;
+        self.tabs.push(tab);
         self.active_tab = self.tabs.len() - 1;
         self.reorder_tabs();
         self.load_tab(snap);
