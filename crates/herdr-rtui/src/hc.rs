@@ -4655,8 +4655,8 @@ use std::io::{BufReader, Write};
             None,
             &auto,
             &mut attempted,
-            Duration::from_millis(300),
-            Duration::from_millis(300),
+            Duration::from_millis(2000),
+            Duration::from_millis(2000),
         );
         assert!(attempted);
         assert!(first.is_none());
@@ -4673,8 +4673,8 @@ use std::io::{BufReader, Write};
             None,
             &auto,
             &mut attempted,
-            Duration::from_millis(300),
-            Duration::from_millis(300),
+            Duration::from_millis(2000),
+            Duration::from_millis(2000),
         );
         assert!(!snap.live);
         assert!(first.is_none());

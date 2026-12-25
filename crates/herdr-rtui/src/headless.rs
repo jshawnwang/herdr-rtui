@@ -5360,14 +5360,14 @@ mod tests {
         // Spawn reporting an address / spawn failure.
         let spawn_addr = |_: Option<&str>| Ok(Some("t9".to_string()));
         let (out, _, _) = handle_request(
-            r#"{"type":"open-terminal","cwd":"/tmp"}"#,
+            &serde_json::json!({"type":"open-terminal","cwd":tmp_cwd}).to_string(),
             &snap, &mut fe, 1, &handover, &deliver, &spawn_addr, &[], &open_mod_stub, &PanelHost::new(),
         );
         assert_eq!(out["pane"], "t9");
         let spawn_err =
             |_: Option<&str>| Err("no hc binary found".to_string());
         let (out, _, _) = handle_request(
-            r#"{"type":"open-terminal","cwd":"/tmp"}"#,
+            &serde_json::json!({"type":"open-terminal","cwd":tmp_cwd}).to_string(),
             &snap, &mut fe, 1, &handover, &deliver, &spawn_err, &[], &open_mod_stub, &PanelHost::new(),
         );
         assert_eq!(out["type"], "error");
