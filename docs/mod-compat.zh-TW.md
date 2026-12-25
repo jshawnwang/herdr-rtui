@@ -585,6 +585,22 @@ Unused by shipped mods (3403): `activate_window`:untested, `active_index`:unsupp
 | 63 | `.left()` | untested | 21 |
 | 61 | `.stop_propagation()` | approximated | 61 |
 
+## Baseline pin 與 universal verdict（refs #692）
+
+`compat/baseline.json` 記錄量測到的 pin：upstream `herdrdev/herdr-app` @ `3b155aa71d89`（280 exports、3733 members、24 shipped mods）、vendored herdr-shell pin `3178841720b1`、typings snapshot 與 corpus index 的 sha256。原始 `.d.ts` 與 shipped-mod corpus 原始碼未 vendor（僅 names/kinds 快照），baseline 內列為 absent。
+
+Per-surface verdict 由 hand-reviewed 分類以明示規則推導：app = upstream 本身（full；GUI UNVERIFIED）、rtui = same→full / approximated / unsupported→denied（throw/reject）或 missing / untested、universal = denied/missing 沿用、其餘 untested，直到 slice 2/3 有 per-export trace 證據。Universal 是 verify 算出的 verdict，不是作者宣告，也不是 #673 的 mod badge。
+
+| surface | exports (280) | methods (3570) |
+|---|---|---|
+| app | full 280 / approximated 0 / denied 0 / missing 0 / untested 0 | full 3570 / approximated 0 / denied 0 / missing 0 / untested 0 |
+| rtui | full 4 / approximated 86 / denied 17 / missing 56 / untested 117 | full 11 / approximated 1458 / denied 0 / missing 157 / untested 1944 |
+| universal | full 0 / approximated 0 / denied 17 / missing 56 / untested 207 | full 0 / approximated 0 / denied 0 / missing 157 / untested 3413 |
+
+rtui-only（just-us）host API：30 個 loader binding 無 upstream 對應，逐一登記在 registry `rtui_only`；新增 binding 未登記、或 convert-mod 表出現 registry 外名稱，CI gate 失敗。
+
+Manifest parser：rtui `mod.json` 忽略未知欄位（`config.rs` apply_manifest，含 universal metadata 的測試）；upstream app `mod.json` parser 不在此 tree，UNVERIFIED；vendored `gpui-shell.json` parser 拒絕未知欄位（不同 manifest）。結論：sidecar-safe — universal metadata 在 upstream 行為驗證前不得要求放進 `mod.json`。
+
 ## herdr.run 指令（refs #424）
 
 Upstream 語意：已知指令的參數驗證同步 throw；dispatch 非同步，失敗以 status/toast 呈現，絕不假裝成功。`commands()` 列出支援子集。`refresh` 是 herdr-rtui 擴充。
