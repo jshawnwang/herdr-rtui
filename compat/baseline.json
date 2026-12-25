@@ -1,0 +1,66 @@
+{
+ "_comment": "Measured baseline pin (refs #692 slice 0). Regenerate: scripts/mod-compat.py baseline. check fails when any pinned value drifts.",
+ "upstream": {
+  "repo": "herdrdev/herdr-app",
+  "commit": "3b155aa71d8945d8fc3c5fbeb2be9ac711ce7885",
+  "exports": 280,
+  "members": 3733,
+  "shipped_mods": [
+   "agents",
+   "changes",
+   "confirm",
+   "files",
+   "help",
+   "machine-add",
+   "menu",
+   "new-menu",
+   "pane",
+   "peek",
+   "picker",
+   "prompt",
+   "sheet-pane",
+   "sheet-side",
+   "sheet-tabs",
+   "spaces",
+   "tabs",
+   "terminals-bar",
+   "terminals-pane",
+   "toast",
+   "win98",
+   "workspace-chrome",
+   "workspace-status",
+   "worktree"
+  ],
+  "typings_snapshot_sha256": "8693b2143d9098e001fc22960f0c23f034895096f62f129b68405eeed566423e",
+  "corpus_index_sha256": "b2a97bc83f37a6861ebb733e5ecd887d2cfc4e6bd97114cd953598a767fe16a6",
+  "usage_sha256": "58b9a45e60c83db959d63a3de01910b3089a739689988444ae8935d65ee4c043"
+ },
+ "vendor": {
+  "path": "vendor/herdr-shell",
+  "repo": "https://github.com/herdrdev/herdr-app",
+  "pin_rev": "3178841720b12451d9a09e21ec2a09a6b5279776",
+  "quickjs_rev": "96593cd7a54440ac060a391b8baea7e9a3cf1393",
+  "stdlib_rev": "605da483611a3548edb8c33fdff602e3f5f42076",
+  "upstream_toml_sha256": "dc5bdbd576679b4632ed6a51e312b1e08ce79fbce7ba0d1804d13715a0e72de5"
+ },
+ "files_sha256": {
+  "compat/upstream.json": "19852cd35aadc3dcc6159f0e66d848f243a45d298b4ade239a9705b45cedcf70",
+  "compat/classification.json": "f1424555e3e42a7d7d2e10066e6aed8ce6e401969091c66996dfeb1a5ed006f9",
+  "compat/golden.json": "e661af8718faabd45ebaf7b934c08f5d63caa5e2e6950245e4e3e97915dc0b6f"
+ },
+ "golden": {
+  "binary": "herdr-rtui 0.2.10",
+  "upstream_commit": "3b155aa71d8945d8fc3c5fbeb2be9ac711ce7885",
+  "mods": 24
+ },
+ "manifest_parser": {
+  "rtui_mod_json": "unknown fields ignored: crates/herdr-rtui/src/config.rs apply_manifest reads known keys from a JSON Value; test manifest_unknown_fields_ignored_universal_metadata",
+  "upstream_app_mod_json": "UNVERIFIED: upstream mod.json parser is not in this tree (only names/kinds are snapshotted); obtain by reading herdr-app source at the pinned commit or running herdr-app with an unknown-field mod.json",
+  "gpui_shell_json": "unknown fields rejected: vendor/herdr-shell/src/plugin.rs PluginManifest::parse_inner (different manifest, not mod.json)",
+  "design": "sidecar-safe: universal metadata must not be required inside mod.json until upstream behaviour is verified; additive fields or a sidecar file both remain possible (slice 4 decides)"
+ },
+ "absent": [
+  "raw api/herdr.d.ts + api/gpui-kit.d.ts bytes/hash: not vendored (names/kinds snapshot only); obtain from a herdr-app checkout at the pinned commit via scripts/mod-compat.py update",
+  "shipped-mod corpus source/hash: not vendored; corpus index above covers names + .js file lists only"
+ ]
+}
