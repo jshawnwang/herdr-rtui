@@ -752,3 +752,35 @@ test('renderPanel skips identical ticker trees (refs #686)', () => {
   assert.equal(renderPanel(entry, tree), true);
   assert.equal(sets, 2);
 });
+
+test('buildPanelHtml canvas shapes inline SVG, XSS-safe (refs #686)', () => {
+  const html = buildPanelHtml({
+    title: 'Clock',
+    rows: [{ kind: 'canvas', title: '<scene>', view_w: 160, view_h: 100,
+      bg: '#0e131f', dropped: 1, shapes: [
+        { type: 'line', x1: 80, y1: 50, x2: 80, y2: 8, fg: '#ff5555', width: 1.5 },
+        { type: 'circle', cx: 80, cy: 50, r: 46, fg: 'red' },
+        { type: 'path', fill: true, closed: true, fg: '#123456',
+          subpaths: [[[30, 0], [40, 0], [40, 10], [30, 10]]] },
+        { type: 'line', x1: 'x" onload="evil', y1: 0, x2: 1e9, y2: -5,
+          fg: 'x" onload="evil' },
+        { type: 'blob', fg: '#fff' },
+      ] }],
+  }, 'NONCE123');
+  assert.ok(html.includes('<svg class="canvas" viewBox="0 0 160 100"'));
+  assert.ok(html.includes('&lt;scene&gt;'));
+  assert.ok(html.includes('stroke="#ff5555"'));
+  assert.ok(html.includes('stroke="#ff0000"'));
+  assert.ok(html.includes('<path d="M30 0L40 0L40 10L30 10Z" fill="#123456"'));
+  assert.ok(!html.includes('onload'));
+  assert.ok(!html.includes('blob'));
+  assert.ok(html.includes('1 canvas shape(s) not on the panel wire'));
+  // Over cap: honest note, no partial drawing.
+  const big = buildPanelHtml({ title: 'GB', rows: [{
+    kind: 'canvas', view_w: 160, view_h: 100,
+    shapes: [{ type: 'points',
+      points: Array.from({ length: 8193 }, () => [1, 1]) }],
+  }] }, 'NONCE123');
+  assert.ok(big.includes('canvas over the panel cap'));
+  assert.ok(!big.includes('<svg'));
+});

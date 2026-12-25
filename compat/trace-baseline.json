@@ -8,12 +8,12 @@
    "Partial": 3
   },
   "universal": {
-   "Compatible": 8,
-   "Partial": 30
+   "Compatible": 12,
+   "Partial": 26
   },
   "webview": {
-   "Compatible": 8,
-   "Partial": 30
+   "Compatible": 12,
+   "Partial": 26
   }
  },
  "mods": {
@@ -308,19 +308,17 @@
    ],
    "source_sha256": "8c71f7bcb9054e498818bd979df21c8b0c5c3f6b5916ec39a56794bd3e886aa6",
    "truncated": false,
-   "unsupported_nodes": [
-    "canvas"
-   ],
+   "unsupported_nodes": [],
    "verdict": {
     "rtui": "Full",
-    "universal": "Partial",
-    "webview": "Partial"
+    "universal": "Compatible",
+    "webview": "Compatible"
    },
    "wire_rows": [
     "button",
+    "canvas",
     "group",
-    "text",
-    "unsupported"
+    "text"
    ]
   },
   "example-compat": {
@@ -611,9 +609,7 @@
    ],
    "source_sha256": "acdf603e481305a618f1e3a76fb92108b34927d6916abbf200269202aefc03e7",
    "truncated": false,
-   "unsupported_nodes": [
-    "pty_pane"
-   ],
+   "unsupported_nodes": [],
    "verdict": {
     "rtui": "Compatible",
     "universal": "Partial",
@@ -622,8 +618,8 @@
    "wire_rows": [
     "button",
     "group",
-    "text",
-    "unsupported"
+    "pty",
+    "text"
    ]
   },
   "example-paint": {
@@ -639,19 +635,17 @@
    ],
    "source_sha256": "da39d89b0c51183a4e7a1011ca83f9bf784044efdb51311b3c70d07b8abc37c1",
    "truncated": false,
-   "unsupported_nodes": [
-    "canvas"
-   ],
+   "unsupported_nodes": [],
    "verdict": {
     "rtui": "Full",
-    "universal": "Partial",
-    "webview": "Partial"
+    "universal": "Compatible",
+    "webview": "Compatible"
    },
    "wire_rows": [
     "button",
+    "canvas",
     "group",
-    "text",
-    "unsupported"
+    "text"
    ]
   },
   "example-panel": {
@@ -870,19 +864,17 @@
    ],
    "source_sha256": "788087e332a4d875a40343a575fd4584833ee0eec447fecf75e07bf1e28f8c46",
    "truncated": false,
-   "unsupported_nodes": [
-    "canvas"
-   ],
+   "unsupported_nodes": [],
    "verdict": {
     "rtui": "Compatible",
-    "universal": "Partial",
-    "webview": "Partial"
+    "universal": "Compatible",
+    "webview": "Compatible"
    },
    "wire_rows": [
     "button",
+    "canvas",
     "group",
-    "text",
-    "unsupported"
+    "text"
    ]
   },
   "herdr": {
@@ -1017,9 +1009,7 @@
    ],
    "source_sha256": "e0cb78d396d083dde1708b2834d86688ca8693b121d83bb5d434f63206ff81d9",
    "truncated": false,
-   "unsupported_nodes": [
-    "pty_pane"
-   ],
+   "unsupported_nodes": [],
    "verdict": {
     "rtui": "Compatible",
     "universal": "Partial",
@@ -1028,8 +1018,8 @@
    "wire_rows": [
     "button",
     "group",
-    "text",
-    "unsupported"
+    "pty",
+    "text"
    ]
   },
   "layout-board": {
@@ -1102,9 +1092,7 @@
    ],
    "source_sha256": "95bf36bd814b692ee38259b87a5cff88d7e39ea8e4dad0c31f4ae76b3d9881aa",
    "truncated": false,
-   "unsupported_nodes": [
-    "pty_pane"
-   ],
+   "unsupported_nodes": [],
    "verdict": {
     "rtui": "Compatible",
     "universal": "Partial",
@@ -1113,8 +1101,8 @@
    "wire_rows": [
     "button",
     "group",
-    "text",
-    "unsupported"
+    "pty",
+    "text"
    ]
   },
   "layout-herdr": {
@@ -1154,9 +1142,7 @@
    ],
    "source_sha256": "0e89841eb802ac47c53d41821449d7b0d789ca7f75abd21e8653c477fe8f9726",
    "truncated": false,
-   "unsupported_nodes": [
-    "pty_pane"
-   ],
+   "unsupported_nodes": [],
    "verdict": {
     "rtui": "Partial",
     "universal": "Partial",
@@ -1165,8 +1151,8 @@
    "wire_rows": [
     "button",
     "group",
-    "text",
-    "unsupported"
+    "pty",
+    "text"
    ]
   },
   "layout-pasture": {
@@ -1281,9 +1267,7 @@
    ],
    "source_sha256": "3afbd94d3c4e68bcd09fa1b3766813266048c73cb1daa2976baaddfaaf2aa122",
    "truncated": false,
-   "unsupported_nodes": [
-    "pty_pane"
-   ],
+   "unsupported_nodes": [],
    "verdict": {
     "rtui": "Compatible",
     "universal": "Partial",
@@ -1292,8 +1276,8 @@
    "wire_rows": [
     "button",
     "group",
-    "text",
-    "unsupported"
+    "pty",
+    "text"
    ]
   },
   "legacy-hotkeys": {
@@ -1340,19 +1324,17 @@
    ],
    "source_sha256": "edb4a8ea902ef854c26706e0d24cca474d5a45ff2dbff8b1be2f86d9fbbaef7b",
    "truncated": false,
-   "unsupported_nodes": [
-    "canvas"
-   ],
+   "unsupported_nodes": [],
    "verdict": {
     "rtui": "Full",
-    "universal": "Partial",
-    "webview": "Partial"
+    "universal": "Compatible",
+    "webview": "Compatible"
    },
    "wire_rows": [
     "button",
+    "canvas",
     "group",
-    "text",
-    "unsupported"
+    "text"
    ]
   },
   "report-issue": {

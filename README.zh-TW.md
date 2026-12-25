@@ -242,7 +242,7 @@ terminal。Universal mods（refs #673）：snapshot
 在新的 hc pane 裡跑 rtui `--mod` 開它。Declarative panel
 （slice B1+B2）：`{"action":"panel"}` 回傳 mod 自己的 render
 tree——就是 TUI dock 畫成 cells 的同一個 tree——以
-text/button/input/image/group rows 形式由一個所有 frontend
+text/button/input/image/group/canvas rows 形式由一個所有 frontend
 共用的 backend instance 提供，
 `{"action":"panel-action","button":"<button>"}` 點擊它、
 `{"action":"panel-input","input":"<id>","value":"…"}` 送出欄位
@@ -266,11 +266,14 @@ Project mods（refs #686）：由 live pane cwd
 `trust`（trusted/untrusted/denied/changed）與 `dir`；只有 trusted
 才有 commands，trust 前不給 entry path，每個 mod verb 都重新驗證
 hash+trust，trust 決定仍在 TUI（frontend 不跳 prompt）。Image 以有上限的 data URI 傳送
-（svg 已消毒、raster 以 magic bytes 判型；過大/未知格式與
-canvas 誠實標 `unsupported`）。`pty_pane` 以 read-only
-text snapshot 傳送（refs #686：tail 行數有上限、escape
-已剝除、headless 只 read-poll 開著的 panel 顯示的
-terminal；panel 裡不能打字——開 terminal 本身）。未知
+（svg 已消毒、raster 以 magic bytes 判型；過大/未知格式
+誠實標 `unsupported`）。Canvas shape 以驗證過的形式傳送
+（512 shapes / 8192 points 上限，超過誠實標 `unsupported`
+並寫明數量；paint-clock/example-canvas/gameboy 在 webview
+以 inline SVG 呈現，refs #686）。`pty_pane` 以 read-only
+text snapshot 傳送（tail 行數有上限、escape 已剝除、
+headless 只 read-poll 開著的 panel 顯示的 terminal；
+panel 裡不能打字——開 terminal 本身）。未知
 mod/command/button/input 回 error。VS Code extension 以 Mods view + panel webview 呈現；
 client 裡沒有 mod 邏輯。試 `mods/example-panel`。回覆是 `{"type":"ok","verb":...}` 或指名的
 `{"type":"error",...}`；未知欄位會被忽略，未知 verb 回

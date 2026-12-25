@@ -47,9 +47,11 @@ Plain JavaScript, zero runtime dependencies, no build step.
   same render tree the TUI dock paints as cells, served
   by one backend instance shared by every frontend;
   buttons click and inputs submit (Enter or Submit)
-  through the protocol, images/groups render, pty panes
-  show as read-only text snapshots (open the terminal to
-  type), and
+  through the protocol, images/groups render, canvas
+  shapes render as inline SVG (paint-clock ticks,
+  example-canvas/gameboy draw; validated shapes only,
+  no mod JS), pty panes show as read-only text
+  snapshots (open the terminal to type), and
   `panel.changed` re-renders (identical ticker trees are
   skipped, so input focus survives; panel mods run on
   live hc data with a background ticker, and async

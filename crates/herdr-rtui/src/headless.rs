@@ -565,10 +565,9 @@ pub fn panel_herdr_data(
 /// can render (VS Code webview first). No new JS API: a mod
 /// written for the dock already declares this tree, so one
 /// backend instance serves all frontends. Rows are text,
-/// buttons, inputs, images, nested groups and read-only
-/// pty text snapshots (refs #686); canvas nodes become an
-/// honest `unsupported` row, never dropped silently and
-/// never faked. A `flowchart` node (refs #690) rides as a
+/// buttons, inputs, images, canvas shapes, nested
+/// groups and read-only pty text snapshots (refs
+/// #686). A `flowchart` node (refs #690) rides as a
 /// declarative `flowchart` row carrying its nodes/edges,
 /// so a frontend can paint the same data later (#686);
 /// until then it shows honest text.
@@ -588,6 +587,13 @@ pub const PANEL_IMAGE_LIMIT: usize = 256 * 1024;
 /// never silently.
 pub const PANEL_PTY_LINE_LIMIT: usize = 200;
 pub const PANEL_PTY_TERMINAL_LIMIT: usize = 16;
+
+/// Panel canvas caps (refs #686): shapes per canvas row
+/// and total points across them. Over cap the row is an
+/// honest `unsupported` naming the counts — a partial
+/// drawing would be a wrong drawing, never truncated.
+pub const PANEL_CANVAS_SHAPES: usize = 512;
+pub const PANEL_CANVAS_POINTS: usize = 8192;
 
 /// Strip control chars (escape injection from mod text
 /// into a terminal/webview) and cap length.
@@ -889,6 +895,287 @@ fn panel_pty_row(node: &ratatui_shell::UiNode) -> Value {
     })
 }
 
+/// Validate a mod color for the wire: `#rgb` / `#rrggbb`
+/// hex or a named-color allowlist (same names the loader
+/// accepts for paint_path). Anything else is None — mod
+/// text never reaches a frontend style unvalidated.
+fn panel_color(s: Option<&str>) -> Option<String> {
+    let s = s?.trim().to_ascii_lowercase();
+    if let Some(hex) = s.strip_prefix('#') {
+        if (hex.len() == 3 || hex.len() == 6)
+            && hex.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            return Some(format!("#{hex}"));
+        }
+        return None;
+    }
+    Some(match s.as_str() {
+        "black" => "#000000",
+        "white" => "#ffffff",
+        "red" => "#ff0000",
+        "green" => "#008000",
+        "blue" => "#0000ff",
+        "yellow" => "#ffff00",
+        "cyan" => "#00ffff",
+        "magenta" => "#ff00ff",
+        "gray" | "grey" => "#808080",
+        "orange" => "#ffa500",
+        "purple" => "#800080",
+        "pink" => "#ffc0cb",
+        _ => return None,
+    }
+    .to_string())
+}
+
+/// One canvas node as a wire row (refs #686): validated
+/// shapes transformed backend-side into one viewBox
+/// (160 wide, height from the node's rows), mirroring
+/// the TUI geometry — normalized shapes stretch to the
+/// box, circle radius is a fraction of the smaller
+/// dimension, `path` shapes letterbox with one uniform
+/// scale (never independent x/y stretch). Frontends
+/// render the shapes as inline SVG; no mod JS, no mod
+/// strings beyond validated colors. Consecutive path
+/// shapes with identical style merge into one shape
+/// with `subpaths` (gameboy shade-runs: hundreds of
+/// rects become one shape per shade, z-order kept).
+/// Over the shape/point caps, or with no drawable
+/// shape at all, the row is honest `unsupported`
+/// naming why; unknown/malformed shapes are counted
+/// in `dropped`, never silently vanished.
+fn panel_canvas_row(
+    node: &ratatui_shell::UiNode,
+    inherited_fg: Option<&str>,
+    inherited_bg: Option<&str>,
+) -> Value {
+    let title = node
+        .title
+        .as_deref()
+        .or(node.text.as_deref())
+        .map(panel_text)
+        .filter(|t| !t.trim().is_empty());
+    let unsupported = |note: String| {
+        json!({"kind": "unsupported", "node": "canvas",
+               "text": title, "note": note})
+    };
+    let points_total: usize =
+        node.shapes.iter().map(|s| s.points.len()).sum();
+    if node.shapes.len() > PANEL_CANVAS_SHAPES
+        || points_total > PANEL_CANVAS_POINTS
+    {
+        return unsupported(format!(
+            "canvas has {} shapes / {points_total} points, \
+             over the panel cap ({PANEL_CANVAS_SHAPES} \
+             shapes / {PANEL_CANVAS_POINTS} points); open \
+             the mod in the TUI dock",
+            node.shapes.len()));
+    }
+    let rows = if node.height == 0 {
+        10
+    } else {
+        node.height.clamp(1, 20)
+    };
+    let (wf, hf) = (160.0f64, f64::from(rows) * 10.0);
+    let node_fg = panel_color(node.fg.as_deref())
+        .or_else(|| panel_color(inherited_fg));
+    let clamp01 = |v: f64| {
+        if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 }
+    };
+    let round = |v: f64| (v * 100.0).round() / 100.0;
+    let mut shapes: Vec<Value> = Vec::new();
+    let mut dropped = 0usize;
+    for shape in &node.shapes {
+        let fg = panel_color(shape.fg.as_deref())
+            .or_else(|| node_fg.clone());
+        let color = |mut v: Value| {
+            if let Some(fg) = &fg {
+                v["fg"] = json!(fg);
+            }
+            v
+        };
+        match shape.kind.as_str() {
+            "line" => match (shape.x1, shape.y1, shape.x2, shape.y2) {
+                (Some(x1), Some(y1), Some(x2), Some(y2)) => {
+                    shapes.push(color(json!({
+                        "type": "line",
+                        "x1": round(clamp01(x1) * wf),
+                        "y1": round(clamp01(y1) * hf),
+                        "x2": round(clamp01(x2) * wf),
+                        "y2": round(clamp01(y2) * hf),
+                        "width": 1.2,
+                    })));
+                }
+                _ => dropped += 1,
+            },
+            "circle" => match (shape.cx, shape.cy, shape.r) {
+                (Some(cx), Some(cy), Some(r)) => {
+                    shapes.push(color(json!({
+                        "type": "circle",
+                        "cx": round(clamp01(cx) * wf),
+                        "cy": round(clamp01(cy) * hf),
+                        "r": round(clamp01(r) * wf.min(hf)),
+                        "width": 1.2,
+                    })));
+                }
+                _ => dropped += 1,
+            },
+            "rect" => match (shape.x, shape.y, shape.w, shape.h) {
+                (Some(x), Some(y), Some(w), Some(h)) => {
+                    let x = clamp01(x);
+                    let y = clamp01(y);
+                    shapes.push(color(json!({
+                        "type": "rect",
+                        "x": round(x * wf),
+                        "y": round(y * hf),
+                        "w": round(clamp01(w).min(1.0 - x) * wf),
+                        "h": round(clamp01(h).min(1.0 - y) * hf),
+                        "width": 1.2,
+                    })));
+                }
+                _ => dropped += 1,
+            },
+            "points" => {
+                let pts: Vec<Value> = shape
+                    .points
+                    .iter()
+                    .filter(|p| p[0].is_finite() && p[1].is_finite())
+                    .map(|p| json!([
+                        round(clamp01(p[0]) * wf),
+                        round(clamp01(p[1]) * hf)]))
+                    .collect();
+                if pts.is_empty() {
+                    dropped += 1;
+                } else {
+                    shapes.push(color(json!({
+                        "type": "points", "points": pts,
+                    })));
+                }
+            }
+            "path" => {
+                let pts: Vec<(f64, f64)> = shape
+                    .points
+                    .iter()
+                    .filter(|p| {
+                        p[0].is_finite() && p[1].is_finite()
+                    })
+                    .map(|p| (p[0], p[1]))
+                    .collect();
+                if pts.is_empty() {
+                    dropped += 1;
+                    continue;
+                }
+                // Letterbox, origin rule mirrors the TUI
+                // braille/kitty path mapping.
+                let (min_x, min_y) = pts.iter().fold(
+                    (f64::MAX, f64::MAX),
+                    |(a, b), p| (a.min(p.0), b.min(p.1)));
+                let (max_x, max_y) = pts.iter().fold(
+                    (f64::MIN, f64::MIN),
+                    |(a, b), p| (a.max(p.0), b.max(p.1)));
+                let view_w = shape
+                    .view_w
+                    .filter(|v| *v > 0.0)
+                    .unwrap_or(max_x - min_x);
+                let view_h = shape
+                    .view_h
+                    .filter(|v| *v > 0.0)
+                    .unwrap_or(max_y - min_y);
+                let (ox, oy) = if shape.view_w.is_some()
+                    && min_x >= 0.0
+                    && min_y >= 0.0
+                    && max_x <= view_w.max(1.0)
+                    && max_y <= view_h.max(1.0)
+                {
+                    (0.0, 0.0)
+                } else {
+                    (min_x, min_y)
+                };
+                let scale = match (view_w > 0.0, view_h > 0.0) {
+                    (true, true) => {
+                        (wf / view_w).min(hf / view_h)
+                    }
+                    (true, false) => wf / view_w,
+                    (false, true) => hf / view_h,
+                    (false, false) => 1.0,
+                };
+                let off_x = (wf - view_w * scale) / 2.0;
+                let off_y = (hf - view_h * scale) / 2.0;
+                let sub: Vec<Value> = pts
+                    .iter()
+                    .map(|p| json!([
+                        round((off_x + (p.0 - ox) * scale)
+                            .clamp(0.0, wf)),
+                        round((off_y + (p.1 - oy) * scale)
+                            .clamp(0.0, hf))]))
+                    .collect();
+                let width = if shape.fill {
+                    Value::Null
+                } else {
+                    json!(round(
+                        (shape
+                            .width
+                            .filter(|v| v.is_finite() && *v > 0.0)
+                            .unwrap_or(1.0)
+                            * scale)
+                            .clamp(0.5, 24.0)))
+                };
+                // Merge into the previous shape when it is
+                // a path with identical style (shade-runs).
+                let merge = shapes.last().is_some_and(|last| {
+                    last["type"] == "path"
+                        && last["fill"] == json!(shape.fill)
+                        && last["closed"] == json!(shape.closed)
+                        && last["width"] == width
+                        && last.get("fg")
+                            == fg.as_ref().map(|f| json!(f)).as_ref()
+                });
+                if merge {
+                    shapes
+                        .last_mut()
+                        .unwrap()["subpaths"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!(sub));
+                } else {
+                    let mut v = json!({
+                        "type": "path",
+                        "subpaths": [sub],
+                        "fill": shape.fill,
+                        "closed": shape.closed,
+                    });
+                    if !width.is_null() {
+                        v["width"] = width;
+                    }
+                    shapes.push(color(v));
+                }
+            }
+            _ => dropped += 1,
+        }
+    }
+    if shapes.is_empty() && !node.shapes.is_empty() {
+        return unsupported(format!(
+            "canvas has no drawable shapes on the panel \
+             wire ({dropped} dropped); open the mod in \
+             the TUI dock"));
+    }
+    let mut row = json!({
+        "kind": "canvas",
+        "title": title,
+        "view_w": wf,
+        "view_h": hf,
+        "shapes": shapes,
+    });
+    if let Some(bg) = panel_color(node.bg.as_deref())
+        .or_else(|| panel_color(inherited_bg))
+    {
+        row["bg"] = json!(bg);
+    }
+    if dropped > 0 {
+        row["dropped"] = json!(dropped);
+    }
+    row
+}
+
 /// Flatten a mod `UiNode` tree to panel rows. Containers
 /// with a title, `h_flex` and `div` become nested `group`
 /// rows (depth + total-row caps; deeper/overflow flattens
@@ -919,7 +1206,11 @@ pub fn panel_rows(
             node: &ratatui_shell::UiNode,
             depth: usize,
             rows: &mut Vec<Value>,
+            fg: Option<&str>,
+            bg: Option<&str>,
         ) {
+            let fg = node.fg.as_deref().or(fg);
+            let bg = node.bg.as_deref().or(bg);
             match node.kind.as_str() {
                 "v_flex" | "h_flex" | "div" => {
                     let title = node
@@ -934,7 +1225,7 @@ pub fn panel_rows(
                     if grouped {
                         let mut inner = Vec::new();
                         for child in &node.children {
-                            self.walk(child, depth + 1, &mut inner);
+                            self.walk(child, depth + 1, &mut inner, fg, bg);
                         }
                         self.push(rows, json!({
                             "kind": "group",
@@ -953,7 +1244,7 @@ pub fn panel_rows(
                                 "bold": true}));
                         }
                         for child in &node.children {
-                            self.walk(child, depth + 1, rows);
+                            self.walk(child, depth + 1, rows, fg, bg);
                         }
                     }
                 }
@@ -1072,10 +1363,14 @@ pub fn panel_rows(
                             "text": cells.join(" · ")}));
                     }
                 }
+                "canvas" => {
+                    let row = panel_canvas_row(node, fg, bg);
+                    self.push(rows, row);
+                }
                 other => {
-                    // canvas: real in the TUI dock, not on
-                    // the panel wire yet (refs #686 canvas
-                    // slice); never dropped, never faked.
+                    // other kinds: real in the TUI dock,
+                    // not on the panel wire yet; never
+                    // dropped, never faked.
                     let label = node
                         .text
                         .as_deref()
@@ -1098,7 +1393,7 @@ pub fn panel_rows(
         truncated: false,
     };
     let mut rows = Vec::new();
-    walk.walk(node, 0, &mut rows);
+    walk.walk(node, 0, &mut rows, None, None);
     (rows, walk.truncated)
 }
 
@@ -1689,6 +1984,13 @@ fn panel_tree_value(name: &str, label: &str, panel: &PanelMod) -> Value {
         "badge": panel.badge,
         "rows": rows,
         "truncated": truncated,
+        // Last mod JS error (timer/render), cleaned:
+        // a frozen panel must say why, never look live.
+        // First line only: stack traces carry local
+        // paths, which stay off the wire.
+        "error": panel.watcher.last_error.as_deref()
+            .map(|e| panel_text(
+                e.lines().next().unwrap_or(""))),
     })
 }
 
@@ -5468,6 +5770,76 @@ mod tests {
         assert!(rows[0]["lines"].as_array().unwrap().is_empty());
         assert!(rows[0]["note"].as_str().unwrap()
             .contains("no terminal"));
+    }
+
+    #[test]
+    fn panel_rows_canvas_shapes_caps_and_colors() {
+        use ratatui_shell::{canvas, v_flex, CanvasShape};
+        // Normalized shapes transform into the viewBox;
+        // named color allowlisted, evil color dropped to
+        // no fg (never reaches a frontend style).
+        let mut node = canvas(vec![
+            CanvasShape::line(0.0, 0.0, 1.0, 1.0).fg("red"),
+            CanvasShape::circle(0.5, 0.5, 0.25)
+                .fg("x\" onload=\"evil"),
+            CanvasShape::rect(0.1, 0.1, 0.2, 0.2).fg("#0f0"),
+            CanvasShape::points(vec![[0.5, 0.5]]),
+        ]);
+        node.height = 9;
+        node.title = Some("scene".into());
+        let (rows, _) = panel_rows(&v_flex(vec![node]), None);
+        assert_eq!(rows[0]["kind"], "canvas");
+        assert_eq!(rows[0]["view_w"], 160.0);
+        assert_eq!(rows[0]["view_h"], 90.0);
+        let shapes = rows[0]["shapes"].as_array().unwrap();
+        assert_eq!(shapes[0]["fg"], "#ff0000");
+        assert_eq!(shapes[0]["x2"], 160.0);
+        assert!(shapes[1].get("fg").is_none(), "{shapes:?}");
+        assert_eq!(shapes[1]["r"], 22.5);
+        assert_eq!(shapes[2]["fg"], "#0f0");
+
+        // Path shapes letterbox (100x100 into 160x100:
+        // scale 1, x offset 30) and consecutive same-style
+        // paths merge into subpaths (shade-runs).
+        let rect_path = |x: f64| {
+            let mut s = CanvasShape::path(
+                vec![[x, 0.0], [x + 10.0, 0.0],
+                     [x + 10.0, 10.0], [x, 10.0]],
+                100.0, 100.0);
+            s.fill = true;
+            s.closed = true;
+            s.fg = Some("#123456".into());
+            s
+        };
+        let node = canvas(vec![rect_path(0.0), rect_path(20.0)]);
+        let (rows, _) = panel_rows(&v_flex(vec![node]), None);
+        let shapes = rows[0]["shapes"].as_array().unwrap();
+        assert_eq!(shapes.len(), 1, "{shapes:?}");
+        assert_eq!(
+            shapes[0]["subpaths"].as_array().unwrap().len(), 2);
+        assert_eq!(shapes[0]["subpaths"][0][0], json!([30.0, 0.0]));
+
+        // Over the points cap: honest unsupported naming
+        // counts, never a partial drawing.
+        let big = CanvasShape::points(
+            (0..=PANEL_CANVAS_POINTS)
+                .map(|_| [0.5, 0.5]).collect());
+        let (rows, _) =
+            panel_rows(&v_flex(vec![canvas(vec![big])]), None);
+        assert_eq!(rows[0]["kind"], "unsupported");
+        assert!(rows[0]["note"].as_str().unwrap()
+            .contains("8193 points"), "{rows:?}");
+
+        // Unknown shape kinds counted in dropped.
+        let mut unknown = CanvasShape::line(0.0, 0.0, 1.0, 1.0);
+        unknown.kind = "blob".into();
+        let node = canvas(vec![
+            unknown,
+            CanvasShape::line(0.0, 0.0, 1.0, 0.0),
+        ]);
+        let (rows, _) = panel_rows(&v_flex(vec![node]), None);
+        assert_eq!(rows[0]["kind"], "canvas");
+        assert_eq!(rows[0]["dropped"], 1);
     }
 
     // JS panel host needs QuickJS (input states).

@@ -295,9 +295,12 @@ when trusted, entry path withheld before trust, every mod
 verb revalidates hash+trust, trust itself stays a TUI
 decision (no frontend prompt).
 Images travel as capped data URIs (svg sanitized, raster
-magic-sniffed; oversize/unknown stays honest `unsupported`,
-canvas likewise). `pty_pane` nodes travel as read-only
-text snapshots (refs #686: tail lines capped, escapes
+magic-sniffed; oversize/unknown stays honest `unsupported`).
+Canvas shapes travel validated (512 shapes / 8192 points
+cap, over cap honest `unsupported` naming counts;
+paint-clock/example-canvas/gameboy render as inline SVG
+in the webview, refs #686). `pty_pane` nodes travel as
+read-only text snapshots (tail lines capped, escapes
 stripped, headless read-polls only terminals an open panel
 shows; no typing in the panel — open the terminal). Unknown mod/command/button/input errors. The VS Code extension renders a
 Mods view + panel webview; no mod logic lives in the client.

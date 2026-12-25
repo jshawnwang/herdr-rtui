@@ -11,21 +11,26 @@
       1,
       20
     ],
+    "panel_canvas_points": 8192,
+    "panel_canvas_shapes": 512,
     "panel_group_depth": 4,
     "panel_id_max_len": 128,
     "panel_image_limit_bytes": 262144,
     "panel_input_limit_chars": 4096,
+    "panel_pty_line_limit": 200,
+    "panel_pty_terminal_limit": 16,
     "panel_row_limit": 200,
     "panel_text_limit_chars": 500
   },
   "envelope": {
-    "note": "title/badge are mod-declared (#673 badge is mod state, not the universal verdict); truncated=true when the row budget cut rows",
+    "note": "title/badge are mod-declared (#673 badge is mod state, not the universal verdict); truncated=true when the row budget cut rows; error is the mod JS last error first line only (no local paths), null when healthy",
     "panel_tree_fields": [
       "mod",
       "title",
       "badge",
       "rows",
-      "truncated"
+      "truncated",
+      "error"
     ]
   },
   "events": [
@@ -56,7 +61,7 @@
   ],
   "fallback_rules": [
     "Unknown/other node kind -> unsupported row {kind:unsupported, node, text, note}; never dropped silently, never faked; caps universal verdict at Partial for exercised paths",
-    "canvas/pty_pane -> unsupported row + Partial cap (real in TUI dock, not on panel wire)",
+    "canvas over 512 shapes / 8192 points, or no drawable shape -> unsupported row naming counts (never partial); unknown/malformed shapes counted in dropped. pty_pane -> read-only snapshot row (200-line tail, ANSI/control stripped, no input); empty/no-terminal named in note, never demo",
     "Button without dispatchable id -> dim text row (label kept, action lost)",
     "Input without dispatchable id -> unsupported row (placeholder kept as text)",
     "Image/svg asset missing/refused/over-cap/unknown format -> unsupported row naming why; never a remote fetch, never a leaked file path",
@@ -97,21 +102,24 @@
     },
     {
       "carried": [
-        "text->label only"
+        "title/text->title",
+        "shapes rect/circle/line/points/path validated + transformed backend-side into view_w/view_h viewBox (160 wide)",
+        "fg/bg inherited, hex or named-color allowlist only",
+        "caps 512 shapes / 8192 points, dropped count"
       ],
       "dropped": [
-        "shapes",
-        "height",
-        "title"
+        "raw mod strings beyond validated colors",
+        "shapes over cap (whole row unsupported, never partial)",
+        "unknown/malformed shapes (counted dropped)"
       ],
-      "fallback": "unsupported row + Partial verdict cap; open in TUI dock",
+      "fallback": "over cap or no drawable shape -> unsupported row naming counts; open in TUI dock",
       "kind": "canvas",
       "surfaces": {
         "rtui": "full",
-        "universal": "unsupported",
-        "webview": "unsupported"
+        "universal": "approximated",
+        "webview": "approximated"
       },
-      "wire": "unsupported"
+      "wire": "canvas|unsupported"
     },
     {
       "carried": [
@@ -273,23 +281,27 @@
     },
     {
       "carried": [
-        "text->label only"
+        "terminal",
+        "title",
+        "lines tail window (200 lines, ANSI/control stripped, tab expanded)",
+        "scroll",
+        "truncated_lines flag",
+        "note (read-only / no output / no terminal)"
       ],
       "dropped": [
-        "terminal",
-        "lines",
-        "scroll",
-        "focused",
-        "title"
+        "input (read-only snapshot, no typing)",
+        "SGR colors (plain text v1)",
+        "live stream (read-poll push on change only)",
+        "focused"
       ],
-      "fallback": "unsupported row + Partial verdict cap; open in TUI dock",
+      "fallback": "no terminal/no output -> pty row with honest note, never demo; open terminal to type",
       "kind": "pty_pane",
       "surfaces": {
         "rtui": "full",
-        "universal": "unsupported",
-        "webview": "unsupported"
+        "universal": "approximated",
+        "webview": "approximated"
       },
-      "wire": "unsupported"
+      "wire": "pty"
     },
     {
       "carried": [
@@ -313,7 +325,7 @@
     },
     {
       "carried": [
-        "rows cells joined with ' · ' (500-char cap per cell)"
+        "rows cells joined with ' \u00b7 ' (500-char cap per cell)"
       ],
       "dropped": [
         "header distinction",
@@ -406,7 +418,7 @@
   "refs": "#692 slice 2",
   "unverified": [
     "VS Code desktop GUI rendering of this vocabulary",
-    "canvas/pty_pane on the panel wire (unsupported by design in v1)",
+    "canvas gameboy live frame under load (JS tick budget) and live pty input/stream (read-only snapshot only)",
     "upstream herdr-app rendering of this vocabulary (app surface not claimed here)",
     "panel.html escape hatch (design only, not implemented)"
   ],
@@ -466,6 +478,20 @@
       "producer": "button arm with dispatchable id"
     },
     {
+      "fallback": "over cap/no drawable shape degrades to unsupported row naming counts",
+      "fields": [
+        "kind",
+        "title",
+        "view_w",
+        "view_h",
+        "shapes",
+        "bg?",
+        "dropped?"
+      ],
+      "kind": "canvas",
+      "producer": "panel_canvas_row (validated shapes, inline-SVG-ready)"
+    },
+    {
       "fallback": "text summary when frontend cannot paint nodes/edges",
       "fields": [
         "kind",
@@ -509,6 +535,20 @@
       ],
       "kind": "input",
       "producer": "input/textarea arm with dispatchable id"
+    },
+    {
+      "fallback": "read-only snapshot; note names no-terminal/no-output, never demo",
+      "fields": [
+        "kind",
+        "terminal",
+        "title",
+        "lines",
+        "truncated_lines",
+        "scroll",
+        "note"
+      ],
+      "kind": "pty",
+      "producer": "panel_pty_row (read-poll only terminals an open panel shows)"
     },
     {
       "fallback": "control-stripped, 500-char cap",

@@ -145,7 +145,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <div class="card"><h3>Async mods</h3><p>Render-function mods, timers, <code>sleep()</code>, top-level await — bounded so a runaway mod can't hang the UI.</p></div>
     <div class="card"><h3>Live events</h3><p>Real <code>events.subscribe</code> subscription with heartbeat and reconnect.</p></div>
     <div class="card"><h3>Click dispatch</h3><p>Buttons are clickable; keyboard and mouse both work.</p></div>
-    <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> serves frontends (0600 Unix socket, JSON-lines snapshot + focus/ask/send/handover commands + universal mods badge/state/commands + declarative panel tree (buttons/inputs/images/groups/pty snapshots, live data + background ticker + async hc/exec/llm, project mods trust-gated)) — VS Code extension in <code>vscode/</code>.</p></div>
+    <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> serves frontends (0600 Unix socket, JSON-lines snapshot + focus/ask/send/handover commands + universal mods badge/state/commands + declarative panel tree (buttons/inputs/images/groups/canvas/pty snapshots, live data + background ticker + async hc/exec/llm, project mods trust-gated)) — VS Code extension in <code>vscode/</code>.</p></div>
     <div class="card"><h3>Snapshot CI</h3><p>GitHub Actions renders a text snapshot and records an asciinema cast on every push.</p></div>
     </div>
   </section>
@@ -192,6 +192,10 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <h2>What's new (unreleased)</h2>
     <!-- BEGIN GENERATED whats-new (scripts/changelog.py docs-index; do not hand-edit) -->
     <p class="muted">Generated from <code>changelog.d/</code> fragments by <code>scripts/changelog.py docs-index</code> — do not hand-edit; add a fragment in your PR instead.</p>
+    <h3>Added</h3>
+    <ul>
+      <li>Universal mods canvas/clock (refs #686): panel rows gain <code>canvas</code> — validated shapes (line/circle/rect/points/path+subpaths) transformed backend-side into one viewBox mirroring TUI geometry (normalized stretch, circle radius fraction of smaller dimension, path uniform letterbox; consecutive same-style paths merge into subpaths, gameboy shade-runs per shade), colors hex/named allowlist, numbers finite/clamped, inherited fg/bg carried. Caps 512 shapes / 8192 points per row; over cap honest <code>unsupported</code> naming counts, never a partial drawing; unknown shapes counted in <code>dropped</code>. VS Code webview renders canvas as inline SVG re-validated client-side (no mod JS, CSP unchanged) — paint-clock ticks via the slice-0 ticker, example-canvas/example-paint draw, gameboy screen universal (joypad buttons; slow-mo frame rate honest in mod header). Docs EN/繁中 parity + guide + <code>--skill</code>. UNVERIFIED: VS Code desktop GUI, code-server screenshot this slice.</li>
+    </ul>
     <h3>Fixed</h3>
     <ul>
       <li>Windows headless defaults (refs #707): the default headless socket path now falls back to <code>%LOCALAPPDATA%</code> (then <code>%USERPROFILE%\.local\state</code>) when XDG/HOME are unset, instead of erroring on Windows; <code>open-terminal</code> explicit-cwd validation is unchanged and accepts real Windows paths (its test now uses the platform temp dir instead of the Unix-only <code>/tmp</code>). UNVERIFIED: Windows live hc transport still demo-only (#677).</li>

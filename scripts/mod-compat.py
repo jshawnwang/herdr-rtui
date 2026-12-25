@@ -404,8 +404,13 @@ def vocabulary_errors(vocab):
         produced.add(kind)
     panel = headless[headless.index("pub const PANEL_ROW_LIMIT"):
                      headless.index("fn panel_row_ids")]
+    # Node-kind arms live in panel_rows only; scanning the whole
+    # panel slice also matches canvas shape kinds and the named
+    # -color allowlist in panel_color, which are not UiNode kinds
+    # (shapes are registered via canvas_shapes).
+    rows_fn = panel[panel.index("pub fn panel_rows"):]
     for arm in re.findall(r'^\s+((?:"[a-z_]+" ?\|? ?)+) =>',
-                          panel, re.M):
+                          rows_fn, re.M):
         produced.update(re.findall(r'"([a-z_]+)"', arm))
     for kind in sorted(produced - set(nodes)):
         errors.append(f"UiNode kind {kind} produced in source but "
@@ -444,7 +449,12 @@ def vocabulary_errors(vocab):
     for name, key in (("PANEL_ROW_LIMIT", "panel_row_limit"),
                       ("PANEL_TEXT_LIMIT", "panel_text_limit_chars"),
                       ("PANEL_INPUT_LIMIT", "panel_input_limit_chars"),
-                      ("PANEL_GROUP_DEPTH", "panel_group_depth")):
+                      ("PANEL_GROUP_DEPTH", "panel_group_depth"),
+                      ("PANEL_CANVAS_SHAPES", "panel_canvas_shapes"),
+                      ("PANEL_CANVAS_POINTS", "panel_canvas_points"),
+                      ("PANEL_PTY_LINE_LIMIT", "panel_pty_line_limit"),
+                      ("PANEL_PTY_TERMINAL_LIMIT",
+                       "panel_pty_terminal_limit")):
         m = re.search(rf"pub const {name}: usize = (\d+);", headless)
         if not m or caps.get(key) != int(m.group(1)):
             errors.append(f"vocabulary cap {key} != headless {name}")
@@ -542,12 +552,13 @@ def vocabulary_section(lang):
          "vocabulary or an honest Partial/webview-only label; it "
          "never upgrades a verdict by itself."),
         "",
-        ("UNVERIFIED：VS Code desktop GUI 渲染、canvas/pty_pane 上 wire"
-         "（v1 設計即 unsupported）、upstream herdr-app 渲染本詞彙、"
+        ("UNVERIFIED：VS Code desktop GUI 渲染、canvas gameboy live frame（load 下 JS tick budget）、live pty input/stream（僅 read-only snapshot）"
+         "、upstream herdr-app 渲染本詞彙、"
          "panel.html（僅設計）。"
          if zh else
-         "UNVERIFIED: VS Code desktop GUI rendering, canvas/pty_pane "
-         "on the wire (unsupported by design in v1), upstream "
+         "UNVERIFIED: VS Code desktop GUI rendering, canvas gameboy "
+         "live frame under load, live pty input/stream (read-only "
+         "snapshot only), upstream "
          "herdr-app rendering of this vocabulary, panel.html "
          "(design only)."),
         "",

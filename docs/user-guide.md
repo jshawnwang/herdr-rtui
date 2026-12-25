@@ -2084,21 +2084,36 @@ Commands (refs #626):
   row/column, `rows`; titled/`h_flex`/`div` containers,
   depth-capped — a large flowchart stays mod-level:
   cluster overview + button drill-in, not one huge tree);
-  list/table become text rows. A `flowchart` node becomes a
-  declarative `flowchart` row (sanitized nodes/edges + honest
-  text; frontends that cannot paint it yet show the text,
-  refs #690/#686). `pty_pane` nodes become
-  read-only `pty` snapshot rows (refs #686: `terminal`,
-  `title`, tail `lines` capped at 200 lines / 500 chars,
+  list/table become text rows, and `canvas` rows
+  (`title`, `view_w`/`view_h`, validated `shapes`:
+  line/circle/rect/points/path with subpaths, colors
+  hex/named allowlist, numbers finite + clamped;
+  normalized shapes stretch to the viewBox, circle
+  radius is a fraction of the smaller dimension, path
+  shapes letterbox uniform-scale like the TUI;
+  consecutive same-style paths merge into subpaths).
+  Canvas caps: 512 shapes / 8192 points per row —
+  over cap is honest `unsupported` naming the counts,
+  never a partial drawing; unknown shapes count in
+  `dropped`. The VS Code webview renders canvas rows
+  as inline SVG (re-validated client-side, no mod JS),
+  so paint-clock ticks, example-canvas/example-paint
+  draw, and gameboy shade-runs merge per shade
+  (refs #686; gameboy key input is the joypad buttons,
+  frame rate is slow-mo honest in the mod header).
+  A `flowchart` node becomes a declarative `flowchart`
+  row (sanitized nodes/edges + honest text; frontends
+  that cannot paint it yet show the text, refs
+  #690/#686). `pty_pane` nodes become read-only `pty`
+  snapshot rows (refs #686: `terminal`, `title`, tail
+  `lines` capped at 200 lines / 500 chars,
   ANSI/control stripped, `truncated_lines` flagged,
   `scroll` honoured, honest `note` — no input in the
   panel, open the terminal to type; live stream is a
   named follow-up). Headless read-polls only terminals
   an open panel shows (capped 16, last-good screen kept
   on empty/failed reads), so changed output pushes
-  `panel.changed` like any data change. Canvas nodes
-  become honest `unsupported` rows — open those in the
-  TUI dock, which paints the same tree as cells. Images: inline svg
+  `panel.changed` like any data change. Images: inline svg
   sanitized (script/event/`javascript:` stripped) or an
   asset under the mod root (same refuse-`..` rule),
   raster png/jpeg/gif/webp magic-sniffed, 256 KiB cap —
