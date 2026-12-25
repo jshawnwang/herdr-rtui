@@ -195,6 +195,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <h3>Added</h3>
     <ul>
       <li>Share tailnet route (refs #600 slice 3): share-pane route cycles <code>local|LAN|tailnet</code>; tailnet names the system-Tailscale <code>100.x</code> address in the invite (provider status shown in dialog, honest refusal when Tailscale is not up, never a LAN invite dressed as tailnet), guest view/pointer transport and hc policy unchanged, embedded tsnet remains slice 2 opt-in provider. Docs EN/繁中 parity. UNVERIFIED: real tailnet second device, Android guest/host.</li>
+      <li>Universal mod compatibility slice 2 (refs #692): declarative vocabulary v1 in <code>compat/vocabulary.json</code> — 15 UiNode kinds + 7 panel wire rows with carried/dropped fields, per-surface rtui/webview/universal classes (canvas/pty_pane unsupported on wire, Partial cap), caps/id rules/verbs/events/fallback rules; <code>scripts/mod-compat.py check</code> now fails on unregistered produced node kinds, unregistered emitted wire rows, missing surface classes/fallback, or caps drifting from <code>headless.rs</code>; generated EN/繁中 vocabulary tables in mod-compat docs. No rendering or JS API change. UNVERIFIED: VS Code desktop GUI, canvas/pty wire, upstream app rendering, panel.html (design only).</li>
     </ul>
     <h3>Changed</h3>
     <ul>
