@@ -261,8 +261,12 @@ JS/wire）、worktree allowlist、相同 timeout/cap、每 mod
 in-flight 上限 4——結果在 backend deliver 後以
 `panel.changed` push 新 tree；沒有 live hc 時指名拒絕
 （refs #686 async slice）。Image 以有上限的 data URI 傳送
-（svg 已消毒、raster 以 magic bytes 判型；過大/未知格式與
-canvas shape 以驗證過的形式傳送（512 shapes / 8192 points 上限，超過誠實標 `unsupported` 並寫明數量；paint-clock/example-canvas/gameboy 在 webview 以 inline SVG 呈現，refs #686），pty 誠實標 `unsupported`）。未知
+（svg 已消毒、raster 以 magic bytes 判型；過大/未知格式
+誠實標 `unsupported`）。Canvas shape 以驗證過的形式傳送
+（512 shapes / 8192 points 上限，超過誠實標 `unsupported`
+並寫明數量；paint-clock/example-canvas/gameboy 在 webview
+以 inline SVG 呈現，refs #686）；pty 誠實標
+`unsupported`。未知
 mod/command/button/input 回 error。VS Code extension 以 Mods view + panel webview 呈現；
 client 裡沒有 mod 邏輯。試 `mods/example-panel`。回覆是 `{"type":"ok","verb":...}` 或指名的
 `{"type":"error",...}`；未知欄位會被忽略，未知 verb 回
