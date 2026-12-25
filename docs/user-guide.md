@@ -2047,9 +2047,26 @@ Commands (refs #626):
   row/column, `rows`; titled/`h_flex`/`div` containers,
   depth-capped — a large flowchart stays mod-level:
   cluster overview + button drill-in, not one huge tree);
-  list/table become text rows. Canvas and pty nodes become
-  honest `unsupported` rows — open those in the TUI dock,
-  which paints the same tree as cells. Images: inline svg
+  list/table become text rows, and `canvas` rows
+  (`title`, `view_w`/`view_h`, validated `shapes`:
+  line/circle/rect/points/path with subpaths, colors
+  hex/named allowlist, numbers finite + clamped;
+  normalized shapes stretch to the viewBox, circle
+  radius is a fraction of the smaller dimension, path
+  shapes letterbox uniform-scale like the TUI;
+  consecutive same-style paths merge into subpaths).
+  Canvas caps: 512 shapes / 8192 points per row —
+  over cap is honest `unsupported` naming the counts,
+  never a partial drawing; unknown shapes count in
+  `dropped`. The VS Code webview renders canvas rows
+  as inline SVG (re-validated client-side, no mod JS),
+  so paint-clock ticks, example-canvas/example-paint
+  draw, and gameboy shade-runs merge per shade
+  (refs #686; gameboy key input is the joypad buttons,
+  frame rate is slow-mo honest in the mod header).
+  Pty nodes become honest `unsupported` rows — open
+  those in the TUI dock, which paints the same tree
+  as cells. Images: inline svg
   sanitized (script/event/`javascript:` stripped) or an
   asset under the mod root (same refuse-`..` rule),
   raster png/jpeg/gif/webp magic-sniffed, 256 KiB cap —
