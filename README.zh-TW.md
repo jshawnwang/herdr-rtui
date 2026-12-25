@@ -252,7 +252,11 @@ headless 沒有全域 selection，workdir 跟第一個 pane 並標明
 來源），並在背景 tick（panel 運行時 250 ms、沒有 panel 時
 零 idle 成本），只在 tree/badge 真的改變時 push
 `panel.changed`——時鐘與 data board 不用點擊也保持 live
-（refs #686 slice 0）。Image 以有上限的 data URI 傳送
+（refs #686 slice 0）。Project mods（refs #686）：由 live pane cwd
+發現的 `.herdr-mods/` 加入 `mods[]`，帶 `source:"project"`、
+`trust`（trusted/untrusted/denied/changed）與 `dir`；只有 trusted
+才有 commands，trust 前不給 entry path，每個 mod verb 都重新驗證
+hash+trust，trust 決定仍在 TUI（frontend 不跳 prompt）。Image 以有上限的 data URI 傳送
 （svg 已消毒、raster 以 magic bytes 判型；過大/未知格式與
 canvas/pty 誠實標 `unsupported`）。未知
 mod/command/button/input 回 error。VS Code extension 以 Mods view + panel webview 呈現；
