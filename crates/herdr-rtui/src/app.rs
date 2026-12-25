@@ -220,6 +220,11 @@ pub(crate) struct App {
     /// status bar and `--check`, never silent.
     pub(crate) restore_notices: Vec<String>,
     pub(crate) selected: usize,
+    /// Attach scrollback lines above live bottom for
+    /// the selected pane, mirrored each frame from the
+    /// VT grid (refs #646): the merged-row suffix
+    /// reserves its cells in draw and hit-test alike.
+    pub(crate) attach_scrollback: usize,
     /// Sidebar-selected machine (#71), index into
     /// `machine_nodes(snap)` (local first, then listed,
     /// then terminal-derived). None = terminal selection
@@ -596,6 +601,7 @@ impl Default for App {
             tab_restore_notice: None,
             restore_notices: Vec::new(),
             selected: 0,
+            attach_scrollback: 0,
             selected_machine: None,
             machine_focus: false,
             folded_machines: Default::default(),

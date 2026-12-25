@@ -11935,3 +11935,226 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
         }
     }
 
+
+    #[test]
+    fn tab_bar_overflow_menu_hover_646() {
+        // F12 (refs #646): windowing shows +N, the menu
+        // lists every tab, hover names the full tab,
+        // close x only in reserved cells, the merged
+        // suffix reserves its cells, and the active tab
+        // never vanishes at 40/60/80/100.
+        let snap = hc::demo_snapshot("demo data (--demo)");
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let mut app = App::default();
+        app.tabs = (1..=12)
+            .map(|n| TabState::new(&format!("tab{n:02}")))
+            .collect();
+        app.tabs.push(TabState::new("main"));
+        app.active_tab = 10; // number 11, past Alt+9
+        app.focus_pane = FocusPane::Pane;
+        for width in [40u16, 60, 80, 100] {
+            let frame = ratatui::layout::Rect::new(0, 0, width, 24);
+            let geo = pane_geometry(frame, &cfg, &layout);
+            let cluster = merged_cluster_x(&geo, &cfg, &app, &snap);
+            let bar = tab_bar_layout(
+                width, &app, tab_bar_right_len(&snap, &cfg),
+                Some(&snap), cluster, true, cfg.icons, 0,
+            );
+            assert!(
+                bar.regions.iter().any(|(_, _, i)| *i == app.active_tab),
+                "{width} active tab visible: {bar:?}"
+            );
+            let mut sorted = bar.regions.clone();
+            sorted.sort();
+            assert!(
+                sorted.windows(2).all(|w| w[0].1 <= w[1].0),
+                "{width} regions never overlap: {bar:?}"
+            );
+            assert!(
+                bar.regions.iter().all(|(x0, x1, _)| x0 < x1 && *x1 <= width),
+                "{width} regions inside bar: {bar:?}"
+            );
+            let (mx0, mx1, hidden) = bar.overflow
+                .unwrap_or_else(|| panic!("{width} +N marker: {bar:?}"));
+            assert_eq!(hidden, bar.hidden.len(), "{width} +N honest");
+            assert!(
+                bar.regions.iter().all(|(x0, x1, _)| mx1 <= *x0 || mx0 >= *x1),
+                "{width} marker on no tab: {bar:?}"
+            );
+            let shown_left = bar.regions.iter()
+                .filter(|(_, _, i)| !is_main_tab(&app, *i)).count();
+            assert_eq!(shown_left + hidden, 12, "{width} every tab accounted");
+            // Hover parity + marker target at chrome widths.
+            let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+            for (_, _, i) in &bar.regions {
+                let hover = targets.iter()
+                    .find(|t| t.kind == ChromeKind::PinTab(*i))
+                    .unwrap_or_else(|| panic!("{width} hover tab {i}"));
+                assert_eq!(hover.label, tab_full_name(&app, *i, Some(&snap)));
+            }
+            let marker = targets.iter()
+                .find(|t| t.kind == ChromeKind::TabOverflow)
+                .unwrap_or_else(|| panic!("{width} marker target"));
+            assert_eq!((marker.x, marker.x + marker.w), (mx0, mx1));
+            assert!(marker.hint.contains("menu"), "{marker:?}");
+            // Active past 9: hint never promises Alt+11.
+            let active_hover = targets.iter()
+                .find(|t| t.kind == ChromeKind::PinTab(app.active_tab)).unwrap();
+            assert!(!active_hover.hint.contains("11"), "{active_hover:?}");
+        }
+        // Menu rows: every tab, past-9 reachable, active marked.
+        let items = menu_items(&cfg, &app, &snap, &layout);
+        let tab_rows: Vec<_> = items.iter()
+            .filter(|(_, _, k, _)| matches!(k, ChromeKind::PinTab(_)))
+            .collect();
+        assert_eq!(tab_rows.len(), 13, "every tab a menu row");
+        let past9 = items.iter()
+            .find(|(_, _, k, _)| *k == ChromeKind::PinTab(10)).unwrap();
+        assert!(past9.0.contains("tab11") && past9.0.contains("(active)"), "{past9:?}");
+        assert!(past9.1.contains("active"), "{past9:?}");
+        let eleven = items.iter()
+            .find(|(_, _, k, _)| *k == ChromeKind::PinTab(11)).unwrap();
+        assert!(eleven.1.contains("past 9"), "{eleven:?}");
+        // Menu windows to the selection on short terminals.
+        assert_eq!(menu_window_start(0, 40, 10), 0);
+        assert_eq!(menu_window_start(39, 40, 10), 30);
+        assert_eq!(menu_window_start(15, 40, 10), 6);
+        assert_eq!(menu_window_start(3, 5, 10), 0);
+
+        // Folded flagged `10b·4p`: no close x stamping
+        // over it, hover names bronco·4p.
+        let mut app = App::default();
+        app.tabs = (0..9)
+            .map(|n| TabState::new(&format!("{}", (b'a' + n) as char)))
+            .collect();
+        let mut flagged = TabState::new("bronco");
+        flagged.flagged = true;
+        let mut tree = PaneTree::leaf("t1");
+        tree.split("t1", SplitDir::Vertical, "t2");
+        tree.split("t2", SplitDir::Vertical, "t3");
+        tree.split("t3", SplitDir::Horizontal, "t4");
+        flagged.split = Some(tree);
+        app.tabs.push(flagged);
+        app.tabs.push(TabState::new("main"));
+        app.active_tab = 10;
+        let labels = tab_labels_snap(&app, Some(&snap), cfg.icons);
+        assert_eq!(labels[9], "10b\u{b7}4p", "{labels:?}");
+        let frame = ratatui::layout::Rect::new(0, 0, 140, 24);
+        let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+        assert!(
+            !targets.iter().any(|t| t.kind == ChromeKind::CloseTab(9)),
+            "folded flagged gets no corrupting x"
+        );
+        let hover = targets.iter()
+            .find(|t| t.kind == ChromeKind::PinTab(9)).unwrap();
+        assert_eq!(hover.label, "bronco\u{b7}4p");
+        assert!(hover.hint.contains("menu"), "past 9 hint: {hover:?}");
+
+        // Capped active flagged label: no x over the
+        // ellipsized name, hover still full.
+        app.active_tab = 9;
+        app.tabs[9].name = "bronco-very-long-layout-name".into();
+        let frame = ratatui::layout::Rect::new(0, 0, 60, 24);
+        let geo = pane_geometry(frame, &cfg, &layout);
+        let bar = tab_bar_layout(
+            60, &app, tab_bar_right_len(&snap, &cfg), Some(&snap),
+            merged_cluster_x(&geo, &cfg, &app, &snap), true, cfg.icons, 0,
+        );
+        assert!(bar.regions.iter().any(|(_, _, i)| *i == 9), "{bar:?}");
+        let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+        let hover = targets.iter()
+            .find(|t| t.kind == ChromeKind::PinTab(9))
+            .unwrap_or_else(|| panic!("capped active hover: {targets:?}"));
+        assert!(hover.label.contains("bronco-very-long-layout-name"), "{hover:?}");
+        if let Some(close) = targets.iter()
+            .find(|t| t.kind == ChromeKind::CloseTab(9))
+        {
+            // Only ever in the reserved space before ╮.
+            let (x0, x1, _) = bar.regions.iter()
+                .find(|(_, _, i)| *i == 9).unwrap();
+            assert_eq!(close.x, x1 - 2);
+            assert!(x1 - x0 >= 6);
+        }
+
+        // Dead pin + dead plain tab hover unavailable.
+        let mut app = App::default();
+        let mut dead_pin = TabState::pinned(config::PinnedTab {
+            machine: "local".into(), space: "alpha".into(),
+            address: "t99".into(), name: "ghost".into(),
+        });
+        dead_pin.name = "local\u{b7}ghost".into();
+        let mut dead_plain = TabState::new("gone");
+        dead_plain.selected_address = Some("t98".into());
+        app.tabs = vec![dead_pin, dead_plain, TabState::new("main")];
+        app.active_tab = 2;
+        assert!(tab_full_name(&app, 0, Some(&snap)).contains("unavailable"));
+        assert!(tab_full_name(&app, 1, Some(&snap)).contains("unavailable"));
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 24);
+        let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+        for i in [0usize, 1] {
+            let hover = targets.iter()
+                .find(|t| t.kind == ChromeKind::PinTab(i))
+                .unwrap_or_else(|| panic!("dead tab {i} hover"));
+            assert!(hover.label.contains("unavailable"), "{hover:?}");
+        }
+
+        // Merged suffix reserves cells: no tab region or
+        // hover covers them, drawn suffix sits inside.
+        let mut app = App::default();
+        app.tabs = (1..=8)
+            .map(|n| TabState::new(&format!("tab{n:02}")))
+            .collect();
+        app.tabs.push(TabState::new("main"));
+        app.active_tab = 8;
+        app.focus_pane = FocusPane::Pane;
+        app.attach_scrollback = 12;
+        let frame = ratatui::layout::Rect::new(0, 0, 100, 24);
+        let geo = pane_geometry(frame, &cfg, &layout);
+        let cluster = merged_cluster_x(&geo, &cfg, &app, &snap);
+        assert!(cluster.is_some(), "merged row at 100");
+        let suffix_w = tab_suffix_w(&app, &snap, cfg.icons, cluster);
+        assert!(suffix_w >= 3, "scrollback suffix width {suffix_w}");
+        let bar = tab_bar_layout(
+            100, &app, tab_bar_right_len(&snap, &cfg), Some(&snap),
+            cluster, true, cfg.icons, suffix_w,
+        );
+        let (sx0, sx1) = bar.suffix.expect("suffix reserved");
+        assert!(
+            bar.regions.iter().all(|(x0, x1, _)| sx1 <= *x0 || sx0 >= *x1),
+            "suffix on no tab: {bar:?}"
+        );
+        if let Some((mx0, mx1, _)) = bar.overflow {
+            assert!(mx1 <= sx0 || mx0 >= sx1, "marker clear of suffix: {bar:?}");
+        }
+        let targets = chrome_targets(frame, &cfg, &app, &snap, &layout);
+        assert!(
+            !targets.iter().any(|t| {
+                t.y == 0
+                    && matches!(t.kind, ChromeKind::PinTab(_))
+                    && t.x < sx1 && sx0 < t.x + t.w
+            }),
+            "no tab hover under suffix"
+        );
+        // Drawn bar agrees: +N at the marker, suffix in
+        // its reserved cells.
+        let mut term = Terminal::new(
+            ratatui::backend::TestBackend::new(100, 24)).unwrap();
+        let suffix = merged_suffix_text(&app, &snap, cfg.icons)
+            .map(|text| (text, Style::default()));
+        term.draw(|f| {
+            draw_tab_bar(
+                f, ratatui::layout::Rect::new(0, 0, 100, 1),
+                &snap, &cfg, &app, &layout, &geo, suffix,
+            );
+        }).unwrap();
+        let buf = term.backend().buffer().clone();
+        let top: String = (0..100).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(top.contains("\u{2191}12"), "suffix drawn: {top:?}");
+        if let Some((mx0, _, hidden)) = bar.overflow {
+            let marker = format!("+{hidden}");
+            let drawn: String = (mx0..mx0 + marker.len() as u16)
+                .map(|x| buf[(x, 0)].symbol()).collect();
+            assert_eq!(drawn, marker, "marker drawn at layout x: {top:?}");
+        }
+    }

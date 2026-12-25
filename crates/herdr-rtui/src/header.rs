@@ -280,6 +280,126 @@ pub(crate) fn tab_labels_snap(
         .collect()
 }
 
+/// Full tab name for hover + ≡ menu rows (refs #646):
+/// never ellipsized, never folded — a capped/folded
+/// label's hover names the whole tab, a dead pin/plain
+/// tab says unavailable, and the split count rides
+/// along. Every drawn tab cell hovers this.
+pub(crate) fn tab_full_name(
+    app: &App,
+    i: usize,
+    snap: Option<&hc::Snapshot>,
+) -> String {
+    let Some(t) = app.tabs.get(i) else {
+        return String::new();
+    };
+    let count = if i == app.active_tab {
+        app.split.as_ref().map_or(1, |tree| tree.pane_count())
+    } else {
+        t.split.as_ref().map_or(1, |tree| tree.pane_count())
+    };
+    let suffix = if count > 1 {
+        format!("\u{b7}{count}p")
+    } else {
+        String::new()
+    };
+    let dead = snap.is_some_and(|snap| {
+        if let Some(pin) = &t.pin {
+            !snap.terminals.iter().any(|x| app.pin_matches(snap, pin, x))
+        } else if t.flagged || is_main_tab(app, i) {
+            false
+        } else {
+            // Plain tab whose saved pane is gone (or
+            // present only as an unavailable slot).
+            t.selected_address.as_ref().is_some_and(|a| {
+                match snap.terminals.iter().find(|x| &x.address == a) {
+                    None => true,
+                    Some(x) => app.entry_unavailable(x),
+                }
+            })
+        }
+    });
+    let base = if t.flagged {
+        t.name.clone()
+    } else if let Some((_, t_id, host, pane)) =
+        main_identity_parts(app, i, snap)
+    {
+        // Uncapped identity: hover/menu name what the
+        // capped bar label ellipsized away.
+        format!("{t_id}\u{b7}{host}\u{b7}{pane}")
+    } else if let Some(id) = tab_identity(app, i, snap) {
+        pin_label(&id)
+    } else if main_unavailable(app, i, snap) {
+        // Dead main (refs #645): hover/menu say the
+        // same honest name as the bar label.
+        "main\u{b7}unavailable".to_string()
+    } else if is_main_tab(app, i) {
+        "main".to_string()
+    } else {
+        t.name.clone()
+    };
+    // A plain named tab whose label folds to its
+    // pane's identity still names the tab itself —
+    // twelve plain tabs on one pane must not hover /
+    // menu-row as twelve identical `local·claude`.
+    let base = if !t.flagged
+        && t.pin.is_none()
+        && !is_main_tab(app, i)
+        && base != t.name
+        && !t.name.is_empty()
+    {
+        format!("{} \u{b7} {base}", t.name)
+    } else {
+        base
+    };
+    if dead {
+        format!("{base}{suffix} \u{b7} unavailable")
+    } else {
+        format!("{base}{suffix}")
+    }
+}
+
+/// Merged-row abnormal suffix text (refs #487/#646):
+/// share / read-failed / scrollback for the selected
+/// pane, None while normal. One source for draw,
+/// chrome targets and tab hit-testing, so the cells
+/// it reserves are the cells it draws in — a click
+/// there never switches a tab hidden underneath.
+pub(crate) fn merged_suffix_text(
+    app: &App,
+    snap: &hc::Snapshot,
+    icons: config::IconSet,
+) -> Option<String> {
+    let term = snap.terminals.get(app.selected);
+    let share = term
+        .and_then(|t| app.sharing.share_for(&t.address))
+        .map(|s| s.header(icons == config::IconSet::Ascii));
+    let read = term
+        .is_some_and(|t| t.read_error.is_some())
+        .then(|| format!("{} read", status_symbol(StatusKind::Error, icons)));
+    let scroll = (app.attach_scrollback > 0)
+        .then(|| format!("\u{2191}{}", app.attach_scrollback));
+    let parts: Vec<String> =
+        [share, read, scroll].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// Reserved merged-suffix width for a layout call:
+/// the suffix only shows in the merged row (cluster
+/// present), so only then does it reserve cells.
+pub(crate) fn tab_suffix_w(
+    app: &App,
+    snap: &hc::Snapshot,
+    icons: config::IconSet,
+    cluster_x: Option<usize>,
+) -> usize {
+    if cluster_x.is_none() {
+        return 0;
+    }
+    merged_suffix_text(app, snap, icons)
+        .map_or(0, |t| display_width(&t))
+}
+
 /// Brand in the tab bar: glyph-only `>_ ` (3 cells) while
 /// tabs exist — space is expensive, the wordmark earns its
 /// cells only in the no-tab state, where nothing else
@@ -324,15 +444,52 @@ pub(crate) fn tab_regions_snap(
     plus_shown: bool,
     icons: config::IconSet,
 ) -> Vec<(u16, u16, usize)> {
+    tab_bar_layout(width, app, right_len, snap, cluster_x, plus_shown, icons, 0)
+        .regions
+}
+
+/// Whole tab-bar layout (refs #646): visible tab
+/// regions, the `+N` overflow marker for windowed-out
+/// tabs (never silently dropped — the ≡ menu lists
+/// every tab), the hidden tab indices, and the
+/// reserved merged-suffix cells. Draw, chrome targets
+/// and mouse hit-testing all read this one layout, so
+/// every drawn cell does what its hover says: the
+/// suffix never stamps over a label, the marker never
+/// sits on a tab, and the active tab always shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TabBarLayout {
+    pub(crate) regions: Vec<(u16, u16, usize)>,
+    /// `(x_start, x_end_exclusive, hidden_count)`.
+    pub(crate) overflow: Option<(u16, u16, usize)>,
+    pub(crate) hidden: Vec<usize>,
+    /// Reserved merged-suffix cells `(x_start, x_end)`.
+    pub(crate) suffix: Option<(u16, u16)>,
+}
+
+pub(crate) fn tab_bar_layout(
+    width: u16,
+    app: &App,
+    right_len: usize,
+    snap: Option<&hc::Snapshot>,
+    cluster_x: Option<usize>,
+    plus_shown: bool,
+    icons: config::IconSet,
+    suffix_w: usize,
+) -> TabBarLayout {
     let labels = tab_labels_snap(app, snap, icons);
     let brand = brand_width(!app.tabs.is_empty());
+    let left_start = brand
+        + if plus_shown && !app.tabs.is_empty() { 2 } else { 0 };
     // Main identity sits immediately left of the
     // merged icon cluster (one clear cell), growing
     // leftward as the name lengthens; the icons are
     // fixed at the right edge and never move for it
     // (refs #627). Without the cluster (split view,
     // chrome off, narrow) main anchors most right,
-    // just left beside the live/demo marker.
+    // just left beside the live/demo marker. At tiny
+    // widths main ellipsizes before the active left
+    // tab vanishes (refs #646).
     let main_idx = (0..app.tabs.len()).rev().find(|&i| is_main_tab(app, i));
     let main_region = main_idx.map(|i| {
         let w = display_width(&labels[i]);
@@ -340,7 +497,16 @@ pub(crate) fn tab_regions_snap(
             Some(cx) => cx.saturating_sub(1),
             None => (width as usize).saturating_sub(right_len + 1),
         };
-        let x0 = x1.saturating_sub(w).max(brand);
+        let mut x0 = x1.saturating_sub(w).max(brand.min(x1));
+        if app.active_tab != i {
+            // Keep at least a capped active tab + gap
+            // left of main; main identity ellipsizes.
+            let keep = (left_start + 8).min(x1.saturating_sub(4));
+            x0 = x0.max(keep);
+        }
+        if x0 >= x1 && x1 > 0 {
+            x0 = x1 - 1;
+        }
         (x0 as u16, x1 as u16, i)
     });
     let mut left_end = main_region
@@ -348,48 +514,180 @@ pub(crate) fn tab_regions_snap(
         .unwrap_or_else(|| (width as usize).saturating_sub(right_len + 1));
     if main_region.is_none() {
         if let Some(cx) = cluster_x {
-            // No main identity: left tabs still window
-            // before the fixed cluster.
             left_end = left_end.min(cx.saturating_sub(2));
         }
     }
-    let left_start = brand + if plus_shown && !app.tabs.is_empty() { 2 } else { 0 };
+    // Reserve the merged suffix left of main/cluster
+    // (refs #646): left tabs window before it, its
+    // cells belong to no tab. The active tab outranks
+    // the suffix — a long suffix ellipsizes into what
+    // is left instead of pushing the active tab out.
+    let mut suffix = None;
+    if suffix_w > 0 && cluster_x.is_some() {
+        let anchor = main_region
+            .map(|(x0, _, _)| x0 as usize)
+            .unwrap_or_else(|| cluster_x.unwrap());
+        let end = anchor.saturating_sub(2);
+        let active_left = Some(app.active_tab) != main_idx
+            && app.active_tab < app.tabs.len();
+        let min_start = left_start + if active_left { 7 } else { 0 };
+        let start = end.saturating_sub(suffix_w).max(min_start);
+        if end > start {
+            suffix = Some((start as u16, end as u16));
+            left_end = left_end.min(start.saturating_sub(1));
+        }
+    }
     let left: Vec<usize> = (0..app.tabs.len())
         .filter(|&i| Some(i) != main_idx)
         .collect();
-    let total_from = |from: usize| -> usize {
-        left_start + left[from..]
-            .iter()
-            .map(|&i| display_width(&labels[i]) + 1)
-            .sum::<usize>()
-    };
-    let mut start = 0usize;
-    while start < left.len()
-        && left[start] != app.active_tab
-        && total_from(start) > left_end
-    {
-        start += 1;
+    let width_of = |i: usize| display_width(&labels[i]);
+    let fits_all = left.is_empty()
+        || left_start
+            + left.iter().map(|&i| width_of(i) + 1).sum::<usize>()
+            - 1
+            <= left_end;
+    let mut visible: Vec<usize> = Vec::new();
+    if fits_all {
+        visible = left.clone();
+    } else if left_end > left_start {
+        // Window around the active tab, reserving the
+        // `+N` marker cells up front so the marker
+        // never stamps over a label.
+        let marker_w = 1 + left.len().to_string().len();
+        let avail_end = left_end.saturating_sub(marker_w + 1);
+        let total_from = |from: usize| -> usize {
+            left_start
+                + left[from..]
+                    .iter()
+                    .map(|&i| width_of(i) + 1)
+                    .sum::<usize>()
+        };
+        let mut start = 0usize;
+        while start < left.len()
+            && left[start] != app.active_tab
+            && total_from(start) > avail_end
+        {
+            start += 1;
+        }
+        let mut x = left_start;
+        for &i in &left[start..] {
+            let w = width_of(i);
+            if x + w <= avail_end {
+                visible.push(i);
+                x += w + 1;
+            } else if i == app.active_tab && x < avail_end {
+                // Active label caps into what is left.
+                visible.push(i);
+                x = avail_end + 1;
+            } else if i == app.active_tab {
+                // No room left: drop trailing non-active
+                // tabs until the active one fits capped.
+                while x >= avail_end {
+                    let Some(pos) = visible
+                        .iter()
+                        .rposition(|&j| j != app.active_tab)
+                    else {
+                        break;
+                    };
+                    let dropped = visible.remove(pos);
+                    x = x.saturating_sub(width_of(dropped) + 1);
+                }
+                if x < avail_end {
+                    visible.push(i);
+                    x = avail_end + 1;
+                }
+            }
+            // Non-active tabs that do not fit are
+            // hidden behind +N, later ones still tried
+            // only while the active tab is unseen.
+            if visible.contains(&app.active_tab) && x > avail_end {
+                break;
+            }
+        }
+        if !visible.contains(&app.active_tab)
+            && left.contains(&app.active_tab)
+        {
+            // Last resort (tiny width): active alone,
+            // capped — it never vanishes.
+            visible = vec![app.active_tab];
+        }
+        visible.sort_unstable();
     }
+    let hidden: Vec<usize> = left
+        .iter()
+        .copied()
+        .filter(|i| !visible.contains(i))
+        .collect();
+    // Lay visible tabs out; the last visible cell
+    // boundary leaves room for the marker when tabs
+    // are hidden.
+    let marker_w = if hidden.is_empty() {
+        0
+    } else {
+        1 + hidden.len().to_string().len()
+    };
+    let tabs_end = if hidden.is_empty() {
+        left_end
+    } else {
+        left_end.saturating_sub(marker_w + 1)
+    };
     let mut regions = Vec::new();
     let mut x = left_start;
-    for &i in &left[start..] {
-        let w = display_width(&labels[i]);
-        if x + w > left_end && i != app.active_tab {
+    for &i in &visible {
+        if x >= tabs_end.max(left_start) && !(regions.is_empty() && x < left_end) {
             break;
         }
-        if x >= left_end {
-            break;
+        let cap = if hidden.is_empty() { left_end } else { tabs_end };
+        let x1 = (x + width_of(i)).min(cap.max(x + 1).min(left_end));
+        if x1 > x {
+            regions.push((x as u16, x1 as u16, i));
         }
-        // Cap at left_end: a long active label ellipsizes
-        // in draw instead of sliding under the merged
-        // icon cluster / main tab (refs #487).
-        regions.push((x as u16, (x + w).min(left_end) as u16, i));
-        x += w + 1;
+        x = x1 + 1;
     }
+    // A visible tab the cap squeezed out entirely is
+    // hidden too — recount so +N never lies.
+    let shown: Vec<usize> = regions.iter().map(|(_, _, i)| *i).collect();
+    let hidden: Vec<usize> = left
+        .iter()
+        .copied()
+        .filter(|i| !shown.contains(i))
+        .collect();
+    let overflow = if hidden.is_empty() {
+        None
+    } else {
+        let mw = 1 + hidden.len().to_string().len();
+        let mx = regions
+            .last()
+            .map(|(_, x1, _)| *x1 as usize + 1)
+            .unwrap_or(left_start);
+        // Marker must fit inside left_end; shrink the
+        // last region (never below 3 cells) if needed.
+        if mx + mw > left_end {
+            if let Some(last) = regions.last_mut() {
+                let want_end = left_end.saturating_sub(mw + 1);
+                if want_end >= last.0 as usize + 3 {
+                    last.1 = want_end as u16;
+                }
+            }
+        }
+        let mx = regions
+            .last()
+            .map(|(_, x1, _)| *x1 as usize + 1)
+            .unwrap_or(left_start);
+        (mx + mw <= left_end.max(mx + mw))
+            .then_some((mx as u16, (mx + mw) as u16, hidden.len()))
+    };
     if let Some(region) = main_region {
-        regions.push(region);
+        if region.1 > region.0 {
+            regions.push(region);
+        }
     }
-    regions
+    TabBarLayout {
+        regions,
+        overflow,
+        hidden,
+        suffix,
+    }
 }
 
 pub(crate) fn tab_at(width: u16, app: &App, right_len: usize, x: u16) -> Option<usize> {
@@ -554,7 +852,10 @@ pub(crate) fn draw_tab_bar(
     let right_len = tab_bar_right_len(snap, cfg);
     let labels = tab_labels_snap(app, Some(snap), cfg.icons);
     let cluster_x = merged_cluster_x(geo, cfg, app, snap);
-    let regions = tab_regions_snap(
+    let suffix_w = merged_suffix
+        .as_ref()
+        .map_or(0, |(text, _)| display_width(text));
+    let bar = tab_bar_layout(
         area.width,
         app,
         right_len,
@@ -562,14 +863,45 @@ pub(crate) fn draw_tab_bar(
         cluster_x,
         cfg.click_bar != config::ClickBar::Off,
         cfg.icons,
+        suffix_w,
     );
+    let regions = &bar.regions;
     let brand = brand_text(!app.tabs.is_empty());
     let mut spans = vec![Span::styled(
         brand,
         Style::default().fg(space).bg(chrome).add_modifier(Modifier::BOLD),
     )];
     let mut used = brand_width(!app.tabs.is_empty());
-    for (x0, x1, i) in &regions {
+    let mut marker_drawn = false;
+    for (x0, x1, i) in regions {
+        // `+N` overflow marker (refs #646) in its
+        // reserved cells, before main / the suffix.
+        if !marker_drawn {
+            if let Some((mx0, mx1, hidden)) = bar.overflow {
+                if mx0 < *x0 {
+                    let gap = (mx0 as usize).saturating_sub(used);
+                    if gap > 0 {
+                        spans.push(Span::styled(
+                            " ".repeat(gap),
+                            Style::default().bg(chrome),
+                        ));
+                        used += gap;
+                    }
+                    let marker = format!("+{hidden}");
+                    let mw = display_width(&marker);
+                    spans.push(Span::styled(
+                        marker,
+                        Style::default()
+                            .fg(color(&cfg.palette.accent))
+                            .bg(chrome)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    used += mw;
+                    let _ = mx1;
+                    marker_drawn = true;
+                }
+            }
+        }
         let gap = (*x0 as usize).saturating_sub(used);
         if gap > 0 {
             spans.push(Span::styled(" ".repeat(gap), Style::default().bg(chrome)));
@@ -660,10 +992,21 @@ pub(crate) fn draw_tab_bar(
                     .bg(fill)
                     .add_modifier(Modifier::BOLD),
             ));
-        } else if *i == app.active_tab {
+        } else if *i == app.active_tab
+            && label.starts_with('\u{256d}')
+            && label.ends_with('\u{256e}')
+            && label.chars().count() >= 2
+        {
             // Rounded caps + fill in the host colour
             // (space colour for non-identity tabs).
-            let inner: String = label.chars().skip(1).take(label.chars().count() - 2).collect();
+            // A label capped by a tiny region lost its
+            // caps to ellipsizing — draw it plain below
+            // instead of underflowing (refs #646).
+            let inner: String = label
+                .chars()
+                .skip(1)
+                .take(label.chars().count() - 2)
+                .collect();
             let fill = host_tint.unwrap_or(space);
             spans.push(Span::styled("\u{256d}", Style::default().fg(fill).bg(chrome)));
             spans.push(Span::styled(
@@ -674,10 +1017,40 @@ pub(crate) fn draw_tab_bar(
                     .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled("\u{256e}", Style::default().fg(fill).bg(chrome)));
+        } else if *i == app.active_tab {
+            let fill = host_tint.unwrap_or(space);
+            spans.push(Span::styled(
+                label.clone(),
+                Style::default()
+                    .fg(fg_on(fill))
+                    .bg(fill)
+                    .add_modifier(Modifier::BOLD),
+            ));
         } else {
             spans.push(Span::styled(label.clone(), dim));
         }
         used += label_w;
+    }
+    if !marker_drawn {
+        if let Some((mx0, _, hidden)) = bar.overflow {
+            let gap = (mx0 as usize).saturating_sub(used);
+            if gap > 0 {
+                spans.push(Span::styled(
+                    " ".repeat(gap),
+                    Style::default().bg(chrome),
+                ));
+                used += gap;
+            }
+            let marker = format!("+{hidden}");
+            used += display_width(&marker);
+            spans.push(Span::styled(
+                marker,
+                Style::default()
+                    .fg(color(&cfg.palette.accent))
+                    .bg(chrome)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
     }
     let pad = (area.width as usize).saturating_sub(used + right_len);
     spans.push(Span::styled(" ".repeat(pad), Style::default().bg(chrome)));
@@ -693,19 +1066,19 @@ pub(crate) fn draw_tab_bar(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(chrome)),
         area,
     );
-    // Merged-row abnormal suffix (refs #487), ending two
-    // clear cells before the main identity (refs #627),
-    // or before the cluster when there is no main.
-    if let (Some((text, style)), Some(cx)) = (merged_suffix, cluster_x) {
+    // Merged-row abnormal suffix (refs #487/#646) in
+    // the cells the layout reserved for it, ending two
+    // clear cells before main/cluster — never stamped
+    // over a tab label, so its cells click nothing.
+    if let (Some((text, style)), Some((sx0, sx1))) =
+        (merged_suffix, bar.suffix)
+    {
+        let room = sx1.saturating_sub(sx0) as usize;
+        let text = ellipsize(&text, room);
         let w = display_width(&text);
-        let anchor = regions
-            .iter()
-            .find(|(_, _, i)| is_main_tab(app, *i))
-            .map(|(x0, _, _)| *x0 as usize)
-            .unwrap_or(cx);
-        if anchor >= w + 2 {
+        if w > 0 && sx1 as usize >= w {
             f.buffer_mut().set_stringn(
-                area.x + (anchor - 2 - w) as u16,
+                area.x + sx1 - w as u16,
                 area.y,
                 &text,
                 w,

@@ -8,7 +8,7 @@
 //! Stock upstream: works — rtui chrome only.
 
 use crate::{config, hc, App};
-use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SplitDir, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, main_identity_parts, main_identity_label, main_unavailable, outer_borders, pane_geometry, pane_geometry_strips, pin_label, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, split_refusal, stack_active, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_focused_full, tab_identity, tab_number, tab_regions_snap, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
+use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SplitDir, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, main_identity_parts, outer_borders, pane_geometry, pane_geometry_strips, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, split_refusal, stack_active, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_bar_layout, tab_suffix_w, tab_full_name, tab_labels_snap, tab_number, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
 use std::time::Duration;
 
 /// M1 mouse-clickable chrome target (refs #301). One kind
@@ -40,9 +40,15 @@ pub(crate) enum ChromeKind {
     /// layout (multi-pane) / pins the pane (single) /
     /// unflags (flagged tab). Index = active tab.
     FlagTab(usize),
-    /// Inactive pinned tab (refs #402): hover names the
-    /// full `machine·name`, click switches to it.
+    /// Tab label (refs #402/#646): hover names the
+    /// full tab (never folded/ellipsized, dead tabs
+    /// say unavailable), click switches to it — or
+    /// restores its layout when already active.
     PinTab(usize),
+    /// Tab-bar `+N` overflow marker (refs #646):
+    /// click opens the ≡ menu, which lists every tab
+    /// as a switch row (tabs past 9 live there).
+    TabOverflow,
     /// Short pane-id (refs #446): pane header in
     /// split/zoom, the t-id inside the main identity
     /// in the merged row (refs #627). Click copies
@@ -1106,7 +1112,7 @@ pub(crate) fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visib
         ChromeKind::PinPane(_) | ChromeKind::FlagTab(_) => {
             if ascii { "*" } else { "\u{2691}" }
         }
-        ChromeKind::PinTab(_) | ChromeKind::CopyPaneId(_) => "",
+        ChromeKind::PinTab(_) | ChromeKind::TabOverflow | ChromeKind::CopyPaneId(_) => "",
         ChromeKind::ToggleSidebar => match (ascii, sidebar_visible) {
             (true, true) => "<",
             (true, false) => ">",
@@ -1246,7 +1252,10 @@ pub(crate) fn chrome_targets(
     let mut merged_identity_shown = false;
     if cfg.show_tab_bar && app.zoom.is_none() {
         let right_len = tab_bar_right_len(snap, cfg);
-        let regions = tab_regions_snap(
+        // One layout for draw/targets/hit-test, suffix
+        // cells reserved (refs #646).
+        let suffix_w = tab_suffix_w(app, snap, cfg.icons, cluster_x);
+        let bar = tab_bar_layout(
             frame.width,
             app,
             right_len,
@@ -1254,79 +1263,88 @@ pub(crate) fn chrome_targets(
             cluster_x,
             true,
             cfg.icons,
+            suffix_w,
         );
-        for (x0, x1, i) in &regions {
-            if *i != app.active_tab
-                || !tab_focused_full(app, *i, Some(snap))
-            {
-                // Hover names the full tab: pin identity,
-                // or a flagged layout's typed name + pane
-                // count (refs #631; active too, restart
-                // can land on it, refs #645). Click switches.
-                let hover_label = if app.tabs[*i].flagged {
-                    let count = app.tabs[*i]
-                        .split
-                        .as_ref()
-                        .map_or(1, |t| t.pane_count());
-                    Some(if count > 1 {
-                        format!("{}\u{b7}{count}p", app.tabs[*i].name)
-                    } else {
-                        app.tabs[*i].name.clone()
-                    })
-                } else if main_unavailable(app, *i, Some(snap)) {
-                    // Dead main hover (refs #645): the
-                    // label says unavailable, hover too.
-                    Some("main\u{b7}unavailable".to_string())
-                } else if let Some((_, t_id, host, pane)) =
-                    main_identity_parts(app, *i, Some(snap))
-                {
-                    // Main hover names the full identity
-                    // (refs #627), same text as drawn.
-                    Some(main_identity_label(&t_id, &host, &pane, ""))
+        let regions = &bar.regions;
+        let labels = tab_labels_snap(app, Some(snap), cfg.icons);
+        for (x0, x1, i) in regions {
+            // Hover parity (refs #646): every visible
+            // tab hovers its full name — ellipsized,
+            // folded, active flagged, inactive plain
+            // and dead tabs alike. Hint names a route
+            // that exists: Alt+1..9 only, tabs past 9
+            // and main point at the ≡ menu rows.
+            let hint = if *i == app.active_tab {
+                if is_main_tab(app, *i) {
+                    "main tab".to_string()
                 } else {
-                    tab_identity(app, *i, Some(snap))
-                        .as_ref()
-                        .map(pin_label)
-                };
-                if let Some(label) = hover_label {
-                    out.push(ChromeTarget {
-                        kind: ChromeKind::PinTab(*i),
-                        x: *x0,
-                        y: geo.tab_bar.y,
-                        w: x1.saturating_sub(*x0),
-                        glyph: String::new(),
-                        label,
-                        hint: tab_number(app, *i).map_or_else(|| "main tab".into(), |n| format!("{prefix} {n}")),
-                        enabled: true,
-                    });
+                    "already active \u{b7} click restores layout".to_string()
                 }
-            }
-            let folded_pin = tab_identity(app, *i, Some(snap)).is_some()
-                && !tab_focused_full(app, *i, Some(snap));
-            // No close × on the main identity (refs
-            // #627): it would overwrite the pane name
-            // or sit ambiguous beside close-pane ×.
-            // Main closes via prefix+x / menu, like a
-            // folded pin has no × either.
-            if x1.saturating_sub(*x0) >= 6
-                && !folded_pin
-                && !is_main_tab(app, *i)
-            {
+            } else {
+                match tab_number(app, *i) {
+                    Some(n) if n <= 9 => format!("Alt+{n}"),
+                    Some(_) => "\u{2261} menu lists every tab".to_string(),
+                    None => "main tab \u{b7} \u{2261} menu".to_string(),
+                }
+            };
+            out.push(ChromeTarget {
+                kind: ChromeKind::PinTab(*i),
+                x: *x0,
+                y: geo.tab_bar.y,
+                w: x1.saturating_sub(*x0),
+                glyph: String::new(),
+                label: tab_full_name(app, *i, Some(snap)),
+                hint,
+                enabled: true,
+            });
+            // Close × only in a cell the label reserved
+            // for it (refs #646): the space before `╮`
+            // on a caps label, a trailing space on a
+            // plain label — and only when the region
+            // did not cap the label. Folded flagged/pin
+            // (`10b·4p`, `1lc·4p`), main identity and
+            // capped labels get no ×: it would stamp
+            // over name cells (`…clau×╮`, `10b·×p`).
+            // Those tabs close via ≡ menu / prefix+x
+            // after switching, like folded pins always
+            // have.
+            let label = &labels[*i];
+            let region_w = x1.saturating_sub(*x0) as usize;
+            let reserved = region_w == display_width(label)
+                && (label.ends_with(" \u{256e}") || label.ends_with("  "));
+            if region_w >= 6 && reserved && !is_main_tab(app, *i) {
                 push!(
                     ChromeKind::CloseTab(*i),
                     x1 - 2,
                     geo.tab_bar.y,
                     "close tab",
-                    if is_main_tab(app, *i) {
-                        "main tab stays".into()
-                    } else if app.tabs.len() > 1 {
+                    if app.tabs.len() > 1 {
                         format!("{prefix} x closes pane/tab")
                     } else {
                         "last tab \u{2014} cannot close".into()
                     },
-                    app.tabs.len() > 1 && !is_main_tab(app, *i),
+                    app.tabs.len() > 1,
                 );
             }
+        }
+        // `+N` overflow marker (refs #646): hover says
+        // how many tabs are windowed out, click opens
+        // the ≡ menu tab rows. Pushed after tab hovers
+        // so its cells win; glyph empty, draw owns +N.
+        if let Some((mx0, mx1, hidden)) = bar.overflow {
+            out.push(ChromeTarget {
+                kind: ChromeKind::TabOverflow,
+                x: mx0,
+                y: geo.tab_bar.y,
+                w: mx1.saturating_sub(mx0),
+                glyph: String::new(),
+                label: format!(
+                    "+{hidden} more tab{}",
+                    if hidden == 1 { "" } else { "s" }
+                ),
+                hint: "click: \u{2261} menu lists every tab".into(),
+                enabled: true,
+            });
         }
         // Flag beside the active tab label (refs #631):
         // always visible, focus or not. Pushed after the
@@ -2186,6 +2204,50 @@ pub(crate) fn menu_items(
         ("report issue".into(), "".into(), ChromeKind::ReportIssue, true),
         ("quit".into(), format!("{prefix} q"), ChromeKind::Quit, true),
     ];
+    // Every tab is a switch row (refs #646): the
+    // tab bar windows with a +N marker, tabs past 9
+    // have no digit route — the ≡ menu is where every
+    // tab stays reachable, full name, dead tabs named
+    // unavailable. Right after new tab so the rows
+    // are near the top; the menu windows to the
+    // selection on short terminals.
+    {
+        let mut at = items
+            .iter()
+            .position(|(_, _, kind, _)| *kind == ChromeKind::NewTab)
+            .map(|i| i + 1)
+            .unwrap_or(items.len());
+        for i in 0..app.tabs.len() {
+            let active = i == app.active_tab;
+            let hint = if active {
+                if is_main_tab(app, i) {
+                    "active \u{b7} main tab".to_string()
+                } else {
+                    "active \u{b7} Enter restores layout".to_string()
+                }
+            } else {
+                match tab_number(app, i) {
+                    Some(n) if n <= 9 => format!("Alt+{n}"),
+                    Some(_) => "past 9 \u{b7} menu".to_string(),
+                    None => "main tab".to_string(),
+                }
+            };
+            items.insert(
+                at,
+                (
+                    format!(
+                        "tab: {}{}",
+                        tab_full_name(app, i, Some(snap)),
+                        if active { " (active)" } else { "" }
+                    ),
+                    hint,
+                    ChromeKind::PinTab(i),
+                    true,
+                ),
+            );
+            at += 1;
+        }
+    }
     // Pinned mods (refs #557): every pinned mod is a menu
     // row (keyboard route at any width / click_bar=off),
     // overflow named, never silently dropped.
@@ -2319,8 +2381,16 @@ pub(crate) fn menu_items(
     // owner, and where the badge is named when the bar is
     // too narrow / click_bar=off for a clickable slot.
     if let Some(badge) = &app.badge {
+        // After the tab rows (refs #646), not a fixed
+        // index the tab rows would swallow.
+        let at = items
+            .iter()
+            .position(|(_, _, kind, _)| {
+                matches!(kind, ChromeKind::NewStackPane(_))
+            })
+            .unwrap_or(items.len());
         items.insert(
-            9,
+            at,
             (
                 format!("open {} (badge {})", badge.mod_name,
                         badge_display(&badge.text, cfg.icons)),
@@ -2342,6 +2412,18 @@ pub(crate) fn menu_rect(frame: ratatui::layout::Rect, row_count: usize) -> ratat
         width,
         height,
     }
+}
+
+/// First visible ≡ menu row for a selection (refs
+/// #646): with every tab a menu row the menu is
+/// taller than short terminals, so draw and mouse
+/// share this window — the selected row is always
+/// on screen, never clipped past the bottom.
+pub(crate) fn menu_window_start(sel: usize, total: usize, visible: usize) -> usize {
+    if visible == 0 || total <= visible {
+        return 0;
+    }
+    sel.saturating_sub(visible - 1).min(total - visible)
 }
 
 /// Heavier hover glyph (refs #486): a terminal glyph is
