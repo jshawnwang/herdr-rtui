@@ -97,6 +97,26 @@ impl Report {
     fn count(&self, category: Category) -> usize {
         self.findings.iter().filter(|f| f.category == category).count()
     }
+    /// Computed universal verdict note (refs #692 slice 4):
+    /// converter-scan scope only; the earned verdict comes
+    /// from verify (registry + vocabulary + trace), never
+    /// from the author or this note alone.
+    fn verdict_note(&self) -> &'static str {
+        if self.count(Category::NotSupported) > 0 {
+            "Partial cap (not-supported findings; computed by verify, converter-scan scope)"
+        } else if self.count(Category::Approximated) > 0 {
+            "Compatible (approximated findings; computed by verify, converter-scan scope)"
+        } else {
+            "Full in converter-scan scope (computed by verify)"
+        }
+    }
+    /// Universal sidecar (herdr.universal.json, schema
+    /// compat/manifest-schema.json): declarative renderer,
+    /// no panel.html, no author-declared verdict.
+    fn sidecar_json(&self) -> String {
+        "{\"version\": 1, \"renderers\": [\"declarative\", \"tui\"], \"ui\": {\"vocabulary\": 1}}\n"
+            .to_string()
+    }
     fn render_text(&self, input_name: &str) -> String {
         let mut out = format!("convert-mod report for {input_name}\n");
         for cat in [
@@ -134,6 +154,10 @@ impl Report {
             self.count(Category::Converted),
             self.count(Category::Approximated),
             self.count(Category::NotSupported),
+        ));
+        out.push_str(&format!(
+            "universal verdict note: {}\n",
+            self.verdict_note()
         ));
         out
     }
@@ -176,9 +200,10 @@ impl Report {
             parts.push(format!("\"{}\":[{}]", cat.key(), items.join(",")));
         }
         format!(
-            "{{\"input\":\"{}\",{}}}",
+            "{{\"input\":\"{}\",{},\"universal_verdict_note\":\"{}\"}}",
             esc(input_name),
-            parts.join(",")
+            parts.join(","),
+            esc(self.verdict_note())
         )
     }
 }
@@ -314,6 +339,7 @@ const HERDR_APIS: &[(&str, Category, &str)] = &[
     ("props", Category::Approximated, "overlay spec props + overlay id for overlay mods; {} for the strip mod"),
     ("theme", Category::Approximated, "fixed rtui palette, same token names"),
     ("platform", Category::Supported, "returns \"rtui\"; branch on it"),
+    ("capabilities", Category::Supported, "surface + registry/vocabulary capability map (refs #692); verdict computed by verify"),
     ("focused", Category::Approximated, "bool in rtui, object|null in herdr-app"),
     ("selected", Category::Supported, "selected terminal address"),
     ("source", Category::Supported, "snapshot source label"),
@@ -1659,8 +1685,10 @@ pub(crate) fn convert(src: &str, input_name: &str) -> Conversion {
     let header = format!(
         "// Converted from {} by convert-mod (herdr-app -> herdr-rtui).\n\
          // {unsupported} not-supported finding(s); search TODO(convert-mod).\n\
-         // Full report: run convert-mod on the original file.\n",
-        sanitize_label(input_name)
+         // Full report: run convert-mod on the original file.\n\
+         // Universal verdict note: {}. Sidecar: herdr.universal.json.\n",
+        sanitize_label(input_name),
+        report.verdict_note()
     );
     let mut output = header + &apply_edits(src, edits);
     if !output.ends_with('\n') {
@@ -1707,6 +1735,7 @@ struct Cli {
     input: String,
     output: Option<String>,
     report: Option<String>,
+    sidecar: Option<String>,
     json: bool,
     help: bool,
 }
@@ -1716,6 +1745,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         input: String::new(),
         output: None,
         report: None,
+        sidecar: None,
         json: false,
         help: false,
     };
@@ -1750,9 +1780,11 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                 }
                 cli.json = true;
             }
-            "-o" | "--output" | "--report" => {
+            "-o" | "--output" | "--report" | "--sidecar" => {
                 let slot = if flag == "--report" {
                     &mut cli.report
+                } else if flag == "--sidecar" {
+                    &mut cli.sidecar
                 } else {
                     &mut cli.output
                 };
@@ -1934,7 +1966,8 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     let cli = parse_args(args)?;
     if cli.help {
         println!(
-            "convert-mod <input.js> [-o <output.js>] [--report <file>] [--json]\n\
+            "convert-mod <input.js> [-o <output.js>] [--report <file>] [--sidecar <file>] [--json]\n\
+             With -o, also writes herdr.universal.json beside the output (or --sidecar path).\n\
              Refuses same-file input/output/report; writes are atomic.\n\
              Exit: 0 nothing unsupported, 2 unsupported findings, 1 error."
         );
@@ -1964,6 +1997,32 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
             }
         }
     }
+    // Universal sidecar (refs #692 slice 4): explicit
+    // --sidecar, else beside -o output. Stdout mode writes
+    // no sidecar file (header carries the verdict note).
+    let sidecar_path: Option<String> = cli.sidecar.clone().or_else(|| {
+        cli.output.as_ref().map(|out| {
+            let dir = std::path::Path::new(out).parent()
+                .filter(|d| !d.as_os_str().is_empty());
+            match dir {
+                Some(d) => d.join("herdr.universal.json")
+                    .to_string_lossy().into_owned(),
+                None => "herdr.universal.json".to_string(),
+            }
+        })
+    });
+    if let Some(side) = &sidecar_path {
+        for (what, other) in [("input", Some(&cli.input)),
+                              ("output", cli.output.as_ref()),
+                              ("report", cli.report.as_ref())] {
+            if let Some(other) = other {
+                if same_file(side, other) {
+                    return Err(format!(
+                        "refusing to write sidecar over {what} ({side})"));
+                }
+            }
+        }
+    }
     let src = std::fs::read_to_string(&cli.input)
         .map_err(|e| format!("cannot read {}: {e}", cli.input))?;
     let conv = convert(&src, &cli.input);
@@ -1990,6 +2049,20 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
         },
         None => None,
     };
+    let side_prep = match &sidecar_path {
+        Some(path) => match prepare_write(path, &conv.report.sidecar_json()) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                if let Some(p) = out_prep { p.discard(); }
+                if let Some(p) = rep_prep { p.discard(); }
+                return Err(e);
+            }
+        },
+        None => None,
+    };
+    if let Some(p) = side_prep {
+        p.commit()?;
+    }
     if let Some(p) = out_prep {
         p.commit()?;
     } else {
@@ -2399,5 +2472,27 @@ export default class M extends View {\n\
         let conv = convert("const a = [1,2].fill(0);\nexport default a;\n", "a.js");
         let text = conv.report.render_text("a.js");
         assert!(!text.contains("PathBuilder.fill"), "{text}");
+    }
+
+    #[test]
+    fn universal_sidecar_and_verdict_note() {
+        // refs #692 slice 4: sidecar shape + computed note.
+        let conv = convert(FIXTURE, "fixture.js");
+        let side = conv.report.sidecar_json();
+        assert!(side.contains("\"version\": 1"), "{side}");
+        assert!(side.contains("\"declarative\""), "{side}");
+        assert!(!side.contains("verdict"), "no declared verdict: {side}");
+        assert!(conv.report.verdict_note().starts_with("Partial cap"));
+        assert!(conv.output.contains("Universal verdict note: Partial cap"),
+                "{}", conv.output);
+        assert!(conv.report.render_text("f")
+                .contains("universal verdict note: Partial cap"));
+        assert!(conv.report.render_json("f")
+                .contains("universal_verdict_note"));
+        let clean = convert(
+            "import { capabilities } from \"herdr\";\n\
+             export default () => capabilities().surface;\n", "c.js");
+        assert_eq!(clean.report.count(Category::NotSupported), 0);
+        assert!(clean.report.render_text("c").contains("capabilities()"));
     }
 }
