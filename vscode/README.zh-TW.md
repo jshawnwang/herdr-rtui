@@ -47,7 +47,10 @@ herdr-rtui 的 VS Code 家族 frontend。它透過 owner-only Unix socket
   terminal 本身），
   `panel.changed` 重新呈現（相同的 ticker tree 會跳過，
   input focus 不會被打斷；panel mod 以 live hc data +
-  background ticker 運行，refs #686）。`Open Mod` 仍可在新的 hc
+  background ticker 運行，async
+  `herdr.hc`/`exec`/`llmComplete` 在 backend 以與
+  TUI dock 相同的 executors/caps 執行，refs #686）。
+  `Open Mod` 仍可在新的 hc
   pane 開它。這個 client 裡沒有 mod 邏輯（也沒有 mod
   JS）。
 - **Status bar**：連線、pane 數量、blocked 數量、focused
