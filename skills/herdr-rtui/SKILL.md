@@ -255,8 +255,8 @@ Config flags: `--config <file>`, `--app-home <path>`, `--theme <name>`,
 `--click-bar <full|compact|off>`, `--space-color <auto|off>`,
 `--pinned-mod <name|path>` (repeatable), `--no-tab-bar`,
 `--no-status-bar`, `--no-sidebar`, `--show-sidebar`, `--no-config`.
-Current release: v0.2.13 (`herdr-rtui --version`; dev builds stamp
-`0.2.14-pr<PR>-MMDDHHMM`).
+Current release: v0.2.14 (`herdr-rtui --version`; dev builds stamp
+`0.2.15-pr<PR>-MMDDHHMM`).
 Exit codes: herdr-rtui `0` ok, `1` runtime/mod error, `2` bad argument.
 convert-mod `0` nothing unsupported, `2` unsupported findings, `1` error.
 `--check`/`--snapshot` terminate promptly; timers are never waited on.
