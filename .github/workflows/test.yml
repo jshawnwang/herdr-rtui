@@ -93,6 +93,11 @@ jobs:
           "./target/$TARGET/debug/herdr-rtui" --version
           "./target/$TARGET/debug/herdr-shell-headless"
 
+      # Corpus trace gate (refs #692 slice 3): panel-open every
+      # shipped mod headlessly, verdict vs committed baseline.
+      - name: Mod trace corpus check
+        run: python3 scripts/mod-compat.py trace --check --bin "./target/$TARGET/debug/herdr-rtui"
+
       # Vendored herdr-shell headless patch stack (refs #193):
       # no GPUI/wgpu/Wayland/X11/font-kit/Cranelift in the graph,
       # and the proof binary stays under the size budget.

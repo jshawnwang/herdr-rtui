@@ -17,6 +17,11 @@ Subcommands:
   (check also gates compat/vocabulary.json, refs #692 slice 2:
    every produced UiNode kind + emitted wire row kind registered
    with surface classes/fallback, caps match headless.rs)
+  trace --bin <herdr-rtui> [--check]        headless panel-open
+                                            trace of shipped corpus
+                                            + verdict (refs #692
+                                            slice 3); --check gates
+                                            dynamic drift
   golden --upstream <checkout> --bin <herdr-rtui> [--hc <herdr-core>]
                                             run shipped upstream mods
                                             unmodified (check/snapshot,
@@ -675,7 +680,7 @@ def render(lang, up, cls, rows, methods, golden):
         out.append(f"| {score} | `{key}` | {cls_} | {usage} |")
     out.append("")
     out += [baseline_section(lang, up, cls, golden, rows, methods),
-            vocabulary_section(lang),
+            vocabulary_section(lang), trace_section(lang),
             RUN_TABLE[lang], RTUI_EXTENSIONS[lang], ""]
     if golden:
         out += [f"## {t['golden']}", "", t["golden_note"], "",
@@ -734,6 +739,7 @@ def cmd_check(_args):
             errors.append(f"bad class for rtui_only {name}")
     # declarative vocabulary registry (refs #692 slice 2)
     errors += vocabulary_errors(load_vocab())
+    errors += trace_errors()
     # convert-mod table must resolve against the registry (refs #692)
     convert_src = open(os.path.join(
         ROOT, "crates/convert-mod/src/main.rs")).read()
@@ -771,6 +777,429 @@ def cmd_check(_args):
     print(f"mod-compat check ok: {len(rows)} exports {counts(rows)}, "
           f"{len(methods)} methods {counts(methods)}")
     return 0
+
+
+# ---------- trace harness + verdict (refs #692 slice 3) ----------
+TRACE_JSON = os.path.join(COMPAT, "trace-baseline.json")
+VERDICTS = ("Full", "Compatible", "Partial", "Unsupported")
+# Static builder identifier -> UiNode kind (loader BUILDERS + gpui
+# component names mods actually call). Dynamic wire rows are the
+# exercised evidence; this scan only names kinds the source can emit.
+BUILDER_KINDS = {
+    "v_flex": "v_flex", "h_flex": "h_flex", "div": "div",
+    "text": "text", "paragraph": "paragraph", "button": "button",
+    "input": "input", "textarea": "textarea", "image": "image",
+    "svg": "svg", "list": "list", "table": "table",
+    "canvas": "canvas", "flowchart": "flowchart",
+    "pty_pane": "pty_pane", "Input": "input",
+}
+
+def corpus_mods():
+    """Shipped corpus: mods/<name>/ with a mod.js/main.js entry
+    (the headless catalog shape). example-convert (input.js only,
+    a convert fixture) is not a runnable mod and is excluded."""
+    out = {}
+    mods_dir = os.path.join(ROOT, "mods")
+    for name in sorted(os.listdir(mods_dir)):
+        d = os.path.join(mods_dir, name)
+        if not os.path.isdir(d):
+            continue
+        entry = next((e for e in ("mod.js", "main.js")
+                      if os.path.exists(os.path.join(d, e))), None)
+        if entry:
+            out[name] = {"dir": d, "entry": entry}
+    return out
+
+def corpus_source_sha(mod_dir):
+    """Deterministic hash of top-level .js/.json sources (vendor/
+    and rom payloads excluded: not mod logic, would churn)."""
+    h = hashlib.sha256()
+    for f in sorted(os.listdir(mod_dir)):
+        p = os.path.join(mod_dir, f)
+        if os.path.isfile(p) and f.rsplit(".", 1)[-1] in ("js", "json"):
+            h.update(f.encode()); h.update(open(p, "rb").read())
+    return h.hexdigest()
+
+def static_scan(mod_dir, _seen=None):
+    """Host API + builder names referenced in top-level .js,
+    following relative imports into sibling mod dirs (layout
+    presets re-export another mod). Comments are not stripped:
+    a name in a comment over-reports (caps verdict below Full),
+    never under-reports. `tools.herdr.*` agent-tool strings and
+    `herdr.d.ts` paths are not host API references."""
+    _seen = _seen if _seen is not None else set()
+    real = os.path.realpath(mod_dir)
+    if real in _seen:
+        return [], []
+    _seen.add(real)
+    apis, kinds = set(), set()
+    for f in sorted(os.listdir(mod_dir)):
+        if not f.endswith(".js"):
+            continue
+        src = open(os.path.join(mod_dir, f),
+                   encoding="utf-8", errors="replace").read()
+        apis.update(a for a in re.findall(
+            r"(?<![\w.])herdr\.(\w+)", src) if a != "d")
+        for imp in re.findall(
+                r"import\s*\{([^}]*)\}\s*from\s*[\"']herdr[\"']", src):
+            for part in imp.split(","):
+                name = part.strip().split(" as ")[0].strip()
+                if name:
+                    apis.add(name)
+        for name, kind in BUILDER_KINDS.items():
+            if re.search(rf"\b{re.escape(name)}\s*\(", src):
+                kinds.add(kind)
+        # JSON-tree mods declare kinds as {"type": "v_flex"}.
+        kinds.update(k for k in re.findall(
+            r'"type"\s*:\s*"([a-z_]+)"', src)
+            if k in BUILDER_KINDS.values())
+        for rel in re.findall(
+                r"from\s*[\"'](\.[^\"']+)[\"']", src):
+            target = os.path.normpath(os.path.join(mod_dir, rel))
+            target_dir = target if os.path.isdir(target) \
+                else os.path.dirname(target)
+            if os.path.isdir(target_dir) and \
+                    os.path.commonpath([ROOT, target_dir]) == ROOT:
+                a2, k2 = static_scan(target_dir, _seen)
+                apis.update(a2); kinds.update(k2)
+    return sorted(apis), sorted(kinds)
+
+def api_class(name, cls):
+    """Registry class for a herdr.* name, or rtui-only/unknown."""
+    entry = cls["exports"].get(f"herdr.{name}")
+    if entry:
+        return entry["class"]
+    if name in cls.get("rtui_only", {}):
+        return "rtui-only"
+    return "unknown"
+
+def compute_verdict(trace, cls, vocab):
+    """Per-surface verdict from exercised trace + registry.
+    Rules (stated, refs #692): start Full; approximated API/node
+    caps Compatible; untested API caps Compatible; unknown or
+    unsupported (denied/missing) API, rtui-only API on
+    webview/universal, or unsupported node caps Partial; panel
+    error/timeout = Unsupported on webview/universal, Partial on
+    rtui (dock path not exercised here); no rows exercised caps
+    Partial. Scope: panel-open render only."""
+    nodes = {n["kind"]: n for n in vocab["nodes"]}
+    rank = {v: i for i, v in enumerate(VERDICTS)}
+    verdict = {}
+    for surface in ("rtui", "webview", "universal"):
+        cap = "Full"
+        def lower(to):
+            nonlocal cap
+            if rank[to] > rank[cap]:
+                cap = to
+        if trace.get("error"):
+            lower("Partial" if surface == "rtui" else "Unsupported")
+        if not trace.get("wire_rows"):
+            lower("Partial")
+        for name in trace.get("apis", []):
+            c = api_class(name, cls)
+            if c == "approximated" or c == "untested":
+                lower("Compatible")
+            elif c == "unsupported" or c == "unknown":
+                lower("Partial")
+            elif c == "rtui-only" and surface != "rtui":
+                lower("Partial")
+        for kind in trace.get("node_kinds_static", []):
+            node = nodes.get(kind)
+            if node is None:
+                lower("Partial")
+            elif node["surfaces"][surface] == "approximated":
+                lower("Compatible")
+            elif node["surfaces"][surface] in ("unsupported",
+                                               "untested"):
+                lower("Partial")
+        for node_kind in trace.get("unsupported_nodes", []):
+            if surface != "rtui":
+                lower("Partial")
+        verdict[surface] = cap
+    return verdict
+
+def row_kinds(rows, acc, unsupported):
+    for r in rows or []:
+        if isinstance(r, dict):
+            if r.get("kind"):
+                acc.add(r["kind"])
+            if r.get("kind") == "unsupported" and r.get("node"):
+                unsupported.add(r["node"])
+            if isinstance(r.get("rows"), list):
+                row_kinds(r["rows"], acc, unsupported)
+    return acc, unsupported
+
+def run_trace(bin_path, timeout=5):
+    """Dynamic trace: one isolated headless instance (no hc,
+    live:false), panel-open per corpus mod. No button/input
+    dispatch, so gesture-bound effects cannot fire; the reply's
+    ignored_effects are recorded by name."""
+    import socket as sock_mod, time
+    corpus = corpus_mods()
+    results = {}
+    with tempfile.TemporaryDirectory(prefix="mod-trace-") as root:
+        home = os.path.join(root, "home")
+        os.makedirs(os.path.join(home, "mods"))
+        os.makedirs(os.path.join(root, "run"))
+        for name, m in corpus.items():
+            os.symlink(m["dir"], os.path.join(home, "mods", name))
+        env = dict(os.environ, HOME=root, HERDR_RTUI_HOME=home,
+                   XDG_RUNTIME_DIR=os.path.join(root, "run"),
+                   XDG_STATE_HOME=os.path.join(root, "state"),
+                   XDG_CONFIG_HOME=os.path.join(root, "config"),
+                   HC_SESSION="mod-trace")
+        env.pop("HC_SOCKET", None)
+        sock_path = os.path.join(root, "headless.sock")
+        proc = subprocess.Popen(
+            [os.path.abspath(bin_path), "--headless",
+             "--headless-socket", sock_path],
+            env=env, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(100):
+                if os.path.exists(sock_path) or proc.poll() is not None:
+                    break
+                time.sleep(0.1)
+            s = sock_mod.socket(sock_mod.AF_UNIX, sock_mod.SOCK_STREAM)
+            s.settimeout(timeout)
+            s.connect(sock_path)
+            f = s.makefile("rwb", buffering=0)
+            def request(obj):
+                f.write((json.dumps(obj) + "\n").encode())
+                while True:
+                    line = f.readline()
+                    if not line:
+                        raise IOError("headless closed connection")
+                    msg = json.loads(line)
+                    if msg.get("type") != "event":
+                        return msg
+            request({"id": 1, "type": "hello"})
+            snap = request({"id": 2, "type": "snapshot"})
+            catalog = {m["name"]: m for m in snap.get("mods", [])}
+            for name, m in corpus.items():
+                apis, kinds = static_scan(m["dir"])
+                trace = {
+                    "entry": m["entry"],
+                    "source_sha256": corpus_source_sha(m["dir"]),
+                    "apis": apis,
+                    "node_kinds_static": kinds,
+                    "wire_rows": [], "unsupported_nodes": [],
+                    "ignored_effects": [], "truncated": False,
+                    "error": None,
+                }
+                cat = catalog.get(name)
+                if cat is None:
+                    trace["error"] = "not in headless catalog"
+                elif cat.get("error"):
+                    trace["error"] = f"catalog: {cat['error']}"[:200]
+                else:
+                    try:
+                        reply = request({"id": 3, "type": "mod",
+                                         "action": "panel",
+                                         "mod": name})
+                        panel = reply.get("panel") or {}
+                        rows = panel.get("rows") or []
+                        kinds_seen, unsupported = row_kinds(
+                            rows, set(), set())
+                        trace["wire_rows"] = sorted(kinds_seen)
+                        trace["unsupported_nodes"] = sorted(unsupported)
+                        trace["ignored_effects"] = sorted(
+                            reply.get("ignored_effects") or [])
+                        trace["truncated"] = bool(
+                            panel.get("truncated"))
+                        if reply.get("error"):
+                            trace["error"] = str(reply["error"])[:200]
+                    except Exception as e:  # timeout / closed socket
+                        trace["error"] = f"{type(e).__name__}: {e}"[:200]
+                        # A wedged instance must not poison the
+                        # rest of the corpus silently: record and
+                        # stop; remaining mods get the same error
+                        # named, never a fake pass.
+                        results[name] = trace
+                        for rest in corpus:
+                            if rest not in results:
+                                a2, k2 = static_scan(corpus[rest]["dir"])
+                                results[rest] = {
+                                    "entry": corpus[rest]["entry"],
+                                    "source_sha256": corpus_source_sha(
+                                        corpus[rest]["dir"]),
+                                    "apis": a2, "node_kinds_static": k2,
+                                    "wire_rows": [],
+                                    "unsupported_nodes": [],
+                                    "ignored_effects": [],
+                                    "truncated": False,
+                                    "error": "not run: headless "
+                                             "instance wedged on "
+                                             f"{name}",
+                                }
+                        break
+                results[name] = trace
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    return results
+
+def build_trace_baseline(bin_path):
+    _up, cls, _golden = load_all()
+    vocab = load_vocab()
+    mods = {}
+    for name, trace in sorted(run_trace(bin_path).items()):
+        trace = dict(trace)
+        trace["api_classes"] = {a: api_class(a, cls)
+                                for a in trace["apis"]}
+        trace["verdict"] = compute_verdict(trace, cls, vocab)
+        mods[name] = trace
+    counts = {s: dict(collections.Counter(
+        m["verdict"][s] for m in mods.values()))
+        for s in ("rtui", "webview", "universal")}
+    return {
+        "_comment": "Trace baseline (refs #692 slice 3). Regenerate: "
+                    "scripts/mod-compat.py trace --bin <herdr-rtui>. "
+                    "check fails on corpus/verdict drift; "
+                    "trace --check fails on dynamic drift.",
+        "trace_version": 1,
+        "scope": "panel-open render only, headless, no live hc "
+                 "(live:false), no button/input dispatch; "
+                 "gesture-bound effects recorded via "
+                 "ignored_effects, never fired",
+        "corpus": "mods/*/mod.js|main.js shipped corpus",
+        "verdict_rules": "Full > Compatible > Partial > "
+                         "Unsupported; approximated/untested API or "
+                         "node caps Compatible; unknown/unsupported "
+                         "API, rtui-only API off-rtui, unsupported "
+                         "node caps Partial; panel error = "
+                         "Unsupported webview/universal, Partial "
+                         "rtui; no rows caps Partial",
+        "counts": counts,
+        "mods": mods,
+    }
+
+def trace_errors():
+    """Static gate: baseline present, corpus source hashes fresh,
+    verdicts recompute from recorded trace + registry."""
+    if not os.path.exists(TRACE_JSON):
+        return ["compat/trace-baseline.json missing; run "
+                "scripts/mod-compat.py trace --bin <herdr-rtui>"]
+    base = json.load(open(TRACE_JSON))
+    _up, cls, _golden = load_all()
+    vocab = load_vocab()
+    errors = []
+    corpus = corpus_mods()
+    for name in sorted(set(corpus) - set(base.get("mods", {}))):
+        errors.append(f"trace baseline missing corpus mod {name}")
+    for name in sorted(set(base.get("mods", {})) - set(corpus)):
+        errors.append(f"trace baseline stale mod {name}")
+    for name, trace in base.get("mods", {}).items():
+        if name in corpus and trace.get("source_sha256") != \
+                corpus_source_sha(corpus[name]["dir"]):
+            errors.append(f"trace baseline stale for {name} "
+                          "(source changed); re-run trace")
+        want = compute_verdict(trace, cls, vocab)
+        if trace.get("verdict") != want:
+            errors.append(f"trace verdict drift for {name}: "
+                          f"{trace.get('verdict')} != {want}")
+        for a, c in trace.get("api_classes", {}).items():
+            if c != api_class(a, cls):
+                errors.append(f"trace api class drift {name} {a}")
+    return errors
+
+def trace_section(lang):
+    if not os.path.exists(TRACE_JSON):
+        return ""
+    base = json.load(open(TRACE_JSON))
+    zh = lang == "zh"
+    lines = [
+        "## " + ("Trace harness 與 universal verdict（refs #692 slice 3）"
+                 if zh else
+                 "Trace harness + universal verdict (refs #692 slice 3)"),
+        "",
+        ("`scripts/mod-compat.py trace --bin <herdr-rtui>` 以 isolated "
+         "headless instance（無 live hc、live:false）逐一 panel-open "
+         "shipped corpus，記錄 wire rows、unsupported nodes、"
+         "ignored_effects 與 error；static scan 記錄 herdr.* API 與 "
+         "builder node kinds。Verdict 由 trace + registry + vocabulary "
+         "以明示規則計算（Full > Compatible > Partial > Unsupported；"
+         "approximated/untested 上限 Compatible；unknown/unsupported "
+         "API、rtui-only API 在非 rtui surface、unsupported node 上限 "
+         "Partial；panel error 在 webview/universal 為 Unsupported、"
+         "rtui 為 Partial）。範圍僅 panel-open render：button/input "
+         "gesture 路徑未 exercised，gesture-bound effects 只記錄不觸發。"
+         "`compat/trace-baseline.json` 為 committed baseline；corpus "
+         "source、verdict 或 dynamic trace 漂移 gate 失敗。"
+         if zh else
+         "`scripts/mod-compat.py trace --bin <herdr-rtui>` panel-opens "
+         "each shipped corpus mod in one isolated headless instance "
+         "(no live hc, live:false), recording wire rows, unsupported "
+         "nodes, ignored_effects and errors; a static scan records "
+         "herdr.* APIs and builder node kinds. The verdict is computed "
+         "from trace + registry + vocabulary by stated rules "
+         "(Full > Compatible > Partial > Unsupported; "
+         "approximated/untested caps Compatible; unknown/unsupported "
+         "API, rtui-only API off-rtui, unsupported node caps Partial; "
+         "panel error is Unsupported on webview/universal, Partial on "
+         "rtui). Scope is panel-open render only: button/input gesture "
+         "paths are not exercised and gesture-bound effects are "
+         "recorded, never fired. `compat/trace-baseline.json` is the "
+         "committed baseline; corpus source, verdict or dynamic trace "
+         "drift fails the gate."),
+        "",
+        "| mod | rtui | webview | universal | wire rows | unsupported | error |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for name in sorted(base["mods"]):
+        m = base["mods"][name]
+        v = m["verdict"]
+        lines.append(
+            f"| {name} | {v['rtui']} | {v['webview']} | "
+            f"{v['universal']} | {', '.join(m['wire_rows'])} | "
+            f"{', '.join(m['unsupported_nodes'])} | "
+            f"{(m['error'] or '').replace('|', chr(92) + '|')} |")
+    lines += [
+        "",
+        ("UNVERIFIED：live hc、GUI/WebView 實際渲染、gesture/action/input "
+         "路徑、upstream shipped corpus（不在 tree）。"
+         if zh else
+         "UNVERIFIED: live hc, actual GUI/WebView rendering, "
+         "gesture/action/input paths, upstream shipped corpus "
+         "(not in tree)."),
+        "",
+    ]
+    return "\n".join(lines)
+
+def cmd_trace(args):
+    fresh = build_trace_baseline(args.bin)
+    if args.check:
+        if not os.path.exists(TRACE_JSON):
+            print("trace check FAILED: compat/trace-baseline.json "
+                  "missing")
+            return 1
+        base = json.load(open(TRACE_JSON))
+        if fresh == base:
+            print(f"trace check ok: {len(fresh['mods'])} mods, "
+                  f"universal {fresh['counts']['universal']}")
+            return 0
+        print("trace check FAILED: dynamic drift vs "
+              "compat/trace-baseline.json")
+        for name in sorted(set(fresh["mods"]) | set(base["mods"])):
+            if fresh["mods"].get(name) != base["mods"].get(name):
+                print(f"  {name}: baseline "
+                      f"{base['mods'].get(name, {}).get('verdict')} "
+                      f"wire={base['mods'].get(name, {}).get('wire_rows')} "
+                      f"error={base['mods'].get(name, {}).get('error')!r} "
+                      f"-> fresh "
+                      f"{fresh['mods'].get(name, {}).get('verdict')} "
+                      f"wire={fresh['mods'].get(name, {}).get('wire_rows')} "
+                      f"error={fresh['mods'].get(name, {}).get('error')!r}")
+        return 1
+    with open(TRACE_JSON, "w") as f:
+        json.dump(fresh, f, indent=1, sort_keys=True)
+        f.write("\n")
+    print(f"wrote compat/trace-baseline.json: {len(fresh['mods'])} "
+          f"mods, universal {fresh['counts']['universal']}")
+    return cmd_generate(args)
 
 # ---------- golden ----------
 
@@ -885,10 +1314,13 @@ def main():
     g.add_argument("--upstream", required=True)
     g.add_argument("--bin", required=True)
     g.add_argument("--hc")
+    tr = sub.add_parser("trace")
+    tr.add_argument("--bin", required=True)
+    tr.add_argument("--check", action="store_true")
     args = ap.parse_args()
     fn = {"update": cmd_update, "generate": cmd_generate,
           "check": cmd_check, "golden": cmd_golden,
-          "baseline": cmd_baseline}[args.cmd]
+          "baseline": cmd_baseline, "trace": cmd_trace}[args.cmd]
     sys.exit(fn(args) or 0)
 
 if __name__ == "__main__":
