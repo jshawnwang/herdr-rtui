@@ -1,4 +1,6 @@
-// Flowchart SVG for causal-graph/v1 (refs #567).
+// Flowchart for causal-graph/v1: terminal cells by
+// default (host `flowchart` node, refs #690), SVG pixels
+// behind a toggle (refs #567).
 // Pure function: graph -> inline SVG text for image({svg})
 // (host rasterizes, kitty pixels in Rio; honest alt fallback
 // elsewhere). Layered top-down layout from nodes/edges;
@@ -142,7 +144,12 @@ const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;")
 const clean = (s) => String(s == null ? "" : s)
   .replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
 
-export function flowchartSvg(g, selectedRef, sourceLabel) {
+// Shared node/edge normalization for both painters
+// (cells #690, SVG #567): cap 40 nodes, step-chain
+// fallback edges when the source has none, edge-only
+// ids become honest unknown nodes. The result is the
+// declarative data the host flowchart node consumes.
+export function flowchartData(g) {
   const nodesIn = (Array.isArray(g.nodes) ? g.nodes : []).slice(0, 40);
   let edges = (Array.isArray(g.edges) ? g.edges : [])
     .filter((e) => e && e.from && e.to);
@@ -156,7 +163,12 @@ export function flowchartSvg(g, selectedRef, sourceLabel) {
   for (const e of edges)
     for (const id of [e.from, e.to])
       if (!byId.has(id)) byId.set(id, { id, label: id, status: "unknown" });
-  const nodes = [...byId.values()];
+  return { nodes: [...byId.values()], edges, fallback };
+}
+
+export function flowchartSvg(g, selectedRef, sourceLabel) {
+  const { nodes, edges, fallback } = flowchartData(g);
+  const byId = new Map(nodes.map((n) => [n.id, n]));
 
   // Layered layout: longest-path depth, cycles capped.
   const depth = new Map(nodes.map((n) => [n.id, 0]));

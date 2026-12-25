@@ -512,6 +512,36 @@ if (typeof globalThis.localStorage === "undefined") {
         ? out : null;
     })
     .filter(Boolean);
+  // Flowchart nodes/edges (refs #690, rtui extension):
+  // declarative data, host paints cells. Node action is
+  // a handler name or a function (registered like
+  // .on_click(fn)); shape:"diamond" = decision.
+  const normFlowNodes = (list) => (Array.isArray(list) ? list : [])
+    .slice(0, 256)
+    .map((n) => {
+      if (!n || typeof n !== "object") return null;
+      let action = n.action ?? n.on_click;
+      if (typeof action === "function") {
+        const id = "compat-click-" + (++globalThis.__rtui_click_seq);
+        globalThis.__rtui_click_handlers.set(id, action);
+        action = id;
+      }
+      const out = { id: String(n.id ?? ""), label: String(n.label ?? n.id ?? ""),
+        summary: String(n.summary ?? ""), status: String(n.status ?? ""),
+        decision: !!(n.decision || n.shape === "diamond"),
+        monitor: !!n.monitor, selected: !!(n.selected || n.active) };
+      if (action !== undefined && action !== null && String(action))
+        out.action = String(action);
+      return out;
+    })
+    .filter(Boolean);
+  const normFlowEdges = (list) => (Array.isArray(list) ? list : [])
+    .slice(0, 1024)
+    .map((e) => (e && typeof e === "object")
+      ? { from: String(e.from ?? ""), to: String(e.to ?? ""),
+          label: String(e.label ?? ""), status: String(e.status ?? "") }
+      : null)
+    .filter((e) => e && e.from && e.to);
   const METHODS = {
     child: (t, c) => addChild(t, c),
     children: (t, cs) => { for (const c of cs || []) addChild(t, c); },
@@ -822,6 +852,22 @@ if (typeof globalThis.localStorage === "undefined") {
   // dimension so circles stay round.
   globalThis.canvas = (shapes, o = {}) =>
     fluent({ type: "canvas", shapes: Array.isArray(shapes) ? shapes : [], ...o });
+  // flowchart(nodes, edges, {weight, title, ascii}) —
+  // rtui extension (refs #690), NOT an upstream GPUI API:
+  // declarative nodes [{id, label, summary, status:
+  // ok|bad|unknown|info, decision, monitor, selected,
+  // action}] + edges [{from, to, label}], painted by the
+  // host as terminal cells (layered boxes, orthogonal
+  // edges, click rects, viewport follows selection; wide
+  // layers pan). No graphics protocol needed. The same
+  // node data rides the panel wire for other frontends.
+  globalThis.flowchart = (nodes, edges, o = {}) => {
+    const { ascii, ...rest } = o || {};
+    return fluent({ type: "flowchart",
+      flow_nodes: normFlowNodes(nodes),
+      flow_edges: normFlowEdges(edges),
+      ...(ascii ? { flow_ascii: true } : {}), ...rest });
+  };
   // svg/image carry their asset path (refs #465); text is
   // the compact fallback glyph only, never the long path
   // (it ate button labels + row width, #429). svg() is a
@@ -2703,6 +2749,7 @@ export const uniform_list = globalThis.uniform_list;
 export const table = globalThis.table;
 export const pty_pane = globalThis.pty_pane;
 export const canvas = globalThis.canvas;
+export const flowchart = globalThis.flowchart;
 export const paint_path = globalThis.paint_path;
 export const svg = globalThis.svg;
 export const image = globalThis.image;
@@ -2741,7 +2788,7 @@ export const SliderIndicator = globalThis.SliderIndicator;
 export const Select = globalThis.Select;
 export const NumberInput = globalThis.NumberInput;
 export default { v_flex, h_flex, div, text, paragraph, button, list,
-  uniform_list, table, pty_pane, canvas, paint_path, svg, image, sleep,
+  uniform_list, table, pty_pane, canvas, flowchart, paint_path, svg, image, sleep,
   View, cx, platform,
   Button, Link, Checkbox, Switch, Tabs, Tab, Progress, TextView,
   InputState, Input, EditorState, Editor, ScrollHandle, Scrollbar,
@@ -4782,6 +4829,37 @@ mod tests {
         assert_eq!(n.kind, "canvas");
         assert_eq!(n.height, 7);
         assert_eq!(n.shapes[0].x2, Some(1.0));
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn flowchart_builder_and_json_tree_extract_nodes() {
+        // flowchart() is an rtui extension builder (refs
+        // #690); nodes/edges/ascii survive extraction, and
+        // the JSON-tree form carries the same data.
+        let n = parse_mod_source(
+            "import { v_flex, flowchart } from \"ratatui-shell\";\n\
+             export default v_flex([flowchart(\n\
+               [{id:'a', label:'Start', status:'ok', action:'pick:a'},\n\
+                {id:'b', label:'Valid?', shape:'diamond', monitor:true}],\n\
+               [{from:'a', to:'b', label:'go'}], {weight: 9, ascii: true})]);",
+        )
+        .unwrap();
+        let f = &n.children[0];
+        assert_eq!(f.kind, "flowchart");
+        assert_eq!(f.weight, 9);
+        assert!(f.flow_ascii);
+        assert_eq!(f.flow_nodes.len(), 2);
+        assert_eq!(f.flow_nodes[0].action.as_deref(), Some("pick:a"));
+        assert!(f.flow_nodes[1].decision);
+        assert!(f.flow_nodes[1].monitor);
+        assert_eq!(f.flow_edges[0].label, "go");
+        let n = parse_mod_source(
+            "{\"type\":\"flowchart\",\"flow_nodes\":[{\"id\":\"a\",\"label\":\"A\"}],\"flow_edges\":[]}",
+        )
+        .unwrap();
+        assert_eq!(n.kind, "flowchart");
+        assert_eq!(n.flow_nodes[0].label, "A");
     }
 
     #[cfg(feature = "quickjs")]

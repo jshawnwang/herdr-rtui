@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Flowchart SVG tests (refs #567/#570): preview palette/
+// Flowchart tests: cells data (refs #690) + SVG
+// (refs #567/#570): preview palette/
 // geometry, real-font <text> labels + stroke fallback layer
 // (host keeps one by font availability), fit-to-box,
 // diamond + yes/no branches, honest fallbacks.
 import { readFileSync } from "node:fs";
-import { flowchartSvg, textPath, fitText } from "../mods/causal-graph/flowchart.js";
+import { flowchartData, flowchartSvg, textPath, fitText } from "../mods/causal-graph/flowchart.js";
 import { parseMermaid } from "../mods/causal-graph/mermaid.js";
 
 let pass = 0, fail = 0;
@@ -100,6 +101,27 @@ check("selected region active",
 check("selected ring drawn", (flow.svg.match(/stroke-width="2"\/>/g) || []).length >= 1);
 check("sample regions cover steps",
   sflow.regions.length === sample.nodes.length);
+
+// Cell-mode data (refs #690): same normalization both
+// painters share; 40-node graph stays declarative data,
+// no SVG string and no 64 KiB cap in cells mode.
+const big = {
+  meta: { title: "big" },
+  nodes: Array.from({ length: 40 }, (_, i) => ({
+    id: "n" + i, label: "Step " + i, status: "ok", summary: "s" + i })),
+  edges: Array.from({ length: 39 }, (_, i) => ({
+    from: "n" + i, to: "n" + (i + 1), label: "then" })),
+  steps: [],
+};
+const bigData = flowchartData(big);
+check("cells data 40 nodes declarative",
+  bigData.nodes.length === 40 && bigData.edges.length === 39 &&
+  !bigData.fallback);
+check("cells data sample matches svg nodes",
+  flowchartData(sample).nodes.length === sflow.regions.length);
+check("cells data step-chain fallback labelled",
+  flowchartData({ nodes: [], edges: [],
+    steps: [{ ref: "a" }, { ref: "b" }] }).fallback === true);
 
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
