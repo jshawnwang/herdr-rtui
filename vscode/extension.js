@@ -228,6 +228,14 @@ function panelRowHtml(row) {
     return '<img src="' + escapeHtml(src) + '" alt="'
       + escapeHtml(row.alt || '') + '">';
   }
+  if (row.kind === 'flowchart') {
+    // Declarative nodes/edges (refs #690): painting them
+    // here is #686; until then honest text, never blank.
+    const labels = (row.nodes || [])
+      .map((n) => (n && n.label) || '').filter(Boolean).join(' \u00b7 ');
+    return '<p class="dim">' + escapeHtml(row.text || 'flowchart')
+      + (labels ? '<br>' + escapeHtml(labels) : '') + '</p>';
+  }
   if (row.kind === 'unsupported') {
     const label = row.text ? row.text + ' \u2014 ' : '';
     return '<p class="dim">' + escapeHtml(label + (row.note || row.node || 'unsupported')) + '</p>';
