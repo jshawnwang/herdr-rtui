@@ -1,5 +1,5 @@
 {
- "_comment": "Hand-reviewed classification (refs #423). exports: explicit per upstream export; methods: per member name. New upstream item without entry fails scripts/mod-compat.py check.",
+ "_comment": "Hand-reviewed classification (refs #423, #692). exports: explicit per upstream export; methods: per member name; rtui_only: loader HERDR_MODULE names with no upstream equivalent (just-us). New upstream item or rtui-only binding without entry fails scripts/mod-compat.py check.",
  "exports": {
   "buffer.Buffer": {
    "class": "approximated",
@@ -4693,5 +4693,157 @@
   "zoom_window": "untested",
   "zoomable": "untested",
   "zoomed": "untested"
+ },
+ "rtui_only": {
+  "action": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "named mod action for buttons/hotkeys; no upstream equivalent"
+  },
+  "bundle": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "typed bundle self-upgrade primitives (refs #537); no upstream equivalent"
+  },
+  "changelog": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "embedded changelog entries; no upstream equivalent"
+  },
+  "copyText": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "gesture-bound clipboard copy; no upstream equivalent"
+  },
+  "files": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "list workdir entries, read-only; no upstream equivalent"
+  },
+  "gitDiff": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "unstaged diff lines; no upstream equivalent"
+  },
+  "gitStatus": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "branch + porcelain entries; no upstream equivalent"
+  },
+  "handoverState": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "headless handover state; no upstream equivalent"
+  },
+  "helpSections": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "dynamic help sections; no upstream equivalent"
+  },
+  "herdrCmConfig": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "config-manager bridge; no upstream equivalent"
+  },
+  "hotkey": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "register a mod hotkey; no upstream equivalent"
+  },
+  "inviteCancel": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "sharing invite cancel; no upstream equivalent"
+  },
+  "inviteCreate": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "sharing invite create; no upstream equivalent"
+  },
+  "inviteList": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "sharing invite list; no upstream equivalent"
+  },
+  "live": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "live vs demo data; no upstream equivalent"
+  },
+  "llmComplete": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "typed configured provider completion, keys host-side; no upstream equivalent"
+  },
+  "machineExec": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "cross-machine exec; no upstream equivalent"
+  },
+  "openUrl": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "gesture-bound open URL; no upstream equivalent"
+  },
+  "platform": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "returns \"rtui\"; no upstream equivalent"
+  },
+  "prefix": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "configured prefix key; no upstream equivalent"
+  },
+  "readFile": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "guarded text read; no upstream equivalent"
+  },
+  "reportIssue": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "gesture-bound issue report; no upstream equivalent"
+  },
+  "runOn": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "run on selected machine; no upstream equivalent"
+  },
+  "selected": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "selected terminal address; no upstream equivalent"
+  },
+  "selectedMachine": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "selected machine; no upstream equivalent"
+  },
+  "source": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "snapshot source label; no upstream equivalent"
+  },
+  "workdir": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "selected terminal cwd; no upstream equivalent"
+  },
+  "worktree": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "typed worktree operations; no upstream equivalent"
+  },
+  "xWindowCapture": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "gesture-bound X11 window capture via Rio (refs #468); no upstream equivalent"
+  },
+  "xWindowStop": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "stop X11 window capture; no upstream equivalent"
+  }
  }
 }
