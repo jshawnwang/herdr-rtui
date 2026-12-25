@@ -242,7 +242,7 @@ terminal。Universal mods（refs #673）：snapshot
 在新的 hc pane 裡跑 rtui `--mod` 開它。Declarative panel
 （slice B1+B2）：`{"action":"panel"}` 回傳 mod 自己的 render
 tree——就是 TUI dock 畫成 cells 的同一個 tree——以
-text/button/input/image/group rows 形式由一個所有 frontend
+text/button/input/image/group/canvas rows 形式由一個所有 frontend
 共用的 backend instance 提供，
 `{"action":"panel-action","button":"<button>"}` 點擊它、
 `{"action":"panel-input","input":"<id>","value":"…"}` 送出欄位
@@ -254,7 +254,7 @@ headless 沒有全域 selection，workdir 跟第一個 pane 並標明
 `panel.changed`——時鐘與 data board 不用點擊也保持 live
 （refs #686 slice 0）。Image 以有上限的 data URI 傳送
 （svg 已消毒、raster 以 magic bytes 判型；過大/未知格式與
-canvas/pty 誠實標 `unsupported`）。未知
+canvas shape 以驗證過的形式傳送（512 shapes / 8192 points 上限，超過誠實標 `unsupported` 並寫明數量；paint-clock/example-canvas/gameboy 在 webview 以 inline SVG 呈現，refs #686），pty 誠實標 `unsupported`）。未知
 mod/command/button/input 回 error。VS Code extension 以 Mods view + panel webview 呈現；
 client 裡沒有 mod 邏輯。試 `mods/example-panel`。回覆是 `{"type":"ok","verb":...}` 或指名的
 `{"type":"error",...}`；未知欄位會被忽略，未知 verb 回

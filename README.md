@@ -280,7 +280,7 @@ actual tree/badge change — clocks and data boards stay
 live without clicks (refs #686 slice 0).
 Images travel as capped data URIs (svg sanitized, raster
 magic-sniffed; oversize/unknown stays honest `unsupported`,
-canvas/pty likewise). Unknown mod/command/button/input errors. The VS Code extension renders a
+canvas shapes travel validated (512 shapes / 8192 points cap, over cap honest `unsupported` naming counts; paint-clock/example-canvas/gameboy render as inline SVG in the webview, refs #686), pty likewise). Unknown mod/command/button/input errors. The VS Code extension renders a
 Mods view + panel webview; no mod logic lives in the client.
 Try `mods/example-panel`.
 Replies are `{"type":"ok","verb":...}` or a named
