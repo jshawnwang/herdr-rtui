@@ -177,7 +177,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式 + settings mod（herdr-app GUI 未驗證）；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口，`/config` Settings\|Keys hub：scalar key 可即時編輯並儲存，Keys 有效綁定表唯讀（#636） |
 | JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
-| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、stack 依分頁保存＋重啟回到最後 active 分頁（#497/#553/#556/#630/#639/#640/#641/#642/#645） |
+| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、stack 依分頁保存＋重啟回到最後 active 分頁、tab-bar `+N` overflow + ≡ 選單分頁列（#497/#553/#556/#630/#639/#640/#641/#642/#645/#646） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active（#301/#486/#571） |
 | 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573） |
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
@@ -1172,6 +1172,19 @@ main 不顯示 `main` 標籤也沒有編號——永遠完整讀
 圖示左邊，不看 focus，往左長所以圖示永不移動（refs #627）。編號是顯示的
 釘選／其他分頁順序（`prefix+digit` / `Alt+1..9` 切換，
 釘選是 1、2、…；tab 循環是 `Alt+←`/`→`，pin == tab）。
+分頁很多時，tab bar 會以 active 分頁為中心 windowing，並顯示
+`+N` overflow 標記（refs #646）——永不默默丟棄：點 `+N`
+開啟 `≡` 選單，選單把**每個**分頁都列為切換列（全名、
+標記 active、dead 分頁寫明 unavailable），所以編號超過 9
+的分頁仍到得了；短 terminal 上選單會 window 到選取列。
+每個可見分頁 hover 都顯示全名（摺疊／ellipsized／active
+旗標／inactive 一般／dead 都一樣），提示只寫存在的路徑
+（只有 `Alt+1..9`——超過 9 指向選單），關閉 `×` 只放在
+標籤預留的 cell（摺疊的 `10b·4p`、main identity 與被
+截斷的標籤沒有 `×`；那些分頁切過去後用選單／`prefix+x`
+關閉），merged row 的異常 suffix（share/read/scrollback）
+會預留自己的 cells、不再蓋住標籤，`⚑` cell 在 click
+chrome 關閉、窄寬或 Shift+click 時也能用。
 每個分頁用其 host 的群組色填色。聚焦時（active 分頁 +
 選取 pane + Pane focus）顯示全名 `host·pane×`；其他時候
 釘選摺成編號+host 首字母+pane 首字母、無空格無 `×`

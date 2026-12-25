@@ -200,7 +200,7 @@ in sync when a feature ships or changes (refs #595).
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub: scalar keys editable live + saved, Keys effective table read-only (#636) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, stack persisted per tab + restart lands last active tab (#497/#553/#556/#630/#639/#640/#641/#642/#645) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, stack persisted per tab + restart lands last active tab, tab-bar `+N` overflow + ≡ menu tab rows (#497/#553/#556/#630/#639/#640/#641/#642/#645/#646) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
@@ -1311,6 +1311,21 @@ immediately left of the fixed top-right icons, focused or
 not, growing leftward so the icons never move (refs #627). Numbers are the displayed
 pin/other-tab order (`prefix+digit` / `Alt+1..9` switch,
 pins are 1, 2, …; tab cycle is `Alt+←`/`→`, pin == tab).
+Many tabs window around the active tab with a `+N` overflow
+marker (refs #646) — never silently dropped: clicking `+N`
+opens the `≡` menu, which lists **every** tab as a switch
+row (full name, active marked, dead tabs named unavailable),
+so tabs past 9 stay reachable; the menu windows to the
+selection on short terminals. Every visible tab hovers its
+full name (folded/ellipsized/active flagged/inactive plain/
+dead alike) with an honest route hint (`Alt+1..9` only —
+past 9 points at the menu), the close `×` only sits in a
+cell the label reserved for it (folded `10b·4p`, main
+identity and capped labels get none; close those via the
+menu/`prefix+x` after switching), the merged-row abnormal
+suffix (share/read/scrollback) reserves its cells instead
+of stamping over a label, and the `⚑` cell works with click
+chrome off, narrow, or Shift+clicked.
 Every tab fills in its host's group colour. Focused
 (active tab + selected pane + Pane focus) a tab reads
 full `host·pane×`; otherwise a pin folds to
