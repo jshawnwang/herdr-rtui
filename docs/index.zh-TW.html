@@ -192,7 +192,10 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <h2>最新消息（未發布）</h2>
     <!-- BEGIN GENERATED whats-new (scripts/changelog.py docs-index; do not hand-edit) -->
     <p class="muted">由 <code>scripts/changelog.py docs-index</code> 從 <code>changelog.d/</code> fragments 產生 — 請勿手改；在 PR 裡加 fragment 即可。</p>
-    <p>尚無未發布條目。</p>
+    <h3>新增</h3>
+    <ul>
+      <li>Universal mod 相容 slice 5（refs #692）：shared declarative WebView renderer（<code>vscode/renderer.js</code>，全部 7 種 wire rows、escape、data-URI images、CSP nonce）供 VS Code webview + standalone browser client（<code>vscode/web/index.html</code>，snapshot-in/dispatch-out，transport 由 host 負責）共用；opt-in <code>panel.html</code> host+SDK（<code>vscode/panel-host.js</code>/<code>panel-sdk.js</code>，sandboxed iframe、無 remote code/token、allowlisted gesture actions、無 declarative fallback 時 Partial/webview-only 標示，範例在 <code>vscode/examples/example-panel-html/</code>）；headless protocol multi-client single-writer panel lease（第一個 frontend 可寫，其他具名 read-only 拒絕，reply 帶 <code>writer</code>/<code>writer_owner</code>，disconnect 釋放）。Docs EN/繁中 <code>docs/panel-renderer.md</code>。UNVERIFIED：真實 browser/VS Code GUI、Android WebView、multi-client live session。</li>
+    </ul>
     <!-- END GENERATED whats-new -->
     <p class="muted">已發布條目在 <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>（英文）；這份清單是下一個 release 從各 PR fragments 組裝的內容。</p>
   </section>

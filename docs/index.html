@@ -192,7 +192,10 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <h2>What's new (unreleased)</h2>
     <!-- BEGIN GENERATED whats-new (scripts/changelog.py docs-index; do not hand-edit) -->
     <p class="muted">Generated from <code>changelog.d/</code> fragments by <code>scripts/changelog.py docs-index</code> — do not hand-edit; add a fragment in your PR instead.</p>
-    <p>No unreleased entries yet.</p>
+    <h3>Added</h3>
+    <ul>
+      <li>Universal mod compatibility slice 5 (refs #692): shared declarative WebView renderer (<code>vscode/renderer.js</code>, all 7 wire rows, escaped, data-URI images, CSP nonce) used by VS Code webview + standalone browser client (<code>vscode/web/index.html</code>, snapshot-in/dispatch-out, transport stays with host); opt-in <code>panel.html</code> host+SDK (<code>vscode/panel-host.js</code>/<code>panel-sdk.js</code>, sandboxed iframe, no remote code/token, allowlisted gesture actions, Partial/webview-only label without declarative fallback, example in <code>vscode/examples/example-panel-html/</code>); multi-client single-writer panel lease in headless protocol (first frontend writes, others named read-only refusal, <code>writer</code>/<code>writer_owner</code> in replies, release on disconnect). Docs EN/繁中 <code>docs/panel-renderer.md</code>. UNVERIFIED: real browser/VS Code GUI, Android WebView, multi-client live session.</li>
+    </ul>
     <!-- END GENERATED whats-new -->
     <p class="muted">Released entries live in the <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>; this list is what the next release assembles from per-PR fragments.</p>
   </section>
