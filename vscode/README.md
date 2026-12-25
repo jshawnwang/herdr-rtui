@@ -48,7 +48,10 @@ Plain JavaScript, zero runtime dependencies, no build step.
   by one backend instance shared by every frontend;
   buttons click and inputs submit (Enter or Submit)
   through the protocol, images/groups render, and
-  `panel.changed` re-renders. `Open Mod` still opens it in a new hc pane.
+  `panel.changed` re-renders (identical ticker trees are
+  skipped, so input focus survives; panel mods run on
+  live hc data with a background ticker, refs #686).
+  `Open Mod` still opens it in a new hc pane.
   No mod logic (and no mod JS) in this client.
 - **Status bar**: connection, pane count, blocked count, focused
   pane, handover owner. Click to refresh.
