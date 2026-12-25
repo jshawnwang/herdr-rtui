@@ -1567,7 +1567,7 @@ pub(crate) fn convert(src: &str, input_name: &str) -> Conversion {
         } else if imports.locals.contains(method)
             && !["div", "v_flex", "h_flex", "text", "paragraph",
                  "button", "list", "table", "pty_pane", "image", "svg",
-                 "canvas"]
+                 "canvas", "flowchart"]
                 .contains(&method)
         {
             // Imported from some other module: its own
@@ -1603,6 +1603,16 @@ pub(crate) fn convert(src: &str, input_name: &str) -> Conversion {
                 "canvas()",
                 line_no,
                 "rtui extension builder (canvas, kitty/braille); not in herdr-app",
+            );
+        } else if method == "flowchart" {
+            // rtui extension builder (cell flowchart, refs
+            // #690), not a GPUI API: supported here, will
+            // not run in herdr-app.
+            report.add(
+                Category::Supported,
+                "flowchart()",
+                line_no,
+                "rtui extension builder (flowchart cells); not in herdr-app",
             );
         } else if method == "image" || method == "svg" {
             report.add(
@@ -2092,6 +2102,17 @@ export default class M extends View {\n\
         assert!(text.contains("rtui extension"), "{text}");
         assert_eq!(conv.report.count(Category::NotSupported), 0);
         assert!(conv.output.contains("canvas(["), "{}", conv.output);
+    }
+
+    #[test]
+    fn flowchart_builder_is_supported_rtui_extension() {
+        let src = "import { flowchart } from \"ratatui-shell\";\n\
+                   export default flowchart([{id:\"a\",label:\"A\"}], []);\n";
+        let conv = convert(src, "f.js");
+        let text = conv.report.render_text("f.js");
+        assert!(text.contains("flowchart()"), "{text}");
+        assert!(text.contains("rtui extension"), "{text}");
+        assert_eq!(conv.report.count(Category::NotSupported), 0);
     }
 
     #[test]

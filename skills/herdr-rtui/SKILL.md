@@ -95,6 +95,13 @@ Mouse + graphics (guide: Keyboard, mouse, and legacy hotkeys; Mods)
   (causal-graph/flowchart node click) (#567/#570/#571/#573);
   causal-graph also imports generic flow JSON (decision diamond,
   monitor badge, inputs panel) (#625).
+- Cell flowchart (refs #690): `flowchart(nodes, edges)` rtui
+  extension — declarative nodes/edges, host paints layered
+  status boxes + orthogonal edges in terminal cells (no
+  graphics protocol; SSH/Android/plain, click rects, viewport
+  follows selection, wide layers pan). causal-graph graph
+  panel is cells by default, `cells|pixels` toggle keeps the
+  SVG path; node data rides the panel wire (#686).
 - Host button feedback: every mod button gets hover/pressed/active
   by default; disabled gets none (#571).
 
@@ -178,11 +185,11 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Feature | upstream (herdr-app / hc) | rtui (ours) |
 |---|---|---|
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) |
-| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, canvas/`svg()`/inline image regions |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, canvas/`svg()`/inline image regions, `flowchart()` cell node (#690) |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, stack on by default, space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab, stack persisted per tab + restart last active, inactive close keeps place, move/drag pin-safe, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows (#630/#640/#641/#643/#644/#645/#646) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default |
-| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback |
+| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback, `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` (this text) |
 | Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 (#617/#620/#626/#673): 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes/mods, agent reach when hc reports it, per-frontend focus/space, one-writer `handover`) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal`/`mod` commands + events; unknown verb errors, never demo data, Windows/remote UNVERIFIED |
@@ -320,7 +327,7 @@ applied/recognized/unknown lines. Examples: `config.example.json`,
 
 ```js
 import { terminals, machines, source, live, selected, focused } from "herdr";
-import { v_flex, h_flex, div, text, paragraph, button, list, table, pty_pane, canvas } from "ratatui-shell";
+import { v_flex, h_flex, div, text, paragraph, button, list, table, pty_pane, canvas, flowchart } from "ratatui-shell";
 export default v_flex([text(source()), table([["terminal","detail"],
   ...terminals().map(t => [t.label, t.detail])]), button("Refresh","refresh")]);
 ```
@@ -332,6 +339,12 @@ export default v_flex([text(source()), table([["terminal","detail"],
   top-level `await` work (host-ticked, bounded: ≤64 timers, ≥50 ms).
   Static-tree mods re-evaluate on refresh; render-function mods keep
   state/timers. No fetch/async host APIs.
+- `flowchart(nodes, edges, {weight, title, ascii})` is an rtui
+  extension (refs #690): nodes `[{id, label, summary, status:
+  ok|bad|unknown|info, decision, monitor, selected, action}]`,
+  edges `[{from, to, label}]`; host paints layered cells,
+  click dispatches `action`, selection stays visible
+  (scroll/pan). Declarative: same data on the panel wire.
 - `canvas(shapes, {height, title})` is an rtui extension (not
   herdr-app/GPUI API): line/circle/rect/points, normalized 0..1
   coords (y down), per-shape `fg`, kitty pixels or braille
