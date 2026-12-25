@@ -86,7 +86,7 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker (#617/#620/#626/#673/#686) — [Headless protocol](#headless-protocol-refs-617) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots (#617/#620/#626/#673/#686) — [Headless protocol](#headless-protocol-refs-617) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
@@ -2047,9 +2047,18 @@ Commands (refs #626):
   row/column, `rows`; titled/`h_flex`/`div` containers,
   depth-capped — a large flowchart stays mod-level:
   cluster overview + button drill-in, not one huge tree);
-  list/table become text rows. Canvas and pty nodes become
-  honest `unsupported` rows — open those in the TUI dock,
-  which paints the same tree as cells. Images: inline svg
+  list/table become text rows. `pty_pane` nodes become
+  read-only `pty` snapshot rows (refs #686: `terminal`,
+  `title`, tail `lines` capped at 200 lines / 500 chars,
+  ANSI/control stripped, `truncated_lines` flagged,
+  `scroll` honoured, honest `note` — no input in the
+  panel, open the terminal to type; live stream is a
+  named follow-up). Headless read-polls only terminals
+  an open panel shows (capped 16, last-good screen kept
+  on empty/failed reads), so changed output pushes
+  `panel.changed` like any data change. Canvas nodes
+  become honest `unsupported` rows — open those in the
+  TUI dock, which paints the same tree as cells. Images: inline svg
   sanitized (script/event/`javascript:` stripped) or an
   asset under the mod root (same refuse-`..` rule),
   raster png/jpeg/gif/webp magic-sniffed, 256 KiB cap —
