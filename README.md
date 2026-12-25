@@ -158,7 +158,7 @@ from the tiny `example-button` / `example-toggle` /
 `example-progress` / `example-input`), each snapshotted in CI, previewed in the
 gallery, and labelled there and in `mods/README.md` for
 herdr-app support (yes = code-compatible, GUI unverified;
-partial = herdr-cm only; no = rtui-only). The `causal-graph` mod is a read-only causal stepper for `causal-graph/v1` JSON with a drawn flowchart panel (SVG pixels in Rio/kitty, clickable nodes select their step, honest alt + stepper fallback elsewhere), generic flow/manifest JSON import (decision = diamond, monitor badge, inputs panel; try `mods/causal-graph/example-flow.json`), Mermaid flowchart export (copyable text) and subset import from workdir `.mmd` files (try it: copy
+partial = herdr-cm only; no = rtui-only). The `causal-graph` mod is a read-only causal stepper for `causal-graph/v1` JSON with a drawn flowchart panel (terminal cells by default — no graphics protocol, works SSH/Android/plain; `cells|pixels` toggle for SVG pixels in Rio/kitty; clickable nodes select their step in both modes), generic flow/manifest JSON import (decision = diamond, monitor badge, inputs panel; try `mods/causal-graph/example-flow.json`), Mermaid flowchart export (copyable text) and subset import from workdir `.mmd` files (try it: copy
 `mods/causal-graph/example.mmd` to `causal-graph.mmd` in a
 terminal's workdir). Mod text fields
 are real: `InputState`/`Input` (single-line) and
@@ -198,11 +198,11 @@ in sync when a feature ships or changes (refs #595).
 | Feature | upstream (herdr-app / hc) | rtui (ours) |
 |---|---|---|
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub: scalar keys editable live + saved, Keys effective table read-only (#636) |
-| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, `flowchart()` cell node (#690), typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, stack persisted per tab + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows (#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) |
-| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) |
+| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573), `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) |
@@ -550,7 +550,7 @@ Virtual modules provided by the host:
   their runtime (state/timers) and just see the new snapshot.
 - `"ratatui-shell"` — the builders (`v_flex`, `h_flex`, `div`,
   `text`, `paragraph`, `button`, `list`, `table`, `pty_pane`,
-  `canvas`) as named exports,
+  `canvas`, `flowchart`) as named exports,
   plus a default export object with all of them.
 - `"gpui-kit"`, `"gpui-base"`, and `"gpui"` — herdr-app compat
   aliases: fluent builders, `View`, `cx`, gpui-base components
@@ -580,9 +580,16 @@ the TUI, both gesture-bound), and keyboard `r`/`q` keep working.
 Bundled mod buttons say `Close`, not Quit — `Ctrl+B q` quits.
 
 Nodes: `v_flex`, `h_flex`, `div`, `text`, `paragraph`, `button`,
-`list`, `table`, `pty_pane`, `canvas`. `gap`/`padding` are cells,
-not pixels. Unknown node types render as a visible placeholder
-instead of crashing. `canvas(shapes, {height})` is an rtui
+`list`, `table`, `pty_pane`, `canvas`, `flowchart`. `gap`/`padding`
+are cells, not pixels. Unknown node types render as a visible
+placeholder instead of crashing. `flowchart(nodes, edges)` is an
+rtui extension (refs #690): declarative nodes
+(`{id, label, summary, status, decision, monitor, selected,
+action}`) + edges (`{from, to, label}`) painted by the host as
+layered terminal-cell boxes with orthogonal edges — no graphics
+protocol, click a box to dispatch its action, the viewport
+scrolls/pans so the selected node stays visible (wide layers
+pan, never overlap). `canvas(shapes, {height})` is an rtui
 extension (not herdr-app API): line/circle/rect/points in
 normalized 0..1 coords (y down), per-shape `fg`; see
 `mods/example-canvas/`. GPUI `PathBuilder` + `paint_path`
