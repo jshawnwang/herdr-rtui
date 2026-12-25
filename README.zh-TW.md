@@ -139,7 +139,7 @@ issue URL，不必載入 mod），以及 39 個內建 mods（38 個可執行 + c
 小巧的 `example-button` / `example-toggle` /
 `example-progress` / `example-input` 開始），每個都在 CI 中 snapshot、在畫廊
 預覽，並在畫廊與 `mods/README.md` 標示 herdr-app 支援
-（yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。`causal-graph` mod 是 `causal-graph/v1` JSON 的唯讀因果 stepper，支援繪製的 flowchart panel（Rio/kitty 顯示 SVG pixels，點 node 選取對應 step，其他 terminal 誠實顯示 alt + stepper fallback）、generic flow/manifest JSON 匯入（decision = 菱形、monitor badge、inputs panel；試 `mods/causal-graph/example-flow.json`）、Mermaid flowchart 匯出（可複製文字）與從 workdir `.mmd` 檔案匯入子集（試試看：把
+（yes = 程式碼相容、GUI 未驗證；partial = 只有 herdr-cm；no = rtui-only）。`causal-graph` mod 是 `causal-graph/v1` JSON 的唯讀因果 stepper，支援繪製的 flowchart panel（預設 terminal cells——不需 graphics protocol，SSH/Android/一般 terminal 都能跑；`cells|pixels` 切換 Rio/kitty 的 SVG pixels；兩種模式點 node 都選取對應 step）、generic flow/manifest JSON 匯入（decision = 菱形、monitor badge、inputs panel；試 `mods/causal-graph/example-flow.json`）、Mermaid flowchart 匯出（可複製文字）與從 workdir `.mmd` 檔案匯入子集（試試看：把
 `mods/causal-graph/example.mmd` 複製成 terminal workdir 裡的
 `causal-graph.mmd`）。Mod 文字欄位是真的：
 `InputState`/`Input`（單行）與 `TextareaState`/`Textarea`
@@ -175,15 +175,15 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 功能 | upstream（herdr-app / hc） | rtui（我們的） |
 |---|---|---|
 | 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式 + settings mod（herdr-app GUI 未驗證）；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口，`/config` Settings\|Keys hub：scalar key 可即時編輯並儲存，Keys 有效綁定表唯讀（#636） |
-| JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
+| JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、`flowchart()` cell node（#690）、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
 | 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、stack 依分頁保存＋重啟回到最後 active 分頁、關非 active tab 不移動位置、move/drag 不破壞 pin、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致、tab-bar `+N` overflow + ≡ 選單分頁列（#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active（#301/#486/#571） |
-| 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573） |
+| 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573）、`flowchart()` terminal-cell 方框/邊線（不需 graphics protocol，#690） |
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
 | 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
 | Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
-| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests（#617/#620/#626/#673/#686） |
+| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests + read-only pty snapshot（#617/#620/#626/#673/#686） |
 | Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 39 個內建 mods（38 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
 
 ## Headless protocol（refs #617/#620/#626）
@@ -270,8 +270,10 @@ hash+trust，trust 決定仍在 TUI（frontend 不跳 prompt）。Image 以有�
 誠實標 `unsupported`）。Canvas shape 以驗證過的形式傳送
 （512 shapes / 8192 points 上限，超過誠實標 `unsupported`
 並寫明數量；paint-clock/example-canvas/gameboy 在 webview
-以 inline SVG 呈現，refs #686）；pty 誠實標
-`unsupported`。未知
+以 inline SVG 呈現，refs #686）。`pty_pane` 以 read-only
+text snapshot 傳送（tail 行數有上限、escape 已剝除、
+headless 只 read-poll 開著的 panel 顯示的 terminal；
+panel 裡不能打字——開 terminal 本身）。未知
 mod/command/button/input 回 error。VS Code extension 以 Mods view + panel webview 呈現；
 client 裡沒有 mod 邏輯。試 `mods/example-panel`。回覆是 `{"type":"ok","verb":...}` 或指名的
 `{"type":"error",...}`；未知欄位會被忽略，未知 verb 回
@@ -294,7 +296,7 @@ macOS 內建 official core（fork 尚無 macOS build），這些功能
 把一個 pane 分享給一位 guest，由 hc（fork）在伺服器端強制，
 不是只藏 UI：`≡` 選單 → **share pane** — mode
 `view|pointer`、ttl `15m|1h|8h`（預設 1h）、route
-`local|LAN`、guest label。結果 dialog 並排顯示 QR 和
+`local|LAN|tailnet`、guest label。結果 dialog 並排顯示 QR 和
 完整 invite link 文字（自動換行、永不截斷；窄 terminal
 改上下排、link 在前，`j`/`k`/滾輪捲動），只顯示一次 —
 `c` 或點擊複製完整 invite；它是 secret，請私下傳。
@@ -312,8 +314,7 @@ handshake 時先驗證，之後才送 token。Guest 看到 banner
 以及 pointer mode 才有的彩色 pointer presence（cursor+label、
 點擊 ping、拖曳 highlight）；view mode 不送任何東西。
 Guest 打字/貼上永遠不會送進 host 程式。Local invite
-（`hc-share-local://…`）在同一台機器可用。
-UNVERIFIED：真實第二台裝置/LAN、Android guest。
+（`hc-share-local://…`）在同一台機器可用。Tailnet route（refs #600）把本機 system Tailscale 的 `100.x` 位址寫進 invite（相同 transport/policy；embedded tsnet 是之後的 opt-in provider）；Tailscale 未啟動時 create 會誠實拒絕，不會發 LAN invite 冒充。UNVERIFIED：真實第二台裝置/LAN/tailnet、Android guest。
 
 疑難排解（refs #483）：分享需要 fork hc。若連到的 hc server
 是舊版/official build，rtui 會在 create/list/revoke/extend
@@ -521,7 +522,7 @@ Host 提供的虛擬模組：
   計時器），只看到新 snapshot。
 - `"ratatui-shell"` —— builders（`v_flex`、`h_flex`、`div`、
   `text`、`paragraph`、`button`、`list`、`table`、`pty_pane`、
-  `canvas`）作為 named exports，外加一個包含全部的 default
+  `canvas`、`flowchart`）作為 named exports，外加一個包含全部的 default
 export 物件。
 - `"gpui-kit"`、`"gpui-base"` 與 `"gpui"` —— herdr-app 相容
   別名：fluent builders、`View`、`cx`、gpui-base 元件
@@ -549,9 +550,15 @@ gesture-bound），鍵盤 `r`/`q` 繼續能用。內建 mod 按鈕寫
 `Close` 而非 Quit——`Ctrl+B q` 才是結束程式。
 
 節點：`v_flex`、`h_flex`、`div`、`text`、`paragraph`、
-`button`、`list`、`table`、`pty_pane`、`canvas`。
+`button`、`list`、`table`、`pty_pane`、`canvas`、`flowchart`。
 `gap`/`padding` 是格（cells），不是像素。未知節點類型
 渲染為可見的 placeholder，而不是當機。
+`flowchart(nodes, edges)` 是 rtui extension（refs #690）：
+宣告式 nodes（`{id, label, summary, status, decision,
+monitor, selected, action}`）+ edges（`{from, to, label}`），
+host 以分層 terminal-cell 方框 + 正交邊線繪製——不需
+graphics protocol，點方框派發其 action，viewport 捲動/平移
+讓選取的 node 保持可見（寬層平移，永不重疊）。
 `canvas(shapes, {height})` 是 rtui extension（不是
 herdr-app API）：line/circle/rect/points、normalized
 0..1 座標（y 向下）、per-shape `fg`；
