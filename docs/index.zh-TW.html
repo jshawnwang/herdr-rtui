@@ -192,7 +192,10 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <h2>最新消息（未發布）</h2>
     <!-- BEGIN GENERATED whats-new (scripts/changelog.py docs-index; do not hand-edit) -->
     <p class="muted">由 <code>scripts/changelog.py docs-index</code> 從 <code>changelog.d/</code> fragments 產生 — 請勿手改；在 PR 裡加 fragment 即可。</p>
-    <p>尚無未發布條目。</p>
+    <h3>新增</h3>
+    <ul>
+      <li>Universal mod 相容 slice 4（refs #692）：manifest/types/convert 統一 — sidecar <code>herdr.universal.json</code> schema（<code>compat/manifest-schema.json</code>，sidecar 優先於 additive mod.json <code>universal</code>，作者宣告 verdict/badge 會被拒絕，panel.html 必須有 declarative fallback 或誠實 Partial/webview-only label，gate 驗證 shipped mods + fixtures）、生成的 <code>compat/herdr.d.ts</code>（280 exports 標註 @compat，rtui-only 標 just-us，drift gate）、真實 <code>herdr.capabilities()</code> surface/registry map（counts 由 gate 核對）、convert-mod 輸出附 sidecar + computed verdict note。UNVERIFIED：upstream mod.json parser strictness、herdr-app GUI 對 types/manifest 的渲染。</li>
+    </ul>
     <!-- END GENERATED whats-new -->
     <p class="muted">已發布條目在 <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>（英文）；這份清單是下一個 release 從各 PR fragments 組裝的內容。</p>
   </section>

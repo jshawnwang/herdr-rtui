@@ -597,7 +597,7 @@ Per-surface verdict classes derive by stated rules from the hand-reviewed classi
 | rtui | full 4 / approximated 86 / denied 17 / missing 56 / untested 117 | full 11 / approximated 1458 / denied 0 / missing 157 / untested 1944 |
 | universal | full 0 / approximated 0 / denied 17 / missing 56 / untested 207 | full 0 / approximated 0 / denied 0 / missing 157 / untested 3413 |
 
-rtui-only (just-us) host APIs: 30 loader bindings with no upstream equivalent, each registered in the registry `rtui_only` section; a new unregistered binding, or a convert-mod table name outside the registry, fails the CI gate.
+rtui-only (just-us) host APIs: 31 loader bindings with no upstream equivalent, each registered in the registry `rtui_only` section; a new unregistered binding, or a convert-mod table name outside the registry, fails the CI gate.
 
 Manifest parser: rtui `mod.json` ignores unknown fields (`config.rs` apply_manifest, tested with universal metadata); the upstream app `mod.json` parser is not in this tree, UNVERIFIED; the vendored `gpui-shell.json` parser rejects unknown fields (a different manifest). Conclusion: sidecar-safe — universal metadata must not be required inside `mod.json` until upstream behaviour is verified.
 
@@ -685,6 +685,12 @@ UNVERIFIED: VS Code desktop GUI rendering, canvas/pty_pane on the wire (unsuppor
 | report-issue | Compatible | Partial | Partial | button, group, text |  |  |
 
 UNVERIFIED: live hc, actual GUI/WebView rendering, gesture/action/input paths, upstream shipped corpus (not in tree).
+
+## Universal manifest / types / capabilities (slice 4)
+
+Sidecar `herdr.universal.json` (schema `compat/manifest-schema.json`) declares renderers/ui/panel; sidecar wins over an additive mod.json `universal` object (rtui ignores unknown fields, upstream parser UNVERIFIED, so the sidecar is the portable form). The verdict is computed by verify — author-declared verdict/badge fields are rejected by the gate. `panel.html` requires a declarative fallback or an honest Partial/webview-only label.
+
+`compat/herdr.d.ts` is generated from the registry (280 exports annotated @compat class, rtui-only marked just-us); check fails on drift. `herdr.capabilities()` returns surface=rtui, vocabulary v1, 15 node kinds, 7 wire rows, exports {'same': 4, 'approximated': 86, 'unsupported': 73, 'untested': 117}, rtuiOnly 31. convert-mod output carries the sidecar + computed verdict note.
 
 ## herdr.run commands (refs #424)
 

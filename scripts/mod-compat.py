@@ -681,6 +681,7 @@ def render(lang, up, cls, rows, methods, golden):
     out.append("")
     out += [baseline_section(lang, up, cls, golden, rows, methods),
             vocabulary_section(lang), trace_section(lang),
+            manifest_types_section(lang, cls),
             RUN_TABLE[lang], RTUI_EXTENSIONS[lang], ""]
     if golden:
         out += [f"## {t['golden']}", "", t["golden_note"], "",
@@ -706,6 +707,9 @@ def cmd_generate(_args):
         with open(os.path.join(ROOT, path), "w") as f:
             f.write(render(lang, up, cls, rows, methods, golden))
         print("wrote", path)
+    with open(DTS_PATH, "w") as f:
+        f.write(render_dts(up, cls, rows))
+    print("wrote compat/herdr.d.ts")
     return 0
 
 def cmd_check(_args):
@@ -740,6 +744,12 @@ def cmd_check(_args):
     # declarative vocabulary registry (refs #692 slice 2)
     errors += vocabulary_errors(load_vocab())
     errors += trace_errors()
+    errors += manifest_gate_errors()
+    errors += capabilities_errors(cls)
+    have_dts = open(DTS_PATH).read() if os.path.exists(DTS_PATH) else ""
+    if have_dts != render_dts(up, cls, rows):
+        errors.append("compat/herdr.d.ts stale; run "
+                      "scripts/mod-compat.py generate")
     # convert-mod table must resolve against the registry (refs #692)
     convert_src = open(os.path.join(
         ROOT, "crates/convert-mod/src/main.rs")).read()
@@ -778,6 +788,285 @@ def cmd_check(_args):
           f"{len(methods)} methods {counts(methods)}")
     return 0
 
+
+# ---------- manifest / types / capabilities (refs #692 slice 4) ----------
+# Universal metadata is sidecar-safe: herdr.universal.json beside
+# mod.json (schema: compat/manifest-schema.json). rtui mod.json
+# ignores unknown fields, so an additive mod.json "universal"
+# object with the same shape is also read; sidecar wins when both
+# exist. Upstream app parser strictness stays UNVERIFIED, so the
+# sidecar is the portable form. The verdict is computed by verify,
+# never author-declared.
+SIDECAR = "herdr.universal.json"
+SCHEMA_JSON = os.path.join(COMPAT, "manifest-schema.json")
+DTS_PATH = os.path.join(COMPAT, "herdr.d.ts")
+RENDERERS = ("declarative", "panel-html", "tui")
+FORBIDDEN_MANIFEST = ("verdict", "universalVerdict", "universal_verdict",
+                      "badge", "universal")
+
+def manifest_errors(obj, source):
+    errs = []
+    if not isinstance(obj, dict):
+        return [f"{source}: universal manifest must be a JSON object"]
+    for k in obj:
+        if k in FORBIDDEN_MANIFEST:
+            errs.append(f"{source}: '{k}' is computed by verify, "
+                        "not author-declared; remove it")
+        elif k not in ("version", "renderers", "ui", "panel", "$schema"):
+            errs.append(f"{source}: unknown field '{k}' "
+                        "(compat/manifest-schema.json)")
+    if obj.get("version") != 1:
+        errs.append(f"{source}: version must be 1")
+    renderers = obj.get("renderers")
+    if (not isinstance(renderers, list) or not renderers
+            or len(set(renderers)) != len(renderers)
+            or any(r not in RENDERERS for r in renderers)):
+        errs.append(f"{source}: renderers must be a non-empty unique "
+                    f"subset of {list(RENDERERS)}")
+        renderers = []
+    ui = obj.get("ui", {})
+    if not isinstance(ui, dict) or set(ui) - {"vocabulary"}:
+        errs.append(f"{source}: ui may only carry 'vocabulary'")
+    elif "vocabulary" in ui and ui["vocabulary"] != load_vocab().get(
+            "vocab_version"):
+        errs.append(f"{source}: ui.vocabulary {ui['vocabulary']} != "
+                    f"vocabulary v{load_vocab().get('vocab_version')}")
+    panel = obj.get("panel")
+    if "panel-html" in renderers and not panel:
+        errs.append(f"{source}: renderer panel-html requires panel.html")
+    if panel is not None:
+        if not isinstance(panel, dict) or set(panel) - {
+                "html", "fallback", "label"}:
+            errs.append(f"{source}: panel may only carry "
+                        "html/fallback/label")
+            panel = {}
+        html = panel.get("html", "")
+        if (not isinstance(html, str) or not html.endswith(".html")
+                or html.startswith("/") or ".." in html.split("/")):
+            errs.append(f"{source}: panel.html must be a relative "
+                        ".html path inside the mod dir")
+        if panel.get("fallback") not in (None, "declarative", "none"):
+            errs.append(f"{source}: panel.fallback must be "
+                        "declarative|none")
+        if panel.get("label") not in (None, "partial", "webview-only"):
+            errs.append(f"{source}: panel.label must be "
+                        "partial|webview-only")
+        if (panel.get("fallback") != "declarative"
+                and panel.get("label") not in ("partial",
+                                               "webview-only")):
+            errs.append(f"{source}: panel.html requires declarative "
+                        "fallback or honest Partial/webview-only label")
+        if "panel-html" not in renderers:
+            errs.append(f"{source}: panel declared but panel-html "
+                        "not in renderers")
+    return errs
+
+def read_universal_manifest(mod_dir):
+    """(obj, source) or (None, None). Sidecar wins over mod.json."""
+    side = os.path.join(mod_dir, SIDECAR)
+    if os.path.exists(side):
+        return json.load(open(side)), side
+    mj = os.path.join(mod_dir, "mod.json")
+    if os.path.exists(mj):
+        obj = json.load(open(mj)).get("universal")
+        if obj is not None:
+            return obj, mj + " universal"
+    return None, None
+
+def manifest_gate_errors():
+    errs = []
+    try:
+        schema = json.load(open(SCHEMA_JSON))
+        if schema.get("$id") != "herdr-universal-manifest-v1":
+            errs.append("compat/manifest-schema.json $id drift")
+    except Exception as e:
+        errs.append(f"compat/manifest-schema.json unreadable: {e}")
+    mods = os.path.join(ROOT, "mods")
+    for name in sorted(os.listdir(mods)):
+        d = os.path.join(mods, name)
+        if not os.path.isdir(d):
+            continue
+        try:
+            obj, source = read_universal_manifest(d)
+        except Exception as e:
+            errs.append(f"mods/{name}: universal manifest "
+                        f"unreadable: {e}")
+            continue
+        if obj is not None:
+            errs += manifest_errors(obj, f"mods/{name}")
+    # Fixtures: valid shapes pass, invalid fail by name.
+    valid = [
+        {"version": 1, "renderers": ["declarative"],
+         "ui": {"vocabulary": load_vocab()["vocab_version"]}},
+        {"version": 1, "renderers": ["declarative", "panel-html"],
+         "panel": {"html": "panel.html", "fallback": "declarative"}},
+        {"version": 1, "renderers": ["panel-html"],
+         "panel": {"html": "ui/panel.html", "label": "partial"}},
+    ]
+    invalid = [
+        ({"version": 1, "renderers": ["declarative"],
+          "verdict": "Full"}, "computed by verify"),
+        ({"version": 1, "renderers": ["panel-html"],
+          "panel": {"html": "panel.html"}}, "requires declarative"),
+        ({"version": 1, "renderers": ["panel-html"],
+          "panel": {"html": "../panel.html", "label": "partial"}},
+         "relative"),
+        ({"version": 2, "renderers": ["declarative"]}, "version"),
+        ({"version": 1, "renderers": ["magic"]}, "renderers"),
+    ]
+    for obj in valid:
+        errs += [f"manifest fixture valid rejected: {e}"
+                 for e in manifest_errors(obj, "fixture")]
+    for obj, needle in invalid:
+        got = manifest_errors(obj, "fixture")
+        if not any(needle in e for e in got):
+            errs.append(f"manifest fixture invalid accepted "
+                        f"(want '{needle}'): {obj}")
+    return errs
+
+def capabilities_map(cls):
+    vocab = load_vocab()
+    return {
+        "surface": "rtui",
+        "vocabulary": vocab["vocab_version"],
+        "wireRows": [r["kind"] for r in vocab["wire_rows"]],
+        "nodeKinds": len(vocab["nodes"]),
+        "exports": counts([{"class": v["class"]}
+                           for v in cls["exports"].values()]),
+        "rtuiOnly": len(cls.get("rtui_only", {})),
+        "verdict": "computed-by-verify",
+    }
+
+def capabilities_errors(cls):
+    """Loader herdr.capabilities() literal must match registry."""
+    src = open(os.path.join(
+        ROOT, "crates/ratatui-shell/src/loader.rs")).read()
+    m = re.search(r"capabilities: \(\) => \(\{(.*?)\}\),", src, re.S)
+    if not m:
+        return ["herdr.capabilities() missing from loader HERDR_GLOBAL"]
+    body, want, errs = m.group(1), capabilities_map(cls), []
+    for key in ("vocabulary", "nodeKinds", "rtuiOnly"):
+        got = re.search(rf"{key}: (\d+)", body)
+        if not got or int(got.group(1)) != want[key]:
+            errs.append(f"capabilities {key} drift: loader "
+                        f"{got.group(1) if got else '?'} != {want[key]}")
+    for cls_name, n in want["exports"].items():
+        got = re.search(rf"{cls_name}: (\d+)", body)
+        if not got or int(got.group(1)) != n:
+            errs.append(f"capabilities exports.{cls_name} drift")
+    for row in want["wireRows"]:
+        if f'"{row}"' not in body:
+            errs.append(f"capabilities wireRows missing {row}")
+    if "export const capabilities" not in src:
+        errs.append("capabilities not exported from herdr module")
+    return errs
+
+def render_dts(up, cls, rows):
+    out = ["// Generated by scripts/mod-compat.py generate — do not edit.",
+           "// One herdr.d.ts for mod authors (refs #692 slice 4),",
+           "// generated from compat/classification.json +",
+           "// compat/vocabulary.json. Names/kinds snapshot of upstream",
+           f"// {up['upstream']} @ {up['commit'][:12]} (Apache-2.0);",
+           "// signatures are intentionally loose (any) — the compat",
+           "// class annotation is the contract, not the arity.",
+           "// @compat same|approximated|unsupported|untested per export;",
+           "// rtui-only APIs are marked just-us. Verdict is computed",
+           "// by verify, never declared here.", ""]
+    by_mod = collections.defaultdict(list)
+    for r in rows:
+        by_mod[r["module"]].append(r)
+    for module in sorted(by_mod):
+        out.append(f'declare module "{module}" {{')
+        for r in sorted(by_mod[module], key=lambda r: r["name"]):
+            note = " ".join(r["note"].split())[:120]
+            out.append(f"  /** @compat {r['class']} "
+                       f"rtui={r['surfaces']['rtui']} "
+                       f"universal={r['surfaces']['universal']}"
+                       + (f" — {note}" if note else "") + " */")
+            if r["kind"] == "function":
+                out.append(f"  export function {r['name']}"
+                           "(...args: any[]): any;")
+            elif r["kind"] == "class":
+                out.append(f"  export class {r['name']} "
+                           "{ [key: string]: any; }")
+            elif r["kind"] == "const":
+                out.append(f"  export const {r['name']}: any;")
+            elif r["kind"] == "type":
+                out.append(f"  export type {r['name']} = any;")
+            else:
+                out.append(f"  export interface {r['name']} "
+                           "{ [key: string]: any; }")
+        if module == "herdr":
+            out += ["  /** @compat same just-us — surface + registry "
+                    "capability map; verdict computed by verify. */",
+                    "  export interface HerdrCapabilities {",
+                    "    surface: string; vocabulary: number;",
+                    "    wireRows: string[]; nodeKinds: number;",
+                    "    exports: Record<string, number>;",
+                    "    rtuiOnly: number; verdict: string; }",
+                    "  export function capabilities(): "
+                    "HerdrCapabilities;"]
+            for name in sorted(cls.get("rtui_only", {})):
+                if name == "capabilities":
+                    continue
+                note = " ".join(
+                    cls["rtui_only"][name].get("note", "").split())[:100]
+                out.append(f"  /** @compat same just-us (rtui-only)"
+                           + (f" — {note}" if note else "") + " */")
+                out.append(f"  export function {name}"
+                           "(...args: any[]): any;")
+        out += ["}", ""]
+    return "\n".join(out)
+
+def manifest_types_section(lang, cls):
+    cap = capabilities_map(cls)
+    if lang == "zh":
+        return "\n".join([
+            "## Universal manifest / types / capabilities（slice 4）", "",
+            f"Sidecar `{SIDECAR}`（schema `compat/manifest-schema.json`）"
+            "宣告 renderers/ui/panel；sidecar 優先於 mod.json additive "
+            "`universal` 物件（rtui 忽略 unknown fields，upstream parser "
+            "UNVERIFIED，所以 portable 形式是 sidecar）。Verdict 由 verify "
+            "計算，作者宣告 verdict/badge 會被 gate 拒絕。`panel.html` "
+            "必須有 declarative fallback 或誠實 Partial/webview-only label。",
+            "",
+            "`compat/herdr.d.ts` 由 registry 生成（280 exports 標註 "
+            "@compat class，rtui-only 標 just-us），drift 時 check 失敗。"
+            f"`herdr.capabilities()` 回傳 surface=rtui、vocabulary "
+            f"v{cap['vocabulary']}、{cap['nodeKinds']} node kinds、"
+            f"{len(cap['wireRows'])} wire rows、exports {cap['exports']}、"
+            f"rtuiOnly {cap['rtuiOnly']}。convert-mod 輸出附 sidecar + "
+            "computed verdict note。", ""])
+    return "\n".join([
+        "## Universal manifest / types / capabilities (slice 4)", "",
+        f"Sidecar `{SIDECAR}` (schema `compat/manifest-schema.json`) "
+        "declares renderers/ui/panel; sidecar wins over an additive "
+        "mod.json `universal` object (rtui ignores unknown fields, "
+        "upstream parser UNVERIFIED, so the sidecar is the portable "
+        "form). The verdict is computed by verify — author-declared "
+        "verdict/badge fields are rejected by the gate. `panel.html` "
+        "requires a declarative fallback or an honest "
+        "Partial/webview-only label.", "",
+        "`compat/herdr.d.ts` is generated from the registry (280 "
+        "exports annotated @compat class, rtui-only marked just-us); "
+        "check fails on drift. `herdr.capabilities()` returns "
+        f"surface=rtui, vocabulary v{cap['vocabulary']}, "
+        f"{cap['nodeKinds']} node kinds, {len(cap['wireRows'])} wire "
+        f"rows, exports {cap['exports']}, rtuiOnly {cap['rtuiOnly']}. "
+        "convert-mod output carries the sidecar + computed verdict "
+        "note.", ""])
+
+def cmd_manifest(args):
+    obj, source = read_universal_manifest(args.dir)
+    if obj is None:
+        print(f"no universal manifest in {args.dir} "
+              f"({SIDECAR} or mod.json universal)")
+        return 1
+    errs = manifest_errors(obj, source)
+    if errs:
+        print("\n".join(errs)); return 1
+    print(f"universal manifest ok: {source}")
+    return 0
 
 # ---------- trace harness + verdict (refs #692 slice 3) ----------
 TRACE_JSON = os.path.join(COMPAT, "trace-baseline.json")
@@ -1317,10 +1606,12 @@ def main():
     tr = sub.add_parser("trace")
     tr.add_argument("--bin", required=True)
     tr.add_argument("--check", action="store_true")
+    mf = sub.add_parser("manifest"); mf.add_argument("dir")
     args = ap.parse_args()
     fn = {"update": cmd_update, "generate": cmd_generate,
           "check": cmd_check, "golden": cmd_golden,
-          "baseline": cmd_baseline, "trace": cmd_trace}[args.cmd]
+          "baseline": cmd_baseline, "trace": cmd_trace,
+          "manifest": cmd_manifest}[args.cmd]
     sys.exit(fn(args) or 0)
 
 if __name__ == "__main__":
