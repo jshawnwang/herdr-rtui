@@ -26,6 +26,10 @@
 #   8. principles   module docstring headers name a known
 #                   Principle/Class (refs #672) and the
 #                   rustdoc book builds warning-free
+#   9. mod-compat   registry/baseline gate: every upstream
+#                   export/method + rtui-only binding
+#                   classified, baseline pin fresh,
+#                   convert-mod names in registry (#692)
 #
 # Any gate failing exits nonzero. Nothing here needs a live
 # hc, a TTY, or the network — live-hc proof is separate
@@ -117,6 +121,10 @@ gate "module-principles (scripts/check-module-principles.py)" $?
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps \
     --document-private-items >/dev/null
 gate "rustdoc (cargo doc --document-private-items, -D warnings)" $?
+
+# --- 9. mod compat registry + baseline (refs #692) -----------
+python3 scripts/mod-compat.py check
+gate "mod-compat (scripts/mod-compat.py check)" $?
 
 # --- 3. no-quickjs (separate target dir: must not overwrite
 #        the QuickJS binary the gates above just verified) ---
