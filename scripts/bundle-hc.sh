@@ -28,12 +28,12 @@ pkg="${2:?package dir required}"
 case "$target" in
   x86_64-unknown-linux-gnu|x86_64-unknown-linux-musl)
     hc_target="linux-x86_64"
-    sha="23e7e704ebc3a8485ac4425d9d10f89feb8051feee0d5bd7d7b33d747de22671"
+    sha="0084f653c98cf97bc95a507f22dcbb1a323e587244579b0444191eb6057fcf4a"
     url="https://github.com/jshawnwang/herdr-core/releases/download/dev-dd7b7b1085d9/herdr-core-${hc_target}.tar.gz"
     source_desc="fork jshawnwang/herdr-core commit ${HC_FORK_COMMIT}" ;;
   aarch64-unknown-linux-musl)
     hc_target="linux-aarch64"
-    sha="dc0b602433b1cd2034f024f59162d607c71d6055e6231cc2c7beb45a5ac7f221"
+    sha="8b09b27062127c046cf0aeafc883239fb87e7f96dc0c0470fb25c32bd54a207f"
     url="https://github.com/jshawnwang/herdr-core/releases/download/dev-dd7b7b1085d9/herdr-core-${hc_target}.tar.gz"
     source_desc="fork jshawnwang/herdr-core commit ${HC_FORK_COMMIT}" ;;
   aarch64-apple-darwin)

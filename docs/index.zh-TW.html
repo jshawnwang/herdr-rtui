@@ -201,6 +201,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     </ul>
     <h3>修正</h3>
     <ul>
+      <li>Linux hc 封裝 sha256 pin 已對齊 fork-dev dev-dd7b7b1085d9 資產（refs #677）；linux x86_64/aarch64 與 windows 封裝已驗證。</li>
       <li>Windows headless 預設值（refs #707）：XDG/HOME 未設定時，預設 headless socket 路徑改用 <code>%LOCALAPPDATA%</code>（其次 <code>%USERPROFILE%\.local\state</code>），不再於 Windows 直接報錯；<code>open-terminal</code> 明確 cwd 驗證不變且接受真實 Windows 路徑（測試改用平台 temp dir，不再用 Unix 專屬的 <code>/tmp</code>）。UNVERIFIED：Windows live hc transport 仍為 demo-only（#677）。</li>
       <li>Windows/macOS 測試穩健性（refs #707）：測試中 open-terminal spawn 案例改用平台 temp dir，不再用 Unix 專屬 /tmp（Windows full-matrix 失敗）；fake-hc auto-launch 測試 wait/cap 由 300ms 放寬為 2s（macOS timing 失敗）。UNVERIFIED：Windows live hc transport 仍為 demo-only（#677）。</li>
     </ul>
