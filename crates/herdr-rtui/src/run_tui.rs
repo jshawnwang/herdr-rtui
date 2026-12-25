@@ -4265,7 +4265,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                 KeyCode::Left | KeyCode::Right => {
                                     let dir = if key.code == KeyCode::Right { 1i64 } else { -1 };
                                     if let Some(sharing::Dialog::Create {
-                                        mode, ttl_secs, lan, field, ..
+                                        mode, ttl_secs, route, field, ..
                                     }) = &mut app.sharing.dialog
                                     {
                                         match field {
@@ -4284,7 +4284,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                                 *ttl_secs =
                                                     opts[(at + dir).clamp(0, 2) as usize];
                                             }
-                                            3 => *lan = !*lan,
+                                            3 => *route = route.cycle(dir),
                                             _ => {}
                                         }
                                     }
