@@ -200,20 +200,21 @@ in sync when a feature ships or changes (refs #595).
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub: scalar keys editable live + saved, Keys effective table read-only (#636) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, stack persisted per tab + restart lands last active tab, tab-bar `+N` overflow + ≡ menu tab rows (#497/#553/#556/#630/#639/#640/#641/#642/#645/#646) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, stack persisted per tab + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows (#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree (#617/#620/#626/#673) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree with live data + background ticker (#617/#620/#626/#673/#686) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) |
 
 ## Headless protocol (refs #617/#620/#626)
 
 `herdr-rtui --headless` serves other frontends (the VS Code-family
-extension in `vscode/` in this repo is the first, internal `.vsix`
-only; the TUI itself is not a protocol client) over an owner-only
+extension in `vscode/` in this repo is the first; its `.vsix`
+ships with the rtui release/dev assets at the matching version
+(no marketplace); the TUI itself is not a protocol client) over an owner-only
 (`0600`) Unix socket,
 JSON-lines, same-machine only. Default socket:
 `$XDG_RUNTIME_DIR/herdr-rtui/<session>.sock`, else
@@ -270,6 +271,13 @@ input/image/group rows from one backend instance shared by
 every frontend; `{"action":"panel-action","button":"<button>"}`
 clicks it and `{"action":"panel-input","input":"<id>",
 "value":"…"}` submits a field (`panel.changed` broadcasts).
+Panel mods are fed live hc data (terminals/agents/files —
+the same `HerdrData` the TUI dock gets; no global selection
+headless, workdir follows the first pane, labelled) and
+ticked in the background (250 ms while a panel runs, zero
+idle cost with none), pushing `panel.changed` only on
+actual tree/badge change — clocks and data boards stay
+live without clicks (refs #686 slice 0).
 Images travel as capped data URIs (svg sanitized, raster
 magic-sniffed; oversize/unknown stays honest `unsupported`,
 canvas/pty likewise). Unknown mod/command/button/input errors. The VS Code extension renders a
@@ -415,6 +423,7 @@ and `mods/`; verify with `SHA256SUMS.txt`):
 | macOS Intel | `herdr-rtui-<tag>-x86_64-apple-darwin.tar.gz` |
 | Windows x86_64 | `herdr-rtui-<tag>-x86_64-pc-windows-msvc.zip` or `herdr-rtui-<tag>-x86_64-pc-windows-msvc.tar.gz` (same contents — pick either) |
 | Android arm64 (Termux) | `herdr-rtui-<tag>-aarch64-linux-android.tar.gz` |
+| VS Code extension | `herdr-rtui-<version>.vsix` (version matches the release; `code --install-extension`) |
 
 Dev build (Linux x86_64 musl only, rebuilt on every merge to
 `main`, rolling `dev` prerelease — not the stable release, no
@@ -422,6 +431,7 @@ GitHub login needed):
 
 ```sh
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.14.vsix
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
@@ -953,7 +963,13 @@ shows no title row, large spaces cap titles at half height
 with `+N more`, and `prefix+c` spawns in the space's
 directory joining expanded; explicit split beside/below while
 stacked is refused (view-only — `~` exits, then split in the
-tab). Double-click a space name still
+tab). Any tab press (the active tab included),
+`Alt+1..9` / `prefix+1..9`, `Alt+←`/`Alt+→`, menu/mod
+new/close tab, and pin/flag toggle leave the stack the
+same way (refs #644) — a failed cycle or out-of-range
+press keeps it, and exit restores the return tab + pane
+even when the space click started on a pin tab.
+Double-click a space name still
 renames; an empty bookmark click still spawns there.
 `m` switches machine (`j`/`k` its panes, `Enter` TYPE;
 `Alt+Shift+1..9` direct), `f` focuses it by folding the others. The mouse wheel over the
@@ -1060,6 +1076,14 @@ slot leaves every layout, live terminal killed everywhere
 (by machine/dir) or a new pane to the layout — already
 present focuses it, once per layout; `prefix+Shift+M`
 moves the focused pane to another/new tab, move only.
+Closing an inactive tab (its `×`, or the close warning)
+keeps your place: active tab, selection, and focus do not
+move. Move/drag targets exclude pin tabs (a pin keeps one
+pane; dropping on a pin refuses honestly), moving a pinned
+pane out leaves the pin enterable, move-to-new-tab lands on
+the new tab even if a flagged tab shares the pane, and
+moving the last pane out leaves no empty tab (main/pin
+stay) (refs #643).
 Drag a sidebar pane into the layout: edge splits,
 centre swaps, drop on a tab moves there; ghost preview
 shows the zone, Esc/outside cancels.
