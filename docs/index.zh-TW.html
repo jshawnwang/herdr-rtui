@@ -192,6 +192,10 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <h2>最新消息（未發布）</h2>
     <!-- BEGIN GENERATED whats-new (scripts/changelog.py docs-index; do not hand-edit) -->
     <p class="muted">由 <code>scripts/changelog.py docs-index</code> 從 <code>changelog.d/</code> fragments 產生 — 請勿手改；在 PR 裡加 fragment 即可。</p>
+    <h3>新增</h3>
+    <ul>
+      <li>Share tailnet route（refs #600 slice 3）：share-pane route 循環 <code>local|LAN|tailnet</code>；tailnet 把 system Tailscale 的 <code>100.x</code> 位址寫進 invite（dialog 顯示 provider 狀態，Tailscale 未啟動時誠實拒絕，絕不拿 LAN invite 冒充 tailnet），guest view/pointer transport 與 hc policy 不變，embedded tsnet 仍是 slice 2 opt-in provider。Docs EN/繁中 parity。UNVERIFIED：真實 tailnet 第二台裝置、Android guest/host。</li>
+    </ul>
     <h3>變更</h3>
     <ul>
       <li>貢獻流程（refs #700）：PR 改加 <code>changelog.d/&lt;issue&gt;.md</code> fragment（EN + 繁中，或附理由的 <code>.skip.md</code>），不再手改 <code>CHANGELOG.md</code> 的 Unreleased 頂端；docs「最新消息」段落由 fragments 產生（<code>scripts/changelog.py docs-index</code>）；CI + verify-real 把關 fragment 存在/格式/雙語 parity 並拒絕直接改 <code>CHANGELOG.md</code>；只有 release 組裝（<code>scripts/changelog.py assemble</code>）會動 <code>CHANGELOG.md</code> — 平行 PR 合併不再保證撞 changelog/index。無 runtime 行為變更。UNVERIFIED: 合併/發布前，live Pages 呈現與第一次真實 release 組裝尚未驗證。</li>
@@ -229,7 +233,7 @@ export default v_flex(
 
     <p><strong>Dogfood 夢想：同一個 agent、同一個 pane。</strong>長遠來看，這是為了一起工作 — 人和 Muse 在同一個 agent、同一個 pane 裡，日常 dogfood。Muse 在 hc 終端機裡工作，你即時看著 — 從桌面 rtui、Android app、或網頁 unkernel — 同一個 session，透過那條 Tailscale machine route 連到。你隨時跳進來、在同一個 pane 打字；agent 卡住時，你從手機核准（needs-you 收件匣、Android 通知）。Working / waiting / done 來自 hc 事件，誠實狀態，絕不靠猜畫面。我們遇到的每個摩擦都變成一個 herdr bug，立案、修好 — 在 herdr-rtui 裡面打造 herdr-rtui。今天的拼圖：Android app 已合併、rtui front door/layout 在 PR 中、hc fork dev release 已上線、fork 上的 hc-tailscale in-core 進行中（上游討論中，尚無上游 PR）、unkernel 內建 Tailscale client spike 已開始、mod JS/Android bindings 設計已立案。還沒端到端出貨 — 這正是「展望」的部分。來一起看著它發生。</p>
 
-    <p><strong>分享一個 pane（refs #472）。</strong>像分享螢幕，但有範圍、會到期、可撤銷 — 由我們的 hc fork 在伺服器端強制，不是只藏 UI。<code>≡</code> → share pane：view 或 pointer mode（彩色 cursor、ping、highlight — 只有 presence，永遠不能打字）、15m/1h/8h 到期（預設 1h，到期永遠失效）、local 或 LAN route（per-share TLS、fingerprint 釘住的 QR + 完整 invite link 文字（換行不截斷）只顯示一次，<code>c</code> 或點擊複製）。Guest 貼上 invite 加入，只看得到那個 pane（letterbox + countdown banner）；revoke 立即切斷。多個 share 彼此隔離。UNVERIFIED：真實第二台裝置/LAN、Android guest。</p>
+    <p><strong>分享一個 pane（refs #472）。</strong>像分享螢幕，但有範圍、會到期、可撤銷 — 由我們的 hc fork 在伺服器端強制，不是只藏 UI。<code>≡</code> → share pane：view 或 pointer mode（彩色 cursor、ping、highlight — 只有 presence，永遠不能打字）、15m/1h/8h 到期（預設 1h，到期永遠失效）、local、LAN 或 tailnet（system Tailscale 100.x，refs #600）route（per-share TLS、fingerprint 釘住的 QR + 完整 invite link 文字（換行不截斷）只顯示一次，<code>c</code> 或點擊複製）。Guest 貼上 invite 加入，只看得到那個 pane（letterbox + countdown banner）；revoke 立即切斷。多個 share 彼此隔離。UNVERIFIED：真實第二台裝置/LAN/tailnet、Android guest。</p>
     <footer>herdr-rtui · Apache-2.0 · <a href="https://herdr.dev/">herdr-core</a> 的前端（Apache-2.0）· 以 Ratatui + QuickJS 建置 · 邊框靈感來自 <a href="https://zellij.dev/">Zellij</a> · 靈感亦來自同事兼好友的 <a href="https://github.com/treeleaves30760/pairmux">pairmux</a> · 麻糬（太太的 Muse）檢查 · 想法與 self-review 迴圈，謝謝 <a href="https://gemini.google.com/">Gemini</a> · <a href="https://github.com/jshawnwang/herdr-rtui/issues">回報問題</a> · <a href="https://github.com/jshawnwang/herdr-rtui">⭐ 在 GitHub 給我們一顆星</a> · <a href="architecture.zh-TW.html">架構提案</a> · <a href="rustdoc/">Rust 文件（英文）</a></footer>
   </section>
   </main>

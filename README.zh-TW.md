@@ -290,7 +290,7 @@ macOS 內建 official core（fork 尚無 macOS build），這些功能
 把一個 pane 分享給一位 guest，由 hc（fork）在伺服器端強制，
 不是只藏 UI：`≡` 選單 → **share pane** — mode
 `view|pointer`、ttl `15m|1h|8h`（預設 1h）、route
-`local|LAN`、guest label。結果 dialog 並排顯示 QR 和
+`local|LAN|tailnet`、guest label。結果 dialog 並排顯示 QR 和
 完整 invite link 文字（自動換行、永不截斷；窄 terminal
 改上下排、link 在前，`j`/`k`/滾輪捲動），只顯示一次 —
 `c` 或點擊複製完整 invite；它是 secret，請私下傳。
@@ -308,8 +308,7 @@ handshake 時先驗證，之後才送 token。Guest 看到 banner
 以及 pointer mode 才有的彩色 pointer presence（cursor+label、
 點擊 ping、拖曳 highlight）；view mode 不送任何東西。
 Guest 打字/貼上永遠不會送進 host 程式。Local invite
-（`hc-share-local://…`）在同一台機器可用。
-UNVERIFIED：真實第二台裝置/LAN、Android guest。
+（`hc-share-local://…`）在同一台機器可用。Tailnet route（refs #600）把本機 system Tailscale 的 `100.x` 位址寫進 invite（相同 transport/policy；embedded tsnet 是之後的 opt-in provider）；Tailscale 未啟動時 create 會誠實拒絕，不會發 LAN invite 冒充。UNVERIFIED：真實第二台裝置/LAN/tailnet、Android guest。
 
 疑難排解（refs #483）：分享需要 fork hc。若連到的 hc server
 是舊版/official build，rtui 會在 create/list/revoke/extend

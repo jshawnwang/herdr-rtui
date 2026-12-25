@@ -313,7 +313,7 @@ hc: `herdr-rtui --headless` in one terminal, then
 
 Share one pane with one guest, enforced in hc (fork), not by
 hiding UI: `≡` menu → **share pane** — mode `view|pointer`,
-ttl `15m|1h|8h` (default 1h), route `local|LAN`, guest
+ttl `15m|1h|8h` (default 1h), route `local|LAN|tailnet`, guest
 label. The result dialog shows the QR and the full invite
 link text side by side (wrapped, never truncated; stacked
 link-first on narrow terminals, `j`/`k`/wheel scrolls),
@@ -334,7 +334,12 @@ pointer presence (cursor+label, ping on click, drag
 highlight) in pointer mode only; view mode sends nothing.
 Guest typing/paste is never sent to the host program.
 Local invites (`hc-share-local://…`) work on the same
-machine. UNVERIFIED: real second device/LAN, Android guest.
+machine. Tailnet route (refs #600) names this machine's
+system-Tailscale `100.x` address in the invite (same
+transport/policy; embedded tsnet is a later opt-in
+provider); if Tailscale is not up the create refuses
+honestly instead of issuing a LAN invite. UNVERIFIED:
+real second device/LAN/tailnet, Android guest.
 
 Troubleshooting (refs #483): sharing needs the fork hc. If
 the connected hc server is an old/official build, rtui
