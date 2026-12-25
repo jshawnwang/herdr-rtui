@@ -601,6 +601,44 @@ rtui-only (just-us) host APIs: 30 loader bindings with no upstream equivalent, e
 
 Manifest parser: rtui `mod.json` ignores unknown fields (`config.rs` apply_manifest, tested with universal metadata); the upstream app `mod.json` parser is not in this tree, UNVERIFIED; the vendored `gpui-shell.json` parser rejects unknown fields (a different manifest). Conclusion: sidecar-safe — universal metadata must not be required inside `mod.json` until upstream behaviour is verified.
 
+## Declarative vocabulary v1 (refs #692 slice 2)
+
+`compat/vocabulary.json` is the declarative UI vocabulary contract: UiNode kinds a mod can produce, the panel wire rows headless flattens them to, caps, id rules, verbs/events and fallback rules. A new unregistered kind (or caps drifting from `headless.rs`) fails the CI gate. Classes: full = all carried fields honoured, approximated = usable with the listed dropped fields/fallback, unsupported = honest unsupported row capping a universal verdict at Partial, untested = not yet verified.
+
+Caps: 200 rows, text 500 chars, input 4096 chars, group depth 4, image 262144 bytes, id ≤128 chars (ASCII alnum + `_-. :`).
+
+| node | wire | rtui | webview | universal | fallback |
+|---|---|---|---|---|---|
+| `button` | `button|text` | full | approximated | approximated | missing/invalid on_click id -> dim text row, action lost |
+| `canvas` | `unsupported` | full | unsupported | unsupported | unsupported row + Partial verdict cap; open in TUI dock |
+| `div` | `group|flatten` | full | approximated | approximated | root/deep div flattens; title kept as bold text |
+| `flowchart` | `flowchart` | full | approximated | approximated | declarative flowchart row; frontend that cannot paint shows text summary (approximated, not Partial cap) |
+| `h_flex` | `group|flatten` | full | approximated | approximated | root/deep h_flex flattens and row layout is lost |
+| `image` | `image|unsupported` | full | approximated | approximated | missing/refused/over-cap/unknown-format asset -> unsupported row naming why |
+| `input` | `input|unsupported` | full | approximated | approximated | missing/invalid input_id -> unsupported row |
+| `list` | `text` | full | approximated | approximated | one text row per item; approximated, no list semantics on wire |
+| `paragraph` | `text` | full | approximated | approximated | node without text emits no row |
+| `pty_pane` | `unsupported` | full | unsupported | unsupported | unsupported row + Partial verdict cap; open in TUI dock |
+| `svg` | `image|unsupported` | full | approximated | approximated | missing/refused/over-cap/non-utf8 asset -> unsupported row naming why |
+| `table` | `text` | full | approximated | approximated | one joined text row per table row; approximated, no table semantics on wire |
+| `text` | `text` | full | approximated | approximated | node without text emits no row |
+| `textarea` | `input|unsupported` | full | approximated | approximated | missing/invalid input_id -> unsupported row |
+| `v_flex` | `group|flatten` | full | approximated | approximated | plain/root/deep v_flex flattens; titled nested v_flex groups as column |
+
+| wire row | fields |
+|---|---|
+| `button` | kind, id, label, active, disabled |
+| `flowchart` | kind, text, nodes, edges |
+| `group` | kind, label, layout (row\|column), rows |
+| `image` | kind, alt, src (data URI only) |
+| `input` | kind, id, value, placeholder, multiline, rows |
+| `text` | kind, text, bold?, dim? |
+| `unsupported` | kind, node, text, note |
+
+Verbs: `mod` open / panel / panel-action (`button` id) / panel-input (`input` id + `value`); events: `panel.changed`, `snapshot.invalidated`, `notify`. Unknown kinds/ids are explicit errors or unsupported rows, never silent no-ops. The `panel.html` escape hatch (not implemented) requires a declarative fallback in this vocabulary or an honest Partial/webview-only label; it never upgrades a verdict by itself.
+
+UNVERIFIED: VS Code desktop GUI rendering, canvas/pty_pane on the wire (unsupported by design in v1), upstream herdr-app rendering of this vocabulary, panel.html (design only).
+
 ## herdr.run commands (refs #424)
 
 Upstream semantics: known-command arg validation throws synchronously; dispatch is async and failures surface as status/toast, never fake success. `commands()` lists the supported subset. `refresh` is a herdr-rtui extension.

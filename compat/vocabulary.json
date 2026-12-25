@@ -1,0 +1,536 @@
+{
+  "canvas_shapes": [
+    "rect",
+    "circle",
+    "line",
+    "points",
+    "path"
+  ],
+  "caps": {
+    "input_rows_clamp": [
+      1,
+      20
+    ],
+    "panel_group_depth": 4,
+    "panel_id_max_len": 128,
+    "panel_image_limit_bytes": 262144,
+    "panel_input_limit_chars": 4096,
+    "panel_row_limit": 200,
+    "panel_text_limit_chars": 500
+  },
+  "envelope": {
+    "note": "title/badge are mod-declared (#673 badge is mod state, not the universal verdict); truncated=true when the row budget cut rows",
+    "panel_tree_fields": [
+      "mod",
+      "title",
+      "badge",
+      "rows",
+      "truncated"
+    ]
+  },
+  "events": [
+    {
+      "event": "panel.changed",
+      "fields": [
+        "mod",
+        "dir",
+        "panel",
+        "closed",
+        "ignored_effects?"
+      ],
+      "note": "pushed when a panel tree/badge actually changes"
+    },
+    {
+      "event": "snapshot.invalidated",
+      "fields": [],
+      "note": "pushed when any badge/tree changed; client refetches"
+    },
+    {
+      "event": "notify",
+      "fields": [
+        "title",
+        "body"
+      ],
+      "note": "mod notification effect, drained by host"
+    }
+  ],
+  "fallback_rules": [
+    "Unknown/other node kind -> unsupported row {kind:unsupported, node, text, note}; never dropped silently, never faked; caps universal verdict at Partial for exercised paths",
+    "canvas/pty_pane -> unsupported row + Partial cap (real in TUI dock, not on panel wire)",
+    "Button without dispatchable id -> dim text row (label kept, action lost)",
+    "Input without dispatchable id -> unsupported row (placeholder kept as text)",
+    "Image/svg asset missing/refused/over-cap/unknown format -> unsupported row naming why; never a remote fetch, never a leaked file path",
+    "Containers deeper than group depth, root container, plain v_flex -> flatten (title kept as bold text); row budget exhausted -> truncated=true",
+    "panel.html (opt-in escape hatch, not implemented in this slice) requires a declarative fallback in this vocabulary or an honest Partial/webview-only label; it never upgrades a verdict by itself"
+  ],
+  "id_rules": {
+    "applies_to": [
+      "button on_click id",
+      "input/textarea input_id"
+    ],
+    "dispatch": "panel-action carries the button id in `button`; panel-input carries the input id in `input` plus `value`; unknown ids are explicit errors, never no-ops",
+    "rule": "non-empty, <=128 chars, ASCII alphanumeric plus _ - . : only; anything else is not dispatchable from the wire (button degrades to dim text, input to unsupported row)"
+  },
+  "nodes": [
+    {
+      "carried": [
+        "text->label",
+        "on_click->id",
+        "active",
+        "disabled"
+      ],
+      "dropped": [
+        "fg",
+        "bg",
+        "hover",
+        "cursor_pointer",
+        "image child"
+      ],
+      "fallback": "missing/invalid on_click id -> dim text row, action lost",
+      "kind": "button",
+      "surfaces": {
+        "rtui": "full",
+        "universal": "approximated",
+        "webview": "approximated"
+      },
+      "wire": "button|text"
+    },
+    {
+      "carried": [
+        "text->label only"
+      ],
+      "dropped": [
+        "shapes",
+        "height",
+        "title"
+      ],
+      "fallback": "unsupported row + Partial verdict cap; open in TUI dock",
+      "kind": "canvas",
+      "surfaces": {
+        "rtui": "full",
+        "universal": "unsupported",
+        "webview": "unsupported"
+      },
+      "wire": "unsupported"
+    },
+    {
+      "carried": [
+        "children",
+        "title->label",
+        "layout=column (nested group only)"
+      ],
+      "dropped": [
+        "padding",
+        "border/rounded_corners",
+        "gap",
+        "weight",
+        "fg",
+        "bg",
+        "opacity",
+        "hover"
+      ],
+      "fallback": "root/deep div flattens; title kept as bold text",
+      "kind": "div",
+      "surfaces": {
+        "rtui": "full",
+        "universal": "approximated",
+        "webview": "approximated"
+      },
+      "wire": "group|flatten"
+    },
+    {
+      "carried": [
+        "flow_nodes id/label/summary/status/decision/monitor/selected/action (sanitized, dispatchable ids only)",
+        "flow_edges from/to/label/status (sanitized)",
+        "text summary counts"
+      ],
+      "dropped": [
+        "cell layout/painting",
+        "click rects",
+        "hover",
+        "viewport scroll/pan"
+      ],
+      "fallback": "declarative flowchart row; frontend that cannot paint shows text summary (approximated, not Partial cap)",
+      "kind": "flowchart",
+      "surfaces": {
+        "rtui": "full",
+        "universal": "approximated",
+        "webview": "approximated"
+      },
+      "wire": "flowchart"
+    },
+    {
+      "carried": [
+        "children",
+        "title->label",
+        "layout=row (nested group only)"
+      ],
+      "dropped": [
+        "gap",
+        "weight",
+        "fg",
+        "bg",
+        "opacity",
+        "hover",
+        "rounded_corners"
+      ],
+      "fallback": "root/deep h_flex flattens and row layout is lost",
+      "kind": "h_flex",
+      "surfaces": {
+        "rtui": "full",
+        "universal": "approximated",
+        "webview": "approximated"
+      },
+      "wire": "group|flatten"
+    },
+    {
+      "carried": [
+        "src asset or svg_text -> sanitized data URI (256KiB cap, MIME sniffed)",
+        "text->alt"
+      ],
+      "dropped": [
+        "px_w",
+        "px_h",
+        "click regions",
+        "asset_missing",
+        "fg",
+        "bg"
+      ],
+      "fallback": "missing/refused/over-cap/unknown-format asset -> unsupported row naming why",
+      "kind": "image",
+      "surfaces": {
+        "rtui": "full",
+        "universal": "approximated",
+        "webview": "approximated"
+      },
+      "wire": "image|unsupported"
+    },
+    {
+      "carried": [
+        "input_id->id",
+        "text->value (4096-char cap)",
+        "placeholder",
+        "multiline=false",
+        "rows clamped 1..20"
+      ],
+      "dropped": [
+        "cursor",
+        "focused",
+        "soft_wrap",
+        "fg",
+        "bg"
+      ],
+      "fallback": "missing/invalid input_id -> unsupported row",
+      "kind": "input",
+      "surfaces": {
+        "rtui": "full",
+        "universal": "approximated",
+        "webview": "approximated"
+      },
+      "wire": "input|unsupported"
+    },
+    {
+      "carried": [
+        "items->text rows (500-char cap each)"
+      ],
+      "dropped": [
+        "title",
+        "children",
+        "selection",
+        "fg",
+        "bg"
+      ],
+      "fallback": "one text row per item; approximated, no list semantics on wire",
+      "kind": "list",
+      "surfaces": {
+        "rtui": "full",
+        "universal": "approximated",
+        "webview": "approximated"
+      },
+      "wire": "text"
+    },
+    {
+      "carried": [
+        "text (control-stripped, 500-char cap)",
+        "bold",
+        "dim"
+      ],
+      "dropped": [
+        "fg",
+        "bg",
+        "italic",
+        "underline",
+        "wrap semantics (client decides)"
+      ],
+      "fallback": "node without text emits no row",
+      "kind": "paragraph",
+      "surfaces": {
+        "rtui": "full",
+        "universal": "approximated",
+        "webview": "approximated"
+      },
+      "wire": "text"
+    },
+    {
+      "carried": [
+        "text->label only"
+      ],
+      "dropped": [
+        "terminal",
+        "lines",
+        "scroll",
+        "focused",
+        "title"
+      ],
+      "fallback": "unsupported row + Partial verdict cap; open in TUI dock",
+      "kind": "pty_pane",
+      "surfaces": {
+        "rtui": "full",
+        "universal": "unsupported",
+        "webview": "unsupported"
+      },
+      "wire": "unsupported"
+    },
+    {
+      "carried": [
+        "src asset -> sanitized svg data URI (256KiB cap)",
+        "text->alt"
+      ],
+      "dropped": [
+        "theme tint",
+        "px_w",
+        "px_h",
+        "asset_missing"
+      ],
+      "fallback": "missing/refused/over-cap/non-utf8 asset -> unsupported row naming why",
+      "kind": "svg",
+      "surfaces": {
+        "rtui": "full",
+        "universal": "approximated",
+        "webview": "approximated"
+      },
+      "wire": "image|unsupported"
+    },
+    {
+      "carried": [
+        "rows cells joined with ' · ' (500-char cap per cell)"
+      ],
+      "dropped": [
+        "header distinction",
+        "title",
+        "column alignment",
+        "fg",
+        "bg"
+      ],
+      "fallback": "one joined text row per table row; approximated, no table semantics on wire",
+      "kind": "table",
+      "surfaces": {
+        "rtui": "full",
+        "universal": "approximated",
+        "webview": "approximated"
+      },
+      "wire": "text"
+    },
+    {
+      "carried": [
+        "text (control-stripped, 500-char cap)",
+        "bold",
+        "dim"
+      ],
+      "dropped": [
+        "fg",
+        "bg",
+        "italic",
+        "underline",
+        "opacity",
+        "hover"
+      ],
+      "fallback": "node without text emits no row",
+      "kind": "text",
+      "surfaces": {
+        "rtui": "full",
+        "universal": "approximated",
+        "webview": "approximated"
+      },
+      "wire": "text"
+    },
+    {
+      "carried": [
+        "input_id->id",
+        "text->value (4096-char cap, newlines kept)",
+        "placeholder",
+        "multiline=true",
+        "input_rows->rows clamped 1..20"
+      ],
+      "dropped": [
+        "cursor",
+        "focused",
+        "soft_wrap",
+        "fg",
+        "bg"
+      ],
+      "fallback": "missing/invalid input_id -> unsupported row",
+      "kind": "textarea",
+      "surfaces": {
+        "rtui": "full",
+        "universal": "approximated",
+        "webview": "approximated"
+      },
+      "wire": "input|unsupported"
+    },
+    {
+      "carried": [
+        "children",
+        "title->label (group) or bold text (flatten)"
+      ],
+      "dropped": [
+        "gap",
+        "weight",
+        "fg",
+        "bg",
+        "opacity",
+        "hover",
+        "rounded_corners"
+      ],
+      "fallback": "plain/root/deep v_flex flattens; titled nested v_flex groups as column",
+      "kind": "v_flex",
+      "surfaces": {
+        "rtui": "full",
+        "universal": "approximated",
+        "webview": "approximated"
+      },
+      "wire": "group|flatten"
+    }
+  ],
+  "note": "Declarative UI vocabulary contract: UiNode kinds a mod can produce, the panel wire rows headless flattens them to, caps, id rules, verbs/events, and fallback rules. Vocabulary only; no rendering change. Classes: full = all carried fields honoured on that surface; approximated = usable with the listed dropped fields/fallback; unsupported = honest unsupported row, caps a universal verdict at Partial; untested = not yet verified. Checked by scripts/mod-compat.py check against builder/loader/headless source (static scan, no candidate execution).",
+  "refs": "#692 slice 2",
+  "unverified": [
+    "VS Code desktop GUI rendering of this vocabulary",
+    "canvas/pty_pane on the panel wire (unsupported by design in v1)",
+    "upstream herdr-app rendering of this vocabulary (app surface not claimed here)",
+    "panel.html escape hatch (design only, not implemented)"
+  ],
+  "verbs": [
+    {
+      "action": "open",
+      "fields": [
+        "mod",
+        "dir?"
+      ],
+      "note": "spawn TUI pane; action may be omitted",
+      "type": "mod"
+    },
+    {
+      "action": "panel",
+      "fields": [
+        "mod",
+        "dir?"
+      ],
+      "note": "return declarative panel tree from backend instance",
+      "type": "mod"
+    },
+    {
+      "action": "panel-action",
+      "fields": [
+        "mod",
+        "dir?",
+        "button"
+      ],
+      "note": "dispatch button id; unknown id errors",
+      "type": "mod"
+    },
+    {
+      "action": "panel-input",
+      "fields": [
+        "mod",
+        "dir?",
+        "input",
+        "value"
+      ],
+      "note": "set+submit input id; multiline-ness comes from the tree, not the wire",
+      "type": "mod"
+    }
+  ],
+  "vocab_version": 1,
+  "wire_rows": [
+    {
+      "fallback": "invalid id degrades to text row",
+      "fields": [
+        "kind",
+        "id",
+        "label",
+        "active",
+        "disabled"
+      ],
+      "kind": "button",
+      "producer": "button arm with dispatchable id"
+    },
+    {
+      "fallback": "text summary when frontend cannot paint nodes/edges",
+      "fields": [
+        "kind",
+        "text",
+        "nodes",
+        "edges"
+      ],
+      "kind": "flowchart",
+      "producer": "flowchart arm in panel_rows"
+    },
+    {
+      "fallback": "deeper than group depth flattens instead",
+      "fields": [
+        "kind",
+        "label",
+        "layout (row|column)",
+        "rows"
+      ],
+      "kind": "group",
+      "producer": "headless panel_rows container arm"
+    },
+    {
+      "fallback": "any asset problem degrades to unsupported row",
+      "fields": [
+        "kind",
+        "alt",
+        "src (data URI only)"
+      ],
+      "kind": "image",
+      "producer": "panel_image_row"
+    },
+    {
+      "fallback": "invalid id degrades to unsupported row",
+      "fields": [
+        "kind",
+        "id",
+        "value",
+        "placeholder",
+        "multiline",
+        "rows"
+      ],
+      "kind": "input",
+      "producer": "input/textarea arm with dispatchable id"
+    },
+    {
+      "fallback": "control-stripped, 500-char cap",
+      "fields": [
+        "kind",
+        "text",
+        "bold?",
+        "dim?"
+      ],
+      "kind": "text",
+      "producer": "text/paragraph/list/table/title/button-without-id arms"
+    },
+    {
+      "fallback": "honest placeholder; caps universal verdict at Partial",
+      "fields": [
+        "kind",
+        "node",
+        "text",
+        "note"
+      ],
+      "kind": "unsupported",
+      "producer": "other-kind arm + image/input refusals"
+    }
+  ]
+}
