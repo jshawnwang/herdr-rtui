@@ -1046,8 +1046,7 @@ function startClient() {
         const entry = panelViews.get(event.mod);
         if (entry) {
           if (event.closed) entry.panel.dispose();
-          else entry.panel.webview.html =
-            buildPanelHtml(event.panel, panelNonce());
+          else renderPanel(entry, event.panel);
         }
       }
       // focus/space/handover events already updated the client's
@@ -1096,6 +1095,21 @@ function panelNonce() {
 }
 
 /**
+ * Render one panel tree into its webview, skipping an
+ * identical tree (refs #686 slice 0: ticker/data push
+ * can arrive several times a second; re-setting html
+ * would drop input focus/value for no visual change).
+ * Returns true when it actually re-rendered.
+ */
+function renderPanel(entry, panel) {
+  const key = JSON.stringify(panel);
+  if (entry.lastPanelJson === key) return false;
+  entry.lastPanelJson = key;
+  entry.panel.webview.html = buildPanelHtml(panel, panelNonce());
+  return true;
+}
+
+/**
  * Open/reveal the webview for one mod panel and render
  * the backend tree. Button clicks go back over the
  * protocol; panel.changed events re-render. One webview
@@ -1126,7 +1140,7 @@ async function showPanel(client, mod) {
           webviewPanel.dispose();
           return;
         }
-        webviewPanel.webview.html = buildPanelHtml(r.panel, panelNonce());
+        renderPanel(entry, r.panel);
         if (r.ignored_effects && r.ignored_effects.length) {
           vscode.window.showInformationMessage(
             'herdr-rtui: panel effect not executed headless: '
@@ -1138,7 +1152,7 @@ async function showPanel(client, mod) {
       }
     });
   }
-  entry.panel.webview.html = buildPanelHtml(reply.panel, panelNonce());
+  renderPanel(entry, reply.panel);
   entry.panel.reveal();
 }
 
@@ -1398,6 +1412,7 @@ module.exports = {
   modDescription,
   escapeHtml,
   buildPanelHtml,
+  renderPanel,
   blockedCount,
   sortPanesForPick,
   buildSelectionPayload,
