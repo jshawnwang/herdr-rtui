@@ -154,10 +154,17 @@ Headless protocol (guide: Headless protocol)
   instance shared by frontends, `panel.changed`
   broadcast; panel mods fed live `HerdrData` + 250 ms
   background ticker, push only on change (refs #686
-  slice 0); project mods in catalog trust-gated
+  slice 0); async `herdr.hc`/`exec`/`llmComplete`/
+  `worktree`/`bundle` run on the TUI bounded
+  dispatcher + executors (typed hc allowlist,
+  argv-only exec, llm `api_key_env` names only,
+  per-mod in-flight cap 4, no-live-hc named reject,
+  deliver + `panel.changed` push; refs #686 async);
+  project mods in catalog trust-gated
   (source project, trust/dir fields, commands trusted
   only, verb revalidates hash+trust, trust via TUI,
-  refs #686); images capped data URIs, canvas/pty honest
+  refs #686);
+  images capped data URIs, canvas/pty honest
   `unsupported`; example `mods/example-panel`)
   commands + `snapshot.invalidated`/`notify`/
   `handover.changed` events; unknown verb errors, never
