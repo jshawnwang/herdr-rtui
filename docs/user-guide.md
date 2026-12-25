@@ -80,7 +80,7 @@ in sync when a feature ships or changes (refs #595).
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (settings table below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) — [Configuration](#configuration) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` — [Mods](#mods), [herdr-app compat](#herdr-app-compat) |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour (#525/#526/#457/#592); no equivalent in in-repo upstream docs (GUI UNVERIFIED) — [Using the TUI](#using-the-tui), [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, stack persisted per tab + restart lands last active tab (#497/#553/#556/#630/#639/#640/#641/#642/#645) — [Using the TUI](#using-the-tui), [Layouts](#layouts) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, stack persisted per tab + restart lands last active tab, tab-bar `+N` overflow + ≡ menu tab rows (#497/#553/#556/#630/#639/#640/#641/#642/#645/#646) — [Using the TUI](#using-the-tui), [Layouts](#layouts) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) — [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) — [Mods](#mods) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472) |
@@ -429,8 +429,21 @@ status/help bar (bottom). The tab bar shows real switchable
 tabs (`╭ 1 main ╮` active, dim inactive; a tab showing a
 split reads `main·Np` — e.g. `main·4p` for four panes;
 there is no pane-count limit, and nothing is silently
-hidden):
-click a tab, or
+hidden): many tabs window around the active tab with a `+N`
+overflow marker (refs #646) — clicking `+N` opens the `≡`
+menu, which lists every tab as a switch row (full name,
+active marked, dead tabs named unavailable), so tabs past 9
+stay reachable and the menu windows to the selection on
+short terminals; every visible tab hovers its full name
+with an honest route hint (`Alt+1..9` only, past 9 points
+at the menu), the close `×` only sits in a cell the label
+reserved for it (folded `10b·4p`, main identity and capped
+labels get none — close via menu/`prefix+x` after
+switching), the merged-row abnormal suffix
+(share/read/scrollback) reserves its cells instead of
+stamping over a label, and the `⚑` beside the active tab
+works with click chrome off, narrow, or Shift+clicked.
+Click a tab, or
 `prefix+c` new pane in stack (stack off: new tab; menu `+`/`≡` and mod `tab.new` always a real tab), `prefix+n` name focused thing (space/pane, refs #497), `prefix+N` name picker (space/pane/tab), `prefix+B` bookmark space dir (empty bookmark click/Enter spawns there, remove never kills), `prefix+,` rename current space,
 cycle, `prefix+1`..`9` select, `prefix+x` removes the split
 pane from the layout (the terminal keeps running in hc) else
