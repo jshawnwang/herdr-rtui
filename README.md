@@ -212,8 +212,9 @@ in sync when a feature ships or changes (refs #595).
 ## Headless protocol (refs #617/#620/#626)
 
 `herdr-rtui --headless` serves other frontends (the VS Code-family
-extension in `vscode/` in this repo is the first, internal `.vsix`
-only; the TUI itself is not a protocol client) over an owner-only
+extension in `vscode/` in this repo is the first; its `.vsix`
+ships with the rtui release/dev assets at the matching version
+(no marketplace); the TUI itself is not a protocol client) over an owner-only
 (`0600`) Unix socket,
 JSON-lines, same-machine only. Default socket:
 `$XDG_RUNTIME_DIR/herdr-rtui/<session>.sock`, else
@@ -415,6 +416,7 @@ and `mods/`; verify with `SHA256SUMS.txt`):
 | macOS Intel | `herdr-rtui-<tag>-x86_64-apple-darwin.tar.gz` |
 | Windows x86_64 | `herdr-rtui-<tag>-x86_64-pc-windows-msvc.zip` or `herdr-rtui-<tag>-x86_64-pc-windows-msvc.tar.gz` (same contents — pick either) |
 | Android arm64 (Termux) | `herdr-rtui-<tag>-aarch64-linux-android.tar.gz` |
+| VS Code extension | `herdr-rtui-<version>.vsix` (version matches the release; `code --install-extension`) |
 
 Dev build (Linux x86_64 musl only, rebuilt on every merge to
 `main`, rolling `dev` prerelease — not the stable release, no
@@ -422,6 +424,7 @@ GitHub login needed):
 
 ```sh
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.14.vsix
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
