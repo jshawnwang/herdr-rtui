@@ -279,7 +279,7 @@ function buildPanelHtml(panel, nonce) {
     + 'document.querySelectorAll("button[data-submit]").forEach((b)=>{'
     + 'b.addEventListener("click",()=>{'
     + 'const f=document.querySelector('
-    + '"[data-input=\""+b.dataset.submit+"\"]");'
+    + '"[data-input=\\""+b.dataset.submit+"\\"]");'
     + 'vscode.postMessage({type:"panel-input",'
     + 'id:b.dataset.submit,value:f?f.value:""});});});'
     + 'document.querySelectorAll("input[data-input]").forEach((f)=>{'

@@ -8,7 +8,7 @@
 //! Stock upstream: works — rtui chrome only.
 
 use crate::{config, hc, App};
-use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SplitDir, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, main_identity_parts, main_identity_label, outer_borders, pane_geometry, pane_geometry_strips, pin_label, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, split_refusal, stack_active, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_focused_full, tab_identity, tab_number, tab_regions_snap, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
+use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SplitDir, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, main_identity_parts, main_identity_label, main_unavailable, outer_borders, pane_geometry, pane_geometry_strips, pin_label, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, split_refusal, stack_active, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_focused_full, tab_identity, tab_number, tab_regions_snap, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
 use std::time::Duration;
 
 /// M1 mouse-clickable chrome target (refs #301). One kind
@@ -1260,9 +1260,10 @@ pub(crate) fn chrome_targets(
                 || !tab_focused_full(app, *i, Some(snap))
             {
                 // Hover names the full tab: pin identity,
-                // or a folded flagged layout's typed name
-                // + pane count (refs #631). Click switches.
-                let hover_label = if app.tabs[*i].flagged && *i != app.active_tab {
+                // or a flagged layout's typed name + pane
+                // count (refs #631; active too, restart
+                // can land on it, refs #645). Click switches.
+                let hover_label = if app.tabs[*i].flagged {
                     let count = app.tabs[*i]
                         .split
                         .as_ref()
@@ -1272,6 +1273,10 @@ pub(crate) fn chrome_targets(
                     } else {
                         app.tabs[*i].name.clone()
                     })
+                } else if main_unavailable(app, *i, Some(snap)) {
+                    // Dead main hover (refs #645): the
+                    // label says unavailable, hover too.
+                    Some("main\u{b7}unavailable".to_string())
                 } else if let Some((_, t_id, host, pane)) =
                     main_identity_parts(app, *i, Some(snap))
                 {
