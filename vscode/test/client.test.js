@@ -13,7 +13,7 @@ const path = require('path');
 const {
   HeadlessClient, defaultSocketPath, statusIconName, buildTree, blockedCount,
   sortPanesForPick, buildSelectionPayload, buildModRows, modDescription,
-  escapeHtml, buildPanelHtml,
+  escapeHtml, buildPanelHtml, renderPanel,
 } = require('../extension.js');
 
 function snapshotFixture(panes) {
@@ -686,4 +686,20 @@ test('buildPanelHtml generated webview script parses (refs #673)', () => {
   // button/input handler in the real webview (shipped 0.4.0 bug:
   // \" inside a single-quoted string emitted a bare quote).
   assert.doesNotThrow(() => new Function(m[1]));
+});
+
+test('renderPanel skips identical ticker trees (refs #686)', () => {
+  let sets = 0;
+  const entry = { panel: { webview: {} } };
+  Object.defineProperty(entry.panel.webview, 'html', {
+    set() { sets += 1; },
+  });
+  const tree = { mod: 'clock', title: 'Clock', badge: null,
+    rows: [{ kind: 'text', text: '12:00:00' }], truncated: false };
+  assert.equal(renderPanel(entry, tree), true);
+  assert.equal(renderPanel(entry, JSON.parse(JSON.stringify(tree))), false);
+  assert.equal(sets, 1);
+  tree.rows[0].text = '12:00:01';
+  assert.equal(renderPanel(entry, tree), true);
+  assert.equal(sets, 2);
 });
