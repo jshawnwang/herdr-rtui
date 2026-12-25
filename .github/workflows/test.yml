@@ -32,25 +32,25 @@ jobs:
         with:
           persist-credentials: false
 
-    # Changelog fragments gate: fragment format + EN/繁中 parity
-      # + generated docs What's new freshness; on PRs also the diff
-      # (fragment required, no direct CHANGELOG.md edit). Parallel
-      # PRs add disjoint changelog.d/<issue>.md files, so merges
-      # stop conflicting on the Unreleased top.
+      # Changelog fragments gate: fragment format + EN/繁中 parity
+        # + generated docs What's new freshness; on PRs also the diff
+        # (fragment required, no direct CHANGELOG.md edit). Parallel
+        # PRs add disjoint changelog.d/<issue>.md files, so merges
+        # stop conflicting on the Unreleased top.
       - name: Changelog fragments check
         run: |
           python3 scripts/test-changelog.py
-           if [ "${{ github.event_name }}" = "pull_request" ]; then
-             git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
-             python3 scripts/changelog.py check --base FETCH_HEA
-           else
-             python3 scripts/changelog.py check
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
+            python3 scripts/changelog.py check --base FETCH_HEA
+          else
+            python3 scripts/changelog.py check
             fi
 
       - name: Install stable Rust
-          uses: dtolnay/rust-toolchain@stable
-          with:
-            targets: x86_64-unknown-linux-musl
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
 
       - name: Install musl tools
         run: |
