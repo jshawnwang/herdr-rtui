@@ -239,7 +239,7 @@ TEMPLATE = """<!DOCTYPE html>
 </style>
 </head>
 <body>
-<header class="topbar"><a class="brand" href="{home}"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</a><span class="spacer"></span><a class="nav" href="{arch}">{arch_label}</a><a class="nav" href="{other}">{other_label}</a><button id="theme-btn" type="button">☀ light</button></header>
+<header class="topbar"><a class="brand" href="{home}"><img src="assets/logo-icon.png" alt="herdr-rtui logo" width="22" height="22">herdr-rtui</a><span class="spacer"></span><a class="nav" href="{arch}">{arch_label}</a><a class="nav" href="rustdoc/">rustdoc</a><a class="nav" href="{other}">{other_label}</a><button id="theme-btn" type="button">☀ light</button></header>
 <main>
 {body}
 </main>

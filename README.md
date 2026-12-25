@@ -153,7 +153,7 @@ shows until the tooltip takes over, never both), quit is menu-only, `"click_bar"
 `--click-bar` trims/removes them, compact is automatic under
 80 columns; report issue lives in the `≡` menu plus
 `--report-issue` diagnostics + prefilled issue URL, no mod
-to load), and 38 bundled mods (37 runnable + the converter fixture; start
+to load), and 39 bundled mods (38 runnable + the converter fixture; start
 from the tiny `example-button` / `example-toggle` /
 `example-progress` / `example-input`), each snapshotted in CI, previewed in the
 gallery, and labelled there and in `mods/README.md` for
@@ -200,13 +200,98 @@ in sync when a feature ships or changes (refs #595).
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub: scalar keys editable live + saved, Keys effective table read-only (#636) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, main anchor unremovable/unrenamable (#497/#553/#556/#630/#639/#640) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, stack persisted per tab + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows (#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) |
-| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 38 bundled mods (37 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree with live data + background ticker (#617/#620/#626/#673/#686) |
+| Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) |
+
+## Headless protocol (refs #617/#620/#626)
+
+`herdr-rtui --headless` serves other frontends (the VS Code-family
+extension in `vscode/` in this repo is the first; its `.vsix`
+ships with the rtui release/dev assets at the matching version
+(no marketplace); the TUI itself is not a protocol client) over an owner-only
+(`0600`) Unix socket,
+JSON-lines, same-machine only. Default socket:
+`$XDG_RUNTIME_DIR/herdr-rtui/<session>.sock`, else
+`${XDG_STATE_HOME:-~/.local/state}/herdr-rtui/<session>.sock`
+(`--headless-socket <path>` overrides; `--session`/`--socket`
+still choose the hc session/socket). It never auto-launches hc
+and never serves demo data: with no hc answering it reports
+`live:false` with empty machines/spaces/panes and picks hc up
+when it appears. A live socket is never stolen; a stale one is
+replaced. Ctrl-C/SIGTERM removes the socket file.
+
+```jsonc
+-> {"id":1,"type":"hello","version":1,"frontend":"vscode","capabilities":["snapshot","events"]}
+<- {"id":1,"type":"hello","version":1,"capabilities":["snapshot","events","notify","focus","ask","send","handover","space","open-terminal","mods"],"read_only":false,"frontend":"vscode"}
+-> {"id":2,"type":"snapshot"}
+<- {"id":2,"type":"snapshot","version":1,"live":true,"source":"hc connected (...)",
+    "machines":[{"id":"local","label":"local","status":"local","pane_status":null,"panes":1,"agents":0}],
+    "spaces":[{"id":"local/dir:/home/u/proj","label":"~/proj","machine":"local","dir":"/home/u/proj","status":null,"panes":1}],
+    "panes":[{"address":"t1","label":"shell","cwd":"/home/u/proj","status":null,
+              "machine":"local","space":"local/dir:/home/u/proj","agent":null}],
+    "handover":null,"frontend":{"name":"vscode","focus":null,"space":null}}
+<- {"type":"event","event":"snapshot.invalidated"}   // re-request snapshot
+<- {"type":"event","event":"notify","pane":"t2","status":"blocked","label":"claude"}
+-> {"id":3,"type":"focus","pane":"t1"}
+<- {"id":3,"type":"ok","verb":"focus","pane":"t1"}
+```
+
+Spaces are derived exactly like the TUI (machine + repo / exact
+dir / legacy name). `agent` is `null` unless detection knows the
+agent kind or hc reported a live reach lease into the pane
+(`reach`: `reading`/`co-working`, `reach_actor`: reaching pane);
+unknown stays `null`, never guessed. Commands (refs #626):
+`focus` and `space` switch are per-frontend (each connection
+has its own focus/space, echoed as `frontend` in its snapshot
+reply); `ask` delivers `[ask · <frontend> · <space> · human]
+<text>` to a pane or the space's master agent (no known agent
+is an honest error); `send` delivers `text`/`file`/`selection`
+payloads (file is a path reference, contents are never read
+server-side); `handover` request/release is one writer across
+frontends — sending to a pane handed over to someone else
+errors naming the owner, ask is never blocked, disconnect
+releases; `open-terminal` spawns a real terminal through hc.
+Universal mods (refs #673): snapshot `mods[]` lists every
+bundled/installed mod with `label`/`icon`/`ascii`, `badge`
+(`"!"` only for broken/missing, else `null`, until a backend
+panel instance runs it — then its live `setBadge` shows),
+`state` (source, `pinned`, `pinned-active`, `dir-triggered`,
+`panel`), and `commands` (`["open","panel"]` when openable);
+`{"type":"mod","action":"open","mod":"<name>"}` opens it in a
+new hc pane running rtui `--mod`. Declarative panel (slices
+B1+B2): `{"action":"panel"}` returns the mod's own render tree —
+the same tree the TUI dock paints as cells — as text/button/
+input/image/group rows from one backend instance shared by
+every frontend; `{"action":"panel-action","button":"<button>"}`
+clicks it and `{"action":"panel-input","input":"<id>",
+"value":"…"}` submits a field (`panel.changed` broadcasts).
+Panel mods are fed live hc data (terminals/agents/files —
+the same `HerdrData` the TUI dock gets; no global selection
+headless, workdir follows the first pane, labelled) and
+ticked in the background (250 ms while a panel runs, zero
+idle cost with none), pushing `panel.changed` only on
+actual tree/badge change — clocks and data boards stay
+live without clicks (refs #686 slice 0).
+Images travel as capped data URIs (svg sanitized, raster
+magic-sniffed; oversize/unknown stays honest `unsupported`,
+canvas/pty likewise). Unknown mod/command/button/input errors. The VS Code extension renders a
+Mods view + panel webview; no mod logic lives in the client.
+Try `mods/example-panel`.
+Replies are `{"type":"ok","verb":...}` or a named
+`{"type":"error",...}`; unknown fields are ignored, unknown
+verbs error, malformed JSON errors without closing the
+connection. Full reference: user guide, Headless protocol.
+Windows
+named pipe and any remote exposure are later and UNVERIFIED;
+the socket is not a network service. Try it against a running
+hc: `herdr-rtui --headless` in one terminal, then
+`python3 scripts/headless-test-client.py` in another.
 
 ## Sharing a pane (refs #472)
 
@@ -343,6 +428,7 @@ and `mods/`; verify with `SHA256SUMS.txt`):
 | macOS Intel | `herdr-rtui-<tag>-x86_64-apple-darwin.tar.gz` |
 | Windows x86_64 | `herdr-rtui-<tag>-x86_64-pc-windows-msvc.zip` or `herdr-rtui-<tag>-x86_64-pc-windows-msvc.tar.gz` (same contents — pick either) |
 | Android arm64 (Termux) | `herdr-rtui-<tag>-aarch64-linux-android.tar.gz` |
+| VS Code extension | `herdr-rtui-<version>.vsix` (version matches the release; `code --install-extension`) |
 
 Dev build (Linux x86_64 musl only, rebuilt on every merge to
 `main`, rolling `dev` prerelease — not the stable release, no
@@ -350,6 +436,7 @@ GitHub login needed):
 
 ```sh
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.14.vsix
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
@@ -601,6 +688,12 @@ async (any context, max 16 pending) and failures surface as
 status/toast — never fake success. Unsupported/unknown
 commands toast honestly. `herdr.commands()` lists the
 supported subset; `run("refresh")` is an rtui extension.
+Addressed `tab.close`/`pane.close`/`tab.select`/`terminal.pin`
+resolve the target pane's owning tab or refuse honestly —
+never the active tab by accident; close is view-only (the
+terminal keeps running, `terminal.kill` kills), pinning does
+not switch tabs, and `space.select` by id leaves a pin tab
+like the index route (refs #641).
 Visual approximations: `.rounded*()` draws ╭╮╰╯ border corners
 (per-corner variants; borderless cards unchanged, no invented
 border; flush-shared corners stay frame junctions), `.opacity(x)` blends fg toward bg/backdrop with a dim
@@ -875,7 +968,13 @@ shows no title row, large spaces cap titles at half height
 with `+N more`, and `prefix+c` spawns in the space's
 directory joining expanded; explicit split beside/below while
 stacked is refused (view-only — `~` exits, then split in the
-tab). Double-click a space name still
+tab). Any tab press (the active tab included),
+`Alt+1..9` / `prefix+1..9`, `Alt+←`/`Alt+→`, menu/mod
+new/close tab, and pin/flag toggle leave the stack the
+same way (refs #644) — a failed cycle or out-of-range
+press keeps it, and exit restores the return tab + pane
+even when the space click started on a pin tab.
+Double-click a space name still
 renames; an empty bookmark click still spawns there.
 `m` switches machine (`j`/`k` its panes, `Enter` TYPE;
 `Alt+Shift+1..9` direct), `f` focuses it by folding the others. The mouse wheel over the
@@ -952,9 +1051,17 @@ click/Enter spawns a pane there; removing never kills a
 pane; a deleted dir or offline machine shows an honest
 unavailable row and remove still works. Tabs/layouts
 persist across restart (settings `layout_tabs`: name,
-focus, stack, split tree; main stays anchored and
-follows the sidebar); a gone pane is an honest
-unavailable slot, remove-only, never replaced. Close
+focus, stack, split tree, last-active marker; main stays
+anchored and follows the sidebar); restart lands the last
+active tab, each tab keeps its saved stacked/split view
+(`stack_default` is only for new tabs and main), duplicate
+pins/flagged layouts dedupe first-wins and a second ordinary
+`main`, a pin+flagged hybrid, or an empty-address pin is
+rejected with a status/`--check` notice, and pins only in
+`pinned_tabs` merge in instead of being ignored (refs #645);
+a gone pane — including a dead single-pane tab's pane — is
+an honest unavailable slot, remove-only, never replaced,
+and dead main reads `main·unavailable`, never a wrong pane. Close
 semantics: closing a tab kills its unshared panes,
 shared panes survive; mouse tab close warns first when
 multi-pane or busy (dies/survives listed, Cancel
@@ -974,6 +1081,14 @@ slot leaves every layout, live terminal killed everywhere
 (by machine/dir) or a new pane to the layout — already
 present focuses it, once per layout; `prefix+Shift+M`
 moves the focused pane to another/new tab, move only.
+Closing an inactive tab (its `×`, or the close warning)
+keeps your place: active tab, selection, and focus do not
+move. Move/drag targets exclude pin tabs (a pin keeps one
+pane; dropping on a pin refuses honestly), moving a pinned
+pane out leaves the pin enterable, move-to-new-tab lands on
+the new tab even if a flagged tab shares the pane, and
+moving the last pane out leaves no empty tab (main/pin
+stay) (refs #643).
 Drag a sidebar pane into the layout: edge splits,
 centre swaps, drop on a tab moves there; ghost preview
 shows the zone, Esc/outside cancels.
@@ -1225,6 +1340,21 @@ immediately left of the fixed top-right icons, focused or
 not, growing leftward so the icons never move (refs #627). Numbers are the displayed
 pin/other-tab order (`prefix+digit` / `Alt+1..9` switch,
 pins are 1, 2, …; tab cycle is `Alt+←`/`→`, pin == tab).
+Many tabs window around the active tab with a `+N` overflow
+marker (refs #646) — never silently dropped: clicking `+N`
+opens the `≡` menu, which lists **every** tab as a switch
+row (full name, active marked, dead tabs named unavailable),
+so tabs past 9 stay reachable; the menu windows to the
+selection on short terminals. Every visible tab hovers its
+full name (folded/ellipsized/active flagged/inactive plain/
+dead alike) with an honest route hint (`Alt+1..9` only —
+past 9 points at the menu), the close `×` only sits in a
+cell the label reserved for it (folded `10b·4p`, main
+identity and capped labels get none; close those via the
+menu/`prefix+x` after switching), the merged-row abnormal
+suffix (share/read/scrollback) reserves its cells instead
+of stamping over a label, and the `⚑` cell works with click
+chrome off, narrow, or Shift+clicked.
 Every tab fills in its host's group colour. Focused
 (active tab + selected pane + Pane focus) a tab reads
 full `host·pane×`; otherwise a pin folds to
@@ -1258,8 +1388,12 @@ main follows selection unchanged. Saving/loading a flagged or
 ordinary layout tab likewise keeps its selection in-tree
 (remembered focus, else first live leaf; a stranded persisted
 selection is repaired on load), main exempt.
-Selecting another pane moves the highlight to that pane's
-tab, even from an unavailable pin. `Alt+Shift+1..9`
+Selecting another pane while on a pin tab lands on that
+pane's owning layout/flagged tab — layout shown, pane
+selected — or on main when no layout owns it, even from an
+unavailable pin (refs #642); it never lands on the first
+non-pin tab, and no other tab's saved selection is
+rewritten by the landing. `Alt+Shift+1..9`
 switches machine (sidebar order; some terminals/WMs eat
 it — sidebar `m` is the fallback), then `j`/`k`/↑/↓ cycle
 that machine's panes in COMMAND and `Enter` enters TYPE.
@@ -1364,7 +1498,7 @@ close the split pane, else the tab — never the mod dock
 (`prefix+m` → None closes that; the terminal keeps running) — live mode spawns a
 shell via `hc run --bg`, selects and focuses it, splits keep
 the previous terminal visible (click either pane to select;
-split tree with no pane limit (herdr-app layout model: same-axis splits reuse the parent, other-axis splits nest) — tab label shows `·Np` (e.g. `main·4p`), `prefix+hjkl` focus any pane in COMMAND, click inside enters TYPE, `Ctrl+B x` closes the focused pane and collapses its parent, nothing is ever silently evicted (a split that cannot render at 8x4 cells per pane is refused before spawning); selecting a terminal outside the tree shows it alone so typing target is always visible, and splitting it follows the visible pane to its own tab (its layout tab if it has one, else a new tab named for the pane) with the previous tab's tree preserved exactly (refs #630), status pill names mode + thing in every state (`TYPE · <thing>` / `COMMAND · <thing>`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place; stack is on by default in every tab (`"stack_default": false` opts out; one pane shows no title row, `prefix+c` adds a pane after the expanded one, expanded+focused, and toggling off puts it split below its origin); `prefix+Shift+s` toggles stack over the same tree per tab (session-only, restart returns to the default) — collapsed title rows (`▸` + status icon/color/word + name) on top in tree order, selected pane expanded full-width below with no header row (its icons merge into the tab row, refs #487), click a title or `prefix+j/k` to cycle (wrap), `prefix+h/l` stays region focus, pill reads `TYPE · <target>` or `COMMAND · <target>`, title list caps at half height with an honest `+N more` row, split/close while stacked join/expand in place, down to one pane stack stays on (no title row), toggle off restores the exact split and weights, `stack_toggle` in keys.json remaps/disables it, `prefix+s` stays legacy settings; also in the `≡` menu and as the merged-row `▤` icon); demo
+split tree with no pane limit (herdr-app layout model: same-axis splits reuse the parent, other-axis splits nest) — tab label shows `·Np` (e.g. `main·4p`), `prefix+hjkl` focus any pane in COMMAND, click inside enters TYPE, `Ctrl+B x` closes the focused pane and collapses its parent, nothing is ever silently evicted (a split that cannot render at 8x4 cells per pane is refused before spawning); selecting a terminal outside the tree shows it alone so typing target is always visible, and splitting it follows the visible pane to its own tab (its layout tab if it has one, else a new tab named for the pane) with the previous tab's tree preserved exactly (refs #630), status pill names mode + thing in every state (`TYPE · <thing>` / `COMMAND · <thing>`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place; stack is on by default in every tab (`"stack_default": false` opts out; one pane shows no title row, `prefix+c` adds a pane after the expanded one, expanded+focused, and toggling off puts it split below its origin); `prefix+Shift+s` toggles stack over the same tree per tab (persisted per tab, refs #645; `stack_default` only seeds new tabs and main) — collapsed title rows (`▸` + status icon/color/word + name) on top in tree order, selected pane expanded full-width below with no header row (its icons merge into the tab row, refs #487), click a title or `prefix+j/k` to cycle (wrap), `prefix+h/l` stays region focus, pill reads `TYPE · <target>` or `COMMAND · <target>`, title list caps at half height with an honest `+N more` row, split/close while stacked join/expand in place, down to one pane stack stays on (no title row), toggle off restores the exact split and weights, `stack_toggle` in keys.json remaps/disables it, `prefix+s` stays legacy settings; also in the `≡` menu and as the merged-row `▤` icon); demo
 mode adds a labelled demo pane. The new-pane keys and
 `prefix+?` are also built in, so they work with the default
 mod — precedence is user keys.json > core prefix table >

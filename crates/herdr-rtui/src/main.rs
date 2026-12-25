@@ -1,5 +1,59 @@
-//! herdr-rtui: a Ratatui client for herdr-core, for machines where
-//! herdr-app (GPUI/wgpu) is too slow on headless / no-GPU machines.
+//! herdr-rtui — GUI is nice. But we're CLI people.
+//! Terminal-first, mod-powered: a character-cell frontend
+//! of herdr-core for headless / no-GPU / SSH machines.
+//!
+//! Match upstream at the boundary — config, mod API,
+//! herdr-core — and diverge in the model: what space and
+//! tab mean. This crate root is the rustdoc book front
+//! page (refs #672): internal architecture, not a public
+//! API, no semver promise. Each module header names its
+//! Principle, Class, Boundary and stock-upstream
+//! behaviour; `scripts/check-module-principles.py` gates
+//! that vocabulary so code and doc cannot drift silently.
+//!
+//! # Principles and their modules
+//!
+//! - **Layout** — pane is the real thing, space is
+//!   derived, tab is a view: [`crate::space`],
+//!   [`crate::layout`], [`crate::git_space`].
+//! - **Input** — mode is a kind of focus, plain typing
+//!   is never stolen: [`crate::input`], [`crate::app`],
+//!   [`crate::command`], [`crate::agent`].
+//! - **Agent communication** — same pane, same work,
+//!   presence visible, point and claim:
+//!   [`crate::sharing`], [`crate::command`],
+//!   [`crate::chrome`], [`crate::status`].
+//! - **UI** — space is expensive, every cell earns its
+//!   place, state at a glance: [mod@crate::draw],
+//!   [`crate::chrome`], [`crate::header`],
+//!   [`crate::sidebar`], [`crate::status`],
+//!   [`crate::picker`].
+//! - **Fish shell style / Don't limit the user** —
+//!   friendly default, ghost preview, forgiving, any
+//!   split, configurable: [`crate::config`],
+//!   [`crate::layout`], [`crate::picker`],
+//!   [`crate::command`].
+//! - **Mods fit the layout** — dock or overlay,
+//!   list-first, text-first evidence:
+//!   [`crate::overlay`], [`crate::picker`],
+//!   [`crate::host`], [`crate::graphics`],
+//!   [`crate::mod_graphics`], [`crate::xwindow`].
+//! - **Honesty** — shipped/picked/UNVERIFIED labelled,
+//!   real over demo, degrade honestly:
+//!   [`crate::hc`], [`crate::config`],
+//!   [`crate::attach`], [`crate::cli`],
+//!   [`crate::pane_io`], [`crate::headless`].
+//! - **Glue** — orchestration only, no domain logic:
+//!   [mod@crate::run_tui].
+//!
+//! Principle: none — composition root and book front page.
+//! Class: glue.
+//! Boundary: module declarations, re-exports and `main()`
+//! dispatch only; behaviour lives in the owning module.
+//! Stock upstream: works — no upstream shape of its own.
+//!
+//! # Behaviour notes
+//!
 //!
 //! Keys (#163, modal slice 1 refs #525): Focus
 //! (Pane/Sidebar/Mod/Overlay) + InputMode (TYPE/COMMAND,
@@ -61,6 +115,9 @@ mod graphics;
 // Mod svg()/image() rasterize + upload (refs #465).
 mod mod_graphics;
 mod hc;
+// Headless protocol v1: snapshot/events + commands
+// (refs #617, #626).
+mod headless;
 mod header;
 mod host;
 mod layout;
@@ -69,13 +126,13 @@ pub(crate) use layout::{
     FocusDir, SplitDir, PaneTree, TabState, pin_label, pin_folded_label, is_main_anchor, is_main_tab, flag_glyph, tab_number, tab_index_for_number, pin_of, stack_indices, stack_active, stack_layout, toggle_stack, FloatPane, float_rect, toggle_float, stack_pane_route, run_spawn_opens_new_tab, cycle_stack, pane_neighbor, split_click_index, ModDock, MIN_TERMINAL_WIDTH, MIN_TERMINAL_HEIGHT, NARROW_FALLBACK_HEIGHT, dock_size_cells, clamp_dock_size, step_dock_size, LayoutState, clamp_sidebar_width, step_sidebar_width, dock_label, ResizeKind, ResizeDrag, start_resize_drag, Geometry, pane_geometry, pane_geometry_strips, zoomed_geometry, zoomed_geometry_strips, resize_hit,
 };
 pub(crate) use header::{
-    tab_identity, main_identity_parts, main_identity_label, tab_focused_full, tab_labels, tab_labels_snap, brand_text, brand_width, tab_regions, tab_regions_snap, tab_at, tab_at_snap, merged_top_row, MERGED_CLUSTER_W, merged_cluster_x, sidebar_title_rows, tab_bar_right, tab_bar_right_len, blend_color, draw_tab_bar,
+    tab_identity, main_identity_parts, main_identity_label, main_unavailable, tab_focused_full, tab_labels, tab_labels_snap, tab_full_name, merged_suffix_text, tab_suffix_w, brand_text, brand_width, tab_regions, tab_regions_snap, TabBarLayout, tab_bar_layout, tab_at, tab_at_snap, merged_top_row, MERGED_CLUSTER_W, merged_cluster_x, sidebar_title_rows, tab_bar_right, tab_bar_right_len, blend_color, draw_tab_bar,
 };
 pub(crate) use command::{
     AskKind, AskChipKind, AskChip, AskLine, ask_fuzzy, ask_is_agent, ask_agent_label, ask_agent_identity, ask_master, ask_source, ask_overlay_title, ask_delivered_text, ask_sent_toast, handover_writer_label, ask_expand_path, ask_picker_entries, ask_at_tokens, ask_resolve_token, ASK_VERBS, command_picker_entries, ask_refresh_picker, ask_picker_rows, ask_line_rect, draw_ask_line, ask_close_return, ask_open, run_command_verb, ConfigPage, ConfigPanel, config_cycle_value, config_panel_rect, config_panel_window, draw_config_panel, config_panel_close, config_apply_change,
 };
 pub(crate) use space::{
-    SpaceStackState, space_member_indices, enter_space_stack, exit_space_stack, toggle_space_stack, reconcile_space_stack, terminal_space, SpaceId, RenameTarget, SpaceRename, MachineInfo, origin_spawn_machine, run_spawn_machine, spawn_failed, PendingSpawn, pending_candidate, swap_placeholder, fail_placeholder, terminal_machine_id, terminal_dir, local_home, fish_label, terminal_git, dir_space_id, terminal_space_id, space_default_name, inherit_space_identity, space_spawn_labels, apply_space_labels, commit_rename, machine_nodes, GroupInfo, SpaceInfo, spaces_of,
+    SpaceStackState, space_member_indices, enter_space_stack, exit_space_stack, leave_space_stack, toggle_space_stack, reconcile_space_stack, terminal_space, SpaceId, RenameTarget, SpaceRename, MachineInfo, origin_spawn_machine, run_spawn_machine, spawn_failed, PendingSpawn, pending_candidate, swap_placeholder, fail_placeholder, terminal_machine_id, terminal_dir, local_home, fish_label, terminal_git, dir_space_id, terminal_space_id, status_rank, space_default_name, inherit_space_identity, space_spawn_labels, apply_space_labels, commit_rename, machine_nodes, GroupInfo, SpaceInfo, spaces_of,
 };
 pub(crate) use sidebar::{
     SidebarRow, sidebar_rows, sidebar_window_start, sidebar_window, sidebar_scroll_by, sidebar_wheel, windowed_sidebar_rows, sidebar_inner_height, SidebarHit, pane_at, drag_zone, sidebar_click, terminal_row_text, sidebar_status_line, MachineState, machine_state, machine_row_line, group_row_line, space_row_line_rename, SPACE_HUES_DARK, SPACE_HUES_LIGHT, space_hue_index, space_color_hex, space_color_hex_id, machine_color_hex, current_space_color, fg_on, blocked_indices,
@@ -100,7 +157,7 @@ pub(crate) use picker::{
     PickerRow, ModPicker, picker_rect, picker_visible_rows, draw_picker, switch_mod,
 };
 pub(crate) use chrome::{
-    ChromeKind, BadgeOwner, ModBadge, DebugState, CmState, CM_HANDOVER, cm_state, cm_state_handover, cm_acknowledge, cm_active, cm_indicator, cm_style, sanitize_badge, badge_display, badge_kind, badge_style, badge_layout, badge_owner_alive, BadgeClick, badge_click, apply_set_badge, pinned_button_text, pinned_warning, pinned_layout, pinned_overflow_names, pinned_hint, dir_mod_matches, dir_badge_winner, dir_badge_text, project_mods_here, project_mods_refresh, BadgeDoor, badge_door, project_badge_text, door_layout, dir_hint, dir_door_claimed, ChromeTarget, chrome_compact, chrome_glyph, pane_short_id, pane_copy_id, pane_title_name, chrome_targets, chrome_at, chrome_hover_at, status_icon_span, status_chrome_reserve, menu_items, menu_rect, chrome_hover_glyph, chrome_vivid, chrome_halo, HOVER_GRACE_MS, HoverPhase, hover_phase, ripple_step, hover_deadlines, hover_wake_in, time_deadline_dirty,
+    ChromeKind, BadgeOwner, ModBadge, DebugState, CmState, CM_HANDOVER, cm_state, cm_state_handover, cm_acknowledge, cm_active, cm_indicator, cm_style, sanitize_badge, badge_display, badge_kind, badge_style, badge_layout, badge_owner_alive, BadgeClick, badge_click, apply_set_badge, pinned_button_text, pinned_warning, pinned_layout, pinned_overflow_names, pinned_hint, dir_mod_matches, dir_badge_winner, dir_badge_text, project_mods_here, project_mods_refresh, BadgeDoor, badge_door, project_badge_text, door_layout, dir_hint, dir_door_claimed, ChromeTarget, chrome_compact, chrome_glyph, pane_short_id, pane_copy_id, pane_title_name, chrome_targets, chrome_at, chrome_hover_at, status_icon_span, status_chrome_reserve, menu_items, menu_rect, menu_window_start, chrome_hover_glyph, chrome_vivid, chrome_halo, HOVER_GRACE_MS, HoverPhase, hover_phase, ripple_step, hover_deadlines, hover_wake_in, time_deadline_dirty,
 };
 #[cfg(test)]
 pub(crate) use chrome::dir_badge_layout;
@@ -166,7 +223,63 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let result = if (args.force || args.dry_run) && args.install_mod.is_none() {
+    let result = if args.headless_socket.is_some() && !args.headless {
+        Err("--headless-socket only applies with --headless".to_string())
+    } else if args.headless
+        && (args.demo
+            || args.check
+            || args.snapshot
+            || args.debug
+            || args.report_issue
+            || args.install_mod.is_some()
+            || args.list_mods
+            || args.run_mod.is_some()
+            || args.join_invite.is_some()
+            || args.x_window.is_some()
+            || args.mod_path.is_some()
+            || !args.pinned_cli.is_empty())
+    {
+        Err("--headless cannot combine with --demo/--check/--snapshot/--debug/--report-issue/--install-mod/--list-mods/--run-mod/--join/--x-window/--mod/--pinned-mod".to_string())
+    } else if args.headless {
+        headless::run(headless::HeadlessOpts {
+            socket: args.headless_socket.clone(),
+            hc_socket: args.cfg.socket.clone(),
+            session: args.cfg.session.clone(),
+            known_agents: args.cfg.known_agents.clone(),
+            hc_path: args.cfg.hc_path.clone(),
+            core: args.cfg.core.clone(),
+            mods: headless::mod_catalog(&args.cfg),
+            // Static panel-mod data (refs #686 slice 0):
+            // same config truth the TUI's herdr_data
+            // carries; live fields fill per hc snapshot.
+            panel_data: HerdrData {
+                config_roots: [
+                    args.cfg.rtui_home.clone(),
+                    llm_config_path()
+                        .parent()
+                        .map(|p| p.to_path_buf())
+                        .unwrap_or_default(),
+                ]
+                .into_iter()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+                herdr_cm_config: llm_config_path()
+                    .to_string_lossy()
+                    .into_owned(),
+                home: config::user_home()
+                    .to_string_lossy()
+                    .into_owned(),
+                prefix: prefix_spec(&args.cfg.prefix),
+                prefix_label: prefix_label(&args.cfg.prefix),
+                help_sections: help_sections(
+                    &args.cfg,
+                    &std::collections::BTreeMap::new(),
+                ),
+                ..HerdrData::default()
+            },
+        })
+    } else if (args.force || args.dry_run) && args.install_mod.is_none() {
         Err("--force and --dry-run only apply to --install-mod".to_string())
     } else if let Some(src) = &args.install_mod {
         install_mod_cmd(&args, src)

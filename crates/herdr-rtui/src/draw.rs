@@ -1,16 +1,18 @@
-//! Draw surfaces (split slice 8, refs #653): chrome
-//! stamping, hover tooltip, sharing dialog, guest,
-//! name picker, trust prompt and menu panels first;
-//! status-line/help/which-key/debug and the main
-//! `draw()` append in following slices. Moved
-//! verbatim from `main.rs`; visibility widened to
-//! `pub(crate)` only where the compiler required it.
+//! Draw surfaces: chrome stamping, hover tooltip,
+//! sharing dialog, guest, name picker, trust prompt,
+//! menu panels, status-line/help/which-key/debug and
+//! the main `draw()`.
+//!
+//! Principle: UI (primary), Agent communication (secondary).
+//! Class: identity.
+//! Boundary: rendering surfaces only — space is expensive, one place one job; domain state is owned by its module, not by draw.
+//! Stock upstream: works — character-cell rendering, honest cell approximations.
 
 use crate::{config, hc, App, Frame};
 use crate::draw_config_panel;
-use crate::{AskKind, BadgeDoor, Hitbox, List, Margin, ModDock, PaneStyle, Selection, SelectionWrap, SidebarHit, SidebarRow, agent_color_hex, agent_colors, agent_identity_style, ask_is_agent, attach, badge_kind, badge_layout, badge_style, chrome_compact, cm_active, cm_indicator, cm_state, cm_style, current_space_color, door_layout, draw_ask_line, draw_input_row, draw_picker, draw_tab_bar, group_row_line, handover_writer_label, highlight_selection, input_row_y, machine_row_line, merged_top_row, mod_short_name, overlay, pane_at, pane_geometry_strips, pane_icon_span, pane_short_id, pin_label, pinned_layout, pinned_warning, pulse_style, reach_pill, ripple_step, shell_prompt, sidebar_inner_height, sidebar_rows, sidebar_status_line, sidebar_title_rows, sidebar_window_start, space_row_line_rename, stack_active, stack_layout, status_chrome_reserve, status_kind, status_span, status_symbol, status_word, strip_lines_mod, terminal_git, terminal_row_text, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
+use crate::{AskKind, BadgeDoor, Hitbox, List, Margin, ModDock, PaneStyle, Selection, SelectionWrap, SidebarHit, SidebarRow, agent_color_hex, agent_colors, agent_identity_style, ask_is_agent, attach, badge_kind, badge_layout, badge_style, chrome_compact, cm_active, cm_indicator, cm_state, cm_style, current_space_color, door_layout, draw_ask_line, draw_input_row, draw_picker, draw_tab_bar, group_row_line, handover_writer_label, highlight_selection, input_row_y, machine_row_line, merged_suffix_text, merged_top_row, mod_short_name, overlay, pane_at, pane_geometry_strips, pane_icon_span, pane_short_id, pin_label, pinned_layout, pinned_warning, pulse_style, reach_pill, ripple_step, shell_prompt, sidebar_inner_height, sidebar_rows, sidebar_status_line, sidebar_title_rows, sidebar_window_start, space_row_line_rename, stack_active, stack_layout, status_chrome_reserve, status_kind, status_span, status_symbol, status_word, strip_lines_mod, terminal_git, terminal_row_text, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
 use crate::{FocusPane, HelpSection, InputMode, ModWatcher, Path, PathBuf, VERSION, agent_marker, char_width, chord_label, mod_graphics, pane_title_name, prefix_label, prefix_short_label, selected_pane_inner, space_color_hex, space_color_hex_id, terminal_machine_id};
-use crate::{Block, Borders, ChromeKind, ChromeTarget, Clear, Color, Duration, HOVER_GRACE_MS, HoverPhase, LayoutState, Line, Modifier, Paragraph, RenameTarget, Span, StatusKind, Style, badge_display, blend_color, chrome_glyph, chrome_halo, chrome_hover_glyph, chrome_targets, chrome_vivid, color, dir_badge_text, display_width, ellipsize, fg_on, hover_phase, menu_items, menu_rect, pinned_button_text, project_badge_text, project_mods_here, sharing, status_style};
+use crate::{Block, Borders, ChromeKind, ChromeTarget, Clear, Color, Duration, HOVER_GRACE_MS, HoverPhase, LayoutState, Line, Modifier, Paragraph, RenameTarget, Span, StatusKind, Style, badge_display, blend_color, chrome_glyph, chrome_halo, chrome_hover_glyph, chrome_targets, chrome_vivid, color, dir_badge_text, display_width, ellipsize, fg_on, hover_phase, menu_items, menu_rect, menu_window_start, tab_number, pinned_button_text, project_badge_text, project_mods_here, sharing, status_style};
 
 /// Paint a halo/ring background on blank or border-line
 /// cells only (refs #486): glyphs/title/neighbour icons
@@ -316,13 +318,21 @@ pub(crate) fn hover_tooltip_glyph(
         );
     }
     match target.kind {
-        ChromeKind::PinTab(_) | ChromeKind::FlagTab(_) => {
+        ChromeKind::FlagTab(_) => {
             if cfg.icons == config::IconSet::Ascii {
                 "*".into()
             } else {
                 "\u{2691}".into()
             }
         }
+        ChromeKind::PinTab(_) => {
+            if cfg.icons == config::IconSet::Ascii {
+                "#".into()
+            } else {
+                "\u{25a4}".into()
+            }
+        }
+        ChromeKind::TabOverflow => "+".into(),
         ChromeKind::Cm => "CM".into(),
         _ => "\u{25c6}".into(),
     }
@@ -346,7 +356,7 @@ pub(crate) fn hover_tooltip_icon_name(kind: ChromeKind) -> &'static str {
         | ChromeKind::FlagTab(_) => "pin",
         ChromeKind::ToggleSidebar => "sidebar",
         ChromeKind::ModPicker | ChromeKind::DirMod(_) | ChromeKind::ProjectMod(_) => "mod-picker",
-        ChromeKind::Menu => "menu",
+        ChromeKind::Menu | ChromeKind::TabOverflow => "menu",
         ChromeKind::Help => "help",
         ChromeKind::Refresh => "refresh",
         ChromeKind::CopyPaneId(_) => "copy-id",
@@ -1091,12 +1101,27 @@ pub(crate) fn draw_menu(
         .bg(color(&cfg.palette.selection))
         .add_modifier(Modifier::BOLD);
     let inner_w = rect.width.saturating_sub(2) as usize;
+    // Menu windows to the selection (refs #646):
+    // every tab is a row, short terminals clip —
+    // the selected row stays on screen.
+    let visible = rect.height.saturating_sub(2) as usize;
+    let start = menu_window_start(sel, items.len(), visible);
     let lines: Vec<Line> = items
         .iter()
         .enumerate()
+        .skip(start)
+        .take(visible.max(1))
         .map(|(i, (label, hint, kind, enabled))| {
             // Badge row glyph is the badge itself (#355).
-            let glyph = if let ChromeKind::PinnedMod(idx) = kind {
+            let glyph = if let ChromeKind::PinTab(i) = kind {
+                // Tab switch row (refs #646): displayed
+                // number, ● for main / past-9 tabs.
+                match tab_number(app, *i) {
+                    Some(n) if n <= 9 => n.to_string(),
+                    _ if cfg.icons == config::IconSet::Ascii => "*".into(),
+                    _ => "\u{25cf}".into(),
+                }
+            } else if let ChromeKind::PinnedMod(idx) = kind {
                 cfg.pinned_mods
                     .get(*idx)
                     .map(|p| pinned_button_text(cfg, app, p))
@@ -1545,7 +1570,7 @@ pub(crate) fn help_sections(
                 ),
                 g(
                     "~ / click space name",
-                    "space stack: that space's panes as titles, one expanded (~ again exits; TYPE ~ is program's; icon folds only)",
+                    "space stack: that space's panes as titles, one expanded (~ again / any tab press exits restoring tab+pane; TYPE ~ is program's; icon folds only)",
                     &[e("~", "~", "space stack enter/exit (COMMAND)", "")],
                 ),
                 g(
@@ -1602,7 +1627,7 @@ pub(crate) fn help_sections(
                 ),
                 g(
                     "Alt+1..9",
-                    "switch tab by number (pins/tabs; main unnumbered right; active tab restores its layout, refs #639)",
+                    "switch tab by number (pins/tabs; main unnumbered right; active tab restores its layout; many tabs show +N, ≡ menu lists every tab past 9, refs #639/#646)",
                     &[e("alt+1", "Alt+1..9", "switch tab by number / restore active layout", "")],
                 ),
                 g(
@@ -1776,7 +1801,7 @@ pub(crate) fn help_sections(
                 ]),
                 g(
                     "Shift+s",
-                    "stack on/off (default on; j/k cycle, click title)",
+                    "stack on/off per tab, persisted (default on in new tabs/main; j/k cycle, click title)",
                     &[e(
                         "prefix+shift+s",
                         "Shift+s",
@@ -2584,28 +2609,14 @@ pub(crate) fn draw(
         // (refs #487): share, read-failed, scrollback.
         // Normal live/idle earns no cells — tab, sidebar
         // and pill already name it.
+        // One suffix source (refs #646): draw, chrome
+        // targets and hit-testing reserve the same
+        // cells. Scrollback rides app.attach_scrollback,
+        // mirrored from the VT grid each frame.
         let merged_suffix = if merged_top_row(&geo, cfg, app, snap) {
-            let term = snap.terminals.get(app.selected);
-            let share = term
-                .and_then(|t| app.sharing.share_for(&t.address))
-                .map(|s| s.header(cfg.icons == config::IconSet::Ascii));
-            let read = term
-                .is_some_and(|t| t.read_error.is_some())
-                .then(|| {
-                    format!(
-                        "{} read",
-                        status_symbol(StatusKind::Error, cfg.icons)
-                    )
-                });
-            let scroll = attach_grid
-                .map(|g| g.scrolled())
-                .filter(|n| *n > 0)
-                .map(|n| format!("\u{2191}{n}"));
-            let parts: Vec<String> =
-                [share, read, scroll].into_iter().flatten().collect();
-            (!parts.is_empty()).then(|| {
+            merged_suffix_text(app, snap, cfg.icons).map(|text| {
                 (
-                    parts.join(" "),
+                    text,
                     Style::default()
                         .fg(color(&cfg.palette.accent))
                         .add_modifier(Modifier::BOLD),

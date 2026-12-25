@@ -1,9 +1,12 @@
-//! CLI surface (split, refs #653): version/skill
-//! constants, usage, argument parsing, headless mod
-//! commands, check/debug/report entries and the
-//! plain-text snapshot entry. Moved verbatim from
-//! `main.rs`; visibility widened to `pub(crate)` only
-//! where the compiler required it.
+//! CLI surface: version/skill constants, usage,
+//! argument parsing, headless mod commands,
+//! check/debug/report entries and the plain-text
+//! snapshot entry.
+//!
+//! Principle: Honesty.
+//! Class: generic-adoptable.
+//! Boundary: headless entries (--check/--snapshot/--install-mod/report); demo is labelled demo and install review precedes execution.
+//! Stock upstream: works — no live claim is made from demo data.
 
 use crate::{config, hc, App};
 use std::io::Write;
@@ -61,6 +64,13 @@ USAGE:
   herdr-rtui --debug [OPTIONS]      hc discovery/auto-launch
                                     trace, no TTY, exit
   herdr-rtui --snapshot [OPTIONS]   one 100x30 frame as text, exit
+  herdr-rtui --headless [OPTIONS]   headless protocol server
+                                    (refs #617, #626): 0600 Unix
+                                    socket, JSON-lines
+                                    hello/snapshot + invalidated/
+                                    notify events + focus/space/
+                                    ask/send/handover/open-terminal
+                                    commands; never auto-launches hc
   herdr-rtui --install-mod <path|name> [--force] [--dry-run]
                                     install a mod, exit
   herdr-rtui --list-mods            list bundled + installed mods, exit
@@ -98,6 +108,23 @@ RUN:
                     capture). Test trigger, no picker
   --session <name>  hc session name (else $HC_SESSION, else default)
   --socket <path>   hc socket path (else $HC_SOCKET, else search)
+  --headless        serve the headless protocol v1
+                    (refs #617, commands refs #626) for
+                    frontends: hello + full snapshot
+                    (machines/spaces/panes) +
+                    snapshot.invalidated / notify events
+                    + focus/space/ask/send/handover/
+                    open-terminal commands over
+                    JSON-lines. Not read-only: ask/send
+                    deliver to panes, handover is the
+                    one-writer typing ownership. Unknown
+                    verbs error. Same-machine only;
+                    Windows named pipe later (UNVERIFIED)
+  --headless-socket <path>
+                    headless socket path (default
+                    $XDG_RUNTIME_DIR/herdr-rtui/<session>.sock,
+                    else ${XDG_STATE_HOME:-~/.local/state}/
+                    herdr-rtui/<session>.sock; 0600)
 
 MODS:
   --install-mod <path|name>
@@ -307,11 +334,33 @@ Alt+number, restores its layout when selection sits
 outside the tree (refs #639); inside the tree it is a
 no-op, and main follows selection unchanged.
 Save/load keep layout tabs in-tree (stranded persisted
-selection repaired on load), main exempt.
+selection repaired on load), main exempt. Many tabs
+window around the active tab with a +N overflow marker
+(refs #646): clicking +N opens the ≡ menu, which lists
+every tab as a switch row (full name, active marked,
+dead tabs unavailable), so tabs past 9 stay reachable;
+every visible tab hovers its full name with an honest
+hint (Alt+1..9 only), close × only sits in a cell the
+label reserved (folded/main/capped labels get none),
+the merged-row suffix reserves its cells, and ⚑ works
+with click chrome off, narrow, or Shift+clicked. Selecting
+another pane on a pin tab lands on that pane's owning
+layout/flagged tab (layout shown, pane selected) or
+main when unowned (refs #642) — never the first
+non-pin tab, no other saved selection rewritten.
+Closing an inactive tab keeps your place (active tab,
+selection, focus unchanged); move-pane/drag targets
+exclude pin tabs, moving a pinned pane out leaves the
+pin enterable, move-to-new-tab lands on the new tab,
+and moving the last pane out leaves no empty tab
+(refs #643).
 Space stack (refs #556): click a space name, or ~ in
 COMMAND, to stack that space's live panes as titles with
 one expanded (view-only, nothing persisted; ~ again exits
-restoring tab+pane; TYPE ~ is the program's). Only the
+restoring tab+pane; TYPE ~ is the program's). Any tab
+press, Alt/prefix+number, Alt+Left/Right, menu/mod
+new/close and pin/flag toggle leave it the same way
+(refs #644); a failed cycle keeps it. Only the
 ▾/▸ icon folds. Alt+Up/Down + prefix+j/k cycle, title
 click expands, prefix+c spawns in the space dir.
 Mouse click inside a pane types there; click outside
@@ -342,6 +391,7 @@ EXAMPLES:
   herdr-rtui --check
   herdr-rtui --debug                       # why is hc not found/live?
   herdr-rtui --snapshot --demo
+  herdr-rtui --headless             # headless protocol server
   herdr-rtui --mod mods/braille-clock/mod.js
   herdr-rtui --mod mods/legacy-hotkeys/mod.js   # ctrl+b prefix keys
   herdr-rtui --changelog                        # what's new, embedded
@@ -382,12 +432,16 @@ pub(crate) struct Args {
     pub(crate) check: bool,
     pub(crate) debug: bool,
     pub(crate) snapshot: bool,
+    /// --headless: protocol server (refs #617, #626).
+    pub(crate) headless: bool,
+    /// --headless-socket `<path>`: headless socket override.
+    pub(crate) headless_socket: Option<PathBuf>,
     pub(crate) report_issue: bool,
-    /// --join <invite>: start in guest view (refs #472).
+    /// --join `<invite>`: start in guest view (refs #472).
     pub(crate) join_invite: Option<String>,
     pub(crate) install_mod: Option<PathBuf>,
     pub(crate) list_mods: bool,
-    /// --run-mod <path> -- <args>: headless QuickJS CLI entry
+    /// --run-mod `<path>` -- `<args>`: headless QuickJS CLI entry
     /// (refs #537), no TTY/hc/demo.
     pub(crate) run_mod: Option<PathBuf>,
     pub(crate) run_args: Vec<String>,
@@ -749,6 +803,8 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
         check: false,
         debug: false,
         snapshot: false,
+        headless: false,
+        headless_socket: None,
         report_issue: false,
         join_invite: None,
         install_mod: None,
@@ -793,6 +849,12 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
             "--check" => a.check = true,
             "--debug" => a.debug = true,
             "--snapshot" => a.snapshot = true,
+            "--headless" => a.headless = true,
+            "--headless-socket" => {
+                a.headless_socket = Some(PathBuf::from(
+                    it.next().ok_or("--headless-socket needs a path")?,
+                ));
+            }
             "--report-issue" => a.report_issue = true,
             "--install-mod" => {
                 a.install_mod = Some(PathBuf::from(
@@ -1294,6 +1356,8 @@ pub(crate) fn check(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
     app.restore_layout_tabs(&args.cfg);
+    app.sync_unavailable_slots(&mut snap);
+    app.load_tab(&snap);
     app.apply_space_fold_cfg(&args.cfg, &snap);
     app.apply_stack_cfg(&args.cfg);
     refresh_output(&mut snap, app.selected);
@@ -1304,6 +1368,9 @@ pub(crate) fn check(args: &Args) -> Result<(), String> {
     let mut out = String::new();
     let _ = writeln!(out, "herdr-rtui {VERSION} --check");
     out.push_str(&args.cfg.report_text());
+    for notice in &app.restore_notices {
+        let _ = writeln!(out, "{notice}");
+    }
     // Project mods (refs #582): discovery from the
     // directory --check runs in, trust state named, no
     // project code runs here.
@@ -1729,6 +1796,8 @@ pub(crate) fn snapshot(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
     app.restore_layout_tabs(&args.cfg);
+    app.sync_unavailable_slots(&mut snap);
+    app.load_tab(&snap);
     app.apply_space_fold_cfg(&args.cfg, &snap);
     app.apply_stack_cfg(&args.cfg);
     app.debug.open = args.cfg.debug_overlay;

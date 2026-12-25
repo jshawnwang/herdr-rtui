@@ -14,6 +14,11 @@
 //! only), Esc delivery into a window mod (no keystroke path
 //! into JS yet — Esc falls through to normal handling and
 //! never closes a window).
+//!
+//! Principle: Mods fit the layout (primary), UI (secondary).
+//! Class: generic-adoptable.
+//! Boundary: upstream openOverlay semantics in cells; mods dock or overlay instead of replacing the layout, windows never steal the keyboard.
+//! Stock upstream: degrades honestly — cell approximation of pixel overlay geometry.
 
 use crate::config::{Config, KeptWindow, ModInfo, OverlayAt, OverlayKind, OverlaySpec};
 use ratatui::layout::Rect;

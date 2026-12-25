@@ -81,6 +81,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   <span class="brand"><img src="assets/logo-icon.png" alt="herdr-rtui 標誌" width="22" height="22">herdr-rtui</span>
   <span class="spacer"></span>
   <a class="lang" href="principles.zh-TW.html">設計原則</a>
+  <a class="lang" href="rustdoc/">Rust 文件（英文）</a>
   <span><a class="lang" href="index.html">EN</a> | <strong>繁體中文</strong></span>
   <button id="theme-btn" type="button" data-light="☀ 淺色" data-dark="☾ 深色">◐ 主題</button>
   <button id="help-btn" type="button">? 說明</button>
@@ -136,13 +137,14 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
   <section id="features" data-pane="features">
     <h2>功能</h2>
     <a href="https://asciinema.org/a/jU0Owq3fmGNrTTSh"><img class="preview" src="assets/preview.gif" alt="herdr-rtui 預覽"></a>
-    <p>同一個 herdr-core，輕很多：character cells、static musl binary、內建 hc 自動啟動。Split panes、tabs、spaces — 鍵盤優先、滑鼠友善的 chrome，還有內建 JavaScript mods。處處同一套詞彙：<strong>pane</strong> 是 <strong>machine</strong> 上的真實終端機；<strong>space</strong> 是 machine + repo（git 外是 exact dir），衍生而來，worktree 是裡面的 <strong>↳ branch</strong> group；<strong>tab</strong> 是 pin（一個 pane）或 layout（多個 pane）；<strong>stack</strong> 是 tab mode；<code>prefix+f</code> 把 split pane 浮成視窗蓋在 tiled area 上（每分頁一個，refs #667）；<strong>main</strong> 是綠球旁的單 pane tab，跟隨 sidebar。</p>
+    <p>同一個 herdr-core，輕很多：character cells、static musl binary、內建 hc 自動啟動。Split panes、tabs、spaces — 鍵盤優先、滑鼠友善的 chrome，還有內建 JavaScript mods。處處同一套詞彙：<strong>pane</strong> 是 <strong>machine</strong> 上的真實終端機；<strong>space</strong> 是 machine + repo（git 外是 exact dir），衍生而來，worktree 是裡面的 <strong>↳ branch</strong> group；<strong>tab</strong> 是 pin（一個 pane）或 layout（多個 pane）；<strong>stack</strong> 是 tab mode；<code>prefix+f</code> 把 split pane 浮成視窗蓋在 tiled area 上（每分頁一個，refs #667）；<strong>main</strong> 是綠球旁的單 pane tab，跟隨 sidebar。分頁很多時以 <code>+N</code> overflow 標記 windowing；≡ 選單把每個分頁列為切換列，編號超過 9 的分頁仍到得了（refs #646）。</p>
     <div class="grid">
     <div class="card"><h3>JS mods</h3><p>支援 ES imports 的 QuickJS mods：<code>import { terminals } from "herdr"</code>、<code>"ratatui-shell"</code> 的 builders、熱重載。</p></div>
     <div class="card"><h3>PTY pane</h3><p>選取終端機、聚焦其 pane、讀取即時輸出、送回整行。</p></div>
     <div class="card"><h3>Async mods</h3><p>Render-function mods、計時器、<code>sleep()</code>、top-level await — 有邊界，失控 mod 不能 hang 住 UI。</p></div>
     <div class="card"><h3>即時事件</h3><p>真實的 <code>events.subscribe</code> 訂閱，含 heartbeat 與重連。</p></div>
     <div class="card"><h3>點擊派發</h3><p>按鈕可點擊；鍵盤與滑鼠都能用。</p></div>
+    <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> 服務其他 frontend（0600 Unix socket、JSON-lines snapshot + focus/ask/send/handover commands + universal mods badge/state/commands + declarative panel tree（button/input/image/group，含 live data + background ticker））——VS Code extension 在 <code>vscode/</code>。</p></div>
     <div class="card"><h3>Snapshot CI</h3><p>GitHub Actions 每次 push 渲染文字 snapshot 並錄製 asciinema cast。</p></div>
     </div>
   </section>
@@ -172,7 +174,7 @@ herdr-rtui --version</code></pre>
     </div>
     <div class="card" style="margin-top:.9rem">
       <h3>Dev（滾動 prerelease）</h3>
-      <p>僅 Linux musl（x86_64 + aarch64），每次 merge 到 main 就重建並取代。最新優先、較少測試、無 npm。版本戳記讀法：<code>next-patch-pr&lt;PR&gt;-&lt;MMDDHHMM&gt;</code>（Asia/Taipei）— 例如 <code>0.2.13-prNNN-MMDDHHMM</code> = 下一版 0.2.13、merge 的 PR 編號、Asia/Taipei 日期時間。下載後檢查 <code>--version</code>；戳記較舊表示下載到舊檔。dev prerelease 也附 <code>SHA256SUMS.txt</code>。</p>
+      <p>僅 Linux musl（x86_64 + aarch64），每次 merge 到 main 就重建並取代。最新優先、較少測試、無 npm。版本戳記讀法：<code>next-patch-pr&lt;PR&gt;-&lt;MMDDHHMM&gt;</code>（Asia/Taipei）— 例如 <code>0.2.14-prNNN-MMDDHHMM</code> = 下一版 0.2.14、merge 的 PR 編號、Asia/Taipei 日期時間。下載後檢查 <code>--version</code>；戳記較舊表示下載到舊檔。dev prerelease 也附 <code>SHA256SUMS.txt</code>。VS Code extension <code>herdr-rtui-&lt;version&gt;.vsix</code> 隨 dev 與正式版 assets 一起發布、版本一致（無 marketplace）。</p>
       <p>目前 dev： <code id="dev-version" data-fallback="見下方 dev prerelease">載入中…</code></p>
       <p>x86_64：</p>
       <pre><button class="copy" type="button" data-copied="已複製" data-failed="複製失敗">複製</button><code>wget -O herdr-rtui-dev.tar.gz https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz

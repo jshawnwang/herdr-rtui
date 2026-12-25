@@ -11,6 +11,11 @@
 //! unreadable/invalid `.git`, remote machine — the caller
 //! only asks for local dirs) returns `None` and the caller
 //! falls back to the exact-dir space, never a guess.
+//!
+//! Principle: Layout.
+//! Class: identity.
+//! Boundary: pure-filesystem repo recognition; remote or unknown git state falls back to exact dir, never guessed.
+//! Stock upstream: works — exact-dir space outside a local repo.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

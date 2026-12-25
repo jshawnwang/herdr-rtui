@@ -1,0 +1,4893 @@
+//! Headless protocol v1 (refs #617, commands refs #626).
+//!
+//! `herdr-rtui --headless` serves frontends (a VS Code
+//! extension first) over an owner-only (`0600`) Unix socket,
+//! one JSON object per line: `hello` + full `snapshot` +
+//! pushed `snapshot.invalidated` / `notify` events, plus
+//! commands — per-frontend `focus` / `space`, `ask` (to a
+//! pane or the space's master agent), `send` (text / file /
+//! selection payloads), one-writer `handover`,
+//! `open-terminal`, and universal mods (refs #673 slice A):
+//! snapshot `mods[]` (badge/state/commands from the backend
+//! config catalog) + `mod` open. Runtime `setBadge` state
+//! lives in a TUI process, so headless badge is declared /
+//! warning state only — never invented; sharing the live
+//! badge is slice B backend-host work. Panel mods are
+//! fed live `HerdrData` and ticked in the background
+//! (refs #686 slice 0), pushing `panel.changed` only
+//! on actual tree/badge change. An unknown verb is an error, never
+//! silently ignored. The TUI is not a protocol client; it
+//! keeps its direct hc path. Focus/space are per-connection
+//! frontend state, never shared between frontends; handover
+//! is the one global: at most one frontend holds typing
+//! ownership of one pane, and `send` to that pane from
+//! anyone else is blocked (`ask` stays allowed).
+//!
+//! Honesty rules, same as the rest of rtui: data comes from
+//! a real hc snapshot (`hc::snapshot_with`), never demo
+//! data. When no hc answers the server keeps serving with
+//! `live:false` and empty machines/spaces/panes, and picks
+//! hc up when it appears (slow poll + the hc events feed).
+//! Headless never auto-launches hc. Remote access is not
+//! this socket exposed: same-machine only. Windows has no
+//! transport yet (named pipe later, UNVERIFIED).
+//!
+//! Principle: Honesty (primary), Input (secondary), Agent communication (secondary).
+//! Class: generic-adoptable.
+//! Boundary: owner-only same-machine socket serving real hc snapshots, never demo; unknown verbs error, handover is one-writer, remote access is not this socket exposed.
+//! Stock upstream: degrades honestly — no hc means live:false with empty state, never auto-launch; Windows transport UNVERIFIED.
+
+use crate::hc;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+/// Wire protocol version spoken by this build.
+pub const PROTOCOL_VERSION: u64 = 1;
+/// One request line cap; overlong closes that client only.
+#[cfg_attr(not(unix), allow(dead_code))]
+const LINE_LIMIT: usize = 1024 * 1024;
+
+#[derive(Clone)]
+pub struct HeadlessOpts {
+    /// Explicit `--headless-socket` path; None = default
+    /// per-session path (see `default_socket_path`).
+    pub socket: Option<PathBuf>,
+    /// hc socket override (`--socket` / config), if any.
+    pub hc_socket: Option<PathBuf>,
+    /// hc session (`--session` / config / $HC_SESSION).
+    pub session: Option<String>,
+    pub known_agents: Vec<String>,
+    /// hc binary override (`--hc-path` / config), for
+    /// `open-terminal` spawns.
+    pub hc_path: Option<PathBuf>,
+    /// Settings "core" value, for hc binary discovery on
+    /// `open-terminal` spawns.
+    pub core: Option<String>,
+    /// Universal mod catalog (refs #673 slice A), built
+    /// from config at startup: bundled/installed mods plus
+    /// pinned/dir-triggered state. Static for the server's
+    /// life; a config change needs a headless restart.
+    pub mods: Vec<ModEntry>,
+    /// Static `HerdrData` fields for panel mods (refs
+    /// #686 slice 0): home/config roots/prefix/help built
+    /// from config at startup; live terminals/machines/
+    /// workdir are filled per hc snapshot by
+    /// `panel_herdr_data`. Default in tests.
+    pub panel_data: ratatui_shell::HerdrData,
+}
+
+/// One universal mod on the wire (refs #673 slice A).
+/// `badge` is real declared/warning state only: `"!"`
+/// when the manifest is broken, the entry file is
+/// missing, or a pinned/dir mod is not installed; else
+/// null. A running mod's live `setBadge` text lives in
+/// its TUI process and headless cannot see it yet
+/// (slice B), so it is never guessed here. `state`
+/// names config truth: source (`bundled`/`installed`),
+/// `pinned`, `pinned-active` (remembered dock state),
+/// `dir-triggered`. Whether a mod is running in some
+/// TUI is unknown to headless and is not claimed.
+/// `commands` is `["open"]` when the mod can really be
+/// opened, else empty with `error` naming why.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModEntry {
+    pub name: String,
+    pub label: String,
+    pub icon: Option<String>,
+    pub ascii: Option<String>,
+    pub source: String,
+    pub badge: Option<String>,
+    pub state: Vec<String>,
+    pub commands: Vec<String>,
+    pub error: Option<String>,
+    /// Entry file for the panel host (refs #673 B1);
+    /// internal, never on the wire.
+    pub path: Option<PathBuf>,
+}
+
+impl ModEntry {
+    pub fn to_value(&self) -> Value {
+        json!({
+            "name": self.name,
+            "label": self.label,
+            "icon": self.icon,
+            "ascii": self.ascii,
+            "source": self.source,
+            "badge": self.badge,
+            "state": self.state,
+            "commands": self.commands,
+            "error": self.error,
+        })
+    }
+}
+
+/// Build the universal mod catalog from loaded config
+/// (refs #673 slice A): every bundled/installed mod,
+/// annotated with pinned / pinned-active / dir-triggered
+/// state, plus pinned or dir mods that are not installed
+/// where config can see (badge `"!"`, no commands, error
+/// named — the same honesty as the TUI buttons).
+pub fn mod_catalog(cfg: &crate::config::Config) -> Vec<ModEntry> {
+    let pinned_active = cfg
+        .pinned_state
+        .as_ref()
+        .and_then(|s| s.active.as_deref());
+    let mut out: Vec<ModEntry> = Vec::new();
+    for m in &cfg.mods {
+        if out.iter().any(|e| e.name == m.name) {
+            continue;
+        }
+        let mut state = vec![m.source.label().to_string()];
+        if cfg.pinned_mods.iter().any(|p| p.name == m.name)
+            || cfg.pinned_overflow.iter().any(|n| n == &m.name)
+        {
+            state.push("pinned".into());
+        }
+        if pinned_active == Some(m.name.as_str()) {
+            state.push("pinned-active".into());
+        }
+        if cfg.dir_mods.iter().any(|d| d.name == m.name) {
+            state.push("dir-triggered".into());
+        }
+        let error = match (&m.manifest_error, &m.main) {
+            (Some(e), _) => Some(e.clone()),
+            (None, None) => {
+                Some("no mod.js/main.js entry file".into())
+            }
+            (None, Some(_)) => None,
+        };
+        out.push(ModEntry {
+            label: m
+                .label
+                .clone()
+                .or_else(|| m.title.clone())
+                .unwrap_or_else(|| m.name.clone()),
+            name: m.name.clone(),
+            icon: m.icon.clone(),
+            ascii: m.ascii.clone(),
+            source: m.source.label().into(),
+            badge: error.as_ref().map(|_| "!".to_string()),
+            state,
+            commands: if error.is_none() {
+                vec!["open".into(), "panel".into()]
+            } else {
+                Vec::new()
+            },
+            path: m.main.clone(),
+            error,
+        });
+    }
+    for p in &cfg.pinned_mods {
+        if out.iter().any(|e| e.name == p.name) {
+            continue;
+        }
+        let missing = p.path.as_ref().is_none_or(|path| !path.exists());
+        let mut state = vec!["pinned".to_string()];
+        if pinned_active == Some(p.name.as_str()) {
+            state.push("pinned-active".into());
+        }
+        out.push(ModEntry {
+            label: p.display_label().to_string(),
+            name: p.name.clone(),
+            icon: p.icon.clone(),
+            ascii: p.ascii.clone(),
+            source: "pinned".into(),
+            badge: missing.then(|| "!".to_string()),
+            state,
+            commands: if missing {
+                Vec::new()
+            } else {
+                vec!["open".into(), "panel".into()]
+            },
+            path: p.path.clone(),
+            error: missing.then(|| {
+                "pinned mod not installed where headless can see".into()
+            }),
+        });
+    }
+    for d in &cfg.dir_mods {
+        if out.iter().any(|e| e.name == d.name) {
+            continue;
+        }
+        let missing = d.missing();
+        out.push(ModEntry {
+            label: d.display_label().to_string(),
+            name: d.name.clone(),
+            icon: d.icon.clone(),
+            ascii: d.ascii.clone(),
+            source: "dir".into(),
+            badge: missing.then(|| "!".to_string()),
+            state: vec!["dir-triggered".into()],
+            commands: if missing {
+                Vec::new()
+            } else {
+                vec!["open".into(), "panel".into()]
+            },
+            path: d.path.clone(),
+            error: missing.then(|| {
+                "dir mod not installed where headless can see".into()
+            }),
+        });
+    }
+    out
+}
+
+/// Live `HerdrData` for backend panel mods (refs #686
+/// slice 0): the same terminals/machines mapping the TUI
+/// builds in `app::herdr_data`, from the headless hc
+/// snapshot, over the static config template. Headless
+/// has no global sidebar selection (focus is
+/// per-frontend), so `selected`/`active_space`/`focused`
+/// stay honest none/false and `workdir` follows the
+/// first pane's cwd, labelled as such — never a guessed
+/// selection. No hc: empty terminals/machines,
+/// `live:false`, process-cwd workdir labelled; demo data
+/// is never dressed up as real.
+pub fn panel_herdr_data(
+    snap: &hc::Snapshot,
+    template: &ratatui_shell::HerdrData,
+) -> ratatui_shell::HerdrData {
+    let mut data = template.clone();
+    data.checking = false;
+    data.demo = false;
+    data.selected = None;
+    data.selected_machine = None;
+    data.active_space = None;
+    data.focused = false;
+    if !snap.live {
+        data.source =
+            "hc not connected (headless does not auto-launch hc)"
+                .into();
+        data.live = false;
+        data.terminals = Vec::new();
+        data.machines = Vec::new();
+        data.workdir = std::env::current_dir()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
+        data.workdir_source =
+            "process cwd (hc not connected)".into();
+        return data;
+    }
+    data.source = snap.source.clone();
+    data.live = true;
+    data.terminals = snap
+        .terminals
+        .iter()
+        .map(|e| {
+            let mut entry = ratatui_shell::HerdrEntry::new(
+                e.label.clone(),
+                e.detail.clone(),
+            );
+            entry.address = e.address.clone();
+            entry.output = e.output.clone();
+            entry.cwd = e.cwd.clone();
+            entry.status = e.status.clone();
+            entry.machine =
+                Some(crate::terminal_machine_id(snap, e));
+            entry.space = Some(crate::terminal_space(e));
+            entry
+        })
+        .collect();
+    data.machines = crate::machine_nodes(snap)
+        .iter()
+        .map(|node| {
+            let detail = match node.state {
+                crate::MachineState::Connected => "connected",
+                crate::MachineState::Unreachable => "unreachable",
+                crate::MachineState::Local => "local",
+                crate::MachineState::Unknown => "unknown",
+            };
+            let mut entry = ratatui_shell::HerdrEntry::new(
+                node.label.clone(),
+                detail,
+            );
+            entry.address = if node.local {
+                String::new()
+            } else {
+                node.id.clone()
+            };
+            entry.machine = Some(node.id.clone());
+            entry
+        })
+        .collect();
+    let (workdir, workdir_source) = match snap
+        .terminals
+        .iter()
+        .find_map(|t| t.root_cwd.clone().or_else(|| t.cwd.clone()))
+        .filter(|c| std::path::Path::new(c).is_dir())
+    {
+        Some(cwd) => (
+            Some(cwd),
+            "first terminal cwd (headless has no global              selection)"
+                .to_string(),
+        ),
+        None => (
+            std::env::current_dir()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned()),
+            "process cwd (terminal records have no cwd)"
+                .to_string(),
+        ),
+    };
+    data.workdir = workdir;
+    data.workdir_source = workdir_source;
+    data
+}
+
+/// Declarative panel (refs #673 slices B1+B2): the mod's
+/// own render tree — the same `UiNode` tree the TUI dock
+/// paints as cells — flattened to wire rows every frontend
+/// can render (VS Code webview first). No new JS API: a mod
+/// written for the dock already declares this tree, so one
+/// backend instance serves all frontends. Rows are text,
+/// buttons, inputs, images and nested groups; canvas/pty
+/// nodes become an honest `unsupported` row, never dropped
+/// silently and never faked.
+pub const PANEL_ROW_LIMIT: usize = 200;
+pub const PANEL_TEXT_LIMIT: usize = 500;
+/// Panel input value cap, chars (wire + submit).
+pub const PANEL_INPUT_LIMIT: usize = 4096;
+/// Panel group nesting cap; deeper containers flatten.
+pub const PANEL_GROUP_DEPTH: usize = 4;
+/// Panel image payload cap, bytes before base64. Bigger
+/// assets stay in the TUI dock (kitty/sixel) and become an
+/// honest `unsupported` row naming the cap.
+pub const PANEL_IMAGE_LIMIT: usize = 256 * 1024;
+
+/// Strip control chars (escape injection from mod text
+/// into a terminal/webview) and cap length.
+fn panel_text(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control())
+        .take(PANEL_TEXT_LIMIT)
+        .collect()
+}
+
+/// Button/action id allowlist: the ids mods register
+/// (`badge_cycle`, compat handler ids). Anything else is
+/// not dispatchable from the wire.
+fn panel_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')
+        })
+}
+
+/// Clean a panel input value from the wire: cap chars,
+/// strip controls; newline kept only for textarea.
+fn panel_input_value(s: &str, multiline: bool) -> String {
+    s.chars()
+        .filter(|c| {
+            !c.is_control() || (multiline && *c == '\n')
+        })
+        .take(PANEL_INPUT_LIMIT)
+        .collect()
+}
+
+/// Base64 (standard alphabet, padded) for image data URIs.
+fn panel_b64(bytes: &[u8]) -> String {
+    const T: &[u8] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0),
+                 *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else { '=' });
+        out.push(if chunk.len() > 2 {
+            T[n as usize & 63] as char
+        } else { '=' });
+    }
+    out
+}
+
+/// Sniff a raster image by magic bytes; extension and mod
+/// claims are never trusted for the wire MIME.
+fn panel_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.len() >= 12
+        && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
+    {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Sanitize inline SVG for a webview `<img>` data URI:
+/// drop script/foreignObject elements, event-handler
+/// attributes and `javascript:` hrefs. The webview also
+/// loads it via `<img>` (SVG scripts never run there) with
+/// `img-src data:` CSP; this is defence in depth, and the
+/// TUI rasterizer already refuses external references.
+fn panel_svg_sanitize(svg: &str) -> String {
+    let mut out = String::with_capacity(svg.len());
+    let lower = svg.to_ascii_lowercase();
+    let mut i = 0;
+    while i < svg.len() {
+        // Drop <script>…</script> / <foreignObject>… blocks.
+        let mut dropped = false;
+        for tag in ["script", "foreignobject"] {
+            let open = format!("<{tag}");
+            if lower[i..].starts_with(&open) {
+                let close = format!("</{tag}>");
+                i = lower[i..]
+                    .find(&close)
+                    .map(|p| i + p + close.len())
+                    .unwrap_or(svg.len());
+                dropped = true;
+                break;
+            }
+        }
+        if dropped {
+            continue;
+        }
+        // Drop on*="…" / on*='…' attributes and
+        // href="javascript:…" values inside a tag.
+        if svg[i..].starts_with(|c: char| c.is_ascii_alphabetic())
+            && (out.ends_with(|c: char| c.is_whitespace() || c == '<'))
+        {
+            let rest = &lower[i..];
+            let is_event = rest.starts_with("on")
+                && rest[2..].starts_with(|c: char| c.is_ascii_alphabetic());
+            if is_event {
+                if let Some(eq) = rest.find('=') {
+                    let after = &svg[i + eq + 1..];
+                    let q = after.chars().next();
+                    if let Some(q @ ('"' | '\'')) = q {
+                        if let Some(end) = after[1..].find(q) {
+                            i += eq + 1 + 1 + end + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        let ch = svg[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out.replace("javascript:", "blocked:")
+        .replace("JavaScript:", "blocked:")
+}
+
+/// One image/svg node as a wire row: data URI only, size
+/// capped, asset resolved under the mod root with the
+/// same refuse-`..` rule as the TUI. Anything else is an
+/// honest `unsupported` row naming why — never a remote
+/// fetch, never a leaked file path.
+fn panel_image_row(
+    node: &ratatui_shell::UiNode,
+    root: Option<&std::path::Path>,
+) -> Value {
+    let alt = node
+        .text
+        .as_deref()
+        .map(panel_text)
+        .filter(|t| !t.trim().is_empty());
+    let unsupported = |note: String| {
+        json!({"kind": "unsupported", "node": panel_text(&node.kind),
+               "text": alt, "note": note})
+    };
+    if let Some(svg) = node.svg_text.as_deref().filter(|s| !s.is_empty()) {
+        if svg.len() > PANEL_IMAGE_LIMIT {
+            return unsupported(format!(
+                "inline svg over the {PANEL_IMAGE_LIMIT}-byte \
+                 panel cap; open the mod in the TUI dock"));
+        }
+        let clean = panel_svg_sanitize(svg);
+        return json!({
+            "kind": "image", "alt": alt,
+            "src": format!("data:image/svg+xml;base64,{}",
+                           panel_b64(clean.as_bytes())),
+        });
+    }
+    let Some(src) = node.src.as_deref() else {
+        return unsupported("image has no asset; open the mod \
+                            in the TUI dock".into());
+    };
+    let Some(path) = root
+        .and_then(|r| ratatui_shell::resolve_asset(r, src))
+    else {
+        return unsupported("image asset path refused; open \
+                            the mod in the TUI dock".into());
+    };
+    // Read at most cap+1 bytes: a huge asset must not be
+    // loaded whole just to refuse it.
+    let bytes = std::fs::File::open(&path).and_then(|f| {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        f.take((PANEL_IMAGE_LIMIT + 1) as u64)
+            .read_to_end(&mut buf)?;
+        Ok(buf)
+    });
+    let bytes = match bytes {
+        Ok(b) => b,
+        Err(_) => {
+            return unsupported("image asset missing; open the \
+                                mod in the TUI dock".into())
+        }
+    };
+    if bytes.len() > PANEL_IMAGE_LIMIT {
+        return unsupported(format!(
+            "image over the {PANEL_IMAGE_LIMIT}-byte panel \
+             cap; open the mod in the TUI dock"));
+    }
+    if src.to_ascii_lowercase().ends_with(".svg") {
+        let Ok(text) = std::str::from_utf8(&bytes) else {
+            return unsupported("svg asset is not utf-8; open \
+                                the mod in the TUI dock".into());
+        };
+        let clean = panel_svg_sanitize(text);
+        return json!({
+            "kind": "image", "alt": alt,
+            "src": format!("data:image/svg+xml;base64,{}",
+                           panel_b64(clean.as_bytes())),
+        });
+    }
+    match panel_image_mime(&bytes) {
+        Some(mime) => json!({
+            "kind": "image", "alt": alt,
+            "src": format!("data:{mime};base64,{}",
+                           panel_b64(&bytes)),
+        }),
+        None => unsupported(
+            "image format not on the panel wire (png/jpeg/\
+             gif/webp/svg); open the mod in the TUI dock"
+                .into()),
+    }
+}
+
+/// Flatten a mod `UiNode` tree to panel rows. Containers
+/// with a title, `h_flex` and `div` become nested `group`
+/// rows (depth + total-row caps; deeper/overflow flattens
+/// or truncates honestly); the root container and plain
+/// `v_flex` flatten so B1 trees keep their shape.
+/// `root` resolves image assets under the mod dir.
+/// Returns (rows, truncated).
+pub fn panel_rows(
+    node: &ratatui_shell::UiNode,
+    root: Option<&std::path::Path>,
+) -> (Vec<Value>, bool) {
+    struct Walk<'a> {
+        root: Option<&'a std::path::Path>,
+        budget: usize,
+        truncated: bool,
+    }
+    impl Walk<'_> {
+        fn push(&mut self, rows: &mut Vec<Value>, row: Value) {
+            if self.budget == 0 {
+                self.truncated = true;
+                return;
+            }
+            self.budget -= 1;
+            rows.push(row);
+        }
+        fn walk(
+            &mut self,
+            node: &ratatui_shell::UiNode,
+            depth: usize,
+            rows: &mut Vec<Value>,
+        ) {
+            match node.kind.as_str() {
+                "v_flex" | "h_flex" | "div" => {
+                    let title = node
+                        .title
+                        .as_deref()
+                        .map(panel_text)
+                        .filter(|t| !t.trim().is_empty());
+                    let grouped = depth > 0
+                        && depth <= PANEL_GROUP_DEPTH
+                        && (title.is_some()
+                            || node.kind != "v_flex");
+                    if grouped {
+                        let mut inner = Vec::new();
+                        for child in &node.children {
+                            self.walk(child, depth + 1, &mut inner);
+                        }
+                        self.push(rows, json!({
+                            "kind": "group",
+                            "label": title,
+                            "layout": if node.kind == "h_flex" {
+                                "row"
+                            } else {
+                                "column"
+                            },
+                            "rows": inner,
+                        }));
+                    } else {
+                        if let Some(title) = title {
+                            self.push(rows, json!({
+                                "kind": "text", "text": title,
+                                "bold": true}));
+                        }
+                        for child in &node.children {
+                            self.walk(child, depth + 1, rows);
+                        }
+                    }
+                }
+                "text" | "paragraph" => {
+                    if let Some(text) = &node.text {
+                        self.push(rows, json!({
+                            "kind": "text",
+                            "text": panel_text(text),
+                            "bold": node.bold,
+                            "dim": node.dim,
+                        }));
+                    }
+                }
+                "button" => {
+                    let label = panel_text(
+                        node.text.as_deref().unwrap_or("button"));
+                    match node.on_click.as_deref() {
+                        Some(id) if panel_id_ok(id) => {
+                            self.push(rows, json!({
+                                "kind": "button", "id": id,
+                                "label": label,
+                                "active": node.active,
+                                "disabled": node.disabled,
+                            }))
+                        }
+                        _ => self.push(rows, json!({
+                            "kind": "text", "text": label,
+                            "dim": true,
+                        })),
+                    }
+                }
+                "input" | "textarea" => {
+                    let multiline = node.kind == "textarea";
+                    match node.input_id.as_deref() {
+                        Some(id) if panel_id_ok(id) => {
+                            self.push(rows, json!({
+                                "kind": "input", "id": id,
+                                "value": panel_input_value(
+                                    node.text.as_deref()
+                                        .unwrap_or(""),
+                                    multiline),
+                                "placeholder": node.placeholder
+                                    .as_deref().map(panel_text),
+                                "multiline": multiline,
+                                "rows": node.input_rows
+                                    .unwrap_or(1).clamp(1, 20),
+                            }))
+                        }
+                        _ => self.push(rows, json!({
+                            "kind": "unsupported",
+                            "node": panel_text(&node.kind),
+                            "text": node.placeholder.as_deref()
+                                .map(panel_text),
+                            "note": "input has no dispatchable \
+                                     id; open the mod in the \
+                                     TUI dock",
+                        })),
+                    }
+                }
+                "image" | "svg" => {
+                    let row = panel_image_row(node, self.root);
+                    self.push(rows, row);
+                }
+                "list" => {
+                    for item in &node.items {
+                        self.push(rows, json!({
+                            "kind": "text",
+                            "text": panel_text(item)}));
+                    }
+                }
+                "table" => {
+                    for row in &node.rows {
+                        let cells: Vec<String> = row
+                            .iter()
+                            .map(|c| panel_text(c))
+                            .collect();
+                        self.push(rows, json!({
+                            "kind": "text",
+                            "text": cells.join(" · ")}));
+                    }
+                }
+                other => {
+                    // canvas/pty_pane: real in the TUI dock,
+                    // not on the panel wire (slice B3 if
+                    // ever); never dropped, never faked.
+                    let label = node
+                        .text
+                        .as_deref()
+                        .map(panel_text)
+                        .filter(|t| !t.trim().is_empty());
+                    self.push(rows, json!({
+                        "kind": "unsupported",
+                        "node": panel_text(other),
+                        "text": label,
+                        "note": "not on the panel wire yet; \
+                                 open the mod in the TUI dock",
+                    }));
+                }
+            }
+        }
+    }
+    let mut walk = Walk {
+        root,
+        budget: PANEL_ROW_LIMIT,
+        truncated: false,
+    };
+    let mut rows = Vec::new();
+    walk.walk(node, 0, &mut rows);
+    (rows, walk.truncated)
+}
+
+/// Collect dispatchable ids of one row kind, recursing
+/// into groups (button/input existence checks).
+fn panel_row_ids(rows: &[Value], kind: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for row in rows {
+        if row.get("kind").and_then(Value::as_str) == Some(kind) {
+            if let Some(id) = row.get("id").and_then(Value::as_str) {
+                out.push(id.to_string());
+            }
+        }
+        if let Some(inner) = row.get("rows").and_then(Value::as_array) {
+            out.extend(panel_row_ids(inner, kind));
+        }
+    }
+    out
+}
+
+/// One backend panel instance: the mod running once in
+/// headless (QuickJS via `ModWatcher`, same host as the
+/// TUI dock), its live badge captured from `setBadge`.
+struct PanelMod {
+    watcher: ratatui_shell::ModWatcher,
+    badge: Option<String>,
+    tree: Value,
+    /// Catalog label, for ticker/data-push trees.
+    label: String,
+}
+
+/// Panel ticker cadence (refs #686 slice 0): the host
+/// thread wakes this often only while a panel instance
+/// exists; with no instance it blocks on the channel
+/// (idle cost zero). 250 ms keeps 1 s clocks honest
+/// without a busy loop; broadcasts still fire only on
+/// an actual tree/badge change.
+const PANEL_TICK: std::time::Duration =
+    std::time::Duration::from_millis(250);
+
+/// Backend panel host (refs #673 B1): one instance per
+/// mod name, shared by every frontend — two VS Code
+/// windows see and click the same counter. Effects a
+/// panel mod queues: `setBadge` is captured (live badge
+/// on `mods[]`), `notify` broadcasts; copy/open-url/
+/// overlay/run/x-window/quit are named in the reply as
+/// not executed headless, never silently dropped.
+/// Async host requests (hc/exec/llm/worktree) are
+/// rejected by name so JS promises settle honestly;
+/// wiring them is later backend work.
+pub struct PanelOutcome {
+    pub tree: Value,
+    pub badge: Option<String>,
+    pub changed: bool,
+    pub closed: bool,
+    pub ignored_effects: Vec<String>,
+    pub notifies: Vec<Value>,
+}
+
+pub struct PanelHost {
+    /// QuickJS sessions are not `Send`, so panel mods
+    /// live on one dedicated host thread; frontends talk
+    /// to it over a channel. Spawned lazily on first use.
+    tx: Mutex<Option<std::sync::mpsc::Sender<PanelMsg>>>,
+    /// Latest live `HerdrData` (refs #686 slice 0),
+    /// updated by the refresh loop on every hc snapshot
+    /// change; panel verbs and the ticker read it.
+    data: Arc<Mutex<ratatui_shell::HerdrData>>,
+    /// Broadcast sink for ticker/data-push events
+    /// (`panel.changed` / `notify` /
+    /// `snapshot.invalidated`), wired by the socket
+    /// server; None in unit tests that capture instead.
+    sink: Arc<Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>>,
+}
+
+enum PanelMsg {
+    Panel(
+        ModEntry,
+        std::sync::mpsc::Sender<Result<PanelOutcome, String>>,
+    ),
+    Action(
+        ModEntry,
+        String,
+        std::sync::mpsc::Sender<Result<PanelOutcome, String>>,
+    ),
+    Input(
+        ModEntry,
+        String,
+        String,
+        std::sync::mpsc::Sender<Result<PanelOutcome, String>>,
+    ),
+    Badge(
+        String,
+        std::sync::mpsc::Sender<Option<Option<String>>>,
+    ),
+    /// Live data changed in the shared slot; apply the
+    /// latest to every running panel instance and push
+    /// what changed. Unit payload: queued duplicates
+    /// collapse (applying equal data is a no-op).
+    Data,
+}
+
+impl Default for PanelHost {
+    fn default() -> Self {
+        PanelHost {
+            tx: Mutex::new(None),
+            data: Arc::new(Mutex::new(
+                ratatui_shell::HerdrData::default(),
+            )),
+            sink: Arc::new(Mutex::new(None)),
+        }
+    }
+}
+
+impl PanelHost {
+    pub fn new() -> Self {
+        PanelHost::default()
+    }
+
+    fn sender(&self) -> std::sync::mpsc::Sender<PanelMsg> {
+        let mut guard = self.tx.lock().unwrap();
+        if let Some(tx) = &*guard {
+            return tx.clone();
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<PanelMsg>();
+        let data = self.data.clone();
+        let sink = self.sink.clone();
+        std::thread::spawn(move || {
+            let mut mods: HashMap<String, PanelMod> =
+                HashMap::new();
+            loop {
+                // Block with no instance (idle cost
+                // zero); tick at PANEL_TICK while any
+                // panel mod runs (refs #686 slice 0).
+                let msg = if mods.is_empty() {
+                    match rx.recv() {
+                        Ok(m) => Some(m),
+                        Err(_) => break,
+                    }
+                } else {
+                    match rx.recv_timeout(PANEL_TICK) {
+                        Ok(m) => Some(m),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            panel_tick_all(&mut mods, &sink);
+                            continue;
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            break;
+                        }
+                    }
+                };
+                let Some(msg) = msg else { break };
+                let current =
+                    data.lock().unwrap().clone();
+                match msg {
+                    PanelMsg::Panel(entry, reply) => {
+                        let _ = reply.send(panel_open(
+                            &mut mods, &entry, &current,
+                        ));
+                    }
+                    PanelMsg::Action(entry, id, reply) => {
+                        let _ = reply.send(panel_action(
+                            &mut mods, &entry, &id, &current,
+                        ));
+                    }
+                    PanelMsg::Input(entry, id, value, reply) => {
+                        let _ = reply.send(panel_input(
+                            &mut mods, &entry, &id, &value,
+                            &current,
+                        ));
+                    }
+                    PanelMsg::Badge(name, reply) => {
+                        let _ = reply.send(
+                            mods.get(&name)
+                                .map(|m| m.badge.clone()),
+                        );
+                    }
+                    PanelMsg::Data => {
+                        panel_apply_data(
+                            &mut mods, &current, &sink,
+                        );
+                    }
+                }
+            }
+        });
+        *guard = Some(tx.clone());
+        tx
+    }
+
+    /// Live badge for a running panel mod, if any.
+    pub fn badge(&self, name: &str) -> Option<Option<String>> {
+        // Never spawn the host thread just to ask.
+        let tx = self.tx.lock().unwrap().clone()?;
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        tx.send(PanelMsg::Badge(name.to_string(), reply_tx)).ok()?;
+        reply_rx.recv().ok()?
+    }
+
+    /// Feed fresh live data (refs #686 slice 0). Equal
+    /// data is a no-op; changed data wakes the host
+    /// thread, which `set_data`s every running panel
+    /// instance and pushes only real tree/badge
+    /// changes. Never spawns the host thread.
+    pub fn set_data(&self, data: ratatui_shell::HerdrData) {
+        {
+            let mut guard = self.data.lock().unwrap();
+            if *guard == data {
+                return;
+            }
+            *guard = data;
+        }
+        if let Some(tx) = self.tx.lock().unwrap().clone() {
+            let _ = tx.send(PanelMsg::Data);
+        }
+    }
+
+    /// Wire the broadcast sink for ticker/data-push
+    /// events. The socket server passes its client
+    /// broadcast; tests pass a capture channel.
+    pub fn set_event_sink(
+        &self,
+        sink: Arc<dyn Fn(Value) + Send + Sync>,
+    ) {
+        *self.sink.lock().unwrap() = Some(sink);
+    }
+
+    pub fn panel(
+        &self,
+        entry: &ModEntry,
+    ) -> Result<PanelOutcome, String> {
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        self.sender()
+            .send(PanelMsg::Panel(entry.clone(), reply_tx))
+            .map_err(|_| "mod: panel host thread died".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "mod: panel host thread died".to_string())?
+    }
+
+    pub fn action(
+        &self,
+        entry: &ModEntry,
+        id: &str,
+    ) -> Result<PanelOutcome, String> {
+        if !panel_id_ok(id) {
+            return Err(format!("mod: bad panel action id {id:?}"));
+        }
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        self.sender()
+            .send(PanelMsg::Action(
+                entry.clone(),
+                id.to_string(),
+                reply_tx,
+            ))
+            .map_err(|_| "mod: panel host thread died".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "mod: panel host thread died".to_string())?
+    }
+
+    /// Submit one panel input value (refs #673 B2): set
+    /// the field, then fire submit — the same host ops a
+    /// TUI Enter takes.
+    pub fn input(
+        &self,
+        entry: &ModEntry,
+        id: &str,
+        value: &str,
+    ) -> Result<PanelOutcome, String> {
+        if !panel_id_ok(id) {
+            return Err(format!("mod: bad panel input id {id:?}"));
+        }
+        let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+        self.sender()
+            .send(PanelMsg::Input(
+                entry.clone(),
+                id.to_string(),
+                value.to_string(),
+                reply_tx,
+            ))
+            .map_err(|_| "mod: panel host thread died".to_string())?;
+        reply_rx
+            .recv()
+            .map_err(|_| "mod: panel host thread died".to_string())?
+    }
+}
+
+fn panel_drain(
+    name: &str,
+    panel: &mut PanelMod,
+) -> (Vec<String>, Vec<Value>) {
+    // Reject async host requests by name: a promise
+    // that never settles would hang the mod.
+    for req in panel.watcher.take_requests() {
+        panel.watcher.deliver(
+            req.id,
+            Err(format!(
+                "herdr.{}: not supported in the headless \
+                 panel host yet (refs #673)",
+                req.op
+            )),
+        );
+    }
+    let mut ignored = Vec::new();
+    let mut notifies = Vec::new();
+    for effect in panel.watcher.take_effects() {
+        use ratatui_shell::HostEffect as E;
+        match effect {
+            E::SetBadge(badge) => {
+                panel.badge = badge
+                    .map(|b| panel_text(&b))
+                    .filter(|b| !b.is_empty());
+            }
+            E::Notify { title, body } => notifies.push(json!({
+                "type": "event", "event": "notify",
+                "mod": name,
+                "label": panel_text(&title),
+                "body": panel_text(&body),
+            })),
+            E::CopyText(_) => ignored.push("copyText".into()),
+            E::OpenUrl(_) => ignored.push("openUrl".into()),
+            E::OpenOverlay { .. } => ignored.push("openOverlay".into()),
+            E::CloseOverlay(_) => ignored.push("closeOverlay".into()),
+            E::HandoverState(_) => ignored.push("handoverState".into()),
+            E::Quit => ignored.push("quit".into()),
+            E::CloseSelf => ignored.push("close".into()),
+            E::RunCommand { .. } => ignored.push("run".into()),
+            E::XWindowCapture { .. } => {
+                ignored.push("xWindowCapture".into())
+            }
+            E::XWindowStop => ignored.push("xWindowStop".into()),
+        }
+    }
+    (ignored, notifies)
+}
+
+fn panel_tree_value(name: &str, label: &str, panel: &PanelMod) -> Value {
+    let root = panel.watcher.asset_root();
+    let (rows, truncated) =
+        panel_rows(&panel.watcher.node, Some(&root));
+    json!({
+        "mod": name,
+        "title": panel_text(label),
+        "badge": panel.badge,
+        "rows": rows,
+        "truncated": truncated,
+    })
+}
+
+/// Drain effects, rebuild the tree, report change.
+/// Shared by verbs, the ticker and data push so every
+/// path applies the same caps/drain rules.
+fn panel_refresh(
+    name: &str,
+    panel: &mut PanelMod,
+) -> (bool, Vec<String>, Vec<Value>) {
+    let (ignored, notifies) = panel_drain(name, panel);
+    let tree = panel_tree_value(name, &panel.label, panel);
+    let changed = tree != panel.tree;
+    panel.tree = tree;
+    (changed, ignored, notifies)
+}
+
+/// Push one batch of ticker/data events through the
+/// sink: notifies always, `panel.changed` per changed
+/// mod, one `snapshot.invalidated` when any badge/tree
+/// changed (frontends re-read `mods[]`). No change, no
+/// event — a static panel never spams.
+fn panel_emit(
+    sink: &Arc<Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>>,
+    events: Vec<Value>,
+    any_changed: bool,
+) {
+    if events.is_empty() && !any_changed {
+        return;
+    }
+    let Some(sink) = sink.lock().unwrap().clone() else {
+        return;
+    };
+    for event in events {
+        sink(event);
+    }
+    if any_changed {
+        sink(json!({
+            "type": "event",
+            "event": "snapshot.invalidated",
+        }));
+    }
+}
+
+fn panel_changed_event(
+    name: &str,
+    panel: &PanelMod,
+    ignored: &[String],
+) -> Value {
+    let mut event = json!({
+        "type": "event",
+        "event": "panel.changed",
+        "mod": name,
+        "panel": panel.tree,
+        "closed": false,
+    });
+    if !ignored.is_empty() {
+        // Tick/data effects have no reply channel; name
+        // the not-executed ones on the event, same
+        // honesty as verb replies' `ignored_effects`.
+        event["ignored_effects"] = json!(ignored);
+    }
+    event
+}
+
+/// Background ticker (refs #686 slice 0): poll every
+/// running panel instance (timers + hot reload) and
+/// push only actual changes. Runs on the host thread
+/// at `PANEL_TICK` while any instance exists.
+fn panel_tick_all(
+    mods: &mut HashMap<String, PanelMod>,
+    sink: &Arc<Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>>,
+) {
+    let mut events = Vec::new();
+    let mut any_changed = false;
+    for (name, panel) in mods.iter_mut() {
+        panel.watcher.poll();
+        let (changed, ignored, notifies) =
+            panel_refresh(name, panel);
+        events.extend(notifies);
+        if changed {
+            any_changed = true;
+            events.push(panel_changed_event(name, panel, &ignored));
+        }
+    }
+    panel_emit(sink, events, any_changed);
+}
+
+/// Apply fresh live data to every running panel
+/// instance (refs #686 slice 0) and push only actual
+/// changes. Equal data per instance is skipped, so
+/// queued duplicate `Data` wakes collapse.
+fn panel_apply_data(
+    mods: &mut HashMap<String, PanelMod>,
+    data: &ratatui_shell::HerdrData,
+    sink: &Arc<Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>>,
+) {
+    let mut events = Vec::new();
+    let mut any_changed = false;
+    for (name, panel) in mods.iter_mut() {
+        if panel.watcher.data() == data {
+            continue;
+        }
+        panel.watcher.set_data(data.clone());
+        panel.watcher.poll();
+        let (changed, ignored, notifies) =
+            panel_refresh(name, panel);
+        events.extend(notifies);
+        if changed {
+            any_changed = true;
+            events.push(panel_changed_event(name, panel, &ignored));
+        }
+    }
+    panel_emit(sink, events, any_changed);
+}
+
+/// Open (or reuse) the backend instance and return its
+/// current tree. The instance is fed the latest live
+/// `HerdrData` (refs #686 slice 0) at creation and on
+/// every verb; between verbs the host ticker polls
+/// timers and data push re-renders on hc change.
+fn panel_open(
+    mods: &mut HashMap<String, PanelMod>,
+    entry: &ModEntry,
+    data: &ratatui_shell::HerdrData,
+) -> Result<PanelOutcome, String> {
+    if !mods.contains_key(&entry.name) {
+        let path = entry.path.as_ref().ok_or_else(|| {
+            format!(
+                "mod: {} has no entry file for a panel: {}",
+                entry.name,
+                entry.error.as_deref().unwrap_or("not installed")
+            )
+        })?;
+        let watcher = ratatui_shell::ModWatcher::new_with(
+            path.clone(),
+            data.clone(),
+        )
+        .map_err(|e| {
+            format!("mod: panel {} failed to load: {e}", entry.name)
+        })?;
+        mods.insert(
+            entry.name.clone(),
+            PanelMod {
+                watcher,
+                badge: None,
+                tree: Value::Null,
+                label: entry.label.clone(),
+            },
+        );
+    }
+    let panel = mods.get_mut(&entry.name).unwrap();
+    panel.label = entry.label.clone();
+    if panel.watcher.data() != data {
+        panel.watcher.set_data(data.clone());
+    }
+    panel.watcher.poll();
+    let (changed, ignored, notifies) =
+        panel_refresh(&entry.name, panel);
+    let tree = panel.tree.clone();
+    Ok(PanelOutcome {
+        tree,
+        badge: panel.badge.clone(),
+        changed,
+        closed: false,
+        ignored_effects: ignored,
+        notifies,
+    })
+}
+
+/// Dispatch one button action id from the current tree.
+/// Unknown id is an explicit error. `close`/`quit` stop
+/// the backend instance.
+fn panel_action(
+    mods: &mut HashMap<String, PanelMod>,
+    entry: &ModEntry,
+    id: &str,
+    data: &ratatui_shell::HerdrData,
+) -> Result<PanelOutcome, String> {
+    let _ = panel_open(mods, entry, data)?;
+    let panel = mods.get_mut(&entry.name).unwrap();
+    let root = panel.watcher.asset_root();
+    let (rows, _) = panel_rows(&panel.watcher.node, Some(&root));
+    let known = panel_row_ids(&rows, "button")
+        .iter()
+        .any(|b| b == id);
+    if !known {
+        return Err(format!(
+            "mod: {} panel has no button {id}",
+            entry.name
+        ));
+    }
+    if id == "close" || id == "quit" {
+        let badge = panel.badge.clone();
+        let tree = panel.tree.clone();
+        mods.remove(&entry.name);
+        return Ok(PanelOutcome {
+            tree,
+            badge,
+            changed: true,
+            closed: true,
+            ignored_effects: Vec::new(),
+            notifies: Vec::new(),
+        });
+    }
+    panel.watcher.click(id);
+    panel.watcher.poll();
+    let (changed, ignored, notifies) =
+        panel_refresh(&entry.name, panel);
+    let tree = panel.tree.clone();
+    Ok(PanelOutcome {
+        tree,
+        badge: panel.badge.clone(),
+        changed,
+        closed: false,
+        ignored_effects: ignored,
+        notifies,
+    })
+}
+
+/// Submit one input value to the backend instance
+/// (refs #673 B2): `set` replaces the field (change
+/// fires), then `submit` fires — exactly the TUI Enter
+/// path through `ModWatcher::input`. Unknown input id is
+/// an explicit error; value cleaned/capped server-side.
+fn panel_input(
+    mods: &mut HashMap<String, PanelMod>,
+    entry: &ModEntry,
+    id: &str,
+    value: &str,
+    data: &ratatui_shell::HerdrData,
+) -> Result<PanelOutcome, String> {
+    let _ = panel_open(mods, entry, data)?;
+    let panel = mods.get_mut(&entry.name).unwrap();
+    let root = panel.watcher.asset_root();
+    let (rows, _) = panel_rows(&panel.watcher.node, Some(&root));
+    // Multiline-ness comes from the tree, not the wire.
+    fn find_input<'a>(rows: &'a [Value], id: &str) -> Option<&'a Value> {
+        rows.iter().find_map(|r| {
+            if r.get("kind").and_then(Value::as_str) == Some("input")
+                && r.get("id").and_then(Value::as_str) == Some(id)
+            {
+                Some(r)
+            } else {
+                r.get("rows")
+                    .and_then(Value::as_array)
+                    .and_then(|inner| find_input(inner, id))
+            }
+        })
+    }
+    let Some(row) = find_input(&rows, id) else {
+        return Err(format!(
+            "mod: {} panel has no input {id}",
+            entry.name
+        ));
+    };
+    let multiline =
+        row.get("multiline").and_then(Value::as_bool) == Some(true);
+    let clean = panel_input_value(value, multiline);
+    if !panel.watcher.input(id, "set", &clean)
+        || !panel.watcher.input(id, "submit", "")
+    {
+        return Err(format!(
+            "mod: {} panel input {id} not dispatchable              (no QuickJS input state)",
+            entry.name
+        ));
+    }
+    panel.watcher.poll();
+    let (changed, ignored, notifies) =
+        panel_refresh(&entry.name, panel);
+    let tree = panel.tree.clone();
+    Ok(PanelOutcome {
+        tree,
+        badge: panel.badge.clone(),
+        changed,
+        closed: false,
+        ignored_effects: ignored,
+        notifies,
+    })
+}
+
+/// Per-connection frontend state (refs #626): who this
+/// frontend says it is, which pane it focuses, which space
+/// it views. Never shared between connections — two
+/// frontends focus independently.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrontendState {
+    pub name: String,
+    pub focus: Option<String>,
+    pub space: Option<String>,
+}
+
+impl Default for FrontendState {
+    fn default() -> Self {
+        FrontendState {
+            name: "frontend".into(),
+            focus: None,
+            space: None,
+        }
+    }
+}
+
+/// One-writer HANDOVER ownership (refs #626): the single
+/// frontend connection allowed to `send` into `pane`.
+/// `owner_id` is the connection id (never on the wire);
+/// `owner` is its hello frontend name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Handover {
+    pub pane: String,
+    pub owner_id: u64,
+    pub owner: String,
+    /// Unix seconds when granted.
+    pub since: u64,
+}
+
+impl Handover {
+    pub fn to_value(&self) -> Value {
+        json!({
+            "pane": self.pane,
+            "owner": self.owner,
+            "since": self.since,
+        })
+    }
+}
+
+/// Ask/send payload cap, bytes (refs #626).
+const PAYLOAD_LIMIT: usize = 65_536;
+
+/// One live reach lease into a pane (refs #592): who is
+/// reading / co-working there. Actor is the reaching
+/// pane's address when hc reports it, else unknown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReachInfo {
+    pub actor: Option<String>,
+    pub write: bool,
+}
+
+/// Effective session name for socket naming: explicit
+/// override, else $HC_SESSION, else `default` (same order
+/// as hc discovery).
+fn effective_session(session_override: Option<&str>) -> String {
+    session_override
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            std::env::var("HC_SESSION")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "default".into())
+        })
+}
+
+/// Default headless socket: `$XDG_RUNTIME_DIR/herdr-rtui/
+/// <session>.sock`, else `${XDG_STATE_HOME:-~/.local/state}/
+/// herdr-rtui/<session>.sock`. The session name becomes a
+/// path component, so it is allowlisted exactly like hc
+/// session names; an invalid name is a clear error, never
+/// a path escape.
+pub fn default_socket_path(session_override: Option<&str>) -> Result<PathBuf, String> {
+    let session = effective_session(session_override);
+    if !hc::valid_session_name(&session) {
+        return Err(format!(
+            "headless: session name {session:?} rejected \
+             (allowed: [A-Za-z0-9][A-Za-z0-9._-]*, max 64)"
+        ));
+    }
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+    {
+        return Ok(PathBuf::from(dir)
+            .join("herdr-rtui")
+            .join(format!("{session}.sock")));
+    }
+    let state = match std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+    {
+        Some(dir) => PathBuf::from(dir),
+        None => {
+            let home = std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .ok_or("headless: no XDG_RUNTIME_DIR, XDG_STATE_HOME or HOME for the socket path; pass --headless-socket")?;
+            PathBuf::from(home).join(".local").join("state")
+        }
+    };
+    Ok(state.join("herdr-rtui").join(format!("{session}.sock")))
+}
+
+/// Stable space id for the wire: machine + identity kind +
+/// identity (repo common dir / exact dir / legacy name),
+/// so two same-label spaces never collide and a frontend
+/// can key rows by it across snapshots.
+fn space_wire_id(id: &crate::SpaceId) -> String {
+    let kind = match id.kind() {
+        2 => "repo",
+        1 => "dir",
+        _ => "name",
+    };
+    format!("{}/{kind}:{}", id.machine, id.identity())
+}
+
+/// Build the full snapshot object (without request `id`)
+/// from an hc snapshot. Pure: unit-testable from a fixture.
+/// A non-live snapshot yields empty arrays — demo terminals
+/// are never dressed up as real panes.
+pub fn snapshot_value(
+    snap: &hc::Snapshot,
+    reaches: &HashMap<String, ReachInfo>,
+    handover: Option<&Handover>,
+    mods: &[ModEntry],
+) -> Value {
+    let mods_value: Vec<Value> =
+        mods.iter().map(ModEntry::to_value).collect();
+    let handover_value = handover
+        .map(Handover::to_value)
+        .unwrap_or(Value::Null);
+    if !snap.live {
+        return json!({
+            "type": "snapshot",
+            "version": PROTOCOL_VERSION,
+            "live": false,
+            "source": "hc not connected (headless does not auto-launch hc)",
+            "diagnostic": snap.diagnostic,
+            "machines": [],
+            "spaces": [],
+            "panes": [],
+            // Mods are config truth, known even with no hc.
+            "mods": mods_value,
+            "handover": handover_value,
+        });
+    }
+    let machines: Vec<Value> = crate::machine_nodes(snap)
+        .iter()
+        .map(|node| {
+            let state = match node.state {
+                crate::MachineState::Connected => "connected",
+                crate::MachineState::Unreachable => "unreachable",
+                crate::MachineState::Local => "local",
+                crate::MachineState::Unknown => "unknown",
+            };
+            json!({
+                "id": node.id,
+                "label": node.label,
+                "status": state,
+                "pane_status": node.status,
+                "panes": node.terminals,
+                "agents": node.agents,
+            })
+        })
+        .collect();
+    // Spaces derived exactly like the TUI (machine + repo /
+    // exact dir / legacy name), first-seen order, no
+    // synthetic empty space: no panes means no spaces.
+    let mut spaces: Vec<Value> = Vec::new();
+    let mut space_pos: HashMap<String, usize> = HashMap::new();
+    let mut panes: Vec<Value> = Vec::new();
+    for t in &snap.terminals {
+        let sid = crate::terminal_space_id(snap, t);
+        let wire = space_wire_id(&sid);
+        let pos = match space_pos.get(&wire) {
+            Some(&i) => i,
+            None => {
+                spaces.push(json!({
+                    "id": wire,
+                    "label": sid.name,
+                    "machine": sid.machine,
+                    "dir": sid.dir,
+                    "status": Value::Null,
+                    "panes": 0,
+                }));
+                space_pos.insert(wire.clone(), spaces.len() - 1);
+                spaces.len() - 1
+            }
+        };
+        let count = spaces[pos]["panes"].as_u64().unwrap_or(0) + 1;
+        spaces[pos]["panes"] = json!(count);
+        if crate::status_rank(t.status.as_deref())
+            > crate::status_rank(spaces[pos]["status"].as_str())
+        {
+            spaces[pos]["status"] = json!(t.status);
+        }
+        // Agent: kind only when detection actually knows
+        // one; reach only when hc reported a live lease
+        // into this pane. Never guessed.
+        let kind = t.agent_name.clone().or_else(|| {
+            crate::ask_is_agent(t).then(|| crate::ask_agent_label(t))
+        });
+        let reach = reaches.get(&t.address);
+        let agent = if kind.is_some() || reach.is_some() {
+            json!({
+                "kind": kind,
+                "reach": reach.map(|r| {
+                    if r.write { "co-working" } else { "reading" }
+                }),
+                "reach_actor": reach.and_then(|r| r.actor.clone()),
+            })
+        } else {
+            Value::Null
+        };
+        panes.push(json!({
+            "address": t.address,
+            "label": t.name_override.clone()
+                .unwrap_or_else(|| crate::pane_title_name(t).to_string()),
+            "cwd": t.root_cwd.clone().or_else(|| t.cwd.clone()),
+            "status": t.status,
+            "machine": crate::terminal_machine_id(snap, t),
+            "space": wire,
+            "agent": agent,
+        }));
+    }
+    json!({
+        "type": "snapshot",
+        "version": PROTOCOL_VERSION,
+        "live": true,
+        "source": snap.source,
+        "machines": machines,
+        "spaces": spaces,
+        "panes": panes,
+        "mods": mods_value,
+        // Current one-writer owner, or honest null when
+        // nobody holds handover.
+        "handover": handover_value,
+    })
+}
+
+/// Pane statuses by address, for notify transition checks.
+fn pane_statuses(snap: &Value) -> HashMap<String, (Option<String>, String)> {
+    let mut out = HashMap::new();
+    if let Some(panes) = snap.get("panes").and_then(Value::as_array) {
+        for p in panes {
+            if let Some(addr) = p.get("address").and_then(Value::as_str) {
+                out.insert(
+                    addr.to_string(),
+                    (
+                        p.get("status")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        p.get("label")
+                            .and_then(Value::as_str)
+                            .unwrap_or(addr)
+                            .to_string(),
+                    ),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Notify events for panes that transitioned into
+/// `blocked` (the needs-you status the TUI already
+/// treats as notify-worthy). Already-blocked at first
+/// snapshot is state, not a transition: the caller
+/// passes the previous map, and startup passes itself.
+pub fn notify_events(
+    prev: &HashMap<String, (Option<String>, String)>,
+    next: &Value,
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (addr, (status, label)) in pane_statuses(next) {
+        let was = prev.get(&addr).and_then(|(s, _)| s.as_deref());
+        if status.as_deref() == Some("blocked") && was != Some("blocked") {
+            out.push(json!({
+                "type": "event",
+                "event": "notify",
+                "pane": addr,
+                "status": "blocked",
+                "label": label,
+            }));
+        }
+    }
+    out.sort_by(|a, b| {
+        a["pane"].as_str().cmp(&b["pane"].as_str())
+    });
+    out
+}
+
+/// Error reply, id echoed.
+fn error_reply(id: &Value, error: String) -> Value {
+    json!({"id": id, "type": "error", "error": error})
+}
+
+/// Snapshot JSON helpers (refs #626): commands resolve
+/// panes/spaces against the same snapshot the frontend
+/// sees, so an address the snapshot does not name is an
+/// error, never a guess at hc state.
+fn snapshot_live(snapshot: &Value) -> bool {
+    snapshot.get("live").and_then(Value::as_bool) == Some(true)
+}
+
+fn find_pane<'a>(snapshot: &'a Value, address: &str) -> Option<&'a Value> {
+    snapshot
+        .get("panes")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|p| p.get("address").and_then(Value::as_str) == Some(address))
+}
+
+fn find_space<'a>(snapshot: &'a Value, id: &str) -> Option<&'a Value> {
+    snapshot
+        .get("spaces")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|sp| sp.get("id").and_then(Value::as_str) == Some(id))
+}
+
+fn pane_space(pane: &Value) -> Option<&str> {
+    pane.get("space").and_then(Value::as_str)
+}
+
+fn pane_label(pane: &Value) -> String {
+    pane.get("label")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            pane.get("address").and_then(Value::as_str).unwrap_or("")
+        })
+        .to_string()
+}
+
+/// Space display label for ask framing; falls back to the
+/// space id when the snapshot names no label.
+fn space_label(snapshot: &Value, space_id: &str) -> String {
+    find_space(snapshot, space_id)
+        .and_then(|sp| sp.get("label").and_then(Value::as_str))
+        .filter(|l| !l.is_empty())
+        .unwrap_or(space_id)
+        .to_string()
+}
+
+/// Format a `send` payload (refs #626). Pure, so the exact
+/// framing is unit-testable without hc:
+/// - text: the text as-is;
+/// - file: `[file] <path>` plus the note on the next line;
+/// - selection: `[selection]`, `[selection <path>]`, or
+///   `[selection <path>:<start>-<end>]` header, then text.
+pub fn format_send_payload(
+    kind: &str,
+    text: Option<&str>,
+    path: Option<&str>,
+    range: Option<&Value>,
+) -> Result<String, String> {
+    let payload = match kind {
+        "text" => match text {
+            Some(t) if !t.is_empty() => t.to_string(),
+            _ => return Err("send: text required for kind text".into()),
+        },
+        "file" => {
+            let path = match path {
+                Some(p) if !p.trim().is_empty() => p,
+                _ => return Err("send: path required for kind file".into()),
+            };
+            match text {
+                Some(t) if !t.is_empty() => format!("[file] {path}\n{t}"),
+                _ => format!("[file] {path}"),
+            }
+        }
+        "selection" => {
+            let text = match text {
+                Some(t) if !t.is_empty() => t,
+                _ => {
+                    return Err(
+                        "send: text required for kind selection".into()
+                    )
+                }
+            };
+            let path = path.filter(|p| !p.trim().is_empty());
+            let header = match (path, range) {
+                (Some(p), Some(r)) => {
+                    let start = r.get("start").and_then(Value::as_u64);
+                    let end = r.get("end").and_then(Value::as_u64);
+                    match (start, end) {
+                        (Some(start), Some(end)) if end >= start => {
+                            format!("[selection {p}:{start}-{end}]")
+                        }
+                        (Some(start), Some(end)) => {
+                            return Err(format!(
+                                "send: selection range end {end} \
+                                 is before start {start}"
+                            ))
+                        }
+                        _ => {
+                            return Err(
+                                "send: selection range needs numeric \
+                                 start and end"
+                                    .into(),
+                            )
+                        }
+                    }
+                }
+                (Some(p), None) => format!("[selection {p}]"),
+                // Range without a path (untitled buffer):
+                // keep the range, invent no path.
+                (None, Some(r)) => {
+                    let start = r.get("start").and_then(Value::as_u64);
+                    let end = r.get("end").and_then(Value::as_u64);
+                    match (start, end) {
+                        (Some(start), Some(end)) if end >= start => {
+                            format!("[selection {start}-{end}]")
+                        }
+                        (Some(start), Some(end)) => {
+                            return Err(format!(
+                                "send: selection range end {end} \
+                                 is before start {start}"
+                            ))
+                        }
+                        _ => {
+                            return Err(
+                                "send: selection range needs numeric \
+                                 start and end"
+                                    .into(),
+                            )
+                        }
+                    }
+                }
+                (None, None) => "[selection]".to_string(),
+            };
+            format!("{header}\n{text}")
+        }
+        other => {
+            return Err(format!(
+                "send: unknown kind {other} \
+                 (expected text, file, or selection)"
+            ))
+        }
+    };
+    if payload.len() > PAYLOAD_LIMIT {
+        return Err(format!(
+            "send: payload too large ({} bytes, max {PAYLOAD_LIMIT})",
+            payload.len()
+        ));
+    }
+    Ok(payload)
+}
+
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Release handover when its owner disconnects (refs
+/// #626): returns the `handover.changed` broadcast event
+/// to send, or None when this connection held nothing.
+/// Pure over the mutex so the disconnect rule is testable
+/// outside the socket loop.
+pub fn release_handover_on_disconnect(
+    handover: &Mutex<Option<Handover>>,
+    conn_id: u64,
+) -> Option<Value> {
+    let mut guard = handover.lock().unwrap();
+    if guard.as_ref().is_some_and(|h| h.owner_id == conn_id) {
+        *guard = None;
+        Some(json!({
+            "type": "event",
+            "event": "handover.changed",
+            "handover": Value::Null,
+            "reason": "disconnect",
+        }))
+    } else {
+        None
+    }
+}
+
+/// Answer one request line (refs #617, commands #626).
+/// `snapshot` is the current full snapshot object;
+/// `frontend` is this connection's state; `handover` is
+/// the shared one-writer state; `deliver(pane, text)`
+/// submits a line to a pane (hc `terminal.send` in the
+/// server, a fake in tests); `spawn(cwd)` opens a terminal
+/// and may report its pane address.
+///
+/// Returns `(reply, self_events, broadcast_events)`: the
+/// reply goes to this client first, then self events
+/// (focus/space changed) to this client only, then
+/// broadcast events (handover changed) to every client —
+/// the handover owner included, so all frontends render
+/// ownership from the same event.
+///
+/// Unknown fields are ignored everywhere; an unknown verb
+/// is an error naming the verb; malformed JSON is an
+/// error and the connection stays open.
+#[allow(clippy::too_many_arguments)]
+pub fn handle_request(
+    line: &str,
+    snapshot: &Value,
+    frontend: &mut FrontendState,
+    conn_id: u64,
+    handover: &Mutex<Option<Handover>>,
+    deliver: &dyn Fn(&str, &str) -> Result<(), String>,
+    spawn: &dyn Fn(Option<&str>) -> Result<Option<String>, String>,
+    mods: &[ModEntry],
+    open_mod: &dyn Fn(&str) -> Result<Option<String>, String>,
+    panel: &PanelHost,
+) -> (Value, Vec<Value>, Vec<Value>) {
+    let v: Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                error_reply(&Value::Null, format!("malformed JSON: {e}")),
+                Vec::new(),
+                Vec::new(),
+            );
+        }
+    };
+    let id = v.get("id").cloned().unwrap_or(Value::Null);
+    let verb = v.get("type").and_then(Value::as_str);
+    // Commands need real panes to act on; with no live hc
+    // snapshot they error by name instead of guessing.
+    // `mod panel` / `panel-action` run in the backend
+    // panel host and need no hc; `mod open` spawns a pane
+    // and does. Every other command needs live panes.
+    let mod_needs_live = verb == Some("mod")
+        && !matches!(
+            v.get("action").and_then(Value::as_str),
+            Some("panel" | "panel-action" | "panel-input")
+        );
+    if (matches!(
+        verb,
+        Some(
+            "focus" | "space" | "ask" | "send" | "handover"
+                | "open-terminal"
+        )
+    ) || mod_needs_live)
+        && !snapshot_live(snapshot)
+    {
+        return (
+            error_reply(
+                &id,
+                format!(
+                    "hc not connected: {} needs a live hc snapshot",
+                    verb.unwrap_or("")
+                ),
+            ),
+            Vec::new(),
+            Vec::new(),
+        );
+    }
+    let (reply, self_events, broadcast_events) = match verb {
+        Some("hello") => {
+            if let Some(ver) = v.get("version") {
+                if ver.as_u64() != Some(PROTOCOL_VERSION) {
+                    return (
+                        error_reply(
+                            &id,
+                            format!(
+                                "unsupported protocol version: {ver} \
+                                 (server speaks {PROTOCOL_VERSION})"
+                            ),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                }
+            }
+            // Record who this frontend is (ask framing,
+            // handover owner). Trimmed, capped, defaulted —
+            // never trusted beyond a display label.
+            if let Some(name) = v.get("frontend").and_then(Value::as_str) {
+                let name: String =
+                    name.trim().chars().take(64).collect();
+                if !name.is_empty() {
+                    frontend.name = name;
+                }
+            }
+            (
+                json!({
+                    "id": id,
+                    "type": "hello",
+                    "version": PROTOCOL_VERSION,
+                    "capabilities": [
+                        "snapshot", "events", "notify", "focus",
+                        "ask", "send", "handover", "space",
+                        "open-terminal", "mods", "panel",
+                    ],
+                    "read_only": false,
+                    "frontend": frontend.name,
+                }),
+                Vec::new(),
+                Vec::new(),
+            )
+        }
+        Some("snapshot") => {
+            let mut out = snapshot.clone();
+            out["id"] = id;
+            // Overlay current ownership + this frontend's
+            // own state; the stored snapshot is shared.
+            out["handover"] = handover
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(Handover::to_value)
+                .unwrap_or(Value::Null);
+            // Live panel badge wins over declared state
+            // for a running backend panel mod (#673 B1).
+            if out.get("mods").is_none() {
+                out["mods"] = Value::Array(
+                    mods.iter().map(ModEntry::to_value).collect(),
+                );
+            }
+            if let Some(list) =
+                out.get_mut("mods").and_then(Value::as_array_mut)
+            {
+                for m in list.iter_mut() {
+                    if let Some(name) =
+                        m.get("name").and_then(Value::as_str)
+                    {
+                        if let Some(badge) = panel.badge(name) {
+                            m["badge"] = json!(badge);
+                            if let Some(state) = m
+                                .get_mut("state")
+                                .and_then(Value::as_array_mut)
+                            {
+                                if !state.iter().any(|x| {
+                                    x.as_str() == Some("panel")
+                                }) {
+                                    state.push(json!("panel"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            out["frontend"] = json!({
+                "name": frontend.name,
+                "focus": frontend.focus,
+                "space": frontend.space,
+            });
+            (out, Vec::new(), Vec::new())
+        }
+        Some("focus") => {
+            let pane = match v.get("pane").and_then(Value::as_str) {
+                Some(p) => p.to_string(),
+                None => {
+                    return (
+                        error_reply(
+                            &id,
+                            "focus: pane required (string)".into(),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            let found = match find_pane(snapshot, &pane) {
+                Some(p) => p,
+                None => {
+                    return (
+                        error_reply(
+                            &id,
+                            format!("focus: unknown pane {pane}"),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            let space = pane_space(found).map(str::to_string);
+            frontend.focus = Some(pane.clone());
+            frontend.space = space.clone();
+            (
+                json!({
+                    "id": id, "type": "ok", "verb": "focus",
+                    "pane": pane,
+                }),
+                vec![json!({
+                    "type": "event", "event": "focus.changed",
+                    "pane": pane, "space": space,
+                })],
+                Vec::new(),
+            )
+        }
+        Some("space") => {
+            if let Some(action) = v.get("action") {
+                if action.as_str() != Some("switch") {
+                    return (
+                        error_reply(
+                            &id,
+                            format!(
+                                "space: unknown action {action} \
+                                 (only switch)"
+                            ),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                }
+            }
+            let space = match v.get("space").and_then(Value::as_str) {
+                Some(s) => s.to_string(),
+                None => {
+                    return (
+                        error_reply(
+                            &id,
+                            "space: space required (string)".into(),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            if find_space(snapshot, &space).is_none() {
+                return (
+                    error_reply(
+                        &id,
+                        format!("space: unknown space {space}"),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                );
+            }
+            // Viewing a space moves no focus: focus stays
+            // on its pane until the frontend focuses anew.
+            frontend.space = Some(space.clone());
+            (
+                json!({
+                    "id": id, "type": "ok", "verb": "space",
+                    "space": space,
+                }),
+                vec![json!({
+                    "type": "event", "event": "space.changed",
+                    "space": space,
+                })],
+                Vec::new(),
+            )
+        }
+        Some("ask") => {
+            let text = match v.get("text").and_then(Value::as_str) {
+                Some(t) if !t.trim().is_empty() => t,
+                _ => {
+                    return (
+                        error_reply(
+                            &id,
+                            "ask: text required (non-empty)".into(),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            if text.len() > PAYLOAD_LIMIT {
+                return (
+                    error_reply(
+                        &id,
+                        format!(
+                            "ask: text too large ({} bytes, \
+                             max {PAYLOAD_LIMIT})",
+                            text.len()
+                        ),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                );
+            }
+            // Target: explicit pane, else the master agent
+            // of the frontend's space (focused agent wins,
+            // else first known agent in that space).
+            let target: &Value = if let Some(p) = v.get("pane") {
+                let pane = match p.as_str() {
+                    Some(p) => p,
+                    None => {
+                        return (
+                            error_reply(
+                                &id,
+                                "ask: pane must be a string".into(),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        )
+                    }
+                };
+                match find_pane(snapshot, pane) {
+                    Some(found) => found,
+                    None => {
+                        return (
+                            error_reply(
+                                &id,
+                                format!("ask: unknown pane {pane}"),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        )
+                    }
+                }
+            } else {
+                let space_id = frontend.space.clone().or_else(|| {
+                    frontend
+                        .focus
+                        .as_deref()
+                        .and_then(|f| find_pane(snapshot, f))
+                        .and_then(pane_space)
+                        .map(str::to_string)
+                });
+                let space_id = match space_id {
+                    Some(s) => s,
+                    None => {
+                        return (
+                            error_reply(
+                                &id,
+                                "no agent to ask: focus a pane, \
+                                 switch space, or pass pane"
+                                    .into(),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        )
+                    }
+                };
+                let agents: Vec<&Value> = snapshot
+                    .get("panes")
+                    .and_then(Value::as_array)
+                    .map(|panes| {
+                        panes
+                            .iter()
+                            .filter(|p| {
+                                pane_space(p) == Some(space_id.as_str())
+                                    && p.get("agent")
+                                        .and_then(|a| a.get("kind"))
+                                        .is_some_and(Value::is_string)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let picked = frontend
+                    .focus
+                    .as_deref()
+                    .and_then(|f| {
+                        agents.iter().copied().find(|p| {
+                            p.get("address").and_then(Value::as_str)
+                                == Some(f)
+                        })
+                    })
+                    .or_else(|| agents.first().copied());
+                match picked {
+                    Some(p) => p,
+                    None => {
+                        return (
+                            error_reply(
+                                &id,
+                                format!(
+                                    "no agent to ask in space \
+                                     {space_id}: no pane with a \
+                                     known agent kind (pass pane \
+                                     to ask a specific pane)"
+                                ),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        )
+                    }
+                }
+            };
+            let address = target
+                .get("address")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let label = pane_label(target);
+            let space_name = pane_space(target)
+                .map(|sid| space_label(snapshot, sid))
+                .unwrap_or_default();
+            // Ask framing: who asks, from which space, as a
+            // human — the agent must never mistake this for
+            // another agent's reach message. No handover
+            // guard: asking is always allowed.
+            let formatted = format!(
+                "[ask · {} · {space_name} · human] {text}",
+                frontend.name
+            );
+            match deliver(&address, &formatted) {
+                Ok(()) => (
+                    json!({
+                        "id": id, "type": "ok", "verb": "ask",
+                        "pane": address, "label": label,
+                    }),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+                Err(e) => (
+                    error_reply(
+                        &id,
+                        format!("ask to pane {address} failed: {e}"),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            }
+        }
+        Some("send") => {
+            let pane = match v.get("pane").and_then(Value::as_str) {
+                Some(p) => p.to_string(),
+                None => {
+                    return (
+                        error_reply(
+                            &id,
+                            "send: pane required (string)".into(),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            if find_pane(snapshot, &pane).is_none() {
+                return (
+                    error_reply(
+                        &id,
+                        format!("send: unknown pane {pane}"),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                );
+            }
+            let kind = match v.get("kind").and_then(Value::as_str) {
+                Some(k) => k.to_string(),
+                None => {
+                    return (
+                        error_reply(
+                            &id,
+                            "send: kind required (text, file, or \
+                             selection)"
+                                .into(),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            for field in ["text", "path"] {
+                if v.get(field).is_some_and(|f| !f.is_string()) {
+                    return (
+                        error_reply(
+                            &id,
+                            format!("send: {field} must be a string"),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                }
+            }
+            let payload = match format_send_payload(
+                &kind,
+                v.get("text").and_then(Value::as_str),
+                v.get("path").and_then(Value::as_str),
+                v.get("range"),
+            ) {
+                Ok(p) => p,
+                Err(e) => {
+                    return (error_reply(&id, e), Vec::new(), Vec::new())
+                }
+            };
+            // One-writer guard, before deliver: a pane
+            // handed over to another frontend rejects send
+            // (ask above has no such guard).
+            {
+                let guard = handover.lock().unwrap();
+                if let Some(h) = guard.as_ref() {
+                    if h.owner_id != conn_id && h.pane == pane {
+                        return (
+                            error_reply(
+                                &id,
+                                format!(
+                                    "send blocked: pane {pane} is \
+                                     handed over to {} (one \
+                                     writer); ask is still allowed",
+                                    h.owner
+                                ),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        );
+                    }
+                }
+            }
+            match deliver(&pane, &payload) {
+                Ok(()) => (
+                    json!({
+                        "id": id, "type": "ok", "verb": "send",
+                        "pane": pane, "kind": kind,
+                    }),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+                Err(e) => (
+                    error_reply(
+                        &id,
+                        format!("send to pane {pane} failed: {e}"),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            }
+        }
+        Some("handover") => {
+            let action = v.get("action").and_then(Value::as_str);
+            match action {
+                Some("request") => {
+                    let pane =
+                        match v.get("pane").and_then(Value::as_str) {
+                            Some(p) => p.to_string(),
+                            None => {
+                                return (
+                                    error_reply(
+                                        &id,
+                                        "handover: pane required \
+                                         (string)"
+                                            .into(),
+                                    ),
+                                    Vec::new(),
+                                    Vec::new(),
+                                )
+                            }
+                        };
+                    if find_pane(snapshot, &pane).is_none() {
+                        return (
+                            error_reply(
+                                &id,
+                                format!(
+                                    "handover: unknown pane {pane}"
+                                ),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        );
+                    }
+                    let mut guard = handover.lock().unwrap();
+                    if let Some(h) = guard.as_ref() {
+                        if h.owner_id != conn_id {
+                            return (
+                                error_reply(
+                                    &id,
+                                    format!(
+                                        "handover held by {} on \
+                                         pane {}; not stealing \
+                                         (one writer)",
+                                        h.owner, h.pane
+                                    ),
+                                ),
+                                Vec::new(),
+                                Vec::new(),
+                            );
+                        }
+                    }
+                    // Held by nobody, or by this connection:
+                    // grant. Requesting a different pane while
+                    // already holding one moves the handover
+                    // (the old pane is released implicitly) —
+                    // one writer, one pane, no leak.
+                    let held = Handover {
+                        pane: pane.clone(),
+                        owner_id: conn_id,
+                        owner: frontend.name.clone(),
+                        since: now_unix_secs(),
+                    };
+                    let value = held.to_value();
+                    *guard = Some(held);
+                    drop(guard);
+                    (
+                        json!({
+                            "id": id, "type": "ok",
+                            "verb": "handover",
+                            "action": "request", "pane": pane,
+                            "owner": frontend.name,
+                        }),
+                        Vec::new(),
+                        vec![json!({
+                            "type": "event",
+                            "event": "handover.changed",
+                            "handover": value,
+                        })],
+                    )
+                }
+                Some("release") => {
+                    let mut guard = handover.lock().unwrap();
+                    match guard.as_ref() {
+                        None => (
+                            error_reply(
+                                &id,
+                                "handover: nothing held".into(),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        ),
+                        Some(h) if h.owner_id != conn_id => (
+                            error_reply(
+                                &id,
+                                format!(
+                                    "handover held by {} on pane \
+                                     {}; only the owner can \
+                                     release it",
+                                    h.owner, h.pane
+                                ),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        ),
+                        Some(h) => {
+                            let pane = h.pane.clone();
+                            *guard = None;
+                            drop(guard);
+                            (
+                                json!({
+                                    "id": id, "type": "ok",
+                                    "verb": "handover",
+                                    "action": "release",
+                                    "pane": pane,
+                                    "owner": frontend.name,
+                                }),
+                                Vec::new(),
+                                vec![json!({
+                                    "type": "event",
+                                    "event": "handover.changed",
+                                    "handover": Value::Null,
+                                })],
+                            )
+                        }
+                    }
+                }
+                _ => (
+                    error_reply(
+                        &id,
+                        "handover: action required (request or \
+                         release)"
+                            .into(),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            }
+        }
+        Some("open-terminal") => {
+            let given_space = match v.get("space") {
+                Some(s) => match s.as_str() {
+                    Some(s) => Some(s.to_string()),
+                    None => {
+                        return (
+                            error_reply(
+                                &id,
+                                "open-terminal: space must be a \
+                                 string"
+                                    .into(),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        )
+                    }
+                },
+                None => None,
+            };
+            if let Some(space) = &given_space {
+                if find_space(snapshot, space).is_none() {
+                    return (
+                        error_reply(
+                            &id,
+                            format!(
+                                "open-terminal: unknown space \
+                                 {space}"
+                            ),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                }
+            }
+            // cwd precedence: explicit, else focused pane's
+            // cwd, else the given/frontend space's dir,
+            // else hc's default (None).
+            let cwd: Option<String> = match v.get("cwd") {
+                Some(c) => {
+                    let c = match c.as_str() {
+                        Some(c) if !c.is_empty() => c.to_string(),
+                        _ => {
+                            return (
+                                error_reply(
+                                    &id,
+                                    "open-terminal: cwd must be a \
+                                     non-empty string"
+                                        .into(),
+                                ),
+                                Vec::new(),
+                                Vec::new(),
+                            )
+                        }
+                    };
+                    match std::fs::metadata(&c) {
+                        Ok(m) if m.is_dir() => Some(c),
+                        _ => {
+                            return (
+                                error_reply(
+                                    &id,
+                                    format!(
+                                        "open-terminal: cwd {c} \
+                                         does not exist or is not \
+                                         a directory"
+                                    ),
+                                ),
+                                Vec::new(),
+                                Vec::new(),
+                            )
+                        }
+                    }
+                }
+                None => frontend
+                    .focus
+                    .as_deref()
+                    .and_then(|f| find_pane(snapshot, f))
+                    .and_then(|p| {
+                        p.get("cwd").and_then(Value::as_str)
+                    })
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| {
+                        let space_id = given_space
+                            .as_deref()
+                            .or(frontend.space.as_deref())?;
+                        find_space(snapshot, space_id)
+                            .and_then(|sp| {
+                                sp.get("dir").and_then(Value::as_str)
+                            })
+                            .filter(|d| !d.is_empty())
+                            .map(str::to_string)
+                    }),
+            };
+            match spawn(cwd.as_deref()) {
+                Ok(Some(address)) => (
+                    json!({
+                        "id": id, "type": "ok",
+                        "verb": "open-terminal",
+                        "pane": address, "cwd": cwd,
+                    }),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+                Ok(None) => (
+                    json!({
+                        "id": id, "type": "ok",
+                        "verb": "open-terminal",
+                        "pane": Value::Null, "cwd": cwd,
+                        "note": "spawned; pane address not \
+                                 reported by hc, watch \
+                                 snapshot.invalidated",
+                    }),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+                Err(e) => (
+                    error_reply(
+                        &id,
+                        format!("open-terminal failed: {e}"),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            }
+        }
+        Some("mod") => {
+            // Universal mod command (refs #673):
+            // {"type":"mod","action":"open","mod":"<name>"}
+            // spawns a TUI pane (slice A);
+            // {"action":"panel"} returns the declarative
+            // panel tree from the backend instance and
+            // {"action":"panel-action","id":"<button>"}
+            // clicks it (slice B1). Action may be omitted
+            // (= open). Unknown mod/command/button is an
+            // explicit error, never a no-op.
+            let action = match v.get("action") {
+                None => "open",
+                Some(a) => match a.as_str() {
+                    Some(x @ ("open" | "panel" | "panel-action"
+                        | "panel-input")) => x,
+                    _ => {
+                        return (
+                            error_reply(
+                                &id,
+                                format!(
+                                    "mod: unknown command {a} \
+                                     (open, panel, panel-action, \
+                                      panel-input)"
+                                ),
+                            ),
+                            Vec::new(),
+                            Vec::new(),
+                        )
+                    }
+                },
+            };
+            let name = match v.get("mod").and_then(Value::as_str) {
+                Some(n) if !n.trim().is_empty() => n.to_string(),
+                _ => {
+                    return (
+                        error_reply(
+                            &id,
+                            "mod: mod required (string name)".into(),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            let entry = match mods.iter().find(|m| m.name == name) {
+                Some(e) => e,
+                None => {
+                    return (
+                        error_reply(
+                            &id,
+                            format!("mod: unknown mod {name}"),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                }
+            };
+            if action != "open" {
+                if !entry.commands.iter().any(|c| c == "panel") {
+                    return (
+                        error_reply(
+                            &id,
+                            format!(
+                                "mod: {name} cannot panel: {}",
+                                entry
+                                    .error
+                                    .as_deref()
+                                    .unwrap_or("no panel command")
+                            ),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                }
+                let outcome = match action {
+                    "panel" => panel.panel(entry),
+                    "panel-action" => {
+                        match v.get("button").and_then(Value::as_str) {
+                            Some(button) => {
+                                panel.action(entry, button)
+                            }
+                            None => Err(
+                                "mod: panel-action button required \
+                                 (string button id)"
+                                    .into(),
+                            ),
+                        }
+                    }
+                    _ => match (
+                        v.get("input").and_then(Value::as_str),
+                        v.get("value").and_then(Value::as_str),
+                    ) {
+                        (Some(input), Some(value)) => {
+                            panel.input(entry, input, value)
+                        }
+                        (None, _) => Err(
+                            "mod: panel-input input required \
+                             (string input id)"
+                                .into(),
+                        ),
+                        (_, None) => Err(
+                            "mod: panel-input value required \
+                             (string value)"
+                                .into(),
+                        ),
+                    },
+                };
+                return match outcome {
+                    Ok(out) => {
+                        let mut broadcast = out.notifies.clone();
+                        if out.changed {
+                            broadcast.push(json!({
+                                "type": "event",
+                                "event": "panel.changed",
+                                "mod": name,
+                                "panel": out.tree,
+                                "closed": out.closed,
+                            }));
+                            broadcast.push(json!({
+                                "type": "event",
+                                "event": "snapshot.invalidated",
+                            }));
+                        }
+                        (
+                            json!({
+                                "id": id, "type": "ok",
+                                "verb": "mod", "action": action,
+                                "mod": name, "label": entry.label,
+                                "panel": out.tree,
+                                "badge": out.badge,
+                                "closed": out.closed,
+                                "ignored_effects":
+                                    out.ignored_effects,
+                            }),
+                            Vec::new(),
+                            broadcast,
+                        )
+                    }
+                    Err(e) => {
+                        (error_reply(&id, e), Vec::new(), Vec::new())
+                    }
+                };
+            }
+            if !entry.commands.iter().any(|c| c == "open") {
+                return (
+                    error_reply(
+                        &id,
+                        format!(
+                            "mod: {name} cannot open: {}",
+                            entry
+                                .error
+                                .as_deref()
+                                .unwrap_or("no open command")
+                        ),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                );
+            }
+            match open_mod(&name) {
+                Ok(pane) => (
+                    json!({
+                        "id": id, "type": "ok", "verb": "mod",
+                        "action": "open", "mod": name,
+                        "label": entry.label, "pane": pane,
+                        "note": if pane.is_none() {
+                            json!("opened in a new pane; pane \
+                                   address not reported by hc, \
+                                   watch snapshot.invalidated")
+                        } else {
+                            Value::Null
+                        },
+                    }),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+                Err(e) => (
+                    error_reply(
+                        &id,
+                        format!("mod: open {name} failed: {e}"),
+                    ),
+                    Vec::new(),
+                    Vec::new(),
+                ),
+            }
+        }
+        Some(other) => (
+            error_reply(&id, format!("unknown verb: {other}")),
+            Vec::new(),
+            Vec::new(),
+        ),
+        None => (
+            error_reply(&id, "unknown verb: (missing type)".into()),
+            Vec::new(),
+            Vec::new(),
+        ),
+    };
+    (reply, self_events, broadcast_events)
+}
+
+/// Serve until Ctrl-C / SIGTERM. Non-Unix has no
+/// transport yet: a clear error, never a fake server.
+#[cfg(not(unix))]
+pub fn run(_opts: HeadlessOpts) -> Result<(), String> {
+    Err("headless: Unix-socket transport only; \
+         Windows named pipe is later (UNVERIFIED)"
+        .into())
+}
+
+#[cfg(unix)]
+pub fn run(opts: HeadlessOpts) -> Result<(), String> {
+    unix::run(opts)
+}
+
+#[cfg(unix)]
+mod unix {
+    use super::*;
+    use std::io::{BufReader, Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// Set by the SIGINT/SIGTERM handler; the accept loop
+    /// polls it and cleans the socket file up on the way
+    /// out. No new dependency for two signals.
+    static STOP: AtomicBool = AtomicBool::new(false);
+
+    extern "C" fn on_signal(_sig: i32) {
+        STOP.store(true, Ordering::SeqCst);
+    }
+
+    struct Shared {
+        snapshot: Value,
+        serialized: String,
+        statuses: HashMap<String, (Option<String>, String)>,
+        reaches: HashMap<String, ReachInfo>,
+        clients: HashMap<u64, Arc<Mutex<UnixStream>>>,
+        /// hc socket that answered the last refresh, for
+        /// ask/send delivery; None when hc is not live.
+        hc_socket_live: Option<PathBuf>,
+    }
+
+    type SharedState = Arc<Mutex<Shared>>;
+    /// One-writer handover, shared by every connection
+    /// and the refresh loop (its value rides the snapshot,
+    /// so grant/release invalidates like any change).
+    /// Lock order: refresh takes Shared then this; request
+    /// handling takes only this — never the reverse.
+    type HandoverState = Arc<Mutex<Option<Handover>>>;
+
+    /// Bind the socket: create the parent dir, refuse to
+    /// steal a live socket (probe connect), remove only a
+    /// stale one, chmod 0600 (owner-only: the snapshot
+    /// names panes, dirs and agents).
+    fn bind_socket(path: &PathBuf) -> Result<UnixListener, String> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                format!("headless: create {}: {e}", parent.display())
+            })?;
+        }
+        // Bind first; only on AddrInUse probe whether the
+        // existing socket is live (refuse) or stale
+        // (remove + rebind). Probing first would race two
+        // simultaneous starters into stealing each other.
+        let listener = match UnixListener::bind(path) {
+            Ok(l) => l,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                if UnixStream::connect(path).is_ok() {
+                    return Err(format!(
+                        "headless: {} is already served by a live \
+                         headless herdr-rtui; refusing to steal it",
+                        path.display()
+                    ));
+                }
+                std::fs::remove_file(path).map_err(|e| {
+                    format!(
+                        "headless: remove stale {}: {e}",
+                        path.display()
+                    )
+                })?;
+                UnixListener::bind(path).map_err(|e| {
+                    format!("headless: bind {}: {e}", path.display())
+                })?
+            }
+            Err(e) => {
+                return Err(format!(
+                    "headless: bind {}: {e}",
+                    path.display()
+                ));
+            }
+        };
+        std::fs::set_permissions(
+            path,
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .map_err(|e| format!("headless: chmod 0600 {}: {e}", path.display()))?;
+        Ok(listener)
+    }
+
+    fn broadcast(shared: &SharedState, line: &str) {
+        let clients: Vec<(u64, Arc<Mutex<UnixStream>>)> = {
+            let guard = shared.lock().unwrap();
+            guard
+                .clients
+                .iter()
+                .map(|(id, w)| (*id, w.clone()))
+                .collect()
+        };
+        // Write outside the shared lock; a dead or slow
+        // client (2 s write timeout) is dropped and never
+        // blocks the others or the refresh loop.
+        let mut dead = Vec::new();
+        for (id, writer) in clients {
+            let ok = writer
+                .lock()
+                .map(|mut w| {
+                    w.write_all(line.as_bytes())
+                        .and_then(|_| w.write_all(b"\n"))
+                        .is_ok()
+                })
+                .unwrap_or(false);
+            if !ok {
+                dead.push(id);
+            }
+        }
+        if !dead.is_empty() {
+            let mut guard = shared.lock().unwrap();
+            for id in dead {
+                guard.clients.remove(&id);
+            }
+        }
+    }
+
+    /// Re-snapshot from real hc and broadcast what
+    /// changed: `notify` for blocked transitions first,
+    /// then one `snapshot.invalidated` when the
+    /// serialized snapshot actually changed (no fragile
+    /// diff protocol in v1; frontends re-request).
+    /// Returns the hc socket that answered, if any.
+    fn refresh(
+        shared: &SharedState,
+        handover: &HandoverState,
+        panel: &PanelHost,
+        opts: &HeadlessOpts,
+        first: bool,
+    ) -> Option<PathBuf> {
+        let mut snap = hc::snapshot_with(
+            false,
+            opts.hc_socket.as_deref(),
+            opts.session.as_deref(),
+        );
+        crate::enrich_agent_detection(&mut snap, &opts.known_agents);
+        // Live data for panel mods (refs #686 slice 0):
+        // outside the shared lock — the host thread may
+        // broadcast panel.changed, which locks shared.
+        panel.set_data(panel_herdr_data(&snap, &opts.panel_data));
+        let socket = snap.socket.clone();
+        let (changed, notifies) = {
+            let mut guard = shared.lock().unwrap();
+            if !snap.live {
+                guard.reaches.clear();
+            }
+            guard.hc_socket_live = snap.socket.clone();
+            let value = snapshot_value(
+                &snap,
+                &guard.reaches,
+                handover.lock().unwrap().as_ref(),
+                &opts.mods,
+            );
+            let serialized = value.to_string();
+            let changed = serialized != guard.serialized;
+            let notifies = if first {
+                Vec::new()
+            } else {
+                notify_events(&guard.statuses, &value)
+            };
+            guard.statuses = pane_statuses(&value);
+            guard.snapshot = value;
+            guard.serialized = serialized;
+            (changed, notifies)
+        };
+        for n in notifies {
+            broadcast(shared, &n.to_string());
+        }
+        if changed && !first {
+            broadcast(
+                shared,
+                &json!({"type": "event", "event": "snapshot.invalidated"})
+                    .to_string(),
+            );
+        }
+        socket
+    }
+
+    /// Refresh loop: hc events feed when a socket is
+    /// known (coalesced), plus a ~2 s poll so hc
+    /// appearing/disappearing is picked up either way.
+    fn refresh_loop(
+        shared: SharedState,
+        handover: HandoverState,
+        panel: Arc<PanelHost>,
+        opts: HeadlessOpts,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel::<hc::LiveEvent>();
+        let mut events_stop: Option<Arc<AtomicBool>> = None;
+        let mut events_socket: Option<PathBuf> = None;
+        // run() already did the first (notify-suppressed)
+        // refresh before announcing the socket.
+        let mut first = false;
+        loop {
+            if STOP.load(Ordering::SeqCst) {
+                break;
+            }
+            let socket = refresh(&shared, &handover, &panel, &opts, first);
+            first = false;
+            if socket != events_socket {
+                if let Some(stop) = events_stop.take() {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                events_socket = socket.clone();
+                if let Some(path) = socket {
+                    let stop = Arc::new(AtomicBool::new(false));
+                    hc::spawn_events(path, tx.clone(), stop.clone());
+                    events_stop = Some(stop);
+                }
+            }
+            // Wait for an hc event or the poll tick.
+            match rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(ev) => {
+                    apply_event(&shared, ev);
+                    // Coalesce bursts into one re-snapshot.
+                    while let Ok(ev) =
+                        rx.recv_timeout(Duration::from_millis(50))
+                    {
+                        apply_event(&shared, ev);
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            }
+        }
+        if let Some(stop) = events_stop {
+            stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn apply_event(shared: &SharedState, ev: hc::LiveEvent) {
+        match ev {
+            hc::LiveEvent::Reach { actor, target, write, start } => {
+                let mut guard = shared.lock().unwrap();
+                if start {
+                    // Co-working wins over reading when
+                    // several leases target one pane.
+                    let entry = guard
+                        .reaches
+                        .entry(target)
+                        .or_insert(ReachInfo { actor: actor.clone(), write });
+                    if write || !entry.write {
+                        entry.actor = actor;
+                        entry.write = write;
+                    }
+                } else {
+                    guard.reaches.remove(&target);
+                }
+            }
+            hc::LiveEvent::Subscribed | hc::LiveEvent::Disconnected(_) => {
+                // Leases from a dead feed are stale.
+                shared.lock().unwrap().reaches.clear();
+            }
+            hc::LiveEvent::Changed(_) => {}
+        }
+    }
+
+    fn serve_client(
+        shared: SharedState,
+        handover: HandoverState,
+        panel: Arc<PanelHost>,
+        opts: Arc<HeadlessOpts>,
+        id: u64,
+        stream: UnixStream,
+        writer: Arc<Mutex<UnixStream>>,
+    ) {
+        let mut reader = BufReader::new(stream);
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 8192];
+        // This connection's own focus/space/name; other
+        // frontends never see or move it.
+        let mut frontend = FrontendState::default();
+        'outer: loop {
+            // Read one bounded line, keeping partials.
+            let line = loop {
+                if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+                    let raw: Vec<u8> = buf.drain(..=pos).collect();
+                    break String::from_utf8_lossy(&raw).into_owned();
+                }
+                if buf.len() > LINE_LIMIT {
+                    let err = json!({
+                        "id": Value::Null,
+                        "type": "error",
+                        "error": "line too long; closing this connection",
+                    });
+                    if let Ok(mut w) = writer.lock() {
+                        let _ = w.write_all(err.to_string().as_bytes());
+                        let _ = w.write_all(b"\n");
+                    }
+                    break 'outer;
+                }
+                match reader.read(&mut chunk) {
+                    Ok(0) => break 'outer, // client went away
+                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                    Err(_) => break 'outer,
+                }
+            };
+            if line.trim().is_empty() {
+                continue;
+            }
+            let (snapshot, hc_socket_live) = {
+                let guard = shared.lock().unwrap();
+                (guard.snapshot.clone(), guard.hc_socket_live.clone())
+            };
+            // Delivery runs on this client's thread only,
+            // holding no shared locks: hc terminal.send may
+            // wait up to 65 s (draft/quiet period), and
+            // that stall must not block other clients or
+            // the refresh loop.
+            let deliver = |address: &str, text: &str| {
+                match &hc_socket_live {
+                    Some(socket) => hc::send_line(socket, address, text),
+                    None => Err(
+                        "hc not connected: no hc socket known".into(),
+                    ),
+                }
+            };
+            // Spawn likewise: hc binary discovery + `hc run`
+            // can be slow on a slow-shell machine; this
+            // client's thread only, no shared locks held.
+            // hc reports no new pane address, hence Ok(None)
+            // — the frontend learns it from the next
+            // snapshot.invalidated.
+            let spawn = |cwd: Option<&str>| {
+                hc::spawn_terminal_cmd(
+                    opts.hc_path.as_deref(),
+                    opts.core.as_deref(),
+                    opts.hc_socket.as_deref(),
+                    opts.session.as_deref(),
+                    &format!("frontend-{id}"),
+                    None,
+                    cwd,
+                    &[],
+                    &[],
+                )
+                .map(|()| None)
+            };
+            // Open a universal mod (refs #673): a new hc
+            // pane running this same binary with `--mod`,
+            // so the mod runs once in a real rtui backend
+            // and every frontend sees the pane. Session /
+            // socket ride along so it joins this hc.
+            let open_mod = |name: &str| {
+                let exe = std::env::current_exe().map_err(|e| {
+                    format!("current_exe: {e}")
+                })?;
+                let mut argv = vec![exe.display().to_string()];
+                if let Some(session) = &opts.session {
+                    argv.push("--session".into());
+                    argv.push(session.clone());
+                }
+                if let Some(socket) = &opts.hc_socket {
+                    argv.push("--socket".into());
+                    argv.push(socket.display().to_string());
+                }
+                argv.push("--mod".into());
+                argv.push(name.to_string());
+                hc::spawn_terminal_cmd(
+                    opts.hc_path.as_deref(),
+                    opts.core.as_deref(),
+                    opts.hc_socket.as_deref(),
+                    opts.session.as_deref(),
+                    &format!("mod-{name}-{id}"),
+                    None,
+                    None,
+                    &argv,
+                    &[],
+                )
+                .map(|()| None)
+            };
+            let (reply, self_events, broadcast_events) = handle_request(
+                line.trim(),
+                &snapshot,
+                &mut frontend,
+                id,
+                &handover,
+                &deliver,
+                &spawn,
+                &opts.mods,
+                &open_mod,
+                &panel,
+            );
+            // Reply first, then this client's own events,
+            // then broadcasts to everyone (handover owner
+            // included, so ownership renders from one event).
+            let mut lines = vec![reply.to_string()];
+            lines.extend(self_events.iter().map(Value::to_string));
+            let ok = writer
+                .lock()
+                .map(|mut w| {
+                    lines.iter().all(|l| {
+                        w.write_all(l.as_bytes())
+                            .and_then(|_| w.write_all(b"\n"))
+                            .is_ok()
+                    })
+                })
+                .unwrap_or(false);
+            for event in &broadcast_events {
+                broadcast(&shared, &event.to_string());
+            }
+            if !ok {
+                break;
+            }
+        }
+        shared.lock().unwrap().clients.remove(&id);
+        // A vanished owner must not hold typing forever.
+        if let Some(event) =
+            release_handover_on_disconnect(&handover, id)
+        {
+            broadcast(&shared, &event.to_string());
+        }
+    }
+
+    pub fn run(opts: HeadlessOpts) -> Result<(), String> {
+        let path = match &opts.socket {
+            Some(p) => p.clone(),
+            None => default_socket_path(opts.session.as_deref())?,
+        };
+        let listener = bind_socket(&path)?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("headless: listener nonblocking: {e}"))?;
+        unsafe {
+            libc::signal(libc::SIGINT, on_signal as *const () as usize);
+            libc::signal(libc::SIGTERM, on_signal as *const () as usize);
+        }
+        let shared: SharedState = Arc::new(Mutex::new(Shared {
+            snapshot: snapshot_value(
+                &hc::Snapshot {
+                    source: String::new(),
+                    live: false,
+                    terminals: Vec::new(),
+                    machines: Vec::new(),
+                    socket: None,
+                    diagnostic: vec!["starting".into()],
+                    hc_missing: true,
+                    stale: false,
+                },
+                &HashMap::new(),
+                None,
+                &opts.mods,
+            ),
+            serialized: String::new(),
+            statuses: HashMap::new(),
+            reaches: HashMap::new(),
+            clients: HashMap::new(),
+            hc_socket_live: None,
+        }));
+        let handover: HandoverState = Arc::new(Mutex::new(None));
+        let panel: Arc<PanelHost> = Arc::new(PanelHost::new());
+        let opts = Arc::new(opts);
+        // First snapshot before announcing, so the first
+        // client already sees real state (or honest
+        // live:false), never a placeholder.
+        refresh(&shared, &handover, &panel, &opts, true);
+        println!(
+            "herdr-rtui headless: protocol v{PROTOCOL_VERSION} \
+             commands, socket {}",
+            path.display()
+        );
+        let _ = std::io::stdout().flush();
+        let refresh_opts = (*opts).clone();
+        let shared2 = shared.clone();
+        let handover2 = handover.clone();
+        // Ticker/data-push events broadcast to every
+        // client, same as verb-driven panel.changed.
+        {
+            let shared_sink = shared.clone();
+            panel.set_event_sink(Arc::new(move |event: Value| {
+                broadcast(&shared_sink, &event.to_string());
+            }));
+        }
+        let panel2 = panel.clone();
+        let refresher = std::thread::spawn(move || {
+            refresh_loop(shared2, handover2, panel2, refresh_opts)
+        });
+        let next_id = AtomicU64::new(1);
+        let mut result = Ok(());
+        loop {
+            if STOP.load(Ordering::SeqCst) {
+                break;
+            }
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream
+                        .set_write_timeout(Some(Duration::from_secs(2)));
+                    let writer = match stream.try_clone() {
+                        Ok(w) => Arc::new(Mutex::new(w)),
+                        Err(_) => continue,
+                    };
+                    let id = next_id.fetch_add(1, Ordering::SeqCst);
+                    shared
+                        .lock()
+                        .unwrap()
+                        .clients
+                        .insert(id, writer.clone());
+                    let shared3 = shared.clone();
+                    let handover3 = handover.clone();
+                    let panel3 = panel.clone();
+                    let opts3 = opts.clone();
+                    std::thread::spawn(move || {
+                        serve_client(
+                            shared3, handover3, panel3, opts3, id,
+                            stream, writer,
+                        )
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(e) => {
+                    result = Err(format!("headless: accept: {e}"));
+                    break;
+                }
+            }
+        }
+        STOP.store(true, Ordering::SeqCst);
+        let _ = refresher.join();
+        // Clean up our socket file; a successor may bind
+        // the same path immediately.
+        let _ = std::fs::remove_file(&path);
+        result
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn temp_socket(name: &str) -> PathBuf {
+            let dir = std::env::temp_dir().join(format!(
+                "herdr-rtui-headless-test-{}-{name}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            dir.join("h.sock")
+        }
+
+        #[test]
+        fn socket_is_0600_and_live_socket_refused() {
+            let path = temp_socket("perms");
+            let listener = bind_socket(&path).expect("bind");
+            let mode = std::fs::metadata(&path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+            // A second bind while the first is live must
+            // refuse, not steal.
+            assert!(bind_socket(&path).is_err());
+            drop(listener);
+            // Stale socket file is removed and rebound.
+            let listener2 = bind_socket(&path).expect("rebind stale");
+            drop(listener2);
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn entry(address: &str, label: &str) -> hc::Entry {
+        hc::Entry {
+            label: label.into(),
+            detail: String::new(),
+            address: address.into(),
+            output: Vec::new(),
+            cwd: Some("/home/u/proj".into()),
+            root_cwd: None,
+            status: None,
+            machine: None,
+            read_error: None,
+            space: None,
+            space_id: None,
+            name_override: None,
+            foreground_name: None,
+            foreground_is_root: false,
+            root_pid: None,
+            foreground_pid: None,
+            agent_name: None,
+        }
+    }
+
+    fn fixture() -> hc::Snapshot {
+        let mut agent = entry("t2", "t2 claude");
+        agent.status = Some("blocked".into());
+        agent.agent_name = Some("claude".into());
+        hc::Snapshot {
+            source: "hc connected (/tmp/hc.sock)".into(),
+            live: true,
+            terminals: vec![entry("t1", "t1 shell"), agent],
+            machines: Vec::new(),
+            socket: Some(PathBuf::from("/tmp/hc.sock")),
+            diagnostic: Vec::new(),
+            hc_missing: false,
+            stale: false,
+        }
+    }
+
+    /// Hand-built live snapshot for command tests: space
+    /// s1 (proj) with shell t1 + agents t2/t4, space s2
+    /// (other) with agent-less shell t3.
+    fn manual_snap() -> Value {
+        json!({
+            "type": "snapshot", "version": 1, "live": true,
+            "source": "test",
+            "machines": [],
+            "spaces": [
+                {"id": "s1", "label": "proj", "machine": "local",
+                 "dir": "/home/u/proj", "status": null, "panes": 3},
+                {"id": "s2", "label": "other", "machine": "local",
+                 "dir": "/home/u/other", "status": null, "panes": 1},
+            ],
+            "panes": [
+                {"address": "t1", "label": "shell",
+                 "cwd": "/home/u/proj", "status": null,
+                 "machine": "local", "space": "s1", "agent": null},
+                {"address": "t2", "label": "claude",
+                 "cwd": "/home/u/proj", "status": "blocked",
+                 "machine": "local", "space": "s1",
+                 "agent": {"kind": "claude", "reach": null,
+                           "reach_actor": null}},
+                {"address": "t4", "label": "codex",
+                 "cwd": "/home/u/proj", "status": null,
+                 "machine": "local", "space": "s1",
+                 "agent": {"kind": "codex", "reach": null,
+                           "reach_actor": null}},
+                {"address": "t3", "label": "shell2",
+                 "cwd": "/home/u/other", "status": null,
+                 "machine": "local", "space": "s2", "agent": null},
+            ],
+            "handover": null,
+        })
+    }
+
+    type Delivered = RefCell<Vec<(String, String)>>;
+
+    /// handle_request with capturing deliver + spawn-none.
+    fn req(
+        line: &str,
+        snapshot: &Value,
+        frontend: &mut FrontendState,
+        conn_id: u64,
+        handover: &Mutex<Option<Handover>>,
+        delivered: &Delivered,
+    ) -> (Value, Vec<Value>, Vec<Value>) {
+        let deliver = |addr: &str, text: &str| {
+            delivered
+                .borrow_mut()
+                .push((addr.to_string(), text.to_string()));
+            Ok(())
+        };
+        let spawn = |_cwd: Option<&str>| Ok(None);
+        let open_mod = |_name: &str| Ok(None);
+        handle_request(
+            line, snapshot, frontend, conn_id, handover, &deliver,
+            &spawn, &test_mods(), &open_mod, &PanelHost::new(),
+        )
+    }
+
+    fn open_mod_stub(_name: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn no_handover() -> Mutex<Option<Handover>> {
+        Mutex::new(None)
+    }
+
+    #[test]
+    fn hello_advertises_commands_and_records_frontend() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut fe = FrontendState::default();
+        let (out, self_ev, bcast) = req(
+            r#"{"id":7,"type":"hello","version":1,"frontend":"  vscode  ","future_field":true}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
+        );
+        assert_eq!(out["id"], 7);
+        assert_eq!(out["type"], "hello");
+        assert_eq!(out["version"], 1);
+        assert_eq!(out["read_only"], false);
+        assert_eq!(
+            out["capabilities"],
+            json!(["snapshot", "events", "notify", "focus",
+                   "ask", "send", "handover", "space",
+                   "open-terminal", "mods", "panel"])
+        );
+        assert_eq!(fe.name, "vscode");
+        assert!(self_ev.is_empty() && bcast.is_empty());
+        // Name capped at 64 chars; missing name defaults.
+        let long = "x".repeat(100);
+        let mut fe2 = FrontendState::default();
+        req(
+            &json!({"type": "hello", "frontend": long}).to_string(),
+            &snap, &mut fe2, 2, &handover, &delivered,
+        );
+        assert_eq!(fe2.name.chars().count(), 64);
+        let mut fe3 = FrontendState::default();
+        req(
+            r#"{"type":"hello"}"#,
+            &snap, &mut fe3, 3, &handover, &delivered,
+        );
+        assert_eq!(fe3.name, "frontend");
+        // Wrong version is a named error, not a guess.
+        let (bad, _, _) = req(
+            r#"{"id":"x","type":"hello","version":99}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
+        );
+        assert_eq!(bad["type"], "error");
+        assert_eq!(bad["id"], "x");
+    }
+
+    #[test]
+    fn snapshot_shape_machines_spaces_panes() {
+        let mut reaches = HashMap::new();
+        reaches.insert(
+            "t1".to_string(),
+            ReachInfo { actor: Some("t2".into()), write: false },
+        );
+        let snap = snapshot_value(&fixture(), &reaches, None, &test_mods());
+        assert_eq!(snap["live"], true);
+        assert_eq!(snap["handover"], Value::Null);
+        assert_eq!(snap["machines"][0]["id"], "local");
+        assert_eq!(snap["spaces"].as_array().unwrap().len(), 1);
+        let panes = snap["panes"].as_array().unwrap();
+        assert_eq!(panes.len(), 2);
+        assert_eq!(panes[0]["address"], "t1");
+        assert_eq!(panes[0]["label"], "shell");
+        assert_eq!(panes[0]["cwd"], "/home/u/proj");
+        assert_eq!(panes[0]["machine"], "local");
+        assert_eq!(panes[0]["space"], snap["spaces"][0]["id"]);
+        // Reach into t1 reported; kind unknown stays null.
+        assert_eq!(panes[0]["agent"]["reach"], "reading");
+        assert_eq!(panes[0]["agent"]["reach_actor"], "t2");
+        assert_eq!(panes[0]["agent"]["kind"], Value::Null);
+        assert_eq!(panes[1]["status"], "blocked");
+        assert_eq!(panes[1]["agent"]["kind"], "claude");
+        assert_eq!(panes[1]["agent"]["reach"], Value::Null);
+    }
+
+    #[test]
+    fn snapshot_handover_value_and_frontend_overlay() {
+        let held = Handover {
+            pane: "t2".into(),
+            owner_id: 9,
+            owner: "vscode".into(),
+            since: 123,
+        };
+        // snapshot_value carries it in both branches.
+        let live = snapshot_value(&fixture(), &HashMap::new(), Some(&held), &[]);
+        assert_eq!(
+            live["handover"],
+            json!({"pane": "t2", "owner": "vscode", "since": 123})
+        );
+        let mut dead = fixture();
+        dead.live = false;
+        let not_live =
+            snapshot_value(&dead, &HashMap::new(), Some(&held), &test_mods());
+        assert_eq!(not_live["handover"]["owner"], "vscode");
+        // Snapshot verb overlays current handover + this
+        // frontend's own focus/space, id echoed.
+        let snap = manual_snap();
+        let handover = Mutex::new(Some(held));
+        let delivered = Delivered::default();
+        let mut fe = FrontendState {
+            name: "vscode".into(),
+            focus: Some("t1".into()),
+            space: Some("s1".into()),
+        };
+        let (out, _, _) = req(
+            r#"{"id":3,"type":"snapshot","whatever":[1,2]}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
+        );
+        assert_eq!(out["id"], 3);
+        assert_eq!(out["handover"]["pane"], "t2");
+        assert_eq!(
+            out["frontend"],
+            json!({"name": "vscode", "focus": "t1", "space": "s1"})
+        );
+        assert_eq!(out["panes"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn not_live_is_empty_never_demo() {
+        let mut snap = fixture();
+        snap.live = false;
+        snap.diagnostic = vec!["/tmp/x.sock — not found".into()];
+        let out = snapshot_value(&snap, &HashMap::new(), None, &[]);
+        assert_eq!(out["live"], false);
+        assert!(out["panes"].as_array().unwrap().is_empty());
+        assert!(out["machines"].as_array().unwrap().is_empty());
+        assert!(out["spaces"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn unknown_verb_and_malformed_json_error() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut fe = FrontendState::default();
+        for line in [r#"{"id":1,"type":"teleport"}"#, r#"{"id":1}"#] {
+            let (out, _, _) =
+                req(line, &snap, &mut fe, 1, &handover, &delivered);
+            assert_eq!(out["type"], "error", "{line}");
+            assert!(
+                out["error"].as_str().unwrap().contains("unknown verb")
+            );
+        }
+        let (out, _, _) =
+            req("not json", &snap, &mut fe, 1, &handover, &delivered);
+        assert_eq!(out["type"], "error");
+        assert_eq!(out["id"], Value::Null);
+        assert!(out["error"].as_str().unwrap().contains("malformed"));
+    }
+
+    #[test]
+    fn commands_error_when_not_live() {
+        let mut snap = manual_snap();
+        snap["live"] = json!(false);
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut fe = FrontendState::default();
+        for verb in [
+            "focus", "space", "ask", "send", "handover",
+            "open-terminal",
+        ] {
+            let line = json!({"id": 1, "type": verb}).to_string();
+            let (out, _, _) =
+                req(&line, &snap, &mut fe, 1, &handover, &delivered);
+            assert_eq!(out["type"], "error", "{verb}");
+            assert_eq!(
+                out["error"],
+                format!(
+                    "hc not connected: {verb} needs a live hc snapshot"
+                )
+            );
+        }
+        assert!(delivered.borrow().is_empty());
+    }
+
+    #[test]
+    fn focus_sets_state_self_event_and_isolation() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut a = FrontendState::default();
+        let mut b = FrontendState::default();
+        let (out, self_ev, bcast) = req(
+            r#"{"id":1,"type":"focus","pane":"t3"}"#,
+            &snap, &mut a, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["verb"], "focus");
+        assert_eq!(out["pane"], "t3");
+        assert_eq!(a.focus.as_deref(), Some("t3"));
+        assert_eq!(a.space.as_deref(), Some("s2"));
+        assert_eq!(self_ev.len(), 1);
+        assert_eq!(self_ev[0]["event"], "focus.changed");
+        assert_eq!(self_ev[0]["pane"], "t3");
+        assert_eq!(self_ev[0]["space"], "s2");
+        assert!(bcast.is_empty());
+        // Other frontend untouched.
+        assert_eq!(b.focus, None);
+        assert_eq!(b.space, None);
+        // Bad pane named; missing pane errors; state kept.
+        for line in [
+            r#"{"type":"focus","pane":"nope"}"#,
+            r#"{"type":"focus"}"#,
+            r#"{"type":"focus","pane":42}"#,
+        ] {
+            let (out, self_ev, _) =
+                req(line, &snap, &mut b, 2, &handover, &delivered);
+            assert_eq!(out["type"], "error", "{line}");
+            assert!(self_ev.is_empty());
+        }
+        let (out, _, _) = req(
+            r#"{"type":"focus","pane":"nope"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert!(out["error"].as_str().unwrap().contains("nope"));
+        assert_eq!(a.focus.as_deref(), Some("t3"));
+    }
+
+    #[test]
+    fn space_switch_sets_space_only_and_isolation() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut a = FrontendState {
+            focus: Some("t1".into()),
+            space: Some("s1".into()),
+            ..Default::default()
+        };
+        let mut b = FrontendState::default();
+        let (out, self_ev, _) = req(
+            r#"{"id":2,"type":"space","action":"switch","space":"s2"}"#,
+            &snap, &mut a, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["verb"], "space");
+        assert_eq!(out["space"], "s2");
+        assert_eq!(a.space.as_deref(), Some("s2"));
+        assert_eq!(a.focus.as_deref(), Some("t1"), "focus unmoved");
+        assert_eq!(self_ev[0]["event"], "space.changed");
+        assert_eq!(self_ev[0]["space"], "s2");
+        assert_eq!(b.space, None);
+        // Omitted action defaults to switch.
+        let (out, _, _) = req(
+            r#"{"type":"space","space":"s1"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        // Bad action / unknown / missing space error.
+        for line in [
+            r#"{"type":"space","action":"delete","space":"s1"}"#,
+            r#"{"type":"space","space":"nope"}"#,
+            r#"{"type":"space"}"#,
+        ] {
+            let (out, self_ev, _) =
+                req(line, &snap, &mut b, 2, &handover, &delivered);
+            assert_eq!(out["type"], "error", "{line}");
+            assert!(self_ev.is_empty());
+        }
+        let (out, _, _) = req(
+            r#"{"type":"space","space":"nope"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert!(out["error"].as_str().unwrap().contains("nope"));
+    }
+
+    #[test]
+    fn ask_explicit_pane_exact_format() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut fe = FrontendState {
+            name: "vscode".into(),
+            ..Default::default()
+        };
+        let (out, _, _) = req(
+            r#"{"id":5,"type":"ask","pane":"t2","text":"why red?"}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["verb"], "ask");
+        assert_eq!(out["pane"], "t2");
+        assert_eq!(out["label"], "claude");
+        assert_eq!(
+            delivered.borrow().as_slice(),
+            [(
+                "t2".to_string(),
+                "[ask · vscode · proj · human] why red?".to_string()
+            )]
+        );
+        // Explicit non-agent pane is allowed; unknown named.
+        let (out, _, _) = req(
+            r#"{"type":"ask","pane":"t3","text":"hi"}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
+        );
+        assert_eq!(out["pane"], "t3");
+        assert_eq!(
+            delivered.borrow()[1].1,
+            "[ask · vscode · other · human] hi"
+        );
+        let (out, _, _) = req(
+            r#"{"type":"ask","pane":"nope","text":"hi"}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "error");
+        assert!(out["error"].as_str().unwrap().contains("nope"));
+    }
+
+    #[test]
+    fn ask_master_resolution_and_errors() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        // Focused shell in s1: first agent in space (t2).
+        let mut fe = FrontendState {
+            name: "vscode".into(),
+            focus: Some("t1".into()),
+            space: Some("s1".into()),
+        };
+        let (out, _, _) = req(
+            r#"{"type":"ask","text":"status?"}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
+        );
+        assert_eq!(out["pane"], "t2");
+        // Focused agent wins over first agent.
+        fe.focus = Some("t4".into());
+        let (out, _, _) = req(
+            r#"{"type":"ask","text":"status?"}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
+        );
+        assert_eq!(out["pane"], "t4");
+        // Space-only frontend (no focus): space master.
+        let mut fe2 = FrontendState {
+            space: Some("s1".into()),
+            ..Default::default()
+        };
+        let (out, _, _) = req(
+            r#"{"type":"ask","text":"status?"}"#,
+            &snap, &mut fe2, 2, &handover, &delivered,
+        );
+        assert_eq!(out["pane"], "t2");
+        // Focused pane's space used when space unset.
+        let mut fe3 = FrontendState {
+            focus: Some("t1".into()),
+            ..Default::default()
+        };
+        let (out, _, _) = req(
+            r#"{"type":"ask","text":"status?"}"#,
+            &snap, &mut fe3, 3, &handover, &delivered,
+        );
+        assert_eq!(out["pane"], "t2");
+        // Agent-less space: named error, nothing delivered.
+        let before = delivered.borrow().len();
+        let mut fe4 = FrontendState {
+            space: Some("s2".into()),
+            ..Default::default()
+        };
+        let (out, _, _) = req(
+            r#"{"type":"ask","text":"anyone?"}"#,
+            &snap, &mut fe4, 4, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "error");
+        assert!(out["error"]
+            .as_str()
+            .unwrap()
+            .contains("no agent to ask in space s2"));
+        // No focus, no space, no pane.
+        let mut fe5 = FrontendState::default();
+        let (out, _, _) = req(
+            r#"{"type":"ask","text":"anyone?"}"#,
+            &snap, &mut fe5, 5, &handover, &delivered,
+        );
+        assert_eq!(
+            out["error"],
+            "no agent to ask: focus a pane, switch space, or pass pane"
+        );
+        assert_eq!(delivered.borrow().len(), before);
+    }
+
+    #[test]
+    fn ask_rejects_empty_and_too_long_and_deliver_error() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut fe = FrontendState::default();
+        for line in [
+            r#"{"type":"ask","pane":"t2","text":""}"#,
+            r#"{"type":"ask","pane":"t2","text":"   "}"#,
+            r#"{"type":"ask","pane":"t2"}"#,
+        ] {
+            let (out, _, _) =
+                req(line, &snap, &mut fe, 1, &handover, &delivered);
+            assert_eq!(out["type"], "error", "{line}");
+        }
+        let long = "x".repeat(PAYLOAD_LIMIT + 1);
+        let line =
+            json!({"type": "ask", "pane": "t2", "text": long}).to_string();
+        let (out, _, _) =
+            req(&line, &snap, &mut fe, 1, &handover, &delivered);
+        assert_eq!(out["type"], "error");
+        assert!(delivered.borrow().is_empty());
+        // Deliver failure names ask + reason.
+        let deliver = |_: &str, _: &str| Err("hc said no".to_string());
+        let spawn = |_: Option<&str>| Ok(None);
+        let (out, _, _) = handle_request(
+            r#"{"type":"ask","pane":"t2","text":"hi"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
+        );
+        assert_eq!(out["type"], "error");
+        let msg = out["error"].as_str().unwrap();
+        assert!(msg.contains("ask") && msg.contains("hc said no"), "{msg}");
+    }
+
+    #[test]
+    fn send_payload_formatting_exact() {
+        assert_eq!(
+            format_send_payload("text", Some("hello"), None, None)
+                .unwrap(),
+            "hello"
+        );
+        assert_eq!(
+            format_send_payload("file", None, Some("/a/b.rs"), None)
+                .unwrap(),
+            "[file] /a/b.rs"
+        );
+        assert_eq!(
+            format_send_payload(
+                "file",
+                Some("look here"),
+                Some("/a/b.rs"),
+                None
+            )
+            .unwrap(),
+            "[file] /a/b.rs\nlook here"
+        );
+        assert_eq!(
+            format_send_payload("selection", Some("code"), None, None)
+                .unwrap(),
+            "[selection]\ncode"
+        );
+        assert_eq!(
+            format_send_payload(
+                "selection",
+                Some("code"),
+                Some("/a/b.rs"),
+                None
+            )
+            .unwrap(),
+            "[selection /a/b.rs]\ncode"
+        );
+        assert_eq!(
+            format_send_payload(
+                "selection",
+                Some("code"),
+                Some("/a/b.rs"),
+                Some(&json!({"start": 3, "end": 9}))
+            )
+            .unwrap(),
+            "[selection /a/b.rs:3-9]\ncode"
+        );
+        // Bad kind / missing fields / bad range / too large.
+        assert!(format_send_payload("image", Some("x"), None, None)
+            .is_err());
+        assert!(format_send_payload("text", None, None, None).is_err());
+        assert!(format_send_payload("text", Some(""), None, None).is_err());
+        assert!(format_send_payload("file", Some("n"), None, None)
+            .is_err());
+        assert!(format_send_payload("selection", None, None, None)
+            .is_err());
+        assert!(format_send_payload(
+            "selection",
+            Some("code"),
+            Some("/a/b.rs"),
+            Some(&json!({"start": 9, "end": 3}))
+        )
+        .is_err());
+        assert!(format_send_payload(
+            "selection",
+            Some("code"),
+            Some("/a/b.rs"),
+            Some(&json!({"start": "3", "end": 9}))
+        )
+        .is_err());
+        let long = "x".repeat(PAYLOAD_LIMIT + 1);
+        assert!(format_send_payload("text", Some(&long), None, None)
+            .is_err());
+    }
+
+    #[test]
+    fn send_delivers_and_validates() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut fe = FrontendState::default();
+        let (out, _, _) = req(
+            r#"{"id":8,"type":"send","pane":"t2","kind":"selection","path":"/a/b.rs","range":{"start":1,"end":2},"text":"code"}"#,
+            &snap, &mut fe, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["verb"], "send");
+        assert_eq!(out["pane"], "t2");
+        assert_eq!(out["kind"], "selection");
+        assert_eq!(
+            delivered.borrow().as_slice(),
+            [("t2".to_string(), "[selection /a/b.rs:1-2]\ncode".into())]
+        );
+        for line in [
+            r#"{"type":"send","pane":"t2","kind":"image","text":"x"}"#,
+            r#"{"type":"send","pane":"nope","kind":"text","text":"x"}"#,
+            r#"{"type":"send","kind":"text","text":"x"}"#,
+            r#"{"type":"send","pane":"t2","text":"x"}"#,
+        ] {
+            let (out, _, _) =
+                req(line, &snap, &mut fe, 1, &handover, &delivered);
+            assert_eq!(out["type"], "error", "{line}");
+        }
+        assert_eq!(delivered.borrow().len(), 1);
+    }
+
+    #[test]
+    fn handover_request_conflict_release_and_send_guard() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut a = FrontendState {
+            name: "vscode".into(),
+            ..Default::default()
+        };
+        let mut b = FrontendState {
+            name: "other-fe".into(),
+            ..Default::default()
+        };
+        // Release with nothing held errors.
+        let (out, _, _) = req(
+            r#"{"type":"handover","action":"release"}"#,
+            &snap, &mut a, 1, &handover, &delivered,
+        );
+        assert_eq!(out["error"], "handover: nothing held");
+        // Unknown/missing action errors.
+        for line in [
+            r#"{"type":"handover","action":"steal","pane":"t2"}"#,
+            r#"{"type":"handover","pane":"t2"}"#,
+            r#"{"type":"handover","action":"request"}"#,
+            r#"{"type":"handover","action":"request","pane":"nope"}"#,
+        ] {
+            let (out, _, bcast) =
+                req(line, &snap, &mut a, 1, &handover, &delivered);
+            assert_eq!(out["type"], "error", "{line}");
+            assert!(bcast.is_empty());
+        }
+        // A takes t2: reply + broadcast to everyone.
+        let (out, _, bcast) = req(
+            r#"{"id":9,"type":"handover","action":"request","pane":"t2"}"#,
+            &snap, &mut a, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["verb"], "handover");
+        assert_eq!(out["action"], "request");
+        assert_eq!(out["pane"], "t2");
+        assert_eq!(out["owner"], "vscode");
+        assert_eq!(bcast.len(), 1);
+        assert_eq!(bcast[0]["event"], "handover.changed");
+        assert_eq!(bcast[0]["handover"]["pane"], "t2");
+        assert_eq!(bcast[0]["handover"]["owner"], "vscode");
+        assert!(bcast[0]["handover"]["since"].as_u64().is_some());
+        // B cannot steal, cannot release A's hold.
+        let (out, _, _) = req(
+            r#"{"type":"handover","action":"request","pane":"t1"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "error");
+        assert!(out["error"]
+            .as_str()
+            .unwrap()
+            .contains("handover held by vscode on pane t2"));
+        let (out, _, _) = req(
+            r#"{"type":"handover","action":"release"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "error");
+        assert!(out["error"].as_str().unwrap().contains("vscode"));
+        // Guard: B's send to t2 blocked, A's allowed,
+        // B's ask to t2 still allowed, B's send elsewhere ok.
+        let (out, _, _) = req(
+            r#"{"type":"send","pane":"t2","kind":"text","text":"x"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "error");
+        assert!(out["error"]
+            .as_str()
+            .unwrap()
+            .contains("handed over to vscode"));
+        let (out, _, _) = req(
+            r#"{"type":"send","pane":"t2","kind":"text","text":"mine"}"#,
+            &snap, &mut a, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        let (out, _, _) = req(
+            r#"{"type":"ask","pane":"t2","text":"please?"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok", "ask allowed during handover");
+        let (out, _, _) = req(
+            r#"{"type":"send","pane":"t1","kind":"text","text":"x"}"#,
+            &snap, &mut b, 2, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        // A re-requests a different pane: hold moves.
+        let (out, _, bcast) = req(
+            r#"{"type":"handover","action":"request","pane":"t1"}"#,
+            &snap, &mut a, 1, &handover, &delivered,
+        );
+        assert_eq!(out["pane"], "t1");
+        assert_eq!(bcast[0]["handover"]["pane"], "t1");
+        // A releases: broadcast null.
+        let (out, _, bcast) = req(
+            r#"{"type":"handover","action":"release"}"#,
+            &snap, &mut a, 1, &handover, &delivered,
+        );
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["action"], "release");
+        assert_eq!(out["pane"], "t1");
+        assert_eq!(bcast[0]["handover"], Value::Null);
+        assert!(handover.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn disconnect_releases_only_owners_handover() {
+        let handover = Mutex::new(Some(Handover {
+            pane: "t2".into(),
+            owner_id: 7,
+            owner: "vscode".into(),
+            since: 1,
+        }));
+        // Someone else disconnecting changes nothing.
+        assert!(release_handover_on_disconnect(&handover, 8).is_none());
+        assert!(handover.lock().unwrap().is_some());
+        let event = release_handover_on_disconnect(&handover, 7)
+            .expect("owner disconnect broadcasts");
+        assert_eq!(event["event"], "handover.changed");
+        assert_eq!(event["handover"], Value::Null);
+        assert_eq!(event["reason"], "disconnect");
+        assert!(handover.lock().unwrap().is_none());
+        assert!(release_handover_on_disconnect(&handover, 7).is_none());
+    }
+
+    #[test]
+    fn open_terminal_cwd_precedence_and_validation() {
+        let snap = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let spawned: RefCell<Vec<Option<String>>> = RefCell::default();
+        let deliver = |_: &str, _: &str| Ok(());
+        let spawn = |cwd: Option<&str>| {
+            spawned.borrow_mut().push(cwd.map(str::to_string));
+            Ok(None)
+        };
+        let mut fe = FrontendState {
+            focus: Some("t3".into()), // cwd /home/u/other
+            space: Some("s1".into()), // dir /home/u/proj
+            ..Default::default()
+        };
+        // Explicit cwd wins, validated as a real directory.
+        let (out, _, _) = handle_request(
+            r#"{"id":4,"type":"open-terminal","cwd":"/tmp"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
+        );
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["verb"], "open-terminal");
+        assert_eq!(out["cwd"], "/tmp");
+        assert_eq!(out["pane"], Value::Null);
+        assert!(out["note"]
+            .as_str()
+            .unwrap()
+            .contains("snapshot.invalidated"));
+        // Focused pane cwd beats space dir.
+        let (out, _, _) = handle_request(
+            r#"{"type":"open-terminal"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
+        );
+        assert_eq!(out["cwd"], "/home/u/other");
+        // No focus: given space dir; else frontend space dir.
+        fe.focus = None;
+        let (out, _, _) = handle_request(
+            r#"{"type":"open-terminal","space":"s2"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
+        );
+        assert_eq!(out["cwd"], "/home/u/other");
+        let (out, _, _) = handle_request(
+            r#"{"type":"open-terminal"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
+        );
+        assert_eq!(out["cwd"], "/home/u/proj");
+        // Nothing known: cwd None (hc default).
+        let mut bare = FrontendState::default();
+        let (out, _, _) = handle_request(
+            r#"{"type":"open-terminal"}"#,
+            &snap, &mut bare, 2, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
+        );
+        assert_eq!(out["cwd"], Value::Null);
+        assert_eq!(
+            spawned.borrow().as_slice(),
+            [
+                Some("/tmp".to_string()),
+                Some("/home/u/other".to_string()),
+                Some("/home/u/other".to_string()),
+                Some("/home/u/proj".to_string()),
+                None,
+            ]
+        );
+        // Bad explicit cwd (missing / not a directory) and
+        // unknown space error by name, spawn not called.
+        for line in [
+            r#"{"type":"open-terminal","cwd":"/no/such/dir-626"}"#,
+            r#"{"type":"open-terminal","cwd":"/dev/null"}"#,
+            r#"{"type":"open-terminal","space":"nope"}"#,
+        ] {
+            let (out, _, _) = handle_request(
+                line, &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
+            );
+            assert_eq!(out["type"], "error", "{line}");
+        }
+        assert_eq!(spawned.borrow().len(), 5);
+        // Spawn reporting an address / spawn failure.
+        let spawn_addr = |_: Option<&str>| Ok(Some("t9".to_string()));
+        let (out, _, _) = handle_request(
+            r#"{"type":"open-terminal","cwd":"/tmp"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn_addr, &[], &open_mod_stub, &PanelHost::new(),
+        );
+        assert_eq!(out["pane"], "t9");
+        let spawn_err =
+            |_: Option<&str>| Err("no hc binary found".to_string());
+        let (out, _, _) = handle_request(
+            r#"{"type":"open-terminal","cwd":"/tmp"}"#,
+            &snap, &mut fe, 1, &handover, &deliver, &spawn_err, &[], &open_mod_stub, &PanelHost::new(),
+        );
+        assert_eq!(out["type"], "error");
+        assert!(out["error"]
+            .as_str()
+            .unwrap()
+            .contains("no hc binary found"));
+        let _ = &delivered;
+    }
+
+    /// Universal mod catalog fixture (refs #673): one
+    /// openable pinned mod, one broken installed mod.
+    fn test_mods() -> Vec<ModEntry> {
+        vec![
+            ModEntry {
+                name: "example-badge".into(),
+                label: "Badge".into(),
+                icon: Some("\u{25c6}".into()),
+                ascii: Some("bdg".into()),
+                source: "installed".into(),
+                badge: None,
+                state: vec!["installed".into(), "pinned".into()],
+                commands: vec!["open".into(), "panel".into()],
+                error: None,
+                path: None,
+            },
+            ModEntry {
+                name: "broken".into(),
+                label: "broken".into(),
+                icon: None,
+                ascii: None,
+                source: "installed".into(),
+                badge: Some("!".into()),
+                state: vec!["installed".into()],
+                commands: Vec::new(),
+                error: Some("mod.json: bad".into()),
+                path: None,
+            },
+        ]
+    }
+
+    #[test]
+    fn mods_in_snapshot_and_mod_open_verb() {
+        // Snapshot carries mods[] with badge/state/commands.
+        let snap = snapshot_value(
+            &fixture(), &HashMap::new(), None, &test_mods());
+        assert_eq!(snap["mods"][0]["name"], "example-badge");
+        assert_eq!(snap["mods"][0]["badge"], Value::Null);
+        assert_eq!(
+            snap["mods"][0]["state"],
+            json!(["installed", "pinned"]));
+        assert_eq!(snap["mods"][0]["commands"], json!(["open", "panel"]));
+        assert_eq!(snap["mods"][1]["badge"], "!");
+        assert_eq!(snap["mods"][1]["commands"], json!([]));
+        // Open verb: real callback, ok reply names the mod.
+        let live = manual_snap();
+        let handover = no_handover();
+        let delivered = Delivered::default();
+        let mut fe = FrontendState::default();
+        let (out, _, _) = req(
+            r#"{"id":1,"type":"mod","action":"open","mod":"example-badge"}"#,
+            &live, &mut fe, 1, &handover, &delivered);
+        assert_eq!(out["type"], "ok");
+        assert_eq!(out["verb"], "mod");
+        assert_eq!(out["mod"], "example-badge");
+        // Unknown mod / command / broken mod: explicit errors.
+        for (line, needle) in [
+            (r#"{"type":"mod","mod":"nope"}"#, "unknown mod nope"),
+            (r#"{"type":"mod","action":"close","mod":"example-badge"}"#,
+             "unknown command"),
+            (r#"{"type":"mod","mod":"broken"}"#, "cannot open"),
+            (r#"{"type":"mod"}"#, "mod required"),
+        ] {
+            let (out, _, _) = req(
+                line, &live, &mut fe, 1, &handover, &delivered);
+            assert_eq!(out["type"], "error", "{line}");
+            assert!(
+                out["error"].as_str().unwrap().contains(needle),
+                "{line} -> {out}");
+        }
+        // No live hc: mod open errors like other commands,
+        // but snapshot still lists mods (config truth).
+        let dead = json!({"type": "snapshot", "live": false,
+                          "mods": [], "panes": [], "spaces": []});
+        let (out, _, _) = req(
+            r#"{"type":"mod","mod":"example-badge"}"#,
+            &dead, &mut fe, 1, &handover, &delivered);
+        assert_eq!(out["type"], "error");
+        assert!(out["error"].as_str().unwrap()
+            .contains("hc not connected"));
+    }
+
+    #[test]
+    fn mod_catalog_from_config_state_and_badge() {
+        use crate::config::{
+            Config, DirMod, ModInfo, ModSourceKind, PinnedMod,
+            PinnedModState,
+        };
+        let mut cfg = Config::default();
+        cfg.mods = vec![
+            ModInfo {
+                name: "clock".into(),
+                source: ModSourceKind::Bundled,
+                main: Some("mods/clock/mod.js".into()),
+                title: Some("Clock".into()),
+                ..Default::default()
+            },
+            ModInfo {
+                name: "broken".into(),
+                source: ModSourceKind::Installed,
+                manifest_error: Some("mod.json: bad".into()),
+                ..Default::default()
+            },
+        ];
+        cfg.pinned_mods = vec![
+            PinnedMod {
+                name: "clock".into(),
+                mod_ref: "clock".into(),
+                path: Some("mods/clock/mod.js".into()),
+                icon: None, ascii: None, label: None, show: true,
+            },
+            PinnedMod {
+                name: "ghost".into(),
+                mod_ref: "ghost".into(),
+                path: None,
+                icon: None, ascii: None, label: None, show: true,
+            },
+        ];
+        cfg.pinned_state = Some(PinnedModState {
+            active: Some("clock".into()),
+            visible: true,
+        });
+        cfg.dir_mods = vec![DirMod {
+            dir: "/proj".into(),
+            dir_path: "/proj".into(),
+            name: "clock".into(),
+            mod_ref: "clock".into(),
+            path: Some("mods/clock/mod.js".into()),
+            icon: None, ascii: None, label: None,
+        }];
+        let catalog = mod_catalog(&cfg);
+        assert_eq!(catalog.len(), 3);
+        let clock = &catalog[0];
+        assert_eq!(clock.label, "Clock");
+        assert_eq!(clock.badge, None);
+        assert_eq!(
+            clock.state,
+            vec!["bundled", "pinned", "pinned-active",
+                 "dir-triggered"]);
+        assert_eq!(clock.commands, vec!["open", "panel"]);
+        assert_eq!(catalog[1].badge.as_deref(), Some("!"));
+        assert!(catalog[1].commands.is_empty());
+        let ghost = &catalog[2];
+        assert_eq!(ghost.badge.as_deref(), Some("!"));
+        assert!(ghost.error.as_deref().unwrap()
+            .contains("not installed"));
+    }
+
+    #[test]
+    fn panel_rows_flatten_validate_and_unsupported() {
+        use ratatui_shell::{button, input, text, v_flex};
+        let mut evil = text("hi\u{1b}[31mred");
+        evil.bold = true;
+        let mut bad_button = button("Nope");
+        bad_button.on_click = Some("bad id!".into());
+        let tree = v_flex(vec![
+            evil,
+            button("Go"),
+            bad_button,
+            input("field", "value"),
+        ]);
+        // button() builder sets on_click from label slug;
+        // set the real action id explicitly.
+        let mut tree = tree;
+        tree.children[1].on_click = Some("go_now".into());
+        let (rows, truncated) = panel_rows(&tree, None);
+        assert!(!truncated);
+        assert_eq!(rows[0]["text"], "hi[31mred");
+        assert_eq!(rows[1]["kind"], "button");
+        assert_eq!(rows[1]["id"], "go_now");
+        // Bad id degrades to dim text, never dispatchable.
+        assert_eq!(rows[2]["kind"], "text");
+        // Input is a real row in B2 (id from the builder).
+        assert_eq!(rows[3]["kind"], "input");
+        assert_eq!(rows[3]["value"], "value");
+        assert!(!panel_id_ok("a b"));
+        assert!(panel_id_ok("badge_cycle"));
+    }
+
+    #[test]
+    fn panel_rows_group_image_and_svg_sanitize() {
+        use ratatui_shell::{button, h_flex, text, v_flex};
+        // Group: titled h_flex nests; root v_flex flattens.
+        let mut group = h_flex(vec![text("a"), button("Go")]);
+        group.title = Some("cluster".into());
+        group.children[1].on_click = Some("go".into());
+        let tree = v_flex(vec![text("top"), group]);
+        let (rows, _) = panel_rows(&tree, None);
+        assert_eq!(rows[0]["kind"], "text");
+        assert_eq!(rows[1]["kind"], "group");
+        assert_eq!(rows[1]["label"], "cluster");
+        assert_eq!(rows[1]["layout"], "row");
+        assert_eq!(panel_row_ids(&rows, "button"), vec!["go"]);
+
+        // Inline SVG: script/event/javascript stripped,
+        // data URI only.
+        let mut img = text("chart");
+        img.kind = "image".into();
+        img.svg_text = Some(
+            "<svg onload=\"evil()\"><script>evil()</script>\
+             <a href=\"javascript:evil()\"><rect/></a></svg>"
+                .into(),
+        );
+        let (rows, _) = panel_rows(&v_flex(vec![img]), None);
+        assert_eq!(rows[0]["kind"], "image");
+        let src = rows[0]["src"].as_str().unwrap();
+        assert!(src.starts_with("data:image/svg+xml;base64,"));
+        // Decode check via sanitize directly (pure).
+        let clean = panel_svg_sanitize(
+            "<svg onload='x()'><script>y</script><rect/></svg>");
+        assert!(!clean.contains("onload"), "{clean}");
+        assert!(!clean.contains("script"), "{clean}");
+        assert!(clean.contains("<rect/>"), "{clean}");
+
+        // Raster asset under mod root: magic-sniffed MIME;
+        // escaping path and unknown format refuse honestly.
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-panel-img-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("dot.png"),
+                       [0x89, b'P', b'N', b'G', 1, 2, 3]).unwrap();
+        std::fs::write(dir.join("x.bin"), b"not an image").unwrap();
+        let mut png = text("dot");
+        png.kind = "image".into();
+        png.src = Some("dot.png".into());
+        let mut bin = text("bin");
+        bin.kind = "image".into();
+        bin.src = Some("x.bin".into());
+        let mut esc = text("esc");
+        esc.kind = "image".into();
+        esc.src = Some("../secret.png".into());
+        let (rows, _) =
+            panel_rows(&v_flex(vec![png, bin, esc]), Some(&dir));
+        assert!(rows[0]["src"].as_str().unwrap()
+            .starts_with("data:image/png;base64,"));
+        assert_eq!(rows[1]["kind"], "unsupported");
+        assert_eq!(rows[2]["kind"], "unsupported");
+        assert!(!rows[2].to_string().contains("secret"));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Input value cleaning: controls stripped, newline
+        // only multiline, cap applied.
+        assert_eq!(panel_input_value("a\u{1b}b\nc", false), "abc");
+        assert_eq!(panel_input_value("a\nb", true), "a\nb");
+        assert_eq!(
+            panel_input_value(&"x".repeat(5000), false).len(),
+            PANEL_INPUT_LIMIT);
+    }
+
+    // JS panel host needs QuickJS (input states).
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn panel_input_verb_submits_to_backend_mod() {
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-panel-input-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry_path = dir.join("mod.js");
+        std::fs::write(
+            &entry_path,
+            r#"
+import { View, div } from "gpui-kit";
+import { v_flex, Input, InputState } from "gpui-base";
+export default class M extends View {
+  init() {
+    this.name = InputState.new({ placeholder: "your name" });
+    this.hello = "";
+    this.name.on("submit", (_e, cx) => {
+      this.hello = "hello, " + this.name.value();
+      cx.notify();
+    });
+  }
+  render() {
+    return v_flex().child(Input.new(this.name))
+      .child(div().child(this.hello || "who?"));
+  }
+}
+"#,
+        )
+        .unwrap();
+        let mods = vec![ModEntry {
+            name: "greeter".into(),
+            label: "Greeter".into(),
+            icon: None,
+            ascii: None,
+            source: "installed".into(),
+            badge: None,
+            state: vec!["installed".into()],
+            commands: vec!["open".into(), "panel".into()],
+            error: None,
+            path: Some(entry_path),
+        }];
+        let panel = PanelHost::new();
+        let snap = manual_snap();
+        let handover = no_handover();
+        let mut fe = FrontendState::default();
+        let deliver = |_: &str, _: &str| Ok(());
+        let spawn = |_: Option<&str>| Ok(None);
+        let open_mod = |_: &str| Ok(None);
+        let mut call = |line: &str| {
+            handle_request(
+                line, &snap, &mut fe, 1, &handover, &deliver,
+                &spawn, &mods, &open_mod, &panel,
+            )
+        };
+        let (out, _, _) = call(
+            r#"{"type":"mod","action":"panel","mod":"greeter"}"#);
+        assert_eq!(out["type"], "ok", "{out}");
+        let rows = out["panel"]["rows"].as_array().unwrap();
+        let input = rows.iter()
+            .find(|r| r["kind"] == "input")
+            .expect("input row");
+        assert_eq!(input["placeholder"], "your name");
+        let id = input["id"].as_str().unwrap().to_string();
+        let line = format!(
+            "{{\"type\":\"mod\",\"action\":\"panel-input\",\
+             \"mod\":\"greeter\",\"input\":\"{id}\",\
+             \"value\":\"Shawn\\u001b[31m\"}}");
+        let (out, _, bcast) = call(&line);
+        assert_eq!(out["type"], "ok", "{out}");
+        assert!(out["panel"].to_string()
+            .contains("hello, Shawn[31m"), "{out}");
+        assert!(bcast.iter()
+            .any(|e| e["event"] == "panel.changed"));
+        for (line, needle) in [
+            (r#"{"type":"mod","action":"panel-input","mod":"greeter","input":"nope","value":"x"}"#,
+             "no input nope"),
+            (r#"{"type":"mod","action":"panel-input","mod":"greeter","value":"x"}"#,
+             "input required"),
+            (r#"{"type":"mod","action":"panel-input","mod":"greeter","input":"x"}"#,
+             "value required"),
+        ] {
+            let (out, _, _) = call(line);
+            assert_eq!(out["type"], "error", "{line}");
+            assert!(out["error"].as_str().unwrap()
+                .contains(needle), "{line} -> {out}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // JS panel host needs QuickJS; JSON-tree mods still
+    // panel in --no-default-features builds.
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn panel_verb_runs_backend_mod_and_badge() {
+        // Real mod file on disk, real QuickJS host thread:
+        // panel tree, button action increments, live badge
+        // captured, unknown button/mod explicit errors.
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-panel-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry_path = dir.join("mod.js");
+        std::fs::write(
+            &entry_path,
+            r#"
+import { action, setBadge } from "herdr";
+import { v_flex, text, paragraph, button } from "ratatui-shell";
+let count = 0;
+action("inc", () => { count += 1; setBadge(String(count)); });
+export default function render() {
+  return v_flex([
+    text("counter panel", { bold: true }),
+    paragraph("count: " + count),
+    button("Increment", "inc"),
+    button("Close", "close"),
+  ], { gap: 1 });
+}
+"#,
+        )
+        .unwrap();
+        let mods = vec![ModEntry {
+            name: "counter".into(),
+            label: "Counter".into(),
+            icon: None,
+            ascii: None,
+            source: "installed".into(),
+            badge: None,
+            state: vec!["installed".into()],
+            commands: vec!["open".into(), "panel".into()],
+            error: None,
+            path: Some(entry_path),
+        }];
+        let panel = PanelHost::new();
+        let snap = manual_snap();
+        let handover = no_handover();
+        let mut fe = FrontendState::default();
+        let deliver = |_: &str, _: &str| Ok(());
+        let spawn = |_: Option<&str>| Ok(None);
+        let open_mod = |_: &str| Ok(None);
+        let call = |line: &str, fe: &mut FrontendState| {
+            handle_request(
+                line, &snap, fe, 1, &handover, &deliver, &spawn,
+                &mods, &open_mod, &panel,
+            )
+        };
+        let (out, _, bcast) = call(
+            r#"{"id":1,"type":"mod","action":"panel","mod":"counter"}"#,
+            &mut fe,
+        );
+        assert_eq!(out["type"], "ok", "{out}");
+        assert_eq!(out["panel"]["rows"][1]["text"], "count: 0");
+        assert_eq!(out["panel"]["rows"][2]["id"], "inc");
+        assert!(bcast.iter().any(|e| e["event"] == "panel.changed"));
+        let (out, _, bcast) = call(
+            r#"{"type":"mod","action":"panel-action","mod":"counter","button":"inc"}"#,
+            &mut fe,
+        );
+        assert_eq!(out["panel"]["rows"][1]["text"], "count: 1");
+        assert_eq!(out["badge"], "1");
+        assert!(bcast.iter().any(|e| e["event"] == "panel.changed"));
+        // Snapshot overlay carries the live badge + state.
+        let (out, _, _) = call(r#"{"type":"snapshot"}"#, &mut fe);
+        assert_eq!(out["mods"][0]["badge"], "1");
+        assert!(out["mods"][0]["state"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x == "panel"));
+        // Unknown button / mod / missing id: explicit.
+        for (line, needle) in [
+            (r#"{"type":"mod","action":"panel-action","mod":"counter","button":"nope"}"#,
+             "no button nope"),
+            (r#"{"type":"mod","action":"panel","mod":"ghost"}"#,
+             "unknown mod ghost"),
+            (r#"{"type":"mod","action":"panel-action","mod":"counter"}"#,
+             "button required"),
+        ] {
+            let (out, _, _) = call(line, &mut fe);
+            assert_eq!(out["type"], "error", "{line}");
+            assert!(
+                out["error"].as_str().unwrap().contains(needle),
+                "{line} -> {out}");
+        }
+        // Close stops the backend instance.
+        let (out, _, _) = call(
+            r#"{"type":"mod","action":"panel-action","mod":"counter","button":"close"}"#,
+            &mut fe,
+        );
+        assert_eq!(out["closed"], true);
+        assert_eq!(panel.badge("counter"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn panel_herdr_data_live_and_not_live() {
+        // Refs #686 slice 0: live snapshot maps to the
+        // same terminals/machines mods see in the TUI;
+        // no hc is honest empty, never demo.
+        let template = ratatui_shell::HerdrData {
+            home: "/home/u".into(),
+            ..Default::default()
+        };
+        let data = panel_herdr_data(&fixture(), &template);
+        assert!(data.live);
+        assert_eq!(data.terminals.len(), 2);
+        assert_eq!(data.terminals[1].address, "t2");
+        assert_eq!(data.terminals[1].status.as_deref(),
+            Some("blocked"));
+        assert_eq!(data.terminals[0].machine.as_deref(),
+            Some("local"));
+        assert!(!data.machines.is_empty());
+        assert_eq!(data.home, "/home/u");
+        // No guessed global selection.
+        assert_eq!(data.selected, None);
+        assert!(!data.focused);
+        let dead = hc::Snapshot {
+            live: false,
+            ..fixture()
+        };
+        let data = panel_herdr_data(&dead, &template);
+        assert!(!data.live);
+        assert!(data.terminals.is_empty());
+        assert!(data.machines.is_empty());
+        assert!(data.source.contains("hc not connected"));
+    }
+
+    // JS panel host needs QuickJS (timers/data render).
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn panel_live_data_and_background_ticker() {
+        // Refs #686 slice 0: a data mod renders real
+        // terminals (not empty default), set_data push
+        // re-renders + broadcasts, and a timer mod
+        // advances with no panel verb at all.
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-panel-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry_path = dir.join("mod.js");
+        std::fs::write(
+            &entry_path,
+            r#"
+import { terminals, live, setBadge } from "herdr";
+import { v_flex, text } from "ratatui-shell";
+let ticks = 0;
+setInterval(() => { ticks += 1; setBadge("t" + ticks); }, 100);
+export default function render() {
+  return v_flex([
+    text("live=" + live() + " panes=" + terminals().length),
+    text("ticks=" + ticks),
+  ]);
+}
+"#,
+        )
+        .unwrap();
+        let entry = ModEntry {
+            name: "liveprobe".into(),
+            label: "LiveProbe".into(),
+            icon: None,
+            ascii: None,
+            source: "installed".into(),
+            badge: None,
+            state: vec!["installed".into()],
+            commands: vec!["open".into(), "panel".into()],
+            error: None,
+            path: Some(entry_path),
+        };
+        let panel = PanelHost::new();
+        let (ev_tx, ev_rx) =
+            std::sync::mpsc::channel::<Value>();
+        panel.set_event_sink(Arc::new(move |e| {
+            let _ = ev_tx.send(e);
+        }));
+        // Data before first open: instance is born live.
+        panel.set_data(panel_herdr_data(
+            &fixture(),
+            &ratatui_shell::HerdrData::default(),
+        ));
+        let out = panel.panel(&entry).unwrap();
+        assert!(out.tree.to_string()
+            .contains("live=true panes=2"), "{}", out.tree);
+        // Ticker: panel.changed arrives with no verb,
+        // badge/tree advancing.
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_secs(5);
+        let mut saw_tick = false;
+        while std::time::Instant::now() < deadline {
+            match ev_rx.recv_timeout(
+                std::time::Duration::from_millis(500),
+            ) {
+                Ok(e) if e["event"] == "panel.changed" => {
+                    let body = e.to_string();
+                    if body.contains("ticks=")
+                        && !body.contains("ticks=0")
+                    {
+                        saw_tick = true;
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => {}
+            }
+        }
+        assert!(saw_tick, "no ticker panel.changed in 5s");
+        // Data push: panes 2 -> 1 re-renders + pushes.
+        let mut smaller = fixture();
+        smaller.terminals.truncate(1);
+        panel.set_data(panel_herdr_data(
+            &smaller,
+            &ratatui_shell::HerdrData::default(),
+        ));
+        let mut saw_data = false;
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            match ev_rx.recv_timeout(
+                std::time::Duration::from_millis(500),
+            ) {
+                Ok(e) if e["event"] == "panel.changed"
+                    && e.to_string().contains("panes=1") =>
+                {
+                    saw_data = true;
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => {}
+            }
+        }
+        assert!(saw_data, "no data-push panel.changed in 5s");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notify_only_on_blocked_transition() {
+        let before = snapshot_value(
+            &{
+                let mut s = fixture();
+                s.terminals[1].status = Some("working".into());
+                s
+            },
+            &HashMap::new(),
+            None,
+            &[],
+        );
+        let after = snapshot_value(&fixture(), &HashMap::new(), None, &[]);
+        let events = notify_events(&pane_statuses(&before), &after);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["event"], "notify");
+        assert_eq!(events[0]["pane"], "t2");
+        assert_eq!(events[0]["status"], "blocked");
+        // Already blocked: no repeat notify.
+        assert!(notify_events(&pane_statuses(&after), &after).is_empty());
+    }
+
+    #[test]
+    fn default_socket_path_validates_session() {
+        assert!(default_socket_path(Some("../../etc")).is_err());
+        assert!(default_socket_path(Some("a/b")).is_err());
+        let ok = default_socket_path(Some("work-1")).unwrap();
+        assert!(ok.ends_with("herdr-rtui/work-1.sock"));
+    }
+}

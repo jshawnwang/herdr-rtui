@@ -1,10 +1,12 @@
-//! Space / machine domain (split slice 5, refs #653):
-//! space identity (machine + dir), labels, spawn
-//! placeholders, rename commit, machine/space nodes,
-//! and the space-stack view. Moved verbatim from
-//! `main.rs`; visibility widened to `pub(crate)` only
-//! where the compiler required it. Sidebar rows/draw
-//! are the next slice.
+//! Space / machine domain: space identity
+//! (machine + dir), labels, spawn placeholders,
+//! rename commit, machine/space nodes, and the
+//! space-stack view.
+//!
+//! Principle: Layout.
+//! Class: identity.
+//! Boundary: space is derived (machine + repo/exact dir), not a container; identity labels written to hc are additive rtui.* extensions.
+//! Stock upstream: works — exact-dir fallback when repo identity is unknown.
 
 use crate::{config, git_space, hc, App};
 use crate::{MachineState, ask_is_agent, is_main_anchor, machine_state, pin_label, terminal_row_text};
@@ -18,7 +20,7 @@ pub(crate) struct SpaceStackState {
     pub(crate) space: SpaceId,
     expanded_address: String,
     expanded_pos: usize,
-    return_tab: usize,
+    pub(crate) return_tab: usize,
     pub(crate) return_address: Option<String>,
 }
 
@@ -113,15 +115,36 @@ pub(crate) fn enter_space_stack(
     ))
 }
 
-/// Exit the space stack (refs #556), restoring the
-/// exact tab + pane captured on entry. The tab never
-/// changed underneath (view-only overlay), so restoring
-/// is re-selecting the return pane in COMMAND; a return
-/// pane that closed meanwhile leaves selection on the
-/// expanded pane. None: not space-stacked.
+/// Leave the space stack without restoring (refs
+/// #644): the pane/tab the user just picked stands —
+/// a tab switch target, a new/closed tab's landing, a
+/// cycled space/machine, a pin/flag landing. Callers
+/// save the tab they leave first (stack-aware
+/// `save_tab` keeps its return pane, never the
+/// expanded member). None: not space-stacked.
+pub(crate) fn leave_space_stack(app: &mut App) -> Option<SpaceStackState> {
+    app.space_stack.take()
+}
+
+/// Exit the space stack (refs #556/#644), restoring
+/// the exact tab + pane captured on entry. The active
+/// tab can differ from the return tab — a sidebar
+/// space click on a pin tab leaves the pin for main
+/// while the stack overlays it — so restoring switches
+/// back to the return tab (saving the tab left behind
+/// first) and re-selects the return pane in COMMAND; a
+/// return pane that closed meanwhile leaves selection
+/// on the expanded pane, a return tab that is gone
+/// leaves the active tab standing. None: not
+/// space-stacked.
 pub(crate) fn exit_space_stack(app: &mut App, snap: &hc::Snapshot) -> Option<String> {
     let st = app.space_stack.take()?;
-    if st.return_tab == app.active_tab {
+    if st.return_tab != app.active_tab && st.return_tab < app.tabs.len() {
+        app.save_tab(snap);
+        app.active_tab = st.return_tab;
+        app.load_tab(snap);
+    }
+    if app.active_tab == st.return_tab {
         if let Some(addr) = &st.return_address {
             if let Some(i) = snap
                 .terminals
@@ -184,7 +207,7 @@ pub(crate) fn reconcile_space_stack(app: &mut App, snap: &hc::Snapshot) {
     if expanded_still_member {
         // Navigated outside (sidebar/tab/Alt/spawn):
         // exit, keeping the pane the user picked.
-        app.space_stack = None;
+        leave_space_stack(app);
         return;
     }
     // Expanded left the space or closed: neighbour at
@@ -282,7 +305,7 @@ impl SpaceId {
     /// Identity kind, so a repo/dir/legacy identity with
     /// the same string never collide: legacy 0, dir 1,
     /// repo 2.
-    fn kind(&self) -> u8 {
+    pub(crate) fn kind(&self) -> u8 {
         if self.repo.is_some() {
             2
         } else if self.dir.is_some() {

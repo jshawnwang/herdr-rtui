@@ -1,9 +1,11 @@
-//! Ask / command line (split slice 4, refs #653): `?`
-//! ask line, `/` agent-action command picker, `@`
-//! grouped picker, chips and verb dispatch. Moved
-//! verbatim from `main.rs`; visibility widened to
-//! `pub(crate)` only where the compiler required it.
-//! The `/config` panel (refs #636) lives here too.
+//! Ask / command line: `?` ask line, `/` agent-action
+//! command picker, `@` grouped picker, chips and verb
+//! dispatch. The `/config` panel (refs #636) lives here too.
+//!
+//! Principle: Input (primary), Agent communication (secondary).
+//! Class: identity.
+//! Boundary: ?ask never takes over, /commands and @ addressing resolve before Enter; unknown or ambiguous @ sends nothing.
+//! Stock upstream: works locally; agent delivery needs a live hc/agent and says so.
 
 use crate::draw::ellipsize_middle;
 use crate::{config, hc, App, RenameReturn, Block, Borders, Clear, FocusPane, Frame, InputMode, Line, Modifier, Paragraph, PathBuf, Span, Style, agent_marker, agent_name_matches, agent_program_base, color, display_width, ellipsize, help_lines, local_home, machine_nodes, pane_short_id, pane_title_name, terminal_dir, terminal_git, terminal_space_id};

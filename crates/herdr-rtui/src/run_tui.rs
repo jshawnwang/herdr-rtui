@@ -1,12 +1,13 @@
-//! TUI event loop (split, refs #653): terminal
-//! restore guard, no-hc notice/demo confirm and the
-//! whole `run_tui` loop, moved verbatim from
-//! `main.rs`. Splitting handlers inside `run_tui` is
-//! a later, non-verbatim refactor. Visibility widened
-//! to `pub(crate)` only where the compiler required it.
+//! TUI event loop: terminal restore guard, no-hc
+//! notice/demo confirm and the whole `run_tui` loop.
+//!
+//! Principle: none — orchestration only.
+//! Class: glue.
+//! Boundary: event loop routes to owning modules; new domain behaviour belongs in the owning module, not here.
+//! Stock upstream: works — no upstream shape of its own.
 
 use crate::{config, hc, App};
-use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SelectionWrap, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, exit_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, merged_cluster_x, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, sidebar_click, sidebar_inner_height, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_at_snap, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
+use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SelectionWrap, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, leave_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, menu_window_start, merged_cluster_x, tab_bar_layout, tab_suffix_w, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, sidebar_click, sidebar_inner_height, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind,
@@ -179,6 +180,12 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
     }
     let mut app = App::default();
     app.restore_layout_tabs(&args.cfg);
+    // Restart lands the last active tab (refs #645):
+    // sync its dead-pane slot first, then load it so
+    // selection/stack/tree are that tab's, never an
+    // arbitrary pane under its name.
+    app.sync_unavailable_slots(&mut snap);
+    app.load_tab(&snap);
     app.clamp(snap.terminals.len());
     app.apply_space_fold_cfg(&args.cfg, &snap);
     app.apply_stack_cfg(&args.cfg);
@@ -282,6 +289,18 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
     // start_*) surface in the status bar at startup, not
     // only in --check (#163 PR2).
     let mut last_action: Option<String> = overlay_notice
+        .or_else(|| {
+            // Tab-restore repairs (refs #645) surface
+            // at startup, like config errors below.
+            app.restore_notices.first().map(|n| {
+                if app.restore_notices.len() > 1 {
+                    format!("{n} (+{} more, see --check)",
+                        app.restore_notices.len() - 1)
+                } else {
+                    n.clone()
+                }
+            })
+        })
         .or_else(|| {
             args.cfg
                 .report
@@ -1273,6 +1292,9 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                         }
                     }
                     ChromeKind::PinTab(i) => {
+                        // switch_tab exits a space stack
+                        // uniformly (refs #644), menu tab
+                        // rows included (refs #646).
                         if app.switch_tab(i, &snap) {
                             app.land_command(&snap);
                             last_action = Some(app.tab_switch_label());
@@ -1282,6 +1304,26 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                 app.tab_label()
                             ));
                         }
+                    }
+                    ChromeKind::TabOverflow => {
+                        // +N marker (refs #646): open the
+                        // menu on the first tab row — every
+                        // tab is a switch row there.
+                        app.help = None;
+                        app.picker = None;
+                        let items =
+                            menu_items(&args.cfg, &app, &snap, &layout);
+                        app.menu = Some(
+                            items
+                                .iter()
+                                .position(|(_, _, kind, _)| {
+                                    matches!(kind, ChromeKind::PinTab(_))
+                                })
+                                .unwrap_or(0),
+                        );
+                        last_action = Some(
+                            "tabs: j/k move, Enter switch, Esc close".into(),
+                        );
                     }
                     ChromeKind::ClosePane(i)
                     | ChromeKind::CloseUnavailable(i) => {
@@ -3036,6 +3078,9 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                 pending_uploads.clear();
             }
             app.note_tree_focus(&snap);
+            app.attach_scrollback = attach_state
+                .as_ref()
+                .map_or(0, |(_, g)| g.scrolled());
             let draw_started = std::time::Instant::now();
             terminal
                 .draw(|f| {
@@ -4484,10 +4529,16 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                             let _ = hc::kill_terminal(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref(), args.cfg.socket.as_deref(), args.cfg.session.as_deref(), a);
                                         }
                                     }
-                                    app.active_tab = idx.min(app.tabs.len().saturating_sub(1));
-                                    let _ = app.close_tab(&snap);
+                                    // Inactive \u{00d7} close keeps
+                                    // place (refs #643 F5):
+                                    // only an active-tab close
+                                    // lands focus anew.
+                                    let was_active = idx == app.active_tab;
+                                    let _ = app.close_tab_at(idx, &snap);
                                     refresh_all!();
-                                    app.land_command(&snap);
+                                    if was_active {
+                                        app.land_command(&snap);
+                                    }
                                     last_action = Some(format!("tab closed, {} killed, {} survive", dies.len(), survives.len()));
                                 }
                                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('n') | KeyCode::Char('q') => {
@@ -5347,6 +5398,10 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                         .map(|sp| sp.id.clone())
                                         .and_then(|id| app.select_space(&snap, &id));
                                     if let Some(id) = switched {
+                                        // Landed space switch
+                                        // leaves a space stack
+                                        // (refs #644).
+                                        leave_space_stack(&mut app);
                                         app.force_leave_pin_tab(&snap);
                                         app.zoom = None;
                                         app.land_command(&snap);
@@ -5775,8 +5830,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                                         let _ = hc::kill_terminal(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref(), args.cfg.socket.as_deref(), args.cfg.session.as_deref(), a);
                                                     }
                                                 }
-                                                app.active_tab = idx;
-                                                let _ = app.close_tab(&snap);
+                                                let _ = app.close_tab_at(idx, &snap);
                                                 refresh_all!();
                                                 last_action = Some(format!("tab closed, {} pane(s) killed, {} survive", dies.len(), survives.len()));
                                             }
@@ -7173,20 +7227,16 @@ report_issue_effects(&args, &snap),
                                                     }
                                                     seen
                                                 };
-                                                let found = spaces.iter().find(|s| {
-                                                    s.key() == id || s.name == id
-                                                }).cloned();
-                                                match found {
-                                                    Some(sid) => {
-                                                        if app.select_space(&snap, &sid).is_some() {
-                                                            app.land_command(&snap);
+                                                match App::resolve_mod_space(&spaces, &id) {
+                                                    Ok(sid) => {
+                                                        if app.mod_space_select(&snap, &sid) {
                                                             refresh_output(&mut snap, app.selected);
                                                             msg = Some(format!("space: {}", sid.label()));
                                                         } else {
                                                             msg = Some(fail(&cmd, format!("space {id:?} has no selectable terminal")));
                                                         }
                                                     }
-                                                    None => msg = Some(fail(&cmd, format!("unknown space {id:?}"))),
+                                                    Err(e) => msg = Some(fail(&cmd, e)),
                                                 }
                                             } else {
                                                 msg = Some(fail(&cmd, "space.select needs index or id".into()));
@@ -7202,13 +7252,19 @@ report_issue_effects(&args, &snap),
                                             } else if let Some(id) = get_s("id") {
                                                 // Synthesized tab id = terminal
                                                 // index+1 (loader tabs()).
+                                                // Switch to its owning tab
+                                                // (refs #641), never strand
+                                                // the selection on the
+                                                // active tab.
                                                 match resolve_term(&snap, &id) {
-                                                    Some(idx) => {
-                                                        app.selected = idx;
-                                                        app.land_command(&snap);
-                                                        refresh_output(&mut snap, app.selected);
-                                                        msg = Some(format!("tab: {}", snap.terminals[idx].label));
-                                                    }
+                                                    Some(idx) => match app.mod_tab_select(&snap, idx) {
+                                                        Ok(m) => {
+                                                            refresh_output(&mut snap, app.selected);
+                                                            refresh_split_output(&mut snap, &app);
+                                                            msg = Some(m);
+                                                        }
+                                                        Err(e) => msg = Some(fail(&cmd, e)),
+                                                    },
                                                     None => msg = Some(fail(&cmd, format!("unknown tab {id:?}"))),
                                                 }
                                             } else {
@@ -7256,19 +7312,47 @@ report_issue_effects(&args, &snap),
                                             }
                                         }
                                         "tab.close" | "pane.close" => {
-                                            if has("id") || has("pane") {
+                                            // Addressed close resolves
+                                            // the target pane's owning
+                                            // tab or refuses (refs
+                                            // #641); it never queues
+                                            // the generic CloseTab,
+                                            // which kills the active
+                                            // tab's unshared panes
+                                            // when the target sits
+                                            // outside its tree.
+                                            // View-only: the terminal
+                                            // keeps running
+                                            // (`terminal.kill` kills).
+                                            let result = if has("id") || has("pane") {
                                                 let id = get_s("id").or_else(|| get_s("pane")).unwrap_or_default();
                                                 match resolve_term(&snap, &id) {
                                                     Some(idx) => {
-                                                        app.selected = idx;
-                                                        pending_actions.push_back(config::Action::CloseTab);
-                                                        msg = Some("close: view only, terminal keeps running (approx)".into());
+                                                        let addr = snap.terminals[idx].address.clone();
+                                                        if cmd == "tab.close" {
+                                                            app.mod_close_tab(&snap, &addr)
+                                                        } else {
+                                                            app.mod_close_pane(&snap, &addr)
+                                                        }
                                                     }
-                                                    None => msg = Some(fail(&cmd, format!("unknown id {id:?}"))),
+                                                    None => Err(format!("unknown id {id:?}")),
                                                 }
+                                            } else if cmd == "tab.close" {
+                                                app.remove_tab_view(&snap, app.active_tab)
                                             } else {
-                                                pending_actions.push_back(config::Action::CloseTab);
-                                                msg = Some("close: view only, terminal keeps running (approx)".into());
+                                                match app.selected_address(&snap) {
+                                                    Some(addr) => app.mod_close_pane(&snap, &addr),
+                                                    None => Err("no pane selected".into()),
+                                                }
+                                            };
+                                            match result {
+                                                Ok(m) => {
+                                                    refresh_output(&mut snap, app.selected);
+                                                    refresh_split_output(&mut snap, &app);
+                                                    let _ = args.cfg.persist_pinned_tabs(&app.pinned_tabs());
+                                                    msg = Some(format!("{m} (approx)"));
+                                                }
+                                                Err(e) => msg = Some(fail(&cmd, e)),
                                             }
                                         }
                                         "tab.rename" => {
@@ -7315,6 +7399,22 @@ report_issue_effects(&args, &snap),
                                                     let tab = app.tabs.remove(cur);
                                                     app.tabs.insert(t, tab);
                                                     app.active_tab = t;
+                                                    // A space stack's
+                                                    // return tab
+                                                    // follows its tab
+                                                    // (refs #644).
+                                                    if let Some(st) = &mut app.space_stack {
+                                                        if st.return_tab == cur {
+                                                            st.return_tab = t;
+                                                        } else {
+                                                            if st.return_tab > cur {
+                                                                st.return_tab -= 1;
+                                                            }
+                                                            if st.return_tab >= t {
+                                                                st.return_tab += 1;
+                                                            }
+                                                        }
+                                                    }
                                                     app.reorder_tabs();
                                                     msg = Some(format!("tab moved: {}", app.tab_label()));
                                                 }
@@ -7322,24 +7422,18 @@ report_issue_effects(&args, &snap),
                                             }
                                         }
                                         "terminal.pin" => {
+                                            // Addressed pane only
+                                            // (refs #641): never
+                                            // toggle the active pin.
                                             match (get_s("terminal"), get_b("pinned")) {
                                                 (Some(id), Some(pinned)) => match resolve_term(&snap, &id) {
-                                                    Some(idx) => {
-                                                        app.selected = idx;
-                                                        let is_pinned = app.tabs.iter().any(|t| {
-                                                            t.pin.as_ref().is_some_and(|p| {
-                                                                p.address == snap.terminals[idx].address
-                                                            })
-                                                        });
-                                                        if is_pinned == pinned {
-                                                            msg = Some(format!("terminal.pin: already {} (local pin approx)",
-                                                                if pinned { "pinned" } else { "unpinned" }));
-                                                        } else {
-                                                            let m = app.toggle_pin(&snap);
+                                                    Some(idx) => match app.mod_set_pinned(&snap, idx, pinned) {
+                                                        Ok(m) => {
                                                             let _ = args.cfg.persist_pinned_tabs(&app.pinned_tabs());
-                                                            msg = Some(format!("{m} (local pin approx)"));
+                                                            msg = Some(m);
                                                         }
-                                                    }
+                                                        Err(e) => msg = Some(fail(&cmd, e)),
+                                                    },
                                                     None => msg = Some(fail(&cmd, format!("unknown terminal {id:?}"))),
                                                 },
                                                 _ => msg = Some(fail(&cmd, "terminal.pin needs terminal + pinned".into())),
@@ -8255,9 +8349,13 @@ report_issue_effects(&args, &snap),
                                 // explains invite honestly.
                                 KeyCode::Char('s') => {
                                     // #110/#452: cycle spaces
-                                    // within current machine.
-                                    exit_space_stack(&mut app, &snap);
+                                    // within current machine. A
+                                    // landed cycle leaves a
+                                    // space stack; a failed one
+                                    // keeps it (refs #644).
                                     if let Some(id) = app.cycle_space(&snap, true) {
+                                        leave_space_stack(&mut app);
+                                        app.force_leave_pin_tab(&snap);
                                         app.enter_command(&snap);
                                         refresh_output(&mut snap, app.selected);
                                         last_action = Some(format!(
@@ -9244,11 +9342,21 @@ report_issue_effects(&args, &snap),
                         let items =
                             menu_items(&args.cfg, &app, &snap, &layout);
                         let rect = menu_rect(frame, items.len());
+                        // Same window draw uses (refs #646).
+                        let visible =
+                            rect.height.saturating_sub(2) as usize;
+                        let start = menu_window_start(
+                            app.menu.unwrap_or(0),
+                            items.len(),
+                            visible,
+                        );
                         let row = (mouse.row >= rect.y + 1
                             && mouse.row < rect.y + rect.height - 1
                             && mouse.column >= rect.x
                             && mouse.column < rect.x + rect.width)
-                            .then(|| (mouse.row - rect.y - 1) as usize)
+                            .then(|| {
+                                start + (mouse.row - rect.y - 1) as usize
+                            })
                             .filter(|i| *i < items.len());
                         match mouse.kind {
                             MouseEventKind::Down(MouseButton::Left) =>
@@ -9750,30 +9858,117 @@ report_issue_effects(&args, &snap),
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                     } else if args.cfg.show_tab_bar
                                         && mouse.row == geo.tab_bar.y
-                                        && tab_at_snap(
+                                        && {
+                                            // Flag cell + +N
+                                            // marker (refs #646):
+                                            // chrome targets own
+                                            // them normally; this
+                                            // path is chrome off /
+                                            // narrow / Shift+click,
+                                            // where the drawn ⚑
+                                            // used to be dead and
+                                            // Shift+click switched
+                                            // tabs instead.
+                                            let cluster = merged_cluster_x(
+                                                &geo, &args.cfg, &app, &snap,
+                                            );
+                                            let bar = tab_bar_layout(
+                                                frame.width,
+                                                &app,
+                                                tab_bar_right_len(&snap, &args.cfg),
+                                                Some(&snap),
+                                                cluster,
+                                                args.cfg.click_bar
+                                                    != config::ClickBar::Off,
+                                                args.cfg.icons,
+                                                tab_suffix_w(&app, &snap, args.cfg.icons, cluster),
+                                            );
+                                            bar.overflow.is_some_and(|(a, b, _)| {
+                                                mouse.column >= a && mouse.column < b
+                                            }) || bar.regions.iter().any(|(x0, _, i)| {
+                                                *i == app.active_tab
+                                                    && mouse.column == *x0
+                                            })
+                                        }
+                                    {
+                                        let cluster = merged_cluster_x(
+                                            &geo, &args.cfg, &app, &snap,
+                                        );
+                                        let bar = tab_bar_layout(
                                             frame.width,
                                             &app,
                                             tab_bar_right_len(&snap, &args.cfg),
-                                            mouse.column,
                                             Some(&snap),
-                                            merged_cluster_x(
-                                                &geo, &args.cfg, &app, &snap,
-                                            ),
+                                            cluster,
                                             args.cfg.click_bar
                                                 != config::ClickBar::Off,
                                             args.cfg.icons,
-                                        )
-                                        .is_some_and(|i| {
-                                            // Tab click exits the
-                                            // space stack first
-                                            // (refs #556), restoring
-                                            // the return pane so
-                                            // this tab saves it.
-                                            if i != app.active_tab {
-                                                exit_space_stack(&mut app, &snap);
-                                            }
-                                            app.switch_tab(i, &snap)
-                                        })
+                                            tab_suffix_w(&app, &snap, args.cfg.icons, cluster),
+                                        );
+                                        app.enter_command(&snap);
+                                        if bar.overflow.is_some_and(|(a, b, _)| {
+                                            mouse.column >= a && mouse.column < b
+                                        }) {
+                                            let items = menu_items(
+                                                &args.cfg, &app, &snap, &layout,
+                                            );
+                                            app.menu = Some(
+                                                items
+                                                    .iter()
+                                                    .position(|(_, _, kind, _)| {
+                                                        matches!(kind, ChromeKind::PinTab(_))
+                                                    })
+                                                    .unwrap_or(0),
+                                            );
+                                            last_action = Some(
+                                                "tabs: j/k move, Enter switch, Esc close".into(),
+                                            );
+                                        } else {
+                                            last_action =
+                                                Some(app.flag_action_label());
+                                            pending_actions.push_back(
+                                                config::Action::PinToggle,
+                                            );
+                                        }
+                                        watcher.set_data(herdr_data(&snap, &app, &args));
+                                    } else if args.cfg.show_tab_bar
+                                        && mouse.row == geo.tab_bar.y
+                                        && {
+                                            // Same layout draw
+                                            // uses, suffix cells
+                                            // reserved: a click
+                                            // on the suffix never
+                                            // switches a tab
+                                            // under it (refs #646).
+                                            let cluster = merged_cluster_x(
+                                                &geo, &args.cfg, &app, &snap,
+                                            );
+                                            let bar = tab_bar_layout(
+                                                frame.width,
+                                                &app,
+                                                tab_bar_right_len(&snap, &args.cfg),
+                                                Some(&snap),
+                                                cluster,
+                                                args.cfg.click_bar
+                                                    != config::ClickBar::Off,
+                                                args.cfg.icons,
+                                                tab_suffix_w(&app, &snap, args.cfg.icons, cluster),
+                                            );
+                                            bar.regions
+                                                .iter()
+                                                .find(|(a, b, _)| {
+                                                    mouse.column >= *a
+                                                        && mouse.column < *b
+                                                })
+                                                .map(|(_, _, i)| *i)
+                                                .is_some_and(|i| {
+                                                    // switch_tab exits
+                                                    // a space stack
+                                                    // uniformly
+                                                    // (refs #644).
+                                                    app.switch_tab(i, &snap)
+                                                })
+                                        }
                                     {
                                         // Click a tab (#97): switch,
                                         // keeping each tab's own
@@ -10153,12 +10348,26 @@ report_issue_effects(&args, &snap),
                                     last_action = Some("drag cancelled".into());
                                 } else if zone == "tab" {
                                     // Move to tab under cursor.
-                                    if let Some(i) = tab_at_snap(frame.width, &app, tab_bar_right_len(&snap, &args.cfg), mouse.column, Some(&snap), merged_cluster_x(&geo, &args.cfg, &app, &snap), args.cfg.click_bar != config::ClickBar::Off, args.cfg.icons) {
-                                        if i != app.active_tab {
+                                    if let Some(i) = {
+                                        let cluster = merged_cluster_x(&geo, &args.cfg, &app, &snap);
+                                        tab_bar_layout(frame.width, &app, tab_bar_right_len(&snap, &args.cfg), Some(&snap), cluster, args.cfg.click_bar != config::ClickBar::Off, args.cfg.icons, tab_suffix_w(&app, &snap, args.cfg.icons, cluster))
+                                            .regions
+                                            .iter()
+                                            .find(|(a, b, _)| mouse.column >= *a && mouse.column < *b)
+                                            .map(|(_, _, i)| *i)
+                                    } {
+                                        if i != app.active_tab
+                                            && app.tabs.get(i).is_some_and(|t| t.pin.is_some())
+                                        {
+                                            // Pin tabs are not move
+                                            // targets (refs #643 F6).
+                                            app.enter_command(&snap);
+                                            last_action = Some("drag cancelled \u{2014} pin tab keeps one pane; drop on a layout or main tab".into());
+                                        } else if i != app.active_tab {
                                             if let Some(pos) = snap.terminals.iter().position(|t| t.address == addr) {
                                                 app.selected = pos;
                                             }
-                                            let targets: Vec<usize> = app.tabs.iter().enumerate().filter(|(j, _)| *j != app.active_tab).map(|(j, _)| j).collect();
+                                            let targets = app.move_targets();
                                             if let Some(sel) = targets.iter().position(|j| *j == i) {
                                                 app.pane_picker = Some((true, sel));
                                                 last_action = Some(app.activate_pane_picker(&snap, sel));

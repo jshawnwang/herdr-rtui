@@ -38,16 +38,21 @@
 //!   `agents()`/`spaces()`/`terminals()` are herdr-app *mod* APIs
 //!   (`api/herdr.d.ts`), not hc RPC methods.
 //! - Socket: `$HC_SOCKET` overrides; else `$XDG_RUNTIME_DIR/herdr-core/
-//!   <session>.sock`, else `$TMPDIR/herdr-core/…` (Termux: also
+//!   `&lt;session&gt;.sock`, else `$TMPDIR/herdr-core/…` (Termux: also
 //!   `$PREFIX/tmp/herdr-core/…`, no `/run/user` there), else
-//!   `/run/user/<uid>/herdr-core/…`, else the session state dir
-//!   `~/.local/state/herdr-core/<session>/`.
+//!   `/run/user/&lt;uid&gt;/herdr-core/…`, else the session state dir
+//!   `~/.local/state/herdr-core/&lt;session&gt;/`.
 //!   Session from `$HC_SESSION`, default `default` (docs/security.md).
 //!
 //! `terminals[]` entries are `Terminal` records in the schema
 //! (`address` "t7", `name`, `status {state, ...}`, `state`, cols/
 //! rows, …), but none of this has run against a live hc here, so
 //! decoding stays defensive. Nothing here invents an RPC method.
+//!
+//! Principle: Honesty.
+//! Class: generic-adoptable.
+//! Boundary: upstream herdr-core RPC shapes and types stop at this adapter; rtui extensions are additive rtui.* labels.
+//! Stock upstream: degrades honestly — stock hc works; fork-only features report unavailable with a next action.
 
 use serde_json::Value;
 use serde_json::json;
@@ -233,7 +238,7 @@ pub fn socket_candidates_with(
     socket_override: Option<&std::path::Path>,
     session_override: Option<&str>,
 ) -> Vec<PathBuf> {
-    // /run/user/<uid> without a libc dep: read it from /proc/self.
+    // /run/user/`<uid>` without a libc dep: read it from /proc/self.
     #[cfg(unix)]
     let uid = std::fs::read_to_string("/proc/self/status").ok().and_then(|status| {
         status
@@ -319,10 +324,10 @@ fn socket_candidates_from(
 /// one socket the core itself would choose:
 ///   explicit rtui socket setting, $HC_SOCKET, `socket` in
 ///   herdr-core config.toml, then the upstream runtime rule
-///   ($XDG_RUNTIME_DIR/herdr-core/<session>.sock, else
-///   /run/user/<uid>/… when that dir exists, else
-///   ${XDG_STATE_HOME:-~/.local/state}/herdr-core/<session>/
-///   <session>.sock).
+///   ($XDG_RUNTIME_DIR/herdr-core/`<session>`.sock, else
+///   /run/user/`<uid>`/… when that dir exists, else
+///   ${XDG_STATE_HOME:-~/.local/state}/herdr-core/`<session>`/
+///   `<session>`.sock).
 /// Remaining locations are labelled rtui fallbacks: a core
 /// started under a different environment (GUI vs ssh, where
 /// XDG_RUNTIME_DIR differs) listens at one of those, and
@@ -3299,12 +3304,12 @@ fn scan_other_sessions_from(
                     let path = entry.path();
                     let name = entry.file_name().to_string_lossy().into_owned();
                     // Skip holder sockets
-                    // (<session>.holder.<rand>.sock): not a
+                    // (`<session>`.holder.<rand>.sock): not a
                     // client endpoint, probing is noise.
                     if name.ends_with(".sock") && !name.contains(".holder.") {
                         paths.push(path);
                     } else if path.is_dir() {
-                        // State layout: <session>/<session>.sock;
+                        // State layout: `<session>`/`<session>`.sock;
                         // list any *.sock inside, capped by the
                         // overall scan cap below.
                         if let Ok(inner) = std::fs::read_dir(&path) {
@@ -5200,7 +5205,7 @@ use std::io::{BufReader, Write};
         /// Upstream socket rule (herdr-core paths.rs +
         /// platform/unix.rs endpoints): HC_SOCKET, else
         /// config.toml socket, else XDG_RUNTIME_DIR, else
-        /// /run/user/<uid> when it exists, else state dir
+        /// /run/user/`<uid>` when it exists, else state dir
         /// (XDG_STATE_HOME wins). rtui fallbacks follow,
         /// labelled.
         #[test]
@@ -5219,7 +5224,7 @@ use std::io::{BufReader, Write};
                 PathBuf::from("/run/user/1000/herdr-core/default.sock")
             );
             assert!(traced[0].1.starts_with("upstream:"), "{:?}", traced[0]);
-            // No runtime dir, /run/user/<uid> absent:
+            // No runtime dir, /run/user/`<uid>` absent:
             // XDG_STATE_HOME state socket is upstream-chosen.
             let get = env(&[
                 ("HOME", "/home/u"),
