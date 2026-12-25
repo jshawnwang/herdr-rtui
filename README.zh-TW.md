@@ -183,7 +183,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
 | 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
 | Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
-| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker（#617/#620/#626/#673/#686） |
+| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests（#617/#620/#626/#673/#686） |
 | Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 39 個內建 mods（38 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
 
 ## Headless protocol（refs #617/#620/#626）
@@ -252,7 +252,15 @@ headless 沒有全域 selection，workdir 跟第一個 pane 並標明
 來源），並在背景 tick（panel 運行時 250 ms、沒有 panel 時
 零 idle 成本），只在 tree/badge 真的改變時 push
 `panel.changed`——時鐘與 data board 不用點擊也保持 live
-（refs #686 slice 0）。Image 以有上限的 data URI 傳送
+（refs #686 slice 0）。Async host requests
+（`herdr.hc`/`exec`/`llmComplete`/`worktree`/`bundle`）
+在 panel 裡跑與 TUI dock 相同的 bounded dispatcher +
+executors——typed hc allowlist、argv-only exec（不用
+shell）、llm key 只用 `api_key_env` 名稱（永不進 mod
+JS/wire）、worktree allowlist、相同 timeout/cap、每 mod
+in-flight 上限 4——結果在 backend deliver 後以
+`panel.changed` push 新 tree；沒有 live hc 時指名拒絕
+（refs #686 async slice）。Image 以有上限的 data URI 傳送
 （svg 已消毒、raster 以 magic bytes 判型；過大/未知格式與
 canvas/pty 誠實標 `unsupported`）。未知
 mod/command/button/input 回 error。VS Code extension 以 Mods view + panel webview 呈現；
