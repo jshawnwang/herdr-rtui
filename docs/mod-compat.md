@@ -655,7 +655,7 @@ UNVERIFIED: VS Code desktop GUI rendering, canvas gameboy live frame under load,
 | example-async | Compatible | Partial | Partial | button, group, text |  |  |
 | example-badge | Compatible | Partial | Partial | button, text |  |  |
 | example-button | Compatible | Compatible | Compatible | button, group, text |  |  |
-| example-canvas | Full | Partial | Partial | button, group, text, unsupported | canvas |  |
+| example-canvas | Full | Compatible | Compatible | button, canvas, group, text |  |  |
 | example-compat | Compatible | Partial | Partial | button, group, text |  |  |
 | example-counter | Compatible | Compatible | Compatible | button, group, text |  |  |
 | example-flowchart | Compatible | Partial | Partial | button, group, text |  |  |
@@ -664,26 +664,26 @@ UNVERIFIED: VS Code desktop GUI rendering, canvas gameboy live frame under load,
 | example-input | Compatible | Compatible | Compatible | button, group, input, text |  |  |
 | example-json | Full | Compatible | Compatible | text |  |  |
 | example-layout | Compatible | Compatible | Compatible | button, group, text |  |  |
-| example-monitor | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
-| example-paint | Full | Partial | Partial | button, group, text, unsupported | canvas |  |
+| example-monitor | Compatible | Partial | Partial | button, group, pty, text |  |  |
+| example-paint | Full | Compatible | Compatible | button, canvas, group, text |  |  |
 | example-panel | Compatible | Partial | Partial | button, group, image, input, text |  |  |
 | example-progress | Compatible | Compatible | Compatible | button, group, text |  |  |
 | example-stdlib | Partial | Partial | Partial | text |  |  |
 | example-theme | Compatible | Partial | Partial | group, text |  |  |
 | example-toggle | Compatible | Compatible | Compatible | button, group, text |  |  |
 | files-diff | Compatible | Partial | Partial | button, group, text |  |  |
-| gameboy | Compatible | Partial | Partial | button, group, text, unsupported | canvas |  |
+| gameboy | Compatible | Compatible | Compatible | button, canvas, group, text |  |  |
 | herdr | Compatible | Partial | Partial | button, group, text |  |  |
 | herdr-cm | Partial | Partial | Partial | button, group, text |  |  |
-| layout-1998 | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| layout-1998 | Compatible | Partial | Partial | button, group, pty, text |  |  |
 | layout-board | Compatible | Partial | Partial | button, group, text |  |  |
-| layout-code | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
-| layout-herdr | Partial | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| layout-code | Compatible | Partial | Partial | button, group, pty, text |  |  |
+| layout-herdr | Partial | Partial | Partial | button, group, pty, text |  |  |
 | layout-pasture | Compatible | Partial | Partial | button, group, text |  |  |
 | layout-report-issue | Compatible | Partial | Partial | button, group, text |  |  |
-| layout-terminals | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| layout-terminals | Compatible | Partial | Partial | button, group, pty, text |  |  |
 | legacy-hotkeys | Compatible | Partial | Partial | group, text |  |  |
-| paint-clock | Full | Partial | Partial | button, group, text, unsupported | canvas |  |
+| paint-clock | Full | Compatible | Compatible | button, canvas, group, text |  |  |
 | report-issue | Compatible | Partial | Partial | button, group, text |  |  |
 
 UNVERIFIED: live hc, actual GUI/WebView rendering, gesture/action/input paths, upstream shipped corpus (not in tree).
