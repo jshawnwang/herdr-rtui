@@ -8,6 +8,8 @@ on:
     branches: [main]
     paths:
       - "docs/**"
+      - "changelog.d/**"
+      - "scripts/changelog.py"
       - "assets/**"
       - "crates/**"
       - "scripts/build-principles.py"

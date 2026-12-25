@@ -601,6 +601,91 @@ rtui-only (just-us) host APIs: 30 loader bindings with no upstream equivalent, e
 
 Manifest parser: rtui `mod.json` ignores unknown fields (`config.rs` apply_manifest, tested with universal metadata); the upstream app `mod.json` parser is not in this tree, UNVERIFIED; the vendored `gpui-shell.json` parser rejects unknown fields (a different manifest). Conclusion: sidecar-safe — universal metadata must not be required inside `mod.json` until upstream behaviour is verified.
 
+## Declarative vocabulary v1 (refs #692 slice 2)
+
+`compat/vocabulary.json` is the declarative UI vocabulary contract: UiNode kinds a mod can produce, the panel wire rows headless flattens them to, caps, id rules, verbs/events and fallback rules. A new unregistered kind (or caps drifting from `headless.rs`) fails the CI gate. Classes: full = all carried fields honoured, approximated = usable with the listed dropped fields/fallback, unsupported = honest unsupported row capping a universal verdict at Partial, untested = not yet verified.
+
+Caps: 200 rows, text 500 chars, input 4096 chars, group depth 4, image 262144 bytes, id ≤128 chars (ASCII alnum + `_-. :`).
+
+| node | wire | rtui | webview | universal | fallback |
+|---|---|---|---|---|---|
+| `button` | `button|text` | full | approximated | approximated | missing/invalid on_click id -> dim text row, action lost |
+| `canvas` | `unsupported` | full | unsupported | unsupported | unsupported row + Partial verdict cap; open in TUI dock |
+| `div` | `group|flatten` | full | approximated | approximated | root/deep div flattens; title kept as bold text |
+| `flowchart` | `flowchart` | full | approximated | approximated | declarative flowchart row; frontend that cannot paint shows text summary (approximated, not Partial cap) |
+| `h_flex` | `group|flatten` | full | approximated | approximated | root/deep h_flex flattens and row layout is lost |
+| `image` | `image|unsupported` | full | approximated | approximated | missing/refused/over-cap/unknown-format asset -> unsupported row naming why |
+| `input` | `input|unsupported` | full | approximated | approximated | missing/invalid input_id -> unsupported row |
+| `list` | `text` | full | approximated | approximated | one text row per item; approximated, no list semantics on wire |
+| `paragraph` | `text` | full | approximated | approximated | node without text emits no row |
+| `pty_pane` | `unsupported` | full | unsupported | unsupported | unsupported row + Partial verdict cap; open in TUI dock |
+| `svg` | `image|unsupported` | full | approximated | approximated | missing/refused/over-cap/non-utf8 asset -> unsupported row naming why |
+| `table` | `text` | full | approximated | approximated | one joined text row per table row; approximated, no table semantics on wire |
+| `text` | `text` | full | approximated | approximated | node without text emits no row |
+| `textarea` | `input|unsupported` | full | approximated | approximated | missing/invalid input_id -> unsupported row |
+| `v_flex` | `group|flatten` | full | approximated | approximated | plain/root/deep v_flex flattens; titled nested v_flex groups as column |
+
+| wire row | fields |
+|---|---|
+| `button` | kind, id, label, active, disabled |
+| `flowchart` | kind, text, nodes, edges |
+| `group` | kind, label, layout (row\|column), rows |
+| `image` | kind, alt, src (data URI only) |
+| `input` | kind, id, value, placeholder, multiline, rows |
+| `text` | kind, text, bold?, dim? |
+| `unsupported` | kind, node, text, note |
+
+Verbs: `mod` open / panel / panel-action (`button` id) / panel-input (`input` id + `value`); events: `panel.changed`, `snapshot.invalidated`, `notify`. Unknown kinds/ids are explicit errors or unsupported rows, never silent no-ops. The `panel.html` escape hatch (not implemented) requires a declarative fallback in this vocabulary or an honest Partial/webview-only label; it never upgrades a verdict by itself.
+
+UNVERIFIED: VS Code desktop GUI rendering, canvas/pty_pane on the wire (unsupported by design in v1), upstream herdr-app rendering of this vocabulary, panel.html (design only).
+
+## Trace harness + universal verdict (refs #692 slice 3)
+
+`scripts/mod-compat.py trace --bin <herdr-rtui>` panel-opens each shipped corpus mod in one isolated headless instance (no live hc, live:false), recording wire rows, unsupported nodes, ignored_effects and errors; a static scan records herdr.* APIs and builder node kinds. The verdict is computed from trace + registry + vocabulary by stated rules (Full > Compatible > Partial > Unsupported; approximated/untested caps Compatible; unknown/unsupported API, rtui-only API off-rtui, unsupported node caps Partial; panel error is Unsupported on webview/universal, Partial on rtui). Scope is panel-open render only: button/input gesture paths are not exercised and gesture-bound effects are recorded, never fired. `compat/trace-baseline.json` is the committed baseline; corpus source, verdict or dynamic trace drift fails the gate.
+
+| mod | rtui | webview | universal | wire rows | unsupported | error |
+|---|---|---|---|---|---|---|
+| braille-clock | Full | Compatible | Compatible | group, text |  |  |
+| causal-graph | Compatible | Partial | Partial | button, group, text |  |  |
+| changelog | Compatible | Partial | Partial | button, group, text |  |  |
+| example | Compatible | Partial | Partial | button, group, text |  |  |
+| example-agents | Compatible | Partial | Partial | button, group, text |  |  |
+| example-async | Compatible | Partial | Partial | button, group, text |  |  |
+| example-badge | Compatible | Partial | Partial | button, text |  |  |
+| example-button | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-canvas | Full | Partial | Partial | button, group, text, unsupported | canvas |  |
+| example-compat | Compatible | Partial | Partial | button, group, text |  |  |
+| example-counter | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-flowchart | Compatible | Partial | Partial | button, group, text |  |  |
+| example-help | Full | Partial | Partial | group, text |  |  |
+| example-imports | Compatible | Partial | Partial | button, text |  |  |
+| example-input | Compatible | Compatible | Compatible | button, group, input, text |  |  |
+| example-json | Full | Compatible | Compatible | text |  |  |
+| example-layout | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-monitor | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| example-paint | Full | Partial | Partial | button, group, text, unsupported | canvas |  |
+| example-panel | Compatible | Partial | Partial | button, group, image, input, text |  |  |
+| example-progress | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-stdlib | Partial | Partial | Partial | text |  |  |
+| example-theme | Compatible | Partial | Partial | group, text |  |  |
+| example-toggle | Compatible | Compatible | Compatible | button, group, text |  |  |
+| files-diff | Compatible | Partial | Partial | button, group, text |  |  |
+| gameboy | Compatible | Partial | Partial | button, group, text, unsupported | canvas |  |
+| herdr | Compatible | Partial | Partial | button, group, text |  |  |
+| herdr-cm | Partial | Partial | Partial | button, group, text |  |  |
+| layout-1998 | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| layout-board | Compatible | Partial | Partial | button, group, text |  |  |
+| layout-code | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| layout-herdr | Partial | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| layout-pasture | Compatible | Partial | Partial | button, group, text |  |  |
+| layout-report-issue | Compatible | Partial | Partial | button, group, text |  |  |
+| layout-terminals | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| legacy-hotkeys | Compatible | Partial | Partial | group, text |  |  |
+| paint-clock | Full | Partial | Partial | button, group, text, unsupported | canvas |  |
+| report-issue | Compatible | Partial | Partial | button, group, text |  |  |
+
+UNVERIFIED: live hc, actual GUI/WebView rendering, gesture/action/input paths, upstream shipped corpus (not in tree).
+
 ## herdr.run commands (refs #424)
 
 Upstream semantics: known-command arg validation throws synchronously; dispatch is async and failures surface as status/toast, never fake success. `commands()` lists the supported subset. `refresh` is a herdr-rtui extension.

@@ -26,7 +26,8 @@
 #   8. principles   module docstring headers name a known
 #                   Principle/Class (refs #672) and the
 #                   rustdoc book builds warning-free
-#   9. mod-compat   registry/baseline gate: every upstream
+#   9. mod-compat   registry/baseline/vocabulary/trace gate:
+#                   every upstream
 #                   export/method + rtui-only binding
 #                   classified, baseline pin fresh,
 #                   convert-mod names in registry (#692)
@@ -125,6 +126,12 @@ gate "rustdoc (cargo doc --document-private-items, -D warnings)" $?
 # --- 9. mod compat registry + baseline (refs #692) -----------
 python3 scripts/mod-compat.py check
 gate "mod-compat (scripts/mod-compat.py check)" $?
+python3 scripts/mod-compat.py trace --check --bin "$BIN"
+gate "mod-trace (corpus trace vs compat/trace-baseline.json)" $?
+
+# --- 10. changelog fragments + generated docs What's new --
+python3 scripts/changelog.py check
+gate "changelog (scripts/changelog.py check)" $?
 
 # --- 3. no-quickjs (separate target dir: must not overwrite
 #        the QuickJS binary the gates above just verified) ---

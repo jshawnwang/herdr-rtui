@@ -38,6 +38,13 @@
   Fuller tests are manual too:
   `gh workflow run test.yml -f full=true` (cross-platform +
   Android check), or the Actions UI equivalent.
+- Changelog: PRs add `changelog.d/<issue>.md` fragments (EN + 繁中),
+  never hand-edit `CHANGELOG.md` Unreleased or the generated docs
+  What's new section. At release, assemble (dry-run first):
+  `python3 scripts/changelog.py assemble --version V --date YYYY-MM-DD --write`
+  — merges Unreleased + fragments into the dated section, deletes
+  fragments, regenerates What's new. Gate: `scripts/changelog.py check`
+  (CI + verify-real); format in `changelog.d/README.md`.
 - Full, only when a human says ready: manual `test` run
   `full=true` (all platforms), manual `release` run
   `full=true` + tag (the next patch the dev builds were

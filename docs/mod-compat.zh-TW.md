@@ -601,6 +601,91 @@ rtui-only（just-us）host API：30 個 loader binding 無 upstream 對應，逐
 
 Manifest parser：rtui `mod.json` 忽略未知欄位（`config.rs` apply_manifest，含 universal metadata 的測試）；upstream app `mod.json` parser 不在此 tree，UNVERIFIED；vendored `gpui-shell.json` parser 拒絕未知欄位（不同 manifest）。結論：sidecar-safe — universal metadata 在 upstream 行為驗證前不得要求放進 `mod.json`。
 
+## Declarative vocabulary v1（refs #692 slice 2）
+
+`compat/vocabulary.json` 是宣告式 UI 詞彙合約：mod 可產生的 UiNode kind、headless 攤平成的 panel wire row、caps、id 規則、verb/event 與 fallback 規則。新增 kind 未登記（或 caps 與 `headless.rs` 不符）CI gate 失敗。分類：full = 攜帶欄位全 honoured、approximated = 可用但有列明的 dropped 欄位/fallback、unsupported = 誠實 unsupported row 且 universal verdict 上限 Partial、untested = 未驗證。
+
+Caps：rows 200、text 500 chars、input 4096 chars、group depth 4、image 262144 bytes、id ≤128 chars（ASCII alnum + `_-. :`）。
+
+| node | wire | rtui | webview | universal | fallback |
+|---|---|---|---|---|---|
+| `button` | `button|text` | full | approximated | approximated | missing/invalid on_click id -> dim text row, action lost |
+| `canvas` | `unsupported` | full | unsupported | unsupported | unsupported row + Partial verdict cap; open in TUI dock |
+| `div` | `group|flatten` | full | approximated | approximated | root/deep div flattens; title kept as bold text |
+| `flowchart` | `flowchart` | full | approximated | approximated | declarative flowchart row; frontend that cannot paint shows text summary (approximated, not Partial cap) |
+| `h_flex` | `group|flatten` | full | approximated | approximated | root/deep h_flex flattens and row layout is lost |
+| `image` | `image|unsupported` | full | approximated | approximated | missing/refused/over-cap/unknown-format asset -> unsupported row naming why |
+| `input` | `input|unsupported` | full | approximated | approximated | missing/invalid input_id -> unsupported row |
+| `list` | `text` | full | approximated | approximated | one text row per item; approximated, no list semantics on wire |
+| `paragraph` | `text` | full | approximated | approximated | node without text emits no row |
+| `pty_pane` | `unsupported` | full | unsupported | unsupported | unsupported row + Partial verdict cap; open in TUI dock |
+| `svg` | `image|unsupported` | full | approximated | approximated | missing/refused/over-cap/non-utf8 asset -> unsupported row naming why |
+| `table` | `text` | full | approximated | approximated | one joined text row per table row; approximated, no table semantics on wire |
+| `text` | `text` | full | approximated | approximated | node without text emits no row |
+| `textarea` | `input|unsupported` | full | approximated | approximated | missing/invalid input_id -> unsupported row |
+| `v_flex` | `group|flatten` | full | approximated | approximated | plain/root/deep v_flex flattens; titled nested v_flex groups as column |
+
+| wire row | fields |
+|---|---|
+| `button` | kind, id, label, active, disabled |
+| `flowchart` | kind, text, nodes, edges |
+| `group` | kind, label, layout (row\|column), rows |
+| `image` | kind, alt, src (data URI only) |
+| `input` | kind, id, value, placeholder, multiline, rows |
+| `text` | kind, text, bold?, dim? |
+| `unsupported` | kind, node, text, note |
+
+Verb：`mod` open / panel / panel-action（`button` id）/ panel-input（`input` id + `value`）；event：`panel.changed`、`snapshot.invalidated`、`notify`。未知 kind/id 一律 explicit error 或 unsupported row，絕不 silent no-op。`panel.html` escape hatch（未實作）必須有本詞彙的 declarative fallback，否則誠實標 Partial/webview-only；它本身不升級 verdict。
+
+UNVERIFIED：VS Code desktop GUI 渲染、canvas/pty_pane 上 wire（v1 設計即 unsupported）、upstream herdr-app 渲染本詞彙、panel.html（僅設計）。
+
+## Trace harness 與 universal verdict（refs #692 slice 3）
+
+`scripts/mod-compat.py trace --bin <herdr-rtui>` 以 isolated headless instance（無 live hc、live:false）逐一 panel-open shipped corpus，記錄 wire rows、unsupported nodes、ignored_effects 與 error；static scan 記錄 herdr.* API 與 builder node kinds。Verdict 由 trace + registry + vocabulary 以明示規則計算（Full > Compatible > Partial > Unsupported；approximated/untested 上限 Compatible；unknown/unsupported API、rtui-only API 在非 rtui surface、unsupported node 上限 Partial；panel error 在 webview/universal 為 Unsupported、rtui 為 Partial）。範圍僅 panel-open render：button/input gesture 路徑未 exercised，gesture-bound effects 只記錄不觸發。`compat/trace-baseline.json` 為 committed baseline；corpus source、verdict 或 dynamic trace 漂移 gate 失敗。
+
+| mod | rtui | webview | universal | wire rows | unsupported | error |
+|---|---|---|---|---|---|---|
+| braille-clock | Full | Compatible | Compatible | group, text |  |  |
+| causal-graph | Compatible | Partial | Partial | button, group, text |  |  |
+| changelog | Compatible | Partial | Partial | button, group, text |  |  |
+| example | Compatible | Partial | Partial | button, group, text |  |  |
+| example-agents | Compatible | Partial | Partial | button, group, text |  |  |
+| example-async | Compatible | Partial | Partial | button, group, text |  |  |
+| example-badge | Compatible | Partial | Partial | button, text |  |  |
+| example-button | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-canvas | Full | Partial | Partial | button, group, text, unsupported | canvas |  |
+| example-compat | Compatible | Partial | Partial | button, group, text |  |  |
+| example-counter | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-flowchart | Compatible | Partial | Partial | button, group, text |  |  |
+| example-help | Full | Partial | Partial | group, text |  |  |
+| example-imports | Compatible | Partial | Partial | button, text |  |  |
+| example-input | Compatible | Compatible | Compatible | button, group, input, text |  |  |
+| example-json | Full | Compatible | Compatible | text |  |  |
+| example-layout | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-monitor | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| example-paint | Full | Partial | Partial | button, group, text, unsupported | canvas |  |
+| example-panel | Compatible | Partial | Partial | button, group, image, input, text |  |  |
+| example-progress | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-stdlib | Partial | Partial | Partial | text |  |  |
+| example-theme | Compatible | Partial | Partial | group, text |  |  |
+| example-toggle | Compatible | Compatible | Compatible | button, group, text |  |  |
+| files-diff | Compatible | Partial | Partial | button, group, text |  |  |
+| gameboy | Compatible | Partial | Partial | button, group, text, unsupported | canvas |  |
+| herdr | Compatible | Partial | Partial | button, group, text |  |  |
+| herdr-cm | Partial | Partial | Partial | button, group, text |  |  |
+| layout-1998 | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| layout-board | Compatible | Partial | Partial | button, group, text |  |  |
+| layout-code | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| layout-herdr | Partial | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| layout-pasture | Compatible | Partial | Partial | button, group, text |  |  |
+| layout-report-issue | Compatible | Partial | Partial | button, group, text |  |  |
+| layout-terminals | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| legacy-hotkeys | Compatible | Partial | Partial | group, text |  |  |
+| paint-clock | Full | Partial | Partial | button, group, text, unsupported | canvas |  |
+| report-issue | Compatible | Partial | Partial | button, group, text |  |  |
+
+UNVERIFIED：live hc、GUI/WebView 實際渲染、gesture/action/input 路徑、upstream shipped corpus（不在 tree）。
+
 ## herdr.run 指令（refs #424）
 
 Upstream 語意：已知指令的參數驗證同步 throw；dispatch 非同步，失敗以 status/toast 呈現，絕不假裝成功。`commands()` 列出支援子集。`refresh` 是 herdr-rtui 擴充。

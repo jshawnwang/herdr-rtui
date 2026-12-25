@@ -230,7 +230,7 @@ fn is_bordered(node: &UiNode, pane: &PaneStyle) -> bool {
     match node.kind.as_str() {
         "pty_pane" => true,
         "div" => node.title.is_some() || node.padding > 0,
-        "list" | "table" | "canvas" => node.title.is_some(),
+        "list" | "table" | "canvas" | "flowchart" => node.title.is_some(),
         _ => false,
     }
 }
@@ -663,7 +663,7 @@ fn path_dots(shape: &CanvasShape, dot_w: f64, dot_h: f64) -> Vec<(f64, f64)> {
 /// two cells, combining/zero-width marks and controls none.
 /// Same ranges as the host pane input line (#108), so a mod
 /// field scrolls/cursors exactly like the pane draft.
-fn char_width(c: char) -> usize {
+pub(crate) fn char_width(c: char) -> usize {
     let cp = c as u32;
     if cp < 0x20 || (0x7f..0xa0).contains(&cp) {
         return 0;
@@ -1916,6 +1916,26 @@ fn render_node(
         }
         "input" => render_input(frame, area, node, hitboxes, pane),
         "textarea" => render_textarea(frame, area, node, hitboxes, pane),
+        "flowchart" => {
+            // Declarative nodes/edges painted as cells
+            // (refs #690): no graphics protocol, click
+            // rects per node, viewport follows selection.
+            // Optional title = bordered pane, like canvas.
+            let inner = match &node.title {
+                Some(t) => {
+                    let rect = if is_bordered(node, pane) { expand_flush(area, flush, limit) } else { area };
+                    let block = pane.block_edges(t, node.focused, node_borders(rect, limit, outer_missing));
+                    let inner = pane.inner_area(&block, rect);
+                    frame.render_widget(block, rect);
+                    if is_bordered(node, pane) {
+                        apply_rounded(frame, rect, node_borders(rect, limit, outer_missing), node, pane);
+                    }
+                    inner
+                }
+                None => area,
+            };
+            crate::flowchart::render_flowchart(frame, inner, node, hitboxes, pane);
+        }
         "canvas" => {
             // Shape list (see CanvasShape): captured
             // PathBuilder paths (#172) and the canvas() builder
@@ -1998,6 +2018,7 @@ fn desired_height(node: &UiNode, width: u16, depth: usize, cell_px: (u16, u16)) 
             .saturating_add(if node.title.is_some() { 2 } else { 0 })
             .max(1),
         "pty_pane" => 6,
+        "flowchart" => crate::flowchart::desired_height(node, width),
         "canvas" => {
             let rows = if node.height > 0 { node.height } else { DEFAULT_CANVAS_HEIGHT };
             rows.saturating_add(if node.title.is_some() { 2 } else { 0 })

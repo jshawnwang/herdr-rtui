@@ -7,7 +7,7 @@ lives here. Product goal: `docs/project-goal.md`. User docs:
 ## STOP — before any change
 
 Agents keep missing these rules, so they are first, short, and numbered.
-Do not start editing until 1–3 are true. Do not claim done until 4–8 are.
+Do not start editing until 1–3 are true. Do not claim done until 4–9 are.
 
 1. **Issue first.** Every change has a GitHub issue before code. No
    issue, no PR. No direct push to `main`, ever.
@@ -35,6 +35,38 @@ Do not start editing until 1–3 are true. Do not claim done until 4–8 are.
    merge, the downloaded dev build is re-checked pinned to its
    version stamp. I never passes its own work. Protocol:
    `docs/Agents/MUSE.md`, "Review in R: handoff + dev re-check".
+
+9. **Changelog fragment, not CHANGELOG.** Every PR adds
+   `changelog.d/<issue>.md`; never hand-edit the `CHANGELOG.md`
+   Unreleased section or the generated What's new section in
+   `docs/index*.html` — parallel PRs editing those conflict
+   guaranteed. Fragment format (EN + 繁中 parity enforced):
+
+   ```md
+   ### Added
+   - English entry, with limits (refs #123). UNVERIFIED: ...
+   <!-- zh-TW -->
+   ### Added
+   - 繁中條目，含限制（refs #123）。UNVERIFIED: ...
+   ```
+
+   Categories: Added / Changed / Deprecated / Removed / Fixed /
+   Security; same categories, order and bullet counts both sides;
+   a bullet must reference `#<issue>` matching the filename.
+   No user-facing change: `changelog.d/<issue>.skip.md` with a
+   reason line (vendored upstream-sync `vendor/**` + `Cargo.lock`
+   PRs are exempt). Then regenerate + gate before push:
+
+   ```sh
+   python3 scripts/changelog.py docs-index --write
+   python3 scripts/changelog.py check --base origin/main
+   ```
+
+   CI runs the same gate on the PR diff and rejects direct
+   `CHANGELOG.md` edits. Only the release PR assembles fragments
+   into `CHANGELOG.md`:
+   `python3 scripts/changelog.py assemble --version V --date YYYY-MM-DD --write`
+   (dry-run without `--write` first). Detail: `changelog.d/README.md`.
 
 Merge rule: **squash merge, CI green, PR references the issue**
 (`refs #N` in title or body). One PR = one commit on `main`.
@@ -237,7 +269,9 @@ cargo run -p herdr-rtui -- --skill   # agent skill text (skills/herdr-rtui/SKILL
   snapshot + Pages). A tag push alone is not human-ready.
 - **npm publish is manual + human-ready only**, after full release
   assets are verified. A GitHub Release never auto-publishes npm.
-- Update `CHANGELOG.md`; verify every asset + `SHA256SUMS.txt` on the
+- Assemble the changelog fragments into `CHANGELOG.md`
+  (`python3 scripts/changelog.py assemble --version V --date D --write`,
+  dry-run first); verify every asset + `SHA256SUMS.txt` on the
   release page (checksums must verify the files users actually
   download). Version lines (`Cargo.toml` / npm / status) hold the last
   *released* version and sync after shipping, so dev stamps roll to

@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""PTY evidence for the cell flowchart (refs #690).
+
+Usage:
+  python3 scripts/test-flowchart-cells-pty.py <rtui-bin> [hc-bin]
+
+Sample interaction run is --demo (exact click coordinates);
+with an hc binary, extra real-hc runs (live core, throwaway
+session) cover sample cells, flow-JSON and the 40-node
+graph, whose files load from the selected terminal's
+workdir. Without hc those runs are skipped and labelled.
+Plain PTY = no kitty answer, so cells must draw with no
+graphics protocol and pixels mode must fall back honestly.
+
+Checks: graph panel defaults to cells (boxes/edges/labels,
+no kitty placeholders), click a node selects its step,
+j/k sync + selection stays visible, hover recolours with
+no image upload, cells|pixels toggle both ways, resize
+60/80/100 keeps the selection visible, idle CPU + output
+bytes measured in cells vs pixels, flow-JSON decision +
+monitor in cells, 40-node graph renders as cells (no
+64 KiB inline-SVG fallback) and scrolls by selection.
+Writes an asciinema cast of the sample run to
+/tmp/rtui-flow690-cells.cast. Exit 0 = all pass.
+"""
+import fcntl, json, os, pathlib, pty, re, select, shutil
+import signal, struct, subprocess, sys, termios, time
+
+BIN = str(pathlib.Path(sys.argv[1]).resolve())
+HC = str(pathlib.Path(sys.argv[2]).resolve()) if len(sys.argv) > 2 else None
+REPO = pathlib.Path(__file__).resolve().parent.parent
+BASE = pathlib.Path("/tmp/rtui-flow690")
+shutil.rmtree(BASE, ignore_errors=True)
+FAIL = []
+
+
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name + (f" {detail}" if detail else ""))
+    if not ok:
+        FAIL.append(name)
+
+
+def move(x, y):
+    return f"\x1b[<35;{x};{y}M".encode()
+
+
+def down(x, y):
+    return f"\x1b[<0;{x};{y}M".encode()
+
+
+def up(x, y):
+    return f"\x1b[<0;{x};{y}m".encode()
+
+
+class Run:
+    def __init__(self, name, work_files, real_hc=False):
+        self.dir = BASE / name
+        home, work = self.dir / "home", self.dir / "work"
+        for d in (home / ".config/herdr-rtui", work, self.dir / "rt",
+                  self.dir / "state", self.dir / "cfg", self.dir / "cache"):
+            d.mkdir(parents=True)
+        (home / ".config/herdr-rtui/settings.json").write_text(
+            '{"motion": false}\n')
+        for fname, content in work_files.items():
+            (work / fname).write_text(content)
+        env = {**os.environ, "HOME": str(home),
+               "XDG_RUNTIME_DIR": str(self.dir / "rt"),
+               "XDG_STATE_HOME": str(self.dir / "state"),
+               "XDG_CONFIG_HOME": str(self.dir / "cfg"),
+               "XDG_CACHE_HOME": str(self.dir / "cache"),
+               "HC_SESSION": f"flow690{name}",
+               "HERDR_RTUI_HOME": str(home / ".config/herdr-rtui"),
+               "TERM": "xterm-256color", "SHELL": "/bin/sh"}
+        self.env = env
+        args = [BIN]
+        if real_hc:
+            args += ["--hc-path", HC]
+        else:
+            args += ["--demo"]
+        args += ["--mod", str(REPO / "mods/causal-graph/mod.js")]
+        self.master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ,
+                    struct.pack("HHHH", 30, 100, 0, 0))
+        self.proc = subprocess.Popen(
+            args, stdin=slave, stdout=slave, stderr=slave,
+            env=env, cwd=str(work), start_new_session=True)
+        os.close(slave)
+        os.set_blocking(self.master, False)
+        self.events = []
+        self.start = time.time()
+        self.all = b""
+
+    def drain(self, seconds):
+        out = b""
+        end = time.time() + seconds
+        while time.time() < end:
+            r, _, _ = select.select([self.master], [], [], 0.05)
+            if self.master in r:
+                try:
+                    chunk = os.read(self.master, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                out += chunk
+                self.events.append(
+                    [round(time.time() - self.start, 3), "o",
+                     chunk.decode("utf-8", "replace")])
+        self.all += out
+        return out
+
+    def send(self, data):
+        self.events.append([round(time.time() - self.start, 3), "i",
+                            data.decode("utf-8", "replace")])
+        os.write(self.master, data)
+
+    def wait_for(self, needle, timeout=15.0):
+        out = b""
+        end = time.time() + timeout
+        while time.time() < end:
+            out += self.drain(0.5)
+            if needle in text(out):
+                break
+        return out
+
+    def click(self, x, y, wait=1.2):
+        self.send(move(x, y))
+        self.drain(0.15)
+        self.send(down(x, y))
+        self.drain(0.15)
+        self.send(up(x, y))
+        return self.drain(wait)
+
+    def resize(self, cols, rows=30):
+        fcntl.ioctl(self.master, termios.TIOCSWINSZ,
+                    struct.pack("HHHH", rows, cols, 0, 0))
+        self.proc.send_signal(signal.SIGWINCH)
+        return self.drain(1.5)
+
+    def cpu(self):
+        with open(f"/proc/{self.proc.pid}/stat") as f:
+            p = f.read().rsplit(") ", 1)[1].split()
+        return (int(p[11]) + int(p[12])) / os.sysconf("SC_CLK_TCK")
+
+    def idle(self, seconds=5.0):
+        c0 = self.cpu()
+        out = self.drain(seconds)
+        return (self.cpu() - c0) / seconds * 100, len(out) / seconds
+
+    def quit(self):
+        self.send(b"\x02q")  # prefix+q
+        self.drain(2.0)
+        try:
+            self.proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+        if HC:
+            subprocess.run([HC, "server", "stop"], env=self.env,
+                           capture_output=True)
+        return self.proc.returncode
+
+
+def text(raw):
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", " ",
+                  raw.decode("utf-8", "replace"))
+
+
+KITTY = "\U00010eeee"
+
+# --- sample run (real hc when given, else demo) ---
+run = Run("sample", {})
+rest = text(run.wait_for("causal-graph", 20))
+check("mod loaded", "causal-graph" in rest)
+check("demo labelled", "demo" in rest)
+graph = text(run.click(22, 25, 2.5))  # [ graph ] button
+check("cells default: toggle + hint",
+      "[ cells ]" in graph and "[ pixels ]" in graph
+      and "wide layers pan" in graph, "")
+check("cells boxes + labels",
+      "╭" in graph and "Input feed" in graph
+      and "Config writer" in graph and "write" in graph)
+check("no kitty placeholders in cells", KITTY not in graph)
+redraw = text(run.resize(99))
+check("full redraw cells at 99", "Config value" in redraw
+      and "1/5" in redraw)
+run.resize(100)
+# Click Config writer box (second box, top layer).
+run.click(52, 12, 2.0)  # Config writer box label
+redraw = text(run.resize(99))
+check("click node selects step 5/5",
+      "causal_node:writer" in redraw and "5/5" in redraw)
+run.resize(100)
+# Hover over a box: recolour only, no upload, small output.
+run.send(move(30, 12))
+hover = run.drain(1.0)
+check("hover no kitty upload", KITTY not in text(hover),
+      f"{len(hover)}B")
+# j/k sync: k from writer (5) to worker (4), visible.
+run.send(b"k")
+run.drain(1.0)
+redraw = text(run.resize(99))
+check("k syncs to worker 4/5 visible",
+      "4/5" in redraw and "Worker" in redraw)
+run.resize(100)
+run.send(b"j")
+run.drain(1.0)
+redraw = text(run.resize(99))
+check("j syncs back to writer 5/5", "5/5" in redraw)
+run.resize(100)
+cells_cpu, cells_bps = run.idle()
+print(f"idle cells: cpu={cells_cpu:.2f}% out={cells_bps:.0f} B/s")
+check("idle cells near-silent", cells_bps < 200, f"{cells_bps:.0f} B/s")
+# Toggle to pixels: plain PTY falls back honestly.
+pix = text(run.click(31, 10, 2.0))  # [ pixels ]
+check("pixels toggle hint", "Rio/kitty pixels" in pix)
+redraw = text(run.resize(99))
+check("pixels fallback alt, no blank",
+      "no graphics here" in redraw or KITTY in redraw)
+run.resize(100)
+pix_cpu, pix_bps = run.idle()
+print(f"idle pixels: cpu={pix_cpu:.2f}% out={pix_bps:.0f} B/s")
+# Back to cells; resize sweep keeps selection visible.
+back = ""
+for _ in range(3):  # pixels hover render can interrupt
+    back += text(run.click(21, 10, 2.0))  # [ cells ]
+    # Diff output may fragment the hint; a resize redraw
+    # carries the full frame text.
+    back += text(run.resize(99))
+    back += text(run.resize(100))
+    if "wide layers pan" in back:
+        break
+check("cells toggle back", "wide layers pan" in back)
+for cols, rows in ((80, 30), (60, 24), (100, 30)):
+    out = text(run.resize(cols, rows))
+    out += text(run.resize(cols - 1, rows))
+    out += text(run.resize(cols, rows))
+    # At 60 cols boxes shrink to fit and the label
+    # ellipsizes ("Config writ…"); the selected box and
+    # 5/5 header stay visible, nothing overflows.
+    check(f"resize {cols} alive + selection visible",
+          run.proc.poll() is None and "Config writ" in out
+          and "5/5" in out)
+check("no JS error", "mod error" not in text(run.all))
+cast = pathlib.Path("/tmp/rtui-flow690-cells.cast")
+with open(cast, "w") as f:
+    f.write(json.dumps({"version": 2, "width": 100, "height": 30,
+                        "title": "causal-graph cell flowchart (refs #690)"})
+            + "\n")
+    for e in run.events:
+        f.write(json.dumps(e) + "\n")
+print(f"cast: {cast}")
+pathlib.Path("/tmp/rtui-flow690-phases.txt").write_text(
+    text(run.all))
+check("quit exits 0", run.quit() == 0)
+
+# --- real-hc sample run: live core, cells graph ---
+if HC:
+    run = Run("real", {}, real_hc=True)
+    rest = text(run.wait_for("causal-graph", 20))
+    check("real hc live, not demo", "demo data" not in rest)
+    graph = text(run.click(20, 26, 2.5))  # [ graph ] button
+    redraw = text(run.resize(99))
+    both = graph + redraw
+    check("real hc cells boxes + toggle",
+          "[ cells ]" in both and "Input feed" in both
+          and "Config writer" in both and KITTY not in both)
+    run.send(b"j")
+    run.drain(1.0)
+    redraw = text(run.resize(100))
+    check("real hc j syncs 2/5", "2/5" in redraw)
+    check("real hc no JS error", "mod error" not in text(run.all))
+    run.quit()
+else:
+    print("SKIP real-hc runs (no hc binary given)")
+
+# --- flow-JSON run : decision + monitor in cells ---
+example = (REPO / "mods/causal-graph/example-flow.json").read_text()
+run = Run("flow", {"causal-flow.json": example}, real_hc=bool(HC))
+run.wait_for("causal-graph", 20)
+graph = text(run.click(20, 26 if HC else 25, 2.5))
+redraw = text(run.resize(99))
+both = graph + redraw
+check("flow-json cells decision", "Checks pass?" in both
+      and "◆" in both and "╔" in both)
+check("flow-json cells monitor badge", "●" in both
+      or "Build package" in both)
+run.quit()
+
+# --- 40-node run: cells, no SVG cap fallback ---
+big = {
+    "schema": "causal-graph/v1",
+    "meta": {"title": "big synthetic"},
+    "nodes": [{"id": f"n{i}", "label": f"Step {i}",
+               "status": "ok", "summary": f"s{i}"}
+              for i in range(40)],
+    "edges": [{"from": f"n{i}", "to": f"n{i + 1}", "label": "then"}
+              for i in range(39)],
+    "steps": [{"n": i + 1, "ref": f"n{i}", "confidence": "verified",
+               "evidence_ids": [], "claim": f"step {i}"}
+              for i in range(40)],
+    "evidence": [], "unknowns": [],
+}
+run = Run("big", {"causal-graph.json": json.dumps(big)}, real_hc=bool(HC))
+run.wait_for("causal-graph", 20)
+graph = text(run.click(20, 26 if HC else 25, 2.5))
+check("40-node cells render", "Step 0" in graph and "╭" in graph)
+check("40-node no svg fallback text",
+      "no graphics here" not in graph and KITTY not in graph)
+redraw = ""
+for _ in range(30):
+    run.send(b"j")
+    run.drain(0.6)
+    redraw = text(run.resize(99))
+    m = re.search(r"(\d+)/40", redraw)
+    if m and int(m.group(1)) >= 16:
+        break
+    run.resize(100)
+check("40-node scroll follows selection 16/40",
+      "16/40" in redraw and "Step 15" in redraw)
+check("big no JS error", "mod error" not in text(run.all))
+run.quit()
+
+print("FAILURES:", FAIL if FAIL else "none")
+sys.exit(1 if FAIL else 0)

@@ -11,6 +11,9 @@ structure where the shape is shared — see
   to `main`.
 - Keep each PR **small and meaningful**: one purpose, clear title and
   body (why + evidence). Split big work into sequential small PRs.
+- Add a **changelog fragment** `changelog.d/<issue>.md` (EN + 繁中),
+  or `changelog.d/<issue>.skip.md` with a reason — never hand-edit
+  the `CHANGELOG.md` Unreleased section. See `changelog.d/README.md`.
 - **Squash merge** after CI is green: one PR = one commit on `main`.
 - Before closing an issue, comment **how and why** it was done, with
   evidence (tests, CI, snapshot, asciinema cast).
