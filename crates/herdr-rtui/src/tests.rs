@@ -4898,7 +4898,8 @@
                     params: r#"{"method":"terminal.list","params":{}}"#
                         .into(),
                 },
-                &snap,
+                snap.socket.clone(),
+                snap.live,
                 None,
                 PathBuf::new(),
                 PathBuf::new(),
