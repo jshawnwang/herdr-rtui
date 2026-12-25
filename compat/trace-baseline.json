@@ -1,0 +1,1407 @@
+{
+ "_comment": "Trace baseline (refs #692 slice 3). Regenerate: scripts/mod-compat.py trace --bin <herdr-rtui>. check fails on corpus/verdict drift; trace --check fails on dynamic drift.",
+ "corpus": "mods/*/mod.js|main.js shipped corpus",
+ "counts": {
+  "rtui": {
+   "Compatible": 29,
+   "Full": 6,
+   "Partial": 3
+  },
+  "universal": {
+   "Compatible": 8,
+   "Partial": 30
+  },
+  "webview": {
+   "Compatible": 8,
+   "Partial": 30
+  }
+ },
+ "mods": {
+  "braille-clock": {
+   "api_classes": {},
+   "apis": [],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "div",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "42919b5896ba6c8a6f82ad30494a9a650dfa70af3d445fc287dd6aa1e55906cd",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Full",
+    "universal": "Compatible",
+    "webview": "Compatible"
+   },
+   "wire_rows": [
+    "group",
+    "text"
+   ]
+  },
+  "causal-graph": {
+   "api_classes": {
+    "action": "rtui-only",
+    "files": "rtui-only",
+    "props": "approximated",
+    "readFile": "rtui-only",
+    "setBadge": "approximated",
+    "theme": "approximated"
+   },
+   "apis": [
+    "action",
+    "files",
+    "props",
+    "readFile",
+    "setBadge",
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "div",
+    "flowchart",
+    "h_flex",
+    "image",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "f54ede4cb6675a0730240a7ec80cd23ae704055b57fd3d919729d471c8923cdc",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "changelog": {
+   "api_classes": {
+    "action": "rtui-only",
+    "changelog": "rtui-only",
+    "theme": "approximated"
+   },
+   "apis": [
+    "action",
+    "changelog",
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "div",
+    "h_flex",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "969d6b5ff6b82b6b5027b20389ab209bc9828ba35beafc3419473a2b40cabe9e",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "example": {
+   "api_classes": {
+    "live": "rtui-only",
+    "source": "rtui-only",
+    "terminals": "approximated"
+   },
+   "apis": [
+    "live",
+    "source",
+    "terminals"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "h_flex",
+    "list",
+    "paragraph",
+    "pty_pane",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "68547152aa70149dd8127ef924ff713a5ef40be4c4ba7967558a823c802f073b",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "example-agents": {
+   "api_classes": {
+    "agents": "approximated",
+    "live": "rtui-only",
+    "source": "rtui-only",
+    "theme": "approximated"
+   },
+   "apis": [
+    "agents",
+    "live",
+    "source",
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "div",
+    "h_flex",
+    "paragraph",
+    "table",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "e67f69b77dc08012205ded0484a3066424f8ca050c6a45daab8143d5ef628fdb",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "example-async": {
+   "api_classes": {
+    "live": "rtui-only",
+    "source": "rtui-only",
+    "terminals": "approximated"
+   },
+   "apis": [
+    "live",
+    "source",
+    "terminals"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "h_flex",
+    "list",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "ffc86292a9361a4e653975ebeccd1b6ea535062ecf796cc7cb97b932b0662303",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "example-badge": {
+   "api_classes": {
+    "action": "rtui-only",
+    "setBadge": "approximated"
+   },
+   "apis": [
+    "action",
+    "setBadge"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "11f6fa24d45c2854bece202e589862b84c420a173a7c51c72c8e6bd01d61b640",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "text"
+   ]
+  },
+  "example-button": {
+   "api_classes": {
+    "theme": "approximated"
+   },
+   "apis": [
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "div",
+    "v_flex"
+   ],
+   "source_sha256": "bb0c3be2f9d9478d904fd06c621280dadfbe0cb952fb6de743f338f31563ad6b",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Compatible",
+    "webview": "Compatible"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "example-canvas": {
+   "api_classes": {},
+   "apis": [],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "canvas",
+    "h_flex",
+    "list",
+    "paragraph",
+    "v_flex"
+   ],
+   "source_sha256": "8c71f7bcb9054e498818bd979df21c8b0c5c3f6b5916ec39a56794bd3e886aa6",
+   "truncated": false,
+   "unsupported_nodes": [
+    "canvas"
+   ],
+   "verdict": {
+    "rtui": "Full",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text",
+    "unsupported"
+   ]
+  },
+  "example-compat": {
+   "api_classes": {
+    "agents": "approximated",
+    "platform": "rtui-only",
+    "spaces": "approximated",
+    "theme": "approximated"
+   },
+   "apis": [
+    "agents",
+    "platform",
+    "spaces",
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "div",
+    "h_flex",
+    "v_flex"
+   ],
+   "source_sha256": "37e43fb2e5d1bdc2f31284114355b4b1c2bac512e0f0321dfd23e2c530ba4667",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "example-counter": {
+   "api_classes": {
+    "theme": "approximated"
+   },
+   "apis": [
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "div",
+    "h_flex",
+    "v_flex"
+   ],
+   "source_sha256": "a8899ea9d2509a64b5afca1cfbc52541440054175ab1fde02a5d2ab84e9f1ec3",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Compatible",
+    "webview": "Compatible"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "example-flowchart": {
+   "api_classes": {
+    "action": "rtui-only",
+    "agents": "approximated",
+    "live": "rtui-only",
+    "source": "rtui-only",
+    "theme": "approximated"
+   },
+   "apis": [
+    "action",
+    "agents",
+    "live",
+    "source",
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "div",
+    "h_flex",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "59477250e94fd7a4edc9ea8990187d74cd6e4d07f0074a07d6d173f2ed791809",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "example-help": {
+   "api_classes": {
+    "helpSections": "rtui-only",
+    "prefix": "rtui-only"
+   },
+   "apis": [
+    "helpSections",
+    "prefix"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "div",
+    "h_flex",
+    "paragraph",
+    "table",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "3277353d314da4ea902f57411693667d9ef82524968cf408431f9d511875fd22",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Full",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "group",
+    "text"
+   ]
+  },
+  "example-imports": {
+   "api_classes": {
+    "live": "rtui-only",
+    "source": "rtui-only",
+    "terminals": "approximated"
+   },
+   "apis": [
+    "live",
+    "source",
+    "terminals"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "table",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "c9b5e2f61774bc49c86ba380a9a8e8c209072843b5f9659d055952b2d2316acb",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "text"
+   ]
+  },
+  "example-input": {
+   "api_classes": {
+    "theme": "approximated"
+   },
+   "apis": [
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "div",
+    "v_flex"
+   ],
+   "source_sha256": "ebd346793aee444567dcd56759b4a63496683f21cdeab82a021f62daf6e2af4d",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Compatible",
+    "webview": "Compatible"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "input",
+    "text"
+   ]
+  },
+  "example-json": {
+   "api_classes": {},
+   "apis": [],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "list",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "b502e3caab79341959db1d4efcf42cd4f6ca208d132d61680551499806e321d2",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Full",
+    "universal": "Compatible",
+    "webview": "Compatible"
+   },
+   "wire_rows": [
+    "text"
+   ]
+  },
+  "example-layout": {
+   "api_classes": {
+    "machines": "approximated",
+    "terminals": "approximated"
+   },
+   "apis": [
+    "machines",
+    "terminals"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "div",
+    "h_flex",
+    "list",
+    "paragraph",
+    "table",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "8e70c1c92cd921f6ea56da07feaa5d0b67e142e6b20c2edcd90568447a9f9aa0",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Compatible",
+    "webview": "Compatible"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "example-monitor": {
+   "api_classes": {
+    "focused": "approximated",
+    "live": "rtui-only",
+    "machines": "approximated",
+    "selected": "rtui-only",
+    "source": "rtui-only",
+    "terminals": "approximated"
+   },
+   "apis": [
+    "focused",
+    "live",
+    "machines",
+    "selected",
+    "source",
+    "terminals"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "h_flex",
+    "paragraph",
+    "pty_pane",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "acdf603e481305a618f1e3a76fb92108b34927d6916abbf200269202aefc03e7",
+   "truncated": false,
+   "unsupported_nodes": [
+    "pty_pane"
+   ],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text",
+    "unsupported"
+   ]
+  },
+  "example-paint": {
+   "api_classes": {},
+   "apis": [],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "canvas",
+    "div",
+    "v_flex"
+   ],
+   "source_sha256": "da39d89b0c51183a4e7a1011ca83f9bf784044efdb51311b3c70d07b8abc37c1",
+   "truncated": false,
+   "unsupported_nodes": [
+    "canvas"
+   ],
+   "verdict": {
+    "rtui": "Full",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text",
+    "unsupported"
+   ]
+  },
+  "example-panel": {
+   "api_classes": {
+    "action": "rtui-only",
+    "setBadge": "approximated"
+   },
+   "apis": [
+    "action",
+    "setBadge"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "h_flex",
+    "image",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "dfddcb8c3f827dd5670d1a7e78f62508c36e820c576c7fc23119befba61712bd",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "image",
+    "input",
+    "text"
+   ]
+  },
+  "example-progress": {
+   "api_classes": {
+    "theme": "approximated"
+   },
+   "apis": [
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "div",
+    "h_flex",
+    "v_flex"
+   ],
+   "source_sha256": "4b3cd0ff73a4c225ff3f7a5b791e3e52e01d89021ffda8ce140e7c1aa73835cc",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Compatible",
+    "webview": "Compatible"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "example-stdlib": {
+   "api_classes": {
+    "dev": "unknown"
+   },
+   "apis": [
+    "dev"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "533d8c074327e1f6d515fd95f8fd16cc12fd1c98c06010a14cb8ca00ba8d86d3",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Partial",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "text"
+   ]
+  },
+  "example-theme": {
+   "api_classes": {
+    "platform": "rtui-only",
+    "theme": "approximated"
+   },
+   "apis": [
+    "platform",
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "div",
+    "h_flex",
+    "v_flex"
+   ],
+   "source_sha256": "e713f7561484eb9f92f90722e7b8d5095ba9d2c5a196f572f3043f555ef14050",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "group",
+    "text"
+   ]
+  },
+  "example-toggle": {
+   "api_classes": {
+    "theme": "approximated"
+   },
+   "apis": [
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "div",
+    "v_flex"
+   ],
+   "source_sha256": "a6e9ce8a179ec56e8fbef1f223456292efcde40c0805d5bb7ae19a4c2b222352",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Compatible",
+    "webview": "Compatible"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "files-diff": {
+   "api_classes": {
+    "action": "rtui-only",
+    "files": "rtui-only",
+    "gitDiff": "rtui-only",
+    "gitStatus": "rtui-only",
+    "live": "rtui-only",
+    "readFile": "rtui-only",
+    "selected": "rtui-only",
+    "theme": "approximated",
+    "workdir": "rtui-only"
+   },
+   "apis": [
+    "action",
+    "files",
+    "gitDiff",
+    "gitStatus",
+    "live",
+    "readFile",
+    "selected",
+    "theme",
+    "workdir"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "div",
+    "h_flex",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "4fa6504d110ba6457c9315065ee1e4496b7fe4541e7a43a3cab121ad474c700c",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "gameboy": {
+   "api_classes": {
+    "theme": "approximated"
+   },
+   "apis": [
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "div",
+    "h_flex",
+    "input",
+    "v_flex"
+   ],
+   "source_sha256": "788087e332a4d875a40343a575fd4584833ee0eec447fecf75e07bf1e28f8c46",
+   "truncated": false,
+   "unsupported_nodes": [
+    "canvas"
+   ],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text",
+    "unsupported"
+   ]
+  },
+  "herdr": {
+   "api_classes": {
+    "agents": "approximated",
+    "live": "rtui-only",
+    "machines": "approximated",
+    "prefix": "rtui-only",
+    "source": "rtui-only",
+    "terminals": "approximated"
+   },
+   "apis": [
+    "agents",
+    "live",
+    "machines",
+    "prefix",
+    "source",
+    "terminals"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "h_flex",
+    "paragraph",
+    "table",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "f7a99d926e87e798d918e88b2ac3533a025cc65801e1c2b84bbe775272eb6066",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "herdr-cm": {
+   "api_classes": {
+    "agents": "approximated",
+    "collect": "unknown",
+    "hc": "same",
+    "inspect": "unknown",
+    "list": "unknown",
+    "live": "rtui-only",
+    "llmComplete": "rtui-only",
+    "notify": "approximated",
+    "platform": "rtui-only",
+    "source": "rtui-only",
+    "spawn": "unknown",
+    "terminals": "approximated",
+    "theme": "approximated",
+    "wait": "unknown",
+    "worktree": "rtui-only"
+   },
+   "apis": [
+    "agents",
+    "collect",
+    "hc",
+    "inspect",
+    "list",
+    "live",
+    "llmComplete",
+    "notify",
+    "platform",
+    "source",
+    "spawn",
+    "terminals",
+    "theme",
+    "wait",
+    "worktree"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "div",
+    "h_flex",
+    "image",
+    "list",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "f19f199100f029b92f9cedbda7fd7a68d35182160c72d0767e71ae1db17a938f",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Partial",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "layout-1998": {
+   "api_classes": {
+    "agents": "approximated",
+    "live": "rtui-only",
+    "selected": "rtui-only",
+    "source": "rtui-only",
+    "terminals": "approximated"
+   },
+   "apis": [
+    "agents",
+    "live",
+    "selected",
+    "source",
+    "terminals"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "div",
+    "h_flex",
+    "list",
+    "paragraph",
+    "pty_pane",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "e0cb78d396d083dde1708b2834d86688ca8693b121d83bb5d434f63206ff81d9",
+   "truncated": false,
+   "unsupported_nodes": [
+    "pty_pane"
+   ],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text",
+    "unsupported"
+   ]
+  },
+  "layout-board": {
+   "api_classes": {
+    "agents": "approximated",
+    "live": "rtui-only",
+    "source": "rtui-only",
+    "theme": "approximated"
+   },
+   "apis": [
+    "agents",
+    "live",
+    "source",
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "div",
+    "h_flex",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "35d7be4a0d383a49d94e7091e9e396c2d798e51da6308a3bf616f4cb2e22a20a",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "layout-code": {
+   "api_classes": {
+    "agents": "approximated",
+    "live": "rtui-only",
+    "selected": "rtui-only",
+    "source": "rtui-only",
+    "terminals": "approximated",
+    "theme": "approximated"
+   },
+   "apis": [
+    "agents",
+    "live",
+    "selected",
+    "source",
+    "terminals",
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "div",
+    "h_flex",
+    "list",
+    "paragraph",
+    "pty_pane",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "95bf36bd814b692ee38259b87a5cff88d7e39ea8e4dad0c31f4ae76b3d9881aa",
+   "truncated": false,
+   "unsupported_nodes": [
+    "pty_pane"
+   ],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text",
+    "unsupported"
+   ]
+  },
+  "layout-herdr": {
+   "api_classes": {
+    "agents": "approximated",
+    "focused": "approximated",
+    "json": "unknown",
+    "live": "rtui-only",
+    "machines": "approximated",
+    "selected": "rtui-only",
+    "source": "rtui-only",
+    "terminals": "approximated",
+    "theme": "approximated"
+   },
+   "apis": [
+    "agents",
+    "focused",
+    "json",
+    "live",
+    "machines",
+    "selected",
+    "source",
+    "terminals",
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "div",
+    "h_flex",
+    "paragraph",
+    "pty_pane",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "0e89841eb802ac47c53d41821449d7b0d789ca7f75abd21e8653c477fe8f9726",
+   "truncated": false,
+   "unsupported_nodes": [
+    "pty_pane"
+   ],
+   "verdict": {
+    "rtui": "Partial",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text",
+    "unsupported"
+   ]
+  },
+  "layout-pasture": {
+   "api_classes": {
+    "agents": "approximated",
+    "live": "rtui-only",
+    "source": "rtui-only",
+    "theme": "approximated"
+   },
+   "apis": [
+    "agents",
+    "live",
+    "source",
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "div",
+    "h_flex",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "18ffc7695406a98ea55175cd8205b48639e8f979a42514a4ee776a2865993044",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "layout-report-issue": {
+   "api_classes": {
+    "action": "rtui-only",
+    "changelog": "rtui-only",
+    "copyText": "rtui-only",
+    "live": "rtui-only",
+    "openUrl": "rtui-only",
+    "reportIssue": "rtui-only",
+    "source": "rtui-only",
+    "terminals": "approximated"
+   },
+   "apis": [
+    "action",
+    "changelog",
+    "copyText",
+    "live",
+    "openUrl",
+    "reportIssue",
+    "source",
+    "terminals"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "h_flex",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "53147b24218b295d80e0ac04b6f05ced4ef5adcba6dd867ad174673f22305b78",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  },
+  "layout-terminals": {
+   "api_classes": {
+    "live": "rtui-only",
+    "selected": "rtui-only",
+    "source": "rtui-only",
+    "terminals": "approximated",
+    "theme": "approximated"
+   },
+   "apis": [
+    "live",
+    "selected",
+    "source",
+    "terminals",
+    "theme"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "div",
+    "h_flex",
+    "paragraph",
+    "pty_pane",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "3afbd94d3c4e68bcd09fa1b3766813266048c73cb1daa2976baaddfaaf2aa122",
+   "truncated": false,
+   "unsupported_nodes": [
+    "pty_pane"
+   ],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text",
+    "unsupported"
+   ]
+  },
+  "legacy-hotkeys": {
+   "api_classes": {
+    "source": "rtui-only",
+    "terminals": "approximated"
+   },
+   "apis": [
+    "source",
+    "terminals"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "div",
+    "paragraph",
+    "table",
+    "v_flex"
+   ],
+   "source_sha256": "9efbf6f446080078ad20f0917a78cb792f826e186263013fe0e48b23574004de",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "group",
+    "text"
+   ]
+  },
+  "paint-clock": {
+   "api_classes": {},
+   "apis": [],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "canvas",
+    "div",
+    "v_flex"
+   ],
+   "source_sha256": "edb4a8ea902ef854c26706e0d24cca474d5a45ff2dbff8b1be2f86d9fbbaef7b",
+   "truncated": false,
+   "unsupported_nodes": [
+    "canvas"
+   ],
+   "verdict": {
+    "rtui": "Full",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text",
+    "unsupported"
+   ]
+  },
+  "report-issue": {
+   "api_classes": {
+    "action": "rtui-only",
+    "changelog": "rtui-only",
+    "copyText": "rtui-only",
+    "live": "rtui-only",
+    "openUrl": "rtui-only",
+    "reportIssue": "rtui-only",
+    "source": "rtui-only",
+    "terminals": "approximated"
+   },
+   "apis": [
+    "action",
+    "changelog",
+    "copyText",
+    "live",
+    "openUrl",
+    "reportIssue",
+    "source",
+    "terminals"
+   ],
+   "entry": "mod.js",
+   "error": null,
+   "ignored_effects": [],
+   "node_kinds_static": [
+    "button",
+    "h_flex",
+    "paragraph",
+    "text",
+    "v_flex"
+   ],
+   "source_sha256": "fc3ab44c7ed8f395e169452fbf1536d433f936fb52d122156db8db56722ff2ee",
+   "truncated": false,
+   "unsupported_nodes": [],
+   "verdict": {
+    "rtui": "Compatible",
+    "universal": "Partial",
+    "webview": "Partial"
+   },
+   "wire_rows": [
+    "button",
+    "group",
+    "text"
+   ]
+  }
+ },
+ "scope": "panel-open render only, headless, no live hc (live:false), no button/input dispatch; gesture-bound effects recorded via ignored_effects, never fired",
+ "trace_version": 1,
+ "verdict_rules": "Full > Compatible > Partial > Unsupported; approximated/untested API or node caps Compatible; unknown/unsupported API, rtui-only API off-rtui, unsupported node caps Partial; panel error = Unsupported webview/universal, Partial rtui; no rows caps Partial"
+}

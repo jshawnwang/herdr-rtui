@@ -639,6 +639,53 @@ Verb：`mod` open / panel / panel-action（`button` id）/ panel-input（`input`
 
 UNVERIFIED：VS Code desktop GUI 渲染、canvas/pty_pane 上 wire（v1 設計即 unsupported）、upstream herdr-app 渲染本詞彙、panel.html（僅設計）。
 
+## Trace harness 與 universal verdict（refs #692 slice 3）
+
+`scripts/mod-compat.py trace --bin <herdr-rtui>` 以 isolated headless instance（無 live hc、live:false）逐一 panel-open shipped corpus，記錄 wire rows、unsupported nodes、ignored_effects 與 error；static scan 記錄 herdr.* API 與 builder node kinds。Verdict 由 trace + registry + vocabulary 以明示規則計算（Full > Compatible > Partial > Unsupported；approximated/untested 上限 Compatible；unknown/unsupported API、rtui-only API 在非 rtui surface、unsupported node 上限 Partial；panel error 在 webview/universal 為 Unsupported、rtui 為 Partial）。範圍僅 panel-open render：button/input gesture 路徑未 exercised，gesture-bound effects 只記錄不觸發。`compat/trace-baseline.json` 為 committed baseline；corpus source、verdict 或 dynamic trace 漂移 gate 失敗。
+
+| mod | rtui | webview | universal | wire rows | unsupported | error |
+|---|---|---|---|---|---|---|
+| braille-clock | Full | Compatible | Compatible | group, text |  |  |
+| causal-graph | Compatible | Partial | Partial | button, group, text |  |  |
+| changelog | Compatible | Partial | Partial | button, group, text |  |  |
+| example | Compatible | Partial | Partial | button, group, text |  |  |
+| example-agents | Compatible | Partial | Partial | button, group, text |  |  |
+| example-async | Compatible | Partial | Partial | button, group, text |  |  |
+| example-badge | Compatible | Partial | Partial | button, text |  |  |
+| example-button | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-canvas | Full | Partial | Partial | button, group, text, unsupported | canvas |  |
+| example-compat | Compatible | Partial | Partial | button, group, text |  |  |
+| example-counter | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-flowchart | Compatible | Partial | Partial | button, group, text |  |  |
+| example-help | Full | Partial | Partial | group, text |  |  |
+| example-imports | Compatible | Partial | Partial | button, text |  |  |
+| example-input | Compatible | Compatible | Compatible | button, group, input, text |  |  |
+| example-json | Full | Compatible | Compatible | text |  |  |
+| example-layout | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-monitor | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| example-paint | Full | Partial | Partial | button, group, text, unsupported | canvas |  |
+| example-panel | Compatible | Partial | Partial | button, group, image, input, text |  |  |
+| example-progress | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-stdlib | Partial | Partial | Partial | text |  |  |
+| example-theme | Compatible | Partial | Partial | group, text |  |  |
+| example-toggle | Compatible | Compatible | Compatible | button, group, text |  |  |
+| files-diff | Compatible | Partial | Partial | button, group, text |  |  |
+| gameboy | Compatible | Partial | Partial | button, group, text, unsupported | canvas |  |
+| herdr | Compatible | Partial | Partial | button, group, text |  |  |
+| herdr-cm | Partial | Partial | Partial | button, group, text |  |  |
+| layout-1998 | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| layout-board | Compatible | Partial | Partial | button, group, text |  |  |
+| layout-code | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| layout-herdr | Partial | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| layout-pasture | Compatible | Partial | Partial | button, group, text |  |  |
+| layout-report-issue | Compatible | Partial | Partial | button, group, text |  |  |
+| layout-terminals | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| legacy-hotkeys | Compatible | Partial | Partial | group, text |  |  |
+| paint-clock | Full | Partial | Partial | button, group, text, unsupported | canvas |  |
+| report-issue | Compatible | Partial | Partial | button, group, text |  |  |
+
+UNVERIFIED：live hc、GUI/WebView 實際渲染、gesture/action/input 路徑、upstream shipped corpus（不在 tree）。
+
 ## herdr.run 指令（refs #424）
 
 Upstream 語意：已知指令的參數驗證同步 throw；dispatch 非同步，失敗以 status/toast 呈現，絕不假裝成功。`commands()` 列出支援子集。`refresh` 是 herdr-rtui 擴充。

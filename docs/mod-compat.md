@@ -639,6 +639,53 @@ Verbs: `mod` open / panel / panel-action (`button` id) / panel-input (`input` id
 
 UNVERIFIED: VS Code desktop GUI rendering, canvas/pty_pane on the wire (unsupported by design in v1), upstream herdr-app rendering of this vocabulary, panel.html (design only).
 
+## Trace harness + universal verdict (refs #692 slice 3)
+
+`scripts/mod-compat.py trace --bin <herdr-rtui>` panel-opens each shipped corpus mod in one isolated headless instance (no live hc, live:false), recording wire rows, unsupported nodes, ignored_effects and errors; a static scan records herdr.* APIs and builder node kinds. The verdict is computed from trace + registry + vocabulary by stated rules (Full > Compatible > Partial > Unsupported; approximated/untested caps Compatible; unknown/unsupported API, rtui-only API off-rtui, unsupported node caps Partial; panel error is Unsupported on webview/universal, Partial on rtui). Scope is panel-open render only: button/input gesture paths are not exercised and gesture-bound effects are recorded, never fired. `compat/trace-baseline.json` is the committed baseline; corpus source, verdict or dynamic trace drift fails the gate.
+
+| mod | rtui | webview | universal | wire rows | unsupported | error |
+|---|---|---|---|---|---|---|
+| braille-clock | Full | Compatible | Compatible | group, text |  |  |
+| causal-graph | Compatible | Partial | Partial | button, group, text |  |  |
+| changelog | Compatible | Partial | Partial | button, group, text |  |  |
+| example | Compatible | Partial | Partial | button, group, text |  |  |
+| example-agents | Compatible | Partial | Partial | button, group, text |  |  |
+| example-async | Compatible | Partial | Partial | button, group, text |  |  |
+| example-badge | Compatible | Partial | Partial | button, text |  |  |
+| example-button | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-canvas | Full | Partial | Partial | button, group, text, unsupported | canvas |  |
+| example-compat | Compatible | Partial | Partial | button, group, text |  |  |
+| example-counter | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-flowchart | Compatible | Partial | Partial | button, group, text |  |  |
+| example-help | Full | Partial | Partial | group, text |  |  |
+| example-imports | Compatible | Partial | Partial | button, text |  |  |
+| example-input | Compatible | Compatible | Compatible | button, group, input, text |  |  |
+| example-json | Full | Compatible | Compatible | text |  |  |
+| example-layout | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-monitor | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| example-paint | Full | Partial | Partial | button, group, text, unsupported | canvas |  |
+| example-panel | Compatible | Partial | Partial | button, group, image, input, text |  |  |
+| example-progress | Compatible | Compatible | Compatible | button, group, text |  |  |
+| example-stdlib | Partial | Partial | Partial | text |  |  |
+| example-theme | Compatible | Partial | Partial | group, text |  |  |
+| example-toggle | Compatible | Compatible | Compatible | button, group, text |  |  |
+| files-diff | Compatible | Partial | Partial | button, group, text |  |  |
+| gameboy | Compatible | Partial | Partial | button, group, text, unsupported | canvas |  |
+| herdr | Compatible | Partial | Partial | button, group, text |  |  |
+| herdr-cm | Partial | Partial | Partial | button, group, text |  |  |
+| layout-1998 | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| layout-board | Compatible | Partial | Partial | button, group, text |  |  |
+| layout-code | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| layout-herdr | Partial | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| layout-pasture | Compatible | Partial | Partial | button, group, text |  |  |
+| layout-report-issue | Compatible | Partial | Partial | button, group, text |  |  |
+| layout-terminals | Compatible | Partial | Partial | button, group, text, unsupported | pty_pane |  |
+| legacy-hotkeys | Compatible | Partial | Partial | group, text |  |  |
+| paint-clock | Full | Partial | Partial | button, group, text, unsupported | canvas |  |
+| report-issue | Compatible | Partial | Partial | button, group, text |  |  |
+
+UNVERIFIED: live hc, actual GUI/WebView rendering, gesture/action/input paths, upstream shipped corpus (not in tree).
+
 ## herdr.run commands (refs #424)
 
 Upstream semantics: known-command arg validation throws synchronously; dispatch is async and failures surface as status/toast, never fake success. `commands()` lists the supported subset. `refresh` is a herdr-rtui extension.
