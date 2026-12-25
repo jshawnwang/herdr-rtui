@@ -138,6 +138,35 @@ pub(crate) fn tab_focused_full(app: &App, i: usize, snap: Option<&hc::Snapshot>)
     }
 }
 
+/// Dead main (refs #645): main's saved pane is gone
+/// (and no unavailable slot has been synced for it
+/// yet), or main is active with no pane at all. An
+/// inactive main that simply has no saved pane yet
+/// is not dead — it follows selection when entered.
+pub(crate) fn main_unavailable(
+    app: &App,
+    i: usize,
+    snap: Option<&hc::Snapshot>,
+) -> bool {
+    if !is_main_tab(app, i) {
+        return false;
+    }
+    let Some(snap) = snap else { return false };
+    if tab_identity(app, i, Some(snap)).is_some() {
+        // A synced unavailable slot names itself
+        // (`t9·local·unavailable`); that is
+        // already the honest label.
+        return false;
+    }
+    match &app.tabs[i].selected_address {
+        Some(addr) => !snap.terminals.iter().any(|t| &t.address == addr),
+        None => {
+            i == app.active_tab
+                && snap.terminals.get(app.selected).is_none()
+        }
+    }
+}
+
 pub(crate) fn tab_labels(app: &App) -> Vec<String> {
     tab_labels_snap(app, None, config::IconSet::Unicode)
 }
@@ -216,16 +245,26 @@ pub(crate) fn tab_labels_snap(
                     None => format!("{flag}{}{suffix}", pin_folded_label(id)),
                 };
             }
+            let dead_main = main_unavailable(app, i, snap);
             let base = match &identity {
                 Some(id) => pin_label(id),
+                None if dead_main => "main\u{b7}unavailable".to_string(),
                 None => t.name.clone(),
             };
-            let name = format!("{}{}", ellipsize(&base, 14), suffix);
+            // Dead main keeps its full honest label
+            // (refs #645), never ellipsized to `main…`
+            // and never a wrong live pane's name.
+            let name = if dead_main {
+                format!("{base}{suffix}")
+            } else {
+                format!("{}{}", ellipsize(&base, 14), suffix)
+            };
             // Focused full pin: `⚑ ╭ 1 local·claude ╮`
             // (x is chrome-stamped over the trailing
             // space). Main with a known pane returned
-            // its identity above; main without one keeps
-            // the plain caps label (`⚑ ╭ main ╮`).
+            // its identity above; dead main reads
+            // `main\u{b7}unavailable` (refs #645); main
+            // with no saved pane yet keeps `main`.
             if i == app.active_tab {
                 match number {
                     Some(n) => format!("{flag}\u{256d} {n} {name} \u{256e}"),

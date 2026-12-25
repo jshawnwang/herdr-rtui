@@ -1757,7 +1757,7 @@ pub(crate) fn help_sections(
                 ]),
                 g(
                     "Shift+s",
-                    "stack on/off (default on; j/k cycle, click title)",
+                    "stack on/off per tab, persisted (default on in new tabs/main; j/k cycle, click title)",
                     &[e(
                         "prefix+shift+s",
                         "Shift+s",
