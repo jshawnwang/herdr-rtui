@@ -1526,7 +1526,7 @@ pub(crate) fn help_sections(
                 ),
                 g(
                     "~ / click space name",
-                    "space stack: that space's panes as titles, one expanded (~ again exits; TYPE ~ is program's; icon folds only)",
+                    "space stack: that space's panes as titles, one expanded (~ again / any tab press exits restoring tab+pane; TYPE ~ is program's; icon folds only)",
                     &[e("~", "~", "space stack enter/exit (COMMAND)", "")],
                 ),
                 g(
