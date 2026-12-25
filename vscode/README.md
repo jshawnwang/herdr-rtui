@@ -50,7 +50,10 @@ Plain JavaScript, zero runtime dependencies, no build step.
   through the protocol, images/groups render, and
   `panel.changed` re-renders (identical ticker trees are
   skipped, so input focus survives; panel mods run on
-  live hc data with a background ticker, refs #686).
+  live hc data with a background ticker, and async
+  `herdr.hc`/`exec`/`llmComplete` run backend-side
+  on the same executors/caps as the TUI dock,
+  refs #686).
   Project mods (refs #686) appear with trust state +
   project dir; only trusted ones are clickable —
   untrusted/changed/denied rows name the TUI trust step.
