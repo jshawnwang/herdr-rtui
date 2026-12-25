@@ -2776,6 +2776,12 @@ fn discover_mods_in(root: &Path, source: ModSourceKind) -> Vec<ModInfo> {
 /// (#192) from a mod.json into
 /// `info` (missing file = all defaults; broken JSON is
 /// reported on the entry, never silently treated as valid).
+/// Unknown fields are ignored, never an error (refs #692
+/// slice 0): additive universal metadata (`renderers`,
+/// `ui`, `panel`) must not refuse a mod here. Upstream
+/// herdr-app `mod.json` strictness is UNVERIFIED (parser
+/// not in this tree), so universal metadata stays
+/// sidecar-safe until verified — see compat/baseline.json.
 /// Manifest size cap (refs #582 -R blocker): discovery
 /// parses untrusted project manifests before trust, so
 /// the read is bounded — an oversized mod.json refuses
@@ -6631,6 +6637,23 @@ mod tests {
         assert!(cfg.report.errors.is_empty(), "{:?}", cfg.report.errors);
         assert!(cfg.default_mod.is_none(), "{:?}", cfg.default_mod);
         assert!(cfg.report_text().contains("config: theme"));
+    }
+
+    #[test]
+    fn manifest_unknown_fields_ignored_universal_metadata() {
+        // Refs #692 slice 0: rtui mod.json ignores unknown
+        // fields, including proposed universal metadata;
+        // known fields still apply, no manifest error.
+        let dir = tmp("manifest-unknown");
+        write(&dir.join("mods/uni/main.js"), "export default v_flex([])");
+        write(
+            &dir.join("mods/uni/mod.json"),
+            r#"{"place":"right","size":40,"renderers":["cell","webview"],"ui":"declarative","panel":"panel.html","future_field":{"x":1}}"#,
+        );
+        let info = manifest_for_entry(&dir.join("mods/uni/main.js"));
+        assert_eq!(info.place.as_deref(), Some("right"));
+        assert_eq!(info.size, Some(40.0));
+        assert!(info.manifest_error.is_none(), "{:?}", info.manifest_error);
     }
 
     #[test]
