@@ -180,6 +180,12 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
     }
     let mut app = App::default();
     app.restore_layout_tabs(&args.cfg);
+    // Restart lands the last active tab (refs #645):
+    // sync its dead-pane slot first, then load it so
+    // selection/stack/tree are that tab's, never an
+    // arbitrary pane under its name.
+    app.sync_unavailable_slots(&mut snap);
+    app.load_tab(&snap);
     app.clamp(snap.terminals.len());
     app.apply_space_fold_cfg(&args.cfg, &snap);
     app.apply_stack_cfg(&args.cfg);
@@ -283,6 +289,18 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
     // start_*) surface in the status bar at startup, not
     // only in --check (#163 PR2).
     let mut last_action: Option<String> = overlay_notice
+        .or_else(|| {
+            // Tab-restore repairs (refs #645) surface
+            // at startup, like config errors below.
+            app.restore_notices.first().map(|n| {
+                if app.restore_notices.len() > 1 {
+                    format!("{n} (+{} more, see --check)",
+                        app.restore_notices.len() - 1)
+                } else {
+                    n.clone()
+                }
+            })
+        })
         .or_else(|| {
             args.cfg
                 .report

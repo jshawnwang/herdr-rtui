@@ -1344,6 +1344,8 @@ pub(crate) fn check(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
     app.restore_layout_tabs(&args.cfg);
+    app.sync_unavailable_slots(&mut snap);
+    app.load_tab(&snap);
     app.apply_space_fold_cfg(&args.cfg, &snap);
     app.apply_stack_cfg(&args.cfg);
     refresh_output(&mut snap, app.selected);
@@ -1354,6 +1356,9 @@ pub(crate) fn check(args: &Args) -> Result<(), String> {
     let mut out = String::new();
     let _ = writeln!(out, "herdr-rtui {VERSION} --check");
     out.push_str(&args.cfg.report_text());
+    for notice in &app.restore_notices {
+        let _ = writeln!(out, "{notice}");
+    }
     // Project mods (refs #582): discovery from the
     // directory --check runs in, trust state named, no
     // project code runs here.
@@ -1779,6 +1784,8 @@ pub(crate) fn snapshot(args: &Args) -> Result<(), String> {
     let mut snap = args.snapshot();
     let mut app = App::default();
     app.restore_layout_tabs(&args.cfg);
+    app.sync_unavailable_slots(&mut snap);
+    app.load_tab(&snap);
     app.apply_space_fold_cfg(&args.cfg, &snap);
     app.apply_stack_cfg(&args.cfg);
     app.debug.open = args.cfg.debug_overlay;
