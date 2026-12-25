@@ -497,6 +497,9 @@ pub(crate) fn execute_effects(
 pub(crate) enum RequestTarget {
     Dock { generation: u64 },
     Overlay { id: String, generation: u64 },
+    /// Backend panel instance (refs #686 async slice):
+    /// one per mod name in the headless panel host.
+    Panel { name: String, generation: u64 },
 }
 
 #[derive(Clone)]
@@ -624,7 +627,8 @@ impl HostRequestDispatcher {
         &mut self,
         target: RequestTarget,
         request: ratatui_shell::HostRequest,
-        snap: &hc::Snapshot,
+        socket: Option<PathBuf>,
+        live: bool,
         workdir: Option<PathBuf>,
         worktree_root: PathBuf,
         llm_config_path: PathBuf,
@@ -643,8 +647,8 @@ impl HostRequestDispatcher {
         let job = HostRequestJob {
             target: target.clone(),
             request,
-            socket: snap.socket.clone(),
-            live: snap.live,
+            socket,
+            live,
             workdir,
             worktree_root,
             llm_config_path,
