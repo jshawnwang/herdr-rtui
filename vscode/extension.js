@@ -180,7 +180,7 @@ function escapeHtml(s) {
 /**
  * Panel webview HTML (refs #673 B1+B2): renders the
  * backend declarative tree rows — text, buttons, inputs,
- * images, nested groups. All mod text escaped, no mod JS
+ * images, canvas shapes (inline SVG), nested groups. All mod text escaped, no mod JS
  * runs here; button clicks post {type:'panel-action',id}
  * and input submits post {type:'panel-input',id,value} to
  * the extension, which forwards over the protocol. Image
@@ -189,6 +189,116 @@ function escapeHtml(s) {
  * style/script only with the given nonce, img-src data:.
  * Pure; exported for tests.
  */
+/**
+ * Canvas row -> inline SVG (refs #686): shapes arrive
+ * validated/transformed from the backend, and are
+ * re-validated here (defence in depth) — only finite
+ * clamped numbers and allowlisted colors reach the
+ * markup, no mod strings, no mod JS. Over the shape/
+ * point caps renders an honest note, never a partial
+ * drawing. Pure; exported for tests.
+ */
+function panelCanvasHtml(row) {
+  const shapes = Array.isArray(row.shapes) ? row.shapes : [];
+  const viewW = Math.max(1, Math.min(1000, Number(row.view_w) || 160));
+  const viewH = Math.max(1, Math.min(1000, Number(row.view_h) || 100));
+  let points = 0;
+  for (const s of shapes) {
+    if (s && Array.isArray(s.points)) points += s.points.length;
+    if (s && Array.isArray(s.subpaths)) {
+      for (const sub of s.subpaths) {
+        if (Array.isArray(sub)) points += sub.length;
+      }
+    }
+  }
+  const title = row.title
+    ? '<p class="bold">' + escapeHtml(row.title) + '</p>' : '';
+  if (shapes.length > 512 || points > 8192) {
+    return title + '<p class="dim">canvas over the panel cap ('
+      + shapes.length + ' shapes / ' + points
+      + ' points); open the mod in the TUI dock</p>';
+  }
+  const num = (v, max) => {
+    const n = Number(v);
+    return Number.isFinite(n)
+      ? Math.round(Math.max(0, Math.min(max, n)) * 100) / 100 : 0;
+  };
+  const color = (v) => {
+    const s = String(v == null ? '' : v).trim().toLowerCase();
+    if (/^#[0-9a-f]{3}$/.test(s) || /^#[0-9a-f]{6}$/.test(s)) return s;
+    const named = {
+      black: '#000000', white: '#ffffff', red: '#ff0000',
+      green: '#008000', blue: '#0000ff', yellow: '#ffff00',
+      cyan: '#00ffff', magenta: '#ff00ff', gray: '#808080',
+      grey: '#808080', orange: '#ffa500', purple: '#800080',
+      pink: '#ffc0cb',
+    };
+    return named[s] || 'currentColor';
+  };
+  const width = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0
+      ? Math.round(Math.min(24, Math.max(0.5, n)) * 100) / 100 : 1.2;
+  };
+  const pt = (p) => num(p && p[0], viewW) + ' ' + num(p && p[1], viewH);
+  let body = '';
+  const bg = color(row.bg);
+  if (bg !== 'currentColor') {
+    body += '<rect width="' + viewW + '" height="' + viewH
+      + '" fill="' + bg + '"/>';
+  }
+  for (const s of shapes) {
+    if (!s || typeof s !== 'object') continue;
+    const fg = color(s.fg);
+    if (s.type === 'line') {
+      body += '<line x1="' + num(s.x1, viewW) + '" y1="'
+        + num(s.y1, viewH) + '" x2="' + num(s.x2, viewW)
+        + '" y2="' + num(s.y2, viewH) + '" stroke="' + fg
+        + '" stroke-width="' + width(s.width)
+        + '" stroke-linecap="round"/>';
+    } else if (s.type === 'circle') {
+      body += '<circle cx="' + num(s.cx, viewW) + '" cy="'
+        + num(s.cy, viewH) + '" r="'
+        + num(s.r, Math.max(viewW, viewH))
+        + '" fill="none" stroke="' + fg
+        + '" stroke-width="' + width(s.width) + '"/>';
+    } else if (s.type === 'rect') {
+      body += '<rect x="' + num(s.x, viewW) + '" y="'
+        + num(s.y, viewH) + '" width="' + num(s.w, viewW)
+        + '" height="' + num(s.h, viewH)
+        + '" fill="none" stroke="' + fg
+        + '" stroke-width="' + width(s.width) + '"/>';
+    } else if (s.type === 'points' && Array.isArray(s.points)) {
+      for (const p of s.points) {
+        body += '<circle cx="' + num(p && p[0], viewW)
+          + '" cy="' + num(p && p[1], viewH)
+          + '" r="1" fill="' + fg + '"/>';
+      }
+    } else if (s.type === 'path' && Array.isArray(s.subpaths)) {
+      let d = '';
+      for (const sub of s.subpaths) {
+        if (!Array.isArray(sub) || !sub.length) continue;
+        d += 'M' + sub.map(pt).join('L');
+        if (s.closed || s.fill) d += 'Z';
+      }
+      if (!d) continue;
+      body += s.fill
+        ? '<path d="' + d + '" fill="' + fg
+          + '" fill-rule="evenodd"/>'
+        : '<path d="' + d + '" fill="none" stroke="' + fg
+          + '" stroke-width="' + width(s.width)
+          + '" stroke-linecap="round" stroke-linejoin="round"/>';
+    }
+  }
+  const dropped = Number(row.dropped) > 0
+    ? '<p class="dim">' + Math.floor(Number(row.dropped))
+      + ' canvas shape(s) not on the panel wire</p>' : '';
+  return title + '<svg class="canvas" viewBox="0 0 ' + viewW
+    + ' ' + viewH + '" role="img" aria-label="'
+    + escapeHtml(row.title || 'canvas') + '">' + body
+    + '</svg>' + dropped;
+}
+
 function panelRowHtml(row) {
   if (!row || typeof row !== 'object') return '';
   if (row.kind === 'group') {
@@ -228,6 +338,7 @@ function panelRowHtml(row) {
     return '<img src="' + escapeHtml(src) + '" alt="'
       + escapeHtml(row.alt || '') + '">';
   }
+  if (row.kind === 'canvas') return panelCanvasHtml(row);
   if (row.kind === 'unsupported') {
     const label = row.text ? row.text + ' \u2014 ' : '';
     return '<p class="dim">' + escapeHtml(label + (row.note || row.node || 'unsupported')) + '</p>';
@@ -241,6 +352,8 @@ function buildPanelHtml(panel, nonce) {
   const body = rows.map(panelRowHtml).join('\n');
   const badge = panel && panel.badge
     ? ' <span class="badge">' + escapeHtml(panel.badge) + '</span>' : '';
+  const error = panel && panel.error
+    ? '<p class="dim">' + escapeHtml(panel.error) + '</p>' : '';
   const truncated = panel && panel.truncated
     ? '<p class="dim">panel truncated by the backend row limit</p>' : '';
   return '<!DOCTYPE html><html><head><meta charset="utf-8">'
@@ -268,9 +381,10 @@ function buildPanelHtml(panel, nonce) {
     + 'border:1px solid var(--vscode-input-border,transparent);border-radius:2px;'
     + 'font-family:var(--vscode-font-family)}'
     + 'img{max-width:100%;height:auto;display:block;margin:6px 0}'
+    + 'svg.canvas{width:100%;height:auto;display:block;margin:6px 0}'
     + '</style></head><body>'
     + '<h3>' + escapeHtml(panel && panel.title) + badge + '</h3>'
-    + body + truncated
+    + body + error + truncated
     + '<script nonce="' + nonce + '">'
     + 'const vscode=acquireVsCodeApi();'
     + 'document.querySelectorAll("button[data-id]").forEach((b)=>{'

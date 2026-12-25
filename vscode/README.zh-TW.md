@@ -43,6 +43,9 @@ herdr-rtui 的 VS Code 家族 frontend。它透過 owner-only Unix socket
   cells 相同的 render tree，由所有 frontend 共用的一個
   backend instance 提供；button 透過 protocol 點擊、
   input 送出（Enter 或 Submit），image/group 一併呈現，
+  canvas shape 以 inline SVG 呈現（paint-clock 會走、
+  example-canvas/gameboy 會畫；只用驗證過的 shape，
+  沒有 mod JS），
   `panel.changed` 重新呈現（相同的 ticker tree 會跳過，
   input focus 不會被打斷；panel mod 以 live hc data +
   background ticker 運行，refs #686）。`Open Mod` 仍可在新的 hc
