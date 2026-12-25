@@ -152,7 +152,9 @@ Headless protocol (guide: Headless protocol)
   panel-action / panel-input: mod's own render tree as
   text/button/input/image/group rows, one backend
   instance shared by frontends, `panel.changed`
-  broadcast; images capped data URIs, canvas/pty honest
+  broadcast; panel mods fed live `HerdrData` + 250 ms
+  background ticker, push only on change (refs #686
+  slice 0); images capped data URIs, canvas/pty honest
   `unsupported`; example `mods/example-panel`)
   commands + `snapshot.invalidated`/`notify`/
   `handover.changed` events; unknown verb errors, never

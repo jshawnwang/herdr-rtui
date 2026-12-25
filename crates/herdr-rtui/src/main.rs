@@ -249,6 +249,35 @@ fn main() {
             hc_path: args.cfg.hc_path.clone(),
             core: args.cfg.core.clone(),
             mods: headless::mod_catalog(&args.cfg),
+            // Static panel-mod data (refs #686 slice 0):
+            // same config truth the TUI's herdr_data
+            // carries; live fields fill per hc snapshot.
+            panel_data: HerdrData {
+                config_roots: [
+                    args.cfg.rtui_home.clone(),
+                    llm_config_path()
+                        .parent()
+                        .map(|p| p.to_path_buf())
+                        .unwrap_or_default(),
+                ]
+                .into_iter()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+                herdr_cm_config: llm_config_path()
+                    .to_string_lossy()
+                    .into_owned(),
+                home: config::user_home()
+                    .to_string_lossy()
+                    .into_owned(),
+                prefix: prefix_spec(&args.cfg.prefix),
+                prefix_label: prefix_label(&args.cfg.prefix),
+                help_sections: help_sections(
+                    &args.cfg,
+                    &std::collections::BTreeMap::new(),
+                ),
+                ..HerdrData::default()
+            },
         })
     } else if (args.force || args.dry_run) && args.install_mod.is_none() {
         Err("--force and --dry-run only apply to --install-mod".to_string())
