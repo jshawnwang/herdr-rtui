@@ -108,6 +108,11 @@ def main():
         ("extension/LICENSE.txt", VSCODE / "LICENSE"),
         ("extension/README.zh-TW.md", VSCODE / "README.zh-TW.md"),
         ("extension/extension.js", VSCODE / "extension.js"),
+        # Shared renderer + panel.html host/SDK (refs #692
+        # slice 5): extension.js requires renderer.js.
+        ("extension/panel-host.js", VSCODE / "panel-host.js"),
+        ("extension/panel-sdk.js", VSCODE / "panel-sdk.js"),
+        ("extension/renderer.js", VSCODE / "renderer.js"),
         ("extension/media/icon.svg", VSCODE / "media" / "icon.svg"),
         ("extension/package.json", VSCODE / "package.json"),
         ("extension/readme.md", VSCODE / "README.md"),

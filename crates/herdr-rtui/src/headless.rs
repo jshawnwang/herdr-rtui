@@ -1507,6 +1507,12 @@ pub struct PanelHost {
     /// refreshed per hc snapshot; static roots/binary
     /// set once by the server.
     ctx: Arc<Mutex<PanelHostCtx>>,
+    /// Single-writer panel lease (refs #692 slice 5):
+    /// panel_key -> (conn_id, frontend name). First
+    /// frontend to open a panel writes; others read and
+    /// get a named read-only refusal on action/input.
+    /// Released on disconnect; owner may change this.
+    writers: Mutex<HashMap<String, (u64, String)>>,
     /// Terminals named by `pty_pane` nodes in running
     /// panel trees (refs #686), maintained by the host
     /// thread; the refresh loop read-polls only these,
@@ -1556,6 +1562,7 @@ impl Default for PanelHost {
             )),
             sink: Arc::new(Mutex::new(None)),
             ctx: Arc::new(Mutex::new(PanelHostCtx::default())),
+            writers: Mutex::new(HashMap::new()),
             pty_wanted: Arc::new(Mutex::new(Vec::new())),
             pty_outputs: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -1775,6 +1782,38 @@ impl PanelHost {
         let mut guard = self.ctx.lock().unwrap();
         guard.socket = socket;
         guard.live = live;
+    }
+
+    /// Claim/check the single-writer lease for one panel
+    /// (refs #692 slice 5). Returns (is_writer, owner).
+    pub fn claim_writer(
+        &self,
+        entry: &ModEntry,
+        conn_id: u64,
+        frontend: &str,
+    ) -> (bool, String) {
+        let mut guard = self.writers.lock().unwrap();
+        match guard.get(&entry.panel_key()) {
+            Some((owner_id, owner)) if *owner_id != conn_id => {
+                (false, owner.clone())
+            }
+            _ => {
+                guard.insert(
+                    entry.panel_key(),
+                    (conn_id, frontend.to_string()),
+                );
+                (true, frontend.to_string())
+            }
+        }
+    }
+
+    /// Release every panel lease a disconnecting
+    /// frontend held (refs #692 slice 5).
+    pub fn release_writer(&self, conn_id: u64) {
+        self.writers
+            .lock()
+            .unwrap()
+            .retain(|_, (owner_id, _)| *owner_id != conn_id);
     }
 
     pub fn panel(
@@ -3677,6 +3716,23 @@ pub fn handle_request(
                         Vec::new(),
                     );
                 }
+                // Single-writer lease (refs #692 slice 5):
+                // panel open claims, action/input require
+                // the lease; other frontends read only.
+                let (is_writer, writer_owner) = panel
+                    .claim_writer(entry, conn_id, &frontend.name);
+                if action != "panel" && !is_writer {
+                    return (
+                        error_reply(
+                            &id,
+                            format!(
+                                "mod: panel read-only: writer                                  is {writer_owner}                                  (single-writer, refs #692)"
+                            ),
+                        ),
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                }
                 let outcome = match action {
                     "panel" => panel.panel(entry),
                     "panel-action" => {
@@ -3737,6 +3793,8 @@ pub fn handle_request(
                                 "closed": out.closed,
                                 "ignored_effects":
                                     out.ignored_effects,
+                                "writer": is_writer,
+                                "writer_owner": writer_owner,
                             }),
                             Vec::new(),
                             broadcast,
@@ -4353,6 +4411,8 @@ mod unix {
             }
         }
         shared.lock().unwrap().clients.remove(&id);
+        // A vanished writer must not hold panels forever.
+        panel.release_writer(id);
         // A vanished owner must not hold typing forever.
         if let Some(event) =
             release_handover_on_disconnect(&handover, id)
@@ -5603,6 +5663,40 @@ mod tests {
         assert_eq!(entries[0].trust.as_deref(), Some("denied"));
         assert!(entries[0].commands.is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn panel_single_writer_lease() {
+        // Refs #692 slice 5: first frontend writes, others
+        // read-only; disconnect releases the lease.
+        let entry = ModEntry {
+            name: "counter".into(),
+            label: "Counter".into(),
+            icon: None,
+            ascii: None,
+            source: "installed".into(),
+            badge: None,
+            state: vec!["installed".into()],
+            commands: vec!["panel".into()],
+            error: None,
+            trust: None,
+            dir: None,
+            path: None,
+        };
+        let host = PanelHost::new();
+        assert_eq!(
+            host.claim_writer(&entry, 1, "vscode"),
+            (true, "vscode".to_string()));
+        assert_eq!(
+            host.claim_writer(&entry, 2, "browser"),
+            (false, "vscode".to_string()));
+        assert_eq!(
+            host.claim_writer(&entry, 1, "vscode"),
+            (true, "vscode".to_string()));
+        host.release_writer(1);
+        assert_eq!(
+            host.claim_writer(&entry, 2, "browser"),
+            (true, "browser".to_string()));
     }
 
     #[test]
