@@ -67,6 +67,7 @@ jobs:
     outputs:
       full: ${{ steps.plan.outputs.full }}
       version: ${{ steps.plan.outputs.version }}
+      base_version: ${{ steps.plan.outputs.base_version }}
       tag: ${{ steps.plan.outputs.tag }}
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
@@ -98,6 +99,7 @@ jobs:
               exit 1
             fi
             version="${tag#v}"
+            base="$version"
           else
             full=false
             # Cargo.toml holds the last RELEASED version, so the
@@ -153,10 +155,11 @@ jobs:
           else
             matrix='{"include":[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-musl","archive":"tar.gz","musl":true},{"os":"ubuntu-latest","target":"aarch64-unknown-linux-musl","archive":"tar.gz","musl":true,"cross":true,"zigbuild":true}]}'
           fi
-          echo "full=$full version=$version tag=$tag"
+          echo "full=$full version=$version base=$base tag=$tag"
           {
             echo "full=$full"
             echo "version=$version"
+            echo "base_version=$base"
             echo "tag=$tag"
             echo "matrix=$matrix"
           } >> "$GITHUB_OUTPUT"
@@ -329,6 +332,12 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # VS Code extension ships with the dev assets, version
+      # matching the rtui line (base of the dev stamp); a
+      # mismatch fails here, before anything publishes.
+      - name: Package VS Code extension (.vsix)
+        run: python3 scripts/package-vsix.py --expect-version "${{ needs.setup.outputs.base_version }}" --out-dir dist
+
       - name: Publish rolling dev prerelease
         env:
           GH_TOKEN: ${{ github.token }}
@@ -341,6 +350,7 @@ jobs:
             echo "### dev build ${VERSION} (musl x86_64+aarch64, rolling prerelease)"
             echo '```sh'
             echo "wget https://github.com/${GITHUB_REPOSITORY}/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz"
+            echo "wget https://github.com/${GITHUB_REPOSITORY}/releases/download/dev/herdr-rtui-${{ needs.setup.outputs.base_version }}.vsix"
             echo "wget https://github.com/${GITHUB_REPOSITORY}/releases/download/dev/SHA256SUMS.txt"
             echo "sha256sum -c SHA256SUMS.txt"
             echo "tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz"
@@ -356,6 +366,7 @@ jobs:
           name: herdr-rtui-${{ needs.setup.outputs.version }}-musl-dev
           path: |
             dist/*.tar.gz
+            dist/*.vsix
             dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
@@ -368,18 +379,27 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Download all archives
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
 
+      # VS Code extension ships with the formal assets,
+      # version matching the tag; mismatch fails before publish.
+      - name: Package VS Code extension (.vsix)
+        run: python3 scripts/package-vsix.py --expect-version "${{ needs.setup.outputs.base_version }}" --out-dir dist
+
       - name: Checksums over all archives
         run: |
           set -euo pipefail
           cd dist
           ls -lh
-          sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+          sha256sum *.tar.gz *.zip *.vsix > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -388,7 +408,13 @@ jobs:
           tag_name: ${{ needs.setup.outputs.tag }}
           name: herdr-rtui ${{ needs.setup.outputs.tag }}
           generate_release_notes: true
+          body: |
+            VS Code extension: `herdr-rtui-${{ needs.setup.outputs.base_version }}.vsix`
+            (version matches this release; no marketplace) —
+            `code --install-extension herdr-rtui-${{ needs.setup.outputs.base_version }}.vsix`,
+            then run `herdr-rtui --headless` for the backend.
           files: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.vsix
             dist/SHA256SUMS.txt
