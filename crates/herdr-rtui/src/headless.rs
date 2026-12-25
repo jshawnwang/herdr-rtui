@@ -565,9 +565,12 @@ pub fn panel_herdr_data(
 /// can render (VS Code webview first). No new JS API: a mod
 /// written for the dock already declares this tree, so one
 /// backend instance serves all frontends. Rows are text,
-/// buttons, inputs, images, canvas shapes and nested
-/// groups; pty nodes become an honest `unsupported` row,
-/// never dropped silently and never faked.
+/// buttons, inputs, images, canvas shapes, nested
+/// groups and read-only pty text snapshots (refs
+/// #686). A `flowchart` node (refs #690) rides as a
+/// declarative `flowchart` row carrying its nodes/edges,
+/// so a frontend can paint the same data later (#686);
+/// until then it shows honest text.
 pub const PANEL_ROW_LIMIT: usize = 200;
 pub const PANEL_TEXT_LIMIT: usize = 500;
 /// Panel input value cap, chars (wire + submit).
@@ -578,6 +581,13 @@ pub const PANEL_GROUP_DEPTH: usize = 4;
 /// assets stay in the TUI dock (kitty/sixel) and become an
 /// honest `unsupported` row naming the cap.
 pub const PANEL_IMAGE_LIMIT: usize = 256 * 1024;
+/// Panel pty snapshot caps (refs #686): tail lines per
+/// row, and terminals headless read-polls for open
+/// panels. Over-cap lines truncate honestly (flagged),
+/// never silently.
+pub const PANEL_PTY_LINE_LIMIT: usize = 200;
+pub const PANEL_PTY_TERMINAL_LIMIT: usize = 16;
+
 /// Panel canvas caps (refs #686): shapes per canvas row
 /// and total points across them. Over cap the row is an
 /// honest `unsupported` naming the counts — a partial
@@ -797,6 +807,92 @@ fn panel_image_row(
              gif/webp/svg); open the mod in the TUI dock"
                 .into()),
     }
+}
+
+/// One pty snapshot line for the wire: ANSI escape
+/// sequences (CSI/OSC/other ESC) and control chars
+/// stripped — no raw escape ever reaches a frontend —
+/// tabs expanded, capped like other panel text. Plain
+/// text v1: SGR colour is dropped, named in docs.
+fn panel_pty_line(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                // CSI: params/intermediates then a final byte.
+                Some('[') => {
+                    for n in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&n) {
+                            break;
+                        }
+                    }
+                }
+                // OSC: until BEL or ST (ESC \\).
+                Some(']') => {
+                    let mut prev_esc = false;
+                    for n in chars.by_ref() {
+                        if n == '\u{7}' || (prev_esc && n == '\\') {
+                            break;
+                        }
+                        prev_esc = n == '\u{1b}';
+                    }
+                }
+                // Other escape: drop its final byte too.
+                _ => {}
+            },
+            '\t' => out.push_str("    "),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out.chars().take(PANEL_TEXT_LIMIT).collect()
+}
+
+/// One `pty_pane` node as a read-only text-snapshot row
+/// (refs #686): the output lines the JS builder copied
+/// from live `HerdrData`, tail-windowed by the node's
+/// scroll like the TUI dock, capped and escape-stripped.
+/// Honest label: snapshot only, no input — typing stays
+/// with the real terminal (live stream is a named
+/// follow-up). Empty lines stay empty with the note
+/// naming why, never demo text.
+fn panel_pty_row(node: &ratatui_shell::UiNode) -> Value {
+    let terminal = node
+        .terminal
+        .as_deref()
+        .map(panel_text)
+        .filter(|t| !t.trim().is_empty());
+    let title = node
+        .title
+        .as_deref()
+        .map(panel_text)
+        .filter(|t| !t.trim().is_empty());
+    let end = node
+        .lines
+        .len()
+        .saturating_sub(node.scroll as usize);
+    let start = end.saturating_sub(PANEL_PTY_LINE_LIMIT);
+    let lines: Vec<String> = node.lines[start..end]
+        .iter()
+        .map(|l| panel_pty_line(l))
+        .collect();
+    let note = if terminal.is_none() {
+        "no terminal selected — read-only snapshot, open the terminal to type"
+    } else if lines.is_empty() {
+        "no output yet — read-only snapshot, open the terminal to type"
+    } else {
+        "read-only snapshot — open the terminal to type"
+    };
+    json!({
+        "kind": "pty",
+        "terminal": terminal,
+        "title": title,
+        "lines": lines,
+        "truncated_lines": start > 0,
+        "scroll": node.scroll,
+        "note": note,
+    })
 }
 
 /// Validate a mod color for the wire: `#rgb` / `#rrggbb`
@@ -1208,9 +1304,46 @@ pub fn panel_rows(
                         })),
                     }
                 }
+                "pty_pane" => {
+                    let row = panel_pty_row(node);
+                    self.push(rows, row);
+                }
                 "image" | "svg" => {
                     let row = panel_image_row(node, self.root);
                     self.push(rows, row);
+                }
+                "flowchart" => {
+                    // Declarative nodes/edges on the wire
+                    // (refs #690/#686): sanitized text,
+                    // dispatchable action ids only. Frontends
+                    // that cannot paint it yet show `text`.
+                    let nodes: Vec<Value> = node.flow_nodes.iter().map(|n| json!({
+                        "id": panel_text(&n.id),
+                        "label": panel_text(&n.label),
+                        "summary": panel_text(&n.summary),
+                        "status": panel_text(&n.status),
+                        "decision": n.decision,
+                        "monitor": n.monitor,
+                        "selected": n.selected,
+                        "action": n.action.as_deref()
+                            .filter(|a| panel_id_ok(a)),
+                    })).collect();
+                    let edges: Vec<Value> = node.flow_edges.iter().map(|e| json!({
+                        "from": panel_text(&e.from),
+                        "to": panel_text(&e.to),
+                        "label": panel_text(&e.label),
+                        "status": panel_text(&e.status),
+                    })).collect();
+                    self.push(rows, json!({
+                        "kind": "flowchart",
+                        "text": format!(
+                            "flowchart: {} nodes, {} edges \
+                             (cells in the TUI dock; panel \
+                             painting not yet)",
+                            nodes.len(), edges.len()),
+                        "nodes": nodes,
+                        "edges": edges,
+                    }));
                 }
                 "list" => {
                     for item in &node.items {
@@ -1235,7 +1368,7 @@ pub fn panel_rows(
                     self.push(rows, row);
                 }
                 other => {
-                    // pty_pane etc: real in the TUI dock,
+                    // other kinds: real in the TUI dock,
                     // not on the panel wire yet; never
                     // dropped, never faked.
                     let label = node
@@ -1374,6 +1507,16 @@ pub struct PanelHost {
     /// refreshed per hc snapshot; static roots/binary
     /// set once by the server.
     ctx: Arc<Mutex<PanelHostCtx>>,
+    /// Terminals named by `pty_pane` nodes in running
+    /// panel trees (refs #686), maintained by the host
+    /// thread; the refresh loop read-polls only these,
+    /// so a panel with no pty costs no terminal reads.
+    pty_wanted: Arc<Mutex<Vec<String>>>,
+    /// Last good screen per terminal address, so an
+    /// empty/failed read keeps the snapshot (same
+    /// last-good rule as the TUI, refs #74) instead of
+    /// blanking the panel row every refresh.
+    pty_outputs: Arc<Mutex<HashMap<String, Vec<String>>>>,
 }
 
 enum PanelMsg {
@@ -1413,6 +1556,8 @@ impl Default for PanelHost {
             )),
             sink: Arc::new(Mutex::new(None)),
             ctx: Arc::new(Mutex::new(PanelHostCtx::default())),
+            pty_wanted: Arc::new(Mutex::new(Vec::new())),
+            pty_outputs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -1431,6 +1576,7 @@ impl PanelHost {
         let data = self.data.clone();
         let sink = self.sink.clone();
         let ctx = self.ctx.clone();
+        let pty_wanted = self.pty_wanted.clone();
         std::thread::spawn(move || {
             let mut mods: HashMap<String, PanelMod> =
                 HashMap::new();
@@ -1457,6 +1603,8 @@ impl PanelHost {
                                 &mut mods, &sink,
                                 &mut async_host,
                             );
+                            panel_update_pty_wanted(
+                                &mods, &pty_wanted);
                             continue;
                         }
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -1503,6 +1651,7 @@ impl PanelHost {
                         );
                     }
                 }
+                panel_update_pty_wanted(&mods, &pty_wanted);
             }
         });
         *guard = Some(tx.clone());
@@ -1540,6 +1689,67 @@ impl PanelHost {
         }
         if let Some(tx) = self.tx.lock().unwrap().clone() {
             let _ = tx.send(PanelMsg::Data);
+        }
+    }
+
+    /// Fill `output` on snapshot terminals an open
+    /// panel shows via `pty_pane` (refs #686): the hc
+    /// snapshot itself carries no output, so headless
+    /// read-polls exactly the wanted terminals (capped,
+    /// deduped, resolved address/label/prefix like the
+    /// JS builder) on each refresh and keeps the last
+    /// good screen on empty/failed reads. No panel or
+    /// no pty node: no reads at all. Runs on the
+    /// refresh loop before `set_data`, so changed
+    /// output pushes `panel.changed` through data.
+    pub fn fill_pty_outputs(&self, snap: &mut hc::Snapshot) {
+        if !snap.live {
+            return;
+        }
+        let wanted = self.pty_wanted.lock().unwrap().clone();
+        if wanted.is_empty() {
+            return;
+        }
+        let mut done: Vec<String> = Vec::new();
+        for id in &wanted {
+            if done.len() >= PANEL_PTY_TERMINAL_LIMIT {
+                break;
+            }
+            let Some(i) = snap
+                .terminals
+                .iter()
+                .position(|t| t.address == *id || t.label == *id)
+                .or_else(|| {
+                    snap.terminals.iter().position(|t| {
+                        t.label
+                            .strip_prefix(id.as_str())
+                            .is_some_and(|r| r.starts_with(' '))
+                    })
+                })
+            else {
+                continue;
+            };
+            let address = snap.terminals[i].address.clone();
+            if address.is_empty() || done.contains(&address) {
+                continue;
+            }
+            done.push(address.clone());
+            let result = hc::read_terminal(snap, &address);
+            let term = &mut snap.terminals[i];
+            if term.output.is_empty() {
+                if let Some(cached) =
+                    self.pty_outputs.lock().unwrap().get(&address)
+                {
+                    term.output = cached.clone();
+                }
+            }
+            crate::apply_read_result(term, result);
+            if crate::pane_io::has_last_good(&term.output) {
+                self.pty_outputs
+                    .lock()
+                    .unwrap()
+                    .insert(address, term.output.clone());
+            }
         }
     }
 
@@ -1625,6 +1835,34 @@ impl PanelHost {
         reply_rx
             .recv()
             .map_err(|_| "mod: panel host thread died".to_string())?
+    }
+}
+
+/// Recompute the pty terminals running panels show
+/// (refs #686): deduped, capped, from each instance's
+/// current tree. Called by the host thread after every
+/// verb/tick/data push so close/switch stops polling.
+fn panel_update_pty_wanted(
+    mods: &HashMap<String, PanelMod>,
+    wanted: &Arc<Mutex<Vec<String>>>,
+) {
+    let mut out: Vec<String> = Vec::new();
+    for panel in mods.values() {
+        let mut named = Vec::new();
+        crate::pane_io::collect_pty_pane_terminals(
+            &panel.watcher.node, &mut named);
+        for id in named {
+            if out.len() >= PANEL_PTY_TERMINAL_LIMIT {
+                break;
+            }
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    let mut guard = wanted.lock().unwrap();
+    if *guard != out {
+        *guard = out;
     }
 }
 
@@ -2167,16 +2405,21 @@ pub fn default_socket_path(session_override: Option<&str>) -> Result<PathBuf, St
             .join("herdr-rtui")
             .join(format!("{session}.sock")));
     }
-    let state = match std::env::var_os("XDG_STATE_HOME")
-        .filter(|v| !v.is_empty())
-    {
+    let state = match std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
         Some(dir) => PathBuf::from(dir),
-        None => {
-            let home = std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .ok_or("headless: no XDG_RUNTIME_DIR, XDG_STATE_HOME or HOME for the socket path; pass --headless-socket")?;
-            PathBuf::from(home).join(".local").join("state")
-        }
+        // Windows has no XDG/HOME by default: per-user local app data
+        // (%LOCALAPPDATA%) is the valid home for a runtime socket file,
+        // with %USERPROFILE% as the home fallback (refs #707).
+        None => match std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => {
+                let home = std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+                    .ok_or("headless: no XDG_RUNTIME_DIR, XDG_STATE_HOME, LOCALAPPDATA, HOME or USERPROFILE for the socket path; pass --headless-socket")?;
+                PathBuf::from(home).join(".local").join("state")
+            }
+        },
     };
     Ok(state.join("herdr-rtui").join(format!("{session}.sock")))
 }
@@ -3731,6 +3974,9 @@ mod unix {
             opts.session.as_deref(),
         );
         crate::enrich_agent_detection(&mut snap, &opts.known_agents);
+        // Pty snapshots for open panels (refs #686):
+        // read-poll only terminals a panel tree shows.
+        panel.fill_pty_outputs(&mut snap);
         // Live data for panel mods (refs #686 slice 0):
         // outside the shared lock — the host thread may
         // broadcast panel.changed, which locks shared.
@@ -5048,13 +5294,16 @@ mod tests {
             ..Default::default()
         };
         // Explicit cwd wins, validated as a real directory.
+        // Explicit cwd wins over the space dir; use a real directory
+        // on every OS ("/tmp" does not exist on Windows, refs #707).
+        let tmp_cwd = std::env::temp_dir().to_string_lossy().into_owned();
         let (out, _, _) = handle_request(
-            r#"{"id":4,"type":"open-terminal","cwd":"/tmp"}"#,
+            &serde_json::json!({"id": 4, "type": "open-terminal", "cwd": tmp_cwd}).to_string(),
             &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
         );
         assert_eq!(out["type"], "ok");
         assert_eq!(out["verb"], "open-terminal");
-        assert_eq!(out["cwd"], "/tmp");
+        assert_eq!(out["cwd"], tmp_cwd);
         assert_eq!(out["pane"], Value::Null);
         assert!(out["note"]
             .as_str()
@@ -5088,7 +5337,7 @@ mod tests {
         assert_eq!(
             spawned.borrow().as_slice(),
             [
-                Some("/tmp".to_string()),
+                Some(tmp_cwd.clone()),
                 Some("/home/u/other".to_string()),
                 Some("/home/u/other".to_string()),
                 Some("/home/u/proj".to_string()),
@@ -5456,6 +5705,71 @@ mod tests {
         assert_eq!(
             panel_input_value(&"x".repeat(5000), false).len(),
             PANEL_INPUT_LIMIT);
+    }
+
+    #[test]
+    fn panel_rows_flowchart_is_declarative() {
+        use ratatui_shell::{flowchart, v_flex, FlowEdge, FlowNode};
+        let mut a = FlowNode::new("a", "Start").status("ok")
+            .action("pick:a");
+        a.selected = true;
+        let tree = v_flex(vec![flowchart(
+            vec![a, FlowNode::new("b", "Bad\u{1b}").status("bad")],
+            vec![FlowEdge::new("a", "b").label("go")],
+        )]);
+        let (rows, _) = panel_rows(&tree, None);
+        assert_eq!(rows[0]["kind"], "flowchart");
+        assert_eq!(rows[0]["nodes"][0]["action"], "pick:a");
+        assert_eq!(rows[0]["nodes"][0]["selected"], true);
+        assert_eq!(rows[0]["nodes"][1]["label"], "Bad");
+        assert_eq!(rows[0]["edges"][0]["label"], "go");
+        assert!(rows[0]["text"].as_str().unwrap()
+            .contains("2 nodes, 1 edges"));
+    }
+
+    #[test]
+    fn panel_rows_pty_snapshot_caps_and_strips() {
+        use ratatui_shell::{pty_pane, v_flex};
+        // Escape/control stripped, tab expanded, honest note.
+        let node = pty_pane("t1", vec![
+            "\u{1b}[31mred\u{1b}[0m\ttext".into(),
+            "\u{1b}]8;;https://example.com\u{7}link\u{1b}]8;;\u{7}".into(),
+            "plain\u{7}bell".into(),
+        ]);
+        let (rows, _) = panel_rows(&v_flex(vec![node]), None);
+        assert_eq!(rows[0]["kind"], "pty");
+        assert_eq!(rows[0]["terminal"], "t1");
+        assert_eq!(rows[0]["lines"][0], "red    text");
+        assert_eq!(rows[0]["lines"][1], "link");
+        assert_eq!(rows[0]["lines"][2], "plainbell");
+        assert_eq!(rows[0]["truncated_lines"], false);
+        assert!(rows[0]["note"].as_str().unwrap()
+            .contains("read-only snapshot"));
+        assert!(!rows[0].to_string().contains('\u{1b}'));
+
+        // Tail window + scroll + line cap flagged.
+        let many: Vec<String> =
+            (0..250).map(|i| format!("line{i}")).collect();
+        let mut node = pty_pane("t2", many);
+        let (rows, _) =
+            panel_rows(&v_flex(vec![node.clone()]), None);
+        assert_eq!(rows[0]["lines"].as_array().unwrap().len(),
+                   PANEL_PTY_LINE_LIMIT);
+        assert_eq!(rows[0]["lines"][0], "line50");
+        assert_eq!(rows[0]["truncated_lines"], true);
+        node.scroll = 10;
+        let (rows, _) = panel_rows(&v_flex(vec![node]), None);
+        let lines = rows[0]["lines"].as_array().unwrap();
+        assert_eq!(lines.last().unwrap(), "line239");
+
+        // No terminal / no output: honest empty, no demo.
+        let node = pty_pane("", Vec::new());
+        let (rows, _) = panel_rows(&v_flex(vec![node]), None);
+        assert_eq!(rows[0]["kind"], "pty");
+        assert!(rows[0]["terminal"].is_null());
+        assert!(rows[0]["lines"].as_array().unwrap().is_empty());
+        assert!(rows[0]["note"].as_str().unwrap()
+            .contains("no terminal"));
     }
 
     #[test]
