@@ -2022,8 +2022,21 @@ Commands (refs #626):
   `["open","panel"]` when the mod can really open, else
   empty with `error` naming why. The catalog is built at
   headless startup; a config change needs a restart.
-  Project mods (`.herdr-mods/`, trust-gated) are not in the
-  catalog yet.
+  Project mods (refs #686): `.herdr-mods/` discovered from
+  live pane cwds (nearest ancestor wins, same walk as the
+  TUI) joins the catalog with `source:"project"`, `trust`
+  (`trusted`/`untrusted`/`denied`/`changed`), `dir`
+  (project directory) and `state` `project` + trust.
+  Commands exist only when trusted with no error; the
+  entry path is withheld before trust, labels are
+  control-stripped, discovery runs no mod code, and every
+  `mod` verb re-discovers/revalidates hash + trust before
+  running anything (a changed/revoked mod is refused and
+  its running panel stopped). Trust itself stays a TUI
+  decision — no frontend prompt verb; untrusted/changed/
+  denied errors name that. Same-name project mods from
+  different dirs stay distinct: verbs accept `dir` beside
+  `mod`, panel instances key on name + dir.
 - `mod` `{"type":"mod","action":"open","mod":"<name>"}`
   (`action` may be omitted) — open a universal mod: a new
   hc pane running this binary with `--mod <name>` (session/
@@ -2037,7 +2050,7 @@ Commands (refs #626):
   `{"type":"mod","action":"panel","mod":"<name>"}` starts
   (or reuses) one backend instance of the mod in headless
   (same QuickJS host as the TUI dock, unsandboxed like
-  every mod; only catalog mods) and returns
+  every mod; only catalog mods, project mods trusted only) and returns
   `panel:{mod,title,badge,rows,truncated}`: the tree
   flattened to `text` rows (bold/dim kept), `button`
   rows (`id` = the mod's action name, `label`, `active`,
@@ -2099,7 +2112,7 @@ Commands (refs #626):
   deliveries) and the new tree pushes as
   `panel.changed`. Frontend supplies no params —
   mod JS does, same trusted-catalog model as the
-  dock; project mods are not in the catalog yet. Live data + ticker (refs #686 slice 0):
+  dock; project mods join the catalog trust-gated (above). Live data + ticker (refs #686 slice 0):
   panel instances are fed the same `HerdrData` the TUI
   dock gets (terminals/machines/output/status/space,
   home/config roots/prefix/help from config), refreshed
