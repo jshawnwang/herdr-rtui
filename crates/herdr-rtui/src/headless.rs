@@ -568,7 +568,10 @@ pub fn panel_herdr_data(
 /// buttons, inputs, images, nested groups and read-only
 /// pty text snapshots (refs #686); canvas nodes become an
 /// honest `unsupported` row, never dropped silently and
-/// never faked.
+/// never faked. A `flowchart` node (refs #690) rides as a
+/// declarative `flowchart` row carrying its nodes/edges,
+/// so a frontend can paint the same data later (#686);
+/// until then it shows honest text.
 pub const PANEL_ROW_LIMIT: usize = 200;
 pub const PANEL_TEXT_LIMIT: usize = 500;
 /// Panel input value cap, chars (wire + submit).
@@ -1017,6 +1020,39 @@ pub fn panel_rows(
                 "image" | "svg" => {
                     let row = panel_image_row(node, self.root);
                     self.push(rows, row);
+                }
+                "flowchart" => {
+                    // Declarative nodes/edges on the wire
+                    // (refs #690/#686): sanitized text,
+                    // dispatchable action ids only. Frontends
+                    // that cannot paint it yet show `text`.
+                    let nodes: Vec<Value> = node.flow_nodes.iter().map(|n| json!({
+                        "id": panel_text(&n.id),
+                        "label": panel_text(&n.label),
+                        "summary": panel_text(&n.summary),
+                        "status": panel_text(&n.status),
+                        "decision": n.decision,
+                        "monitor": n.monitor,
+                        "selected": n.selected,
+                        "action": n.action.as_deref()
+                            .filter(|a| panel_id_ok(a)),
+                    })).collect();
+                    let edges: Vec<Value> = node.flow_edges.iter().map(|e| json!({
+                        "from": panel_text(&e.from),
+                        "to": panel_text(&e.to),
+                        "label": panel_text(&e.label),
+                        "status": panel_text(&e.status),
+                    })).collect();
+                    self.push(rows, json!({
+                        "kind": "flowchart",
+                        "text": format!(
+                            "flowchart: {} nodes, {} edges \
+                             (cells in the TUI dock; panel \
+                             painting not yet)",
+                            nodes.len(), edges.len()),
+                        "nodes": nodes,
+                        "edges": edges,
+                    }));
                 }
                 "list" => {
                     for item in &node.items {
@@ -5359,6 +5395,26 @@ mod tests {
         assert_eq!(
             panel_input_value(&"x".repeat(5000), false).len(),
             PANEL_INPUT_LIMIT);
+    }
+
+    #[test]
+    fn panel_rows_flowchart_is_declarative() {
+        use ratatui_shell::{flowchart, v_flex, FlowEdge, FlowNode};
+        let mut a = FlowNode::new("a", "Start").status("ok")
+            .action("pick:a");
+        a.selected = true;
+        let tree = v_flex(vec![flowchart(
+            vec![a, FlowNode::new("b", "Bad\u{1b}").status("bad")],
+            vec![FlowEdge::new("a", "b").label("go")],
+        )]);
+        let (rows, _) = panel_rows(&tree, None);
+        assert_eq!(rows[0]["kind"], "flowchart");
+        assert_eq!(rows[0]["nodes"][0]["action"], "pick:a");
+        assert_eq!(rows[0]["nodes"][0]["selected"], true);
+        assert_eq!(rows[0]["nodes"][1]["label"], "Bad");
+        assert_eq!(rows[0]["edges"][0]["label"], "go");
+        assert!(rows[0]["text"].as_str().unwrap()
+            .contains("2 nodes, 1 edges"));
     }
 
     #[test]
