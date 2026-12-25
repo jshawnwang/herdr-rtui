@@ -150,12 +150,16 @@ Headless protocol (guide: Headless protocol)
   backend panel instance runs) + `mod` open (new hc pane,
   rtui `--mod`) + declarative panel B1+B2 (`mod` panel /
   panel-action / panel-input: mod's own render tree as
-  text/button/input/image/group rows, one backend
+  text/button/input/image/group/canvas rows, one backend
   instance shared by frontends, `panel.changed`
   broadcast; panel mods fed live `HerdrData` + 250 ms
   background ticker, push only on change (refs #686
-  slice 0); images capped data URIs, canvas/pty honest
-  `unsupported`; example `mods/example-panel`)
+  slice 0); images capped data URIs; canvas shapes
+  validated on wire (512/8192 caps, over cap honest
+  `unsupported` with counts) rendered inline SVG in
+  webview — paint-clock/example-canvas/gameboy
+  universal (refs #686); pty honest `unsupported`;
+  example `mods/example-panel`)
   commands + `snapshot.invalidated`/`notify`/
   `handover.changed` events; unknown verb errors, never
   demo data; VS Code extension in `vscode/` (`.vsix` ships
