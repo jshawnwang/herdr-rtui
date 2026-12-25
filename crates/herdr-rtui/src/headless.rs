@@ -75,6 +75,10 @@ pub struct HeadlessOpts {
     /// pinned/dir-triggered state. Static for the server's
     /// life; a config change needs a headless restart.
     pub mods: Vec<ModEntry>,
+    /// Config for project-mod discovery (refs #686):
+    /// `.herdr-mods/` entries join the catalog from live
+    /// pane cwds, trust-gated. None in tests / disabled.
+    pub project_cfg: Option<crate::config::Config>,
     /// Static `HerdrData` fields for panel mods (refs
     /// #686 slice 0): home/config roots/prefix/help built
     /// from config at startup; live terminals/machines/
@@ -116,12 +120,25 @@ pub struct ModEntry {
     pub state: Vec<String>,
     pub commands: Vec<String>,
     pub error: Option<String>,
+    /// Project-mod trust (refs #686):
+    /// trusted/untrusted/denied/changed; null otherwise.
+    pub trust: Option<String>,
+    /// Project directory for project mods; null else.
+    pub dir: Option<String>,
     /// Entry file for the panel host (refs #673 B1);
     /// internal, never on the wire.
     pub path: Option<PathBuf>,
 }
 
 impl ModEntry {
+    /// Backend panel instance identity: project mods
+    /// from different dirs never share an instance.
+    pub fn panel_key(&self) -> String {
+        match &self.dir {
+            Some(dir) => format!("{}\0{dir}", self.name),
+            None => self.name.clone(),
+        }
+    }
     pub fn to_value(&self) -> Value {
         json!({
             "name": self.name,
@@ -133,6 +150,8 @@ impl ModEntry {
             "state": self.state,
             "commands": self.commands,
             "error": self.error,
+            "trust": self.trust,
+            "dir": self.dir,
         })
     }
 }
@@ -189,6 +208,8 @@ pub fn mod_catalog(cfg: &crate::config::Config) -> Vec<ModEntry> {
             } else {
                 Vec::new()
             },
+            trust: None,
+            dir: None,
             path: m.main.clone(),
             error,
         });
@@ -215,6 +236,8 @@ pub fn mod_catalog(cfg: &crate::config::Config) -> Vec<ModEntry> {
             } else {
                 vec!["open".into(), "panel".into()]
             },
+            trust: None,
+            dir: None,
             path: p.path.clone(),
             error: missing.then(|| {
                 "pinned mod not installed where headless can see".into()
@@ -239,11 +262,197 @@ pub fn mod_catalog(cfg: &crate::config::Config) -> Vec<ModEntry> {
             } else {
                 vec!["open".into(), "panel".into()]
             },
+            trust: None,
+            dir: None,
             path: d.path.clone(),
             error: missing.then(|| {
                 "dir mod not installed where headless can see".into()
             }),
         });
+    }
+    out
+}
+
+
+/// Project-mod catalog entries (refs #686): discover
+/// `.herdr-mods/` from live pane cwds (nearest ancestor
+/// wins, same walk as the TUI, refs #582), one entry per
+/// project dir + identity. Manifests are data only —
+/// discovery runs no mod code (FIFO-safe capped reads in
+/// config.rs), labels are control-stripped, and commands
+/// exist only when trusted with no error; the entry path
+/// is withheld until then so no host can run it early.
+/// Trust stays a TUI decision (no frontend prompt verb):
+/// untrusted/changed/denied errors name that honestly.
+pub fn project_entries(
+    cfg: &crate::config::Config,
+    cwds: &[String],
+) -> Vec<ModEntry> {
+    use crate::config::{clean_display_text, ProjectTrust};
+    let clean = |v: &str| -> String {
+        clean_display_text(v).trim().chars().take(64).collect()
+    };
+    let mut out: Vec<ModEntry> = Vec::new();
+    let mut seen_cwd: Vec<&str> = Vec::new();
+    for cwd in cwds {
+        if seen_cwd.contains(&cwd.as_str()) {
+            continue;
+        }
+        seen_cwd.push(cwd);
+        let found = cfg.project_mods_for(cwd);
+        let Some(project_dir) = found.project_dir.clone() else {
+            continue;
+        };
+        let dir_label =
+            clean_display_text(&project_dir.display().to_string());
+        if let Some(error) = &found.error {
+            let name = ".herdr-mods".to_string();
+            if !out.iter().any(|e| {
+                e.name == name && e.dir.as_deref() == Some(&dir_label)
+            }) {
+                out.push(ModEntry {
+                    label: name.clone(),
+                    name,
+                    icon: None,
+                    ascii: None,
+                    source: "project".into(),
+                    badge: Some("!".into()),
+                    state: vec!["project".into(), "refused".into()],
+                    commands: Vec::new(),
+                    error: Some(clean_display_text(error)),
+                    trust: Some("untrusted".into()),
+                    dir: Some(dir_label.clone()),
+                    path: None,
+                });
+            }
+            continue;
+        }
+        for m in &found.mods {
+            let name = clean(&m.identity());
+            if out.iter().any(|e| {
+                e.name == name && e.dir.as_deref() == Some(&dir_label)
+            }) {
+                continue;
+            }
+            let trust = if m.changed {
+                "changed"
+            } else {
+                m.trust.label()
+            };
+            let trusted =
+                m.trust == ProjectTrust::Allowed && !m.changed;
+            let error = match (&m.error, trusted, m.changed, m.trust) {
+                (Some(e), _, _, _) => {
+                    Some(clean_display_text(e))
+                }
+                (None, true, _, _) => None,
+                (None, _, true, _) => Some(
+                    "project mod changed since the trust decision; \
+                     trust it again in the TUI first \
+                     (mods are not sandboxed)"
+                        .into(),
+                ),
+                (None, _, _, ProjectTrust::Denied) => Some(
+                    "project mod trust denied; revoke the denial \
+                     in the TUI first"
+                        .into(),
+                ),
+                (None, _, _, _) => Some(
+                    "project mod not trusted yet; trust it in \
+                     the TUI first (mods are not sandboxed)"
+                        .into(),
+                ),
+            };
+            let openable = trusted && error.is_none();
+            out.push(ModEntry {
+                label: clean(&m.display_label()),
+                name,
+                icon: m.icon.as_deref().map(clean),
+                ascii: m.ascii.as_deref().map(clean),
+                source: "project".into(),
+                badge: (!openable).then(|| "!".to_string()),
+                state: vec!["project".into(), trust.into()],
+                commands: if openable {
+                    vec!["open".into(), "panel".into()]
+                } else {
+                    Vec::new()
+                },
+                error,
+                trust: Some(trust.into()),
+                dir: Some(dir_label.clone()),
+                // Withheld until trusted: no code path
+                // reaches a host before the trust gate.
+                path: openable.then(|| m.entry.clone()).flatten(),
+            });
+        }
+    }
+    out
+}
+
+
+/// Cheap project-mod change stamp (refs #686): stat
+/// (mtime+len) of `.herdr-mods/*` entries under pane-cwd
+/// ancestors, so editing a project mod refreshes the
+/// snapshot catalog to `changed` on the next poll —
+/// hashing still runs only when this stamp moves.
+pub fn project_stamp(cwds: &[String]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for cwd in cwds {
+        let mut dir = Some(std::path::Path::new(cwd));
+        while let Some(d) = dir {
+            let candidate = d.join(".herdr-mods");
+            if candidate.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(&candidate) {
+                    let mut rows: Vec<String> = Vec::new();
+                    for e in entries.flatten() {
+                        // Mod dir + its files (one level):
+                        // editing mod.js moves the stamp.
+                        let mut paths = vec![e.path()];
+                        if let Ok(inner) =
+                            std::fs::read_dir(e.path())
+                        {
+                            paths.extend(
+                                inner.flatten().map(|i| i.path()),
+                            );
+                        }
+                        for path in paths {
+                            let meta =
+                                std::fs::metadata(&path).ok();
+                            rows.push(format!(
+                                "{}:{:?}:{}",
+                                path.display(),
+                                meta.as_ref()
+                                    .and_then(|m| m.modified().ok()),
+                                meta.map(|m| m.len()).unwrap_or(0)
+                            ));
+                        }
+                    }
+                    rows.sort();
+                    parts.extend(rows);
+                }
+                break;
+            }
+            dir = d.parent();
+        }
+    }
+    parts.sort();
+    parts.dedup();
+    parts.join("\n")
+}
+
+/// Base catalog + project entries for these pane cwds.
+/// A project identity colliding with a base name already
+/// carries the `(project)` label from discovery; a
+/// same-name entry from another project dir is kept
+/// distinct by `dir` and the verb lookup below.
+pub fn catalog_with_project(
+    base: &[ModEntry],
+    cfg: Option<&crate::config::Config>,
+    cwds: &[String],
+) -> Vec<ModEntry> {
+    let mut out = base.to_vec();
+    if let Some(cfg) = cfg {
+        out.extend(project_entries(cfg, cwds));
     }
     out
 }
@@ -1081,6 +1290,8 @@ struct PanelMod {
     tree: Value,
     /// Catalog label, for ticker/data-push trees.
     label: String,
+    name: String,
+    dir: Option<String>,
     /// Async host requests submitted, not yet delivered
     /// (refs #686 async): per-mod in-flight cap.
     inflight: usize,
@@ -1185,6 +1396,7 @@ enum PanelMsg {
         String,
         std::sync::mpsc::Sender<Option<Option<String>>>,
     ),
+    Close(String),
     /// Live data changed in the shared slot; apply the
     /// latest to every running panel instance and push
     /// what changed. Unit payload: queued duplicates
@@ -1281,6 +1493,9 @@ impl PanelHost {
                                 .map(|m| m.badge.clone()),
                         );
                     }
+                    PanelMsg::Close(key) => {
+                        mods.remove(&key);
+                    }
                     PanelMsg::Data => {
                         panel_apply_data(
                             &mut mods, &current, &sink,
@@ -1301,6 +1516,13 @@ impl PanelHost {
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         tx.send(PanelMsg::Badge(name.to_string(), reply_tx)).ok()?;
         reply_rx.recv().ok()?
+    }
+
+    /// Stop one panel instance (trust lost, refs #686).
+    pub fn close(&self, entry: &ModEntry) {
+        if let Some(tx) = self.tx.lock().unwrap().clone() {
+            let _ = tx.send(PanelMsg::Close(entry.panel_key()));
+        }
     }
 
     /// Feed fresh live data (refs #686 slice 0). Equal
@@ -1578,14 +1800,15 @@ fn panel_emit(
 }
 
 fn panel_changed_event(
-    name: &str,
+    _key: &str,
     panel: &PanelMod,
     ignored: &[String],
 ) -> Value {
     let mut event = json!({
         "type": "event",
         "event": "panel.changed",
-        "mod": name,
+        "mod": panel.name,
+        "dir": panel.dir,
         "panel": panel.tree,
         "closed": false,
     });
@@ -1687,7 +1910,8 @@ fn panel_open(
     data: &ratatui_shell::HerdrData,
     async_host: &mut PanelAsync,
 ) -> Result<PanelOutcome, String> {
-    if !mods.contains_key(&entry.name) {
+    let key = entry.panel_key();
+    if !mods.contains_key(&key) {
         let path = entry.path.as_ref().ok_or_else(|| {
             format!(
                 "mod: {} has no entry file for a panel: {}",
@@ -1706,17 +1930,19 @@ fn panel_open(
             format!("mod: panel {} failed to load: {e}", entry.name)
         })?;
         mods.insert(
-            entry.name.clone(),
+            key.clone(),
             PanelMod {
                 watcher,
                 badge: None,
                 tree: Value::Null,
                 label: entry.label.clone(),
                 inflight: 0,
+                name: entry.name.clone(),
+                dir: entry.dir.clone(),
             },
         );
     }
-    let panel = mods.get_mut(&entry.name).unwrap();
+    let panel = mods.get_mut(&entry.panel_key()).unwrap();
     panel.label = entry.label.clone();
     if panel.watcher.data() != data {
         panel.watcher.set_data(data.clone());
@@ -1746,7 +1972,7 @@ fn panel_action(
     async_host: &mut PanelAsync,
 ) -> Result<PanelOutcome, String> {
     let _ = panel_open(mods, entry, data, async_host)?;
-    let panel = mods.get_mut(&entry.name).unwrap();
+    let panel = mods.get_mut(&entry.panel_key()).unwrap();
     let root = panel.watcher.asset_root();
     let (rows, _) = panel_rows(&panel.watcher.node, Some(&root));
     let known = panel_row_ids(&rows, "button")
@@ -1761,7 +1987,7 @@ fn panel_action(
     if id == "close" || id == "quit" {
         let badge = panel.badge.clone();
         let tree = panel.tree.clone();
-        mods.remove(&entry.name);
+        mods.remove(&entry.panel_key());
         return Ok(PanelOutcome {
             tree,
             badge,
@@ -1800,7 +2026,7 @@ fn panel_input(
     async_host: &mut PanelAsync,
 ) -> Result<PanelOutcome, String> {
     let _ = panel_open(mods, entry, data, async_host)?;
-    let panel = mods.get_mut(&entry.name).unwrap();
+    let panel = mods.get_mut(&entry.panel_key()).unwrap();
     let root = panel.watcher.asset_root();
     let (rows, _) = panel_rows(&panel.watcher.node, Some(&root));
     // Multiline-ness comes from the tree, not the wire.
@@ -2474,7 +2700,14 @@ pub fn handle_request(
                     if let Some(name) =
                         m.get("name").and_then(Value::as_str)
                     {
-                        if let Some(badge) = panel.badge(name) {
+                        let key = match m
+                            .get("dir")
+                            .and_then(Value::as_str)
+                        {
+                            Some(dir) => format!("{name}\0{dir}"),
+                            None => name.to_string(),
+                        };
+                        if let Some(badge) = panel.badge(&key) {
                             m["badge"] = json!(badge);
                             if let Some(state) = m
                                 .get_mut("state")
@@ -3165,7 +3398,13 @@ pub fn handle_request(
                     )
                 }
             };
-            let entry = match mods.iter().find(|m| m.name == name) {
+            let want_dir =
+                v.get("dir").and_then(Value::as_str);
+            let entry = match mods.iter().find(|m| {
+                m.name == name
+                    && want_dir
+                        .is_none_or(|d| m.dir.as_deref() == Some(d))
+            }) {
                 Some(e) => e,
                 None => {
                     return (
@@ -3236,6 +3475,7 @@ pub fn handle_request(
                                 "type": "event",
                                 "event": "panel.changed",
                                 "mod": name,
+                                "dir": entry.dir,
                                 "panel": out.tree,
                                 "closed": out.closed,
                             }));
@@ -3280,7 +3520,18 @@ pub fn handle_request(
                     Vec::new(),
                 );
             }
-            match open_mod(&name) {
+            // Project mods open by entry path (trusted
+            // only — commands gate above); others by name.
+            let open_ref = if entry.source == "project" {
+                entry
+                    .path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| name.clone())
+            } else {
+                name.clone()
+            };
+            match open_mod(&open_ref) {
                 Ok(pane) => (
                     json!({
                         "id": id, "type": "ok", "verb": "mod",
@@ -3363,6 +3614,11 @@ mod unix {
         /// hc socket that answered the last refresh, for
         /// ask/send delivery; None when hc is not live.
         hc_socket_live: Option<PathBuf>,
+        /// Base + project catalog for current pane cwds
+        /// (refs #686), recomputed when cwds or the trust
+        /// file change — discovery hashes, never per poll.
+        catalog: Vec<ModEntry>,
+        catalog_key: String,
     }
 
     type SharedState = Arc<Mutex<Shared>>;
@@ -3481,17 +3737,56 @@ mod unix {
         panel.set_data(panel_herdr_data(&snap, &opts.panel_data));
         panel.set_live(snap.socket.clone(), snap.live);
         let socket = snap.socket.clone();
+        // Project catalog (refs #686): key = pane cwds +
+        // trust-file stamp, so a TUI trust decision or a
+        // pane cd refreshes entries; hashing runs only
+        // on key change, outside the shared lock.
+        let cwds: Vec<String> = snap
+            .terminals
+            .iter()
+            .filter_map(|t| t.root_cwd.clone().or_else(|| t.cwd.clone()))
+            .collect();
+        let trust_stamp = opts
+            .project_cfg
+            .as_ref()
+            .map(|cfg| {
+                let path = crate::config::project_trust_path(
+                    &cfg.rtui_home,
+                );
+                std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .map(|t| format!("{t:?}"))
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+        let catalog_key =
+            format!("{}|{trust_stamp}|{}", cwds.join("\n"), project_stamp(&cwds));
+        let catalog = {
+            let stale = shared.lock().unwrap().catalog_key
+                != catalog_key;
+            stale.then(|| {
+                catalog_with_project(
+                    &opts.mods,
+                    opts.project_cfg.as_ref(),
+                    &cwds,
+                )
+            })
+        };
         let (changed, notifies) = {
             let mut guard = shared.lock().unwrap();
             if !snap.live {
                 guard.reaches.clear();
             }
             guard.hc_socket_live = snap.socket.clone();
+            if let Some(catalog) = catalog {
+                guard.catalog = catalog;
+                guard.catalog_key = catalog_key;
+            }
             let value = snapshot_value(
                 &snap,
                 &guard.reaches,
                 handover.lock().unwrap().as_ref(),
-                &opts.mods,
+                &guard.catalog.clone(),
             );
             let serialized = value.to_string();
             let changed = serialized != guard.serialized;
@@ -3642,10 +3937,75 @@ mod unix {
             if line.trim().is_empty() {
                 continue;
             }
-            let (snapshot, hc_socket_live) = {
+            let (snapshot, hc_socket_live, mut catalog) = {
                 let guard = shared.lock().unwrap();
-                (guard.snapshot.clone(), guard.hc_socket_live.clone())
+                (
+                    guard.snapshot.clone(),
+                    guard.hc_socket_live.clone(),
+                    guard.catalog.clone(),
+                )
             };
+            // Project trust revalidation (refs #686):
+            // a mod verb re-discovers its project entry
+            // fresh (hash + trust file), so a changed or
+            // revoked mod is refused — and a running panel
+            // stopped — before any code runs again. The
+            // snapshot catalog may lag; the gate never does.
+            if let (Some(cfg), Ok(req)) = (
+                &opts.project_cfg,
+                serde_json::from_str::<Value>(line.trim()),
+            ) {
+                if req.get("type").and_then(Value::as_str)
+                    == Some("mod")
+                {
+                    if let Some(name) =
+                        req.get("mod").and_then(Value::as_str)
+                    {
+                        let want_dir =
+                            req.get("dir").and_then(Value::as_str);
+                        if let Some(pos) =
+                            catalog.iter().position(|m| {
+                                m.name == name
+                                    && m.source == "project"
+                                    && want_dir.is_none_or(|d| {
+                                        m.dir.as_deref() == Some(d)
+                                    })
+                            })
+                        {
+                            let dir = catalog[pos]
+                                .dir
+                                .clone()
+                                .unwrap_or_default();
+                            let fresh = project_entries(
+                                cfg,
+                                std::slice::from_ref(&dir),
+                            )
+                            .into_iter()
+                            .find(|m| m.name == name);
+                            match fresh {
+                                Some(entry) => {
+                                    if entry.commands.is_empty() {
+                                        panel.close(&entry);
+                                    }
+                                    catalog[pos] = entry;
+                                }
+                                None => {
+                                    panel.close(&catalog[pos]);
+                                    catalog[pos].commands.clear();
+                                    catalog[pos].path = None;
+                                    catalog[pos].badge =
+                                        Some("!".into());
+                                    catalog[pos].error = Some(
+                                        "project mod no longer \
+                                         discovered; refused"
+                                            .into(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             // Delivery runs on this client's thread only,
             // holding no shared locks: hc terminal.send may
             // wait up to 65 s (draft/quiet period), and
@@ -3720,7 +4080,7 @@ mod unix {
                 &handover,
                 &deliver,
                 &spawn,
-                &opts.mods,
+                &catalog,
                 &open_mod,
                 &panel,
             );
@@ -3789,6 +4149,8 @@ mod unix {
             reaches: HashMap::new(),
             clients: HashMap::new(),
             hc_socket_live: None,
+            catalog: opts.mods.clone(),
+            catalog_key: String::new(),
         }));
         let handover: HandoverState = Arc::new(Mutex::new(None));
         let panel: Arc<PanelHost> = Arc::new(PanelHost::new());
@@ -4781,6 +5143,8 @@ mod tests {
                 state: vec!["installed".into(), "pinned".into()],
                 commands: vec!["open".into(), "panel".into()],
                 error: None,
+                trust: None,
+                dir: None,
                 path: None,
             },
             ModEntry {
@@ -4793,6 +5157,8 @@ mod tests {
                 state: vec!["installed".into()],
                 commands: Vec::new(),
                 error: Some("mod.json: bad".into()),
+                trust: None,
+                dir: None,
                 path: None,
             },
         ]
@@ -4913,6 +5279,81 @@ mod tests {
         assert_eq!(ghost.badge.as_deref(), Some("!"));
         assert!(ghost.error.as_deref().unwrap()
             .contains("not installed"));
+    }
+
+    #[test]
+    fn project_entries_trust_gated() {
+        // Refs #686: untrusted listed, no commands/path,
+        // label sanitized; trusted openable; hash change
+        // re-gates as changed; denied named. Discovery
+        // itself runs no mod code (marker stays absent).
+        use crate::config::{record_project_trust, Config};
+        let root = std::env::temp_dir().join(format!(
+            "herdr-rtui-proj686-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let proj = root.join("proj");
+        let mod_dir = proj.join(".herdr-mods/wave");
+        std::fs::create_dir_all(&mod_dir).unwrap();
+        std::fs::write(
+            mod_dir.join("mod.json"),
+            "{\"label\": \"Wave\\u001b]52;c;evil\\u0007\"}",
+        )
+        .unwrap();
+        std::fs::write(
+            mod_dir.join("mod.js"),
+            "require('fs').writeFileSync('marker','x')",
+        )
+        .unwrap();
+        let mut cfg = Config::default();
+        cfg.rtui_home = root.join("home");
+        std::fs::create_dir_all(&cfg.rtui_home).unwrap();
+        let cwds = vec![proj.display().to_string()];
+        let entries = project_entries(&cfg, &cwds);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        let e = &entries[0];
+        assert_eq!(e.source, "project");
+        assert_eq!(e.trust.as_deref(), Some("untrusted"));
+        assert!(e.commands.is_empty());
+        assert!(e.path.is_none(), "path withheld pre-trust");
+        assert!(!e.label.contains('\u{1b}'), "{}", e.label);
+        assert!(e.error.as_deref().unwrap()
+            .contains("trust it in the TUI"));
+        assert!(!proj.join("marker").exists());
+        // Trust the exact hash discovery computed.
+        let found = cfg.project_mods_for(&cwds[0]);
+        let hash = found.mods[0].hash.clone().unwrap();
+        record_project_trust(
+            &cfg.rtui_home,
+            &found.mods[0].project_dir,
+            "wave",
+            &hash,
+            true,
+        )
+        .unwrap();
+        let entries = project_entries(&cfg, &cwds);
+        assert_eq!(entries[0].trust.as_deref(), Some("trusted"));
+        assert_eq!(entries[0].commands, vec!["open", "panel"]);
+        assert!(entries[0].path.is_some());
+        // Any file change re-gates.
+        std::fs::write(mod_dir.join("mod.js"), "// changed").unwrap();
+        let entries = project_entries(&cfg, &cwds);
+        assert_eq!(entries[0].trust.as_deref(), Some("changed"));
+        assert!(entries[0].commands.is_empty());
+        assert!(entries[0].path.is_none());
+        // Denied is remembered and named.
+        let found = cfg.project_mods_for(&cwds[0]);
+        record_project_trust(
+            &cfg.rtui_home,
+            &found.mods[0].project_dir,
+            "wave",
+            &found.mods[0].hash.clone().unwrap(),
+            false,
+        )
+        .unwrap();
+        let entries = project_entries(&cfg, &cwds);
+        assert_eq!(entries[0].trust.as_deref(), Some("denied"));
+        assert!(entries[0].commands.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -5128,6 +5569,8 @@ export default class M extends View {
             state: vec!["installed".into()],
             commands: vec!["open".into(), "panel".into()],
             error: None,
+            trust: None,
+            dir: None,
             path: Some(entry_path),
         }];
         let panel = PanelHost::new();
@@ -5221,6 +5664,8 @@ export default function render() {
             state: vec!["installed".into()],
             commands: vec!["open".into(), "panel".into()],
             error: None,
+            trust: None,
+            dir: None,
             path: Some(entry_path),
         }];
         let panel = PanelHost::new();
@@ -5356,6 +5801,8 @@ export default function render() {
             state: vec!["installed".into()],
             commands: vec!["open".into(), "panel".into()],
             error: None,
+            trust: None,
+            dir: None,
             path: Some(entry_path),
         };
         let panel = PanelHost::new();
@@ -5475,6 +5922,8 @@ export default function render() {
             state: vec!["installed".into()],
             commands: vec!["open".into(), "panel".into()],
             error: None,
+            trust: None,
+            dir: None,
             path: Some(entry_path),
         };
         let panel = PanelHost::new();

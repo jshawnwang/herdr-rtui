@@ -57,6 +57,9 @@ Plain JavaScript, zero runtime dependencies, no build step.
   `herdr.hc`/`exec`/`llmComplete` run backend-side
   on the same executors/caps as the TUI dock,
   refs #686).
+  Project mods (refs #686) appear with trust state +
+  project dir; only trusted ones are clickable —
+  untrusted/changed/denied rows name the TUI trust step.
   `Open Mod` still opens it in a new hc pane.
   No mod logic (and no mod JS) in this client.
 - **Status bar**: connection, pane count, blocked count, focused

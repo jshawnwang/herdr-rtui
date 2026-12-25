@@ -119,8 +119,24 @@ function modDescription(mod) {
   const parts = [];
   if (mod.badge) parts.push(mod.badge);
   for (const state of mod.state || []) parts.push(state);
+  // Project mods (refs #686): trust + project dir ride
+  // the row; state already names trust, dir disambiguates.
+  if (mod.trust && !(mod.state || []).includes(mod.trust)) {
+    parts.push(mod.trust);
+  }
+  if (mod.dir) parts.push(mod.dir);
   if (mod.error) parts.push(mod.error);
   return parts.join(' · ');
+}
+
+/** Protocol ref for one mod: name + project dir. Pure. */
+function modRef(name) {
+  if (name && typeof name === 'object') {
+    return name.dir
+      ? { mod: name.name, dir: name.dir }
+      : { mod: name.name };
+  }
+  return { mod: name };
 }
 
 function isAgentPane(pane) {
@@ -734,8 +750,8 @@ class HeadlessClient {
    * pane shows from server truth.
    */
   openMod(name) {
-    const mod = name && typeof name === 'object' ? name.name : name;
-    return this._command('mod', { action: 'open', mod }, true);
+    return this._command(
+      'mod', { action: 'open', ...modRef(name) }, true);
   }
 
   /**
@@ -744,23 +760,26 @@ class HeadlessClient {
    * No refresh: the reply carries the tree.
    */
   modPanel(name) {
-    const mod = name && typeof name === 'object' ? name.name : name;
-    return this._command('mod', { action: 'panel', mod }, false);
+    return this._command(
+      'mod', { action: 'panel', ...modRef(name) }, false);
   }
 
   /** Click one panel button; reply carries the new tree. */
   modPanelAction(name, id) {
-    const mod = name && typeof name === 'object' ? name.name : name;
     return this._command(
-      'mod', { action: 'panel-action', mod, button: id }, false);
+      'mod',
+      { action: 'panel-action', ...modRef(name), button: id },
+      false);
   }
 
   /** Submit one panel input value (refs #673 B2). */
   modPanelInput(name, id, value) {
-    const mod = name && typeof name === 'object' ? name.name : name;
     return this._command(
       'mod',
-      { action: 'panel-input', mod, input: id, value: String(value ?? '') },
+      {
+        action: 'panel-input', ...modRef(name),
+        input: id, value: String(value ?? ''),
+      },
       false);
   }
 
@@ -1088,6 +1107,8 @@ class ModsTreeProvider {
       item.iconPath = new vscode.ThemeIcon(
         mod.badge ? 'warning' : 'extensions');
       item.tooltip = [mod.name, mod.source,
+        mod.trust ? 'trust: ' + mod.trust : null,
+        mod.dir,
         (mod.commands || []).join(', ') || 'no commands',
         mod.error].filter(Boolean).join('\n');
       item.contextValue = 'herdrMod';
@@ -1157,7 +1178,8 @@ function startClient() {
     },
     onEvent: (event) => {
       if (event && event.event === 'panel.changed' && event.panel) {
-        const entry = panelViews.get(event.mod);
+        const entry = panelViews.get(
+          event.dir ? event.mod + '\0' + event.dir : event.mod);
         if (entry) {
           if (event.closed) entry.panel.dispose();
           else renderPanel(entry, event.panel);
@@ -1230,8 +1252,9 @@ function renderPanel(entry, panel) {
  * per mod, matching the one backend instance.
  */
 async function showPanel(client, mod) {
-  const reply = await client.modPanel(mod.name);
-  let entry = panelViews.get(mod.name);
+  const reply = await client.modPanel(mod);
+  const viewKey = mod.dir ? mod.name + '\0' + mod.dir : mod.name;
+  let entry = panelViews.get(viewKey);
   if (!entry) {
     const webviewPanel = vscode.window.createWebviewPanel(
       'herdr-rtui.panel',
@@ -1239,8 +1262,8 @@ async function showPanel(client, mod) {
       vscode.ViewColumn.Beside,
       { enableScripts: true, retainContextWhenHidden: true });
     entry = { panel: webviewPanel, mod };
-    panelViews.set(mod.name, entry);
-    webviewPanel.onDidDispose(() => panelViews.delete(mod.name));
+    panelViews.set(viewKey, entry);
+    webviewPanel.onDidDispose(() => panelViews.delete(viewKey));
     webviewPanel.webview.onDidReceiveMessage(async (msg) => {
       if (!msg || !msg.id
         || (msg.type !== 'panel-action' && msg.type !== 'panel-input')) return;
@@ -1248,8 +1271,8 @@ async function showPanel(client, mod) {
         const c = requireClient();
         if (!c) return;
         const r = msg.type === 'panel-input'
-          ? await c.modPanelInput(mod.name, msg.id, msg.value)
-          : await c.modPanelAction(mod.name, msg.id);
+          ? await c.modPanelInput(mod, msg.id, msg.value)
+          : await c.modPanelAction(mod, msg.id);
         if (r.closed) {
           webviewPanel.dispose();
           return;
@@ -1472,7 +1495,7 @@ function activate(context) {
         if (!picked) return;
         mod = picked.mod;
       }
-      const reply = await client.openMod(mod.name);
+      const reply = await client.openMod(mod);
       let message = 'herdr-rtui: mod opened → ' + (mod.label || mod.name);
       if (reply && reply.note) message += ' — ' + reply.note;
       vscode.window.showInformationMessage(message);
@@ -1524,6 +1547,7 @@ module.exports = {
   buildTree,
   buildModRows,
   modDescription,
+  modRef,
   escapeHtml,
   buildPanelHtml,
   renderPanel,

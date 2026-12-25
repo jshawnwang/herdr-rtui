@@ -267,6 +267,14 @@ in-flight 上限 4——結果在 backend deliver 後以
 並寫明數量；paint-clock/example-canvas/gameboy 在 webview
 以 inline SVG 呈現，refs #686）；pty 誠實標
 `unsupported`。未知
+（refs #686 async slice）。
+Project mods（refs #686）：由 live pane cwd
+發現的 `.herdr-mods/` 加入 `mods[]`，帶 `source:"project"`、
+`trust`（trusted/untrusted/denied/changed）與 `dir`；只有 trusted
+才有 commands，trust 前不給 entry path，每個 mod verb 都重新驗證
+hash+trust，trust 決定仍在 TUI（frontend 不跳 prompt）。Image 以有上限的 data URI 傳送
+（svg 已消毒、raster 以 magic bytes 判型；過大/未知格式與
+canvas/pty 誠實標 `unsupported`）。未知
 mod/command/button/input 回 error。VS Code extension 以 Mods view + panel webview 呈現；
 client 裡沒有 mod 邏輯。試 `mods/example-panel`。回覆是 `{"type":"ok","verb":...}` 或指名的
 `{"type":"error",...}`；未知欄位會被忽略，未知 verb 回
