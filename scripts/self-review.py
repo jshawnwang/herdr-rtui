@@ -384,15 +384,22 @@ def check_frame_nonsense(snap, label):
         report("WARN", f"frame/ps1-prompt[{label}]",
                "no PS1 prompt line ($/#) found in frame")
 
-    # Real tabs, not labels (#97): numbered active tab in
+    # Real tabs, not labels (#97): a switchable tab in
     # the bar, and the old fake terminals/mods/layouts
     # labels must be gone. (herdr-app has tabs; we must too.)
     bar = lines[0] if lines else ""
     # Variant 2 (#409): main unnumbered anchored right
     # beside the marker, pins numbered left, + after brand (#487).
-    if re.search(r"╭ (?:\d+ )?\S+×╮", bar) and " + " in bar and "layouts" not in bar:
+    # Main reads full t-id·host·pane identity (#627) and
+    # carries no close × (#646); a caps tab is the other
+    # real-tab shape. Either proves tabs, not labels.
+    real_tab = (
+        re.search(r"╭ (?:\d+ )?\S+ ?╮", bar)
+        or re.search(r"⚑ t\d+·\S+·\S+", bar)
+    )
+    if real_tab and bar.startswith(">_ +") and "layouts" not in bar:
         report("PASS", f"frame/real-tabs[{label}]",
-               "numbered switchable tab in bar, no label tabs")
+               "switchable tab/main identity in bar, no label tabs")
     else:
         report("FAIL", f"frame/real-tabs[{label}]",
                f"tab bar is labels, not real tabs: {bar.strip()[:70]}")
@@ -468,7 +475,7 @@ def check_frame_nonsense(snap, label):
     first_row = lines[1] if len(lines) > 1 else ""
     status_row = lines[-1] if lines else ""
     chrome_ok = (
-        "t1 \u25a4 | - \u2197 \u00d7" in bar_row
+        re.search(r"t\d+·\S+·\S+ \u25a4 \| - \u2197 \u00d7", bar_row)
         and "\u2691" in bar_row
         and bar_row.startswith(">_ +")
         and "machines" not in snap
