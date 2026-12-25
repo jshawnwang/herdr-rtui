@@ -7,7 +7,7 @@
 //! Stock upstream: works — no upstream shape of its own.
 
 use crate::{config, hc, App};
-use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SelectionWrap, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, exit_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, menu_window_start, merged_cluster_x, tab_bar_layout, tab_suffix_w, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, sidebar_click, sidebar_inner_height, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
+use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SelectionWrap, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, leave_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, menu_window_start, merged_cluster_x, tab_bar_layout, tab_suffix_w, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, sidebar_click, sidebar_inner_height, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind,
@@ -1292,9 +1292,9 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                         }
                     }
                     ChromeKind::PinTab(i) => {
-                        if i != app.active_tab {
-                            exit_space_stack(&mut app, &snap);
-                        }
+                        // switch_tab exits a space stack
+                        // uniformly (refs #644), menu tab
+                        // rows included (refs #646).
                         if app.switch_tab(i, &snap) {
                             app.land_command(&snap);
                             last_action = Some(app.tab_switch_label());
@@ -4529,10 +4529,16 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                             let _ = hc::kill_terminal(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref(), args.cfg.socket.as_deref(), args.cfg.session.as_deref(), a);
                                         }
                                     }
-                                    app.active_tab = idx.min(app.tabs.len().saturating_sub(1));
-                                    let _ = app.close_tab(&snap);
+                                    // Inactive \u{00d7} close keeps
+                                    // place (refs #643 F5):
+                                    // only an active-tab close
+                                    // lands focus anew.
+                                    let was_active = idx == app.active_tab;
+                                    let _ = app.close_tab_at(idx, &snap);
                                     refresh_all!();
-                                    app.land_command(&snap);
+                                    if was_active {
+                                        app.land_command(&snap);
+                                    }
                                     last_action = Some(format!("tab closed, {} killed, {} survive", dies.len(), survives.len()));
                                 }
                                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('n') | KeyCode::Char('q') => {
@@ -5392,6 +5398,10 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                         .map(|sp| sp.id.clone())
                                         .and_then(|id| app.select_space(&snap, &id));
                                     if let Some(id) = switched {
+                                        // Landed space switch
+                                        // leaves a space stack
+                                        // (refs #644).
+                                        leave_space_stack(&mut app);
                                         app.force_leave_pin_tab(&snap);
                                         app.zoom = None;
                                         app.land_command(&snap);
@@ -5820,8 +5830,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                                         let _ = hc::kill_terminal(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref(), args.cfg.socket.as_deref(), args.cfg.session.as_deref(), a);
                                                     }
                                                 }
-                                                app.active_tab = idx;
-                                                let _ = app.close_tab(&snap);
+                                                let _ = app.close_tab_at(idx, &snap);
                                                 refresh_all!();
                                                 last_action = Some(format!("tab closed, {} pane(s) killed, {} survive", dies.len(), survives.len()));
                                             }
@@ -7390,6 +7399,22 @@ report_issue_effects(&args, &snap),
                                                     let tab = app.tabs.remove(cur);
                                                     app.tabs.insert(t, tab);
                                                     app.active_tab = t;
+                                                    // A space stack's
+                                                    // return tab
+                                                    // follows its tab
+                                                    // (refs #644).
+                                                    if let Some(st) = &mut app.space_stack {
+                                                        if st.return_tab == cur {
+                                                            st.return_tab = t;
+                                                        } else {
+                                                            if st.return_tab > cur {
+                                                                st.return_tab -= 1;
+                                                            }
+                                                            if st.return_tab >= t {
+                                                                st.return_tab += 1;
+                                                            }
+                                                        }
+                                                    }
                                                     app.reorder_tabs();
                                                     msg = Some(format!("tab moved: {}", app.tab_label()));
                                                 }
@@ -8324,9 +8349,13 @@ report_issue_effects(&args, &snap),
                                 // explains invite honestly.
                                 KeyCode::Char('s') => {
                                     // #110/#452: cycle spaces
-                                    // within current machine.
-                                    exit_space_stack(&mut app, &snap);
+                                    // within current machine. A
+                                    // landed cycle leaves a
+                                    // space stack; a failed one
+                                    // keeps it (refs #644).
                                     if let Some(id) = app.cycle_space(&snap, true) {
+                                        leave_space_stack(&mut app);
+                                        app.force_leave_pin_tab(&snap);
                                         app.enter_command(&snap);
                                         refresh_output(&mut snap, app.selected);
                                         last_action = Some(format!(
@@ -9933,9 +9962,10 @@ report_issue_effects(&args, &snap),
                                                 })
                                                 .map(|(_, _, i)| *i)
                                                 .is_some_and(|i| {
-                                                    if i != app.active_tab {
-                                                        exit_space_stack(&mut app, &snap);
-                                                    }
+                                                    // switch_tab exits
+                                                    // a space stack
+                                                    // uniformly
+                                                    // (refs #644).
                                                     app.switch_tab(i, &snap)
                                                 })
                                         }
@@ -10326,11 +10356,18 @@ report_issue_effects(&args, &snap),
                                             .find(|(a, b, _)| mouse.column >= *a && mouse.column < *b)
                                             .map(|(_, _, i)| *i)
                                     } {
-                                        if i != app.active_tab {
+                                        if i != app.active_tab
+                                            && app.tabs.get(i).is_some_and(|t| t.pin.is_some())
+                                        {
+                                            // Pin tabs are not move
+                                            // targets (refs #643 F6).
+                                            app.enter_command(&snap);
+                                            last_action = Some("drag cancelled \u{2014} pin tab keeps one pane; drop on a layout or main tab".into());
+                                        } else if i != app.active_tab {
                                             if let Some(pos) = snap.terminals.iter().position(|t| t.address == addr) {
                                                 app.selected = pos;
                                             }
-                                            let targets: Vec<usize> = app.tabs.iter().enumerate().filter(|(j, _)| *j != app.active_tab).map(|(j, _)| j).collect();
+                                            let targets = app.move_targets();
                                             if let Some(sel) = targets.iter().position(|j| *j == i) {
                                                 app.pane_picker = Some((true, sel));
                                                 last_action = Some(app.activate_pane_picker(&snap, sel));

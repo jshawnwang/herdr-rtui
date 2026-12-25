@@ -7,7 +7,7 @@
 //! Stock upstream: works — rtui view state, no upstream shape changed.
 
 use crate::{config, hc, sharing};
-use crate::{Duration, GroupInfo, HOVER_GRACE_MS, MachineInfo, ModDock, RenameTarget, SidebarRow, SpaceInfo, SplitDir, dir_space_id, handover_writer_label, is_main_anchor, is_main_tab, pane_short_id, pin_label, pin_of, reconcile_space_stack, sidebar_rows, space_stack_view_only_refusal, spaces_of, tab_number, terminal_git, terminal_row_text, terminal_space_id};
+use crate::{Duration, GroupInfo, HOVER_GRACE_MS, MachineInfo, ModDock, RenameTarget, SidebarRow, SpaceInfo, SplitDir, dir_space_id, handover_writer_label, is_main_anchor, is_main_tab, pane_short_id, pin_label, pin_of, exit_space_stack, leave_space_stack, reconcile_space_stack, sidebar_rows, space_stack_view_only_refusal, spaces_of, tab_number, terminal_git, terminal_row_text, terminal_space_id};
 use crate::{FocusDir, Args, AskLine, ChromeKind, DebugState, HerdrData, HerdrEntry, MachineState, ModBadge, ModPicker, FloatPane, PaneTree, PathBuf, SpaceId, SpaceRename, SpaceStackState, TabState, agent_marker, ask_agent_label, help_sections, llm_config_path, machine_nodes, prefix_label, prefix_spec, report_issue_url, report_markdown, terminal_machine_id, terminal_space};
 
 pub(crate) fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
@@ -896,6 +896,9 @@ impl App {
     /// cycle only that machine's panes, Enter focuses.
     pub(crate) fn switch_machine(&mut self, snap: &hc::Snapshot, idx: usize) -> Option<String> {
         let node = machine_nodes(snap).into_iter().nth(idx)?;
+        // A machine switch leaves a space stack
+        // (refs #644); no such machine keeps it.
+        leave_space_stack(self);
         self.machine_switch = Some(idx);
         self.selected_machine = Some(idx);
         self.folded_machines.remove(&node.id);
@@ -1607,12 +1610,24 @@ impl App {
     }
     /// Activate a name picker row (refs #497): start
     /// inline rename of that label only.
+    /// Move-pane targets (refs #643 F6): every other
+    /// tab except pin tabs — a pin is one pane by
+    /// definition, so moving a pane onto it would
+    /// give it a tree and break the pin. Flagged /
+    /// layout / main tabs own a tree and may receive.
+    /// Picker rows, picker activation, and drag-to-tab
+    /// all resolve through this one list so their
+    /// row indices can never disagree.
+    pub(crate) fn move_targets(&self) -> Vec<usize> {
+        self.tabs.iter().enumerate()
+            .filter(|(i, t)| *i != self.active_tab && t.pin.is_none())
+            .map(|(i, _)| i).collect()
+    }
     pub(crate) fn pane_picker_rows(&self, snap: &hc::Snapshot) -> Vec<String> {
         let Some((move_mode, _)) = self.pane_picker else { return Vec::new() };
         if move_mode {
-            let mut rows: Vec<String> = self.tabs.iter().enumerate()
-                .filter(|(i, _)| *i != self.active_tab)
-                .map(|(_, t)| format!("move to tab: {}", t.name)).collect();
+            let mut rows: Vec<String> = self.move_targets().iter()
+                .map(|&i| format!("move to tab: {}", self.tabs[i].name)).collect();
             rows.push("move to new tab".into());
             rows
         } else {
@@ -1643,28 +1658,71 @@ impl App {
             let Some(addr) = self.selected_address(snap) else {
                 return "no pane to move".into();
             };
-            let targets: Vec<usize> = self.tabs.iter().enumerate()
-                .filter(|(i, _)| *i != self.active_tab).map(|(i, _)| i).collect();
-            // Remove from current layout (move only).
+            let targets = self.move_targets();
+            let source = self.active_tab;
+            // Remove from the current layout (move only,
+            // refs #643 F6). Capture what remains before
+            // a one-leaf tree collapses to single-pane,
+            // so the source tab keeps an honest selection
+            // instead of an empty selected_address.
             self.save_tab(snap);
+            let source_panes = self.tabs.get(source)
+                .map(Self::tab_panes).unwrap_or_default();
             if let Some(tree) = &mut self.split {
                 tree.remove(&addr);
-                if matches!(self.split, Some(PaneTree::Leaf(_))) { self.split = None; }
             }
-            self.save_tab(snap);
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                if tab.selected_address.as_deref() == Some(&addr) {
-                    tab.selected_address = tab.split.as_ref()
-                        .and_then(|tr| tr.terminals().into_iter().next());
+            let remaining: Vec<String> = self.split.as_ref()
+                .map(|tr| tr.terminals()).unwrap_or_default();
+            if matches!(self.split, Some(PaneTree::Leaf(_))) {
+                self.split = None;
+            }
+            let source_split = self.split.clone();
+            let mut remove_source = false;
+            if let Some(tab) = self.tabs.get_mut(source) {
+                tab.split = source_split;
+                if let Some(pin) = &tab.pin {
+                    // Moving the pinned pane out shares it
+                    // with the target; the pin tab keeps
+                    // its pane and stays enterable, never
+                    // stranded with no selection.
+                    tab.selected_address = Some(pin.address.clone());
+                } else if tab.selected_address.as_deref() == Some(&addr)
+                    || (!remaining.is_empty()
+                        && tab.selected_address.as_ref()
+                            .is_some_and(|a| !remaining.contains(a)))
+                {
+                    tab.selected_address = tab.tree_focus.clone()
+                        .filter(|a| remaining.contains(a))
+                        .or_else(|| remaining.first().cloned());
                 }
+                if tab.tree_focus.as_deref() == Some(&addr) {
+                    tab.tree_focus = remaining.first().cloned();
+                }
+                // Last pane moved out: no empty tab left
+                // behind. The main anchor and pin tabs
+                // are places, not empty layouts, and stay
+                // (refs #640 / pin model).
+                remove_source = remaining.is_empty()
+                    && !source_panes.is_empty()
+                    && source_panes.iter().all(|a| a == &addr)
+                    && tab.pin.is_none()
+                    && !is_main_anchor(tab);
             }
             if sel >= targets.len() {
                 let mut tab = TabState::new("tab");
                 tab.selected_address = Some(addr.clone());
                 self.tabs.push(tab);
-                self.reorder_tabs();
-                let idx = self.tabs.iter().position(|t| t.selected_address.as_deref() == Some(&addr) && t.pin.is_none()).unwrap_or(self.active_tab);
+                let mut idx = self.tabs.len() - 1;
+                if remove_source {
+                    self.tabs.remove(source);
+                    idx -= 1;
+                }
+                // Activate the new tab by identity, never
+                // by searching selected_address: a flagged
+                // tab sharing this pane would match first
+                // after reorder and steal the landing.
                 self.active_tab = idx;
+                self.reorder_tabs();
                 self.load_tab(snap);
                 if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
                     self.selected = i;
@@ -1672,8 +1730,10 @@ impl App {
                 self.enter_type(snap);
                 return format!("moved {addr} to new tab");
             }
-            let idx = targets[sel];
+            let mut idx = targets[sel];
             // Add to target layout beside its focus, once.
+            // Targets exclude pin tabs (move_targets), so
+            // this never gives a pin a tree.
             {
                 let tab = &mut self.tabs[idx];
                 match &mut tab.split {
@@ -1698,6 +1758,12 @@ impl App {
                 tab.selected_address = Some(addr.clone());
             }
             let name = self.tabs[idx].name.clone();
+            if remove_source {
+                self.tabs.remove(source);
+                if source < idx {
+                    idx -= 1;
+                }
+            }
             self.active_tab = idx;
             self.load_tab(snap);
             if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
@@ -1807,6 +1873,22 @@ impl App {
                 } else {
                     SplitDir::Vertical
                 };
+                // A pin tab keeps one pane (refs #643
+                // F6): an edge drop whose split would
+                // land in a pin tab refuses honestly
+                // before switching anywhere, instead of
+                // giving the pin a tree. A target already
+                // inside the active tree splits there as
+                // before, pin tab untouched.
+                let pin_home = self.split_home_tab(target)
+                    .is_some_and(|i| self.tabs[i].pin.is_some());
+                let active_pin = self.tabs.get(self.active_tab)
+                    .is_some_and(|t| t.pin.is_some());
+                if pin_home || (active_pin
+                    && !self.split.as_ref().is_some_and(|tr| tr.contains(target)))
+                {
+                    return "drag cancelled \u{2014} pin tab keeps one pane; drop in a layout or main tab".into();
+                }
                 // Split follows the visible pane
                 // (refs #630): an edge drop on a pane
                 // outside the active tree lands in that
@@ -2163,7 +2245,19 @@ impl App {
     }
     pub(crate) fn save_tab(&mut self, snap: &hc::Snapshot) {
         self.note_tree_focus(snap);
-        let addr = self.selected_address(snap);
+        // Space stack is a view-only overlay (refs
+        // #644): saving its return tab keeps the return
+        // pane, never the expanded member, so a switch /
+        // close / persist while stacked cannot write the
+        // overlay into the tab (or its persisted layout).
+        let addr = match &self.space_stack {
+            Some(st) if st.return_tab == self.active_tab => {
+                st.return_address
+                    .clone()
+                    .or_else(|| self.selected_address(snap))
+            }
+            _ => self.selected_address(snap),
+        };
         let main = is_main_tab(self, self.active_tab);
         if let Some(tab) = self.tabs.get_mut(self.active_tab) {
             // A pinned tab keeps its pane address even
@@ -2267,14 +2361,25 @@ impl App {
         };
     }
     /// Switch to tab `idx` (click / Alt+1..9 /
-    /// prefix+1..9). False if out of range, or already
-    /// active with nothing to restore (refs #639).
+    /// prefix+1..9 / PinTab chrome / mod `tab.select`).
+    /// False if out of range, or already active with
+    /// nothing to restore (refs #639). A space stack
+    /// exits here uniformly (refs #644): pressing any
+    /// tab — the active one included — leaves the
+    /// overlay, restoring the return tab + pane first
+    /// so the tab left behind saves its return pane;
+    /// an out-of-range press fails and keeps the stack.
     pub(crate) fn switch_tab(&mut self, idx: usize, snap: &hc::Snapshot) -> bool {
         self.tab_restore_notice = None;
         if idx >= self.tabs.len() {
             return false;
         }
+        let exited = exit_space_stack(self, snap);
         if idx == self.active_tab {
+            if let Some(msg) = exited {
+                self.tab_restore_notice = Some(msg);
+                return true;
+            }
             return self.restore_active_tab(snap);
         }
         self.save_tab(snap);
@@ -2505,8 +2610,14 @@ impl App {
     /// Open a new tab (menu/mod `tab.new`, or prefix+c
     /// with stack off, after its terminal spawned) and
     /// make it active with a clean input/split. The new
-    /// tab starts at the stack default (refs #427).
+    /// tab starts at the stack default (refs #427). A
+    /// space stack exits first (refs #644), restoring
+    /// its return tab + pane so that tab saves exactly
+    /// where the overlay was entered from. (prefix+c
+    /// while space-stacked joins the stack instead and
+    /// never reaches here.)
     pub(crate) fn new_tab(&mut self, name: &str, snap: &hc::Snapshot) {
+        exit_space_stack(self, snap);
         self.save_tab(snap);
         let mut tab = TabState::new(name);
         tab.stack = self.stack_default;
@@ -2528,17 +2639,46 @@ impl App {
     /// unremovable and the last tab stays (refs #640):
     /// returns false so the caller can say so honestly.
     /// A flagged/pinned tab named "main" closes as
-    /// before — only the anchor is guarded.
+    /// before — only the anchor is guarded. A space
+    /// stack leaves with the tab (refs #644) — the
+    /// landing neighbour stands, no return restore
+    /// into a closed tab; a refused close keeps it.
     pub(crate) fn close_tab(&mut self, snap: &hc::Snapshot) -> bool {
+        self.close_tab_at(self.active_tab, snap)
+    }
+    /// Close tab `idx` (tab \u{00d7} / menu, refs #643 F5).
+    /// Closing an inactive tab is index-preserving:
+    /// the active tab, selection, focus, split, and
+    /// input stay exactly where they were — only the
+    /// active index shifts when a tab before it goes.
+    /// Closing the active tab lands on the neighbour
+    /// as before. The main anchor is unremovable and
+    /// the last tab stays (refs #640).
+    pub(crate) fn close_tab_at(&mut self, idx: usize, snap: &hc::Snapshot) -> bool {
         if self.tabs.len() < 2
-            || self.tabs.get(self.active_tab).is_some_and(is_main_anchor)
+            || self.tabs.get(idx).map_or(true, is_main_anchor)
         {
             return false;
         }
-        self.tabs.remove(self.active_tab);
-        self.active_tab = self.active_tab.min(self.tabs.len() - 1);
-        self.reorder_tabs();
-        self.load_tab(snap);
+        if idx == self.active_tab {
+            leave_space_stack(self);
+            self.tabs.remove(idx);
+            self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+            self.reorder_tabs();
+            self.load_tab(snap);
+        } else {
+            // Save stack-aware first (return pane),
+            // then the stack leaves with the close
+            // (refs #644); place/selection stand
+            // (refs #643).
+            self.save_tab(snap);
+            leave_space_stack(self);
+            self.tabs.remove(idx);
+            if idx < self.active_tab {
+                self.active_tab -= 1;
+            }
+            self.reorder_tabs();
+        }
         true
     }
     /// Tab that owns pane `addr` for an addressed mod
@@ -2841,6 +2981,9 @@ impl App {
         if self.select_space(snap, id).is_none() {
             return false;
         }
+        // Landed mod space switch leaves a space
+        // stack (refs #644).
+        leave_space_stack(self);
         self.force_leave_pin_tab(snap);
         self.zoom = None;
         self.land_command(snap);
@@ -3573,6 +3716,14 @@ impl App {
             }
         });
         let new_active = order.iter().position(|&i| i == self.active_tab).unwrap_or(0);
+        // A space stack's return tab follows its tab
+        // through the reorder (refs #644), never the
+        // index it happened to sit at on entry.
+        if let Some(st) = &mut self.space_stack {
+            if let Some(pos) = order.iter().position(|&i| i == st.return_tab) {
+                st.return_tab = pos;
+            }
+        }
         let old = std::mem::take(&mut self.tabs);
         self.tabs = order.into_iter().map(|i| old[i].clone()).collect();
         self.active_tab = new_active;
@@ -3725,12 +3876,17 @@ impl App {
     /// keeps running; last tab converts back to main).
     /// Else pin the selected pane into a new tab and
     /// switch to it; already-pinned switches to its tab.
+    /// A space stack leaves on every landing (refs
+    /// #644) — pinning acts on the expanded pane the
+    /// user sees, its source tab saves the return pane;
+    /// a refused pin keeps the stack.
     pub(crate) fn toggle_pin(&mut self, snap: &hc::Snapshot) -> String {
         if self.tabs[self.active_tab].pin.is_some() {
             let label = self.tabs[self.active_tab].name.clone();
             if self.tabs.len() > 1 {
                 self.close_tab(snap);
             } else {
+                leave_space_stack(self);
                 self.tabs[0].pin = None;
                 self.tabs[0].name = "main".into();
             }
@@ -3759,6 +3915,7 @@ impl App {
         // A newly pinned tab is a new tab: it seeds
         // `stack_default` (refs #645), then persists
         // its own flag like every other tab.
+        leave_space_stack(self);
         let mut tab = TabState::pinned(pin);
         tab.stack = self.stack_default;
         self.tabs.push(tab);
@@ -3846,11 +4003,12 @@ impl App {
     /// refs #631). Flagged tab: unflag. Multi-pane:
     /// name prompt first, then copy (commit_flag_layout).
     /// Already-flagged same layout: switch, no prompt,
-    /// no duplicate. Single pane: pin as before.
+    /// no duplicate. Single pane: pin as before. A
+    /// space stack leaves on every landing (refs #644)
+    /// instead of refusing: unflag/pin/switch clear it
+    /// at their landing, the name prompt keeps it until
+    /// commit so Esc cancels back into the stack.
     pub(crate) fn toggle_flag(&mut self, snap: &hc::Snapshot) -> String {
-        if self.space_stack.is_some() {
-            return "space stack is view-only \u{2014} ~ exits before flagging".into();
-        }
         if self.tabs[self.active_tab].flagged {
             return self.unflag_layout(snap);
         }
@@ -3913,6 +4071,10 @@ impl App {
         let count = self.active_pane_count();
         let selected = self.layout_selected_address(snap);
         self.save_tab(snap);
+        // Flagging lands on the flagged tab; a space
+        // stack leaves here (refs #644), its source tab
+        // already saved with the return pane.
+        leave_space_stack(self);
         let mut tab = TabState::new(name);
         tab.flagged = true;
         tab.split = self.split.clone();
@@ -3939,6 +4101,9 @@ impl App {
         let count = self.active_pane_count();
         let selected = self.layout_selected_address(snap)
             .or_else(|| self.selected_address(snap));
+        // Unflagging lands on main; a space stack
+        // leaves with the flagged tab (refs #644).
+        leave_space_stack(self);
         self.tabs.remove(idx);
         let main = match (0..self.tabs.len()).find(|&i| is_main_tab(self, i)) {
             Some(i) => i,

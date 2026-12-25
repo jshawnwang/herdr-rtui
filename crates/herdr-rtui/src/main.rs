@@ -132,7 +132,7 @@ pub(crate) use command::{
     AskKind, AskChipKind, AskChip, AskLine, ask_fuzzy, ask_is_agent, ask_agent_label, ask_agent_identity, ask_master, ask_source, ask_overlay_title, ask_delivered_text, ask_sent_toast, handover_writer_label, ask_expand_path, ask_picker_entries, ask_at_tokens, ask_resolve_token, ASK_VERBS, command_picker_entries, ask_refresh_picker, ask_picker_rows, ask_line_rect, draw_ask_line, ask_close_return, ask_open, run_command_verb, ConfigPage, ConfigPanel, config_cycle_value, config_panel_rect, config_panel_window, draw_config_panel, config_panel_close, config_apply_change,
 };
 pub(crate) use space::{
-    SpaceStackState, space_member_indices, enter_space_stack, exit_space_stack, toggle_space_stack, reconcile_space_stack, terminal_space, SpaceId, RenameTarget, SpaceRename, MachineInfo, origin_spawn_machine, run_spawn_machine, spawn_failed, PendingSpawn, pending_candidate, swap_placeholder, fail_placeholder, terminal_machine_id, terminal_dir, local_home, fish_label, terminal_git, dir_space_id, terminal_space_id, status_rank, space_default_name, inherit_space_identity, space_spawn_labels, apply_space_labels, commit_rename, machine_nodes, GroupInfo, SpaceInfo, spaces_of,
+    SpaceStackState, space_member_indices, enter_space_stack, exit_space_stack, leave_space_stack, toggle_space_stack, reconcile_space_stack, terminal_space, SpaceId, RenameTarget, SpaceRename, MachineInfo, origin_spawn_machine, run_spawn_machine, spawn_failed, PendingSpawn, pending_candidate, swap_placeholder, fail_placeholder, terminal_machine_id, terminal_dir, local_home, fish_label, terminal_git, dir_space_id, terminal_space_id, status_rank, space_default_name, inherit_space_identity, space_spawn_labels, apply_space_labels, commit_rename, machine_nodes, GroupInfo, SpaceInfo, spaces_of,
 };
 pub(crate) use sidebar::{
     SidebarRow, sidebar_rows, sidebar_window_start, sidebar_window, sidebar_scroll_by, sidebar_wheel, windowed_sidebar_rows, sidebar_inner_height, SidebarHit, pane_at, drag_zone, sidebar_click, terminal_row_text, sidebar_status_line, MachineState, machine_state, machine_row_line, group_row_line, space_row_line_rename, SPACE_HUES_DARK, SPACE_HUES_LIGHT, space_hue_index, space_color_hex, space_color_hex_id, machine_color_hex, current_space_color, fg_on, blocked_indices,
@@ -249,6 +249,35 @@ fn main() {
             hc_path: args.cfg.hc_path.clone(),
             core: args.cfg.core.clone(),
             mods: headless::mod_catalog(&args.cfg),
+            // Static panel-mod data (refs #686 slice 0):
+            // same config truth the TUI's herdr_data
+            // carries; live fields fill per hc snapshot.
+            panel_data: HerdrData {
+                config_roots: [
+                    args.cfg.rtui_home.clone(),
+                    llm_config_path()
+                        .parent()
+                        .map(|p| p.to_path_buf())
+                        .unwrap_or_default(),
+                ]
+                .into_iter()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+                herdr_cm_config: llm_config_path()
+                    .to_string_lossy()
+                    .into_owned(),
+                home: config::user_home()
+                    .to_string_lossy()
+                    .into_owned(),
+                prefix: prefix_spec(&args.cfg.prefix),
+                prefix_label: prefix_label(&args.cfg.prefix),
+                help_sections: help_sections(
+                    &args.cfg,
+                    &std::collections::BTreeMap::new(),
+                ),
+                ..HerdrData::default()
+            },
         })
     } else if (args.force || args.dry_run) && args.install_mod.is_none() {
         Err("--force and --dry-run only apply to --install-mod".to_string())
