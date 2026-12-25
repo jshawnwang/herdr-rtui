@@ -1601,12 +1601,24 @@ impl App {
     }
     /// Activate a name picker row (refs #497): start
     /// inline rename of that label only.
+    /// Move-pane targets (refs #643 F6): every other
+    /// tab except pin tabs — a pin is one pane by
+    /// definition, so moving a pane onto it would
+    /// give it a tree and break the pin. Flagged /
+    /// layout / main tabs own a tree and may receive.
+    /// Picker rows, picker activation, and drag-to-tab
+    /// all resolve through this one list so their
+    /// row indices can never disagree.
+    pub(crate) fn move_targets(&self) -> Vec<usize> {
+        self.tabs.iter().enumerate()
+            .filter(|(i, t)| *i != self.active_tab && t.pin.is_none())
+            .map(|(i, _)| i).collect()
+    }
     pub(crate) fn pane_picker_rows(&self, snap: &hc::Snapshot) -> Vec<String> {
         let Some((move_mode, _)) = self.pane_picker else { return Vec::new() };
         if move_mode {
-            let mut rows: Vec<String> = self.tabs.iter().enumerate()
-                .filter(|(i, _)| *i != self.active_tab)
-                .map(|(_, t)| format!("move to tab: {}", t.name)).collect();
+            let mut rows: Vec<String> = self.move_targets().iter()
+                .map(|&i| format!("move to tab: {}", self.tabs[i].name)).collect();
             rows.push("move to new tab".into());
             rows
         } else {
@@ -1637,28 +1649,71 @@ impl App {
             let Some(addr) = self.selected_address(snap) else {
                 return "no pane to move".into();
             };
-            let targets: Vec<usize> = self.tabs.iter().enumerate()
-                .filter(|(i, _)| *i != self.active_tab).map(|(i, _)| i).collect();
-            // Remove from current layout (move only).
+            let targets = self.move_targets();
+            let source = self.active_tab;
+            // Remove from the current layout (move only,
+            // refs #643 F6). Capture what remains before
+            // a one-leaf tree collapses to single-pane,
+            // so the source tab keeps an honest selection
+            // instead of an empty selected_address.
             self.save_tab(snap);
+            let source_panes = self.tabs.get(source)
+                .map(Self::tab_panes).unwrap_or_default();
             if let Some(tree) = &mut self.split {
                 tree.remove(&addr);
-                if matches!(self.split, Some(PaneTree::Leaf(_))) { self.split = None; }
             }
-            self.save_tab(snap);
-            if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                if tab.selected_address.as_deref() == Some(&addr) {
-                    tab.selected_address = tab.split.as_ref()
-                        .and_then(|tr| tr.terminals().into_iter().next());
+            let remaining: Vec<String> = self.split.as_ref()
+                .map(|tr| tr.terminals()).unwrap_or_default();
+            if matches!(self.split, Some(PaneTree::Leaf(_))) {
+                self.split = None;
+            }
+            let source_split = self.split.clone();
+            let mut remove_source = false;
+            if let Some(tab) = self.tabs.get_mut(source) {
+                tab.split = source_split;
+                if let Some(pin) = &tab.pin {
+                    // Moving the pinned pane out shares it
+                    // with the target; the pin tab keeps
+                    // its pane and stays enterable, never
+                    // stranded with no selection.
+                    tab.selected_address = Some(pin.address.clone());
+                } else if tab.selected_address.as_deref() == Some(&addr)
+                    || (!remaining.is_empty()
+                        && tab.selected_address.as_ref()
+                            .is_some_and(|a| !remaining.contains(a)))
+                {
+                    tab.selected_address = tab.tree_focus.clone()
+                        .filter(|a| remaining.contains(a))
+                        .or_else(|| remaining.first().cloned());
                 }
+                if tab.tree_focus.as_deref() == Some(&addr) {
+                    tab.tree_focus = remaining.first().cloned();
+                }
+                // Last pane moved out: no empty tab left
+                // behind. The main anchor and pin tabs
+                // are places, not empty layouts, and stay
+                // (refs #640 / pin model).
+                remove_source = remaining.is_empty()
+                    && !source_panes.is_empty()
+                    && source_panes.iter().all(|a| a == &addr)
+                    && tab.pin.is_none()
+                    && !is_main_anchor(tab);
             }
             if sel >= targets.len() {
                 let mut tab = TabState::new("tab");
                 tab.selected_address = Some(addr.clone());
                 self.tabs.push(tab);
-                self.reorder_tabs();
-                let idx = self.tabs.iter().position(|t| t.selected_address.as_deref() == Some(&addr) && t.pin.is_none()).unwrap_or(self.active_tab);
+                let mut idx = self.tabs.len() - 1;
+                if remove_source {
+                    self.tabs.remove(source);
+                    idx -= 1;
+                }
+                // Activate the new tab by identity, never
+                // by searching selected_address: a flagged
+                // tab sharing this pane would match first
+                // after reorder and steal the landing.
                 self.active_tab = idx;
+                self.reorder_tabs();
                 self.load_tab(snap);
                 if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
                     self.selected = i;
@@ -1666,8 +1721,10 @@ impl App {
                 self.enter_type(snap);
                 return format!("moved {addr} to new tab");
             }
-            let idx = targets[sel];
+            let mut idx = targets[sel];
             // Add to target layout beside its focus, once.
+            // Targets exclude pin tabs (move_targets), so
+            // this never gives a pin a tree.
             {
                 let tab = &mut self.tabs[idx];
                 match &mut tab.split {
@@ -1692,6 +1749,12 @@ impl App {
                 tab.selected_address = Some(addr.clone());
             }
             let name = self.tabs[idx].name.clone();
+            if remove_source {
+                self.tabs.remove(source);
+                if source < idx {
+                    idx -= 1;
+                }
+            }
             self.active_tab = idx;
             self.load_tab(snap);
             if let Some(i) = snap.terminals.iter().position(|t| t.address == addr) {
@@ -1801,6 +1864,22 @@ impl App {
                 } else {
                     SplitDir::Vertical
                 };
+                // A pin tab keeps one pane (refs #643
+                // F6): an edge drop whose split would
+                // land in a pin tab refuses honestly
+                // before switching anywhere, instead of
+                // giving the pin a tree. A target already
+                // inside the active tree splits there as
+                // before, pin tab untouched.
+                let pin_home = self.split_home_tab(target)
+                    .is_some_and(|i| self.tabs[i].pin.is_some());
+                let active_pin = self.tabs.get(self.active_tab)
+                    .is_some_and(|t| t.pin.is_some());
+                if pin_home || (active_pin
+                    && !self.split.as_ref().is_some_and(|tr| tr.contains(target)))
+                {
+                    return "drag cancelled \u{2014} pin tab keeps one pane; drop in a layout or main tab".into();
+                }
                 // Split follows the visible pane
                 // (refs #630): an edge drop on a pane
                 // outside the active tree lands in that
@@ -2524,15 +2603,35 @@ impl App {
     /// A flagged/pinned tab named "main" closes as
     /// before — only the anchor is guarded.
     pub(crate) fn close_tab(&mut self, snap: &hc::Snapshot) -> bool {
+        self.close_tab_at(self.active_tab, snap)
+    }
+    /// Close tab `idx` (tab \u{00d7} / menu, refs #643 F5).
+    /// Closing an inactive tab is index-preserving:
+    /// the active tab, selection, focus, split, and
+    /// input stay exactly where they were — only the
+    /// active index shifts when a tab before it goes.
+    /// Closing the active tab lands on the neighbour
+    /// as before. The main anchor is unremovable and
+    /// the last tab stays (refs #640).
+    pub(crate) fn close_tab_at(&mut self, idx: usize, snap: &hc::Snapshot) -> bool {
         if self.tabs.len() < 2
-            || self.tabs.get(self.active_tab).is_some_and(is_main_anchor)
+            || self.tabs.get(idx).map_or(true, is_main_anchor)
         {
             return false;
         }
-        self.tabs.remove(self.active_tab);
-        self.active_tab = self.active_tab.min(self.tabs.len() - 1);
-        self.reorder_tabs();
-        self.load_tab(snap);
+        if idx == self.active_tab {
+            self.tabs.remove(idx);
+            self.active_tab = self.active_tab.min(self.tabs.len() - 1);
+            self.reorder_tabs();
+            self.load_tab(snap);
+        } else {
+            self.save_tab(snap);
+            self.tabs.remove(idx);
+            if idx < self.active_tab {
+                self.active_tab -= 1;
+            }
+            self.reorder_tabs();
+        }
         true
     }
     /// Tab that owns pane `addr` for an addressed mod

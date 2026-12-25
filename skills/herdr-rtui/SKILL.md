@@ -61,7 +61,12 @@ Layout + spaces (guide: Using the TUI; Configuration)
   (#629). Main anchor unremovable/unrenamable: `prefix+x`
   outside its tree + menu remove-only on main say
   `main tab stays`; rename ordinary tab to `main` refused
-  with hint, flagged/pin `main` works (#640).
+  with hint, flagged/pin `main` works (#640). Closing an
+  inactive tab keeps active tab/selection/focus; move/drag
+  targets exclude pin tabs, pinned pane moved out leaves
+  the pin enterable, move-to-new-tab lands on the new tab
+  even if a flagged tab shares the pane, last pane out
+  leaves no empty tab (main/pin stay) (#643).
 - Stack on by default in new tabs/main (`"stack_default": false` opts out; restored tabs keep saved stack, #645),
   `prefix+c` = new pane in stack; space stack `~` / click space
   name, view-only (#427/#556). No split limit; splitting a
@@ -163,7 +168,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (gate-checked list below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: pinned/dir/project mods (project `"primary": true` chooses the badge, #598), `herdr.bundle`, canvas/`svg()`/inline image regions |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers; no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, stack on by default, space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab, stack persisted per tab + restart last active (#630/#640/#641/#645) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), active-tab restore (#639), pin-leave lands owning tab/main (#642), space = machine + repo, stack on by default, space stack, bookmarks, split follows visible pane, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves owning tab, stack persisted per tab + restart last active, inactive close keeps place, move/drag pin-safe (#630/#640/#641/#643/#645) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine |

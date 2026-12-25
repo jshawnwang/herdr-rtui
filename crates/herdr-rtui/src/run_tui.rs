@@ -4503,10 +4503,16 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                             let _ = hc::kill_terminal(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref(), args.cfg.socket.as_deref(), args.cfg.session.as_deref(), a);
                                         }
                                     }
-                                    app.active_tab = idx.min(app.tabs.len().saturating_sub(1));
-                                    let _ = app.close_tab(&snap);
+                                    // Inactive \u{00d7} close keeps
+                                    // place (refs #643 F5):
+                                    // only an active-tab close
+                                    // lands focus anew.
+                                    let was_active = idx == app.active_tab;
+                                    let _ = app.close_tab_at(idx, &snap);
                                     refresh_all!();
-                                    app.land_command(&snap);
+                                    if was_active {
+                                        app.land_command(&snap);
+                                    }
                                     last_action = Some(format!("tab closed, {} killed, {} survive", dies.len(), survives.len()));
                                 }
                                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('n') | KeyCode::Char('q') => {
@@ -5794,8 +5800,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                                         let _ = hc::kill_terminal(args.cfg.hc_path.as_deref(), args.cfg.core.as_deref(), args.cfg.socket.as_deref(), args.cfg.session.as_deref(), a);
                                                     }
                                                 }
-                                                app.active_tab = idx;
-                                                let _ = app.close_tab(&snap);
+                                                let _ = app.close_tab_at(idx, &snap);
                                                 refresh_all!();
                                                 last_action = Some(format!("tab closed, {} pane(s) killed, {} survive", dies.len(), survives.len()));
                                             }
@@ -10197,11 +10202,18 @@ report_issue_effects(&args, &snap),
                                 } else if zone == "tab" {
                                     // Move to tab under cursor.
                                     if let Some(i) = tab_at_snap(frame.width, &app, tab_bar_right_len(&snap, &args.cfg), mouse.column, Some(&snap), merged_cluster_x(&geo, &args.cfg, &app, &snap), args.cfg.click_bar != config::ClickBar::Off, args.cfg.icons) {
-                                        if i != app.active_tab {
+                                        if i != app.active_tab
+                                            && app.tabs.get(i).is_some_and(|t| t.pin.is_some())
+                                        {
+                                            // Pin tabs are not move
+                                            // targets (refs #643 F6).
+                                            app.enter_command(&snap);
+                                            last_action = Some("drag cancelled \u{2014} pin tab keeps one pane; drop on a layout or main tab".into());
+                                        } else if i != app.active_tab {
                                             if let Some(pos) = snap.terminals.iter().position(|t| t.address == addr) {
                                                 app.selected = pos;
                                             }
-                                            let targets: Vec<usize> = app.tabs.iter().enumerate().filter(|(j, _)| *j != app.active_tab).map(|(j, _)| j).collect();
+                                            let targets = app.move_targets();
                                             if let Some(sel) = targets.iter().position(|j| *j == i) {
                                                 app.pane_picker = Some((true, sel));
                                                 last_action = Some(app.activate_pane_picker(&snap, sel));
