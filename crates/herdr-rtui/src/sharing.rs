@@ -276,6 +276,87 @@ pub fn local_invite(share_id: &str, socket: &str, token: &str) -> String {
     )
 }
 
+/// Host route chosen in the create dialog. `Tailnet`
+/// and `Lan` both ask hc for a network endpoint; they
+/// differ only in which host address the invite names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    Local,
+    Lan,
+    Tailnet,
+}
+
+impl Route {
+    pub fn label(self) -> &'static str {
+        match self {
+            Route::Local => "local",
+            Route::Lan => "LAN",
+            Route::Tailnet => "tailnet",
+        }
+    }
+    pub fn cycle(self, dir: i64) -> Self {
+        let all = [Route::Local, Route::Lan, Route::Tailnet];
+        let at = all.iter().position(|r| *r == self).unwrap_or(1) as i64;
+        all[(at + dir).rem_euclid(3) as usize]
+    }
+    pub fn network(self) -> bool {
+        self != Route::Local
+    }
+}
+
+/// Tailscale CGNAT range 100.64.0.0/10.
+pub fn is_tailnet_ip(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 100 && (64..128).contains(&o[1])
+}
+
+/// Provider status: this machine's tailnet address from
+/// the system Tailscale provider, if it is up. `None`
+/// is honest "not joined / not running" — never guess.
+#[cfg(unix)]
+pub fn tailnet_addr() -> Option<std::net::Ipv4Addr> {
+    unsafe {
+        let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+        if libc::getifaddrs(&mut ifap) != 0 {
+            return None;
+        }
+        let mut found = None;
+        let mut cur = ifap;
+        while !cur.is_null() {
+            let addr = (*cur).ifa_addr;
+            if !addr.is_null() && (*addr).sa_family as i32 == libc::AF_INET {
+                let sin = &*(addr as *const libc::sockaddr_in);
+                let ip = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                if is_tailnet_ip(ip) {
+                    found = Some(ip);
+                    break;
+                }
+            }
+            cur = (*cur).ifa_next;
+        }
+        libc::freeifaddrs(ifap);
+        found
+    }
+}
+#[cfg(not(unix))]
+pub fn tailnet_addr() -> Option<std::net::Ipv4Addr> {
+    None
+}
+
+/// Point a network invite at `host`, preserving port,
+/// share id, fingerprint and token. Used so a tailnet
+/// invite names the 100.x address even when hc picked
+/// the LAN address for its endpoint.
+pub fn rewrite_invite_host(invite: &str, host: std::net::Ipv4Addr) -> Option<String> {
+    let rest = invite.strip_prefix("hc-share://")?;
+    let (authority, tail) = rest.split_once('/')?;
+    let port = authority.rsplit(':').next()?;
+    if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("hc-share://{host}:{port}/{tail}"))
+}
+
 pub fn parse_invite(text: &str) -> Result<Invite, String> {
     let bad =
         || "not a share invite — paste the whole hc-share://… invite the host gave you".to_string();
@@ -493,7 +574,7 @@ fn connect_guest(invite: &Invite) -> Result<GuestConn, String> {
         } => {
             let sock = std::net::TcpStream::connect_timeout(addr, Duration::from_secs(5))
                 .map_err(|e| {
-                    format!("cannot reach the share at {addr}: {e} — same LAN/VLAN/VPN as the host? AP isolation/firewall can block; invite goes stale if host IP changed")
+                    format!("cannot reach the share at {addr}: {e} — same LAN or tailnet as the host? system Tailscale up on both? AP isolation/firewall can block; invite goes stale if host IP changed")
                 })?;
             sock.set_read_timeout(Some(Duration::from_secs(5))).ok();
             sock.set_write_timeout(Some(Duration::from_secs(5))).ok();
@@ -736,7 +817,7 @@ pub enum Dialog {
         terminal: String,
         mode: String,
         ttl_secs: u64,
-        lan: bool,
+        route: Route,
         label: String,
         field: usize,
         error: Option<String>,
@@ -834,7 +915,7 @@ impl Dialog {
             terminal,
             mode: "pointer".into(),
             ttl_secs: 3600,
-            lan: true,
+            route: Route::Lan,
             label: "guest".into(),
             field: 0,
             error: None,
@@ -850,7 +931,7 @@ impl Dialog {
                 terminal,
                 mode,
                 ttl_secs,
-                lan,
+                route,
                 label,
                 error,
                 ..
@@ -863,8 +944,16 @@ impl Dialog {
                         fmt_remaining(Some(ttl_secs * 1000))
                     ),
                     format!(
-                        "route   {}  (←/→ local|LAN)",
-                        if *lan { "LAN" } else { "local" }
+                        "route   {}  (←/→ local|LAN|tailnet{})",
+                        route.label(),
+                        if *route == Route::Tailnet {
+                            match tailnet_addr() {
+                                Some(ip) => format!(" {ip}"),
+                                None => " — system Tailscale not up".into(),
+                            }
+                        } else {
+                            String::new()
+                        }
                     ),
                     format!("guest   {label}"),
                     "Enter create · Esc cancel".into(),
@@ -996,6 +1085,25 @@ mod tests {
         }
         assert!(parse_invite("hello").is_err());
         assert!(parse_invite("hc-share://x/y?fp=00&token=<redacted>").is_err());
+    }
+
+    #[test]
+    fn route_tailnet_and_invite_rewrite() {
+        assert_eq!(Route::Lan.cycle(1), Route::Tailnet);
+        assert_eq!(Route::Tailnet.cycle(1), Route::Local);
+        assert_eq!(Route::Local.cycle(-1), Route::Tailnet);
+        assert!(is_tailnet_ip("100.101.2.3".parse().unwrap()));
+        assert!(!is_tailnet_ip("100.200.2.3".parse().unwrap()));
+        assert!(!is_tailnet_ip("192.168.1.2".parse().unwrap()));
+        let fp = "07".repeat(32);
+        let inv = format!("hc-share://192.168.1.20:51234/abc?fp={fp}&token=<redacted>");
+        let out = rewrite_invite_host(&inv, "100.101.2.3".parse().unwrap()).unwrap();
+        assert!(out.starts_with("hc-share://100.101.2.3:51234/abc?fp="));
+        match parse_invite(&out).unwrap() {
+            Invite::Lan { addr, .. } => assert_eq!(addr.to_string(), "100.101.2.3:51234"),
+            _ => panic!("lan"),
+        }
+        assert!(rewrite_invite_host("hc-share-local://x?socket=/tmp/s", "100.1.1.1".parse().unwrap()).is_none());
     }
 
     #[test]

@@ -649,7 +649,7 @@ pub(crate) fn sharing_create(app: &mut App, snap: &hc::Snapshot) -> String {
         terminal,
         mode,
         ttl_secs,
-        lan,
+        route,
         label,
         ..
     }) = app.sharing.dialog.clone()
@@ -659,9 +659,26 @@ pub(crate) fn sharing_create(app: &mut App, snap: &hc::Snapshot) -> String {
     if hc::is_pending_address(&terminal) {
         return "share: shell still starting \u{2014} share it once it is ready".into();
     }
+    // Tailnet route needs the system provider up before
+    // creating anything (refs #600 slice 3): honest
+    // refusal, never a LAN invite dressed as tailnet.
+    let tailnet_ip = if route == sharing::Route::Tailnet {
+        match sharing::tailnet_addr() {
+            Some(ip) => Some(ip),
+            None => {
+                let e = "tailnet route: no 100.x address — system Tailscale app/tailscaled not up or not joined on this machine; start it, or pick LAN/local".to_string();
+                if let Some(sharing::Dialog::Create { error, .. }) = &mut app.sharing.dialog {
+                    *error = Some(e.clone());
+                }
+                return format!("share failed: {e}");
+            }
+        }
+    } else {
+        None
+    };
     let params = serde_json::json!({
         "terminal": terminal, "mode": mode, "ttl_seconds": ttl_secs,
-        "label": label, "lan": lan,
+        "label": label, "lan": route.network(),
     });
     match sharing_rpc_checked(snap, "share.create", params) {
         Ok(result) => {
@@ -681,6 +698,10 @@ pub(crate) fn sharing_create(app: &mut App, snap: &hc::Snapshot) -> String {
                     })
                 })
                 .unwrap_or_default();
+            let invite = match tailnet_ip {
+                Some(ip) => sharing::rewrite_invite_host(&invite, ip).unwrap_or(invite),
+                None => invite,
+            };
             let summary = share
                 .as_ref()
                 .map(|s| {
