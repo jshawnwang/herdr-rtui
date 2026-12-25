@@ -2068,8 +2068,29 @@ Commands (refs #626):
   errors. Effects: `setBadge` captured, `notify`
   broadcasts; copy/open-url/overlay/run/x-window are
   named in `ignored_effects`, never executed headless;
-  async host requests (`herdr.hc`/`exec`/…) reject by
-  name for now. Live data + ticker (refs #686 slice 0):
+  async host requests (`herdr.hc`/`exec`/
+  `llmComplete`/`worktree`/`bundle`, refs #686 async
+  slice) run on the same bounded dispatcher (8
+  workers, 64 outstanding) + executors as the TUI
+  dock: typed hc allowlist (`terminal.run`/`wait`/
+  `read`/`list`, per-method timeout caps, 256 KiB
+  result cap) plus upstream argv `hc(args[])` via
+  the discovered hc binary, argv-only exec (host
+  never shell-interpolates, timeout/output caps),
+  llmComplete provider/model/budgets from herdr-cm
+  config with `api_key_env` names only (key values
+  never enter mod JS, results, or the wire),
+  worktree typed actions under the host worktree
+  root, bundle typed ops with path jail. Per panel
+  mod at most 4 in flight; excess and no-live-hc
+  reject by name immediately, never a hanging
+  promise. Execution is non-blocking (worker pool);
+  results deliver on the panel host thread
+  (generation-checked: hot reload/close drops stale
+  deliveries) and the new tree pushes as
+  `panel.changed`. Frontend supplies no params —
+  mod JS does, same trusted-catalog model as the
+  dock; project mods are not in the catalog yet. Live data + ticker (refs #686 slice 0):
   panel instances are fed the same `HerdrData` the TUI
   dock gets (terminals/machines/output/status/space,
   home/config roots/prefix/help from config), refreshed
