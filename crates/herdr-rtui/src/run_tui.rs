@@ -7,7 +7,7 @@
 //! Stock upstream: works — no upstream shape of its own.
 
 use crate::{config, hc, App};
-use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SelectionWrap, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, exit_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, merged_cluster_x, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, sidebar_click, sidebar_inner_height, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_at_snap, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
+use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SelectionWrap, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, exit_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, menu_window_start, merged_cluster_x, tab_bar_layout, tab_suffix_w, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, sidebar_click, sidebar_inner_height, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind,
@@ -1292,6 +1292,9 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                         }
                     }
                     ChromeKind::PinTab(i) => {
+                        if i != app.active_tab {
+                            exit_space_stack(&mut app, &snap);
+                        }
                         if app.switch_tab(i, &snap) {
                             app.land_command(&snap);
                             last_action = Some(app.tab_switch_label());
@@ -1301,6 +1304,26 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                 app.tab_label()
                             ));
                         }
+                    }
+                    ChromeKind::TabOverflow => {
+                        // +N marker (refs #646): open the
+                        // menu on the first tab row — every
+                        // tab is a switch row there.
+                        app.help = None;
+                        app.picker = None;
+                        let items =
+                            menu_items(&args.cfg, &app, &snap, &layout);
+                        app.menu = Some(
+                            items
+                                .iter()
+                                .position(|(_, _, kind, _)| {
+                                    matches!(kind, ChromeKind::PinTab(_))
+                                })
+                                .unwrap_or(0),
+                        );
+                        last_action = Some(
+                            "tabs: j/k move, Enter switch, Esc close".into(),
+                        );
                     }
                     ChromeKind::ClosePane(i)
                     | ChromeKind::CloseUnavailable(i) => {
@@ -3055,6 +3078,9 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                 pending_uploads.clear();
             }
             app.note_tree_focus(&snap);
+            app.attach_scrollback = attach_state
+                .as_ref()
+                .map_or(0, |(_, g)| g.scrolled());
             let draw_started = std::time::Instant::now();
             terminal
                 .draw(|f| {
@@ -9287,11 +9313,21 @@ report_issue_effects(&args, &snap),
                         let items =
                             menu_items(&args.cfg, &app, &snap, &layout);
                         let rect = menu_rect(frame, items.len());
+                        // Same window draw uses (refs #646).
+                        let visible =
+                            rect.height.saturating_sub(2) as usize;
+                        let start = menu_window_start(
+                            app.menu.unwrap_or(0),
+                            items.len(),
+                            visible,
+                        );
                         let row = (mouse.row >= rect.y + 1
                             && mouse.row < rect.y + rect.height - 1
                             && mouse.column >= rect.x
                             && mouse.column < rect.x + rect.width)
-                            .then(|| (mouse.row - rect.y - 1) as usize)
+                            .then(|| {
+                                start + (mouse.row - rect.y - 1) as usize
+                            })
                             .filter(|i| *i < items.len());
                         match mouse.kind {
                             MouseEventKind::Down(MouseButton::Left) =>
@@ -9793,30 +9829,116 @@ report_issue_effects(&args, &snap),
                                         watcher.set_data(herdr_data(&snap, &app, &args));
                                     } else if args.cfg.show_tab_bar
                                         && mouse.row == geo.tab_bar.y
-                                        && tab_at_snap(
+                                        && {
+                                            // Flag cell + +N
+                                            // marker (refs #646):
+                                            // chrome targets own
+                                            // them normally; this
+                                            // path is chrome off /
+                                            // narrow / Shift+click,
+                                            // where the drawn ⚑
+                                            // used to be dead and
+                                            // Shift+click switched
+                                            // tabs instead.
+                                            let cluster = merged_cluster_x(
+                                                &geo, &args.cfg, &app, &snap,
+                                            );
+                                            let bar = tab_bar_layout(
+                                                frame.width,
+                                                &app,
+                                                tab_bar_right_len(&snap, &args.cfg),
+                                                Some(&snap),
+                                                cluster,
+                                                args.cfg.click_bar
+                                                    != config::ClickBar::Off,
+                                                args.cfg.icons,
+                                                tab_suffix_w(&app, &snap, args.cfg.icons, cluster),
+                                            );
+                                            bar.overflow.is_some_and(|(a, b, _)| {
+                                                mouse.column >= a && mouse.column < b
+                                            }) || bar.regions.iter().any(|(x0, _, i)| {
+                                                *i == app.active_tab
+                                                    && mouse.column == *x0
+                                            })
+                                        }
+                                    {
+                                        let cluster = merged_cluster_x(
+                                            &geo, &args.cfg, &app, &snap,
+                                        );
+                                        let bar = tab_bar_layout(
                                             frame.width,
                                             &app,
                                             tab_bar_right_len(&snap, &args.cfg),
-                                            mouse.column,
                                             Some(&snap),
-                                            merged_cluster_x(
-                                                &geo, &args.cfg, &app, &snap,
-                                            ),
+                                            cluster,
                                             args.cfg.click_bar
                                                 != config::ClickBar::Off,
                                             args.cfg.icons,
-                                        )
-                                        .is_some_and(|i| {
-                                            // Tab click exits the
-                                            // space stack first
-                                            // (refs #556), restoring
-                                            // the return pane so
-                                            // this tab saves it.
-                                            if i != app.active_tab {
-                                                exit_space_stack(&mut app, &snap);
-                                            }
-                                            app.switch_tab(i, &snap)
-                                        })
+                                            tab_suffix_w(&app, &snap, args.cfg.icons, cluster),
+                                        );
+                                        app.enter_command(&snap);
+                                        if bar.overflow.is_some_and(|(a, b, _)| {
+                                            mouse.column >= a && mouse.column < b
+                                        }) {
+                                            let items = menu_items(
+                                                &args.cfg, &app, &snap, &layout,
+                                            );
+                                            app.menu = Some(
+                                                items
+                                                    .iter()
+                                                    .position(|(_, _, kind, _)| {
+                                                        matches!(kind, ChromeKind::PinTab(_))
+                                                    })
+                                                    .unwrap_or(0),
+                                            );
+                                            last_action = Some(
+                                                "tabs: j/k move, Enter switch, Esc close".into(),
+                                            );
+                                        } else {
+                                            last_action =
+                                                Some(app.flag_action_label());
+                                            pending_actions.push_back(
+                                                config::Action::PinToggle,
+                                            );
+                                        }
+                                        watcher.set_data(herdr_data(&snap, &app, &args));
+                                    } else if args.cfg.show_tab_bar
+                                        && mouse.row == geo.tab_bar.y
+                                        && {
+                                            // Same layout draw
+                                            // uses, suffix cells
+                                            // reserved: a click
+                                            // on the suffix never
+                                            // switches a tab
+                                            // under it (refs #646).
+                                            let cluster = merged_cluster_x(
+                                                &geo, &args.cfg, &app, &snap,
+                                            );
+                                            let bar = tab_bar_layout(
+                                                frame.width,
+                                                &app,
+                                                tab_bar_right_len(&snap, &args.cfg),
+                                                Some(&snap),
+                                                cluster,
+                                                args.cfg.click_bar
+                                                    != config::ClickBar::Off,
+                                                args.cfg.icons,
+                                                tab_suffix_w(&app, &snap, args.cfg.icons, cluster),
+                                            );
+                                            bar.regions
+                                                .iter()
+                                                .find(|(a, b, _)| {
+                                                    mouse.column >= *a
+                                                        && mouse.column < *b
+                                                })
+                                                .map(|(_, _, i)| *i)
+                                                .is_some_and(|i| {
+                                                    if i != app.active_tab {
+                                                        exit_space_stack(&mut app, &snap);
+                                                    }
+                                                    app.switch_tab(i, &snap)
+                                                })
+                                        }
                                     {
                                         // Click a tab (#97): switch,
                                         // keeping each tab's own
@@ -10196,7 +10318,14 @@ report_issue_effects(&args, &snap),
                                     last_action = Some("drag cancelled".into());
                                 } else if zone == "tab" {
                                     // Move to tab under cursor.
-                                    if let Some(i) = tab_at_snap(frame.width, &app, tab_bar_right_len(&snap, &args.cfg), mouse.column, Some(&snap), merged_cluster_x(&geo, &args.cfg, &app, &snap), args.cfg.click_bar != config::ClickBar::Off, args.cfg.icons) {
+                                    if let Some(i) = {
+                                        let cluster = merged_cluster_x(&geo, &args.cfg, &app, &snap);
+                                        tab_bar_layout(frame.width, &app, tab_bar_right_len(&snap, &args.cfg), Some(&snap), cluster, args.cfg.click_bar != config::ClickBar::Off, args.cfg.icons, tab_suffix_w(&app, &snap, args.cfg.icons, cluster))
+                                            .regions
+                                            .iter()
+                                            .find(|(a, b, _)| mouse.column >= *a && mouse.column < *b)
+                                            .map(|(_, _, i)| *i)
+                                    } {
                                         if i != app.active_tab {
                                             if let Some(pos) = snap.terminals.iter().position(|t| t.address == addr) {
                                                 app.selected = pos;

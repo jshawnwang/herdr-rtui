@@ -334,7 +334,16 @@ Alt+number, restores its layout when selection sits
 outside the tree (refs #639); inside the tree it is a
 no-op, and main follows selection unchanged.
 Save/load keep layout tabs in-tree (stranded persisted
-selection repaired on load), main exempt. Selecting
+selection repaired on load), main exempt. Many tabs
+window around the active tab with a +N overflow marker
+(refs #646): clicking +N opens the ≡ menu, which lists
+every tab as a switch row (full name, active marked,
+dead tabs unavailable), so tabs past 9 stay reachable;
+every visible tab hovers its full name with an honest
+hint (Alt+1..9 only), close × only sits in a cell the
+label reserved (folded/main/capped labels get none),
+the merged-row suffix reserves its cells, and ⚑ works
+with click chrome off, narrow, or Shift+clicked. Selecting
 another pane on a pin tab lands on that pane's owning
 layout/flagged tab (layout shown, pane selected) or
 main when unowned (refs #642) — never the first
