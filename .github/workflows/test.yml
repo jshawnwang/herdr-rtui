@@ -42,7 +42,7 @@ jobs:
           python3 scripts/test-changelog.py
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             git fetch --no-tags --depth=1 origin "${{ github.base_ref }}"
-            python3 scripts/changelog.py check --base FETCH_HEA
+            python3 scripts/changelog.py check --base FETCH_HEAD
           else
             python3 scripts/changelog.py check
             fi
