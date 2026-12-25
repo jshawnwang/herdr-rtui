@@ -28,6 +28,16 @@ Do not start editing until 1–3 are true. Do not claim done until 4–8 are.
    explored and picked there, one at a time; implementation
    receives only the picked design to build and ship for
    real (see `docs/Agents/MUSE.md`, topic flow).
+9. **Changelog fragment, not CHANGELOG.** Every PR adds
+   `changelog.d/<issue>.md` (EN + `<!-- zh-TW -->` counterpart),
+   or `changelog.d/<issue>.skip.md` with a reason when there is
+   no user-facing change. Never hand-edit the `CHANGELOG.md`
+   Unreleased section or the generated What's new section in
+   `docs/index*.html` — parallel PRs editing those conflict
+   guaranteed. Format + assembly: `changelog.d/README.md`;
+   gate: `python3 scripts/changelog.py check` (CI checks the
+   PR diff). Only the release PR assembles fragments into
+   `CHANGELOG.md` (`scripts/changelog.py assemble --write`).
    Topic flow R → I → R:
    before push, the request chat R runs the exact pre-merge artifact
    (path + SHA-256 handoff) real hc-live and gives a pass/block
@@ -237,7 +247,9 @@ cargo run -p herdr-rtui -- --skill   # agent skill text (skills/herdr-rtui/SKILL
   snapshot + Pages). A tag push alone is not human-ready.
 - **npm publish is manual + human-ready only**, after full release
   assets are verified. A GitHub Release never auto-publishes npm.
-- Update `CHANGELOG.md`; verify every asset + `SHA256SUMS.txt` on the
+- Assemble the changelog fragments into `CHANGELOG.md`
+  (`python3 scripts/changelog.py assemble --version V --date D --write`,
+  dry-run first); verify every asset + `SHA256SUMS.txt` on the
   release page (checksums must verify the files users actually
   download). Version lines (`Cargo.toml` / npm / status) hold the last
   *released* version and sync after shipping, so dev stamps roll to

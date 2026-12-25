@@ -94,6 +94,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <button data-space="features" aria-current="false"><span class="dot" style="color:#ffc440">●</span>features</button>
     <button data-space="run" aria-current="false"><span class="dot" style="color:#ff8a5c">●</span>run it</button>
     <button data-space="download" aria-current="false"><span class="dot" style="color:#c792ea">●</span>download</button>
+    <button data-space="whats-new" aria-current="false"><span class="dot" style="color:#7ee787">●</span>what's new</button>
     <button data-space="mods" aria-current="false"><span class="dot" style="color:#ff5555">●</span>mods</button>
     <button data-space="story" aria-current="false"><span class="dot" style="color:#8fa3bf">●</span>story</button>
   </nav>
@@ -186,6 +187,17 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
 ./herdr-rtui-dev/herdr-rtui --version</code></pre>
       <p><a href="https://github.com/jshawnwang/herdr-rtui/releases/tag/dev">Dev prerelease</a> · <a href="https://github.com/jshawnwang/herdr-rtui/releases">All releases</a></p>
     </div>
+  </section>
+  <section id="whats-new" data-pane="whats-new">
+    <h2>What's new (unreleased)</h2>
+    <!-- BEGIN GENERATED whats-new (scripts/changelog.py docs-index; do not hand-edit) -->
+    <p class="muted">Generated from <code>changelog.d/</code> fragments by <code>scripts/changelog.py docs-index</code> — do not hand-edit; add a fragment in your PR instead.</p>
+    <h3>Changed</h3>
+    <ul>
+      <li>Contributor process (refs #700): PRs now add a <code>changelog.d/&lt;issue&gt;.md</code> fragment (EN + 繁中, or <code>.skip.md</code> with a reason) instead of hand-editing the <code>CHANGELOG.md</code> Unreleased top, the docs What&#x27;s new section is generated from fragments (<code>scripts/changelog.py docs-index</code>), CI + verify-real gate fragment presence/format/parity and reject direct <code>CHANGELOG.md</code> edits, and only the release assembly (<code>scripts/changelog.py assemble</code>) touches <code>CHANGELOG.md</code> — parallel PRs merge without the guaranteed changelog/index conflict. No runtime behaviour change. UNVERIFIED: live Pages rendering and first real release assembly until merged/released.</li>
+    </ul>
+    <!-- END GENERATED whats-new -->
+    <p class="muted">Released entries live in the <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>; this list is what the next release assembles from per-PR fragments.</p>
   </section>
   <section id="mods" data-pane="mods">
     <h2>Mods</h2>

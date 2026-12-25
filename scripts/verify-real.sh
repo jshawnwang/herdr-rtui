@@ -118,6 +118,10 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps \
     --document-private-items >/dev/null
 gate "rustdoc (cargo doc --document-private-items, -D warnings)" $?
 
+# --- 9. changelog fragments + generated docs What's new --
+python3 scripts/changelog.py check
+gate "changelog (scripts/changelog.py check)" $?
+
 # --- 3. no-quickjs (separate target dir: must not overwrite
 #        the QuickJS binary the gates above just verified) ---
 CARGO_TARGET_DIR=target/verify-real-noquickjs \

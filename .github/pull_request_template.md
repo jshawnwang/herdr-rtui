@@ -36,7 +36,11 @@
       the exact pre-merge binary (SHA-256: ___) real hc-live; verdict
       pass / blockers fixed / human override ___; post-merge dev
       re-check pinned to stamp ___ (fixed/still/changed)
-- [ ] Docs updated where behavior changed (user guide / README / CHANGELOG)
+- [ ] Docs updated where behavior changed (user guide / README)
+- [ ] Changelog fragment `changelog.d/<issue>.md` (EN + 繁中) or
+      `.skip.md` with reason; generated What's new regenerated
+      (`python3 scripts/changelog.py docs-index --write`);
+      `CHANGELOG.md` Unreleased NOT hand-edited
 - [ ] Public text is generic (no private/company/machine details)
 
 ## Limits
