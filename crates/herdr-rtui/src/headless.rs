@@ -1901,16 +1901,21 @@ pub fn default_socket_path(session_override: Option<&str>) -> Result<PathBuf, St
             .join("herdr-rtui")
             .join(format!("{session}.sock")));
     }
-    let state = match std::env::var_os("XDG_STATE_HOME")
-        .filter(|v| !v.is_empty())
-    {
+    let state = match std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
         Some(dir) => PathBuf::from(dir),
-        None => {
-            let home = std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .ok_or("headless: no XDG_RUNTIME_DIR, XDG_STATE_HOME or HOME for the socket path; pass --headless-socket")?;
-            PathBuf::from(home).join(".local").join("state")
-        }
+        // Windows has no XDG/HOME by default: per-user local app data
+        // (%LOCALAPPDATA%) is the valid home for a runtime socket file,
+        // with %USERPROFILE% as the home fallback (refs #707).
+        None => match std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => {
+                let home = std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+                    .ok_or("headless: no XDG_RUNTIME_DIR, XDG_STATE_HOME, LOCALAPPDATA, HOME or USERPROFILE for the socket path; pass --headless-socket")?;
+                PathBuf::from(home).join(".local").join("state")
+            }
+        },
     };
     Ok(state.join("herdr-rtui").join(format!("{session}.sock")))
 }
@@ -4782,13 +4787,16 @@ mod tests {
             ..Default::default()
         };
         // Explicit cwd wins, validated as a real directory.
+        // Explicit cwd wins over the space dir; use a real directory
+        // on every OS ("/tmp" does not exist on Windows, refs #707).
+        let tmp_cwd = std::env::temp_dir().to_string_lossy().into_owned();
         let (out, _, _) = handle_request(
-            r#"{"id":4,"type":"open-terminal","cwd":"/tmp"}"#,
+            &serde_json::json!({"id": 4, "type": "open-terminal", "cwd": tmp_cwd}).to_string(),
             &snap, &mut fe, 1, &handover, &deliver, &spawn, &[], &open_mod_stub, &PanelHost::new(),
         );
         assert_eq!(out["type"], "ok");
         assert_eq!(out["verb"], "open-terminal");
-        assert_eq!(out["cwd"], "/tmp");
+        assert_eq!(out["cwd"], tmp_cwd);
         assert_eq!(out["pane"], Value::Null);
         assert!(out["note"]
             .as_str()
@@ -4822,7 +4830,7 @@ mod tests {
         assert_eq!(
             spawned.borrow().as_slice(),
             [
-                Some("/tmp".to_string()),
+                Some(tmp_cwd.clone()),
                 Some("/home/u/other".to_string()),
                 Some("/home/u/other".to_string()),
                 Some("/home/u/proj".to_string()),

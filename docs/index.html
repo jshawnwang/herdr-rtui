@@ -192,7 +192,10 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <h2>What's new (unreleased)</h2>
     <!-- BEGIN GENERATED whats-new (scripts/changelog.py docs-index; do not hand-edit) -->
     <p class="muted">Generated from <code>changelog.d/</code> fragments by <code>scripts/changelog.py docs-index</code> — do not hand-edit; add a fragment in your PR instead.</p>
-    <p>No unreleased entries yet.</p>
+    <h3>Fixed</h3>
+    <ul>
+      <li>Windows headless defaults (refs #707): the default headless socket path now falls back to <code>%LOCALAPPDATA%</code> (then <code>%USERPROFILE%\.local\state</code>) when XDG/HOME are unset, instead of erroring on Windows; <code>open-terminal</code> explicit-cwd validation is unchanged and accepts real Windows paths (its test now uses the platform temp dir instead of the Unix-only <code>/tmp</code>). UNVERIFIED: Windows live hc transport still demo-only (#677).</li>
+    </ul>
     <!-- END GENERATED whats-new -->
     <p class="muted">Released entries live in the <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>; this list is what the next release assembles from per-PR fragments.</p>
   </section>
