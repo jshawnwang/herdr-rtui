@@ -278,6 +278,8 @@ fn main() {
                 ),
                 ..HerdrData::default()
             },
+            worktree_root: worktree_root(&args.cfg),
+            llm_config_path: llm_config_path(),
         })
     } else if (args.force || args.dry_run) && args.install_mod.is_none() {
         Err("--force and --dry-run only apply to --install-mod".to_string())

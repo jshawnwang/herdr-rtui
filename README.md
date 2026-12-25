@@ -206,7 +206,7 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree with live data + background ticker (#617/#620/#626/#673/#686) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree with live data + background ticker + async host requests (#617/#620/#626/#673/#686) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) |
 
 ## Headless protocol (refs #617/#620/#626)
@@ -277,7 +277,16 @@ headless, workdir follows the first pane, labelled) and
 ticked in the background (250 ms while a panel runs, zero
 idle cost with none), pushing `panel.changed` only on
 actual tree/badge change — clocks and data boards stay
-live without clicks (refs #686 slice 0).
+live without clicks (refs #686 slice 0). Async host
+requests (`herdr.hc`/`exec`/`llmComplete`/`worktree`/
+`bundle`) run in the panel on the same bounded
+dispatcher + executors as the TUI dock — typed hc
+allowlist, argv-only exec (no shell), llm key from
+`api_key_env` name only (never in mod JS/wire),
+worktree allowlist, same timeouts/caps, per-mod
+in-flight cap 4 — delivered backend-side, then
+`panel.changed` pushes the new tree; no live hc
+rejects by name (refs #686 async slice).
 Images travel as capped data URIs (svg sanitized, raster
 magic-sniffed; oversize/unknown stays honest `unsupported`,
 canvas shapes travel validated (512 shapes / 8192 points cap, over cap honest `unsupported` naming counts; paint-clock/example-canvas/gameboy render as inline SVG in the webview, refs #686), pty likewise). Unknown mod/command/button/input errors. The VS Code extension renders a

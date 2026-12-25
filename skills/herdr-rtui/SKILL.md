@@ -160,6 +160,14 @@ Headless protocol (guide: Headless protocol)
   webview — paint-clock/example-canvas/gameboy
   universal (refs #686); pty honest `unsupported`;
   example `mods/example-panel`)
+  slice 0); async `herdr.hc`/`exec`/`llmComplete`/
+  `worktree`/`bundle` run on the TUI bounded
+  dispatcher + executors (typed hc allowlist,
+  argv-only exec, llm `api_key_env` names only,
+  per-mod in-flight cap 4, no-live-hc named reject,
+  deliver + `panel.changed` push; refs #686 async);
+  images capped data URIs, canvas/pty honest
+  `unsupported`; example `mods/example-panel`)
   commands + `snapshot.invalidated`/`notify`/
   `handover.changed` events; unknown verb errors, never
   demo data; VS Code extension in `vscode/` (`.vsix` ships
