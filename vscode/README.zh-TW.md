@@ -50,6 +50,9 @@ herdr-rtui 的 VS Code 家族 frontend。它透過 owner-only Unix socket
   background ticker 運行，async
   `herdr.hc`/`exec`/`llmComplete` 在 backend 以與
   TUI dock 相同的 executors/caps 執行，refs #686）。
+  Project mods（refs #686）
+  顯示 trust state + project dir，只有 trusted 可點；
+  untrusted/changed/denied 列會指名 TUI trust 步驟。
   `Open Mod` 仍可在新的 hc
   pane 開它。這個 client 裡沒有 mod 邏輯（也沒有 mod
   JS）。
