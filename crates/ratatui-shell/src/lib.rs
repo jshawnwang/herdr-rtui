@@ -8,7 +8,12 @@
 //! GPUI API: a serializable shape list the host rasterizes as
 //! kitty pixels when the outer terminal supports them, braille
 //! otherwise, refs #513; GPUI `PathBuilder`/`paint_path`
-//! auto-route onto this same node). The gpui-shell
+//! auto-route onto this same node) and `flowchart` (an rtui
+//! extension, refs #690: declarative nodes/edges the host
+//! paints as terminal cells — boxes, orthogonal edges,
+//! click rects — with no graphics protocol, so the same
+//! node data can be painted by another frontend later).
+//! The gpui-shell
 //! compatibility layer in
 //! `loader` runs herdr-app-style fluent mods (`View` subclass,
 //! `.child()` chains, pixel styles) in cells: pixel-ish values
@@ -34,6 +39,7 @@ pub mod adapter;
 pub mod changelog;
 pub mod workspace;
 pub mod exec;
+pub mod flowchart;
 pub mod llm;
 pub mod worktree;
 pub mod bundle;
@@ -56,7 +62,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UiNode {
     /// v_flex | h_flex | div | text | paragraph | button | list |
-    /// table | pty_pane | canvas (rtui extension)
+    /// table | pty_pane | canvas | flowchart (rtui extensions)
     #[serde(rename = "type")]
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -218,6 +224,107 @@ pub struct UiNode {
     /// click. Empty for every other kind.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub click_regions: Vec<ClickRegion>,
+    /// Nodes for a `flowchart` node (rtui extension, refs
+    /// #690; see [`FlowNode`]). Empty for every other kind.
+    /// Declarative on purpose: the same nodes/edges ride
+    /// the panel wire (#686) for another frontend to paint.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flow_nodes: Vec<FlowNode>,
+    /// Edges for a `flowchart` node (see [`FlowEdge`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flow_edges: Vec<FlowEdge>,
+    /// `flowchart`: ASCII glyphs (`+---+`, `v`) instead of
+    /// box-drawing, for mods with their own ascii toggle.
+    /// The host `icons: ascii` setting applies either way.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub flow_ascii: bool,
+}
+
+/// One node in a `flowchart` (refs #690, rtui extension —
+/// upstream has no flowchart builder, so mods using this
+/// do not run unmodified upstream). The host lays nodes
+/// out in layers (longest-path depth, top-down) and paints
+/// each as a status-coloured box in terminal cells:
+/// `status` is `ok` | `bad` | `unknown` | `info` (anything
+/// else paints as unknown), `decision` draws a double
+/// border + `◆` prefix, `monitor` a `●` badge on the top
+/// border, `selected` a bold bright border (mod-marked,
+/// host never guesses) and keeps the viewport scrolled /
+/// panned so it stays visible. `action`, when set, is
+/// dispatched on click like a button's `on_click`;
+/// hover/pressed recolour cells only — no image upload.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FlowNode {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub decision: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub monitor: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub selected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+}
+
+impl FlowNode {
+    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+        FlowNode {
+            id: id.into(),
+            label: label.into(),
+            ..Default::default()
+        }
+    }
+    pub fn status(mut self, status: impl Into<String>) -> Self {
+        self.status = status.into();
+        self
+    }
+    pub fn summary(mut self, summary: impl Into<String>) -> Self {
+        self.summary = summary.into();
+        self
+    }
+    pub fn action(mut self, action: impl Into<String>) -> Self {
+        self.action = Some(action.into());
+        self
+    }
+}
+
+/// One directed edge in a `flowchart` (refs #690): painted
+/// as an orthogonal (Manhattan) line from the source box's
+/// bottom to the target box's top, arrowhead at the
+/// target, `label` on the vertical run. Edges naming a
+/// missing node are skipped at render (degrade, not
+/// crash), like unknown canvas shapes.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FlowEdge {
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status: String,
+}
+
+impl FlowEdge {
+    pub fn new(from: impl Into<String>, to: impl Into<String>) -> Self {
+        FlowEdge {
+            from: from.into(),
+            to: to.into(),
+            ..Default::default()
+        }
+    }
+    pub fn label(mut self, label: impl Into<String>) -> Self {
+        self.label = label.into();
+        self
+    }
 }
 
 /// One clickable rect over an `svg` / `image` picture
@@ -760,6 +867,14 @@ pub const MAX_CANVAS_HEIGHT: u16 = 200;
 /// per image node and across the tree.
 pub const MAX_CLICK_REGIONS: usize = 256;
 pub const MAX_CLICK_REGIONS_TOTAL: usize = 1_024;
+/// Flowchart caps (refs #690, same #82 spirit): nodes and
+/// edges per `flowchart` node and across the tree. The
+/// causal-graph mod caps itself at 40 nodes; the host cap
+/// only bounds a hostile/buggy mod's paint work.
+pub const MAX_FLOW_NODES: usize = 256;
+pub const MAX_FLOW_EDGES: usize = 1_024;
+pub const MAX_FLOW_NODES_TOTAL: usize = 1_024;
+pub const MAX_FLOW_EDGES_TOTAL: usize = 4_096;
 /// Rows a `canvas` asks for when the mod sets no `height`.
 pub const DEFAULT_CANVAS_HEIGHT: u16 = 10;
 
@@ -979,6 +1094,9 @@ impl UiNode {
             disabled: false,
             pressed_style: None,
             click_regions: Vec::new(),
+            flow_nodes: Vec::new(),
+            flow_edges: Vec::new(),
+            flow_ascii: false,
         }
     }
     fn container(kind: &str, children: Vec<UiNode>) -> Self {
@@ -1023,6 +1141,9 @@ impl UiNode {
             disabled: false,
             pressed_style: None,
             click_regions: Vec::new(),
+            flow_nodes: Vec::new(),
+            flow_edges: Vec::new(),
+            flow_ascii: false,
         }
     }
     pub fn title(mut self, t: impl Into<String>) -> Self {
@@ -1120,6 +1241,8 @@ impl UiNode {
         let mut strings = 0usize;
         let mut shapes_total = 0usize;
         let mut regions_total = 0usize;
+        let mut flow_nodes_total = 0usize;
+        let mut flow_edges_total = 0usize;
         let mut stack: Vec<(&UiNode, usize)> = vec![(self, 1)];
         while let Some((node, depth)) = stack.pop() {
             if depth > MAX_TREE_DEPTH {
@@ -1258,6 +1381,40 @@ impl UiNode {
                             .into(),
                     );
                 }
+            }
+            if node.flow_nodes.len() > MAX_FLOW_NODES {
+                return Err(format!(
+                    "mod: flowchart over {MAX_FLOW_NODES} nodes (rejected, #82)"
+                ));
+            }
+            if node.flow_edges.len() > MAX_FLOW_EDGES {
+                return Err(format!(
+                    "mod: flowchart over {MAX_FLOW_EDGES} edges (rejected, #82)"
+                ));
+            }
+            flow_nodes_total += node.flow_nodes.len();
+            flow_edges_total += node.flow_edges.len();
+            if flow_nodes_total > MAX_FLOW_NODES_TOTAL
+                || flow_edges_total > MAX_FLOW_EDGES_TOTAL
+            {
+                return Err(
+                    "mod: UI tree over flowchart node/edge caps (rejected, #82)".into(),
+                );
+            }
+            for n in &node.flow_nodes {
+                check(&n.id)?;
+                check(&n.label)?;
+                check(&n.summary)?;
+                check(&n.status)?;
+                if let Some(a) = &n.action {
+                    check(a)?;
+                }
+            }
+            for e in &node.flow_edges {
+                check(&e.from)?;
+                check(&e.to)?;
+                check(&e.label)?;
+                check(&e.status)?;
             }
             for child in &node.children {
                 stack.push((child, depth + 1));
@@ -1399,6 +1556,16 @@ pub fn table(rows: Vec<Vec<String>>) -> UiNode {
 pub fn canvas(shapes: Vec<CanvasShape>) -> UiNode {
     let mut n = UiNode::container("canvas", Vec::new());
     n.shapes = shapes;
+    n
+}
+/// A cell flowchart of declarative nodes/edges (rtui
+/// extension, refs #690; see [`FlowNode`]). Painted by
+/// the host in terminal cells — no graphics protocol —
+/// with click hitboxes per node `action`.
+pub fn flowchart(nodes: Vec<FlowNode>, edges: Vec<FlowEdge>) -> UiNode {
+    let mut n = UiNode::container("flowchart", Vec::new());
+    n.flow_nodes = nodes;
+    n.flow_edges = edges;
     n
 }
 
