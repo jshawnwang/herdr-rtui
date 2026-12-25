@@ -144,7 +144,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <div class="card"><h3>Async mods</h3><p>Render-function mods、計時器、<code>sleep()</code>、top-level await — 有邊界，失控 mod 不能 hang 住 UI。</p></div>
     <div class="card"><h3>即時事件</h3><p>真實的 <code>events.subscribe</code> 訂閱，含 heartbeat 與重連。</p></div>
     <div class="card"><h3>點擊派發</h3><p>按鈕可點擊；鍵盤與滑鼠都能用。</p></div>
-    <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> 服務其他 frontend（0600 Unix socket、JSON-lines snapshot + focus/ask/send/handover commands + universal mods badge/state/commands + declarative panel tree（button/input/image/group））——VS Code extension 在 <code>vscode/</code>。</p></div>
+    <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> 服務其他 frontend（0600 Unix socket、JSON-lines snapshot + focus/ask/send/handover commands + universal mods badge/state/commands + declarative panel tree（button/input/image/group，含 live data + background ticker））——VS Code extension 在 <code>vscode/</code>。</p></div>
     <div class="card"><h3>Snapshot CI</h3><p>GitHub Actions 每次 push 渲染文字 snapshot 並錄製 asciinema cast。</p></div>
     </div>
   </section>
@@ -174,7 +174,7 @@ herdr-rtui --version</code></pre>
     </div>
     <div class="card" style="margin-top:.9rem">
       <h3>Dev（滾動 prerelease）</h3>
-      <p>僅 Linux musl（x86_64 + aarch64），每次 merge 到 main 就重建並取代。最新優先、較少測試、無 npm。版本戳記讀法：<code>next-patch-pr&lt;PR&gt;-&lt;MMDDHHMM&gt;</code>（Asia/Taipei）— 例如 <code>0.2.14-prNNN-MMDDHHMM</code> = 下一版 0.2.14、merge 的 PR 編號、Asia/Taipei 日期時間。下載後檢查 <code>--version</code>；戳記較舊表示下載到舊檔。dev prerelease 也附 <code>SHA256SUMS.txt</code>。</p>
+      <p>僅 Linux musl（x86_64 + aarch64），每次 merge 到 main 就重建並取代。最新優先、較少測試、無 npm。版本戳記讀法：<code>next-patch-pr&lt;PR&gt;-&lt;MMDDHHMM&gt;</code>（Asia/Taipei）— 例如 <code>0.2.14-prNNN-MMDDHHMM</code> = 下一版 0.2.14、merge 的 PR 編號、Asia/Taipei 日期時間。下載後檢查 <code>--version</code>；戳記較舊表示下載到舊檔。dev prerelease 也附 <code>SHA256SUMS.txt</code>。VS Code extension <code>herdr-rtui-&lt;version&gt;.vsix</code> 隨 dev 與正式版 assets 一起發布、版本一致（無 marketplace）。</p>
       <p>目前 dev： <code id="dev-version" data-fallback="見下方 dev prerelease">載入中…</code></p>
       <p>x86_64：</p>
       <pre><button class="copy" type="button" data-copied="已複製" data-failed="複製失敗">複製</button><code>wget -O herdr-rtui-dev.tar.gz https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz

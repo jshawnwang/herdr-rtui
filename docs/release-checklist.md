@@ -19,6 +19,7 @@
 
   ```sh
   wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+  wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.14.vsix
   wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
   sha256sum -c SHA256SUMS.txt
   tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
@@ -136,6 +137,10 @@ smoke-tests both tarballs, and publishes the GitHub Release
 with generated notes.
 
 - [ ] Release page shows both tarballs + `SHA256SUMS.txt`.
+- [ ] VS Code `.vsix` asset present at the matching version
+      (`herdr-rtui-<version>.vsix`, dev and formal; covered by
+      `SHA256SUMS.txt`; `scripts/package-vsix.py` fails the job
+      on version mismatch).
 - [ ] Download the musl tarball on a clean machine, verify the
       checksum, run `./herdr-rtui --version` (prints `0.1.0`)
       and `--check` against `hc` once more from the tarball.
