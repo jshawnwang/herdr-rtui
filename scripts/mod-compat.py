@@ -14,6 +14,9 @@ Subcommands:
                                             baseline pin fresh (refs #692)
   baseline                                  write compat/baseline.json
                                             (measured pin + hashes)
+  (check also gates compat/vocabulary.json, refs #692 slice 2:
+   every produced UiNode kind + emitted wire row kind registered
+   with surface classes/fallback, caps match headless.rs)
   golden --upstream <checkout> --bin <herdr-rtui> [--hc <herdr-core>]
                                             run shipped upstream mods
                                             unmodified (check/snapshot,
@@ -36,6 +39,8 @@ UPSTREAM_JSON = os.path.join(COMPAT, "upstream.json")
 CLASS_JSON = os.path.join(COMPAT, "classification.json")
 GOLDEN_JSON = os.path.join(COMPAT, "golden.json")
 BASELINE_JSON = os.path.join(COMPAT, "baseline.json")
+VOCAB_JSON = os.path.join(COMPAT, "vocabulary.json")
+VOCAB_CLASSES = ("full", "approximated", "unsupported", "untested")
 CLASSES = ("same", "approximated", "unsupported", "untested")
 SEVERITY = {"unsupported": 10, "untested": 3, "approximated": 1, "same": 0}
 # JS builtin names whose call sites cannot be told apart from fluent
@@ -359,6 +364,191 @@ RUN_TABLE = {"en": '## herdr.run commands (refs #424)\n\nUpstream semantics: kno
 RTUI_EXTENSIONS = {"en": "## herdr-rtui extensions (no upstream equivalent)\n\n| item | class | note |\n|---|---|---|\n| `xWindowCapture({windowId})` / `xWindowStop()` | rtui-only | gesture-bound X11 window capture over the selected pane via Rio (refs #468); timer/render/load throw; non-Rio outer terminal = honest status, no fake |\n| `bundle(action, params, {timeoutMs})` | rtui-only | typed native bundle self-upgrade primitives (refs #537): fetch (https only, http loopback only, size cap, sha256, cache), sha256, extract tar.gz path-jail, read/write/stat/list/mkdir/copy/rename/remove, flip/swap/chmod; all paths jailed to params.root, unknown action/param reject, demo/check/snapshot reject. No upstream equivalent — mods using it do not run unmodified upstream (compat cost) |\n| `--run-mod <path> -- <args>` / `globalThis.herdrCliMain(args)` | rtui-only | headless QuickJS CLI entry (refs #537): no TTY/hc/demo, bundle+exec live, hc/worktree/llmComplete reject named headless, {code,output} exit code. No upstream equivalent |\n| `image({svg, alt, w, h})` inline SVG | rtui-only | dynamic inline SVG string panel (refs #567): 64 KiB cap, panel cap 96x32 cells, allocated-rect kitty upload, alt fallback, external/data: refs refused. Upstream `image()` is asset-path only — mods using the object form do not run unmodified upstream (compat cost) |\n| `image({regions})` / `image(path, {regions})` / `.regions([...])` click regions | rtui-only | normalized 0..1 rects over the picture content dispatch actions like buttons (refs #573): host maps through the inline-SVG letterbox (resize-safe), last region wins overlaps, hover/pressed outline in the raster + #571 cell paint, active is mod-marked. Upstream `image()` has no region hit-test — mods using regions do not run unmodified upstream (compat cost) |\n| `button(label, action, {active: true})` | rtui-only | mod-marked toggle/panel button state painted accent-highlighted at rest (refs #571); host hover/pressed feedback is automatic for every clickable button. Upstream toggle state is `.selected(bool)` (also honoured here) — the options-object form does not run unmodified upstream (compat cost) |\n| `action(\"key:j\")` etc. | rtui-only | focused-mod plain keys j/k/arrows/Enter/Esc dispatch to `key:j`/`key:k`/`key:up`/`key:down`/`key:enter`/`key:esc` handlers when no Input is focused (refs #468) |\n", "zh": "## herdr-rtui 擴充（upstream 無對應）\n\n| 項目 | 分類 | 說明 |\n|---|---|---|\n| `xWindowCapture({windowId})` / `xWindowStop()` | rtui-only | gesture-bound，經 Rio 把 X11 視窗顯示在選取 pane 上（refs #468）；timer/render/load 會 throw；非 Rio 外層 terminal 誠實顯示 status，不假裝 |\n| `bundle(action, params, {timeoutMs})` | rtui-only | typed native bundle 自我升級原語（refs #537）：fetch（僅 https、http 僅 loopback、size cap、sha256、cache）、sha256、extract tar.gz path-jail、read/write/stat/list/mkdir/copy/rename/remove、flip/swap/chmod；所有路徑 jail 在 params.root、未知 action/param 拒絕、demo/check/snapshot 拒絕。Upstream 無對應——使用它的 mod 無法未修改直接在 upstream 跑（compat cost） |\n| `--run-mod <path> -- <args>` / `globalThis.herdrCliMain(args)` | rtui-only | headless QuickJS CLI entry（refs #537）：無 TTY/hc/demo，bundle+exec live，hc/worktree/llmComplete 以 headless 名義拒絕，{code,output} exit code。Upstream 無對應 |\n| `image({svg, alt, w, h})` inline SVG | rtui-only | dynamic inline SVG string panel（refs #567）：64 KiB cap、panel cap 96x32 cells、allocated-rect kitty upload、alt fallback、external/data: refs 拒絕。Upstream `image()` 只有 asset-path——使用 object form 的 mod 無法未修改直接在 upstream 跑（compat cost） |\n| `image({regions})` / `image(path, {regions})` / `.regions([...])` click regions | rtui-only | normalized 0..1 rects over the picture content，dispatch action 如 button（refs #573）：host 經 inline-SVG letterbox mapping（resize-safe），overlap 以最後一個 region 為準，hover/pressed 在 raster 描邊 + #571 cell paint，active 由 mod 標記。Upstream `image()` 無 region hit-test——使用 regions 的 mod 無法未修改直接在 upstream 跑（compat cost） |\n| `button(label, action, {active: true})` | rtui-only | mod 標記的 toggle/panel button 狀態，靜止時 accent highlight（refs #571）；host hover/pressed feedback 對每個可點 button 自動生效。Upstream toggle 狀態是 `.selected(bool)`（這裡也支援）——options-object 形式無法未修改直接在 upstream 跑（compat cost） |\n| `action(\"key:j\")` 等 | rtui-only | mod pane focus 且無 Input focus 時，plain j/k/方向鍵/Enter/Esc dispatch 到 `key:j`/`key:k`/`key:up`/`key:down`/`key:enter`/`key:esc` handler（refs #468） |\n"}
 
 
+def load_vocab():
+    return json.load(open(VOCAB_JSON)) if os.path.exists(VOCAB_JSON) else None
+
+def vocabulary_errors(vocab):
+    """Declarative vocabulary gate (refs #692 slice 2): static scan
+    only, no candidate execution. Every UiNode kind produced by
+    ratatui-shell builders / loader JS / headless panel arms, and
+    every wire row kind emitted by panel_rows, must be registered
+    in compat/vocabulary.json with surface classes + fallback;
+    caps must match headless.rs constants."""
+    if vocab is None:
+        return ["compat/vocabulary.json missing (refs #692 slice 2)"]
+    errors = []
+    if vocab.get("vocab_version") != 1:
+        errors.append("vocabulary vocab_version must be 1")
+    nodes = {n.get("kind"): n for n in vocab.get("nodes", [])}
+    wire = {r.get("kind"): r for r in vocab.get("wire_rows", [])}
+    if len(nodes) != len(vocab.get("nodes", [])):
+        errors.append("vocabulary nodes have duplicate kinds")
+    if len(wire) != len(vocab.get("wire_rows", [])):
+        errors.append("vocabulary wire_rows have duplicate kinds")
+    lib = open(os.path.join(
+        ROOT, "crates/ratatui-shell/src/lib.rs")).read()
+    loader = open(os.path.join(
+        ROOT, "crates/ratatui-shell/src/loader.rs")).read()
+    headless = open(os.path.join(
+        ROOT, "crates/herdr-rtui/src/headless.rs")).read()
+    produced = set(re.findall(
+        r'UiNode::(?:container|leaf)\("([a-z_]+)"', lib))
+    loader_types = set(re.findall(r'type: ?"([a-z_]+)"', loader))
+    shapes = set(vocab.get("canvas_shapes", []))
+    for kind in sorted(loader_types - shapes):
+        produced.add(kind)
+    panel = headless[headless.index("pub const PANEL_ROW_LIMIT"):
+                     headless.index("fn panel_row_ids")]
+    for arm in re.findall(r'^\s+((?:"[a-z_]+" ?\|? ?)+) =>',
+                          panel, re.M):
+        produced.update(re.findall(r'"([a-z_]+)"', arm))
+    for kind in sorted(produced - set(nodes)):
+        errors.append(f"UiNode kind {kind} produced in source but "
+                      "missing from compat/vocabulary.json nodes")
+    for kind in sorted(set(nodes) - produced):
+        errors.append(f"vocabulary node {kind} not produced by "
+                      "builder/loader/panel source (stale entry)")
+    emitted = set(re.findall(r'"kind": "([a-z]+)"', panel))
+    for kind in sorted(emitted - set(wire)):
+        errors.append(f"wire row kind {kind} emitted in headless.rs "
+                      "but missing from vocabulary wire_rows")
+    for kind in sorted(set(wire) - emitted):
+        errors.append(f"vocabulary wire row {kind} not emitted by "
+                      "panel_rows (stale entry)")
+    for kind, n in nodes.items():
+        surfaces = n.get("surfaces", {})
+        if set(surfaces) != {"rtui", "webview", "universal"}:
+            errors.append(f"vocabulary node {kind} surfaces must be "
+                          "rtui/webview/universal")
+        for surface, cls_ in surfaces.items():
+            if cls_ not in VOCAB_CLASSES:
+                errors.append(f"vocabulary node {kind} {surface}="
+                              f"{cls_} not in {VOCAB_CLASSES}")
+        for field in ("wire", "carried", "dropped", "fallback"):
+            if not n.get(field):
+                errors.append(f"vocabulary node {kind} lacks {field}")
+        for token in re.split(r"[| ]", n.get("wire", "")):
+            if token and token != "flatten" and token not in wire:
+                errors.append(f"vocabulary node {kind} wire token "
+                              f"{token} not a registered wire row")
+    for kind, r in wire.items():
+        for field in ("fields", "producer", "fallback"):
+            if not r.get(field):
+                errors.append(f"vocabulary wire row {kind} lacks {field}")
+    caps = vocab.get("caps", {})
+    for name, key in (("PANEL_ROW_LIMIT", "panel_row_limit"),
+                      ("PANEL_TEXT_LIMIT", "panel_text_limit_chars"),
+                      ("PANEL_INPUT_LIMIT", "panel_input_limit_chars"),
+                      ("PANEL_GROUP_DEPTH", "panel_group_depth")):
+        m = re.search(rf"pub const {name}: usize = (\d+);", headless)
+        if not m or caps.get(key) != int(m.group(1)):
+            errors.append(f"vocabulary cap {key} != headless {name}")
+    m = re.search(r"pub const PANEL_IMAGE_LIMIT: usize = "
+                  r"(\d+) \* (\d+);", headless)
+    if not m or caps.get("panel_image_limit_bytes") != \
+            int(m.group(1)) * int(m.group(2)):
+        errors.append("vocabulary cap panel_image_limit_bytes != "
+                      "headless PANEL_IMAGE_LIMIT")
+    m = re.search(r"id\.len\(\) <= (\d+)", panel)
+    if not m or caps.get("panel_id_max_len") != int(m.group(1)):
+        errors.append("vocabulary cap panel_id_max_len != panel_id_ok")
+    for verb in vocab.get("verbs", []):
+        if f'"{verb.get("action")}"' not in headless:
+            errors.append(f"vocabulary verb {verb.get('action')} not "
+                          "in headless.rs dispatch")
+    for event in vocab.get("events", []):
+        if f'"{event.get("event")}"' not in headless:
+            errors.append(f"vocabulary event {event.get('event')} "
+                          "not in headless.rs")
+    return errors
+
+def vocabulary_section(lang):
+    """Declarative vocabulary table (refs #692 slice 2), generated
+    from compat/vocabulary.json so docs cannot drift from the gate."""
+    vocab = load_vocab()
+    if vocab is None:
+        return ""
+    zh = lang == "zh"
+    caps = vocab["caps"]
+    lines = [
+        "## " + ("Declarative vocabulary v1（refs #692 slice 2）" if zh
+                 else "Declarative vocabulary v1 (refs #692 slice 2)"),
+        "",
+        ("`compat/vocabulary.json` 是宣告式 UI 詞彙合約：mod 可產生的 "
+         "UiNode kind、headless 攤平成的 panel wire row、caps、id 規則、"
+         "verb/event 與 fallback 規則。新增 kind 未登記（或 caps 與 "
+         "`headless.rs` 不符）CI gate 失敗。分類：full = 攜帶欄位全 honoured、"
+         "approximated = 可用但有列明的 dropped 欄位/fallback、"
+         "unsupported = 誠實 unsupported row 且 universal verdict 上限 Partial、"
+         "untested = 未驗證。"
+         if zh else
+         "`compat/vocabulary.json` is the declarative UI vocabulary "
+         "contract: UiNode kinds a mod can produce, the panel wire "
+         "rows headless flattens them to, caps, id rules, verbs/events "
+         "and fallback rules. A new unregistered kind (or caps "
+         "drifting from `headless.rs`) fails the CI gate. Classes: "
+         "full = all carried fields honoured, approximated = usable "
+         "with the listed dropped fields/fallback, unsupported = "
+         "honest unsupported row capping a universal verdict at "
+         "Partial, untested = not yet verified."),
+        "",
+        (f"Caps：rows {caps['panel_row_limit']}、text "
+         f"{caps['panel_text_limit_chars']} chars、input "
+         f"{caps['panel_input_limit_chars']} chars、group depth "
+         f"{caps['panel_group_depth']}、image "
+         f"{caps['panel_image_limit_bytes']} bytes、id "
+         f"≤{caps['panel_id_max_len']} chars（ASCII alnum + `_-. :`）。"
+         if zh else
+         f"Caps: {caps['panel_row_limit']} rows, text "
+         f"{caps['panel_text_limit_chars']} chars, input "
+         f"{caps['panel_input_limit_chars']} chars, group depth "
+         f"{caps['panel_group_depth']}, image "
+         f"{caps['panel_image_limit_bytes']} bytes, id "
+         f"≤{caps['panel_id_max_len']} chars (ASCII alnum + `_-. :`)."),
+        "",
+        "| node | wire | rtui | webview | universal | fallback |",
+        "|---|---|---|---|---|---|",
+    ]
+    for n in vocab["nodes"]:
+        s = n["surfaces"]
+        lines.append(
+            f"| `{n['kind']}` | `{n['wire']}` | {s['rtui']} | "
+            f"{s['webview']} | {s['universal']} | "
+            f"{n['fallback'].replace('|', chr(92) + '|')} |")
+    lines += ["", "| wire row | fields |", "|---|---|"]
+    for r in vocab["wire_rows"]:
+        lines.append(f"| `{r['kind']}` | "
+                     f"{', '.join(r['fields']).replace('|', chr(92) + '|')} |")
+    lines += [
+        "",
+        ("Verb：`mod` open / panel / panel-action（`button` id）/ "
+         "panel-input（`input` id + `value`）；event：`panel.changed`、"
+         "`snapshot.invalidated`、`notify`。未知 kind/id 一律 explicit "
+         "error 或 unsupported row，絕不 silent no-op。`panel.html` "
+         "escape hatch（未實作）必須有本詞彙的 declarative fallback，"
+         "否則誠實標 Partial/webview-only；它本身不升級 verdict。"
+         if zh else
+         "Verbs: `mod` open / panel / panel-action (`button` id) / "
+         "panel-input (`input` id + `value`); events: "
+         "`panel.changed`, `snapshot.invalidated`, `notify`. Unknown "
+         "kinds/ids are explicit errors or unsupported rows, never "
+         "silent no-ops. The `panel.html` escape hatch (not "
+         "implemented) requires a declarative fallback in this "
+         "vocabulary or an honest Partial/webview-only label; it "
+         "never upgrades a verdict by itself."),
+        "",
+        ("UNVERIFIED：VS Code desktop GUI 渲染、canvas/pty_pane 上 wire"
+         "（v1 設計即 unsupported）、upstream herdr-app 渲染本詞彙、"
+         "panel.html（僅設計）。"
+         if zh else
+         "UNVERIFIED: VS Code desktop GUI rendering, canvas/pty_pane "
+         "on the wire (unsupported by design in v1), upstream "
+         "herdr-app rendering of this vocabulary, panel.html "
+         "(design only)."),
+        "",
+    ]
+    return "\n".join(lines)
+
 def baseline_section(lang, up, cls, golden, rows, methods):
     """Baseline pin + per-surface verdict counts + manifest parser
     findings (refs #692 slices 0+1)."""
@@ -485,6 +675,7 @@ def render(lang, up, cls, rows, methods, golden):
         out.append(f"| {score} | `{key}` | {cls_} | {usage} |")
     out.append("")
     out += [baseline_section(lang, up, cls, golden, rows, methods),
+            vocabulary_section(lang),
             RUN_TABLE[lang], RTUI_EXTENSIONS[lang], ""]
     if golden:
         out += [f"## {t['golden']}", "", t["golden_note"], "",
@@ -541,6 +732,8 @@ def cmd_check(_args):
             errors.append(f"rtui_only {name} scope must be just-us")
         if c.get("class") not in CLASSES:
             errors.append(f"bad class for rtui_only {name}")
+    # declarative vocabulary registry (refs #692 slice 2)
+    errors += vocabulary_errors(load_vocab())
     # convert-mod table must resolve against the registry (refs #692)
     convert_src = open(os.path.join(
         ROOT, "crates/convert-mod/src/main.rs")).read()
