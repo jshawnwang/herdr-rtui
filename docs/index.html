@@ -201,6 +201,7 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <h3>Fixed</h3>
     <ul>
       <li>Windows headless defaults (refs #707): the default headless socket path now falls back to <code>%LOCALAPPDATA%</code> (then <code>%USERPROFILE%\.local\state</code>) when XDG/HOME are unset, instead of erroring on Windows; <code>open-terminal</code> explicit-cwd validation is unchanged and accepts real Windows paths (its test now uses the platform temp dir instead of the Unix-only <code>/tmp</code>). UNVERIFIED: Windows live hc transport still demo-only (#677).</li>
+      <li>Windows/macOS test robustness (refs #707): open-terminal spawn cases in tests now use the platform temp dir instead of Unix-only /tmp (Windows full-matrix failure), and the fake-hc auto-launch test wait/cap is 2s instead of 300ms (macOS timing failure). UNVERIFIED: Windows live hc transport still demo-only (#677).</li>
     </ul>
     <!-- END GENERATED whats-new -->
     <p class="muted">Released entries live in the <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>; this list is what the next release assembles from per-PR fragments.</p>
