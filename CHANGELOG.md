@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- VS Code extension `.vsix` ships with the herdr-rtui release/dev assets at the matching version (refs #673): `scripts/package-vsix.py` (stdlib only, deterministic, `--expect-version` fails the release job on mismatch) packs `herdr-rtui-<version>.vsix`; dev prerelease and formal releases both carry it, covered by `SHA256SUMS.txt`, no marketplace. Docs EN/繁中 parity. UNVERIFIED: actual GitHub release run until merged + dev publish, formal tag run, VS Code desktop GUI.
+
 ### Fixed
 - VS Code extension panel webview buttons/input dead (refs #673): the generated webview script had a SyntaxError (`\"` inside a single-quoted string emitted a bare quote in the submit selector), so Increment/Reset/Close/Submit/Enter never posted messages in 0.4.0 — rendering worked, interaction did not. Found by code-server + Chromium verification against the real headless backend; regression test now parses the generated script; extension renumbered from 0.4.x to match the rtui release line (0.2.14). UNVERIFIED: VS Code desktop GUI, Cloud Shell Editor, Windows/remote/marketplace.
 - Mod target-tab resolution (refs #641): addressed `herdr.run` `pane.close`/`tab.close` by id now resolve the target pane's owning tab or refuse honestly, instead of selecting the pane and queueing the generic close — which killed the active tab's unshared panes when the target sat outside its tree. Close stays view-only (pane leaves its layout tree / its single-pane tab closes, terminal keeps running; `terminal.kill` kills), main and the last tab stay, an unavailable slot refuses by name. `tab.select` by id switches to the owning tab (unowned lands on main), `space.select` by id force-leaves a pin tab like the index route, and `terminal.pin` pins/unpins only the addressed pane (pinning does not switch tabs; unpinning another pane's pin leaves the active pin alone). Docs EN/繁中 parity + `--skill`. UNVERIFIED: Android, cross-machine, Windows/macOS, herdr-app GUI.

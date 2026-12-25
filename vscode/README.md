@@ -56,7 +56,10 @@ Plain JavaScript, zero runtime dependencies, no build step.
   in the palette, view title, tree context menus, and
   editor/Explorer context menus. Server errors are shown verbatim.
 
-There is no marketplace release; this is an internal `.vsix` only.
+There is no marketplace release: the `.vsix` ships with the
+herdr-rtui release/dev assets at the matching version
+(`herdr-rtui-<version>.vsix` on the same GitHub release,
+covered by its `SHA256SUMS.txt`).
 
 ## Use
 
@@ -69,7 +72,8 @@ There is no marketplace release; this is an internal `.vsix` only.
    It never auto-launches herdr-core and never serves demo data;
    until hc appears the sidebar says so honestly (`live:false`).
 
-2. Install the extension from a packaged `.vsix`:
+2. Download `herdr-rtui-0.2.14.vsix` from the same release/dev
+   assets as your rtui binary, then install it:
 
    ```sh
    code --install-extension herdr-rtui-0.2.14.vsix
@@ -100,7 +104,7 @@ There is no marketplace release; this is an internal `.vsix` only.
 ```sh
 cd vscode
 node --test 'test/*.test.js'   # client unit tests, fake socket server
-npx --yes @vscode/vsce package # build the internal .vsix
+python3 ../scripts/package-vsix.py --expect-version 0.2.14 # build the .vsix (stdlib only)
 ```
 
 The client half (`HeadlessClient` in `extension.js`) loads under

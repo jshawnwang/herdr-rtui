@@ -190,7 +190,8 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 
 `herdr-rtui --headless` 透過 owner-only（`0600`）Unix socket
 服務其他 frontend（第一個是本 repo `vscode/` 裡的 VS Code 家族
-extension，只有內部 `.vsix`；TUI 本身不是 protocol client），
+extension；其 `.vsix` 隨 rtui release/dev assets 一起發布、
+版本一致，沒有 marketplace；TUI 本身不是 protocol client），
 JSON-lines，
 只限同一台機器。預設 socket：
 `$XDG_RUNTIME_DIR/herdr-rtui/<session>.sock`，否則
@@ -393,12 +394,14 @@ macOS Apple Silicon + Intel、Windows x86_64。`convert-mod` 也會一併
 | macOS Intel | `herdr-rtui-<tag>-x86_64-apple-darwin.tar.gz` |
 | Windows x86_64 | `herdr-rtui-<tag>-x86_64-pc-windows-msvc.zip` 或 `herdr-rtui-<tag>-x86_64-pc-windows-msvc.tar.gz`（內容相同，擇一即可） |
 | Android arm64（Termux） | `herdr-rtui-<tag>-aarch64-linux-android.tar.gz` |
+| VS Code extension | `herdr-rtui-<version>.vsix`（版本與 release 一致；`code --install-extension`） |
 
 Dev 建置（僅 Linux x86_64 musl，每次合併到 `main` 自動重建，
 滾動式 `dev` prerelease——不是正式版，不需登入 GitHub）：
 
 ```sh
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.14.vsix
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz

@@ -181,6 +181,7 @@ with plain `wget`, no GitHub login needed:
 
 ```sh
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
+wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/herdr-rtui-0.2.14.vsix
 wget https://github.com/jshawnwang/herdr-rtui/releases/download/dev/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
@@ -1874,7 +1875,8 @@ them.
 frontends over an owner-only (`0600`) Unix socket, one JSON
 object per line, same-machine only. The first frontend is the
 VS Code-family extension in `vscode/` in this repo (refs
-#620/#626, internal `.vsix` only: spaces/panes tree, click to
+#620/#626; the `.vsix` ships with the rtui release/dev
+assets at the matching version, no marketplace: spaces/panes tree, click to
 focus, ask/send/handover/space/open-terminal commands, Mods view (universal mods), blocked
 notifications, status bar, Open TUI escape hatch; it talks to
 headless rtui, not directly to hc — see `vscode/README.md`).
