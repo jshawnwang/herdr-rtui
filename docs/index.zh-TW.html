@@ -192,6 +192,10 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <h2>最新消息（未發布）</h2>
     <!-- BEGIN GENERATED whats-new (scripts/changelog.py docs-index; do not hand-edit) -->
     <p class="muted">由 <code>scripts/changelog.py docs-index</code> 從 <code>changelog.d/</code> fragments 產生 — 請勿手改；在 PR 裡加 fragment 即可。</p>
+    <h3>新增</h3>
+    <ul>
+      <li>Universal mods canvas/clock（refs #686）：panel rows 新增 <code>canvas</code> — 經驗證的 shapes（line/circle/rect/points/path+subpaths）由 backend 轉換到單一 viewBox，鏡像 TUI geometry（normalized stretch、circle radius 為較小邊比例、path uniform letterbox；連續同 style paths 合併為 subpaths，gameboy 依 shade 分 run），colors 限 hex/named allowlist，numbers finite/clamped，繼承 fg/bg。Caps 每 row 512 shapes / 8192 points；超 cap 誠實 <code>unsupported</code> 並列 counts，永不 partial drawing；unknown shapes 計入 <code>dropped</code>。VS Code webview 以 inline SVG render canvas，client-side 重新驗證（no mod JS，CSP unchanged）— paint-clock 靠 slice-0 ticker 跳動，example-canvas/example-paint 可畫，gameboy screen universal（joypad buttons；slow-mo frame rate 在 mod header 誠實標示）。Docs EN/繁中 parity + guide + <code>--skill</code>。UNVERIFIED：VS Code desktop GUI、本 slice code-server screenshot。</li>
+    </ul>
     <h3>修正</h3>
     <ul>
       <li>Windows headless 預設值（refs #707）：XDG/HOME 未設定時，預設 headless socket 路徑改用 <code>%LOCALAPPDATA%</code>（其次 <code>%USERPROFILE%\.local\state</code>），不再於 Windows 直接報錯；<code>open-terminal</code> 明確 cwd 驗證不變且接受真實 Windows 路徑（測試改用平台 temp dir，不再用 Unix 專屬的 <code>/tmp</code>）。UNVERIFIED：Windows live hc transport 仍為 demo-only（#677）。</li>
