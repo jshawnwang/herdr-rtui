@@ -78,15 +78,15 @@ in sync when a feature ships or changes (refs #595).
 | Feature | upstream (herdr-app / hc) | rtui (ours) |
 |---|---|---|
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (settings table below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) — [Configuration](#configuration) |
-| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` — [Mods](#mods), [herdr-app compat](#herdr-app-compat) |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, `flowchart()` cell node (#690), typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` — [Mods](#mods), [herdr-app compat](#herdr-app-compat) |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour (#525/#526/#457/#592); no equivalent in in-repo upstream docs (GUI UNVERIFIED) — [Using the TUI](#using-the-tui), [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, stack persisted per tab + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows (#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646) — [Using the TUI](#using-the-tui), [Layouts](#layouts) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) — [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
-| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) — [Mods](#mods) |
+| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573), `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690) — [Mods](#mods) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker (#617/#620/#626/#673/#686) — [Headless protocol](#headless-protocol-refs-617) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots (#617/#620/#626/#673/#686) — [Headless protocol](#headless-protocol-refs-617) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
@@ -1057,7 +1057,7 @@ remap via `prefix` / `hotkeys` in settings.json instead.
 
 Share one pane with one guest, enforced in hc (fork), not by
 hiding UI: `≡` menu → **share pane** — mode `view|pointer`,
-ttl `15m|1h|8h` (default 1h), route `local|LAN`, guest
+ttl `15m|1h|8h` (default 1h), route `local|LAN|tailnet`, guest
 label. The result dialog shows the QR and the full invite
 link text side by side (wrapped, never truncated; stacked
 link-first on narrow terminals, `j`/`k`/wheel scrolls),
@@ -1078,7 +1078,12 @@ pointer presence (cursor+label, ping on click, drag
 highlight) in pointer mode only; view mode sends nothing.
 Guest typing/paste is never sent to the host program.
 Local invites (`hc-share-local://…`) work on the same
-machine. UNVERIFIED: real second device/LAN, Android guest.
+machine. Tailnet route (refs #600) names this machine's
+system-Tailscale `100.x` address in the invite (same
+transport/policy; embedded tsnet is a later opt-in
+provider); if Tailscale is not up the create refuses
+honestly instead of issuing a LAN invite. UNVERIFIED:
+real second device/LAN/tailnet, Android guest.
 
 Troubleshooting (refs #483): sharing needs the fork hc. If
 the connected hc server is an old/official build, rtui
@@ -1165,7 +1170,18 @@ scripts/test-causal-graph-mermaid.mjs`. Simple flowchart
 example: copy `mods/causal-graph/example.mmd` to
 `causal-graph.mmd` in a terminal's workdir and open the mod.
 The graph panel (graph button, or Enter from detail) draws
-the flowchart as SVG pixels in Rio/kitty terminals — layered
+the flowchart in terminal cells by default (refs #690): the
+host `flowchart()` node paints layered status-coloured boxes
+with orthogonal edges, edge labels, decision as double border
++ `◆`, monitor as `●` on the top border, selected as a bold
+bright border — no graphics protocol, so SSH, Android and
+plain terminals all draw it, CJK labels use the terminal font
+and text stays copyable. Click a box to select its step;
+hover recolours cells only. The viewport scrolls/pans so the
+selected node stays visible; wide layers (4+ boxes) pan,
+never overlap, and dim arrows name where more graph is.
+A `cells|pixels` toggle in the panel switches to SVG pixels
+in Rio/kitty terminals — layered
 layout, rect/diamond shapes, status colours, readable labels
 (real system-font `<text>` labels, stroke-font path fallback on no-font machines) — via the
 rtui-extension inline `image({svg, alt, w, h})` (64 KiB cap,
@@ -1608,8 +1624,16 @@ Host modules:
   record carries none).
 - `"ratatui-shell"` — builders `v_flex`, `h_flex`, `div`, `text`,
   `paragraph`, `button`, `list`, `table`, `pty_pane`, `canvas`,
-  plus `sleep`. `gap`/`padding` are cells, not pixels. Unknown
-  nodes render as a visible placeholder. `canvas(shapes, {height})`
+  `flowchart`, plus `sleep`. `gap`/`padding` are cells, not
+  pixels. Unknown nodes render as a visible placeholder.
+  `flowchart(nodes, edges, {weight, title, ascii})` is an rtui
+  extension (refs #690): declarative nodes (`{id, label,
+  summary, status: ok|bad|unknown|info, decision, monitor,
+  selected, action}`) + edges (`{from, to, label}`), painted
+  by the host as layered terminal cells (click rects,
+  selection-following scroll/pan, wide layers pan). The same
+  node data rides the panel wire as a `flowchart` row for
+  other frontends (#686). `canvas(shapes, {height})`
   is an rtui extension (not herdr-app API): line/circle/rect/points
   shapes in normalized 0..1 coords (y down), per-shape `fg`;
   see `mods/example-canvas/`. GPUI `PathBuilder` +
@@ -2077,9 +2101,19 @@ Commands (refs #626):
   draw, and gameboy shade-runs merge per shade
   (refs #686; gameboy key input is the joypad buttons,
   frame rate is slow-mo honest in the mod header).
-  Pty nodes become honest `unsupported` rows — open
-  those in the TUI dock, which paints the same tree
-  as cells. Images: inline svg
+  A `flowchart` node becomes a declarative `flowchart`
+  row (sanitized nodes/edges + honest text; frontends
+  that cannot paint it yet show the text, refs
+  #690/#686). `pty_pane` nodes become read-only `pty`
+  snapshot rows (refs #686: `terminal`, `title`, tail
+  `lines` capped at 200 lines / 500 chars,
+  ANSI/control stripped, `truncated_lines` flagged,
+  `scroll` honoured, honest `note` — no input in the
+  panel, open the terminal to type; live stream is a
+  named follow-up). Headless read-polls only terminals
+  an open panel shows (capped 16, last-good screen kept
+  on empty/failed reads), so changed output pushes
+  `panel.changed` like any data change. Images: inline svg
   sanitized (script/event/`javascript:` stripped) or an
   asset under the mod root (same refuse-`..` rule),
   raster png/jpeg/gif/webp magic-sniffed, 256 KiB cap —
@@ -2120,7 +2154,7 @@ Commands (refs #626):
   deliveries) and the new tree pushes as
   `panel.changed`. Frontend supplies no params —
   mod JS does, same trusted-catalog model as the
-  dock; project mods run only when trusted (above). Live data + ticker (refs #686 slice 0):
+  dock; project mods join the catalog trust-gated (above). Live data + ticker (refs #686 slice 0):
   panel instances are fed the same `HerdrData` the TUI
   dock gets (terminals/machines/output/status/space,
   home/config roots/prefix/help from config), refreshed

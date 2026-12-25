@@ -94,6 +94,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <button data-space="features" aria-current="false"><span class="dot" style="color:#ffc440">●</span>功能</button>
     <button data-space="run" aria-current="false"><span class="dot" style="color:#ff8a5c">●</span>執行</button>
     <button data-space="download" aria-current="false"><span class="dot" style="color:#c792ea">●</span>下載</button>
+    <button data-space="whats-new" aria-current="false"><span class="dot" style="color:#7ee787">●</span>最新消息</button>
     <button data-space="mods" aria-current="false"><span class="dot" style="color:#ff5555">●</span>mods</button>
     <button data-space="story" aria-current="false"><span class="dot" style="color:#8fa3bf">●</span>故事</button>
   </nav>
@@ -144,7 +145,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <div class="card"><h3>Async mods</h3><p>Render-function mods、計時器、<code>sleep()</code>、top-level await — 有邊界，失控 mod 不能 hang 住 UI。</p></div>
     <div class="card"><h3>即時事件</h3><p>真實的 <code>events.subscribe</code> 訂閱，含 heartbeat 與重連。</p></div>
     <div class="card"><h3>點擊派發</h3><p>按鈕可點擊；鍵盤與滑鼠都能用。</p></div>
-    <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> 服務其他 frontend（0600 Unix socket、JSON-lines snapshot + focus/ask/send/handover commands + universal mods badge/state/commands + declarative panel tree（button/input/image/group/canvas，含 live data + background ticker + async hc/exec/llm、project mods trust-gated））——VS Code extension 在 <code>vscode/</code>。</p></div>
+    <div class="card"><h3>Headless protocol</h3><p><code>--headless</code> 服務其他 frontend（0600 Unix socket、JSON-lines snapshot + focus/ask/send/handover commands + universal mods badge/state/commands + declarative panel tree（button/input/image/group/canvas/pty snapshot，含 live data + background ticker + async hc/exec/llm、project mods trust-gated））——VS Code extension 在 <code>vscode/</code>。</p></div>
     <div class="card"><h3>Snapshot CI</h3><p>GitHub Actions 每次 push 渲染文字 snapshot 並錄製 asciinema cast。</p></div>
     </div>
   </section>
@@ -187,6 +188,17 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
       <p><a href="https://github.com/jshawnwang/herdr-rtui/releases/tag/dev">Dev prerelease</a> · <a href="https://github.com/jshawnwang/herdr-rtui/releases">所有 releases</a></p>
     </div>
   </section>
+  <section id="whats-new" data-pane="whats-new">
+    <h2>最新消息（未發布）</h2>
+    <!-- BEGIN GENERATED whats-new (scripts/changelog.py docs-index; do not hand-edit) -->
+    <p class="muted">由 <code>scripts/changelog.py docs-index</code> 從 <code>changelog.d/</code> fragments 產生 — 請勿手改；在 PR 裡加 fragment 即可。</p>
+    <h3>修正</h3>
+    <ul>
+      <li>Windows headless 預設值（refs #707）：XDG/HOME 未設定時，預設 headless socket 路徑改用 <code>%LOCALAPPDATA%</code>（其次 <code>%USERPROFILE%\.local\state</code>），不再於 Windows 直接報錯；<code>open-terminal</code> 明確 cwd 驗證不變且接受真實 Windows 路徑（測試改用平台 temp dir，不再用 Unix 專屬的 <code>/tmp</code>）。UNVERIFIED：Windows live hc transport 仍為 demo-only（#677）。</li>
+    </ul>
+    <!-- END GENERATED whats-new -->
+    <p class="muted">已發布條目在 <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>（英文）；這份清單是下一個 release 從各 PR fragments 組裝的內容。</p>
+  </section>
   <section id="mods" data-pane="mods">
     <h2>Mods</h2>
     <p>Mods 是 JavaScript：從 <code>"herdr"</code> import 即時終端機、用 <code>"ratatui-shell"</code> builders 建 UI、編輯時熱重載。這頁右邊 dock 的時鐘對應兩個內建 mods — <code>paint-clock</code>（PathBuilder、每支針不同顏色；kitty 終端機真像素，否則 braille fallback — dock 對應 kitty 畫面）與 <code>braille-clock</code>（braille 文字列）。</p>
@@ -217,7 +229,7 @@ export default v_flex(
 
     <p><strong>Dogfood 夢想：同一個 agent、同一個 pane。</strong>長遠來看，這是為了一起工作 — 人和 Muse 在同一個 agent、同一個 pane 裡，日常 dogfood。Muse 在 hc 終端機裡工作，你即時看著 — 從桌面 rtui、Android app、或網頁 unkernel — 同一個 session，透過那條 Tailscale machine route 連到。你隨時跳進來、在同一個 pane 打字；agent 卡住時，你從手機核准（needs-you 收件匣、Android 通知）。Working / waiting / done 來自 hc 事件，誠實狀態，絕不靠猜畫面。我們遇到的每個摩擦都變成一個 herdr bug，立案、修好 — 在 herdr-rtui 裡面打造 herdr-rtui。今天的拼圖：Android app 已合併、rtui front door/layout 在 PR 中、hc fork dev release 已上線、fork 上的 hc-tailscale in-core 進行中（上游討論中，尚無上游 PR）、unkernel 內建 Tailscale client spike 已開始、mod JS/Android bindings 設計已立案。還沒端到端出貨 — 這正是「展望」的部分。來一起看著它發生。</p>
 
-    <p><strong>分享一個 pane（refs #472）。</strong>像分享螢幕，但有範圍、會到期、可撤銷 — 由我們的 hc fork 在伺服器端強制，不是只藏 UI。<code>≡</code> → share pane：view 或 pointer mode（彩色 cursor、ping、highlight — 只有 presence，永遠不能打字）、15m/1h/8h 到期（預設 1h，到期永遠失效）、local 或 LAN route（per-share TLS、fingerprint 釘住的 QR + 完整 invite link 文字（換行不截斷）只顯示一次，<code>c</code> 或點擊複製）。Guest 貼上 invite 加入，只看得到那個 pane（letterbox + countdown banner）；revoke 立即切斷。多個 share 彼此隔離。UNVERIFIED：真實第二台裝置/LAN、Android guest。</p>
+    <p><strong>分享一個 pane（refs #472）。</strong>像分享螢幕，但有範圍、會到期、可撤銷 — 由我們的 hc fork 在伺服器端強制，不是只藏 UI。<code>≡</code> → share pane：view 或 pointer mode（彩色 cursor、ping、highlight — 只有 presence，永遠不能打字）、15m/1h/8h 到期（預設 1h，到期永遠失效）、local、LAN 或 tailnet（system Tailscale 100.x，refs #600）route（per-share TLS、fingerprint 釘住的 QR + 完整 invite link 文字（換行不截斷）只顯示一次，<code>c</code> 或點擊複製）。Guest 貼上 invite 加入，只看得到那個 pane（letterbox + countdown banner）；revoke 立即切斷。多個 share 彼此隔離。UNVERIFIED：真實第二台裝置/LAN/tailnet、Android guest。</p>
     <footer>herdr-rtui · Apache-2.0 · <a href="https://herdr.dev/">herdr-core</a> 的前端（Apache-2.0）· 以 Ratatui + QuickJS 建置 · 邊框靈感來自 <a href="https://zellij.dev/">Zellij</a> · 靈感亦來自同事兼好友的 <a href="https://github.com/treeleaves30760/pairmux">pairmux</a> · 麻糬（太太的 Muse）檢查 · 想法與 self-review 迴圈，謝謝 <a href="https://gemini.google.com/">Gemini</a> · <a href="https://github.com/jshawnwang/herdr-rtui/issues">回報問題</a> · <a href="https://github.com/jshawnwang/herdr-rtui">⭐ 在 GitHub 給我們一顆星</a> · <a href="architecture.zh-TW.html">架構提案</a> · <a href="rustdoc/">Rust 文件（英文）</a></footer>
   </section>
   </main>
