@@ -10,7 +10,10 @@ Subcommands:
   check                                     CI gate: every upstream
                                             export/member classified,
                                             docs fresh, loader bindings
-                                            match classification claims
+                                            match classification claims,
+                                            baseline pin fresh (refs #692)
+  baseline                                  write compat/baseline.json
+                                            (measured pin + hashes)
   golden --upstream <checkout> --bin <herdr-rtui> [--hc <herdr-core>]
                                             run shipped upstream mods
                                             unmodified (check/snapshot,
@@ -25,13 +28,14 @@ A new upstream export or method with no classification fails `check`.
 Only names/kinds are snapshotted from upstream (Apache-2.0); no
 upstream source is vendored.
 """
-import argparse, collections, json, os, re, subprocess, sys, tempfile
+import argparse, collections, hashlib, json, os, re, subprocess, sys, tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMPAT = os.path.join(ROOT, "compat")
 UPSTREAM_JSON = os.path.join(COMPAT, "upstream.json")
 CLASS_JSON = os.path.join(COMPAT, "classification.json")
 GOLDEN_JSON = os.path.join(COMPAT, "golden.json")
+BASELINE_JSON = os.path.join(COMPAT, "baseline.json")
 CLASSES = ("same", "approximated", "unsupported", "untested")
 SEVERITY = {"unsupported": 10, "untested": 3, "approximated": 1, "same": 0}
 # JS builtin names whose call sites cannot be told apart from fluent
@@ -163,6 +167,118 @@ def load_all():
     golden = json.load(open(GOLDEN_JSON)) if os.path.exists(GOLDEN_JSON) else None
     return up, cls, golden
 
+
+# ---------- universal verdict surfaces (refs #692) ----------
+# Per-surface classes derived by stated rules from the hand-reviewed
+# rtui classification; universal stays untested until slice 2/3 trace
+# evidence exists per export (declarative panel alone is not a verdict).
+SURFACE_CLASSES = ("full", "approximated", "denied", "missing", "untested")
+DENIED_RE = re.compile(r"throw|reject|denied|refus", re.I)
+
+def surface_classes(cls_, note=""):
+    if cls_ == "same":
+        rtui = "full"
+    elif cls_ == "approximated":
+        rtui = "approximated"
+    elif cls_ == "unsupported":
+        rtui = "denied" if DENIED_RE.search(note or "") else "missing"
+    else:
+        rtui = "untested"
+    universal = rtui if rtui in ("denied", "missing") else "untested"
+    return {"app": "full", "rtui": rtui, "universal": universal}
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+def sha256_file(path):
+    return sha256_bytes(open(path, "rb").read())
+
+def canonical_sha(obj):
+    return sha256_bytes(json.dumps(obj, sort_keys=True,
+                                   separators=(",", ":")).encode())
+
+def vendor_pin():
+    pin = {}
+    path = os.path.join(ROOT, "vendor/herdr-shell/UPSTREAM.toml")
+    for line in open(path):
+        m = re.match(r'(\w+) = "([^"]*)"', line.strip())
+        if m:
+            pin[m.group(1)] = m.group(2)
+    return pin
+
+def build_baseline(up, cls, golden):
+    pin = vendor_pin()
+    return {
+        "_comment": "Measured baseline pin (refs #692 slice 0). "
+                    "Regenerate: scripts/mod-compat.py baseline. "
+                    "check fails when any pinned value drifts.",
+        "upstream": {
+            "repo": up["upstream"],
+            "commit": up["commit"],
+            "exports": len(up["exports"]),
+            "members": len(up["members"]),
+            "shipped_mods": sorted(up["usage"]["mods"]),
+            "typings_snapshot_sha256": canonical_sha(
+                {"exports": up["exports"], "members": up["members"]}),
+            "corpus_index_sha256": canonical_sha(up["usage"]["mods"]),
+            "usage_sha256": canonical_sha(up["usage"]),
+        },
+        "vendor": {
+            "path": "vendor/herdr-shell",
+            "repo": pin.get("repo"), "pin_rev": pin.get("pin_rev"),
+            "quickjs_rev": pin.get("quickjs_rev"),
+            "stdlib_rev": pin.get("stdlib_rev"),
+            "upstream_toml_sha256": sha256_file(os.path.join(
+                ROOT, "vendor/herdr-shell/UPSTREAM.toml")),
+        },
+        "files_sha256": {
+            "compat/upstream.json": sha256_file(UPSTREAM_JSON),
+            "compat/classification.json": sha256_file(CLASS_JSON),
+            "compat/golden.json": sha256_file(GOLDEN_JSON)
+                if os.path.exists(GOLDEN_JSON) else None,
+        },
+        "golden": {
+            "binary": golden.get("binary") if golden else None,
+            "upstream_commit": golden.get("upstream_commit")
+                if golden else None,
+            "mods": len(golden.get("mods", {})) if golden else 0,
+        },
+        "manifest_parser": {
+            "rtui_mod_json": "unknown fields ignored: "
+                "crates/herdr-rtui/src/config.rs apply_manifest reads "
+                "known keys from a JSON Value; test "
+                "manifest_unknown_fields_ignored_universal_metadata",
+            "upstream_app_mod_json": "UNVERIFIED: upstream mod.json "
+                "parser is not in this tree (only names/kinds are "
+                "snapshotted); obtain by reading herdr-app source at "
+                "the pinned commit or running herdr-app with an "
+                "unknown-field mod.json",
+            "gpui_shell_json": "unknown fields rejected: "
+                "vendor/herdr-shell/src/plugin.rs PluginManifest::"
+                "parse_inner (different manifest, not mod.json)",
+            "design": "sidecar-safe: universal metadata must not be "
+                "required inside mod.json until upstream behaviour is "
+                "verified; additive fields or a sidecar file both "
+                "remain possible (slice 4 decides)",
+        },
+        "absent": [
+            "raw api/herdr.d.ts + api/gpui-kit.d.ts bytes/hash: not "
+            "vendored (names/kinds snapshot only); obtain from a "
+            "herdr-app checkout at the pinned commit via "
+            "scripts/mod-compat.py update",
+            "shipped-mod corpus source/hash: not vendored; corpus "
+            "index above covers names + .js file lists only",
+        ],
+    }
+
+def cmd_baseline(_args):
+    up, cls, golden = load_all()
+    with open(BASELINE_JSON, "w") as f:
+        json.dump(build_baseline(up, cls, golden), f, indent=1)
+        f.write("\n")
+    print("wrote compat/baseline.json")
+    return 0
+
 def classified(up, cls):
     """Return (rows, errors). Row: item + class + note + usage."""
     errors, rows = [], []
@@ -177,6 +293,9 @@ def classified(up, cls):
             errors.append(f"bad class for {key}: {c['class']}")
         rows.append({**e, "key": key, "class": c["class"],
                      "note": c.get("note", ""),
+                     "scope": c.get("scope", "generic-adoptable"),
+                     "surfaces": surface_classes(c["class"],
+                                                 c.get("note", "")),
                      "usage": usage_i.get(key, 0)})
     known = {f"{e['module']}.{e['name']}" for e in up["exports"]}
     for key in cls["exports"]:
@@ -192,6 +311,8 @@ def classified(up, cls):
             continue
         r = method_rows.setdefault(m["name"], {
             "name": m["name"], "class": c, "owners": set(),
+            "scope": "generic-adoptable",
+            "surfaces": surface_classes(c),
             "usage": usage_m.get(m["name"], 0)})
         r["owners"].add(f"{m['module']}.{m['owner']}")
     for name in cls["methods"]:
@@ -237,7 +358,92 @@ RUN_TABLE = {"en": '## herdr.run commands (refs #424)\n\nUpstream semantics: kno
 
 RTUI_EXTENSIONS = {"en": "## herdr-rtui extensions (no upstream equivalent)\n\n| item | class | note |\n|---|---|---|\n| `xWindowCapture({windowId})` / `xWindowStop()` | rtui-only | gesture-bound X11 window capture over the selected pane via Rio (refs #468); timer/render/load throw; non-Rio outer terminal = honest status, no fake |\n| `bundle(action, params, {timeoutMs})` | rtui-only | typed native bundle self-upgrade primitives (refs #537): fetch (https only, http loopback only, size cap, sha256, cache), sha256, extract tar.gz path-jail, read/write/stat/list/mkdir/copy/rename/remove, flip/swap/chmod; all paths jailed to params.root, unknown action/param reject, demo/check/snapshot reject. No upstream equivalent — mods using it do not run unmodified upstream (compat cost) |\n| `--run-mod <path> -- <args>` / `globalThis.herdrCliMain(args)` | rtui-only | headless QuickJS CLI entry (refs #537): no TTY/hc/demo, bundle+exec live, hc/worktree/llmComplete reject named headless, {code,output} exit code. No upstream equivalent |\n| `image({svg, alt, w, h})` inline SVG | rtui-only | dynamic inline SVG string panel (refs #567): 64 KiB cap, panel cap 96x32 cells, allocated-rect kitty upload, alt fallback, external/data: refs refused. Upstream `image()` is asset-path only — mods using the object form do not run unmodified upstream (compat cost) |\n| `image({regions})` / `image(path, {regions})` / `.regions([...])` click regions | rtui-only | normalized 0..1 rects over the picture content dispatch actions like buttons (refs #573): host maps through the inline-SVG letterbox (resize-safe), last region wins overlaps, hover/pressed outline in the raster + #571 cell paint, active is mod-marked. Upstream `image()` has no region hit-test — mods using regions do not run unmodified upstream (compat cost) |\n| `button(label, action, {active: true})` | rtui-only | mod-marked toggle/panel button state painted accent-highlighted at rest (refs #571); host hover/pressed feedback is automatic for every clickable button. Upstream toggle state is `.selected(bool)` (also honoured here) — the options-object form does not run unmodified upstream (compat cost) |\n| `action(\"key:j\")` etc. | rtui-only | focused-mod plain keys j/k/arrows/Enter/Esc dispatch to `key:j`/`key:k`/`key:up`/`key:down`/`key:enter`/`key:esc` handlers when no Input is focused (refs #468) |\n", "zh": "## herdr-rtui 擴充（upstream 無對應）\n\n| 項目 | 分類 | 說明 |\n|---|---|---|\n| `xWindowCapture({windowId})` / `xWindowStop()` | rtui-only | gesture-bound，經 Rio 把 X11 視窗顯示在選取 pane 上（refs #468）；timer/render/load 會 throw；非 Rio 外層 terminal 誠實顯示 status，不假裝 |\n| `bundle(action, params, {timeoutMs})` | rtui-only | typed native bundle 自我升級原語（refs #537）：fetch（僅 https、http 僅 loopback、size cap、sha256、cache）、sha256、extract tar.gz path-jail、read/write/stat/list/mkdir/copy/rename/remove、flip/swap/chmod；所有路徑 jail 在 params.root、未知 action/param 拒絕、demo/check/snapshot 拒絕。Upstream 無對應——使用它的 mod 無法未修改直接在 upstream 跑（compat cost） |\n| `--run-mod <path> -- <args>` / `globalThis.herdrCliMain(args)` | rtui-only | headless QuickJS CLI entry（refs #537）：無 TTY/hc/demo，bundle+exec live，hc/worktree/llmComplete 以 headless 名義拒絕，{code,output} exit code。Upstream 無對應 |\n| `image({svg, alt, w, h})` inline SVG | rtui-only | dynamic inline SVG string panel（refs #567）：64 KiB cap、panel cap 96x32 cells、allocated-rect kitty upload、alt fallback、external/data: refs 拒絕。Upstream `image()` 只有 asset-path——使用 object form 的 mod 無法未修改直接在 upstream 跑（compat cost） |\n| `image({regions})` / `image(path, {regions})` / `.regions([...])` click regions | rtui-only | normalized 0..1 rects over the picture content，dispatch action 如 button（refs #573）：host 經 inline-SVG letterbox mapping（resize-safe），overlap 以最後一個 region 為準，hover/pressed 在 raster 描邊 + #571 cell paint，active 由 mod 標記。Upstream `image()` 無 region hit-test——使用 regions 的 mod 無法未修改直接在 upstream 跑（compat cost） |\n| `button(label, action, {active: true})` | rtui-only | mod 標記的 toggle/panel button 狀態，靜止時 accent highlight（refs #571）；host hover/pressed feedback 對每個可點 button 自動生效。Upstream toggle 狀態是 `.selected(bool)`（這裡也支援）——options-object 形式無法未修改直接在 upstream 跑（compat cost） |\n| `action(\"key:j\")` 等 | rtui-only | mod pane focus 且無 Input focus 時，plain j/k/方向鍵/Enter/Esc dispatch 到 `key:j`/`key:k`/`key:up`/`key:down`/`key:enter`/`key:esc` handler（refs #468） |\n"}
 
-def render(lang, up, rows, methods, golden):
+
+def baseline_section(lang, up, cls, golden, rows, methods):
+    """Baseline pin + per-surface verdict counts + manifest parser
+    findings (refs #692 slices 0+1)."""
+    b = build_baseline(up, cls, golden)
+    zh = lang == "zh"
+    def sc(items, surface):
+        c = collections.Counter(r["surfaces"][surface] for r in items)
+        return " / ".join(f"{k} {c.get(k, 0)}" for k in SURFACE_CLASSES)
+    rtui_only = cls.get("rtui_only", {})
+    lines = [
+        "## " + ("Baseline pin 與 universal verdict（refs #692）" if zh
+                 else "Baseline pin + universal verdict (refs #692)"),
+        "",
+        ("`compat/baseline.json` 記錄量測到的 pin：upstream "
+         f"`{b['upstream']['repo']}` @ `{b['upstream']['commit'][:12]}`"
+         f"（{b['upstream']['exports']} exports、{b['upstream']['members']} members、"
+         f"{len(b['upstream']['shipped_mods'])} shipped mods）、vendored "
+         f"herdr-shell pin `{str(b['vendor']['pin_rev'])[:12]}`、typings "
+         "snapshot 與 corpus index 的 sha256。原始 `.d.ts` 與 shipped-mod "
+         "corpus 原始碼未 vendor（僅 names/kinds 快照），baseline 內列為 absent。"
+         if zh else
+         "`compat/baseline.json` records the measured pin: upstream "
+         f"`{b['upstream']['repo']}` @ `{b['upstream']['commit'][:12]}` "
+         f"({b['upstream']['exports']} exports, {b['upstream']['members']} "
+         f"members, {len(b['upstream']['shipped_mods'])} shipped mods), "
+         f"vendored herdr-shell pin `{str(b['vendor']['pin_rev'])[:12]}`, "
+         "sha256 of the typings snapshot + corpus index. Raw `.d.ts` and "
+         "shipped-mod corpus source are not vendored (names/kinds only) "
+         "and are listed absent in the baseline."),
+        "",
+        ("Per-surface verdict 由 hand-reviewed 分類以明示規則推導："
+         "app = upstream 本身（full；GUI UNVERIFIED）、rtui = same→full / "
+         "approximated / unsupported→denied（throw/reject）或 missing / "
+         "untested、universal = denied/missing 沿用、其餘 untested，"
+         "直到 slice 2/3 有 per-export trace 證據。Universal 是 verify "
+         "算出的 verdict，不是作者宣告，也不是 #673 的 mod badge。"
+         if zh else
+         "Per-surface verdict classes derive by stated rules from the "
+         "hand-reviewed classification: app = upstream itself (full; "
+         "GUI UNVERIFIED), rtui = same→full / approximated / "
+         "unsupported→denied (throw/reject) or missing / untested, "
+         "universal = denied/missing carried over, otherwise untested "
+         "until slice 2/3 per-export trace evidence exists. Universal "
+         "is a verdict computed by verify, not an author declaration "
+         "and not #673's mod badge."),
+        "",
+        f"| surface | exports ({len(rows)}) | methods ({len(methods)}) |",
+        "|---|---|---|",
+    ]
+    for surface in ("app", "rtui", "universal"):
+        lines.append(f"| {surface} | {sc(rows, surface)} | "
+                     f"{sc(methods, surface)} |")
+    lines += [
+        "",
+        (f"rtui-only（just-us）host API：{len(rtui_only)} 個 loader "
+         "binding 無 upstream 對應，逐一登記在 registry `rtui_only`；"
+         "新增 binding 未登記、或 convert-mod 表出現 registry 外名稱，"
+         "CI gate 失敗。"
+         if zh else
+         f"rtui-only (just-us) host APIs: {len(rtui_only)} loader "
+         "bindings with no upstream equivalent, each registered in "
+         "the registry `rtui_only` section; a new unregistered "
+         "binding, or a convert-mod table name outside the registry, "
+         "fails the CI gate."),
+        "",
+        ("Manifest parser：rtui `mod.json` 忽略未知欄位"
+         "（`config.rs` apply_manifest，含 universal metadata 的測試）；"
+         "upstream app `mod.json` parser 不在此 tree，UNVERIFIED；"
+         "vendored `gpui-shell.json` parser 拒絕未知欄位（不同 manifest）。"
+         "結論：sidecar-safe — universal metadata 在 upstream 行為驗證前"
+         "不得要求放進 `mod.json`。"
+         if zh else
+         "Manifest parser: rtui `mod.json` ignores unknown fields "
+         "(`config.rs` apply_manifest, tested with universal "
+         "metadata); the upstream app `mod.json` parser is not in "
+         "this tree, UNVERIFIED; the vendored `gpui-shell.json` "
+         "parser rejects unknown fields (a different manifest). "
+         "Conclusion: sidecar-safe — universal metadata must not be "
+         "required inside `mod.json` until upstream behaviour is "
+         "verified."),
+        "",
+    ]
+    return "\n".join(lines)
+
+def render(lang, up, cls, rows, methods, golden):
     t = L[lang]
     out = [f"# {t['title']}", "", t["gen"], "",
            f"{t['upstream']}: `{up['upstream']}` @ `{up['commit'][:12]}` "
@@ -278,7 +484,8 @@ def render(lang, up, rows, methods, golden):
     for score, key, cls_, usage in priority(rows, methods)[:30]:
         out.append(f"| {score} | `{key}` | {cls_} | {usage} |")
     out.append("")
-    out += [RUN_TABLE[lang], RTUI_EXTENSIONS[lang], ""]
+    out += [baseline_section(lang, up, cls, golden, rows, methods),
+            RUN_TABLE[lang], RTUI_EXTENSIONS[lang], ""]
     if golden:
         out += [f"## {t['golden']}", "", t["golden_note"], "",
                 f"Binary: `{golden['binary']}`; upstream @ "
@@ -301,7 +508,7 @@ def cmd_generate(_args):
     for lang, path in (("en", "docs/mod-compat.md"),
                        ("zh", "docs/mod-compat.zh-TW.md")):
         with open(os.path.join(ROOT, path), "w") as f:
-            f.write(render(lang, up, rows, methods, golden))
+            f.write(render(lang, up, cls, rows, methods, golden))
         print("wrote", path)
     return 0
 
@@ -311,6 +518,44 @@ def cmd_check(_args):
     # loader claims: herdr exports classified same/approximated must
     # exist in the "herdr" module; unsupported must not claim same.
     bindings = loader_bindings()
+    # baseline pin fresh (refs #692 slice 0)
+    if not os.path.exists(BASELINE_JSON):
+        errors.append("compat/baseline.json missing; run "
+                      "scripts/mod-compat.py baseline")
+    elif json.load(open(BASELINE_JSON)) != build_baseline(up, cls, golden):
+        errors.append("compat/baseline.json stale; run "
+                      "scripts/mod-compat.py baseline")
+    # rtui-only registry section == loader-only bindings (just-us)
+    upstream_herdr = {e["name"] for e in up["exports"]
+                      if e["module"] == "herdr"}
+    loader_only = set(bindings["herdr_module"]) - upstream_herdr
+    rtui_only = cls.get("rtui_only", {})
+    for name in sorted(loader_only - set(rtui_only)):
+        errors.append(f"rtui-only binding {name} not in registry "
+                      "rtui_only section")
+    for name in sorted(set(rtui_only) - loader_only):
+        errors.append(f"stale rtui_only registry entry {name} "
+                      "(not a loader-only binding)")
+    for name, c in rtui_only.items():
+        if c.get("scope") != "just-us":
+            errors.append(f"rtui_only {name} scope must be just-us")
+        if c.get("class") not in CLASSES:
+            errors.append(f"bad class for rtui_only {name}")
+    # convert-mod table must resolve against the registry (refs #692)
+    convert_src = open(os.path.join(
+        ROOT, "crates/convert-mod/src/main.rs")).read()
+    sec = convert_src[convert_src.index("const HERDR_APIS"):]
+    sec = sec[:sec.index("];")]
+    for name in re.findall(r'^\s*\("(\w+)", Category::', sec, re.M):
+        if name not in upstream_herdr and name not in rtui_only:
+            errors.append(f"convert-mod API {name} not in registry "
+                          "(upstream herdr exports + rtui_only)")
+    # every row carries a valid per-surface verdict class
+    for r in rows + methods:
+        for surface, cls_ in r["surfaces"].items():
+            if cls_ not in SURFACE_CLASSES:
+                errors.append(f"bad surface class {r.get('key', r['name'])}"
+                              f" {surface}={cls_}")
     for r in rows:
         if r["module"] == "herdr" and r["kind"] == "function":
             present = r["name"] in bindings["herdr_module"]
@@ -321,7 +566,7 @@ def cmd_check(_args):
                 pass  # explicit throwing stub is fine
     for lang, path in (("en", "docs/mod-compat.md"),
                        ("zh", "docs/mod-compat.zh-TW.md")):
-        want = render(lang, up, rows, methods, golden)
+        want = render(lang, up, cls, rows, methods, golden)
         have = open(os.path.join(ROOT, path)).read() \
             if os.path.exists(os.path.join(ROOT, path)) else ""
         if have != want:
@@ -442,13 +687,15 @@ def main():
     u = sub.add_parser("update"); u.add_argument("--upstream", required=True)
     sub.add_parser("generate")
     sub.add_parser("check")
+    sub.add_parser("baseline")
     g = sub.add_parser("golden")
     g.add_argument("--upstream", required=True)
     g.add_argument("--bin", required=True)
     g.add_argument("--hc")
     args = ap.parse_args()
     fn = {"update": cmd_update, "generate": cmd_generate,
-          "check": cmd_check, "golden": cmd_golden}[args.cmd]
+          "check": cmd_check, "golden": cmd_golden,
+          "baseline": cmd_baseline}[args.cmd]
     sys.exit(fn(args) or 0)
 
 if __name__ == "__main__":

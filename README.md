@@ -287,6 +287,13 @@ worktree allowlist, same timeouts/caps, per-mod
 in-flight cap 4 — delivered backend-side, then
 `panel.changed` pushes the new tree; no live hc
 rejects by name (refs #686 async slice).
+Project mods
+(refs #686): `.herdr-mods/` discovered from live pane cwds
+joins `mods[]` with `source:"project"`, `trust`
+(trusted/untrusted/denied/changed) and `dir`; commands only
+when trusted, entry path withheld before trust, every mod
+verb revalidates hash+trust, trust itself stays a TUI
+decision (no frontend prompt).
 Images travel as capped data URIs (svg sanitized, raster
 magic-sniffed; oversize/unknown stays honest `unsupported`,
 canvas/pty likewise). Unknown mod/command/button/input errors. The VS Code extension renders a

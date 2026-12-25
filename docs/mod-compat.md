@@ -585,6 +585,22 @@ Unused by shipped mods (3403): `activate_window`:untested, `active_index`:unsupp
 | 63 | `.left()` | untested | 21 |
 | 61 | `.stop_propagation()` | approximated | 61 |
 
+## Baseline pin + universal verdict (refs #692)
+
+`compat/baseline.json` records the measured pin: upstream `herdrdev/herdr-app` @ `3b155aa71d89` (280 exports, 3733 members, 24 shipped mods), vendored herdr-shell pin `3178841720b1`, sha256 of the typings snapshot + corpus index. Raw `.d.ts` and shipped-mod corpus source are not vendored (names/kinds only) and are listed absent in the baseline.
+
+Per-surface verdict classes derive by stated rules from the hand-reviewed classification: app = upstream itself (full; GUI UNVERIFIED), rtui = same→full / approximated / unsupported→denied (throw/reject) or missing / untested, universal = denied/missing carried over, otherwise untested until slice 2/3 per-export trace evidence exists. Universal is a verdict computed by verify, not an author declaration and not #673's mod badge.
+
+| surface | exports (280) | methods (3570) |
+|---|---|---|
+| app | full 280 / approximated 0 / denied 0 / missing 0 / untested 0 | full 3570 / approximated 0 / denied 0 / missing 0 / untested 0 |
+| rtui | full 4 / approximated 86 / denied 17 / missing 56 / untested 117 | full 11 / approximated 1458 / denied 0 / missing 157 / untested 1944 |
+| universal | full 0 / approximated 0 / denied 17 / missing 56 / untested 207 | full 0 / approximated 0 / denied 0 / missing 157 / untested 3413 |
+
+rtui-only (just-us) host APIs: 30 loader bindings with no upstream equivalent, each registered in the registry `rtui_only` section; a new unregistered binding, or a convert-mod table name outside the registry, fails the CI gate.
+
+Manifest parser: rtui `mod.json` ignores unknown fields (`config.rs` apply_manifest, tested with universal metadata); the upstream app `mod.json` parser is not in this tree, UNVERIFIED; the vendored `gpui-shell.json` parser rejects unknown fields (a different manifest). Conclusion: sidecar-safe — universal metadata must not be required inside `mod.json` until upstream behaviour is verified.
+
 ## herdr.run commands (refs #424)
 
 Upstream semantics: known-command arg validation throws synchronously; dispatch is async and failures surface as status/toast, never fake success. `commands()` lists the supported subset. `refresh` is a herdr-rtui extension.

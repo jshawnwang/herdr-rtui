@@ -12,7 +12,7 @@ const path = require('path');
 
 const {
   HeadlessClient, defaultSocketPath, statusIconName, buildTree, blockedCount,
-  sortPanesForPick, buildSelectionPayload, buildModRows, modDescription,
+  sortPanesForPick, buildSelectionPayload, buildModRows, modDescription, modRef,
   escapeHtml, buildPanelHtml, renderPanel,
 } = require('../extension.js');
 
@@ -568,6 +568,19 @@ test('buildModRows pinned first, modDescription badge/state/error', () => {
   assert.deepStrictEqual(rows.map((m) => m.name), ['clock', 'broken', 'zeta']);
   assert.strictEqual(modDescription(rows[0]), 'bundled · pinned');
   assert.strictEqual(modDescription(rows[1]), '! · installed · mod.json: bad');
+  // Project mods (refs #686): trust + dir on the row,
+  // dir rides the verb so same-name projects stay apart.
+  const proj = {
+    name: 'wave', label: 'Wave', source: 'project',
+    state: ['project', 'untrusted'], badge: '!',
+    trust: 'untrusted', dir: '/tmp/proj', commands: [],
+    error: 'project mod not trusted yet',
+  };
+  assert.strictEqual(modDescription(proj),
+    '! · project · untrusted · /tmp/proj · project mod not trusted yet');
+  assert.deepStrictEqual(modRef(proj),
+    { mod: 'wave', dir: '/tmp/proj' });
+  assert.deepStrictEqual(modRef('clock'), { mod: 'clock' });
   assert.deepStrictEqual(buildModRows(null), []);
   assert.deepStrictEqual(buildModRows({}), []);
 });

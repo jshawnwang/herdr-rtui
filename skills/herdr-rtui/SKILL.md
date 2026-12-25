@@ -167,6 +167,10 @@ Headless protocol (guide: Headless protocol)
   argv-only exec, llm `api_key_env` names only,
   per-mod in-flight cap 4, no-live-hc named reject,
   deliver + `panel.changed` push; refs #686 async);
+  project mods in catalog trust-gated
+  (source project, trust/dir fields, commands trusted
+  only, verb revalidates hash+trust, trust via TUI,
+  refs #686);
   images capped data URIs, canvas/pty honest
   `unsupported`; example `mods/example-panel`)
   commands + `snapshot.invalidated`/`notify`/
