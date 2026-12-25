@@ -610,7 +610,7 @@ Caps: 200 rows, text 500 chars, input 4096 chars, group depth 4, image 262144 by
 | node | wire | rtui | webview | universal | fallback |
 |---|---|---|---|---|---|
 | `button` | `button|text` | full | approximated | approximated | missing/invalid on_click id -> dim text row, action lost |
-| `canvas` | `unsupported` | full | unsupported | unsupported | unsupported row + Partial verdict cap; open in TUI dock |
+| `canvas` | `canvas|unsupported` | full | approximated | approximated | over cap or no drawable shape -> unsupported row naming counts; open in TUI dock |
 | `div` | `group|flatten` | full | approximated | approximated | root/deep div flattens; title kept as bold text |
 | `flowchart` | `flowchart` | full | approximated | approximated | declarative flowchart row; frontend that cannot paint shows text summary (approximated, not Partial cap) |
 | `h_flex` | `group|flatten` | full | approximated | approximated | root/deep h_flex flattens and row layout is lost |
@@ -618,7 +618,7 @@ Caps: 200 rows, text 500 chars, input 4096 chars, group depth 4, image 262144 by
 | `input` | `input|unsupported` | full | approximated | approximated | missing/invalid input_id -> unsupported row |
 | `list` | `text` | full | approximated | approximated | one text row per item; approximated, no list semantics on wire |
 | `paragraph` | `text` | full | approximated | approximated | node without text emits no row |
-| `pty_pane` | `unsupported` | full | unsupported | unsupported | unsupported row + Partial verdict cap; open in TUI dock |
+| `pty_pane` | `pty` | full | approximated | approximated | no terminal/no output -> pty row with honest note, never demo; open terminal to type |
 | `svg` | `image|unsupported` | full | approximated | approximated | missing/refused/over-cap/non-utf8 asset -> unsupported row naming why |
 | `table` | `text` | full | approximated | approximated | one joined text row per table row; approximated, no table semantics on wire |
 | `text` | `text` | full | approximated | approximated | node without text emits no row |
@@ -628,16 +628,18 @@ Caps: 200 rows, text 500 chars, input 4096 chars, group depth 4, image 262144 by
 | wire row | fields |
 |---|---|
 | `button` | kind, id, label, active, disabled |
+| `canvas` | kind, title, view_w, view_h, shapes, bg?, dropped? |
 | `flowchart` | kind, text, nodes, edges |
 | `group` | kind, label, layout (row\|column), rows |
 | `image` | kind, alt, src (data URI only) |
 | `input` | kind, id, value, placeholder, multiline, rows |
+| `pty` | kind, terminal, title, lines, truncated_lines, scroll, note |
 | `text` | kind, text, bold?, dim? |
 | `unsupported` | kind, node, text, note |
 
 Verbs: `mod` open / panel / panel-action (`button` id) / panel-input (`input` id + `value`); events: `panel.changed`, `snapshot.invalidated`, `notify`. Unknown kinds/ids are explicit errors or unsupported rows, never silent no-ops. The `panel.html` escape hatch (not implemented) requires a declarative fallback in this vocabulary or an honest Partial/webview-only label; it never upgrades a verdict by itself.
 
-UNVERIFIED: VS Code desktop GUI rendering, canvas/pty_pane on the wire (unsupported by design in v1), upstream herdr-app rendering of this vocabulary, panel.html (design only).
+UNVERIFIED: VS Code desktop GUI rendering, canvas gameboy live frame under load, live pty input/stream (read-only snapshot only), upstream herdr-app rendering of this vocabulary, panel.html (design only).
 
 ## Trace harness + universal verdict (refs #692 slice 3)
 
