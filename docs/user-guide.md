@@ -2120,7 +2120,7 @@ Commands (refs #626):
   deliveries) and the new tree pushes as
   `panel.changed`. Frontend supplies no params —
   mod JS does, same trusted-catalog model as the
-  dock; project mods are not in the catalog yet. Live data + ticker (refs #686 slice 0):
+  dock; project mods run only when trusted (above). Live data + ticker (refs #686 slice 0):
   panel instances are fed the same `HerdrData` the TUI
   dock gets (terminals/machines/output/status/space,
   home/config roots/prefix/help from config), refreshed
