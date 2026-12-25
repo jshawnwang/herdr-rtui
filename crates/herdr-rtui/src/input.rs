@@ -9,7 +9,7 @@
 //! Stock upstream: works — configurable prefix, only prefix+q quits.
 
 use crate::{config, hc, App};
-use crate::{Frame, KeyCode, KeyModifiers, Line, Modifier, Paragraph, Span, SplitDir, Style, blocked_indices, color, cycle_stack, exit_space_stack, stack_active, stack_indices};
+use crate::{Frame, KeyCode, KeyModifiers, Line, Modifier, Paragraph, Span, SplitDir, Style, blocked_indices, color, cycle_stack, leave_space_stack, stack_active, stack_indices};
 use std::time::Duration;
 
 /// Registered hotkey spec as the user presses it:
@@ -443,7 +443,8 @@ pub(crate) fn apply_direction_action(
         config::Action::StackNext => cycle_stack(app, snap, true),
         config::Action::StackPrev => cycle_stack(app, snap, false),
         config::Action::TabNext | config::Action::TabPrev => {
-            exit_space_stack(app, snap);
+            // switch_tab exits a space stack (refs
+            // #644); a failed cycle (1 tab) keeps it.
             if !app.cycle_tab(*action == config::Action::TabNext, snap) {
                 return None;
             }
@@ -452,8 +453,10 @@ pub(crate) fn apply_direction_action(
             Some(app.tab_label())
         }
         config::Action::SpaceNext | config::Action::SpacePrev => {
-            exit_space_stack(app, snap);
             let id = app.cycle_space(snap, *action == config::Action::SpaceNext)?;
+            // A landed cycle leaves a space stack; a
+            // failed one (1 space) keeps it (refs #644).
+            leave_space_stack(app);
             // Landing outside a pin tab leaves it, like
             // the blocked jump (refs #452).
             app.force_leave_pin_tab(snap);
@@ -464,11 +467,11 @@ pub(crate) fn apply_direction_action(
             Some(format!("space {}\u{b7}{}", id.machine, id.name))
         }
         config::Action::MachineNext | config::Action::MachinePrev => {
-            exit_space_stack(app, snap);
             let id = app.cycle_machine_direction(
                 snap,
                 *action == config::Action::MachineNext,
             )?;
+            leave_space_stack(app);
             app.force_leave_pin_tab(snap);
             app.zoom = None;
             app.land_command(snap);

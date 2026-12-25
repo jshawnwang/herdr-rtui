@@ -348,7 +348,10 @@ and moving the last pane out leaves no empty tab
 Space stack (refs #556): click a space name, or ~ in
 COMMAND, to stack that space's live panes as titles with
 one expanded (view-only, nothing persisted; ~ again exits
-restoring tab+pane; TYPE ~ is the program's). Only the
+restoring tab+pane; TYPE ~ is the program's). Any tab
+press, Alt/prefix+number, Alt+Left/Right, menu/mod
+new/close and pin/flag toggle leave it the same way
+(refs #644); a failed cycle keeps it. Only the
 ▾/▸ icon folds. Alt+Up/Down + prefix+j/k cycle, title
 click expands, prefix+c spawns in the space dir.
 Mouse click inside a pane types there; click outside
