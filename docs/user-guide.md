@@ -78,11 +78,11 @@ in sync when a feature ships or changes (refs #595).
 | Feature | upstream (herdr-app / hc) | rtui (ours) |
 |---|---|---|
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (settings table below), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub (#636) — [Configuration](#configuration) |
-| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` — [Mods](#mods), [herdr-app compat](#herdr-app-compat) |
+| JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, `flowchart()` cell node (#690), typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` — [Mods](#mods), [herdr-app compat](#herdr-app-compat) |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour (#525/#526/#457/#592); no equivalent in in-repo upstream docs (GUI UNVERIFIED) — [Using the TUI](#using-the-tui), [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, stack persisted per tab + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows (#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646) — [Using the TUI](#using-the-tui), [Layouts](#layouts) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) — [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
-| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573) — [Mods](#mods) |
+| Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573), `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690) — [Mods](#mods) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
@@ -1165,7 +1165,18 @@ scripts/test-causal-graph-mermaid.mjs`. Simple flowchart
 example: copy `mods/causal-graph/example.mmd` to
 `causal-graph.mmd` in a terminal's workdir and open the mod.
 The graph panel (graph button, or Enter from detail) draws
-the flowchart as SVG pixels in Rio/kitty terminals — layered
+the flowchart in terminal cells by default (refs #690): the
+host `flowchart()` node paints layered status-coloured boxes
+with orthogonal edges, edge labels, decision as double border
++ `◆`, monitor as `●` on the top border, selected as a bold
+bright border — no graphics protocol, so SSH, Android and
+plain terminals all draw it, CJK labels use the terminal font
+and text stays copyable. Click a box to select its step;
+hover recolours cells only. The viewport scrolls/pans so the
+selected node stays visible; wide layers (4+ boxes) pan,
+never overlap, and dim arrows name where more graph is.
+A `cells|pixels` toggle in the panel switches to SVG pixels
+in Rio/kitty terminals — layered
 layout, rect/diamond shapes, status colours, readable labels
 (real system-font `<text>` labels, stroke-font path fallback on no-font machines) — via the
 rtui-extension inline `image({svg, alt, w, h})` (64 KiB cap,
@@ -1608,8 +1619,16 @@ Host modules:
   record carries none).
 - `"ratatui-shell"` — builders `v_flex`, `h_flex`, `div`, `text`,
   `paragraph`, `button`, `list`, `table`, `pty_pane`, `canvas`,
-  plus `sleep`. `gap`/`padding` are cells, not pixels. Unknown
-  nodes render as a visible placeholder. `canvas(shapes, {height})`
+  `flowchart`, plus `sleep`. `gap`/`padding` are cells, not
+  pixels. Unknown nodes render as a visible placeholder.
+  `flowchart(nodes, edges, {weight, title, ascii})` is an rtui
+  extension (refs #690): declarative nodes (`{id, label,
+  summary, status: ok|bad|unknown|info, decision, monitor,
+  selected, action}`) + edges (`{from, to, label}`), painted
+  by the host as layered terminal cells (click rects,
+  selection-following scroll/pan, wide layers pan). The same
+  node data rides the panel wire as a `flowchart` row for
+  other frontends (#686). `canvas(shapes, {height})`
   is an rtui extension (not herdr-app API): line/circle/rect/points
   shapes in normalized 0..1 coords (y down), per-shape `fg`;
   see `mods/example-canvas/`. GPUI `PathBuilder` +
@@ -2060,7 +2079,10 @@ Commands (refs #626):
   row/column, `rows`; titled/`h_flex`/`div` containers,
   depth-capped — a large flowchart stays mod-level:
   cluster overview + button drill-in, not one huge tree);
-  list/table become text rows. `pty_pane` nodes become
+  list/table become text rows. A `flowchart` node becomes a
+  declarative `flowchart` row (sanitized nodes/edges + honest
+  text; frontends that cannot paint it yet show the text,
+  refs #690/#686). `pty_pane` nodes become
   read-only `pty` snapshot rows (refs #686: `terminal`,
   `title`, tail `lines` capped at 200 lines / 500 chars,
   ANSI/control stripped, `truncated_lines` flagged,
