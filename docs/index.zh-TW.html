@@ -94,6 +94,7 @@ footer{color:var(--muted);font-size:.88rem;margin-top:2rem}
     <button data-space="features" aria-current="false"><span class="dot" style="color:#ffc440">●</span>功能</button>
     <button data-space="run" aria-current="false"><span class="dot" style="color:#ff8a5c">●</span>執行</button>
     <button data-space="download" aria-current="false"><span class="dot" style="color:#c792ea">●</span>下載</button>
+    <button data-space="whats-new" aria-current="false"><span class="dot" style="color:#7ee787">●</span>最新消息</button>
     <button data-space="mods" aria-current="false"><span class="dot" style="color:#ff5555">●</span>mods</button>
     <button data-space="story" aria-current="false"><span class="dot" style="color:#8fa3bf">●</span>故事</button>
   </nav>
@@ -186,6 +187,17 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
 ./herdr-rtui-dev/herdr-rtui --version</code></pre>
       <p><a href="https://github.com/jshawnwang/herdr-rtui/releases/tag/dev">Dev prerelease</a> · <a href="https://github.com/jshawnwang/herdr-rtui/releases">所有 releases</a></p>
     </div>
+  </section>
+  <section id="whats-new" data-pane="whats-new">
+    <h2>最新消息（未發布）</h2>
+    <!-- BEGIN GENERATED whats-new (scripts/changelog.py docs-index; do not hand-edit) -->
+    <p class="muted">由 <code>scripts/changelog.py docs-index</code> 從 <code>changelog.d/</code> fragments 產生 — 請勿手改；在 PR 裡加 fragment 即可。</p>
+    <h3>變更</h3>
+    <ul>
+      <li>貢獻流程（refs #700）：PR 改加 <code>changelog.d/&lt;issue&gt;.md</code> fragment（EN + 繁中，或附理由的 <code>.skip.md</code>），不再手改 <code>CHANGELOG.md</code> 的 Unreleased 頂端；docs「最新消息」段落由 fragments 產生（<code>scripts/changelog.py docs-index</code>）；CI + verify-real 把關 fragment 存在/格式/雙語 parity 並拒絕直接改 <code>CHANGELOG.md</code>；只有 release 組裝（<code>scripts/changelog.py assemble</code>）會動 <code>CHANGELOG.md</code> — 平行 PR 合併不再保證撞 changelog/index。無 runtime 行為變更。UNVERIFIED: 合併/發布前，live Pages 呈現與第一次真實 release 組裝尚未驗證。</li>
+    </ul>
+    <!-- END GENERATED whats-new -->
+    <p class="muted">已發布條目在 <a href="https://github.com/jshawnwang/herdr-rtui/blob/main/CHANGELOG.md">CHANGELOG</a>（英文）；這份清單是下一個 release 從各 PR fragments 組裝的內容。</p>
   </section>
   <section id="mods" data-pane="mods">
     <h2>Mods</h2>
