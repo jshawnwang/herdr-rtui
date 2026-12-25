@@ -19,14 +19,17 @@
 // No network, no domain logic: the viewer only renders
 // what the source claims.
 //
-// The graph button draws the flowchart as SVG pixels
+// The graph button draws the flowchart in terminal
+// cells by default (host flowchart() node, refs #690:
+// layered boxes + orthogonal edges, no graphics
+// protocol, works SSH/Android/plain terminals, wide
+// layers pan to the selection). A cells|pixels toggle
+// in the graph panel switches to SVG pixels
 // (image({svg}) inline, refs #567: kitty/Rio real pixels,
-// honest alt + stepper/mermaid fallback elsewhere; labels
-// are real system-font <text>, stroke-path fallback layer
-// on no-font machines, refs #570).
-// Flowchart nodes are clickable (image click regions,
-// refs #573): click a node selects its step, selected
-// node ringed, hover/pressed outlined by the host.
+// honest alt + stepper/mermaid fallback elsewhere).
+// Flowchart nodes are clickable in both modes (cell rect
+// / image click regions, refs #573): click a node
+// selects its step; selected node is bold/ringed.
 //
 // Keys (mod pane focused): j/k + arrows move (scroll in the
 // mermaid panel), Enter cycles detail/graph/evidence/
@@ -36,10 +39,10 @@
 // Click a step row to select it. Badge !n while unknowns exist.
 // Run: cargo run -p herdr-rtui -- --mod mods/causal-graph/mod.js
 import { action, files, props, readFile, setBadge, theme } from "herdr";
-import { v_flex, h_flex, div, text, paragraph, button, image } from "ratatui-shell";
+import { v_flex, h_flex, div, text, paragraph, button, image, flowchart } from "ratatui-shell";
 import { mermaidExport, parseMermaid } from "./mermaid.js";
 import { isFlowJson, parseFlow } from "./flow.js";
-import { flowchartSvg } from "./flowchart.js";
+import { flowchartData, flowchartSvg } from "./flowchart.js";
 
 const SAMPLE = {
   schema: "causal-graph/v1",
@@ -94,6 +97,7 @@ let sourceLabel = "";   // where graph came from, shown honestly
 let loadError = "";     // invalid file: shown, never silently sampled
 let selected = 0;       // index into visible steps
 let panel = "detail";   // detail | graph | inputs | evidence | unknowns | mermaid
+let graphMode = "cells"; // cells (default, #690) | pixels (#567)
 let filter = "all";     // all | bad | unknown
 let ascii = false;
 let mermaidScroll = 0; // first export line shown in mermaid panel
@@ -190,6 +194,8 @@ const cyclePanel = () => {
 };
 action("causal_panel", cyclePanel);
 action("causal_graph", () => { panel = "graph"; });
+action("causal_cells", () => { graphMode = "cells"; });
+action("causal_pixels", () => { graphMode = "pixels"; });
 action("causal_inputs", () => { panel = "inputs"; });
 action("causal_evidence", () => { panel = "evidence"; });
 action("causal_unknowns", () => { panel = "unknowns"; });
@@ -283,21 +289,55 @@ export default function render() {
 
   let panelLines;
   if (panel === "graph") {
+    const modeRow = h_flex([
+      button("cells", "causal_cells",
+        { weight: 0, active: graphMode === "cells" }),
+      button("pixels", "causal_pixels",
+        { weight: 0, active: graphMode === "pixels" }),
+      text(graphMode === "cells"
+        ? " click a node · j/k · wide layers pan to selection"
+        : " click a node · Rio/kitty pixels, fallback: alt + stepper",
+        { fg: t.muted, weight: 1 }),
+    ], { gap: 1 });
     try {
-      const flow = flowchartSvg(graph, step && step.ref, sourceLabel);
-      panelLines = [
-        paragraph("click a node to select its step · Rio/kitty pixels, " +
-          "fallback: alt + stepper",
-          { fg: t.muted }),
-        image({ svg: flow.svg,
-          alt: "flowchart " + flow.title +
-            " (no graphics here; stepper/mermaid still work)",
-          w: Math.round(flow.width), h: Math.round(flow.height),
-          weight: 9,
-          regions: flow.regions.map((r) => ({
-            ...r, action: "causal_node:" + r.id,
-          })) }),
-      ];
+      if (graphMode === "cells") {
+        // Declarative nodes/edges to the host flowchart
+        // node (refs #690): it paints cells, click rects
+        // and the selection-following viewport. No SVG is
+        // built in this mode, so large graphs never hit
+        // the 64 KiB inline-SVG cap.
+        const data = flowchartData(graph);
+        panelLines = [
+          modeRow,
+          flowchart(
+            data.nodes.map((n) => ({
+              id: n.id,
+              label: n.label || n.id,
+              summary: n.summary || "",
+              status: n.status || "unknown",
+              decision: n.shape === "diamond" ||
+                String(n.label || "").trimEnd().endsWith("?"),
+              monitor: !!n.monitor,
+              selected: !!step && n.id === step.ref,
+              action: "causal_node:" + n.id,
+            })),
+            data.edges,
+            { weight: 9, ascii }),
+        ];
+      } else {
+        const flow = flowchartSvg(graph, step && step.ref, sourceLabel);
+        panelLines = [
+          modeRow,
+          image({ svg: flow.svg,
+            alt: "flowchart " + flow.title +
+              " (no graphics here; stepper/mermaid still work)",
+            w: Math.round(flow.width), h: Math.round(flow.height),
+            weight: 9,
+            regions: flow.regions.map((r) => ({
+              ...r, action: "causal_node:" + r.id,
+            })) }),
+        ];
+      }
     } catch (e) {
       panelLines = [paragraph("flowchart failed: " +
         String((e && e.message) || e) + " — stepper still works",
