@@ -30,6 +30,9 @@ repo="${GITHUB_REPOSITORY:-jshawnwang/herdr-rtui}"
 tag="dev"
 asset="herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz"
 asset_arm="herdr-rtui-dev-aarch64-unknown-linux-musl.tar.gz"
+# VS Code extension, version matching the rtui line (base of
+# the dev stamp: 0.2.14-prNNN-stamp -> herdr-rtui-0.2.14.vsix).
+vsix="herdr-rtui-${version%%-*}.vsix"
 url="https://github.com/${repo}/releases/download/${tag}/${asset}"
 
 # Exactly one packaged musl tarball per arch (versioned names
@@ -43,7 +46,11 @@ for arch in x86_64 aarch64; do
   fi
   mv "$1" "$dist/herdr-rtui-dev-${arch}-unknown-linux-musl.tar.gz"
 done
-(cd "$dist" && sha256sum "$asset" "$asset_arm" > SHA256SUMS.txt)
+if [ ! -f "$dist/$vsix" ]; then
+  echo "publish-dev-release: expected VS Code extension $vsix in $dist (scripts/package-vsix.py)" >&2
+  exit 1
+fi
+(cd "$dist" && sha256sum "$asset" "$asset_arm" "$vsix" > SHA256SUMS.txt)
 cat "$dist/SHA256SUMS.txt"
 
 notes="$(mktemp)"
@@ -62,10 +69,12 @@ Download and test (no GitHub login needed):
 
 \`\`\`sh
 wget ${url}
+wget https://github.com/${repo}/releases/download/${tag}/${vsix}
 wget https://github.com/${repo}/releases/download/${tag}/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf ${asset}
 ./herdr-rtui-v*/herdr-rtui --version
+code --install-extension ${vsix}   # VS Code extension, same version line
 \`\`\`
 
 Android APKs are not built for dev (refs #415): they ship with
@@ -88,12 +97,12 @@ if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
     --jq '.assets[].name' > "$assets_list"
   while IFS= read -r name; do
     case "$name" in
-      "$asset"|"$asset_arm"|SHA256SUMS.txt) ;; # stale APK/old names deleted (refs #415)
+      "$asset"|"$asset_arm"|"$vsix"|SHA256SUMS.txt) ;; # stale APK/old names deleted (refs #415)
       *) gh release delete-asset "$tag" "$name" --repo "$repo" --yes ;;
     esac
   done < "$assets_list"
   rm -f "$assets_list"
-  gh release upload "$tag" "$dist/$asset" "$dist/$asset_arm" "$dist/SHA256SUMS.txt" \
+  gh release upload "$tag" "$dist/$asset" "$dist/$asset_arm" "$dist/$vsix" "$dist/SHA256SUMS.txt" \
     --repo "$repo" --clobber
   gh release edit "$tag" --repo "$repo" \
     --title "$title" --notes-file "$notes" --prerelease
@@ -103,7 +112,7 @@ if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
   gh api -X POST "repos/${repo}/git/refs" \
     -f ref="refs/tags/${tag}" -f sha="$sha" >/dev/null
 else
-  gh release create "$tag" "$dist/$asset" "$dist/$asset_arm" "$dist/SHA256SUMS.txt" \
+  gh release create "$tag" "$dist/$asset" "$dist/$asset_arm" "$dist/$vsix" "$dist/SHA256SUMS.txt" \
     --repo "$repo" --prerelease --latest=false \
     --target "$sha" --title "$title" --notes-file "$notes"
 fi
