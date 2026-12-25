@@ -224,13 +224,27 @@ def cmd_docs_index(root, write):
 def git_diff(root, base):
     """[(status, path)] for base...HEAD plus uncommitted worktree."""
     seen = {}
-    for args in (["diff", "--name-status", f"{base}...HEAD"],
-                 ["diff", "--name-status", "HEAD"]):
-        proc = subprocess.run(["git", "-C", str(root), *args],
-                              capture_output=True, text=True)
-        if proc.returncode != 0:
-            raise Fail(f"git {' '.join(args)} failed: "
-                       f"{proc.stderr.strip()}")
+    # Three-dot needs a merge base; CI PR checkouts are shallow
+    # merge commits with a depth-1 base fetch, so no merge base
+    # exists there. Fall back to the two-dot tree diff, which on
+    # a PR merge commit is exactly the PR's changes.
+    proc = subprocess.run(
+        ["git", "-C", str(root), "diff", "--name-status",
+         f"{base}...HEAD"], capture_output=True, text=True)
+    if proc.returncode != 0 and "no merge" in proc.stderr:
+        proc = subprocess.run(
+            ["git", "-C", str(root), "diff", "--name-status",
+             base, "HEAD"], capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise Fail(f"git diff {base}...HEAD failed: "
+                   f"{proc.stderr.strip()}")
+    for args in (None, ["diff", "--name-status", "HEAD"]):
+        if args is not None:
+            proc = subprocess.run(["git", "-C", str(root), *args],
+                                  capture_output=True, text=True)
+            if proc.returncode != 0:
+                raise Fail(f"git {' '.join(args)} failed: "
+                           f"{proc.stderr.strip()}")
         for line in proc.stdout.splitlines():
             parts = line.split("\t")
             if len(parts) >= 2:

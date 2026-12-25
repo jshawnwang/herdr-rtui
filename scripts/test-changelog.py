@@ -151,6 +151,24 @@ def main():
         expect("PR gate: skip escape", run(root, "check", "--base", "base"),
                0, "1 skip(s)")
 
+    with tempfile.TemporaryDirectory() as tmp:
+        # CI PR checkout shape: shallow merge commit + depth-1 base
+        # fetch = no merge base. Gate must fall back to tree diff.
+        root = make_root(tmp)
+        run(root, "docs-index", "--write")
+        git(root, "init", "-q")
+        git(root, "config", "user.email", "t@example.com")
+        git(root, "config", "user.name", "t")
+        git(root, "add", "-A"); git(root, "commit", "-qm", "base")
+        git(root, "tag", "base")
+        git(root, "checkout", "-q", "--orphan", "pr")
+        (root / "code.rs").write_text("fn main() {}\n")
+        fragment(root, 44)
+        run(root, "docs-index", "--write")
+        git(root, "add", "-A"); git(root, "commit", "-qm", "orphan pr")
+        expect("PR gate: no merge base fallback",
+               run(root, "check", "--base", "base"), 0, "PASS")
+
     print(f"test-changelog: {PASS} passed")
     return 0
 
