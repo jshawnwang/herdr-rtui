@@ -4705,6 +4705,11 @@
    "scope": "just-us",
    "note": "typed bundle self-upgrade primitives (refs #537); no upstream equivalent"
   },
+  "capabilities": {
+   "class": "same",
+   "scope": "just-us",
+   "note": "surface + registry/vocabulary capability map (refs #692); verdict computed by verify; no upstream equivalent"
+  },
   "changelog": {
    "class": "same",
    "scope": "just-us",
