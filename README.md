@@ -206,7 +206,7 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree with live data + background ticker + async host requests (#617/#620/#626/#673/#686) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` (machines/spaces/panes) + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree with live data + background ticker + async host requests + read-only pty snapshots + read-only pty snapshots (#617/#620/#626/#673/#686) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) |
 
 ## Headless protocol (refs #617/#620/#626)
@@ -296,7 +296,10 @@ verb revalidates hash+trust, trust itself stays a TUI
 decision (no frontend prompt).
 Images travel as capped data URIs (svg sanitized, raster
 magic-sniffed; oversize/unknown stays honest `unsupported`,
-canvas/pty likewise). Unknown mod/command/button/input errors. The VS Code extension renders a
+canvas likewise). `pty_pane` nodes travel as read-only
+text snapshots (refs #686: tail lines capped, escapes
+stripped, headless read-polls only terminals an open panel
+shows; no typing in the panel — open the terminal). Unknown mod/command/button/input errors. The VS Code extension renders a
 Mods view + panel webview; no mod logic lives in the client.
 Try `mods/example-panel`.
 Replies are `{"type":"ok","verb":...}` or a named

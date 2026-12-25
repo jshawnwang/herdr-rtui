@@ -171,8 +171,9 @@ Headless protocol (guide: Headless protocol)
   (source project, trust/dir fields, commands trusted
   only, verb revalidates hash+trust, trust via TUI,
   refs #686);
-  images capped data URIs, canvas/pty honest
-  `unsupported`; example `mods/example-panel`)
+  images capped data URIs, pty read-only text
+  snapshot rows (capped/escape-stripped, refs #686),
+  canvas honest `unsupported`; example `mods/example-panel`)
   commands + `snapshot.invalidated`/`notify`/
   `handover.changed` events; unknown verb errors, never
   demo data; VS Code extension in `vscode/` (`.vsix` ships

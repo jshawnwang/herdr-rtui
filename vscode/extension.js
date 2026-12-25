@@ -196,7 +196,8 @@ function escapeHtml(s) {
 /**
  * Panel webview HTML (refs #673 B1+B2): renders the
  * backend declarative tree rows — text, buttons, inputs,
- * images, nested groups. All mod text escaped, no mod JS
+ * images, nested groups, read-only pty snapshots. All
+ * mod text escaped, no mod JS
  * runs here; button clicks post {type:'panel-action',id}
  * and input submits post {type:'panel-input',id,value} to
  * the extension, which forwards over the protocol. Image
@@ -252,6 +253,25 @@ function panelRowHtml(row) {
     return '<p class="dim">' + escapeHtml(row.text || 'flowchart')
       + (labels ? '<br>' + escapeHtml(labels) : '') + '</p>';
   }
+  if (row.kind === 'pty') {
+    // Read-only terminal snapshot (refs #686): escaped
+    // plain text in <pre>, honest note, no input here —
+    // typing stays with the real terminal.
+    const head = row.title || (row.terminal
+      ? 'pty: ' + row.terminal : 'pty');
+    const lines = Array.isArray(row.lines) ? row.lines : [];
+    const body = lines.length
+      ? '<pre class="pty">' + escapeHtml(lines.join('\n')) + '</pre>'
+      : '<p class="dim">(no output yet)</p>';
+    const trunc = row.truncated_lines
+      ? '<p class="dim">earlier lines truncated by the backend cap</p>'
+      : '';
+    return '<section class="ptybox"><p class="bold">'
+      + escapeHtml(head) + '</p>' + body + trunc
+      + '<p class="dim">' + escapeHtml(row.note
+        || 'read-only snapshot \u2014 open the terminal to type')
+      + '</p></section>';
+  }
   if (row.kind === 'unsupported') {
     const label = row.text ? row.text + ' \u2014 ' : '';
     return '<p class="dim">' + escapeHtml(label + (row.note || row.node || 'unsupported')) + '</p>';
@@ -292,6 +312,13 @@ function buildPanelHtml(panel, nonce) {
     + 'border:1px solid var(--vscode-input-border,transparent);border-radius:2px;'
     + 'font-family:var(--vscode-font-family)}'
     + 'img{max-width:100%;height:auto;display:block;margin:6px 0}'
+    + '.ptybox{border:1px solid var(--vscode-panel-border);border-radius:4px;'
+    + 'padding:6px 10px;margin:8px 0}'
+    + 'pre.pty{font-family:var(--vscode-editor-font-family,monospace);'
+    + 'font-size:var(--vscode-editor-font-size,12px);white-space:pre;'
+    + 'overflow:auto;margin:6px 0;padding:6px;'
+    + 'background:var(--vscode-textCodeBlock-background,transparent);'
+    + 'border-radius:2px}'
     + '</style></head><body>'
     + '<h3>' + escapeHtml(panel && panel.title) + badge + '</h3>'
     + body + truncated
