@@ -166,8 +166,8 @@ herdr-rtui --skill                  # agent-readable skill text</code></pre>
     <h2>下載</h2>
     <p><strong>大多數人：最新穩定版。</strong>想要最新修正或測試變更：dev 版。</p>
     <div class="card">
-      <h3>最新穩定版 · v0.2.12</h3>
-      <p>GitHub Latest + npm <code>latest</code>，Linux gnu/musl、aarch64 musl、macOS Intel、Android/Termux + Android APK 側載（Ghostty 終端機，testing）— <strong>v0.2.12 無 Windows 與 macOS arm64 版</strong>（同一個 fixture 測試讓兩個平台失敗；修正已在 release 後 merge，封存檔下一版回歸；這兩個平台此版 npm install 會失敗），release 附 <code>SHA256SUMS.txt</code>。Linux/macOS 封存檔與 npm 附帶 herdr-core (hc)，直接執行。舊 glibc Linux 請強制 musl 版：<code>HERDR_RTUI_TARGET=x86_64-unknown-linux-musl</code>。</p>
+      <h3>最新穩定版 · v0.2.13</h3>
+      <p>GitHub Latest + npm <code>latest</code>，Linux gnu/musl、aarch64 musl、macOS arm64+Intel、Windows x64 zip+tar.gz、Android/Termux + Android APK 側載（Ghostty 終端機，testing）— <strong>v0.2.13 無 Windows zip+tar.gz 與 macOS arm64+Intel 已包含；macOS full-matrix 測試由 owner 跳過（runner 容量）</strong>（同一個 fixture 測試讓兩個平台失敗；修正已在 release 後 merge，封存檔下一版回歸；這兩個平台此版 npm install 會失敗），release 附 <code>SHA256SUMS.txt</code>。Linux/macOS 封存檔與 npm 附帶 herdr-core (hc)，直接執行。舊 glibc Linux 請強制 musl 版：<code>HERDR_RTUI_TARGET=x86_64-unknown-linux-musl</code>。</p>
       <pre><button class="copy" type="button" data-copied="已複製" data-failed="複製失敗">複製</button><code>npm install -g herdr-rtui
 herdr-rtui --version</code></pre>
       <p><a href="https://github.com/jshawnwang/herdr-rtui/releases/latest">Latest release + 校驗碼</a></p>
@@ -218,7 +218,7 @@ export default v_flex(
     <p><strong>Dogfood 夢想：同一個 agent、同一個 pane。</strong>長遠來看，這是為了一起工作 — 人和 Muse 在同一個 agent、同一個 pane 裡，日常 dogfood。Muse 在 hc 終端機裡工作，你即時看著 — 從桌面 rtui、Android app、或網頁 unkernel — 同一個 session，透過那條 Tailscale machine route 連到。你隨時跳進來、在同一個 pane 打字；agent 卡住時，你從手機核准（needs-you 收件匣、Android 通知）。Working / waiting / done 來自 hc 事件，誠實狀態，絕不靠猜畫面。我們遇到的每個摩擦都變成一個 herdr bug，立案、修好 — 在 herdr-rtui 裡面打造 herdr-rtui。今天的拼圖：Android app 已合併、rtui front door/layout 在 PR 中、hc fork dev release 已上線、fork 上的 hc-tailscale in-core 進行中（上游討論中，尚無上游 PR）、unkernel 內建 Tailscale client spike 已開始、mod JS/Android bindings 設計已立案。還沒端到端出貨 — 這正是「展望」的部分。來一起看著它發生。</p>
 
     <p><strong>分享一個 pane（refs #472）。</strong>像分享螢幕，但有範圍、會到期、可撤銷 — 由我們的 hc fork 在伺服器端強制，不是只藏 UI。<code>≡</code> → share pane：view 或 pointer mode（彩色 cursor、ping、highlight — 只有 presence，永遠不能打字）、15m/1h/8h 到期（預設 1h，到期永遠失效）、local、LAN 或 tailnet（system Tailscale 100.x，refs #600）route（per-share TLS、fingerprint 釘住的 QR + 完整 invite link 文字（換行不截斷）只顯示一次，<code>c</code> 或點擊複製）。Guest 貼上 invite 加入，只看得到那個 pane（letterbox + countdown banner）；revoke 立即切斷。多個 share 彼此隔離。UNVERIFIED：真實第二台裝置/LAN/tailnet、Android guest。</p>
-    <footer>herdr-rtui · Apache-2.0 · <a href="https://herdr.dev/">herdr-core</a> 的前端（Apache-2.0）· 以 Ratatui + QuickJS 建置 · 邊框靈感來自 <a href="https://zellij.dev/">Zellij</a> · 靈感亦來自同事兼好友的 <a href="https://github.com/treeleaves30760/pairmux">pairmux</a> · 麻糬（太太的 Muse）檢查 · 想法與 self-review 迴圈，謝謝 <a href="https://gemini.google.com/">Gemini</a> · <a href="https://github.com/jshawnwang/herdr-rtui/issues">回報問題</a> · <a href="https://github.com/jshawnwang/herdr-rtui">⭐ 在 GitHub 給我們一顆星</a> · <a href="architecture.zh-TW.html">架構提案</a></footer>
+    <footer>herdr-rtui · Apache-2.0 · <a href="https://herdr.dev/">herdr-core</a> 的前端（Apache-2.0）· 以 Ratatui + QuickJS 建置 · 邊框靈感來自 <a href="https://zellij.dev/">Zellij</a> · 靈感亦來自同事兼好友的 <a href="https://github.com/treeleaves30760/pairmux">pairmux</a> · 麻糬（太太的 Muse）檢查 · 想法與 self-review 迴圈，謝謝 <a href="https://gemini.google.com/">Gemini</a> · <a href="https://github.com/jshawnwang/herdr-rtui/issues">回報問題</a> · <a href="https://github.com/jshawnwang/herdr-rtui">⭐ 在 GitHub 給我們一顆星</a> · <a href="architecture.zh-TW.html">架構提案</a> · <a href="rustdoc/">Rust 文件（英文）</a></footer>
   </section>
   </main>
   <aside class="dock" id="dock">
