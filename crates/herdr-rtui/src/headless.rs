@@ -15,7 +15,12 @@
 //! badge is slice B backend-host work. Panel mods are
 //! fed live `HerdrData` and ticked in the background
 //! (refs #686 slice 0), pushing `panel.changed` only
-//! on actual tree/badge change. An unknown verb is an error, never
+//! on actual tree/badge change. Async host requests
+//! (`herdr.hc`/`exec`/`llmComplete`/`worktree`/`bundle`)
+//! run on the same bounded dispatcher + executors as
+//! the TUI dock (refs #686 async slice), delivered on
+//! the panel host thread, then pushed as
+//! `panel.changed`. An unknown verb is an error, never
 //! silently ignored. The TUI is not a protocol client; it
 //! keeps its direct hc path. Focus/space are per-connection
 //! frontend state, never shared between frontends; handover
@@ -76,6 +81,15 @@ pub struct HeadlessOpts {
     /// workdir are filled per hc snapshot by
     /// `panel_herdr_data`. Default in tests.
     pub panel_data: ratatui_shell::HerdrData,
+    /// Host worktree root for panel `herdr.worktree`
+    /// (refs #686 async): settings-derived, never
+    /// mod-supplied; empty = unconfigured (named error).
+    pub worktree_root: PathBuf,
+    /// herdr-cm config path for panel
+    /// `herdr.llmComplete`: providers/budgets +
+    /// `api_key_env` names only; key values never enter
+    /// mod JS or the wire.
+    pub llm_config_path: PathBuf,
 }
 
 /// One universal mod on the wire (refs #673 slice A).
@@ -772,6 +786,37 @@ struct PanelMod {
     tree: Value,
     /// Catalog label, for ticker/data-push trees.
     label: String,
+    /// Async host requests submitted, not yet delivered
+    /// (refs #686 async): per-mod in-flight cap.
+    inflight: usize,
+}
+
+/// Per-mod async in-flight cap (refs #686 async): the
+/// shared dispatcher caps 64 outstanding process-wide;
+/// one panel mod may hold at most this many, excess
+/// rejects by name immediately.
+const PANEL_MAX_INFLIGHT: usize = 4;
+
+/// Host-derived context for panel async requests: hc
+/// socket/live refreshed per snapshot, the rest static
+/// from config/discovery at startup. Nothing here is
+/// mod- or frontend-supplied.
+#[derive(Clone, Default)]
+pub struct PanelHostCtx {
+    pub socket: Option<PathBuf>,
+    pub live: bool,
+    pub worktree_root: PathBuf,
+    pub llm_config_path: PathBuf,
+    pub hc_binary: Option<PathBuf>,
+}
+
+/// Async state owned by the panel host thread: the
+/// bounded dispatcher (spawned lazily on first request,
+/// so a panel that never calls async costs no worker
+/// threads) + latest host context.
+struct PanelAsync {
+    dispatcher: Option<crate::HostRequestDispatcher>,
+    ctx: PanelHostCtx,
 }
 
 /// Panel ticker cadence (refs #686 slice 0): the host
@@ -790,9 +835,12 @@ const PANEL_TICK: std::time::Duration =
 /// on `mods[]`), `notify` broadcasts; copy/open-url/
 /// overlay/run/x-window/quit are named in the reply as
 /// not executed headless, never silently dropped.
-/// Async host requests (hc/exec/llm/worktree) are
-/// rejected by name so JS promises settle honestly;
-/// wiring them is later backend work.
+/// Async host requests (hc/exec/llmComplete/worktree/
+/// bundle) run on the TUI's bounded dispatcher +
+/// executors (refs #686 async slice): same allowlists,
+/// argv-only exec, env-name-only llm keys, timeouts
+/// and caps; results deliver on this host thread and
+/// push `panel.changed`. No live hc rejects by name.
 pub struct PanelOutcome {
     pub tree: Value,
     pub badge: Option<String>,
@@ -816,6 +864,10 @@ pub struct PanelHost {
     /// `snapshot.invalidated`), wired by the socket
     /// server; None in unit tests that capture instead.
     sink: Arc<Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>>,
+    /// Async host context (refs #686): socket/live
+    /// refreshed per hc snapshot; static roots/binary
+    /// set once by the server.
+    ctx: Arc<Mutex<PanelHostCtx>>,
 }
 
 enum PanelMsg {
@@ -853,6 +905,7 @@ impl Default for PanelHost {
                 ratatui_shell::HerdrData::default(),
             )),
             sink: Arc::new(Mutex::new(None)),
+            ctx: Arc::new(Mutex::new(PanelHostCtx::default())),
         }
     }
 }
@@ -870,9 +923,14 @@ impl PanelHost {
         let (tx, rx) = std::sync::mpsc::channel::<PanelMsg>();
         let data = self.data.clone();
         let sink = self.sink.clone();
+        let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let mut mods: HashMap<String, PanelMod> =
                 HashMap::new();
+            let mut async_host = PanelAsync {
+                dispatcher: None,
+                ctx: PanelHostCtx::default(),
+            };
             loop {
                 // Block with no instance (idle cost
                 // zero); tick at PANEL_TICK while any
@@ -886,7 +944,12 @@ impl PanelHost {
                     match rx.recv_timeout(PANEL_TICK) {
                         Ok(m) => Some(m),
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            panel_tick_all(&mut mods, &sink);
+                            async_host.ctx =
+                                ctx.lock().unwrap().clone();
+                            panel_tick_all(
+                                &mut mods, &sink,
+                                &mut async_host,
+                            );
                             continue;
                         }
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
@@ -895,23 +958,26 @@ impl PanelHost {
                     }
                 };
                 let Some(msg) = msg else { break };
+                async_host.ctx = ctx.lock().unwrap().clone();
                 let current =
                     data.lock().unwrap().clone();
                 match msg {
                     PanelMsg::Panel(entry, reply) => {
                         let _ = reply.send(panel_open(
                             &mut mods, &entry, &current,
+                            &mut async_host,
                         ));
                     }
                     PanelMsg::Action(entry, id, reply) => {
                         let _ = reply.send(panel_action(
                             &mut mods, &entry, &id, &current,
+                            &mut async_host,
                         ));
                     }
                     PanelMsg::Input(entry, id, value, reply) => {
                         let _ = reply.send(panel_input(
                             &mut mods, &entry, &id, &value,
-                            &current,
+                            &current, &mut async_host,
                         ));
                     }
                     PanelMsg::Badge(name, reply) => {
@@ -923,6 +989,7 @@ impl PanelHost {
                     PanelMsg::Data => {
                         panel_apply_data(
                             &mut mods, &current, &sink,
+                            &mut async_host,
                         );
                     }
                 }
@@ -967,6 +1034,20 @@ impl PanelHost {
         sink: Arc<dyn Fn(Value) + Send + Sync>,
     ) {
         *self.sink.lock().unwrap() = Some(sink);
+    }
+
+    /// Set static async context (worktree root, llm
+    /// config, hc binary) at server startup.
+    pub fn set_host_context(&self, ctx: PanelHostCtx) {
+        *self.ctx.lock().unwrap() = ctx;
+    }
+
+    /// Refresh hc socket/live for async requests on
+    /// every snapshot (refs #686 async).
+    pub fn set_live(&self, socket: Option<PathBuf>, live: bool) {
+        let mut guard = self.ctx.lock().unwrap();
+        guard.socket = socket;
+        guard.live = live;
     }
 
     pub fn panel(
@@ -1033,18 +1114,77 @@ impl PanelHost {
 fn panel_drain(
     name: &str,
     panel: &mut PanelMod,
+    async_host: &mut PanelAsync,
 ) -> (Vec<String>, Vec<Value>) {
-    // Reject async host requests by name: a promise
-    // that never settles would hang the mod.
-    for req in panel.watcher.take_requests() {
-        panel.watcher.deliver(
-            req.id,
-            Err(format!(
-                "herdr.{}: not supported in the headless \
-                 panel host yet (refs #673)",
-                req.op
-            )),
-        );
+    // Async host requests (refs #686): route to the
+    // same bounded dispatcher + executors as the TUI
+    // dock. Non-blocking: results deliver on the host
+    // thread in the ticker, then push panel.changed.
+    // A promise must always settle: no live hc, over
+    // the per-mod cap, and dispatcher rejection all
+    // deliver a named error immediately. Bounded loop:
+    // an immediate rejection can queue a follow-up
+    // request from the mod's catch handler; leftovers
+    // past the bound wait for the next tick, never lost.
+    for _ in 0..64 {
+        let requests = panel.watcher.take_requests();
+        if requests.is_empty() {
+            break;
+        }
+        for req in requests {
+            if !async_host.ctx.live {
+                panel.watcher.deliver(
+                    req.id,
+                    Err(format!(
+                        "herdr.{}: not available in the \
+                         headless panel without live hc",
+                        req.op
+                    )),
+                );
+                continue;
+            }
+            if panel.inflight >= PANEL_MAX_INFLIGHT {
+                panel.watcher.deliver(
+                    req.id,
+                    Err(format!(
+                        "herdr.{}: too many host requests \
+                         outstanding for this panel mod \
+                         (max {PANEL_MAX_INFLIGHT})",
+                        req.op
+                    )),
+                );
+                continue;
+            }
+            let workdir = panel
+                .watcher
+                .data()
+                .workdir
+                .clone()
+                .map(PathBuf::from);
+            let dispatcher = async_host
+                .dispatcher
+                .get_or_insert_with(
+                    crate::HostRequestDispatcher::new,
+                );
+            match dispatcher.submit(
+                crate::RequestTarget::Panel {
+                    name: name.to_string(),
+                    generation: panel.watcher.generation(),
+                },
+                req,
+                async_host.ctx.socket.clone(),
+                async_host.ctx.live,
+                workdir,
+                async_host.ctx.worktree_root.clone(),
+                async_host.ctx.llm_config_path.clone(),
+                async_host.ctx.hc_binary.clone(),
+            ) {
+                Ok(()) => panel.inflight += 1,
+                Err(done) => {
+                    panel.watcher.deliver(done.id, done.result);
+                }
+            }
+        }
     }
     let mut ignored = Vec::new();
     let mut notifies = Vec::new();
@@ -1098,8 +1238,10 @@ fn panel_tree_value(name: &str, label: &str, panel: &PanelMod) -> Value {
 fn panel_refresh(
     name: &str,
     panel: &mut PanelMod,
+    async_host: &mut PanelAsync,
 ) -> (bool, Vec<String>, Vec<Value>) {
-    let (ignored, notifies) = panel_drain(name, panel);
+    let (ignored, notifies) =
+        panel_drain(name, panel, async_host);
     let tree = panel_tree_value(name, &panel.label, panel);
     let changed = tree != panel.tree;
     panel.tree = tree;
@@ -1161,13 +1303,39 @@ fn panel_changed_event(
 fn panel_tick_all(
     mods: &mut HashMap<String, PanelMod>,
     sink: &Arc<Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>>,
+    async_host: &mut PanelAsync,
 ) {
+    // Deliver finished async results first (refs #686):
+    // generation must still match (hot reload / close
+    // drops the delivery, never settles a fresh
+    // session with a stale result).
+    if let Some(dispatcher) = &mut async_host.dispatcher {
+        for done in dispatcher.drain_done() {
+            if let crate::RequestTarget::Panel {
+                name,
+                generation,
+            } = &done.target
+            {
+                if let Some(panel) = mods.get_mut(name) {
+                    panel.inflight =
+                        panel.inflight.saturating_sub(1);
+                    if *generation
+                        == panel.watcher.generation()
+                    {
+                        panel.watcher.deliver(
+                            done.id, done.result,
+                        );
+                    }
+                }
+            }
+        }
+    }
     let mut events = Vec::new();
     let mut any_changed = false;
     for (name, panel) in mods.iter_mut() {
         panel.watcher.poll();
         let (changed, ignored, notifies) =
-            panel_refresh(name, panel);
+            panel_refresh(name, panel, async_host);
         events.extend(notifies);
         if changed {
             any_changed = true;
@@ -1185,6 +1353,7 @@ fn panel_apply_data(
     mods: &mut HashMap<String, PanelMod>,
     data: &ratatui_shell::HerdrData,
     sink: &Arc<Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>>,
+    async_host: &mut PanelAsync,
 ) {
     let mut events = Vec::new();
     let mut any_changed = false;
@@ -1195,7 +1364,7 @@ fn panel_apply_data(
         panel.watcher.set_data(data.clone());
         panel.watcher.poll();
         let (changed, ignored, notifies) =
-            panel_refresh(name, panel);
+            panel_refresh(name, panel, async_host);
         events.extend(notifies);
         if changed {
             any_changed = true;
@@ -1214,6 +1383,7 @@ fn panel_open(
     mods: &mut HashMap<String, PanelMod>,
     entry: &ModEntry,
     data: &ratatui_shell::HerdrData,
+    async_host: &mut PanelAsync,
 ) -> Result<PanelOutcome, String> {
     if !mods.contains_key(&entry.name) {
         let path = entry.path.as_ref().ok_or_else(|| {
@@ -1223,10 +1393,13 @@ fn panel_open(
                 entry.error.as_deref().unwrap_or("not installed")
             )
         })?;
-        let watcher = ratatui_shell::ModWatcher::new_with(
-            path.clone(),
-            data.clone(),
-        )
+        // Host-requests watcher (refs #686 async): JS
+        // async bindings queue instead of rejecting.
+        let watcher =
+            ratatui_shell::ModWatcher::new_with_host_requests(
+                path.clone(),
+                data.clone(),
+            )
         .map_err(|e| {
             format!("mod: panel {} failed to load: {e}", entry.name)
         })?;
@@ -1237,6 +1410,7 @@ fn panel_open(
                 badge: None,
                 tree: Value::Null,
                 label: entry.label.clone(),
+                inflight: 0,
             },
         );
     }
@@ -1247,7 +1421,7 @@ fn panel_open(
     }
     panel.watcher.poll();
     let (changed, ignored, notifies) =
-        panel_refresh(&entry.name, panel);
+        panel_refresh(&entry.name, panel, async_host);
     let tree = panel.tree.clone();
     Ok(PanelOutcome {
         tree,
@@ -1267,8 +1441,9 @@ fn panel_action(
     entry: &ModEntry,
     id: &str,
     data: &ratatui_shell::HerdrData,
+    async_host: &mut PanelAsync,
 ) -> Result<PanelOutcome, String> {
-    let _ = panel_open(mods, entry, data)?;
+    let _ = panel_open(mods, entry, data, async_host)?;
     let panel = mods.get_mut(&entry.name).unwrap();
     let root = panel.watcher.asset_root();
     let (rows, _) = panel_rows(&panel.watcher.node, Some(&root));
@@ -1297,7 +1472,7 @@ fn panel_action(
     panel.watcher.click(id);
     panel.watcher.poll();
     let (changed, ignored, notifies) =
-        panel_refresh(&entry.name, panel);
+        panel_refresh(&entry.name, panel, async_host);
     let tree = panel.tree.clone();
     Ok(PanelOutcome {
         tree,
@@ -1320,8 +1495,9 @@ fn panel_input(
     id: &str,
     value: &str,
     data: &ratatui_shell::HerdrData,
+    async_host: &mut PanelAsync,
 ) -> Result<PanelOutcome, String> {
-    let _ = panel_open(mods, entry, data)?;
+    let _ = panel_open(mods, entry, data, async_host)?;
     let panel = mods.get_mut(&entry.name).unwrap();
     let root = panel.watcher.asset_root();
     let (rows, _) = panel_rows(&panel.watcher.node, Some(&root));
@@ -1358,7 +1534,7 @@ fn panel_input(
     }
     panel.watcher.poll();
     let (changed, ignored, notifies) =
-        panel_refresh(&entry.name, panel);
+        panel_refresh(&entry.name, panel, async_host);
     let tree = panel.tree.clone();
     Ok(PanelOutcome {
         tree,
@@ -3001,6 +3177,7 @@ mod unix {
         // outside the shared lock — the host thread may
         // broadcast panel.changed, which locks shared.
         panel.set_data(panel_herdr_data(&snap, &opts.panel_data));
+        panel.set_live(snap.socket.clone(), snap.live);
         let socket = snap.socket.clone();
         let (changed, notifies) = {
             let mut guard = shared.lock().unwrap();
@@ -3313,6 +3490,19 @@ mod unix {
         }));
         let handover: HandoverState = Arc::new(Mutex::new(None));
         let panel: Arc<PanelHost> = Arc::new(PanelHost::new());
+        // Async panel context (refs #686): host-derived
+        // roots + discovered hc binary, same discovery
+        // as the TUI; socket/live refresh per snapshot.
+        panel.set_host_context(PanelHostCtx {
+            socket: None,
+            live: false,
+            worktree_root: opts.worktree_root.clone(),
+            llm_config_path: opts.llm_config_path.clone(),
+            hc_binary: hc::find_hc_binary(
+                opts.hc_path.as_deref(),
+                opts.core.as_deref(),
+            ),
+        });
         let opts = Arc::new(opts);
         // First snapshot before announcing, so the first
         // client already sees real state (or honest
@@ -4858,6 +5048,124 @@ export default function render() {
             }
         }
         assert!(saw_data, "no data-push panel.changed in 5s");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    // JS panel host needs QuickJS (async bindings).
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn panel_async_exec_hc_llm_deliver_and_push() {
+        // Refs #686 async slice: exec runs for real
+        // (argv-only), hc with no socket and llm with no
+        // config reject by name, results deliver on the
+        // host thread and push panel.changed with no
+        // further verb. No live hc rejects by name too.
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-panel-async-{}",
+            std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry_path = dir.join("mod.js");
+        std::fs::write(
+            &entry_path,
+            r#"
+import { action } from "herdr";
+import { v_flex, text, button } from "ratatui-shell";
+let a = "idle", b = "", c = "";
+action("run", () => {
+  a = "running"; b = ""; c = "";
+  globalThis.herdr.exec("echo", ["panel-async-ok"])
+    .then((r) => { a = "exec:" + r.stdout.trim(); })
+    .catch((e) => { a = "exec-err:" + e.message; });
+  globalThis.herdr.hc("terminal.list", {})
+    .then(() => { b = "hc:ok"; })
+    .catch((e) => { b = "hc-err:" + e.message; });
+  globalThis.herdr.llmComplete({ messages: [
+      { role: "user", content: "hi" }] })
+    .then(() => { c = "llm:ok"; })
+    .catch((e) => { c = "llm-err:" + e.message; });
+});
+export default function render() {
+  return v_flex([text(a + " " + b + " " + c),
+    button("Run", "run")]);
+}
+"#,
+        )
+        .unwrap();
+        let entry = ModEntry {
+            name: "asyncprobe".into(),
+            label: "AsyncProbe".into(),
+            icon: None,
+            ascii: None,
+            source: "installed".into(),
+            badge: None,
+            state: vec!["installed".into()],
+            commands: vec!["open".into(), "panel".into()],
+            error: None,
+            path: Some(entry_path),
+        };
+        let panel = PanelHost::new();
+        let (ev_tx, ev_rx) =
+            std::sync::mpsc::channel::<Value>();
+        panel.set_event_sink(Arc::new(move |e| {
+            let _ = ev_tx.send(e);
+        }));
+        panel.set_data(panel_herdr_data(
+            &fixture(),
+            &ratatui_shell::HerdrData::default(),
+        ));
+        // Live, but no hc socket + llm config missing:
+        // exec real, hc/llm named errors.
+        panel.set_host_context(PanelHostCtx {
+            socket: None,
+            live: true,
+            worktree_root: PathBuf::new(),
+            llm_config_path: dir.join("no-llm-config.toml"),
+            hc_binary: None,
+        });
+        let out = panel.action(&entry, "run").unwrap();
+        assert!(out.tree.to_string().contains("running"),
+            "{}", out.tree);
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_secs(10);
+        let mut body = String::new();
+        while std::time::Instant::now() < deadline {
+            match ev_rx.recv_timeout(
+                std::time::Duration::from_millis(500),
+            ) {
+                Ok(e) if e["event"] == "panel.changed" => {
+                    body = e.to_string();
+                    if body.contains("exec:panel-async-ok")
+                        && body.contains("hc-err:")
+                        && body.contains("llm-err:")
+                    {
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => {}
+            }
+        }
+        assert!(body.contains("exec:panel-async-ok"),
+            "no exec result pushed: {body}");
+        assert!(body.contains("hc-err:herdr.hc"),
+            "hc error not named: {body}");
+        assert!(body.contains("llm-err:"),
+            "llm error not named: {body}");
+        // No live hc: named reject, nothing spawns.
+        panel.set_live(None, false);
+        let mut dead = panel_herdr_data(
+            &hc::Snapshot { live: false, ..fixture() },
+            &ratatui_shell::HerdrData::default(),
+        );
+        // JS gate is data.live; keep it true here so the
+        // host-side named reject is what settles.
+        dead.live = true;
+        panel.set_data(dead);
+        let out = panel.action(&entry, "run").unwrap();
+        assert!(out.tree.to_string()
+            .contains("without live hc"), "{}", out.tree);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -2349,7 +2349,8 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                             generation: dock_generation,
                         },
                         req,
-                        &snap,
+                        snap.socket.clone(),
+                        snap.live,
                         workdir.clone(),
                         worktree_root(&args.cfg),
                         llm_config_path(),
@@ -2365,7 +2366,8 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                             generation,
                         },
                         req,
-                        &snap,
+                        snap.socket.clone(),
+                        snap.live,
                         workdir.clone(),
                         worktree_root(&args.cfg),
                         llm_config_path(),
@@ -2391,6 +2393,9 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                 done.result,
                             );
                         }
+                        // Panel targets are submitted only by
+                        // the headless panel host, never here.
+                        RequestTarget::Panel { .. } => {}
                         _ => {}
                     }
                 }
