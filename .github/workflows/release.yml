@@ -298,6 +298,7 @@ jobs:
           Copy-Item "target/${{ matrix.target }}/release/convert-mod.exe" "dist/$name/"
           Copy-Item README.md, CHANGELOG.md "dist/$name/"
           Copy-Item -Recurse mods "dist/$name/"
+          bash scripts/bundle-hc.sh "${{ matrix.target }}" "dist/$name"
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
           tar -czf "dist/$name.tar.gz" -C dist "$name"
           Get-ChildItem dist

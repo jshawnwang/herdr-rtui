@@ -42,7 +42,7 @@ not supported；不會有東西被默默丟棄）。除了 UI／渲染層之外�
 - **使用者指南：** [docs/user-guide.md](docs/user-guide.md) —— 逐步說明
   安裝、設定、按鍵／滑鼠、mods、版面與疑難排解（目前為英文）。
 - **Releases：** <https://github.com/jshawnwang/herdr-rtui/releases> ——
-  Linux、macOS、Windows 與 Termux/Android 的預先編譯封存檔，
+  Linux、macOS、Windows（封裝 fork herdr-core.exe + ConPTY，refs #677；live-hc RPC stub，裝置 UNVERIFIED） 與 Termux/Android 的預先編譯封存檔，
   附 `SHA256SUMS.txt`。
 
 [![herdr-rtui 預覽](assets/preview.gif)](https://asciinema.org/a/jU0Owq3fmGNrTTSh)
