@@ -685,6 +685,42 @@ test('buildPanelHtml input/image/group rows, data-uri only', () => {
   assert.ok(html.includes('panel-input'));
 });
 
+test('buildPanelHtml flowchart row honest text (refs #690)', () => {
+  const html = buildPanelHtml({
+    title: 'Panel',
+    rows: [
+      { kind: 'flowchart', text: 'flowchart: 2 nodes, 1 edges (cells in the TUI dock; panel painting not yet)',
+        nodes: [{ id: 'a', label: '<Start>' }, { id: 'b', label: 'End' }],
+        edges: [{ from: 'a', to: 'b', label: 'go' }] },
+    ],
+  }, 'NONCE123');
+  assert.ok(html.includes('flowchart: 2 nodes, 1 edges'));
+  assert.ok(html.includes('&lt;Start&gt;'));
+  assert.ok(!html.includes('<Start>'));
+});
+
+test('buildPanelHtml pty snapshot row escaped pre (refs #686)', () => {
+  const html = buildPanelHtml({
+    title: 'Monitor',
+    rows: [
+      { kind: 'pty', terminal: 't1', title: null,
+        lines: ['$ echo <hi>', 'hi & bye'],
+        truncated_lines: true, scroll: 0,
+        note: 'read-only snapshot \u2014 open the terminal to type' },
+      { kind: 'pty', terminal: null, title: null, lines: [],
+        truncated_lines: false, scroll: 0,
+        note: 'no terminal selected' },
+    ],
+  }, 'NONCE123');
+  assert.ok(html.includes('<pre class="pty">$ echo &lt;hi&gt;\nhi &amp; bye</pre>'));
+  assert.ok(!html.includes('echo <hi>'));
+  assert.ok(html.includes('pty: t1'));
+  assert.ok(html.includes('earlier lines truncated'));
+  assert.ok(html.includes('read-only snapshot'));
+  assert.ok(html.includes('(no output yet)'));
+  assert.ok(html.includes('no terminal selected'));
+});
+
 test('buildPanelHtml generated webview script parses (refs #673)', () => {
   const html = buildPanelHtml({
     title: 'Panel',
