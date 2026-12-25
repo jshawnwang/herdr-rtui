@@ -12,7 +12,10 @@
 //! config catalog) + `mod` open. Runtime `setBadge` state
 //! lives in a TUI process, so headless badge is declared /
 //! warning state only — never invented; sharing the live
-//! badge is slice B backend-host work. An unknown verb is an error, never
+//! badge is slice B backend-host work. Panel mods are
+//! fed live `HerdrData` and ticked in the background
+//! (refs #686 slice 0), pushing `panel.changed` only
+//! on actual tree/badge change. An unknown verb is an error, never
 //! silently ignored. The TUI is not a protocol client; it
 //! keeps its direct hc path. Focus/space are per-connection
 //! frontend state, never shared between frontends; handover
@@ -38,7 +41,7 @@ use crate::hc;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// Wire protocol version spoken by this build.
 pub const PROTOCOL_VERSION: u64 = 1;
@@ -67,6 +70,12 @@ pub struct HeadlessOpts {
     /// pinned/dir-triggered state. Static for the server's
     /// life; a config change needs a headless restart.
     pub mods: Vec<ModEntry>,
+    /// Static `HerdrData` fields for panel mods (refs
+    /// #686 slice 0): home/config roots/prefix/help built
+    /// from config at startup; live terminals/machines/
+    /// workdir are filled per hc snapshot by
+    /// `panel_herdr_data`. Default in tests.
+    pub panel_data: ratatui_shell::HerdrData,
 }
 
 /// One universal mod on the wire (refs #673 slice A).
@@ -223,6 +232,108 @@ pub fn mod_catalog(cfg: &crate::config::Config) -> Vec<ModEntry> {
         });
     }
     out
+}
+
+/// Live `HerdrData` for backend panel mods (refs #686
+/// slice 0): the same terminals/machines mapping the TUI
+/// builds in `app::herdr_data`, from the headless hc
+/// snapshot, over the static config template. Headless
+/// has no global sidebar selection (focus is
+/// per-frontend), so `selected`/`active_space`/`focused`
+/// stay honest none/false and `workdir` follows the
+/// first pane's cwd, labelled as such — never a guessed
+/// selection. No hc: empty terminals/machines,
+/// `live:false`, process-cwd workdir labelled; demo data
+/// is never dressed up as real.
+pub fn panel_herdr_data(
+    snap: &hc::Snapshot,
+    template: &ratatui_shell::HerdrData,
+) -> ratatui_shell::HerdrData {
+    let mut data = template.clone();
+    data.checking = false;
+    data.demo = false;
+    data.selected = None;
+    data.selected_machine = None;
+    data.active_space = None;
+    data.focused = false;
+    if !snap.live {
+        data.source =
+            "hc not connected (headless does not auto-launch hc)"
+                .into();
+        data.live = false;
+        data.terminals = Vec::new();
+        data.machines = Vec::new();
+        data.workdir = std::env::current_dir()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
+        data.workdir_source =
+            "process cwd (hc not connected)".into();
+        return data;
+    }
+    data.source = snap.source.clone();
+    data.live = true;
+    data.terminals = snap
+        .terminals
+        .iter()
+        .map(|e| {
+            let mut entry = ratatui_shell::HerdrEntry::new(
+                e.label.clone(),
+                e.detail.clone(),
+            );
+            entry.address = e.address.clone();
+            entry.output = e.output.clone();
+            entry.cwd = e.cwd.clone();
+            entry.status = e.status.clone();
+            entry.machine =
+                Some(crate::terminal_machine_id(snap, e));
+            entry.space = Some(crate::terminal_space(e));
+            entry
+        })
+        .collect();
+    data.machines = crate::machine_nodes(snap)
+        .iter()
+        .map(|node| {
+            let detail = match node.state {
+                crate::MachineState::Connected => "connected",
+                crate::MachineState::Unreachable => "unreachable",
+                crate::MachineState::Local => "local",
+                crate::MachineState::Unknown => "unknown",
+            };
+            let mut entry = ratatui_shell::HerdrEntry::new(
+                node.label.clone(),
+                detail,
+            );
+            entry.address = if node.local {
+                String::new()
+            } else {
+                node.id.clone()
+            };
+            entry.machine = Some(node.id.clone());
+            entry
+        })
+        .collect();
+    let (workdir, workdir_source) = match snap
+        .terminals
+        .iter()
+        .find_map(|t| t.root_cwd.clone().or_else(|| t.cwd.clone()))
+        .filter(|c| std::path::Path::new(c).is_dir())
+    {
+        Some(cwd) => (
+            Some(cwd),
+            "first terminal cwd (headless has no global              selection)"
+                .to_string(),
+        ),
+        None => (
+            std::env::current_dir()
+                .ok()
+                .map(|p| p.to_string_lossy().into_owned()),
+            "process cwd (terminal records have no cwd)"
+                .to_string(),
+        ),
+    };
+    data.workdir = workdir;
+    data.workdir_source = workdir_source;
+    data
 }
 
 /// Declarative panel (refs #673 slices B1+B2): the mod's
@@ -659,7 +770,18 @@ struct PanelMod {
     watcher: ratatui_shell::ModWatcher,
     badge: Option<String>,
     tree: Value,
+    /// Catalog label, for ticker/data-push trees.
+    label: String,
 }
+
+/// Panel ticker cadence (refs #686 slice 0): the host
+/// thread wakes this often only while a panel instance
+/// exists; with no instance it blocks on the channel
+/// (idle cost zero). 250 ms keeps 1 s clocks honest
+/// without a busy loop; broadcasts still fire only on
+/// an actual tree/badge change.
+const PANEL_TICK: std::time::Duration =
+    std::time::Duration::from_millis(250);
 
 /// Backend panel host (refs #673 B1): one instance per
 /// mod name, shared by every frontend — two VS Code
@@ -685,6 +807,15 @@ pub struct PanelHost {
     /// live on one dedicated host thread; frontends talk
     /// to it over a channel. Spawned lazily on first use.
     tx: Mutex<Option<std::sync::mpsc::Sender<PanelMsg>>>,
+    /// Latest live `HerdrData` (refs #686 slice 0),
+    /// updated by the refresh loop on every hc snapshot
+    /// change; panel verbs and the ticker read it.
+    data: Arc<Mutex<ratatui_shell::HerdrData>>,
+    /// Broadcast sink for ticker/data-push events
+    /// (`panel.changed` / `notify` /
+    /// `snapshot.invalidated`), wired by the socket
+    /// server; None in unit tests that capture instead.
+    sink: Arc<Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>>,
 }
 
 enum PanelMsg {
@@ -707,11 +838,22 @@ enum PanelMsg {
         String,
         std::sync::mpsc::Sender<Option<Option<String>>>,
     ),
+    /// Live data changed in the shared slot; apply the
+    /// latest to every running panel instance and push
+    /// what changed. Unit payload: queued duplicates
+    /// collapse (applying equal data is a no-op).
+    Data,
 }
 
 impl Default for PanelHost {
     fn default() -> Self {
-        PanelHost { tx: Mutex::new(None) }
+        PanelHost {
+            tx: Mutex::new(None),
+            data: Arc::new(Mutex::new(
+                ratatui_shell::HerdrData::default(),
+            )),
+            sink: Arc::new(Mutex::new(None)),
+        }
     }
 }
 
@@ -726,25 +868,61 @@ impl PanelHost {
             return tx.clone();
         }
         let (tx, rx) = std::sync::mpsc::channel::<PanelMsg>();
+        let data = self.data.clone();
+        let sink = self.sink.clone();
         std::thread::spawn(move || {
-            let mut mods: HashMap<String, PanelMod> = HashMap::new();
-            while let Ok(msg) = rx.recv() {
+            let mut mods: HashMap<String, PanelMod> =
+                HashMap::new();
+            loop {
+                // Block with no instance (idle cost
+                // zero); tick at PANEL_TICK while any
+                // panel mod runs (refs #686 slice 0).
+                let msg = if mods.is_empty() {
+                    match rx.recv() {
+                        Ok(m) => Some(m),
+                        Err(_) => break,
+                    }
+                } else {
+                    match rx.recv_timeout(PANEL_TICK) {
+                        Ok(m) => Some(m),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            panel_tick_all(&mut mods, &sink);
+                            continue;
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            break;
+                        }
+                    }
+                };
+                let Some(msg) = msg else { break };
+                let current =
+                    data.lock().unwrap().clone();
                 match msg {
                     PanelMsg::Panel(entry, reply) => {
-                        let _ = reply.send(panel_open(&mut mods, &entry));
+                        let _ = reply.send(panel_open(
+                            &mut mods, &entry, &current,
+                        ));
                     }
                     PanelMsg::Action(entry, id, reply) => {
-                        let _ = reply
-                            .send(panel_action(&mut mods, &entry, &id));
+                        let _ = reply.send(panel_action(
+                            &mut mods, &entry, &id, &current,
+                        ));
                     }
                     PanelMsg::Input(entry, id, value, reply) => {
                         let _ = reply.send(panel_input(
                             &mut mods, &entry, &id, &value,
+                            &current,
                         ));
                     }
                     PanelMsg::Badge(name, reply) => {
                         let _ = reply.send(
-                            mods.get(&name).map(|m| m.badge.clone()),
+                            mods.get(&name)
+                                .map(|m| m.badge.clone()),
+                        );
+                    }
+                    PanelMsg::Data => {
+                        panel_apply_data(
+                            &mut mods, &current, &sink,
                         );
                     }
                 }
@@ -761,6 +939,34 @@ impl PanelHost {
         let (reply_tx, reply_rx) = std::sync::mpsc::channel();
         tx.send(PanelMsg::Badge(name.to_string(), reply_tx)).ok()?;
         reply_rx.recv().ok()?
+    }
+
+    /// Feed fresh live data (refs #686 slice 0). Equal
+    /// data is a no-op; changed data wakes the host
+    /// thread, which `set_data`s every running panel
+    /// instance and pushes only real tree/badge
+    /// changes. Never spawns the host thread.
+    pub fn set_data(&self, data: ratatui_shell::HerdrData) {
+        {
+            let mut guard = self.data.lock().unwrap();
+            if *guard == data {
+                return;
+            }
+            *guard = data;
+        }
+        if let Some(tx) = self.tx.lock().unwrap().clone() {
+            let _ = tx.send(PanelMsg::Data);
+        }
+    }
+
+    /// Wire the broadcast sink for ticker/data-push
+    /// events. The socket server passes its client
+    /// broadcast; tests pass a capture channel.
+    pub fn set_event_sink(
+        &self,
+        sink: Arc<dyn Fn(Value) + Send + Sync>,
+    ) {
+        *self.sink.lock().unwrap() = Some(sink);
     }
 
     pub fn panel(
@@ -886,13 +1092,128 @@ fn panel_tree_value(name: &str, label: &str, panel: &PanelMod) -> Value {
     })
 }
 
+/// Drain effects, rebuild the tree, report change.
+/// Shared by verbs, the ticker and data push so every
+/// path applies the same caps/drain rules.
+fn panel_refresh(
+    name: &str,
+    panel: &mut PanelMod,
+) -> (bool, Vec<String>, Vec<Value>) {
+    let (ignored, notifies) = panel_drain(name, panel);
+    let tree = panel_tree_value(name, &panel.label, panel);
+    let changed = tree != panel.tree;
+    panel.tree = tree;
+    (changed, ignored, notifies)
+}
+
+/// Push one batch of ticker/data events through the
+/// sink: notifies always, `panel.changed` per changed
+/// mod, one `snapshot.invalidated` when any badge/tree
+/// changed (frontends re-read `mods[]`). No change, no
+/// event — a static panel never spams.
+fn panel_emit(
+    sink: &Arc<Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>>,
+    events: Vec<Value>,
+    any_changed: bool,
+) {
+    if events.is_empty() && !any_changed {
+        return;
+    }
+    let Some(sink) = sink.lock().unwrap().clone() else {
+        return;
+    };
+    for event in events {
+        sink(event);
+    }
+    if any_changed {
+        sink(json!({
+            "type": "event",
+            "event": "snapshot.invalidated",
+        }));
+    }
+}
+
+fn panel_changed_event(
+    name: &str,
+    panel: &PanelMod,
+    ignored: &[String],
+) -> Value {
+    let mut event = json!({
+        "type": "event",
+        "event": "panel.changed",
+        "mod": name,
+        "panel": panel.tree,
+        "closed": false,
+    });
+    if !ignored.is_empty() {
+        // Tick/data effects have no reply channel; name
+        // the not-executed ones on the event, same
+        // honesty as verb replies' `ignored_effects`.
+        event["ignored_effects"] = json!(ignored);
+    }
+    event
+}
+
+/// Background ticker (refs #686 slice 0): poll every
+/// running panel instance (timers + hot reload) and
+/// push only actual changes. Runs on the host thread
+/// at `PANEL_TICK` while any instance exists.
+fn panel_tick_all(
+    mods: &mut HashMap<String, PanelMod>,
+    sink: &Arc<Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>>,
+) {
+    let mut events = Vec::new();
+    let mut any_changed = false;
+    for (name, panel) in mods.iter_mut() {
+        panel.watcher.poll();
+        let (changed, ignored, notifies) =
+            panel_refresh(name, panel);
+        events.extend(notifies);
+        if changed {
+            any_changed = true;
+            events.push(panel_changed_event(name, panel, &ignored));
+        }
+    }
+    panel_emit(sink, events, any_changed);
+}
+
+/// Apply fresh live data to every running panel
+/// instance (refs #686 slice 0) and push only actual
+/// changes. Equal data per instance is skipped, so
+/// queued duplicate `Data` wakes collapse.
+fn panel_apply_data(
+    mods: &mut HashMap<String, PanelMod>,
+    data: &ratatui_shell::HerdrData,
+    sink: &Arc<Mutex<Option<Arc<dyn Fn(Value) + Send + Sync>>>>,
+) {
+    let mut events = Vec::new();
+    let mut any_changed = false;
+    for (name, panel) in mods.iter_mut() {
+        if panel.watcher.data() == data {
+            continue;
+        }
+        panel.watcher.set_data(data.clone());
+        panel.watcher.poll();
+        let (changed, ignored, notifies) =
+            panel_refresh(name, panel);
+        events.extend(notifies);
+        if changed {
+            any_changed = true;
+            events.push(panel_changed_event(name, panel, &ignored));
+        }
+    }
+    panel_emit(sink, events, any_changed);
+}
+
 /// Open (or reuse) the backend instance and return its
-/// current tree. Timers tick on each panel verb
-/// (`poll`), so a clock mod advances when a frontend
-/// looks; there is no background panel ticker in B1.
+/// current tree. The instance is fed the latest live
+/// `HerdrData` (refs #686 slice 0) at creation and on
+/// every verb; between verbs the host ticker polls
+/// timers and data push re-renders on hc change.
 fn panel_open(
     mods: &mut HashMap<String, PanelMod>,
     entry: &ModEntry,
+    data: &ratatui_shell::HerdrData,
 ) -> Result<PanelOutcome, String> {
     if !mods.contains_key(&entry.name) {
         let path = entry.path.as_ref().ok_or_else(|| {
@@ -902,21 +1223,32 @@ fn panel_open(
                 entry.error.as_deref().unwrap_or("not installed")
             )
         })?;
-        let watcher = ratatui_shell::ModWatcher::new(path.clone())
-            .map_err(|e| {
-                format!("mod: panel {} failed to load: {e}", entry.name)
-            })?;
+        let watcher = ratatui_shell::ModWatcher::new_with(
+            path.clone(),
+            data.clone(),
+        )
+        .map_err(|e| {
+            format!("mod: panel {} failed to load: {e}", entry.name)
+        })?;
         mods.insert(
             entry.name.clone(),
-            PanelMod { watcher, badge: None, tree: Value::Null },
+            PanelMod {
+                watcher,
+                badge: None,
+                tree: Value::Null,
+                label: entry.label.clone(),
+            },
         );
     }
     let panel = mods.get_mut(&entry.name).unwrap();
+    panel.label = entry.label.clone();
+    if panel.watcher.data() != data {
+        panel.watcher.set_data(data.clone());
+    }
     panel.watcher.poll();
-    let (ignored, notifies) = panel_drain(&entry.name, panel);
-    let tree = panel_tree_value(&entry.name, &entry.label, panel);
-    let changed = tree != panel.tree;
-    panel.tree = tree.clone();
+    let (changed, ignored, notifies) =
+        panel_refresh(&entry.name, panel);
+    let tree = panel.tree.clone();
     Ok(PanelOutcome {
         tree,
         badge: panel.badge.clone(),
@@ -934,8 +1266,9 @@ fn panel_action(
     mods: &mut HashMap<String, PanelMod>,
     entry: &ModEntry,
     id: &str,
+    data: &ratatui_shell::HerdrData,
 ) -> Result<PanelOutcome, String> {
-    let _ = panel_open(mods, entry)?;
+    let _ = panel_open(mods, entry, data)?;
     let panel = mods.get_mut(&entry.name).unwrap();
     let root = panel.watcher.asset_root();
     let (rows, _) = panel_rows(&panel.watcher.node, Some(&root));
@@ -963,10 +1296,9 @@ fn panel_action(
     }
     panel.watcher.click(id);
     panel.watcher.poll();
-    let (ignored, notifies) = panel_drain(&entry.name, panel);
-    let tree = panel_tree_value(&entry.name, &entry.label, panel);
-    let changed = tree != panel.tree;
-    panel.tree = tree.clone();
+    let (changed, ignored, notifies) =
+        panel_refresh(&entry.name, panel);
+    let tree = panel.tree.clone();
     Ok(PanelOutcome {
         tree,
         badge: panel.badge.clone(),
@@ -987,8 +1319,9 @@ fn panel_input(
     entry: &ModEntry,
     id: &str,
     value: &str,
+    data: &ratatui_shell::HerdrData,
 ) -> Result<PanelOutcome, String> {
-    let _ = panel_open(mods, entry)?;
+    let _ = panel_open(mods, entry, data)?;
     let panel = mods.get_mut(&entry.name).unwrap();
     let root = panel.watcher.asset_root();
     let (rows, _) = panel_rows(&panel.watcher.node, Some(&root));
@@ -1024,10 +1357,9 @@ fn panel_input(
         ));
     }
     panel.watcher.poll();
-    let (ignored, notifies) = panel_drain(&entry.name, panel);
-    let tree = panel_tree_value(&entry.name, &entry.label, panel);
-    let changed = tree != panel.tree;
-    panel.tree = tree.clone();
+    let (changed, ignored, notifies) =
+        panel_refresh(&entry.name, panel);
+    let tree = panel.tree.clone();
     Ok(PanelOutcome {
         tree,
         badge: panel.badge.clone(),
@@ -2655,6 +2987,7 @@ mod unix {
     fn refresh(
         shared: &SharedState,
         handover: &HandoverState,
+        panel: &PanelHost,
         opts: &HeadlessOpts,
         first: bool,
     ) -> Option<PathBuf> {
@@ -2664,6 +2997,10 @@ mod unix {
             opts.session.as_deref(),
         );
         crate::enrich_agent_detection(&mut snap, &opts.known_agents);
+        // Live data for panel mods (refs #686 slice 0):
+        // outside the shared lock — the host thread may
+        // broadcast panel.changed, which locks shared.
+        panel.set_data(panel_herdr_data(&snap, &opts.panel_data));
         let socket = snap.socket.clone();
         let (changed, notifies) = {
             let mut guard = shared.lock().unwrap();
@@ -2708,6 +3045,7 @@ mod unix {
     fn refresh_loop(
         shared: SharedState,
         handover: HandoverState,
+        panel: Arc<PanelHost>,
         opts: HeadlessOpts,
     ) {
         let (tx, rx) = std::sync::mpsc::channel::<hc::LiveEvent>();
@@ -2720,7 +3058,7 @@ mod unix {
             if STOP.load(Ordering::SeqCst) {
                 break;
             }
-            let socket = refresh(&shared, &handover, &opts, first);
+            let socket = refresh(&shared, &handover, &panel, &opts, first);
             first = false;
             if socket != events_socket {
                 if let Some(stop) = events_stop.take() {
@@ -2979,7 +3317,7 @@ mod unix {
         // First snapshot before announcing, so the first
         // client already sees real state (or honest
         // live:false), never a placeholder.
-        refresh(&shared, &handover, &opts, true);
+        refresh(&shared, &handover, &panel, &opts, true);
         println!(
             "herdr-rtui headless: protocol v{PROTOCOL_VERSION} \
              commands, socket {}",
@@ -2989,8 +3327,17 @@ mod unix {
         let refresh_opts = (*opts).clone();
         let shared2 = shared.clone();
         let handover2 = handover.clone();
+        // Ticker/data-push events broadcast to every
+        // client, same as verb-driven panel.changed.
+        {
+            let shared_sink = shared.clone();
+            panel.set_event_sink(Arc::new(move |event: Value| {
+                broadcast(&shared_sink, &event.to_string());
+            }));
+        }
+        let panel2 = panel.clone();
         let refresher = std::thread::spawn(move || {
-            refresh_loop(shared2, handover2, refresh_opts)
+            refresh_loop(shared2, handover2, panel2, refresh_opts)
         });
         let next_id = AtomicU64::new(1);
         let mut result = Ok(());
@@ -4372,6 +4719,145 @@ export default function render() {
         );
         assert_eq!(out["closed"], true);
         assert_eq!(panel.badge("counter"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn panel_herdr_data_live_and_not_live() {
+        // Refs #686 slice 0: live snapshot maps to the
+        // same terminals/machines mods see in the TUI;
+        // no hc is honest empty, never demo.
+        let template = ratatui_shell::HerdrData {
+            home: "/home/u".into(),
+            ..Default::default()
+        };
+        let data = panel_herdr_data(&fixture(), &template);
+        assert!(data.live);
+        assert_eq!(data.terminals.len(), 2);
+        assert_eq!(data.terminals[1].address, "t2");
+        assert_eq!(data.terminals[1].status.as_deref(),
+            Some("blocked"));
+        assert_eq!(data.terminals[0].machine.as_deref(),
+            Some("local"));
+        assert!(!data.machines.is_empty());
+        assert_eq!(data.home, "/home/u");
+        // No guessed global selection.
+        assert_eq!(data.selected, None);
+        assert!(!data.focused);
+        let dead = hc::Snapshot {
+            live: false,
+            ..fixture()
+        };
+        let data = panel_herdr_data(&dead, &template);
+        assert!(!data.live);
+        assert!(data.terminals.is_empty());
+        assert!(data.machines.is_empty());
+        assert!(data.source.contains("hc not connected"));
+    }
+
+    // JS panel host needs QuickJS (timers/data render).
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn panel_live_data_and_background_ticker() {
+        // Refs #686 slice 0: a data mod renders real
+        // terminals (not empty default), set_data push
+        // re-renders + broadcasts, and a timer mod
+        // advances with no panel verb at all.
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-rtui-panel-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entry_path = dir.join("mod.js");
+        std::fs::write(
+            &entry_path,
+            r#"
+import { terminals, live, setBadge } from "herdr";
+import { v_flex, text } from "ratatui-shell";
+let ticks = 0;
+setInterval(() => { ticks += 1; setBadge("t" + ticks); }, 100);
+export default function render() {
+  return v_flex([
+    text("live=" + live() + " panes=" + terminals().length),
+    text("ticks=" + ticks),
+  ]);
+}
+"#,
+        )
+        .unwrap();
+        let entry = ModEntry {
+            name: "liveprobe".into(),
+            label: "LiveProbe".into(),
+            icon: None,
+            ascii: None,
+            source: "installed".into(),
+            badge: None,
+            state: vec!["installed".into()],
+            commands: vec!["open".into(), "panel".into()],
+            error: None,
+            path: Some(entry_path),
+        };
+        let panel = PanelHost::new();
+        let (ev_tx, ev_rx) =
+            std::sync::mpsc::channel::<Value>();
+        panel.set_event_sink(Arc::new(move |e| {
+            let _ = ev_tx.send(e);
+        }));
+        // Data before first open: instance is born live.
+        panel.set_data(panel_herdr_data(
+            &fixture(),
+            &ratatui_shell::HerdrData::default(),
+        ));
+        let out = panel.panel(&entry).unwrap();
+        assert!(out.tree.to_string()
+            .contains("live=true panes=2"), "{}", out.tree);
+        // Ticker: panel.changed arrives with no verb,
+        // badge/tree advancing.
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_secs(5);
+        let mut saw_tick = false;
+        while std::time::Instant::now() < deadline {
+            match ev_rx.recv_timeout(
+                std::time::Duration::from_millis(500),
+            ) {
+                Ok(e) if e["event"] == "panel.changed" => {
+                    let body = e.to_string();
+                    if body.contains("ticks=")
+                        && !body.contains("ticks=0")
+                    {
+                        saw_tick = true;
+                        break;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => {}
+            }
+        }
+        assert!(saw_tick, "no ticker panel.changed in 5s");
+        // Data push: panes 2 -> 1 re-renders + pushes.
+        let mut smaller = fixture();
+        smaller.terminals.truncate(1);
+        panel.set_data(panel_herdr_data(
+            &smaller,
+            &ratatui_shell::HerdrData::default(),
+        ));
+        let mut saw_data = false;
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            match ev_rx.recv_timeout(
+                std::time::Duration::from_millis(500),
+            ) {
+                Ok(e) if e["event"] == "panel.changed"
+                    && e.to_string().contains("panes=1") =>
+                {
+                    saw_data = true;
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => {}
+            }
+        }
+        assert!(saw_data, "no data-push panel.changed in 5s");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -86,7 +86,7 @@ in sync when a feature ships or changes (refs #595).
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
-| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree (#617/#620/#626/#673) — [Headless protocol](#headless-protocol-refs-617) |
+| Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker (#617/#620/#626/#673/#686) — [Headless protocol](#headless-protocol-refs-617) |
 | Gallery mods | herdr-app mods are the compat target; `convert-mod` audits porting | 39 bundled mods (38 runnable + converter fixture), each snapshotted in CI and labelled in `mods/README.md` for herdr-app support (yes = code-compatible, GUI unverified; no = rtui-only) — [Mods](#mods), [convert-mod](#convert-mod-auditing-a-herdr-app-mod) |
 
 ## Install
@@ -2056,8 +2056,25 @@ Commands (refs #626):
   broadcasts; copy/open-url/overlay/run/x-window are
   named in `ignored_effects`, never executed headless;
   async host requests (`herdr.hc`/`exec`/…) reject by
-  name for now. Timers tick when a frontend asks
-  (no background panel ticker yet). Example:
+  name for now. Live data + ticker (refs #686 slice 0):
+  panel instances are fed the same `HerdrData` the TUI
+  dock gets (terminals/machines/output/status/space,
+  home/config roots/prefix/help from config), refreshed
+  on every hc snapshot change; headless has no global
+  sidebar selection (focus is per-frontend), so
+  `selected`/`active_space`/`focused` stay honest
+  none/false and `workdir` follows the first pane's cwd,
+  labelled as such (process cwd, labelled, when no pane
+  cwd or no hc; `live:false` with empty terminals when
+  hc is down — never demo). A background ticker polls
+  running panel instances every 250 ms (host thread
+  blocks with zero idle cost when no panel runs) and
+  broadcasts `panel.changed` + `snapshot.invalidated`
+  only when the tree/badge actually changed — clocks,
+  progress and data boards advance without clicks, and
+  a static panel never spams. Tick/data effects with no
+  reply channel name not-executed effects in the event's
+  `ignored_effects`. Example:
   `mods/example-panel` (counter + name input + image +
   group + badge).
 - Delivery (`ask`/`send` via hc `terminal.send`, spawn via

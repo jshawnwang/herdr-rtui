@@ -183,7 +183,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
 | 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
 | Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
-| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree（#617/#620/#626/#673） |
+| Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker（#617/#620/#626/#673/#686） |
 | Gallery mods | herdr-app mods 是相容目標；`convert-mod` 稽核移植 | 39 個內建 mods（38 個可跑 + converter fixture），每個都在 CI snapshot，並在 `mods/README.md` 標示 herdr-app 支援（yes = 程式碼相容、GUI 未驗證；no = rtui-only） |
 
 ## Headless protocol（refs #617/#620/#626）
@@ -246,7 +246,13 @@ text/button/input/image/group rows 形式由一個所有 frontend
 共用的 backend instance 提供，
 `{"action":"panel-action","button":"<button>"}` 點擊它、
 `{"action":"panel-input","input":"<id>","value":"…"}` 送出欄位
-（`panel.changed` 廣播）。Image 以有上限的 data URI 傳送
+（`panel.changed` 廣播）。Panel mod 會收到 live hc data
+（terminals/agents/files——與 TUI dock 相同的 `HerdrData`；
+headless 沒有全域 selection，workdir 跟第一個 pane 並標明
+來源），並在背景 tick（panel 運行時 250 ms、沒有 panel 時
+零 idle 成本），只在 tree/badge 真的改變時 push
+`panel.changed`——時鐘與 data board 不用點擊也保持 live
+（refs #686 slice 0）。Image 以有上限的 data URI 傳送
 （svg 已消毒、raster 以 magic bytes 判型；過大/未知格式與
 canvas/pty 誠實標 `unsupported`）。未知
 mod/command/button/input 回 error。VS Code extension 以 Mods view + panel webview 呈現；
