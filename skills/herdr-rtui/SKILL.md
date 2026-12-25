@@ -154,8 +154,10 @@ Headless protocol (guide: Headless protocol)
   instance shared by frontends, `panel.changed`
   broadcast; panel mods fed live `HerdrData` + 250 ms
   background ticker, push only on change (refs #686
-  slice 0); images capped data URIs, canvas/pty honest
-  `unsupported`; example `mods/example-panel`)
+  slice 0); images capped data URIs, pty read-only text
+  snapshot rows (capped/escape-stripped, refs #686),
+  canvas honest `unsupported`; example
+  `mods/example-panel`)
   commands + `snapshot.invalidated`/`notify`/
   `handover.changed` events; unknown verb errors, never
   demo data; VS Code extension in `vscode/` (`.vsix` ships
