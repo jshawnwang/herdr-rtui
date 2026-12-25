@@ -1702,6 +1702,20 @@ globalThis.herdr = (() => {
     // difference; converter flags it as approximated.
     focused: () => !!d.focused,
     platform: () => "rtui",
+    // Universal capability map (refs #692 slice 4): surface +
+    // registry/vocabulary counts, gate-checked against
+    // compat/classification.json + compat/vocabulary.json by
+    // scripts/mod-compat.py check. Verdict is computed by
+    // verify, never declared by the mod or this map.
+    capabilities: () => ({
+      surface: "rtui", vocabulary: 1,
+      wireRows: ["button", "flowchart", "group", "image",
+                 "input", "pty", "text", "unsupported"],
+      nodeKinds: 15,
+      exports: { same: 4, approximated: 86,
+                 unsupported: 73, untested: 117 },
+      rtuiOnly: 31, verdict: "computed-by-verify",
+    }),
     hotkey: (key, action) => {
       globalThis.__rtui_hotkey_regs.push([String(key), String(action)]);
       return null;
@@ -2668,6 +2682,7 @@ export const inviteList = (...a) => h().inviteList(...a);
 export const inviteCancel = (...a) => h().inviteCancel(...a);
 export const focused = () => h().focused();
 export const platform = () => h().platform();
+export const capabilities = () => h().capabilities();
 export const hotkey = (k, a) => h().hotkey(k, a);
 export const changelog = () => h().changelog();
 export const action = (n, fn) => h().action(n, fn);
@@ -7619,6 +7634,27 @@ export default class M extends View {
         assert!(w.click(&action));
         assert_eq!(w.take_effects(), vec![crate::HostEffect::CloseSelf]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn herdr_capabilities_map() {
+        // refs #692 slice 4: surface + registry counts;
+        // gate-checked against compat/ by mod-compat.py.
+        let n = parse_mod_source(
+            "import { capabilities } from \"herdr\";\n\
+             const c = capabilities();\n\
+             export default text(c.surface + ' v' + c.vocabulary\n\
+               + ' rows=' + c.wireRows.length\n\
+               + ' kinds=' + c.nodeKinds\n\
+               + ' rtuiOnly=' + c.rtuiOnly\n\
+               + ' ' + c.verdict);",
+        )
+        .unwrap();
+        assert_eq!(
+            n.text.as_deref(),
+            Some("rtui v1 rows=7 kinds=15 rtuiOnly=31 computed-by-verify")
+        );
     }
 
     #[cfg(feature = "quickjs")]

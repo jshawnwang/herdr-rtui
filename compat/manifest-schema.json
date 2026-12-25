@@ -1,0 +1,65 @@
+{
+  "$id": "herdr-universal-manifest-v1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Sidecar file herdr.universal.json beside mod.json/main.js. Sidecar-safe: upstream herdr-app mod.json parser strictness is UNVERIFIED, so universal metadata is never required inside mod.json. rtui also reads an additive mod.json \"universal\" object with this same shape; when both exist the sidecar wins. The universal verdict is computed by verify (registry + vocabulary + trace), never author-declared: verdict/badge/universal-verdict fields are rejected.",
+  "properties": {
+    "panel": {
+      "additionalProperties": false,
+      "description": "panel.html escape hatch: author-maintained, view-only. Requires fallback \"declarative\" or an honest label \"partial\"/\"webview-only\"; enforced by scripts/mod-compat.py manifest/check (JSON Schema alone cannot state the either/or with the renderers list).",
+      "properties": {
+        "fallback": {
+          "enum": [
+            "declarative",
+            "none"
+          ]
+        },
+        "html": {
+          "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$))[A-Za-z0-9._/-]+\\.html$",
+          "type": "string"
+        },
+        "label": {
+          "enum": [
+            "partial",
+            "webview-only"
+          ]
+        }
+      },
+      "required": [
+        "html"
+      ],
+      "type": "object"
+    },
+    "renderers": {
+      "items": {
+        "enum": [
+          "declarative",
+          "panel-html",
+          "tui"
+        ]
+      },
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+    },
+    "ui": {
+      "additionalProperties": false,
+      "properties": {
+        "vocabulary": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "version": {
+      "const": 1
+    }
+  },
+  "required": [
+    "version",
+    "renderers"
+  ],
+  "title": "Universal mod sidecar manifest (refs #692 slice 4)",
+  "type": "object"
+}

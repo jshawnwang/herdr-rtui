@@ -597,7 +597,7 @@ Per-surface verdict 由 hand-reviewed 分類以明示規則推導：app = upstre
 | rtui | full 4 / approximated 86 / denied 17 / missing 56 / untested 117 | full 11 / approximated 1458 / denied 0 / missing 157 / untested 1944 |
 | universal | full 0 / approximated 0 / denied 17 / missing 56 / untested 207 | full 0 / approximated 0 / denied 0 / missing 157 / untested 3413 |
 
-rtui-only（just-us）host API：30 個 loader binding 無 upstream 對應，逐一登記在 registry `rtui_only`；新增 binding 未登記、或 convert-mod 表出現 registry 外名稱，CI gate 失敗。
+rtui-only（just-us）host API：31 個 loader binding 無 upstream 對應，逐一登記在 registry `rtui_only`；新增 binding 未登記、或 convert-mod 表出現 registry 外名稱，CI gate 失敗。
 
 Manifest parser：rtui `mod.json` 忽略未知欄位（`config.rs` apply_manifest，含 universal metadata 的測試）；upstream app `mod.json` parser 不在此 tree，UNVERIFIED；vendored `gpui-shell.json` parser 拒絕未知欄位（不同 manifest）。結論：sidecar-safe — universal metadata 在 upstream 行為驗證前不得要求放進 `mod.json`。
 
@@ -618,7 +618,7 @@ Caps：rows 200、text 500 chars、input 4096 chars、group depth 4、image 2621
 | `input` | `input|unsupported` | full | approximated | approximated | missing/invalid input_id -> unsupported row |
 | `list` | `text` | full | approximated | approximated | one text row per item; approximated, no list semantics on wire |
 | `paragraph` | `text` | full | approximated | approximated | node without text emits no row |
-| `pty_pane` | `unsupported` | full | unsupported | unsupported | unsupported row + Partial verdict cap; open in TUI dock |
+| `pty_pane` | `pty` | full | approximated | approximated | read-only pty snapshot row; typing stays in terminal (approximated) |
 | `svg` | `image|unsupported` | full | approximated | approximated | missing/refused/over-cap/non-utf8 asset -> unsupported row naming why |
 | `table` | `text` | full | approximated | approximated | one joined text row per table row; approximated, no table semantics on wire |
 | `text` | `text` | full | approximated | approximated | node without text emits no row |
@@ -632,6 +632,7 @@ Caps：rows 200、text 500 chars、input 4096 chars、group depth 4、image 2621
 | `group` | kind, label, layout (row\|column), rows |
 | `image` | kind, alt, src (data URI only) |
 | `input` | kind, id, value, placeholder, multiline, rows |
+| `pty` | kind, terminal, title, lines, truncated_lines, scroll, note |
 | `text` | kind, text, bold?, dim? |
 | `unsupported` | kind, node, text, note |
 
@@ -685,6 +686,12 @@ UNVERIFIED：VS Code desktop GUI 渲染、canvas/pty_pane 上 wire（v1 設計�
 | report-issue | Compatible | Partial | Partial | button, group, text |  |  |
 
 UNVERIFIED：live hc、GUI/WebView 實際渲染、gesture/action/input 路徑、upstream shipped corpus（不在 tree）。
+
+## Universal manifest / types / capabilities（slice 4）
+
+Sidecar `herdr.universal.json`（schema `compat/manifest-schema.json`）宣告 renderers/ui/panel；sidecar 優先於 mod.json additive `universal` 物件（rtui 忽略 unknown fields，upstream parser UNVERIFIED，所以 portable 形式是 sidecar）。Verdict 由 verify 計算，作者宣告 verdict/badge 會被 gate 拒絕。`panel.html` 必須有 declarative fallback 或誠實 Partial/webview-only label。
+
+`compat/herdr.d.ts` 由 registry 生成（280 exports 標註 @compat class，rtui-only 標 just-us），drift 時 check 失敗。`herdr.capabilities()` 回傳 surface=rtui、vocabulary v1、15 node kinds、8 wire rows、exports {'same': 4, 'approximated': 86, 'unsupported': 73, 'untested': 117}、rtuiOnly 31。convert-mod 輸出附 sidecar + computed verdict note。
 
 ## herdr.run 指令（refs #424）
 

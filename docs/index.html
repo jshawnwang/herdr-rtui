@@ -192,6 +192,10 @@ mkdir -p herdr-rtui-dev &amp;&amp; tar xzf herdr-rtui-dev.tar.gz -C herdr-rtui-d
     <h2>What's new (unreleased)</h2>
     <!-- BEGIN GENERATED whats-new (scripts/changelog.py docs-index; do not hand-edit) -->
     <p class="muted">Generated from <code>changelog.d/</code> fragments by <code>scripts/changelog.py docs-index</code> — do not hand-edit; add a fragment in your PR instead.</p>
+    <h3>Added</h3>
+    <ul>
+      <li>Universal mod compatibility slice 4 (refs #692): manifest/types/convert unification — sidecar <code>herdr.universal.json</code> schema (<code>compat/manifest-schema.json</code>, sidecar wins over additive mod.json <code>universal</code>, author-declared verdict/badge rejected, panel.html requires declarative fallback or honest Partial/webview-only label, gate-validated shipped mods + fixtures), generated <code>compat/herdr.d.ts</code> (280 exports @compat-annotated, rtui-only just-us, drift-gated), real <code>herdr.capabilities()</code> surface/registry map (gate-checked counts), convert-mod emits sidecar + computed verdict note. UNVERIFIED: upstream mod.json parser strictness, herdr-app GUI rendering of types/manifest.</li>
+    </ul>
     <h3>Fixed</h3>
     <ul>
       <li>Windows headless defaults (refs #707): the default headless socket path now falls back to <code>%LOCALAPPDATA%</code> (then <code>%USERPROFILE%\.local\state</code>) when XDG/HOME are unset, instead of erroring on Windows; <code>open-terminal</code> explicit-cwd validation is unchanged and accepts real Windows paths (its test now uses the platform temp dir instead of the Unix-only <code>/tmp</code>). UNVERIFIED: Windows live hc transport still demo-only (#677).</li>

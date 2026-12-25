@@ -273,23 +273,24 @@
     },
     {
       "carried": [
-        "text->label only"
+        "terminal",
+        "title",
+        "lines snapshot (read-only)",
+        "scroll"
       ],
       "dropped": [
-        "terminal",
-        "lines",
-        "scroll",
-        "focused",
-        "title"
+        "live input",
+        "cursor",
+        "focused"
       ],
-      "fallback": "unsupported row + Partial verdict cap; open in TUI dock",
+      "fallback": "read-only pty snapshot row; typing stays in terminal (approximated)",
       "kind": "pty_pane",
       "surfaces": {
         "rtui": "full",
-        "universal": "unsupported",
-        "webview": "unsupported"
+        "universal": "approximated",
+        "webview": "approximated"
       },
-      "wire": "unsupported"
+      "wire": "pty"
     },
     {
       "carried": [
@@ -509,6 +510,20 @@
       ],
       "kind": "input",
       "producer": "input/textarea arm with dispatchable id"
+    },
+    {
+      "fallback": "read-only snapshot; open terminal to type",
+      "fields": [
+        "kind",
+        "terminal",
+        "title",
+        "lines",
+        "truncated_lines",
+        "scroll",
+        "note"
+      ],
+      "kind": "pty",
+      "producer": "pty_pane arm in panel_rows"
     },
     {
       "fallback": "control-stripped, 500-char cap",
