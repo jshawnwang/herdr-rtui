@@ -126,6 +126,10 @@ gate "rustdoc (cargo doc --document-private-items, -D warnings)" $?
 python3 scripts/mod-compat.py check
 gate "mod-compat (scripts/mod-compat.py check)" $?
 
+# --- 10. changelog fragments + generated docs What's new --
+python3 scripts/changelog.py check
+gate "changelog (scripts/changelog.py check)" $?
+
 # --- 3. no-quickjs (separate target dir: must not overwrite
 #        the QuickJS binary the gates above just verified) ---
 CARGO_TARGET_DIR=target/verify-real-noquickjs \
