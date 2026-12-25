@@ -45,7 +45,10 @@ herdr-rtui 的 VS Code 家族 frontend。它透過 owner-only Unix socket
   input 送出（Enter 或 Submit），image/group 一併呈現，
   `panel.changed` 重新呈現（相同的 ticker tree 會跳過，
   input focus 不會被打斷；panel mod 以 live hc data +
-  background ticker 運行，refs #686）。`Open Mod` 仍可在新的 hc
+  background ticker 運行，refs #686）。Project mods（refs #686）
+  顯示 trust state + project dir，只有 trusted 可點；
+  untrusted/changed/denied 列會指名 TUI trust 步驟。
+  `Open Mod` 仍可在新的 hc
   pane 開它。這個 client 裡沒有 mod 邏輯（也沒有 mod
   JS）。
 - **Status bar**：連線、pane 數量、blocked 數量、focused

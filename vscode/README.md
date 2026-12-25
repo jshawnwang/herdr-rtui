@@ -51,6 +51,9 @@ Plain JavaScript, zero runtime dependencies, no build step.
   `panel.changed` re-renders (identical ticker trees are
   skipped, so input focus survives; panel mods run on
   live hc data with a background ticker, refs #686).
+  Project mods (refs #686) appear with trust state +
+  project dir; only trusted ones are clickable —
+  untrusted/changed/denied rows name the TUI trust step.
   `Open Mod` still opens it in a new hc pane.
   No mod logic (and no mod JS) in this client.
 - **Status bar**: connection, pane count, blocked count, focused
