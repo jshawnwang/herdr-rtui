@@ -151,8 +151,8 @@ Headless protocol (guide: Headless protocol)
   `unsupported`; example `mods/example-panel`)
   commands + `snapshot.invalidated`/`notify`/
   `handover.changed` events; unknown verb errors, never
-  demo data; VS Code extension in `vscode/` (internal
-  `.vsix`, GUI UNVERIFIED).
+  demo data; VS Code extension in `vscode/` (`.vsix` ships
+  with release/dev assets at matching version, GUI UNVERIFIED).
 
 Upstream vs ours (shared = shared; herdr-app GUI not run by us,
 so upstream GUI behaviour is UNVERIFIED unless a source in-repo
