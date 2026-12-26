@@ -335,8 +335,8 @@ fn socket_candidates_from(
 /// validation is how an already-running core is found
 /// instead of auto-launching a second one. Upstream's
 /// chosen path always wins when it answers.
-/// Derived paths are Unix-only; on Windows hc has no
-/// verified transport yet, so only explicit overrides list.
+/// On Windows the derived candidate is hc's named pipe
+/// (refs #719); Unix derived paths are as below.
 /// Termux: $TMPDIR and $PREFIX/tmp are fallbacks, HOME may
 /// derive from a Termux $PREFIX.
 fn socket_candidates_traced_from(
@@ -475,9 +475,28 @@ fn socket_candidates_traced_from(
             );
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    if session_valid {
+        let _ = uid;
+        push(
+            windows_pipe_candidate(&session, get("USERNAME").as_deref()),
+            "upstream: hc connect endpoint (named pipe \\.\\pipe\\herdr-core-<user>-<session>.sock)",
+        );
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = (session, session_valid, uid);
     out
+}
+
+/// hc's Windows pipe name (herdr-core platform::endpoints):
+/// user = USERNAME filtered to ASCII alphanumeric.
+fn windows_pipe_candidate(session: &str, username: Option<&str>) -> PathBuf {
+    let user: String = username
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    PathBuf::from(format!(r"\\.\pipe\herdr-core-{user}-{session}.sock"))
 }
 
 #[allow(dead_code)]
@@ -813,29 +832,203 @@ fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
     }
 }
 
-/// Connect to a validated hc socket: path ownership/mode,
-/// peer uid == euid, and read/write timeouts (the socket read
-/// timeout is capped at 500 ms so callers can enforce an
-/// overall deadline against a trickling peer, #81).
-#[cfg(unix)]
-fn connect_hc(
-    path: &Path,
-    timeout: Duration,
-) -> Result<std::os::unix::net::UnixStream, String> {
-    use std::os::unix::net::UnixStream;
-    // Stage-tagged errors: --debug (and the demo pane) must
-    // show *where* a found socket failed, not just that it did.
-    validate_socket_path(path).map_err(|e| format!("validate: {e}"))?;
-    let stream = UnixStream::connect(path)
-        .map_err(|e| format!("connect: {e}"))?;
-    if let Some(uid) = peer_uid(&stream) {
-        let euid = unsafe { libc::geteuid() };
-        if uid != euid {
-            return Err(format!(
-                "peer-uid: hc peer uid {uid} != {euid} — refusing (possible fake hc)"
-            ));
+/// Windows transport (refs #719, superseding the pipe
+/// client): spawn `hc connect` and speak the same plain /
+/// framed protocol over its stdio — hc dials its own named
+/// pipe and autostarts, like herdr-app. One child per
+/// connection (v1 cost, stated): RPC calls are short-lived,
+/// events/attach hold one child each. Callers gate spawning
+/// on an existing-only probe (`hc server status`) or an
+/// auto-launch decision, so demo/check/snapshot never launch
+/// a core through this path.
+#[cfg(windows)]
+pub mod connect {
+    use std::io::{self, Read, Write};
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, ChildStdin, Command, Stdio};
+    use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Duration;
+
+    /// Binary discovery found for this process (hc_path /
+    /// core setting aware), set by snapshot/auto-launch/debug
+    /// before any connect spawn.
+    static CONNECT_BINARY: OnceLock<PathBuf> = OnceLock::new();
+
+    pub fn set_connect_binary(binary: &Path) {
+        let _ = CONNECT_BINARY.set(binary.to_path_buf());
+    }
+
+    pub fn connect_binary() -> Option<PathBuf> {
+        CONNECT_BINARY
+            .get()
+            .cloned()
+            .or_else(|| super::find_hc_binary(None, None))
+    }
+
+    struct Inner {
+        child: Mutex<Option<Child>>,
+        stdin: Mutex<ChildStdin>,
+        rx: Mutex<Receiver<io::Result<Vec<u8>>>>,
+        buf: Mutex<(Vec<u8>, usize)>,
+        timeout: Mutex<Option<Duration>>,
+    }
+
+    impl Drop for Inner {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.child.lock().unwrap().take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
     }
+
+    #[derive(Clone)]
+    pub struct ConnectStream {
+        inner: Arc<Inner>,
+    }
+
+    impl ConnectStream {
+        pub fn spawn(binary: &Path, endpoint: &Path) -> io::Result<Self> {
+            let mut cmd = Command::new(binary);
+            cmd.arg("connect")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            // Endpoint identity is the pipe candidate path;
+            // hc honours HC_SOCKET, HC_SESSION passes through.
+            cmd.env("HC_SOCKET", endpoint);
+            let mut child = cmd.spawn()?;
+            let stdin = child.stdin.take().expect("piped stdin");
+            let mut stdout = child.stdout.take().expect("piped stdout");
+            let (tx, rx) = channel();
+            std::thread::spawn(move || loop {
+                let mut chunk = [0u8; 16 * 1024];
+                match stdout.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if tx.send(Ok(chunk[..n].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(e));
+                        break;
+                    }
+                }
+            });
+            Ok(ConnectStream {
+                inner: Arc::new(Inner {
+                    child: Mutex::new(Some(child)),
+                    stdin: Mutex::new(stdin),
+                    rx: Mutex::new(rx),
+                    buf: Mutex::new((Vec::new(), 0)),
+                    timeout: Mutex::new(None),
+                }),
+            })
+        }
+
+        pub fn try_clone(&self) -> io::Result<Self> {
+            Ok(self.clone())
+        }
+
+        pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+            *self.inner.timeout.lock().unwrap() = timeout;
+            Ok(())
+        }
+
+        pub fn set_write_timeout(&self, _timeout: Option<Duration>) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Read for ConnectStream {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            {
+                let mut buf = self.inner.buf.lock().unwrap();
+                let (data, pos) = &mut *buf;
+                if *pos < data.len() {
+                    let n = (data.len() - *pos).min(out.len());
+                    out[..n].copy_from_slice(&data[*pos..*pos + n]);
+                    *pos += n;
+                    if *pos == data.len() {
+                        data.clear();
+                        *pos = 0;
+                    }
+                    return Ok(n);
+                }
+            }
+            let timeout = *self.inner.timeout.lock().unwrap();
+            let rx = self.inner.rx.lock().unwrap();
+            let msg = match timeout {
+                Some(t) => match rx.recv_timeout(t) {
+                    Ok(m) => m,
+                    Err(RecvTimeoutError::Timeout) => {
+                        return Err(io::Error::from(io::ErrorKind::WouldBlock))
+                    }
+                    Err(RecvTimeoutError::Disconnected) => return Ok(0),
+                },
+                None => match rx.recv() {
+                    Ok(m) => m,
+                    Err(_) => return Ok(0),
+                },
+            }?;
+            let n = msg.len().min(out.len());
+            out[..n].copy_from_slice(&msg[..n]);
+            if n < msg.len() {
+                let mut buf = self.inner.buf.lock().unwrap();
+                *buf = (msg, n);
+            }
+            Ok(n)
+        }
+    }
+
+    impl Write for ConnectStream {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.inner.stdin.lock().unwrap().write(data)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.inner.stdin.lock().unwrap().flush()
+        }
+    }
+}
+
+#[cfg(unix)]
+pub type HcStream = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+pub type HcStream = connect::ConnectStream;
+
+/// Connect to hc: Unix socket (path ownership/mode + peer
+/// uid validated, #81) or Windows `hc connect` child stdio
+/// (hc dials its own pipe; refs #719). Read
+/// timeout capped at 500 ms so callers can enforce an
+/// overall deadline against a trickling peer (#81).
+#[cfg(any(unix, windows))]
+pub fn connect_hc(path: &Path, timeout: Duration) -> Result<HcStream, String> {
+    #[cfg(unix)]
+    let stream = {
+        validate_socket_path(path).map_err(|e| format!("validate: {e}"))?;
+        let stream = std::os::unix::net::UnixStream::connect(path)
+            .map_err(|e| format!("connect: {e}"))?;
+        if let Some(uid) = peer_uid(&stream) {
+            let euid = unsafe { libc::geteuid() };
+            if uid != euid {
+                return Err(format!(
+                    "peer-uid: hc peer uid {uid} != {euid} — refusing (possible fake hc)"
+                ));
+            }
+        }
+        stream
+    };
+    #[cfg(windows)]
+    let stream = {
+        let binary = connect::connect_binary().ok_or_else(|| {
+            "connect: no hc binary found for `hc connect` — install hc, or set hc_path / $HC_BIN"
+                .to_string()
+        })?;
+        connect::ConnectStream::spawn(&binary, path)
+            .map_err(|e| format!("connect: spawn {} connect: {e}", binary.display()))?
+    };
     stream
         .set_read_timeout(Some(timeout.min(Duration::from_millis(500))))
         .ok();
@@ -849,9 +1042,9 @@ fn connect_hc(
 /// RPC_LINE_LIMIT, overall deadline (a peer trickling bytes
 /// without `\n` cannot hang or OOM us), response `id` must
 /// match the request.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn rpc_exchange(
-    stream: &mut std::os::unix::net::UnixStream,
+    stream: &mut HcStream,
     reader: &mut LineReader,
     id: u64,
     method: &str,
@@ -917,7 +1110,7 @@ fn entries_capped(result: &Value, key: &str) -> Vec<Entry> {
         .unwrap_or_default()
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn rpc_over_socket(path: &PathBuf) -> Result<(Vec<Entry>, Vec<Entry>), String> {
     let timeout = Duration::from_millis(800);
     let mut stream = connect_hc(path, timeout)?;
@@ -943,7 +1136,7 @@ fn rpc_over_socket(path: &PathBuf) -> Result<(Vec<Entry>, Vec<Entry>), String> {
 /// `timeout_ms` is the overall reply deadline; terminal.send
 /// can legitimately take seconds (draft/quiet wait), so
 /// callers give it longer and run it off the UI thread.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn rpc_call(
     path: &PathBuf,
     method: &str,
@@ -957,17 +1150,16 @@ pub fn rpc_call(
     rpc_exchange(&mut stream, &mut reader, 1, method, params, timeout)
 }
 
-/// Non-Unix stub (refs #535): hc transport is a Unix socket, so
-/// sharing/hello RPC callers get the same honest error shape as
-/// `herdr.hc` instead of a Windows compile failure (E0425).
-#[cfg(not(unix))]
+/// No-transport stub (refs #535/#719): platforms with neither
+/// Unix socket nor named pipe get the honest error shape.
+#[cfg(not(any(unix, windows)))]
 pub fn rpc_call(
     _path: &PathBuf,
     _method: &str,
     _params: Value,
     _timeout_ms: u64,
 ) -> Result<Value, String> {
-    Err("hc Unix-socket transport not available on this platform".into())
+    Err("hc transport not available on this platform".into())
 }
 
 /// Decode a `terminal.read` result (`{text, complete, how}` in the
@@ -1039,7 +1231,7 @@ pub fn read_terminal(snap: &Snapshot, address: &str) -> Result<Vec<String>, Stri
 /// `terminal.read` on an explicit socket, so the TUI poll
 /// thread does not need a whole snapshot clone (#74).
 pub fn read_terminal_socket(path: &PathBuf, address: &str) -> Result<Vec<String>, String> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let result = rpc_call(
             path,
@@ -1049,10 +1241,10 @@ pub fn read_terminal_socket(path: &PathBuf, address: &str) -> Result<Vec<String>
         )?;
         return decode_read_result(&result);
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (path, address);
-        Err("terminal.read: hc Unix-socket transport not available on this platform".into())
+        Err("terminal.read: hc transport not available on this platform".into())
     }
 }
 
@@ -1060,7 +1252,7 @@ pub fn read_terminal_socket(path: &PathBuf, address: &str) -> Result<Vec<String>
 /// for a draft / quiet period, hence the long timeout — run this
 /// off the UI thread).
 pub fn send_line(socket: &PathBuf, address: &str, text: &str) -> Result<(), String> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         rpc_call(
             socket,
@@ -1070,10 +1262,10 @@ pub fn send_line(socket: &PathBuf, address: &str, text: &str) -> Result<(), Stri
         )?;
         Ok(())
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (socket, address, text);
-        Err("terminal.send: hc Unix-socket transport not available on this platform".into())
+        Err("terminal.send: hc transport not available on this platform".into())
     }
 }
 
@@ -1084,7 +1276,7 @@ pub fn send_line(socket: &PathBuf, address: &str, text: &str) -> Result<(), Stri
 /// paste (paste-guard TUIs): a separate keys call submits /
 /// interrupts where re-sending text only concatenates.
 pub fn send_keys(socket: &PathBuf, address: &str, keys: &[&str]) -> Result<(), String> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         rpc_call(
             socket,
@@ -1094,10 +1286,10 @@ pub fn send_keys(socket: &PathBuf, address: &str, keys: &[&str]) -> Result<(), S
         )?;
         Ok(())
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (socket, address, keys);
-        Err("terminal.keys: hc Unix-socket transport not available on this platform".into())
+        Err("terminal.keys: hc transport not available on this platform".into())
     }
 }
 
@@ -1202,7 +1394,7 @@ const EVENT_SILENCE_LIMIT: Duration = Duration::from_secs(45);
 /// after the reply the connection carries only notifications).
 /// Reconnects with backoff until `stop` is set or the receiver
 /// goes away. Errors are reported, never panics.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn spawn_events(
     socket: PathBuf,
     tx: std::sync::mpsc::Sender<LiveEvent>,
@@ -1211,7 +1403,7 @@ pub fn spawn_events(
     spawn_events_with_backoff(socket, tx, stop, EVENT_BACKOFF_START)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn spawn_events_with_backoff(
     socket: PathBuf,
     tx: std::sync::mpsc::Sender<LiveEvent>,
@@ -1298,7 +1490,7 @@ fn spawn_events_with_backoff(
 
 /// Read one line, retrying through read timeouts until stop.
 /// Used for the subscribe reply (a wedged core must not hang quit).
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn read_line_bounded(
     reader: &mut LineReader,
     stop: &std::sync::atomic::AtomicBool,
@@ -1322,15 +1514,15 @@ fn read_line_bounded(
 /// Line reader that keeps partial lines across read timeouts, so
 /// a notification split over TCP-like chunk boundaries (or a
 /// timeout mid-line) is never truncated.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 struct LineReader {
-    inner: BufReader<std::os::unix::net::UnixStream>,
+    inner: BufReader<HcStream>,
     partial: Vec<u8>,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl LineReader {
-    fn new(stream: std::os::unix::net::UnixStream) -> Self {
+    fn new(stream: HcStream) -> Self {
         LineReader { inner: BufReader::new(stream), partial: Vec::new() }
     }
     /// Ok(Some(line)) full line, Ok(None) read timeout,
@@ -1578,7 +1770,7 @@ pub fn snapshot_with(
         snap.diagnostic = vec!["--demo: hc socket not probed".into()];
         return snap;
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         // Try every candidate: a stale socket file at an early
         // path must not hide a live core at a later one.
@@ -1591,11 +1783,46 @@ pub fn snapshot_with(
         }
         let mut any_existed = false;
         for path in socket_candidates_with(socket_override, session_override) {
+            // Named pipes have no filesystem entry to stat;
+            // connect itself is the existence probe (#719).
+            #[cfg(unix)]
             if !path.exists() {
                 diagnostic.push(format!("{} — not found", path.display()));
                 continue;
             }
             any_existed = true;
+            // Windows probe is existing-only (refs #719):
+            // `hc connect` autostarts, so never spawn it
+            // until `hc server status` (existing-only on
+            // Windows) proves a core is already running.
+            // Auto-launch decides separately and starts the
+            // server explicitly first.
+            #[cfg(windows)]
+            {
+                let Some(binary) = connect::connect_binary() else {
+                    diagnostic.push(
+                        "no hc binary found for `hc connect` — install hc, or set hc_path / $HC_BIN"
+                            .into(),
+                    );
+                    continue;
+                };
+                connect::set_connect_binary(&binary);
+                let probe = run_hc_command_outcome(
+                    &binary,
+                    &["server".into(), "status".into()],
+                    Some(&path),
+                    session_override,
+                    Some(HC_COMMAND_WAIT),
+                );
+                if !probe.ok {
+                    diagnostic.push(format!(
+                        "{} — no running core (hc server status: {})",
+                        path.display(),
+                        probe.detail
+                    ));
+                    continue;
+                }
+            }
             match rpc_over_socket(&path) {
                 Ok((terminals, machines)) => {
                     diagnostic.push(format!("{} — connected", path.display()));
@@ -1618,14 +1845,13 @@ pub fn snapshot_with(
         }
         missing_hc_snapshot(diagnostic, any_existed)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (socket_override, session_override);
         let mut snap = demo_snapshot(
-            "hc transport is a Unix socket; no Windows transport \
-             verified yet, demo only on this platform",
+            "no hc transport on this platform, demo only",
         );
-        snap.diagnostic = vec!["Windows: no verified hc transport yet".into()];
+        snap.diagnostic = vec!["no hc transport on this platform".into()];
         snap.hc_missing = true;
         snap
     }
@@ -2176,10 +2402,40 @@ fn find_hc_binary_trace_from(
 /// bare SHELL would resolve against the cwd/PATH (#103), so
 /// it is never executed.
 fn launch_shell(get: &dyn Fn(&str) -> Option<String>) -> String {
+    if cfg!(windows) {
+        // First shell on Windows (refs #719): absolute
+        // PowerShell when present in the usual place, else
+        // %ComSpec% (cmd.exe), never a cwd-relative name.
+        let root = get("SystemRoot")
+            .map(|v| v.trim().to_string())
+            .filter(|v| Path::new(v).is_absolute())
+            .unwrap_or_else(|| r"C:\Windows".into());
+        let ps = format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe");
+        if Path::new(&ps).is_file() {
+            return ps;
+        }
+        return get("ComSpec")
+            .map(|v| v.trim().to_string())
+            .filter(|v| Path::new(v).is_absolute())
+            .unwrap_or_else(|| format!(r"{root}\System32\cmd.exe"));
+    }
     get("SHELL")
         .map(|v| v.trim().to_string())
         .filter(|v| Path::new(v).is_absolute())
         .unwrap_or_else(|| "sh".into())
+}
+
+/// Honest no-transport reason (refs #719): when discovery
+/// found a binary, never say "install hc" — name the found
+/// binary and the real blocker.
+fn transport_unavailable_reason(binary: Option<&Path>) -> String {
+    match binary {
+        Some(b) => format!(
+            "hc binary found ({}) but no hc transport on this platform — auto-launch unavailable here",
+            b.display()
+        ),
+        None => "hc not found — install hc, or set hc_path / $HC_BIN".into(),
+    }
 }
 
 /// Command construction, pure for tests:
@@ -2383,12 +2639,6 @@ pub fn label_terminals(
             return Err(format!("label {k} rejected"));
         }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (hc_path, core, socket_override, session_override, addresses);
-        Err("no verified hc transport on this platform".into())
-    }
-    #[cfg(unix)]
     {
         let binary = find_hc_binary(hc_path, core)
             .ok_or_else(|| "no hc binary found".to_string())?;
@@ -2498,22 +2748,6 @@ pub fn spawn_terminal_cmd(
     if argv.len() > 64 || argv.iter().any(|a| a.len() > 4096) {
         return Err("argv must have at most 64 entries up to 4096 chars".into());
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (
-            hc_path,
-            core,
-            socket_override,
-            session_override,
-            name,
-            machine,
-            cwd,
-            argv,
-            labels,
-        );
-        Err("no verified hc transport on this platform".into())
-    }
-    #[cfg(unix)]
     {
         let binary =
             find_hc_binary(hc_path, core).ok_or_else(|| "no hc binary found".to_string())?;
@@ -2531,12 +2765,6 @@ pub fn kill_terminal(
     session_override: Option<&str>,
     terminal: &str,
 ) -> Result<(), String> {
-    #[cfg(not(unix))]
-    {
-        let _ = (hc_path, core, socket_override, session_override, terminal);
-        Err("no verified hc transport on this platform".into())
-    }
-    #[cfg(unix)]
     {
         let binary =
             find_hc_binary(hc_path, core).ok_or_else(|| "no hc binary found".to_string())?;
@@ -3026,6 +3254,10 @@ fn snapshot_with_auto_launch_wait(
     wait: Duration,
     cap: Duration,
 ) -> (Snapshot, Option<FirstShell>) {
+    #[cfg(windows)]
+    if let Some(binary) = find_hc_binary(auto.hc_path.as_deref(), auto.core.as_deref()) {
+        connect::set_connect_binary(&binary);
+    }
     let snap = snapshot_with(force_demo, socket_override, session_override);
     let decision = auto_launch_decision(force_demo, auto.enabled, &snap, *attempted);
     if decision == AutoLaunchDecision::None {
@@ -3039,19 +3271,20 @@ fn snapshot_with_auto_launch_wait(
         return (snap, None);
     }
     *attempted = true;
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (socket_override, session_override, wait, cap, decision);
+        let binary = find_hc_binary(auto.hc_path.as_deref(), auto.core.as_deref());
         (
             auto_launch_demo(
                 snap.diagnostic,
-                "auto-launch: no verified hc transport on this platform".into(),
-                "hc not found — install hc (auto-launch unavailable on this platform)".into(),
+                "auto-launch: no hc transport on this platform".into(),
+                transport_unavailable_reason(binary.as_deref()),
             ),
             None,
         )
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let binary = find_hc_binary(auto.hc_path.as_deref(), auto.core.as_deref());
         if decision == AutoLaunchDecision::FirstShell {
@@ -3203,7 +3436,7 @@ fn socket_stat_line(path: &Path) -> String {
 /// Probe one existing socket path; returns the trace line and,
 /// when it answers, its terminals/machines. Stage-tagged
 /// errors come from connect_hc/rpc_exchange.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn probe_socket_line(
     path: &Path,
 ) -> (String, Option<(Vec<Entry>, Vec<Entry>)>) {
@@ -3347,7 +3580,7 @@ fn scan_other_sessions_from(
     for path in found.into_iter().take(MAX_SCANNED) {
         lines.push(format!("  {}", socket_stat_line(&path)));
         if probe {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             {
                 let (line, answered) = probe_socket_line(&path);
                 lines.push(format!("    {line}"));
@@ -3355,8 +3588,8 @@ fn scan_other_sessions_from(
                     live.push(path);
                 }
             }
-            #[cfg(not(unix))]
-            lines.push("    probe: skipped (no verified transport)".into());
+            #[cfg(not(any(unix, windows)))]
+            lines.push("    probe: skipped (no hc transport)".into());
         }
     }
     if total > MAX_SCANNED {
@@ -3466,12 +3699,13 @@ fn debug_hc_from(
             lines.push("     probe: skipped (--demo)".into());
             continue;
         }
+        #[cfg(unix)]
         if !path.exists() {
             diagnostic.push(format!("{} — not found", path.display()));
             continue;
         }
         any_existed = true;
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             let (line, answered) = probe_socket_line(path);
             lines.push(format!("     {line}"));
@@ -3506,11 +3740,8 @@ fn debug_hc_from(
                 }
             }
         }
-        #[cfg(not(unix))]
-        lines.push(
-            "     probe: skipped (no verified hc transport on this platform)"
-                .into(),
-        );
+        #[cfg(not(any(unix, windows)))]
+        lines.push("     probe: skipped (no hc transport)".into());
     }
 
     // --- other sessions on disk (report-only) ---
@@ -3575,9 +3806,6 @@ fn debug_hc_from(
     } else if search.found.is_none() {
         lines.push("  cannot run — no hc binary found (see search above)".into());
     } else {
-        #[cfg(not(unix))]
-        lines.push("  skipped — no verified hc transport on this platform".into());
-        #[cfg(unix)]
         {
             let binary = search.found.clone().unwrap();
             let shell = launch_shell(get);
@@ -3823,6 +4051,32 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn windows_pipe_candidate_matches_hc_naming() {
+        // refs #719: herdr-core platform::endpoints shape.
+        assert_eq!(
+            windows_pipe_candidate("default", Some("Shawn Wang!")),
+            PathBuf::from(r"\\.\pipe\herdr-core-ShawnWang-default.sock")
+        );
+        assert_eq!(
+            windows_pipe_candidate("ci719", None),
+            PathBuf::from(r"\\.\pipe\herdr-core--ci719.sock")
+        );
+    }
+
+    #[test]
+    fn found_binary_notice_never_says_install_hc() {
+        // refs #719: discovery succeeded, transport did not.
+        let found = transport_unavailable_reason(Some(Path::new(
+            r"C:\Users\u\herdr-core\herdr-core.exe",
+        )));
+        assert!(found.contains("hc binary found"), "{found}");
+        assert!(found.contains("herdr-core.exe"), "{found}");
+        assert!(!found.contains("install hc"), "{found}");
+        let missing = transport_unavailable_reason(None);
+        assert!(missing.contains("install hc"), "{missing}");
+    }
 
     #[test]
     fn demo_is_labelled_demo() {
@@ -4514,18 +4768,32 @@ use std::io::{BufReader, Write};
         assert_eq!(launch_shell(&env(&[("SHELL", "/bin/fish")])), "/bin/fish");
         #[cfg(windows)]
         {
-            let ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
-            assert_eq!(launch_shell(&env(&[("SHELL", ps)])), ps);
-            assert_eq!(launch_shell(&env(&[("SHELL", "/bin/fish")])), "sh");
-            // Drive-relative is not absolute either (#103).
-            assert_eq!(launch_shell(&env(&[("SHELL", r"C:evil.exe")])), "sh");
+            // Windows first shell (refs #719): $SHELL is not
+            // consulted; absolute PowerShell under %SystemRoot%
+            // when present, else absolute %ComSpec%.
+            let ps = launch_shell(&env(&[]));
+            assert!(Path::new(&ps).is_absolute(), "{ps}");
+            assert!(
+                ps.ends_with("powershell.exe") || ps.ends_with("cmd.exe"),
+                "{ps}"
+            );
+            let comspec = r"C:\Windows\System32\cmd.exe";
+            let got = launch_shell(&env(&[
+                ("SystemRoot", r"Z:\no-such-root"),
+                ("ComSpec", comspec),
+                ("SHELL", "./evil"),
+            ]));
+            assert_eq!(got, comspec);
         }
-        assert_eq!(launch_shell(&env(&[])), "sh");
-        assert_eq!(launch_shell(&env(&[("SHELL", "  ")])), "sh");
-        // Relative/bare SHELL never executes (#103): use sh.
-        assert_eq!(launch_shell(&env(&[("SHELL", "./evil")])), "sh");
-        assert_eq!(launch_shell(&env(&[("SHELL", "-evil")])), "sh");
-        assert_eq!(launch_shell(&env(&[("SHELL", "zsh")])), "sh");
+        #[cfg(unix)]
+        {
+            assert_eq!(launch_shell(&env(&[])), "sh");
+            assert_eq!(launch_shell(&env(&[("SHELL", "  ")])), "sh");
+            // Relative/bare SHELL never executes (#103): use sh.
+            assert_eq!(launch_shell(&env(&[("SHELL", "./evil")])), "sh");
+            assert_eq!(launch_shell(&env(&[("SHELL", "-evil")])), "sh");
+            assert_eq!(launch_shell(&env(&[("SHELL", "zsh")])), "sh");
+        }
     }
 
     #[cfg(unix)]

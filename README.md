@@ -171,8 +171,9 @@ pane, prefix never trapped), herdr-app handler shape
 start from `mods/example-input/`. Builds for Linux (glibc + musl), macOS (Apple Silicon +
 Intel), Windows x86_64, and Android arm64 (Termux; prebuilt archive
 is the no-QuickJS JSON-mod build, native build for full JS).
-Windows live-`hc` transport is not verified yet, so Windows runs in
-clearly-labelled demo mode for live data.
+Windows live `hc` spawns `hc connect` (hc dials its named pipe)
+`\\.\pipe\herdr-core-<user>-<session>.sock` with auto-launch
+(refs #719); real-Windows-device run is still UNVERIFIED.
 
 Verified against a real `hc` (upstream 0.1.23): `--check` connected,
 `terminal.read` output in the pane, `terminal.send` executed from the
@@ -472,10 +473,14 @@ A tilde (`0.2.15~prNNN`) is Debian-style ordering, not semver, and a dot
 form would sort after `0.2.14`, so neither is used.
 
 Platform notes, honestly: macOS talks to `hc` over the same Unix
-socket as Linux. Windows bundles fork herdr-core.exe + ConPTY (refs #677); live-hc RPC stub/device UNVERIFIED. There is no verified `hc` transport
-yet (named pipe / TCP unverified), so the Windows build runs in
-clearly-labelled demo mode until that lands — mods, config, and
-the converter all work. Config home on Windows is
+socket as Linux. Windows bundles fork herdr-core.exe + ConPTY
+(refs #677) and talks to it via `hc connect` stdio (hc dials its named pipe)
+`\\.\pipe\herdr-core-<user>-<session>.sock` — RPC, events,
+attach, and auto-launch (`herdr-core.exe server start` + first
+shell) included (refs #719), CI-smoked against the bundled
+core. Real-Windows-device run is still UNVERIFIED; until that
+evidence lands, treat Windows live mode as unproven on real
+hardware — mods, config, and the converter all work. Config home on Windows is
 `%USERPROFILE%\.config\herdr-app` / `herdr-rtui`, matching
 herdr-app's `~/.config` layout on every OS. Termux (Android
 arm64) is Unix, so config homes, mods, mouse/touch clicks, and
@@ -1628,8 +1633,10 @@ Unverified / not claimed:
   layouts (those still poll `terminal.read` + draft row); agent-TUI
   behavior under attach beyond shell/vim/less basics. The adapter
   decodes defensively and falls back to polling + draft.
-- Windows live-`hc` transport (named pipe / TCP unverified) — demo
-  mode there. Invite expiry, non-admin peer rights.
+- Windows live `hc` on a real device (`hc connect` transport +
+  auto-launch implemented and CI-smoked, refs #719; human
+  machine evidence pending). Invite expiry, non-admin peer
+  rights.
 - Anything in the Google AI Mode proposal beyond the above
   (crate layout, compatibility claims) — treated as design input,
   not fact.
@@ -1641,8 +1648,8 @@ never launch) — see the install section above.
 
 ## Next steps
 
-1. **Windows live hc** — verify a named-pipe/TCP transport so the
-   Windows build leaves demo-only mode.
+1. **Windows live hc device evidence** — verify the `hc connect`
+   transport + auto-launch on a real Windows machine (refs #719).
 
 ## Credits / inspiration
 

@@ -1029,14 +1029,14 @@ pub(crate) fn execute_host_request(job: &HostRequestJob) -> Result<String, Strin
         .socket
         .as_ref()
         .ok_or("herdr.hc: no hc socket (demo)")?;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let result = hc::rpc_call(socket, &method, params, timeout_ms)?;
         cap_hc_result(&result)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (method, params, timeout_ms, socket);
-        Err("herdr.hc: hc Unix-socket transport not available on this platform".into())
+        Err("herdr.hc: no hc transport on this platform".into())
     }
 }

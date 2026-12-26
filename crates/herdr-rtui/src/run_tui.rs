@@ -664,7 +664,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                         let stop = std::sync::Arc::new(
                             std::sync::atomic::AtomicBool::new(false),
                         );
-                        #[cfg(unix)]
+                        #[cfg(any(unix, windows))]
                         hc::spawn_events(socket.clone(), events_tx.clone(), stop.clone());
                         feed = Some((socket, stop));
                     }

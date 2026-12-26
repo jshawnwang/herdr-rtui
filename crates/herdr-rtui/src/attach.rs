@@ -135,7 +135,7 @@ impl Drop for AttachHandle {
 /// Spawn the attach thread for `address` at pane size
 /// cols x rows. Failure is reported as `AttachEvent::Closed`
 /// with the reason; the caller falls back to polling + draft.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn spawn(
     socket: PathBuf,
     address: String,
@@ -158,7 +158,7 @@ pub fn spawn(
     handle
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn spawn(
     socket: PathBuf,
     address: String,
@@ -169,7 +169,7 @@ pub fn spawn(
     let (tx, _rx) = std::sync::mpsc::channel::<Cmd>();
     let _ = events.send(AttachEvent::Closed(
         address.clone(),
-        "attach needs a unix socket".into(),
+        "attach: no hc transport on this platform".into(),
     ));
     AttachHandle {
         address,
@@ -180,9 +180,9 @@ pub fn spawn(
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn send_resize(
-    stream: &mut std::os::unix::net::UnixStream,
+    stream: &mut crate::hc::HcStream,
     channel: u32,
     cols: u16,
     rows: u16,
@@ -194,7 +194,7 @@ fn send_resize(
     stream.write_all(&encode_frame(channel, KIND_RESIZE, &payload))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn run_attach(
     socket: &PathBuf,
     address: &str,
@@ -204,9 +204,8 @@ fn run_attach(
     events: &Sender<AttachEvent>,
 ) -> String {
     use std::io::{Read, Write};
-    use std::os::unix::net::UnixStream;
 
-    let mut stream = match UnixStream::connect(socket) {
+    let mut stream = match crate::hc::connect_hc(socket, std::time::Duration::from_millis(50)) {
         Ok(s) => s,
         Err(e) => return format!("attach connect failed: {e}"),
     };
