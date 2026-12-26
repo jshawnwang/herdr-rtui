@@ -2,12 +2,12 @@
 
 One declarative renderer for every WebView surface, plus the
 opt-in `panel.html` escape hatch. Vocabulary: slice 2
-(15 UiNode kinds → 7 wire rows); verdict: slice 3 trace.
+(15 UiNode kinds → 9 wire rows); verdict: slice 3 trace.
 
 ## Shared renderer
 
-`vscode/renderer.js` renders all 7 wire rows (group, text,
-button, input, image, flowchart, unsupported) from a headless
+`vscode/renderer.js` renders all 9 wire rows (group, text,
+button, input, image, canvas, flowchart, pty, unsupported) from a headless
 panel snapshot. The VS Code webview and the standalone
 browser client (`vscode/web/index.html`) use the same code;
 a future Android WebView reuses it unchanged. All mod text
@@ -16,8 +16,11 @@ with `img-src data:`. Button/input dispatch posts
 `panel-action` / `panel-input`, validated against the
 dispatchable ids in the tree, and the host forwards through
 the existing headless verbs. Flowchart rows render honest
-text until a frontend paints nodes/edges; canvas/pty rows
-render the honest `unsupported` row (Partial cap).
+text until a frontend paints nodes/edges. Canvas rows render
+their shapes as SVG (over the shape/point caps, an honest note
+instead of a partial drawing); pty rows render a read-only
+terminal snapshot (escaped plain text, no input — typing stays
+with the real terminal).
 
 A browser cannot open the headless Unix socket directly: the
 standalone client renders a snapshot a host hands it and
@@ -45,6 +48,10 @@ author maintains `panel.html`; hr maintains the host
   **Partial (webview-only, no declarative fallback)**, never
   universal Full.
 
+The host/SDK above are implemented; auto-serving `panel.html`
+from a mod package (loader wiring) is not yet wired, so a
+shipped `panel.html` is not picked up automatically today.
+
 ## Multi-client rule
 
 Single-writer + read-only others (owner may change): the
@@ -54,5 +61,4 @@ named read-only refusal naming the writer. Replies carry
 `writer` / `writer_owner`. The lease releases on disconnect.
 All frontends still receive `panel.changed` broadcasts.
 
-UNVERIFIED: real browser / VS Code GUI rendering, Android
-WebView, multi-client live session.
+UNVERIFIED: upstream mod.json parser strictness, real browser / VS Code GUI rendering, Android WebView, panel.html auto-serving/loader wiring, live multi-client session, run/exec partial policy, live hc, gesture/action/input paths, upstream shipped corpus, canvas live frame under load, live pty input/stream (read-only snapshot only).
