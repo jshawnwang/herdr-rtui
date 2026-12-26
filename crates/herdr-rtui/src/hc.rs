@@ -480,7 +480,7 @@ fn socket_candidates_traced_from(
         let _ = uid;
         push(
             windows_pipe_candidate(&session, get("USERNAME").as_deref()),
-            "upstream: named pipe \\.\\pipe\\herdr-core-<user>-<session>.sock",
+            "upstream: hc connect endpoint (named pipe \\.\\pipe\\herdr-core-<user>-<session>.sock)",
         );
     }
     #[cfg(not(any(unix, windows)))]
@@ -832,172 +832,175 @@ fn peer_uid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
     }
 }
 
-/// One hc connection: Unix socket, or Windows named pipe
-/// (refs #719). Both are byte streams carrying the same
-/// JSON-RPC lines / attach frames.
-#[cfg(unix)]
-pub type HcStream = std::os::unix::net::UnixStream;
+/// Windows transport (refs #719, superseding the pipe
+/// client): spawn `hc connect` and speak the same plain /
+/// framed protocol over its stdio — hc dials its own named
+/// pipe and autostarts, like herdr-app. One child per
+/// connection (v1 cost, stated): RPC calls are short-lived,
+/// events/attach hold one child each. Callers gate spawning
+/// on an existing-only probe (`hc server status`) or an
+/// auto-launch decision, so demo/check/snapshot never launch
+/// a core through this path.
 #[cfg(windows)]
-pub type HcStream = pipe::PipeStream;
-
-/// Windows named-pipe client, mirroring hc's own client
-/// (herdr-core platform/windows.rs): overlapped I/O so a
-/// waiting read never blocks a write, SECURITY_IDENTIFICATION
-/// so a fake core cannot borrow this process's rights.
-/// Read timeout is enforced by cancelling the overlapped
-/// read, matching the Unix socket timeout shape callers
-/// already handle (WouldBlock).
-#[cfg(windows)]
-pub mod pipe {
+pub mod connect {
     use std::io::{self, Read, Write};
-    use std::mem::zeroed;
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-    use std::path::Path;
-    use std::ptr::{null, null_mut};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
-    use windows_sys::Win32::Foundation::*;
-    use windows_sys::Win32::Storage::FileSystem::*;
-    use windows_sys::Win32::System::IO::*;
-    use windows_sys::Win32::System::Pipes::*;
-    use windows_sys::Win32::System::Threading::*;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, ChildStdin, Command, Stdio};
+    use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Duration;
 
-    struct Inner {
-        handle: OwnedHandle,
-        read_timeout_ms: AtomicU64,
+    /// Binary discovery found for this process (hc_path /
+    /// core setting aware), set by snapshot/auto-launch/debug
+    /// before any connect spawn.
+    static CONNECT_BINARY: OnceLock<PathBuf> = OnceLock::new();
+
+    pub fn set_connect_binary(binary: &Path) {
+        let _ = CONNECT_BINARY.set(binary.to_path_buf());
     }
 
-    #[derive(Clone)]
-    pub struct PipeStream(Arc<Inner>);
+    pub fn connect_binary() -> Option<PathBuf> {
+        CONNECT_BINARY
+            .get()
+            .cloned()
+            .or_else(|| super::find_hc_binary(None, None))
+    }
 
-    fn event() -> io::Result<OwnedHandle> {
-        let h = unsafe { CreateEventW(null(), 1, 0, null()) };
-        if h.is_null() {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(unsafe { OwnedHandle::from_raw_handle(h as RawHandle) })
+    struct Inner {
+        child: Mutex<Option<Child>>,
+        stdin: Mutex<ChildStdin>,
+        rx: Mutex<Receiver<io::Result<Vec<u8>>>>,
+        buf: Mutex<(Vec<u8>, usize)>,
+        timeout: Mutex<Option<Duration>>,
+    }
+
+    impl Drop for Inner {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.child.lock().unwrap().take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
     }
 
-    impl PipeStream {
-        pub fn connect(path: &Path) -> io::Result<Self> {
-            let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-            for _ in 0..50 {
-                let h = unsafe {
-                    let flags = FILE_FLAG_OVERLAPPED
-                        | SECURITY_SQOS_PRESENT
-                        | SECURITY_IDENTIFICATION;
-                    CreateFileW(
-                        name.as_ptr(),
-                        GENERIC_READ | GENERIC_WRITE,
-                        0,
-                        null(),
-                        OPEN_EXISTING,
-                        flags,
-                        null_mut(),
-                    )
-                };
-                if h != INVALID_HANDLE_VALUE {
-                    return Ok(PipeStream(Arc::new(Inner {
-                        handle: unsafe { OwnedHandle::from_raw_handle(h as RawHandle) },
-                        read_timeout_ms: AtomicU64::new(0),
-                    })));
+    #[derive(Clone)]
+    pub struct ConnectStream {
+        inner: Arc<Inner>,
+    }
+
+    impl ConnectStream {
+        pub fn spawn(binary: &Path, endpoint: &Path) -> io::Result<Self> {
+            let mut cmd = Command::new(binary);
+            cmd.arg("connect")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+            // Endpoint identity is the pipe candidate path;
+            // hc honours HC_SOCKET, HC_SESSION passes through.
+            cmd.env("HC_SOCKET", endpoint);
+            let mut child = cmd.spawn()?;
+            let stdin = child.stdin.take().expect("piped stdin");
+            let mut stdout = child.stdout.take().expect("piped stdout");
+            let (tx, rx) = channel();
+            std::thread::spawn(move || loop {
+                let mut chunk = [0u8; 16 * 1024];
+                match stdout.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if tx.send(Ok(chunk[..n].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(e));
+                        break;
+                    }
                 }
-                if unsafe { GetLastError() } != ERROR_PIPE_BUSY {
-                    return Err(io::Error::last_os_error());
-                }
-                unsafe { WaitNamedPipeW(name.as_ptr(), 100) };
-            }
-            Err(io::Error::from(io::ErrorKind::TimedOut))
+            });
+            Ok(ConnectStream {
+                inner: Arc::new(Inner {
+                    child: Mutex::new(Some(child)),
+                    stdin: Mutex::new(stdin),
+                    rx: Mutex::new(rx),
+                    buf: Mutex::new((Vec::new(), 0)),
+                    timeout: Mutex::new(None),
+                }),
+            })
         }
 
         pub fn try_clone(&self) -> io::Result<Self> {
             Ok(self.clone())
         }
 
-        pub fn set_read_timeout(&self, timeout: Option<std::time::Duration>) -> io::Result<()> {
-            self.0.read_timeout_ms.store(
-                timeout.map(|t| t.as_millis() as u64).unwrap_or(0),
-                Ordering::Relaxed,
-            );
+        pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+            *self.inner.timeout.lock().unwrap() = timeout;
             Ok(())
         }
 
-        pub fn set_write_timeout(&self, _timeout: Option<std::time::Duration>) -> io::Result<()> {
+        pub fn set_write_timeout(&self, _timeout: Option<Duration>) -> io::Result<()> {
             Ok(())
         }
+    }
 
-        fn io(&self, reading: bool, buf: *mut u8, len: usize) -> io::Result<usize> {
-            unsafe {
-                let handle = self.0.handle.as_raw_handle() as HANDLE;
-                let ev = event()?;
-                let mut ov: OVERLAPPED = zeroed();
-                ov.hEvent = ev.as_raw_handle() as HANDLE;
-                let ok = if reading {
-                    ReadFile(handle, buf, len.min(u32::MAX as usize) as u32, null_mut(), &mut ov)
-                } else {
-                    WriteFile(handle, buf, len.min(u32::MAX as usize) as u32, null_mut(), &mut ov)
-                };
-                if ok == 0 {
-                    let err = GetLastError();
-                    if err != ERROR_IO_PENDING {
-                        return match err {
-                            ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED => Ok(0),
-                            _ => Err(io::Error::from_raw_os_error(err as i32)),
-                        };
+    impl Read for ConnectStream {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            {
+                let mut buf = self.inner.buf.lock().unwrap();
+                let (data, pos) = &mut *buf;
+                if *pos < data.len() {
+                    let n = (data.len() - *pos).min(out.len());
+                    out[..n].copy_from_slice(&data[*pos..*pos + n]);
+                    *pos += n;
+                    if *pos == data.len() {
+                        data.clear();
+                        *pos = 0;
                     }
-                    let timeout = if reading {
-                        match self.0.read_timeout_ms.load(Ordering::Relaxed) {
-                            0 => INFINITE,
-                            ms => ms.min(u32::MAX as u64) as u32,
-                        }
-                    } else {
-                        INFINITE
-                    };
-                    if WaitForSingleObject(ov.hEvent, timeout) == WAIT_TIMEOUT {
-                        CancelIoEx(handle, &ov);
-                        GetOverlappedResult(handle, &ov, &mut 0, 1);
-                        return Err(io::Error::from(io::ErrorKind::WouldBlock));
-                    }
+                    return Ok(n);
                 }
-                let mut n = 0u32;
-                if GetOverlappedResult(handle, &ov, &mut n, 1) == 0 {
-                    return match GetLastError() {
-                        ERROR_BROKEN_PIPE | ERROR_NO_DATA | ERROR_PIPE_NOT_CONNECTED
-                        | ERROR_OPERATION_ABORTED => Ok(0),
-                        err => Err(io::Error::from_raw_os_error(err as i32)),
-                    };
-                }
-                Ok(n as usize)
             }
-        }
-    }
-
-    impl Read for PipeStream {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.io(true, buf.as_mut_ptr(), buf.len())
-        }
-    }
-
-    impl Write for PipeStream {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            let n = self.io(false, buf.as_ptr() as *mut u8, buf.len())?;
-            if n == 0 && !buf.is_empty() {
-                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+            let timeout = *self.inner.timeout.lock().unwrap();
+            let rx = self.inner.rx.lock().unwrap();
+            let msg = match timeout {
+                Some(t) => match rx.recv_timeout(t) {
+                    Ok(m) => m,
+                    Err(RecvTimeoutError::Timeout) => {
+                        return Err(io::Error::from(io::ErrorKind::WouldBlock))
+                    }
+                    Err(RecvTimeoutError::Disconnected) => return Ok(0),
+                },
+                None => match rx.recv() {
+                    Ok(m) => m,
+                    Err(_) => return Ok(0),
+                },
+            }?;
+            let n = msg.len().min(out.len());
+            out[..n].copy_from_slice(&msg[..n]);
+            if n < msg.len() {
+                let mut buf = self.inner.buf.lock().unwrap();
+                *buf = (msg, n);
             }
             Ok(n)
         }
+    }
+
+    impl Write for ConnectStream {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.inner.stdin.lock().unwrap().write(data)
+        }
         fn flush(&mut self) -> io::Result<()> {
-            Ok(())
+            self.inner.stdin.lock().unwrap().flush()
         }
     }
 }
 
+#[cfg(unix)]
+pub type HcStream = std::os::unix::net::UnixStream;
+#[cfg(windows)]
+pub type HcStream = connect::ConnectStream;
+
 /// Connect to hc: Unix socket (path ownership/mode + peer
-/// uid validated, #81) or Windows named pipe (pipe name
-/// required; the pipe DACL is hc's own user+SYSTEM, and
-/// SECURITY_IDENTIFICATION stops impersonation). Read
+/// uid validated, #81) or Windows `hc connect` child stdio
+/// (hc dials its own pipe; refs #719). Read
 /// timeout capped at 500 ms so callers can enforce an
 /// overall deadline against a trickling peer (#81).
 #[cfg(any(unix, windows))]
@@ -1019,14 +1022,12 @@ pub fn connect_hc(path: &Path, timeout: Duration) -> Result<HcStream, String> {
     };
     #[cfg(windows)]
     let stream = {
-        let text = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
-        if !(text.starts_with(r"\\.\pipe\") || text.starts_with(r"\\?\pipe\")) {
-            return Err(format!(
-                "validate: {} is not a named pipe (expected \\\\.\\pipe\\herdr-core-<user>-<session>.sock; set HC_SOCKET to the pipe hc listens on)",
-                path.display()
-            ));
-        }
-        pipe::PipeStream::connect(path).map_err(|e| format!("connect: {e}"))?
+        let binary = connect::connect_binary().ok_or_else(|| {
+            "connect: no hc binary found for `hc connect` — install hc, or set hc_path / $HC_BIN"
+                .to_string()
+        })?;
+        connect::ConnectStream::spawn(&binary, path)
+            .map_err(|e| format!("connect: spawn {} connect: {e}", binary.display()))?
     };
     stream
         .set_read_timeout(Some(timeout.min(Duration::from_millis(500))))
@@ -1790,6 +1791,38 @@ pub fn snapshot_with(
                 continue;
             }
             any_existed = true;
+            // Windows probe is existing-only (refs #719):
+            // `hc connect` autostarts, so never spawn it
+            // until `hc server status` (existing-only on
+            // Windows) proves a core is already running.
+            // Auto-launch decides separately and starts the
+            // server explicitly first.
+            #[cfg(windows)]
+            {
+                let Some(binary) = connect::connect_binary() else {
+                    diagnostic.push(
+                        "no hc binary found for `hc connect` — install hc, or set hc_path / $HC_BIN"
+                            .into(),
+                    );
+                    continue;
+                };
+                connect::set_connect_binary(&binary);
+                let probe = run_hc_command_outcome(
+                    &binary,
+                    &["server".into(), "status".into()],
+                    Some(&path),
+                    session_override,
+                    Some(HC_COMMAND_WAIT),
+                );
+                if !probe.ok {
+                    diagnostic.push(format!(
+                        "{} — no running core (hc server status: {})",
+                        path.display(),
+                        probe.detail
+                    ));
+                    continue;
+                }
+            }
             match rpc_over_socket(&path) {
                 Ok((terminals, machines)) => {
                     diagnostic.push(format!("{} — connected", path.display()));
@@ -2373,14 +2406,18 @@ fn launch_shell(get: &dyn Fn(&str) -> Option<String>) -> String {
         // First shell on Windows (refs #719): absolute
         // PowerShell when present in the usual place, else
         // %ComSpec% (cmd.exe), never a cwd-relative name.
-        let ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
-        if Path::new(ps).is_file() {
-            return ps.into();
+        let root = get("SystemRoot")
+            .map(|v| v.trim().to_string())
+            .filter(|v| Path::new(v).is_absolute())
+            .unwrap_or_else(|| r"C:\Windows".into());
+        let ps = format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe");
+        if Path::new(&ps).is_file() {
+            return ps;
         }
         return get("ComSpec")
             .map(|v| v.trim().to_string())
             .filter(|v| Path::new(v).is_absolute())
-            .unwrap_or_else(|| r"C:\Windows\System32\cmd.exe".into());
+            .unwrap_or_else(|| format!(r"{root}\System32\cmd.exe"));
     }
     get("SHELL")
         .map(|v| v.trim().to_string())
@@ -3217,6 +3254,10 @@ fn snapshot_with_auto_launch_wait(
     wait: Duration,
     cap: Duration,
 ) -> (Snapshot, Option<FirstShell>) {
+    #[cfg(windows)]
+    if let Some(binary) = find_hc_binary(auto.hc_path.as_deref(), auto.core.as_deref()) {
+        connect::set_connect_binary(&binary);
+    }
     let snap = snapshot_with(force_demo, socket_override, session_override);
     let decision = auto_launch_decision(force_demo, auto.enabled, &snap, *attempted);
     if decision == AutoLaunchDecision::None {
