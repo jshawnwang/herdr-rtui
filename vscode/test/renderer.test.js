@@ -23,12 +23,23 @@ const ALL_ROWS = [
   { kind: 'image', alt: 'remote',
     src: 'https://example.invalid/x.png' },
   { kind: 'flowchart', text: 'flowchart: 2 nodes, 1 edges',
-    nodes: [{ label: 'a' }, { label: 'b' }], edges: [] },
-  { kind: 'unsupported', node: 'canvas', text: 'clock',
+    nodes: [{ id: 'a', label: 'a<x>' }, { id: 'b', label: 'b' }],
+    edges: [{ from: 'a', to: 'b', label: 'go>' }] },
+  { kind: 'canvas', title: 'clock<x>', view_w: 100, view_h: 50,
+    bg: '#000', dropped: 2, shapes: [
+      { type: 'line', x1: 0, y1: 0, x2: 100, y2: 50,
+        fg: 'red', width: 2 },
+      { type: 'circle', cx: 50, cy: 25, r: 10, fg: '#0f0' },
+      { type: 'points', points: [[1, 2], [3, 4]], fg: 'blue' },
+    ] },
+  { kind: 'pty', terminal: 'term<x>', title: 'shell',
+    lines: ['ls <x>', 'ok & done'], truncated_lines: 3,
+    note: 'read-only snapshot' },
+  { kind: 'unsupported', node: 'widget', text: 'clock',
     note: 'not on the panel wire yet' },
 ];
 
-test('renderer covers all 7 wire rows, escaped', () => {
+test('renderer covers all 9 wire rows, escaped', () => {
   const html = R.buildPanelHtml(
     { title: 'T<x>', badge: '3', rows: ALL_ROWS }, 'nonce1');
   assert.ok(!html.includes('<script>alert(1)</script>'));
@@ -38,9 +49,20 @@ test('renderer covers all 7 wire rows, escaped', () => {
   assert.ok(html.includes('data:image/svg+xml;base64,'));
   assert.ok(!html.includes('example.invalid'),
     'remote image src refused, alt only');
-  assert.ok(html.includes('flowchart: 2 nodes'));
-  assert.ok(html.includes('a · b'), 'flowchart text fallback');
+  assert.ok(html.includes('<svg class="flowchart"'),
+    'flowchart painted as SVG');
+  assert.ok(html.includes('a&lt;x&gt;'), 'node label escaped');
+  assert.ok(html.includes('go&gt;'), 'edge label escaped');
+  assert.ok(!html.includes('a<x>'));
   assert.ok(html.includes('not on the panel wire yet'));
+  assert.ok(html.includes('<svg class="canvas"'));
+  assert.ok(html.includes('aria-label="clock&lt;x&gt;"'));
+  assert.ok(html.includes('stroke="#ff0000"'), 'named color mapped');
+  assert.ok(html.includes('2 canvas shape(s) not on the panel wire'));
+  assert.ok(html.includes('<pre class="pty">ls &lt;x&gt;'));
+  assert.ok(html.includes('ok &amp; done'));
+  assert.ok(html.includes('earlier lines truncated'));
+  assert.ok(!html.includes('term<x>'), 'pty head escaped');
   assert.ok(html.includes("img-src data:"));
   assert.ok(html.includes("script-src 'nonce-nonce1'"));
   const script = html.match(/<script[^>]*>([\s\S]*)<\/script>/)[1];
@@ -118,4 +140,93 @@ test('standalone web client uses shared renderer + CSP', () => {
   assert.ok(page.includes('Content-Security-Policy'));
   assert.ok(page.includes('validatePanelMessage'));
   assert.ok(page.includes('sandbox="allow-scripts"'));
+});
+
+test('canvas caps render honest note, never partial drawing', () => {
+  const many = Array.from({ length: 513 }, () => (
+    { type: 'line', x1: 0, y1: 0, x2: 1, y2: 1 }));
+  const overShapes = R.panelCanvasHtml(
+    { title: 'big', view_w: 10, view_h: 10, shapes: many });
+  assert.ok(overShapes.includes('canvas over the panel cap'));
+  assert.ok(overShapes.includes('513 shapes'));
+  assert.ok(!overShapes.includes('<svg'), 'no partial drawing');
+  const pts = Array.from({ length: 8193 }, () => [0, 0]);
+  const overPoints = R.panelCanvasHtml(
+    { view_w: 10, view_h: 10,
+      shapes: [{ type: 'points', points: pts }] });
+  assert.ok(overPoints.includes('8193 points'));
+  assert.ok(!overPoints.includes('<svg'));
+});
+
+test('canvas re-validates colors and numbers', () => {
+  const html = R.panelCanvasHtml({
+    title: 'x" onload="evil', view_w: 99999, view_h: -5,
+    bg: 'red;}</style><script>alert(1)</script>',
+    shapes: [
+      { type: 'rect', x: -10, y: 'nope', w: 1e9, h: 5,
+        fg: 'url(javascript:evil)', width: 999 },
+      { type: 'path', fill: true, fg: 'green',
+        subpaths: [[[0, 0], [10, 10], [10, 0]]] },
+      { type: 'bogus', fg: 'red' },
+      null,
+    ],
+  });
+  assert.ok(!html.includes('<script>alert(1)'));
+  assert.ok(!html.includes('javascript:'));
+  assert.ok(!html.includes('onload="evil'));
+  assert.ok(html.includes('viewBox="0 0 1000 1"'),
+    'view clamped');
+  assert.ok(html.includes('stroke="currentColor"'),
+    'unknown color falls back');
+  assert.ok(html.includes('fill="#008000"'), 'path fill mapped');
+});
+
+test('pty snapshot escaping, empty, and no-input note', () => {
+  const html = R.panelRowHtml({
+    kind: 'pty', terminal: 't<1>',
+    lines: ['<script>alert(1)</script>', 'a & b'],
+  });
+  assert.ok(!html.includes('<script>alert(1)</script>'));
+  assert.ok(html.includes('&lt;script&gt;'));
+  assert.ok(html.includes('pty: t&lt;1&gt;'));
+  assert.ok(html.includes('open the terminal to type'),
+    'default no-input note');
+  const empty = R.panelRowHtml({ kind: 'pty', lines: [] });
+  assert.ok(empty.includes('(no output yet)'));
+  assert.ok(!empty.includes('truncated'));
+});
+
+test('flowchart layered layout, caps, and text fallback', () => {
+  const html = R.panelFlowchartHtml({
+    text: 'flow',
+    nodes: [
+      { id: 'a', label: 'A' }, { id: 'b', label: 'B' },
+      { id: 'c', label: 'C' }, { id: 'd', label: 'D' },
+    ],
+    edges: [
+      { from: 'a', to: 'b' }, { from: 'a', to: 'c' },
+      { from: 'b', to: 'd' }, { from: 'c', to: 'd' },
+      { from: 'a', to: 'missing' }, { from: 'a', to: 'a' },
+    ],
+  });
+  assert.ok(html.includes('<svg class="flowchart"'));
+  assert.equal((html.match(/<rect/g) || []).length, 4);
+  assert.equal((html.match(/<line/g) || []).length, 4,
+    'unknown/self edges dropped');
+  assert.ok(html.includes('viewBox="0 0 582 110"'),
+    '3 layers x 2 rows deterministic size');
+  const many = Array.from({ length: 65 }, (_, i) => (
+    { id: 'n' + i, label: 'n' + i }));
+  const over = R.panelFlowchartHtml(
+    { text: 'big flow', nodes: many, edges: [] });
+  assert.ok(!over.includes('<svg'), 'over cap: no partial painting');
+  assert.ok(over.includes('big flow'), 'honest text fallback');
+  const empty = R.panelFlowchartHtml(
+    { text: 'no nodes', nodes: [], edges: [] });
+  assert.ok(empty.includes('no nodes'));
+  const cycle = R.panelFlowchartHtml({
+    nodes: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'a' }],
+  });
+  assert.ok(cycle.includes('<svg'), 'cycle bounded, still paints');
 });
