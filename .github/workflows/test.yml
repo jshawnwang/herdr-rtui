@@ -124,7 +124,7 @@ jobs:
   # Catch Windows/macOS breakage before release: native build +
   # tests + demo smoke on each OS. QuickJS compiles C, so these
   # must run on their own runners (MSVC / clang), not cross.
-  # Note: Windows live hc is the named pipe (refs #719),
+  # Note: Windows live hc is `hc connect` stdio (refs #719),
   # smoked below against the bundled pinned core; macOS uses
   # the same socket path as Linux.
   cross-platform:
@@ -164,12 +164,12 @@ jobs:
           "./target/debug/convert-mod${ext}" --help
           "./target/debug/herdr-shell-headless${ext}"
 
-      # #719 (+ #677 bundle): live named-pipe smoke. Bundle
+      # #719 (+ #677 bundle): live hc-connect smoke. Bundle
       # pinned herdr-core.exe + conpty/ beside herdr-rtui.exe,
       # isolated session/profile, then --debug reproduces
       # auto-launch (server start + first shell) and --check
       # must report the pipe connected, exit 0.
-      - name: Bundled hc live pipe smoke (Windows)
+      - name: Bundled hc live connect smoke (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
@@ -192,7 +192,7 @@ jobs:
           try {
             $debug = & "$pkg/herdr-rtui.exe" --debug --no-config 2>&1 | Out-String
             Write-Host $debug
-            if ($debug -notmatch "named pipe") { throw "debug trace does not name the pipe candidate" }
+            if ($debug -notmatch "hc connect") { throw "debug trace does not name the hc connect endpoint" }
             if ($debug -notmatch "connected") { throw "auto-launch did not connect over the pipe" }
             $check = & "$pkg/herdr-rtui.exe" --check --no-config 2>&1 | Out-String
             Write-Host $check
