@@ -540,27 +540,23 @@ def vocabulary_section(lang):
          "panel-input（`input` id + `value`）；event：`panel.changed`、"
          "`snapshot.invalidated`、`notify`。未知 kind/id 一律 explicit "
          "error 或 unsupported row，絕不 silent no-op。`panel.html` "
-         "escape hatch（未實作）必須有本詞彙的 declarative fallback，"
+         "escape hatch 的 host/SDK 已實作（auto-serving/loader "
+         "wiring 尚未接上）；它必須有本詞彙的 declarative fallback，"
          "否則誠實標 Partial/webview-only；它本身不升級 verdict。"
          if zh else
          "Verbs: `mod` open / panel / panel-action (`button` id) / "
          "panel-input (`input` id + `value`); events: "
          "`panel.changed`, `snapshot.invalidated`, `notify`. Unknown "
          "kinds/ids are explicit errors or unsupported rows, never "
-         "silent no-ops. The `panel.html` escape hatch (not "
-         "implemented) requires a declarative fallback in this "
+         "silent no-ops. The `panel.html` escape hatch host/SDK "
+         "is implemented (auto-serving/loader wiring not yet "
+         "wired); it requires a declarative fallback in this "
          "vocabulary or an honest Partial/webview-only label; it "
          "never upgrades a verdict by itself."),
         "",
-        ("UNVERIFIED：VS Code desktop GUI 渲染、canvas gameboy live frame（load 下 JS tick budget）、live pty input/stream（僅 read-only snapshot）"
-         "、upstream herdr-app 渲染本詞彙、"
-         "panel.html（僅設計）。"
+        ('UNVERIFIED：upstream mod.json parser strictness、真實 browser / VS Code GUI 渲染、Android WebView、panel.html auto-serving/loader wiring、live multi-client session、run/exec partial policy、live hc、gesture/action/input 路徑、upstream shipped corpus、canvas live frame（load 下）、live pty input/stream（僅 read-only snapshot）。'
          if zh else
-         "UNVERIFIED: VS Code desktop GUI rendering, canvas gameboy "
-         "live frame under load, live pty input/stream (read-only "
-         "snapshot only), upstream "
-         "herdr-app rendering of this vocabulary, panel.html "
-         "(design only)."),
+         'UNVERIFIED: upstream mod.json parser strictness, real browser / VS Code GUI rendering, Android WebView, panel.html auto-serving/loader wiring, live multi-client session, run/exec partial policy, live hc, gesture/action/input paths, upstream shipped corpus, canvas live frame under load, live pty input/stream (read-only snapshot only).'),
         "",
     ]
     return "\n".join(lines)
@@ -1047,7 +1043,11 @@ def manifest_types_section(lang, cls):
             f"v{cap['vocabulary']}、{cap['nodeKinds']} node kinds、"
             f"{len(cap['wireRows'])} wire rows、exports {cap['exports']}、"
             f"rtuiOnly {cap['rtuiOnly']}。convert-mod 輸出附 sidecar + "
-            "computed verdict note。", ""])
+            "computed verdict note。", "",
+            "`run`/`exec` 為 approximated、不是 denied：`run` 對應 "
+            "37/82 upstream commands（其餘 honest toast），`exec` 為 "
+            "真實 argv 執行（demo/snapshot/check 拒絕）；partial "
+            "policy 仍列 UNVERIFIED。", ""])
     return "\n".join([
         "## Universal manifest / types / capabilities (slice 4)", "",
         f"Sidecar `{SIDECAR}` (schema `compat/manifest-schema.json`) "
@@ -1065,7 +1065,11 @@ def manifest_types_section(lang, cls):
         f"{cap['nodeKinds']} node kinds, {len(cap['wireRows'])} wire "
         f"rows, exports {cap['exports']}, rtuiOnly {cap['rtuiOnly']}. "
         "convert-mod output carries the sidecar + computed verdict "
-        "note.", ""])
+        "note.", "",
+        "`run`/`exec` are approximated, not denied: `run` maps "
+        "37/82 upstream commands (the rest honest-toast), `exec` "
+        "runs real argv (demo/snapshot/check reject); the partial "
+        "policy stays UNVERIFIED.", ""])
 
 def cmd_manifest(args):
     obj, source = read_universal_manifest(args.dir)
