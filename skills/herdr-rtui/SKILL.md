@@ -213,8 +213,11 @@ says otherwise — `docs/compat-test-report.md`, user guide):
   auto-launch with captured output. Otherwise connects to an existing
   herdr-core Unix socket or shows **labelled demo data**.
   Always report which mode you observed; never present demo as live.
-- Windows: no verified hc transport yet → demo mode for live data;
-  mods/config/converter work. macOS: same Unix socket as Linux.
+- Windows: named-pipe transport
+  `\\.\pipe\herdr-core-<user>-<session>.sock` + auto-launch
+  (refs #719, bundled herdr-core.exe #677), CI-smoked;
+  real-device UNVERIFIED — never claim live Windows from CI
+  alone. macOS: same Unix socket as Linux.
 - Termux (Android arm64): Unix, same socket/config layout;
   `scripts/install-termux.sh` builds natively (pkg rust+clang);
   prebuilt `aarch64-linux-android` archive is the
