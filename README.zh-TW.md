@@ -42,7 +42,7 @@ not supported；不會有東西被默默丟棄）。除了 UI／渲染層之外�
 - **使用者指南：** [docs/user-guide.md](docs/user-guide.md) —— 逐步說明
   安裝、設定、按鍵／滑鼠、mods、版面與疑難排解（目前為英文）。
 - **Releases：** <https://github.com/jshawnwang/herdr-rtui/releases> ——
-  Linux、macOS、Windows（封裝 fork herdr-core.exe + ConPTY，refs #677；named-pipe 即時傳輸 refs #719，裝置 UNVERIFIED） 與 Termux/Android 的預先編譯封存檔，
+  Linux、macOS、Windows（封裝 fork herdr-core.exe + ConPTY，refs #677；`hc connect` 即時傳輸 refs #719，裝置 UNVERIFIED） 與 Termux/Android 的預先編譯封存檔，
   附 `SHA256SUMS.txt`。
 
 [![herdr-rtui 預覽](assets/preview.gif)](https://asciinema.org/a/jU0Owq3fmGNrTTSh)
@@ -150,7 +150,7 @@ handler 形狀與 herdr-app 相同（`change`/`submit`/`focus`/`blur`，
 從 `mods/example-input/` 開始。提供 Linux（glibc + musl）、macOS
 （Apple Silicon + Intel）、Windows x86_64 與 Android arm64
 （Termux；預先編譯封存檔是無 QuickJS 的 JSON-mod 版本，
-完整 JS 需原生編譯）的建置。Windows 即時 `hc` 走 named pipe
+完整 JS 需原生編譯）的建置。Windows 即時 `hc` 走 `hc connect`（hc 自己撥 named pipe）
 `\\.\pipe\herdr-core-<user>-<session>.sock` 並支援 auto-launch
 （refs #719）；真實 Windows 裝置運行仍 UNVERIFIED。
 
@@ -441,7 +441,7 @@ tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
 
 平台說明，誠實版：macOS 透過與 Linux 相同的 Unix socket 與
 `hc` 通訊。Windows 封裝 fork herdr-core.exe + ConPTY（refs #677），
-並透過 named pipe `\\.\pipe\herdr-core-<user>-<session>.sock`
+並透過 `hc connect` stdio（hc 自己撥 named pipe） `\\.\pipe\herdr-core-<user>-<session>.sock`
 與它通訊——RPC、events、attach 與 auto-launch
 （`herdr-core.exe server start` + 第一個 shell）都包含
 （refs #719），並以封裝的 core 做 CI smoke。真實 Windows
@@ -1455,7 +1455,7 @@ pickers、resize、settings、scrollback、copy mode）列在 mod
   （那些仍輪詢 `terminal.read` + draft 列）；shell／vim／
   less 基本行為以外的 agent-TUI attach 行為。Adapter
   防禦性解碼並 fallback 到輪詢 + draft。
-- 真實裝置上的 Windows 即時 `hc`（named-pipe 傳輸 +
+- 真實裝置上的 Windows 即時 `hc`（`hc connect` 傳輸 +
   auto-launch 已實作並 CI smoke，refs #719；人類機器證據
   待補）。Invite 過期、non-admin peer 權利。
 - Google AI Mode 提案中超出上述的任何東西（crate
@@ -1468,7 +1468,7 @@ Socket adapter 本身只連到既有 socket，讀取 timeout 800 ms。
 ## 下一步
 
 1. **Windows 即時 hc 裝置證據** —— 在真實 Windows 機器上
-   驗證 named-pipe 傳輸 + auto-launch（refs #719）。
+   驗證 `hc connect` 傳輸 + auto-launch（refs #719）。
 
 ## 致謝／靈感
 

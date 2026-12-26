@@ -171,7 +171,7 @@ pane, prefix never trapped), herdr-app handler shape
 start from `mods/example-input/`. Builds for Linux (glibc + musl), macOS (Apple Silicon +
 Intel), Windows x86_64, and Android arm64 (Termux; prebuilt archive
 is the no-QuickJS JSON-mod build, native build for full JS).
-Windows live `hc` uses the named pipe
+Windows live `hc` spawns `hc connect` (hc dials its named pipe)
 `\\.\pipe\herdr-core-<user>-<session>.sock` with auto-launch
 (refs #719); real-Windows-device run is still UNVERIFIED.
 
@@ -474,7 +474,7 @@ form would sort after `0.2.14`, so neither is used.
 
 Platform notes, honestly: macOS talks to `hc` over the same Unix
 socket as Linux. Windows bundles fork herdr-core.exe + ConPTY
-(refs #677) and talks to it over the named pipe
+(refs #677) and talks to it via `hc connect` stdio (hc dials its named pipe)
 `\\.\pipe\herdr-core-<user>-<session>.sock` — RPC, events,
 attach, and auto-launch (`herdr-core.exe server start` + first
 shell) included (refs #719), CI-smoked against the bundled
@@ -1633,7 +1633,7 @@ Unverified / not claimed:
   layouts (those still poll `terminal.read` + draft row); agent-TUI
   behavior under attach beyond shell/vim/less basics. The adapter
   decodes defensively and falls back to polling + draft.
-- Windows live `hc` on a real device (named-pipe transport +
+- Windows live `hc` on a real device (`hc connect` transport +
   auto-launch implemented and CI-smoked, refs #719; human
   machine evidence pending). Invite expiry, non-admin peer
   rights.
@@ -1648,8 +1648,8 @@ never launch) — see the install section above.
 
 ## Next steps
 
-1. **Windows live hc** — verify a named-pipe/TCP transport so the
-   Windows build leaves demo-only mode.
+1. **Windows live hc device evidence** — verify the `hc connect`
+   transport + auto-launch on a real Windows machine (refs #719).
 
 ## Credits / inspiration
 
