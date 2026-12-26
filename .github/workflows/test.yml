@@ -124,9 +124,9 @@ jobs:
   # Catch Windows/macOS breakage before release: native build +
   # tests + demo smoke on each OS. QuickJS compiles C, so these
   # must run on their own runners (MSVC / clang), not cross.
-  # Note: live hc is Unix-socket only today, so Windows runs in
-  # clearly-labelled demo mode; macOS uses the same socket path
-  # as Linux.
+  # Note: Windows live hc is the named pipe (refs #719),
+  # smoked below against the bundled pinned core; macOS uses
+  # the same socket path as Linux.
   cross-platform:
     if: github.event_name == 'workflow_dispatch' && inputs.full
     name: ${{ matrix.os }}
@@ -163,6 +163,44 @@ jobs:
           "./target/debug/herdr-rtui${ext}" --check --demo
           "./target/debug/convert-mod${ext}" --help
           "./target/debug/herdr-shell-headless${ext}"
+
+      # #719 (+ #677 bundle): live named-pipe smoke. Bundle
+      # pinned herdr-core.exe + conpty/ beside herdr-rtui.exe,
+      # isolated session/profile, then --debug reproduces
+      # auto-launch (server start + first shell) and --check
+      # must report the pipe connected, exit 0.
+      - name: Bundled hc live pipe smoke (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $pkg = Join-Path $env:RUNNER_TEMP "hr-pipe-smoke"
+          New-Item -ItemType Directory -Force $pkg | Out-Null
+          Copy-Item target/debug/herdr-rtui.exe $pkg/
+          bash scripts/bundle-hc.sh x86_64-pc-windows-msvc $pkg
+          if ($LASTEXITCODE) { throw "bundle-hc failed" }
+          foreach ($f in "herdr-core.exe", "conpty/conpty.dll", "conpty/x64/OpenConsole.exe") {
+            if (-not (Test-Path "$pkg/$f")) { throw "bundle missing $f" }
+          }
+          $env:HC_SESSION = "ci719-$PID"
+          Remove-Item Env:HC_SOCKET -ErrorAction SilentlyContinue
+          Remove-Item Env:HC_BIN -ErrorAction SilentlyContinue
+          $scratch = Join-Path $env:RUNNER_TEMP "hr-pipe-home"
+          New-Item -ItemType Directory -Force $scratch | Out-Null
+          $env:USERPROFILE = $scratch
+          $env:LOCALAPPDATA = Join-Path $scratch "AppData\Local"
+          $env:APPDATA = Join-Path $scratch "AppData\Roaming"
+          try {
+            $debug = & "$pkg/herdr-rtui.exe" --debug --no-config 2>&1 | Out-String
+            Write-Host $debug
+            if ($debug -notmatch "named pipe") { throw "debug trace does not name the pipe candidate" }
+            if ($debug -notmatch "connected") { throw "auto-launch did not connect over the pipe" }
+            $check = & "$pkg/herdr-rtui.exe" --check --no-config 2>&1 | Out-String
+            Write-Host $check
+            if ($LASTEXITCODE) { throw "--check not live (exit $LASTEXITCODE)" }
+            if ($check -notmatch "herdr-core-.*\.sock") { throw "--check does not name the pipe" }
+          } finally {
+            & "$pkg/herdr-core.exe" server stop 2>$null
+          }
 
       - name: Forbidden-dep guard (vendor headless)
         shell: bash
