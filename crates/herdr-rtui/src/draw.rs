@@ -3508,6 +3508,46 @@ pub(crate) fn draw(
             }
         }
     }
+    // Split divider hover/drag (refs #300): the whole
+    // divider line goes vivid + heavy, recomputed from
+    // the live tree so it follows the drag. Borderless
+    // frames get the line only while hovered/dragged.
+    if let (Some(hover), Some(output), Some(tree)) =
+        (&app.hover_divider, geo.output, &app.split)
+    {
+        if let Some(d) = tree
+            .dividers(output, bordered)
+            .into_iter()
+            .find(|d| d.path == hover.path && d.index == hover.index && d.row == hover.row)
+        {
+            let vivid = color(&cfg.palette.accent);
+            let ascii = cfg.icons == config::IconSet::Ascii;
+            for p in d.span.0..d.span.1 {
+                let (x, y) = if d.row { (d.line, p) } else { (p, d.line) };
+                if x >= f.area().width || y >= f.area().height {
+                    continue;
+                }
+                let cell = &mut f.buffer_mut()[(x, y)];
+                match cell.symbol() {
+                    "\u{2502}" if !ascii => { cell.set_symbol("\u{2503}"); }
+                    "\u{2500}" if !ascii => { cell.set_symbol("\u{2501}"); }
+                    "\u{252c}" | "\u{2534}" | "\u{251c}" | "\u{2524}"
+                    | "\u{253c}" => {}
+                    _ if bordered => continue,
+                    _ => { cell.set_symbol(if d.row {
+                        if ascii { "|" } else { "\u{2503}" }
+                    } else if ascii {
+                        "-"
+                    } else {
+                        "\u{2501}"
+                    }); }
+                }
+                cell.set_style(
+                    Style::default().fg(vivid).add_modifier(Modifier::BOLD),
+                );
+            }
+        }
+    }
     // Dock separator corners (#195): the shared border cell
     // is overwritten by the later-drawn pane corner and its
     // neighbour is a title space, so junction merging cannot
@@ -3816,12 +3856,12 @@ pub(crate) fn draw(
                             if space_stack {
                                 format!(" space stack\u{b7}i type\u{b7}{pretty} j/k\u{b7}~ exit")
                             } else {
-                                format!(" stack\u{b7}i type\u{b7}{pretty} j/k\u{b7}Shift+s split")
+                                format!(" stack\u{b7}i type\u{b7}{pretty} j/k\u{b7}Shift+s split (drag resize there)")
                             }
                         } else if space_stack {
                             format!(" space stack\u{b7}{pretty} j/k\u{b7}click out COMMAND, ~ exit")
                         } else {
-                            format!(" stack\u{b7}{pretty} j/k\u{b7}Shift+s split")
+                            format!(" stack\u{b7}{pretty} j/k\u{b7}Shift+s split (drag resize there)")
                         }
                     } else if base_mode == InputMode::Command {
                         if space_stack {
@@ -3830,7 +3870,7 @@ pub(crate) fn draw(
                             )
                         } else {
                             format!(
-                                " stack\u{b7}i or click title to type\u{b7}{pretty} j/k cycle\u{b7}{pretty} Shift+s split view"
+                                " stack\u{b7}i or click title to type\u{b7}{pretty} j/k cycle\u{b7}{pretty} Shift+s split view (drag resize there)"
                             )
                         }
                     } else if space_stack {
@@ -3839,7 +3879,7 @@ pub(crate) fn draw(
                         )
                     } else {
                         format!(
-                            " stack\u{b7}{pretty} j/k cycle\u{b7}click title\u{b7}{pretty} Shift+s split view"
+                            " stack\u{b7}{pretty} j/k cycle\u{b7}click title\u{b7}{pretty} Shift+s split view (drag resize there)"
                         )
                     },
                 )
@@ -3931,6 +3971,11 @@ pub(crate) fn draw(
                 .find(|t| t.kind == kind)
         }) {
             Some(t) => format!(" {}\u{00b7}{}", t.label, t.hint),
+            // Divider hover (refs #300): name the drag
+            // where the pointer already is.
+            None if app.hover_divider.is_some() => {
+                " drag divider to resize panes\u{00b7}min 8x4".into()
+            }
             // Space hover (refs #497): the row is the fish
             // label, the hint is the full path (machine
             // named when remote, never hidden).

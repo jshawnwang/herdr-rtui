@@ -302,6 +302,297 @@ impl PaneTree {
     }
 }
 
+/// Smallest honest pane (refs #293/#300): the split
+/// path refuses below this, mouse resize clamps at it.
+pub(crate) const MIN_PANE_WIDTH: u16 = 8;
+pub(crate) const MIN_PANE_HEIGHT: u16 = 4;
+
+/// One internal divider between two neighbouring
+/// children of a Row/Column (refs #300 slice 1).
+/// `path` addresses the parent container (child indices
+/// from the root), `index` is the left/top neighbour;
+/// `line` is the shared-border cell along the axis
+/// (borderless: the first cell of the right/bottom
+/// neighbour), `span` is the perpendicular extent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DividerHit {
+    pub(crate) path: Vec<usize>,
+    pub(crate) index: usize,
+    pub(crate) row: bool,
+    pub(crate) line: u16,
+    pub(crate) span: (u16, u16),
+    pub(crate) container: ratatui::layout::Rect,
+}
+
+/// In-progress divider drag (refs #300): anchored at
+/// grab-time weights/sizes so live reflow follows the
+/// pointer's total movement, never accumulates drift.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SplitResizeDrag {
+    pub(crate) hit: DividerHit,
+    /// Pointer offset from the divider line at grab
+    /// (the +-1 tolerance), preserved like sidebar drag.
+    pub(crate) offset: i32,
+    pub(crate) start_weights: (f32, f32),
+    pub(crate) start_sizes: (u16, u16),
+    pub(crate) bordered: bool,
+    /// Last apply hit the 8x4 clamp (feedback naming).
+    pub(crate) clamped: bool,
+}
+
+impl PaneTree {
+    /// Minimum rect span of this subtree along one axis:
+    /// leaf = 8 wide / 4 high; a same-axis container sums
+    /// its children (shared borders counted once), an
+    /// other-axis container takes the largest child.
+    pub(crate) fn min_span(&self, row_axis: bool, bordered: bool) -> u16 {
+        match self {
+            PaneTree::Leaf(_) => {
+                if row_axis { MIN_PANE_WIDTH } else { MIN_PANE_HEIGHT }
+            }
+            PaneTree::Row(children) | PaneTree::Column(children) => {
+                let same = matches!(self, PaneTree::Row(_)) == row_axis;
+                if same {
+                    let sum: u16 = children
+                        .iter()
+                        .map(|(_, c)| c.min_span(row_axis, bordered))
+                        .sum();
+                    sum.saturating_sub(if bordered {
+                        (children.len() - 1) as u16
+                    } else {
+                        0
+                    })
+                } else {
+                    children
+                        .iter()
+                        .map(|(_, c)| c.min_span(row_axis, bordered))
+                        .max()
+                        .unwrap_or(0)
+                }
+            }
+        }
+    }
+    fn child_rects(
+        &self,
+        area: ratatui::layout::Rect,
+        bordered: bool,
+    ) -> Vec<ratatui::layout::Rect> {
+        let (children, row) = match self {
+            PaneTree::Row(c) => (c, true),
+            PaneTree::Column(c) => (c, false),
+            PaneTree::Leaf(_) => return Vec::new(),
+        };
+        let span = if row { area.width } else { area.height };
+        let sizes = allocate(
+            span,
+            &children.iter().map(|(w, _)| *w).collect::<Vec<_>>(),
+            bordered,
+        );
+        let overlap = if bordered { 1 } else { 0 };
+        let mut pos = if row { area.x } else { area.y };
+        sizes
+            .into_iter()
+            .map(|size| {
+                let rect = if row {
+                    ratatui::layout::Rect { x: pos, width: size, ..area }
+                } else {
+                    ratatui::layout::Rect { y: pos, height: size, ..area }
+                };
+                pos = pos.saturating_add(size.saturating_sub(overlap));
+                rect
+            })
+            .collect()
+    }
+    /// Every internal divider of this tree at `area`.
+    pub(crate) fn dividers(
+        &self,
+        area: ratatui::layout::Rect,
+        bordered: bool,
+    ) -> Vec<DividerHit> {
+        fn walk(
+            tree: &PaneTree,
+            area: ratatui::layout::Rect,
+            bordered: bool,
+            path: &mut Vec<usize>,
+            out: &mut Vec<DividerHit>,
+        ) {
+            let (children, row) = match tree {
+                PaneTree::Row(c) => (c, true),
+                PaneTree::Column(c) => (c, false),
+                PaneTree::Leaf(_) => return,
+            };
+            let rects = tree.child_rects(area, bordered);
+            for i in 0..children.len().saturating_sub(1) {
+                let a = rects[i];
+                let line = if row {
+                    a.x + a.width - u16::from(bordered)
+                } else {
+                    a.y + a.height - u16::from(bordered)
+                };
+                out.push(DividerHit {
+                    path: path.clone(),
+                    index: i,
+                    row,
+                    line,
+                    span: if row {
+                        (area.y, area.y + area.height)
+                    } else {
+                        (area.x, area.x + area.width)
+                    },
+                    container: area,
+                });
+            }
+            for (i, (_, child)) in children.iter().enumerate() {
+                path.push(i);
+                walk(child, rects[i], bordered, path, out);
+                path.pop();
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, area, bordered, &mut Vec::new(), &mut out);
+        out
+    }
+    fn container_mut(&mut self, path: &[usize]) -> Option<&mut PaneTree> {
+        let mut node = self;
+        for &i in path {
+            node = match node {
+                PaneTree::Row(children) | PaneTree::Column(children) => {
+                    &mut children.get_mut(i)?.1
+                }
+                PaneTree::Leaf(_) => return None,
+            };
+        }
+        Some(node)
+    }
+    /// Start a divider drag: capture neighbour weights
+    /// and cell sizes at grab time. None when the hit no
+    /// longer addresses this tree.
+    pub(crate) fn start_split_resize(
+        &self,
+        hit: DividerHit,
+        bordered: bool,
+        pointer: u16,
+    ) -> Option<SplitResizeDrag> {
+        let mut node = self;
+        for &i in &hit.path {
+            node = match node {
+                PaneTree::Row(children) | PaneTree::Column(children) => {
+                    &children.get(i)?.1
+                }
+                PaneTree::Leaf(_) => return None,
+            };
+        }
+        let children = match node {
+            PaneTree::Row(c) | PaneTree::Column(c) => c,
+            PaneTree::Leaf(_) => return None,
+        };
+        let rects = node.child_rects(hit.container, bordered);
+        let size = |r: ratatui::layout::Rect| if hit.row { r.width } else { r.height };
+        Some(SplitResizeDrag {
+            offset: pointer as i32 - hit.line as i32,
+            start_weights: (children[hit.index].0, children[hit.index + 1].0),
+            start_sizes: (size(rects[hit.index]), size(rects[hit.index + 1])),
+            hit,
+            bordered,
+            clamped: false,
+        })
+    }
+    /// Apply a divider drag at pointer cell `pointer`
+    /// (axis coordinate). Only the two neighbours'
+    /// weights change and their total is preserved, so
+    /// other siblings and nested other-axis splits are
+    /// untouched. Clamps at each neighbour's minimum
+    /// span (8x4 per leaf); never collapses a pane.
+    /// Returns the neighbours' new cell sizes.
+    pub(crate) fn apply_split_resize(
+        &mut self,
+        drag: &mut SplitResizeDrag,
+        pointer: u16,
+    ) -> Option<(u16, u16)> {
+        let hit = drag.hit.clone();
+        let node = self.container_mut(&hit.path)?;
+        let (children, row) = match node {
+            PaneTree::Row(c) => (c, true),
+            PaneTree::Column(c) => (c, false),
+            PaneTree::Leaf(_) => return None,
+        };
+        if row != hit.row || hit.index + 1 >= children.len() {
+            return None;
+        }
+        let want = (pointer as i32 - drag.offset) - hit.line as i32;
+        let (sa, sb) = (drag.start_sizes.0 as i32, drag.start_sizes.1 as i32);
+        let min_a = children[hit.index].1.min_span(row, drag.bordered) as i32;
+        let min_b = children[hit.index + 1].1.min_span(row, drag.bordered) as i32;
+        // Already below minimum (tiny frame): hold still
+        // rather than collapse further or jump.
+        let lo = min_a - sa;
+        let hi = sb - min_b;
+        let delta = if lo <= hi { want.clamp(lo, hi) } else { 0 };
+        drag.clamped = delta != want;
+        let (na, nb) = ((sa + delta).max(1), (sb - delta).max(1));
+        let pair = drag.start_weights.0 + drag.start_weights.1;
+        let total = (na + nb) as f32;
+        // Epsilon bias: allocate() floors, so an exact
+        // ratio like 41/61 can land a cell short (and
+        // below the 8x4 clamp) on float representation.
+        children[hit.index].0 = pair * (na as f32 + 0.01) / (total + 0.02);
+        children[hit.index + 1].0 = pair * (nb as f32 + 0.01) / (total + 0.02);
+        Some((na as u16, nb as u16))
+    }
+}
+
+/// Divider under (x, y) with 1-cell grab tolerance
+/// (refs #300): the shared border line plus one cell
+/// either side, inside the container's perpendicular
+/// span. At a junction the smallest-span (deepest)
+/// divider wins, then the nearest line.
+pub(crate) fn split_divider_hit(
+    tree: &PaneTree,
+    output: ratatui::layout::Rect,
+    bordered: bool,
+    x: u16,
+    y: u16,
+) -> Option<DividerHit> {
+    tree.dividers(output, bordered)
+        .into_iter()
+        .filter_map(|d| {
+            let (along, perp) = if d.row { (x, y) } else { (y, x) };
+            let dist = (along as i32 - d.line as i32).abs();
+            (dist <= 1 && perp >= d.span.0 && perp < d.span.1)
+                .then(|| ((d.span.1 - d.span.0), dist, d))
+        })
+        .min_by_key(|(span, dist, _)| (*span, *dist))
+        .map(|(_, _, d)| d)
+}
+
+/// Divider grabbable at (x, y) in the current view
+/// (refs #300): split view only — stack view has no
+/// dividers (its hint names split view), a floating
+/// pane / zoom / space stack owns the surface, and
+/// selection outside the tree shows one pane alone.
+/// None also when the tree cannot render as panes.
+pub(crate) fn divider_at(
+    app: &App,
+    snap: &hc::Snapshot,
+    geo: &Geometry,
+    cfg: &config::Config,
+    x: u16,
+    y: u16,
+) -> Option<DividerHit> {
+    if app.zoom.is_some()
+        || app.float.is_some()
+        || app.space_stack.is_some()
+        || stack_active(app, snap)
+    {
+        return None;
+    }
+    let output = geo.output?;
+    let tree = app.split.as_ref()?;
+    let bordered = cfg.border_style.border_type().is_some();
+    visible_panes(app, snap, output, bordered)?;
+    split_divider_hit(tree, output, bordered, x, y)
+}
+
 /// Split `span` cells among weighted siblings sharing a
 /// border line (bordered): pane sizes sum to
 /// `span + (n-1)`, proportional to weights, each at least
@@ -768,13 +1059,13 @@ pub(crate) fn toggle_stack(app: &mut App, snap: &hc::Snapshot, prefix: &str) -> 
         app.zoom = None;
         app.stack = true;
         app.land_command(snap);
-        return format!("stack view \u{2014} {prefix} j/k cycle, {prefix} Shift+s split view");
+        return format!("stack view \u{2014} {prefix} Shift+s split view, drag resize there");
     }
     app.stack = !app.stack;
     app.land_command(snap);
     match (app.stack, count >= 2) {
         (true, true) => format!(
-            "stack view \u{2014} {prefix} j/k cycle, click a title, {prefix} Shift+s split view"
+            "stack view \u{2014} {prefix} Shift+s split view, drag resize there"
         ),
         (true, false) => format!(
             "stack on \u{2014} {prefix} c adds a pane here, {prefix} Shift+s off"

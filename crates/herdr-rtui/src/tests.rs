@@ -12159,3 +12159,131 @@ titles.contains(&"Prefix: Ctrl+A COMMAND, then"),
             assert_eq!(drawn, marker, "marker drawn at layout x: {top:?}");
         }
     }
+
+    #[test]
+    fn split_divider_resize_300() {
+        // Slice 1: drag internal divider, neighbours only,
+        // totals preserved, 8x4 clamp, nested other axis
+        // untouched, at 60/80/100 cols.
+        for w in [60u16, 80, 100] {
+            let area = ratatui::layout::Rect::new(0, 0, w, 24);
+            let mut tree = PaneTree::pair("t1", SplitDir::Vertical, "t2");
+            let before = tree.rects(area, true);
+            let hit = split_divider_hit(&tree, area, true, before[0].1.width - 1, 10)
+                .expect("divider on shared border");
+            // 1-cell tolerance either side, none at 2 cells.
+            assert!(split_divider_hit(&tree, area, true, hit.line - 1, 10).is_some());
+            assert!(split_divider_hit(&tree, area, true, hit.line + 1, 10).is_some());
+            assert!(split_divider_hit(&tree, area, true, hit.line + 2, 10).is_none());
+            let mut drag = tree.start_split_resize(hit.clone(), true, hit.line).unwrap();
+            let (a, b) = tree.apply_split_resize(&mut drag, hit.line + 10).unwrap();
+            assert!(!drag.clamped);
+            assert_eq!(a, before[0].1.width + 10, "{w} cols left grows by drag");
+            assert_eq!(b, before[1].1.width - 10, "{w} cols right shrinks");
+            let after = tree.rects(area, true);
+            assert_eq!(after[0].1.width + after[1].1.width, w + 1, "bordered total");
+            assert!((after[0].1.width as i32 - a as i32).abs() <= 1, "rect follows weights");
+            // Weights persist through tree JSON (layout_tabs).
+            let restored = PaneTree::from_json(&tree.to_json()).unwrap();
+            assert_eq!(restored.rects(area, true), after, "weights survive restart shape");
+            // Clamp: drag far left never below 8 wide.
+            let hit2 = split_divider_hit(&tree, area, true, after[0].1.width - 1, 10).unwrap();
+            let mut drag2 = tree.start_split_resize(hit2, true, after[0].1.width - 1).unwrap();
+            let (a2, _) = tree.apply_split_resize(&mut drag2, 0).unwrap();
+            assert!(drag2.clamped, "clamp named");
+            assert_eq!(a2, MIN_PANE_WIDTH);
+            assert!(tree.rects(area, true).iter().all(|(_, r)| r.width >= MIN_PANE_WIDTH));
+        }
+        // Nested: Row[t1, Column[t2,t3]] — dragging the
+        // column divider changes t2/t3 heights only; the
+        // row weights and t1 rect are untouched.
+        let area = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let mut tree = PaneTree::pair("t1", SplitDir::Vertical, "t2");
+        assert!(tree.split("t2", SplitDir::Horizontal, "t3"));
+        let before = tree.rects(area, true);
+        let col_hit = tree.dividers(area, true).into_iter()
+            .find(|d| !d.row).expect("column divider");
+        let mut drag = tree.start_split_resize(col_hit.clone(), true, col_hit.line).unwrap();
+        let (a, b) = tree.apply_split_resize(&mut drag, col_hit.line + 5).unwrap();
+        assert_eq!(a, before[1].1.height + 5);
+        assert_eq!(b, before[2].1.height - 5);
+        let after = tree.rects(area, true);
+        assert_eq!(after[0].1, before[0].1, "other-axis neighbour untouched");
+        assert_eq!(after[1].1.width, before[1].1.width);
+        // Column clamp at 4 high.
+        let hit2 = tree.dividers(area, true).into_iter().find(|d| !d.row).unwrap();
+        let mut drag2 = tree.start_split_resize(hit2.clone(), true, hit2.line).unwrap();
+        let (_, b2) = tree.apply_split_resize(&mut drag2, 29).unwrap();
+        assert!(drag2.clamped);
+        assert_eq!(b2, MIN_PANE_HEIGHT);
+        // Three siblings: pair total preserved, third
+        // weight exact-unchanged.
+        let mut tree = PaneTree::Row(vec![
+            (0.25, PaneTree::leaf("t1")),
+            (0.25, PaneTree::leaf("t2")),
+            (0.5, PaneTree::leaf("t3")),
+        ]);
+        let hit = tree.dividers(area, true).into_iter().next().unwrap();
+        let mut drag = tree.start_split_resize(hit.clone(), true, hit.line).unwrap();
+        tree.apply_split_resize(&mut drag, hit.line + 8).unwrap();
+        if let PaneTree::Row(children) = &tree {
+            assert_eq!(children[2].0, 0.5, "non-neighbour weight untouched");
+            assert!((children[0].0 + children[1].0 - 0.5).abs() < 1e-6, "pair total");
+        } else { panic!("row"); }
+        let rects = tree.rects(area, true);
+        assert_eq!(rects.iter().map(|(_, r)| r.width).sum::<u16>(), 102, "total preserved");
+    }
+
+    #[test]
+    fn split_divider_hover_hint_300() {
+        // Hover: vivid divider + status drag hint; stack
+        // view has no divider and hints resize in split.
+        let snap = hc::demo_snapshot("test");
+        let cfg = config::Config::default();
+        let layout = LayoutState::from_cfg(&cfg);
+        let geo = pane_geometry(ratatui::layout::Rect::new(0, 0, 100, 30), &cfg, &layout);
+        let output = geo.output.unwrap();
+        let mut app = App { selected: 0, focus_pane: FocusPane::Pane, ..App::default() };
+        app.split = Some(PaneTree::pair(
+            &snap.terminals[0].address.clone(),
+            SplitDir::Vertical,
+            &snap.terminals[1].address.clone(),
+        ));
+        app.stack = false;
+        let rects = app.split.as_ref().unwrap().rects(output, true);
+        let line = rects[0].1.x + rects[0].1.width - 1;
+        let hit = divider_at(&app, &snap, &geo, &cfg, line, output.y + 5)
+            .expect("split view divider");
+        app.hover_divider = Some(hit);
+        let mod_path = std::env::temp_dir().join(format!(
+            "herdr-rtui-300-test-{}.js", std::process::id()));
+        std::fs::write(&mod_path, r#"export default {"type":"text","text":"hi"};"#).unwrap();
+        let watcher = ModWatcher::new_with(mod_path, HerdrData::default()).unwrap();
+        let render = |app: &App| {
+            let mut term = Terminal::new(
+                ratatui::backend::TestBackend::new(100, 30)).unwrap();
+            let mut hitboxes = Vec::new();
+            term.draw(|f| { let _ = draw(f, &snap, &watcher, &mut hitboxes, None, app,
+                "events: demo", &cfg, None, &layout,
+                &mut overlay::OverlayStack::default(), None,
+                &mod_graphics::FrameImages::default(),
+                ratatui_shell::FALLBACK_CELL_PX); }).unwrap();
+            term.backend().buffer().clone()
+        };
+        let buf = render(&app);
+        let text = (0..buf.area.height).map(|y| (0..buf.area.width)
+            .map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>().join("\n");
+        assert!(text.contains("drag divider to resize"), "status hint:\n{text}");
+        assert_eq!(buf[(line, output.y + 5)].symbol(), "\u{2503}", "vivid heavy divider");
+        // Stack view: no divider grab, hint names split.
+        app.stack = true;
+        app.hover_divider = None;
+        assert!(divider_at(&app, &snap, &geo, &cfg, line, output.y + 5).is_none(),
+            "stack view divider not grabbable");
+        let buf = render(&app);
+        let text = (0..buf.area.height).map(|y| (0..buf.area.width)
+            .map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>().join("\n");
+        assert!(text.contains("drag resize there"), "stack hint:\n{text}");
+    }
