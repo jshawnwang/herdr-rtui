@@ -192,7 +192,7 @@ Platform notes, honestly:
 
 - **macOS** talks to `hc` over the same Unix socket as Linux.
 - **Windows** bundles `herdr-core.exe` + `conpty/` (refs #677)
-  and talks to hc over the named pipe
+  and talks to hc via `hc connect` stdio (hc dials its named pipe)
   `\\.\pipe\herdr-core-<user>-<session>.sock`: RPC, events,
   attach, and auto-launch (`herdr-core.exe server start`, poll
   the pipe, first shell async) work the same shape as Unix
@@ -2296,7 +2296,7 @@ the status bar says why (`install hc`,
 7. Don't want auto-launch? `"auto_launch_hc": false` in settings
    or `herdr-rtui --no-auto-launch`.
 
-On Windows the same flow runs over the named pipe
+On Windows the same flow runs via `hc connect` stdio
 `\\.\pipe\herdr-core-<user>-<session>.sock` (refs #719);
 `--check` names the pipe when connected. Real-device run is
 still UNVERIFIED.
