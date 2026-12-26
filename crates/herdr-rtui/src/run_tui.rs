@@ -7,7 +7,7 @@
 //! Stock upstream: works — no upstream shape of its own.
 
 use crate::{config, hc, App};
-use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SelectionWrap, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, leave_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, menu_window_start, merged_cluster_x, tab_bar_layout, tab_suffix_w, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, sidebar_click, sidebar_inner_height, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
+use crate::{ASK_VERBS, AltOutcome, Args, AskChip, AskChipKind, AskKind, BadgeClick, BadgeOwner, ChromeKind, EVENT_REFRESH_MIN, FocusDir, FocusPane, HostRequestDispatcher, HostRequestDone, InputMode, KeyDispatch, LayoutState, MOTION_FRAME, MachineState, ModDock, ModPicker, NotifyLimiter, PaneTree, PendingSpawn, PickerRow, RenameTarget, RequestTarget, ResizeDrag, ResizeKind, Selection, SplitResizeDrag, SelectionWrap, SidebarHit, SpaceId, SplitDir, alt_digit, alt_direction, alt_direction_action, alt_direction_outcome, alt_page, alt_pass_hint, alt_pass_reason, alt_shift_digit, apply_direction_action, apply_reach, apply_read_result, apply_resize_drag, apply_set_badge, apply_space_labels, ask_at_tokens, ask_close_return, ask_delivered_text, ask_line_rect, ask_master, ask_open, ask_picker_rows, ask_refresh_picker, ask_resolve_token, ask_sent_toast, ask_source, attach, attach_backoff, attach_mouse_forward, badge_click, badge_owner_alive, blocked_indices, blocked_jump, chord_for_key, chord_label, chrome_at, chrome_hover_at, chrome_vivid, close_nothing_hint, cm_acknowledge, color, commit_rename, copy_selection, cross_pane_interiors, cycle_stack, debug_panel_rect, demo_echo, demo_new_terminal_in, dir_door_claimed, dir_mod_matches, dispatch_program_keys, display_width, dock_label, divider_at, drag_zone, draw, enrich_agent_detection, event_refresh_now, events_label, execute_effects, leave_space_stack, fail_placeholder, graphics, hc_key_name, help_lines, herdr_data, hover_deadlines, hover_tooltip_box_at, hover_tooltip_icon_name, hover_tooltip_svg, hover_tooltip_target, hover_wake_in, inherit_space_identity, is_main_anchor, is_main_tab, llm_config_path, machine_nodes, menu_items, menu_rect, menu_window_start, merged_cluster_x, tab_bar_layout, tab_suffix_w, mod_graphics, mod_input_cycle, mod_input_op, mod_short_name, mode_after_action, motion_active, needs_you_strip_at, origin_spawn_machine, osc52_copy, overlay, pane_at, pane_copy_id, pane_geometry, pane_geometry_strips, pane_neighbor, pending_candidate, picker_rect, picker_visible_rows, prefix_label, pretty_mod_hotkey, project_mods_here, project_mods_refresh, read_poll_delay, read_poll_want, refresh_output, refresh_split_output, report_issue_effects, resize_hit, resolve_key_dispatch, run_command_verb, ConfigPage, config_cycle_value, config_panel_rect, config_panel_window, config_panel_close, config_apply_change, run_spawn_machine, run_spawn_opens_new_tab, selected_pane_inner, selection_bounds, set_motion_phase, sharing, sharing_create, sharing_dialog_layout, sharing_fetch, sharing_poll, sharing_rpc, sharing_rpc_checked, sidebar_click, sidebar_inner_height, sidebar_title_rows, sidebar_wheel, smart_esc_rule, snapshot_same, space_default_name, space_spawn_labels, space_stack_view_only_refusal, split_click_index, split_refusal, stack_active, stack_indices, stack_pane_route, start_resize_drag, step_dock_size, step_sidebar_width, strip_rows_len, swap_placeholder, switch_mod, tab_bar_right_len, tab_index_for_number, terminal_machine_id, terminal_space_id, time_deadline_dirty, toggle_float, float_rect, toggle_space_stack, toggle_stack, unfocus_feedback, unique_terminal_name, unknown_command_hint, which_key_deadline, which_key_wake_in, windowed_sidebar_rows, worktree_root, xwindow, zoomed_geometry_strips};
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     Event, KeyCode, KeyModifiers, MouseButton, MouseEventKind,
@@ -406,6 +406,10 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
     // offset inside the float rect). Title row moves,
     // bottom-right corner resizes; release persists.
     let mut float_drag: Option<(bool, u16, u16)> = None;
+    // Split divider drag (refs #300 slice 1): anchored
+    // at grab-time weights; release keeps the new
+    // weights (layout_tabs persist on change).
+    let mut split_resize_drag: Option<SplitResizeDrag> = None;
     // M1 chrome clicks (refs #301) queue the same Action
     // the keyboard would dispatch; the loop feeds them
     // through the one dispatch match next iteration, so
@@ -9514,6 +9518,9 @@ report_issue_effects(&args, &snap),
                     // Shift stays the selection escape.
                     Event::Mouse(mouse)
                         if overlays.top_modal().is_none()
+                            && split_resize_drag.is_none()
+                            && resize_drag.is_none()
+                            && float_drag.is_none()
                             && !mouse
                                 .modifiers
                                 .contains(KeyModifiers::SHIFT)
@@ -9630,8 +9637,14 @@ report_issue_effects(&args, &snap),
                     // mouse reporting / scrollback wheel win
                     // inside the pane; sidebar/mod/tab clicks
                     // and Shift+drag stay local (focus route).
+                    // An active local drag (refs #300) wins:
+                    // dragging a divider into the selected
+                    // pane must not become program mouse.
                     Event::Mouse(mouse)
                         if overlays.top_modal().is_none()
+                            && split_resize_drag.is_none()
+                            && resize_drag.is_none()
+                            && float_drag.is_none()
                             && attach_mouse_forward(
                                 &mut attach_state,
                                 last_frame
@@ -9797,6 +9810,44 @@ report_issue_effects(&args, &snap),
                                 app.enter_command(&snap);
                                 float_drag = Some((resize, dx, dy));
                                 selection = None;
+                            } else if let Some(drag) = (!shift_press
+                                && ratatui_shell::action_at(
+                                    &hitboxes, mouse.column, mouse.row,
+                                )
+                                .is_none())
+                            .then(|| {
+                                let hit = divider_at(
+                                    &app, &snap, &geo, &args.cfg,
+                                    mouse.column, mouse.row,
+                                )?;
+                                let bordered = args
+                                    .cfg
+                                    .border_style
+                                    .border_type()
+                                    .is_some();
+                                let pointer = if hit.row {
+                                    mouse.column
+                                } else {
+                                    mouse.row
+                                };
+                                app.split
+                                    .as_ref()?
+                                    .start_split_resize(hit, bordered, pointer)
+                            })
+                            .flatten()
+                            {
+                                // Split divider grab (refs
+                                // #300): resize only — focus,
+                                // selection, typing mode and
+                                // text selection are untouched
+                                // (no enter_command, no select).
+                                app.hover_divider = Some(drag.hit.clone());
+                                split_resize_drag = Some(drag);
+                                selection = None;
+                                last_action = Some(
+                                    "drag divider to resize panes \u{b7} min 8x4"
+                                        .into(),
+                                );
                             } else { match if shift_press
                                 || ratatui_shell::action_at(
                                     &hitboxes, mouse.column, mouse.row,
@@ -10187,6 +10238,34 @@ report_issue_effects(&args, &snap),
                                         float.rect.2, float.rect.3
                                     ));
                                 }
+                            } else if let Some(drag) = &mut split_resize_drag {
+                                // Live reflow (refs #300):
+                                // weights follow the pointer,
+                                // neighbours only, 8x4 clamp
+                                // named while it binds.
+                                let pointer = if drag.hit.row {
+                                    mouse.column
+                                } else {
+                                    mouse.row
+                                };
+                                if let Some(tree) = app.split.as_mut() {
+                                    if let Some((a, b)) =
+                                        tree.apply_split_resize(drag, pointer)
+                                    {
+                                        let unit =
+                                            if drag.hit.row { "cols" } else { "rows" };
+                                        last_action = Some(if drag.clamped {
+                                            format!(
+                                                "pane min 8x4 \u{2014} clamped at {a}/{b} {unit}"
+                                            )
+                                        } else {
+                                            format!(
+                                                "resize panes {a}/{b} {unit} \u{2014} release to keep"
+                                            )
+                                        });
+                                    }
+                                }
+                                app.hover_divider = Some(drag.hit.clone());
                             } else if let Some(drag) = resize_drag {
                                 let frame = last_frame
                                     .as_ref()
@@ -10341,6 +10420,19 @@ report_issue_effects(&args, &snap),
                                         },
                                     );
                                 }
+                            } else if let Some(drag) = split_resize_drag.take() {
+                                // Release keeps the weights
+                                // (refs #300); layout_tabs
+                                // persistence writes on change
+                                // for layout/flagged tabs.
+                                // Never a click/selection.
+                                selection = None;
+                                last_action = Some(if drag.clamped {
+                                    "pane resize kept \u{b7} min 8x4".into()
+                                } else {
+                                    "pane resize kept".into()
+                                });
+                                watcher.set_data(herdr_data(&snap, &app, &args));
                             } else if let Some(addr) = app.drag_pane.take() {
                                 app.drag_ghost = None;
                                 selection = None;
@@ -10668,6 +10760,29 @@ report_issue_effects(&args, &snap),
                                 std::time::Instant::now(),
                             );
                             app.pointer = Some((mouse.column, mouse.row));
+                            // Divider hover (refs #300):
+                            // vivid line + status hint in
+                            // draw; Shift is selection, a
+                            // modal owns the pointer.
+                            app.hover_divider = if mouse
+                                .modifiers
+                                .contains(KeyModifiers::SHIFT)
+                                || overlays.top_modal().is_some()
+                                || kind.is_some()
+                            {
+                                None
+                            } else {
+                                let geo = pane_geometry_strips(
+                                    frame,
+                                    &args.cfg,
+                                    &layout,
+                                    strip_rows_len(&snap, &app, &args.cfg),
+                                );
+                                divider_at(
+                                    &app, &snap, &geo, &args.cfg,
+                                    mouse.column, mouse.row,
+                                )
+                            };
                             overlays.mouse_move(mouse.column, mouse.row);
                         }
                         // Wheel over the sidebar scrolls its
@@ -10856,6 +10971,8 @@ report_issue_effects(&args, &snap),
                         // Coordinates no longer match the frame.
                         selection = None;
                         resize_drag = None;
+                        split_resize_drag = None;
+                        app.hover_divider = None;
                     }
                     _ => {}
                 }

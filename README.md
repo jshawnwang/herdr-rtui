@@ -201,7 +201,7 @@ in sync when a feature ships or changes (refs #595).
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub: scalar keys editable live + saved, Keys effective table read-only (#636) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, `flowchart()` cell node (#690), typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, stack persisted per tab + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows (#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, stack persisted per tab + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows, split divider mouse resize (#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573), `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
@@ -1157,7 +1157,14 @@ or unreachable states get one next-action line the same
 way; calm and normal earn no cells. Status hints use the short `^B` prefix form (`^B?` = `Ctrl+B ?`). The focused divider
 glows heavy (`┃`) in the space identity color.
 Mouse: click the coloured chrome symbols (above) or mod
-buttons; left-drag selects text clamped to
+buttons; in split view, drag an internal pane divider
+(hover makes it vivid with a status hint, 1-cell grab
+tolerance) to resize only the two neighbouring panes,
+live, clamped at 8x4 with feedback — focus/typing are
+not stolen, weights persist with the layout tab, and
+stack view hints that resize lives in split view
+(`prefix+Shift+s`); keyboard resize is still slice 2
+(refs #300). Left-drag elsewhere selects text clamped to
 the pane it started in (never over a neighboring split pane)
 and copies on release via OSC 52 — a soft-wrapped line copies
 as the original single line, hard line breaks stay (`copied N chars` in the status

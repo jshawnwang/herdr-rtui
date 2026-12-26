@@ -8,7 +8,7 @@
 
 use crate::{config, hc, sharing};
 use crate::{Duration, GroupInfo, HOVER_GRACE_MS, MachineInfo, ModDock, RenameTarget, SidebarRow, SpaceInfo, SplitDir, dir_space_id, handover_writer_label, is_main_anchor, is_main_tab, pane_short_id, pin_label, pin_of, exit_space_stack, leave_space_stack, reconcile_space_stack, sidebar_rows, space_stack_view_only_refusal, spaces_of, tab_number, terminal_git, terminal_row_text, terminal_space_id};
-use crate::{FocusDir, Args, AskLine, ChromeKind, DebugState, HerdrData, HerdrEntry, MachineState, ModBadge, ModPicker, FloatPane, PaneTree, PathBuf, SpaceId, SpaceRename, SpaceStackState, TabState, agent_marker, ask_agent_label, help_sections, llm_config_path, machine_nodes, prefix_label, prefix_spec, report_issue_url, report_markdown, terminal_machine_id, terminal_space};
+use crate::{FocusDir, Args, AskLine, ChromeKind, DebugState, DividerHit, HerdrData, HerdrEntry, MachineState, ModBadge, ModPicker, FloatPane, PaneTree, PathBuf, SpaceId, SpaceRename, SpaceStackState, TabState, agent_marker, ask_agent_label, help_sections, llm_config_path, machine_nodes, prefix_label, prefix_spec, report_issue_url, report_markdown, terminal_machine_id, terminal_space};
 
 pub(crate) fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
     let cfg = &args.cfg;
@@ -389,6 +389,10 @@ pub(crate) struct App {
     pub(crate) chrome_ripple: Option<(ChromeKind, u16, u16, std::time::Instant)>,
     /// Pointer cell for mod .hover()/.cursor_pointer().
     pub(crate) pointer: Option<(u16, u16)>,
+    /// Split divider under the pointer / being dragged
+    /// (refs #300): vivid line + status drag hint.
+    /// Session-only view state, never persisted.
+    pub(crate) hover_divider: Option<DividerHit>,
     /// Live terminal whose attach was refused (refs
     /// #638): the pane still exists in hc, but typing
     /// never reaches it, so close routes treat it as
@@ -648,6 +652,7 @@ impl Default for App {
             hover_left_at: None,
             chrome_ripple: None,
             pointer: None,
+            hover_divider: None,
             attach_unavailable: None,
             pressed_chrome: None,
             pressed_button: None,
