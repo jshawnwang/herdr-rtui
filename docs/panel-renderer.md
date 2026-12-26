@@ -15,8 +15,12 @@ is escaped, image `src` is data-URI only, CSP is nonce-inline
 with `img-src data:`. Button/input dispatch posts
 `panel-action` / `panel-input`, validated against the
 dispatchable ids in the tree, and the host forwards through
-the existing headless verbs. Flowchart rows render honest
-text until a frontend paints nodes/edges. Canvas rows render
+the existing headless verbs. Flowchart rows paint nodes/edges as
+escaped inline SVG (deterministic layered layout, labels
+capped/escaped, unknown/self edges dropped, no mod JS);
+over the 64-node/128-edge caps, or with no usable nodes,
+an honest text fallback instead of a partial painting.
+Canvas rows render
 their shapes as SVG (over the shape/point caps, an honest note
 instead of a partial drawing); pty rows render a read-only
 terminal snapshot (escaped plain text, no input — typing stays

@@ -15,7 +15,10 @@ image `src` 只接受 data-URI，CSP 為 nonce-inline +
 `img-src data:`。Button/input dispatch 送出
 `panel-action` / `panel-input`，以 tree 內的 dispatchable
 ids 驗證，host 再經既有 headless verbs 轉發。Flowchart row
-在 frontend 能畫 nodes/edges 前誠實顯示文字。Canvas row 以
+以 escaped inline SVG 畫 nodes/edges（deterministic layered
+layout、labels 有 cap 並 escape、unknown/self edges 丟棄、
+無 mod JS）；超過 64-node/128-edge caps、或沒有可用 nodes
+時，誠實顯示文字 fallback，不畫 partial painting。Canvas row 以
 SVG 渲染 shapes（超過 shape/point caps 時顯示誠實 note，
 不畫 partial drawing）；pty row 渲染 read-only terminal
 snapshot（escape 後的 plain text、無 input — typing 留在
