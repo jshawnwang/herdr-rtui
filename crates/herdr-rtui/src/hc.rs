@@ -4768,18 +4768,32 @@ use std::io::{BufReader, Write};
         assert_eq!(launch_shell(&env(&[("SHELL", "/bin/fish")])), "/bin/fish");
         #[cfg(windows)]
         {
-            let ps = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
-            assert_eq!(launch_shell(&env(&[("SHELL", ps)])), ps);
-            assert_eq!(launch_shell(&env(&[("SHELL", "/bin/fish")])), "sh");
-            // Drive-relative is not absolute either (#103).
-            assert_eq!(launch_shell(&env(&[("SHELL", r"C:evil.exe")])), "sh");
+            // Windows first shell (refs #719): $SHELL is not
+            // consulted; absolute PowerShell under %SystemRoot%
+            // when present, else absolute %ComSpec%.
+            let ps = launch_shell(&env(&[]));
+            assert!(Path::new(&ps).is_absolute(), "{ps}");
+            assert!(
+                ps.ends_with("powershell.exe") || ps.ends_with("cmd.exe"),
+                "{ps}"
+            );
+            let comspec = r"C:\Windows\System32\cmd.exe";
+            let got = launch_shell(&env(&[
+                ("SystemRoot", r"Z:\no-such-root"),
+                ("ComSpec", comspec),
+                ("SHELL", "./evil"),
+            ]));
+            assert_eq!(got, comspec);
         }
-        assert_eq!(launch_shell(&env(&[])), "sh");
-        assert_eq!(launch_shell(&env(&[("SHELL", "  ")])), "sh");
-        // Relative/bare SHELL never executes (#103): use sh.
-        assert_eq!(launch_shell(&env(&[("SHELL", "./evil")])), "sh");
-        assert_eq!(launch_shell(&env(&[("SHELL", "-evil")])), "sh");
-        assert_eq!(launch_shell(&env(&[("SHELL", "zsh")])), "sh");
+        #[cfg(unix)]
+        {
+            assert_eq!(launch_shell(&env(&[])), "sh");
+            assert_eq!(launch_shell(&env(&[("SHELL", "  ")])), "sh");
+            // Relative/bare SHELL never executes (#103): use sh.
+            assert_eq!(launch_shell(&env(&[("SHELL", "./evil")])), "sh");
+            assert_eq!(launch_shell(&env(&[("SHELL", "-evil")])), "sh");
+            assert_eq!(launch_shell(&env(&[("SHELL", "zsh")])), "sh");
+        }
     }
 
     #[cfg(unix)]
