@@ -153,7 +153,7 @@ jobs:
           if [ "$full" = "true" ]; then
             matrix='{"include":[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","archive":"tar.gz"},{"os":"ubuntu-latest","target":"x86_64-unknown-linux-musl","archive":"tar.gz","musl":true},{"os":"macos-latest","target":"aarch64-apple-darwin","archive":"tar.gz"},{"os":"macos-latest","target":"x86_64-apple-darwin","archive":"tar.gz","cross":true},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","archive":"zip"},{"os":"ubuntu-latest","target":"aarch64-unknown-linux-musl","archive":"tar.gz","musl":true,"cross":true,"zigbuild":true},{"os":"ubuntu-latest","target":"aarch64-linux-android","archive":"tar.gz","android":true}]}'
           else
-            matrix='{"include":[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-musl","archive":"tar.gz","musl":true},{"os":"ubuntu-latest","target":"aarch64-unknown-linux-musl","archive":"tar.gz","musl":true,"cross":true,"zigbuild":true}]}'
+            matrix='{"include":[{"os":"ubuntu-latest","target":"x86_64-unknown-linux-musl","archive":"tar.gz","musl":true},{"os":"ubuntu-latest","target":"aarch64-unknown-linux-musl","archive":"tar.gz","musl":true,"cross":true,"zigbuild":true},{"os":"windows-latest","target":"x86_64-pc-windows-msvc","archive":"zip"}]}'
           fi
           echo "full=$full version=$version base=$base tag=$tag"
           {
@@ -348,10 +348,11 @@ jobs:
           ls -lh dist
           sh scripts/publish-dev-release.sh dist
           {
-            echo "### dev build ${VERSION} (musl x86_64+aarch64, rolling prerelease)"
+            echo "### dev build ${VERSION} (musl x86_64+aarch64 + windows, rolling prerelease)"
             echo '```sh'
             echo "wget https://github.com/${GITHUB_REPOSITORY}/releases/download/dev/herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz"
             echo "wget https://github.com/${GITHUB_REPOSITORY}/releases/download/dev/herdr-rtui-${{ needs.setup.outputs.base_version }}.vsix"
+            echo "wget https://github.com/${GITHUB_REPOSITORY}/releases/download/dev/herdr-rtui-dev-x86_64-pc-windows-msvc.zip"
             echo "wget https://github.com/${GITHUB_REPOSITORY}/releases/download/dev/SHA256SUMS.txt"
             echo "sha256sum -c SHA256SUMS.txt"
             echo "tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz"
@@ -367,6 +368,7 @@ jobs:
           name: herdr-rtui-${{ needs.setup.outputs.version }}-musl-dev
           path: |
             dist/*.tar.gz
+            dist/*.zip
             dist/*.vsix
             dist/SHA256SUMS.txt
           if-no-files-found: error

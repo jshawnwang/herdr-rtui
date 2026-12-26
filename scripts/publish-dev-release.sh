@@ -30,6 +30,8 @@ repo="${GITHUB_REPOSITORY:-jshawnwang/herdr-rtui}"
 tag="dev"
 asset="herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz"
 asset_arm="herdr-rtui-dev-aarch64-unknown-linux-musl.tar.gz"
+asset_win="herdr-rtui-dev-x86_64-pc-windows-msvc.zip"
+asset_win_tar="herdr-rtui-dev-x86_64-pc-windows-msvc.tar.gz"
 # VS Code extension, version matching the rtui line (base of
 # the dev stamp: 0.2.14-prNNN-stamp -> herdr-rtui-0.2.14.vsix).
 vsix="herdr-rtui-${version%%-*}.vsix"
@@ -46,17 +48,27 @@ for arch in x86_64 aarch64; do
   fi
   mv "$1" "$dist/herdr-rtui-dev-${arch}-unknown-linux-musl.tar.gz"
 done
+# Windows dev bundle (refs #719 device gate): rtui.exe +
+# bundled herdr-core.exe + conpty, exact dev stamp inside.
+for ext in zip tar.gz; do
+  set -- "$dist"/herdr-rtui-v*-x86_64-pc-windows-msvc."$ext"
+  if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+    echo "publish-dev-release: expected one windows $ext in $dist, got: $*" >&2
+    exit 1
+  fi
+  mv "$1" "$dist/herdr-rtui-dev-x86_64-pc-windows-msvc.$ext"
+done
 if [ ! -f "$dist/$vsix" ]; then
   echo "publish-dev-release: expected VS Code extension $vsix in $dist (scripts/package-vsix.py)" >&2
   exit 1
 fi
-(cd "$dist" && sha256sum "$asset" "$asset_arm" "$vsix" > SHA256SUMS.txt)
+(cd "$dist" && sha256sum "$asset" "$asset_arm" "$asset_win" "$asset_win_tar" "$vsix" > SHA256SUMS.txt)
 cat "$dist/SHA256SUMS.txt"
 
 notes="$(mktemp)"
 trap 'rm -f "$notes"' EXIT
 cat > "$notes" <<EOF
-Rolling **dev** build (Linux musl: x86_64 + aarch64), replaced on
+Rolling **dev** build (Linux musl x86_64 + aarch64, Windows x86_64), replaced on
 every merge to \`main\`. Not a formal release: it is a
 prerelease, never marked Latest, and npm is not published
 from it. For the stable multi-platform release see the
@@ -70,6 +82,7 @@ Download and test (no GitHub login needed):
 \`\`\`sh
 wget ${url}
 wget https://github.com/${repo}/releases/download/${tag}/${vsix}
+wget https://github.com/${repo}/releases/download/${tag}/${asset_win}
 wget https://github.com/${repo}/releases/download/${tag}/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
 tar xzf ${asset}
@@ -86,7 +99,7 @@ The aarch64 asset (\`${asset_arm}\`) is what the
 runs, so the browser try tracks dev, not the formal release.
 EOF
 
-title="herdr-rtui dev ${version} (musl, rolling)"
+title="herdr-rtui dev ${version} (musl + windows, rolling)"
 
 if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
   # Replace in place: drop stale assets (old names from earlier
@@ -97,12 +110,12 @@ if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
     --jq '.assets[].name' > "$assets_list"
   while IFS= read -r name; do
     case "$name" in
-      "$asset"|"$asset_arm"|"$vsix"|SHA256SUMS.txt) ;; # stale APK/old names deleted (refs #415)
+      "$asset"|"$asset_arm"|"$asset_win"|"$asset_win_tar"|"$vsix"|SHA256SUMS.txt) ;; # stale APK/old names deleted (refs #415)
       *) gh release delete-asset "$tag" "$name" --repo "$repo" --yes ;;
     esac
   done < "$assets_list"
   rm -f "$assets_list"
-  gh release upload "$tag" "$dist/$asset" "$dist/$asset_arm" "$dist/$vsix" "$dist/SHA256SUMS.txt" \
+  gh release upload "$tag" "$dist/$asset" "$dist/$asset_arm" "$dist/$asset_win" "$dist/$asset_win_tar" "$dist/$vsix" "$dist/SHA256SUMS.txt" \
     --repo "$repo" --clobber
   gh release edit "$tag" --repo "$repo" \
     --title "$title" --notes-file "$notes" --prerelease
@@ -112,7 +125,7 @@ if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
   gh api -X POST "repos/${repo}/git/refs" \
     -f ref="refs/tags/${tag}" -f sha="$sha" >/dev/null
 else
-  gh release create "$tag" "$dist/$asset" "$dist/$asset_arm" "$dist/$vsix" "$dist/SHA256SUMS.txt" \
+  gh release create "$tag" "$dist/$asset" "$dist/$asset_arm" "$dist/$asset_win" "$dist/$asset_win_tar" "$dist/$vsix" "$dist/SHA256SUMS.txt" \
     --repo "$repo" --prerelease --latest=false \
     --target "$sha" --title "$title" --notes-file "$notes"
 fi

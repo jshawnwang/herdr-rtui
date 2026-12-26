@@ -93,13 +93,12 @@ def main():
     args = ap.parse_args()
 
     pkg = json.loads((VSCODE / "package.json").read_text(encoding="utf-8"))
-    version = pkg["version"]
-    if version != args.expect_version:
-        print(f"package-vsix: vscode/package.json version {version} != "
-              f"expected rtui release line {args.expect_version}; "
-              f"bump the extension version to match before releasing",
-              file=sys.stderr)
-        return 1
+    # Stamp the release-line version into the packaged vsix:
+    # source package.json holds the last released version,
+    # dev base is the next patch, so requiring equality broke
+    # dev-release after every version sync (refs #719 gate).
+    version = args.expect_version
+    pkg["version"] = version
 
     # (archive path, source path or generated text) — fixed order.
     entries = [
@@ -114,7 +113,7 @@ def main():
         ("extension/panel-sdk.js", VSCODE / "panel-sdk.js"),
         ("extension/renderer.js", VSCODE / "renderer.js"),
         ("extension/media/icon.svg", VSCODE / "media" / "icon.svg"),
-        ("extension/package.json", VSCODE / "package.json"),
+        ("extension/package.json", json.dumps(pkg, indent=2) + "\n"),
         ("extension/readme.md", VSCODE / "README.md"),
     ]
     out_dir = Path(args.out_dir)
