@@ -66,7 +66,7 @@
     "Input without dispatchable id -> unsupported row (placeholder kept as text)",
     "Image/svg asset missing/refused/over-cap/unknown format -> unsupported row naming why; never a remote fetch, never a leaked file path",
     "Containers deeper than group depth, root container, plain v_flex -> flatten (title kept as bold text); row budget exhausted -> truncated=true",
-    "panel.html (opt-in escape hatch, not implemented in this slice) requires a declarative fallback in this vocabulary or an honest Partial/webview-only label; it never upgrades a verdict by itself"
+    "panel.html (opt-in escape hatch; host/SDK implemented, auto-serving/loader wiring not yet wired) requires a declarative fallback in this vocabulary or an honest Partial/webview-only label; it never upgrades a verdict by itself"
   ],
   "id_rules": {
     "applies_to": [
@@ -417,10 +417,18 @@
   "note": "Declarative UI vocabulary contract: UiNode kinds a mod can produce, the panel wire rows headless flattens them to, caps, id rules, verbs/events, and fallback rules. Vocabulary only; no rendering change. Classes: full = all carried fields honoured on that surface; approximated = usable with the listed dropped fields/fallback; unsupported = honest unsupported row, caps a universal verdict at Partial; untested = not yet verified. Checked by scripts/mod-compat.py check against builder/loader/headless source (static scan, no candidate execution).",
   "refs": "#692 slice 2",
   "unverified": [
-    "VS Code desktop GUI rendering of this vocabulary",
-    "canvas gameboy live frame under load (JS tick budget) and live pty input/stream (read-only snapshot only)",
-    "upstream herdr-app rendering of this vocabulary (app surface not claimed here)",
-    "panel.html escape hatch (design only, not implemented)"
+    "upstream mod.json parser strictness",
+    "real browser / VS Code GUI rendering",
+    "Android WebView",
+    "panel.html auto-serving/loader wiring (host/SDK implemented)",
+    "live multi-client session",
+    "run/exec partial policy (approximated, not denied: run 37/82 commands mapped, exec real argv with demo/snapshot/check rejection)",
+    "live hc",
+    "gesture/action/input paths",
+    "upstream shipped corpus (not in tree)",
+    "canvas live frame under load (JS tick budget)",
+    "live pty input/stream (read-only snapshot only)",
+    "upstream herdr-app rendering of this vocabulary (app surface not claimed here)"
   ],
   "verbs": [
     {
