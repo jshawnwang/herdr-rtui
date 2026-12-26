@@ -213,7 +213,7 @@ says otherwise — `docs/compat-test-report.md`, user guide):
   auto-launch with captured output. Otherwise connects to an existing
   herdr-core Unix socket or shows **labelled demo data**.
   Always report which mode you observed; never present demo as live.
-- Windows: named-pipe transport
+- Windows: `hc connect` stdio transport (hc dials its named pipe)
   `\\.\pipe\herdr-core-<user>-<session>.sock` + auto-launch
   (refs #719, bundled herdr-core.exe #677), CI-smoked;
   real-device UNVERIFIED — never claim live Windows from CI
