@@ -191,9 +191,15 @@ tar xzf herdr-rtui-dev-x86_64-unknown-linux-musl.tar.gz
 Platform notes, honestly:
 
 - **macOS** talks to `hc` over the same Unix socket as Linux.
-- **Windows** has no verified `hc` transport yet (named pipe / TCP
-  unverified), so the Windows build runs in clearly-labelled demo mode
-  for live data until that lands. Mods, config, and the converter work.
+- **Windows** bundles `herdr-core.exe` + `conpty/` (refs #677)
+  and talks to hc over the named pipe
+  `\\.\pipe\herdr-core-<user>-<session>.sock`: RPC, events,
+  attach, and auto-launch (`herdr-core.exe server start`, poll
+  the pipe, first shell async) work the same shape as Unix
+  (refs #719), CI-smoked against the bundled core.
+  `$HC_SOCKET` / config `socket` override the pipe name.
+  Real-Windows-device run is still UNVERIFIED. Mods, config,
+  and the converter work.
   Config home on Windows is `%USERPROFILE%\.config\herdr-app` /
   `herdr-rtui`, matching herdr-app's `~/.config` layout on every OS.
 - **Termux (Android arm64)** is Unix: config homes, mods, and the
@@ -2290,8 +2296,10 @@ the status bar says why (`install hc`,
 7. Don't want auto-launch? `"auto_launch_hc": false` in settings
    or `herdr-rtui --no-auto-launch`.
 
-On Windows demo is expected for now (no verified transport), so
-auto-launch cannot connect there either.
+On Windows the same flow runs over the named pipe
+`\\.\pipe\herdr-core-<user>-<session>.sock` (refs #719);
+`--check` names the pipe when connected. Real-device run is
+still UNVERIFIED.
 
 **Mod does not load / old tree stays.**
 That is by design on error: last good tree kept, error in status bar.
