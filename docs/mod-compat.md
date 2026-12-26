@@ -637,9 +637,9 @@ Caps: 200 rows, text 500 chars, input 4096 chars, group depth 4, image 262144 by
 | `text` | kind, text, bold?, dim? |
 | `unsupported` | kind, node, text, note |
 
-Verbs: `mod` open / panel / panel-action (`button` id) / panel-input (`input` id + `value`); events: `panel.changed`, `snapshot.invalidated`, `notify`. Unknown kinds/ids are explicit errors or unsupported rows, never silent no-ops. The `panel.html` escape hatch (not implemented) requires a declarative fallback in this vocabulary or an honest Partial/webview-only label; it never upgrades a verdict by itself.
+Verbs: `mod` open / panel / panel-action (`button` id) / panel-input (`input` id + `value`); events: `panel.changed`, `snapshot.invalidated`, `notify`. Unknown kinds/ids are explicit errors or unsupported rows, never silent no-ops. The `panel.html` escape hatch host/SDK is implemented (auto-serving/loader wiring not yet wired); it requires a declarative fallback in this vocabulary or an honest Partial/webview-only label; it never upgrades a verdict by itself.
 
-UNVERIFIED: VS Code desktop GUI rendering, canvas gameboy live frame under load, live pty input/stream (read-only snapshot only), upstream herdr-app rendering of this vocabulary, panel.html (design only).
+UNVERIFIED: upstream mod.json parser strictness, real browser / VS Code GUI rendering, Android WebView, panel.html auto-serving/loader wiring, live multi-client session, run/exec partial policy, live hc, gesture/action/input paths, upstream shipped corpus, canvas live frame under load, live pty input/stream (read-only snapshot only).
 
 ## Trace harness + universal verdict (refs #692 slice 3)
 
@@ -693,6 +693,8 @@ UNVERIFIED: live hc, actual GUI/WebView rendering, gesture/action/input paths, u
 Sidecar `herdr.universal.json` (schema `compat/manifest-schema.json`) declares renderers/ui/panel; sidecar wins over an additive mod.json `universal` object (rtui ignores unknown fields, upstream parser UNVERIFIED, so the sidecar is the portable form). The verdict is computed by verify — author-declared verdict/badge fields are rejected by the gate. `panel.html` requires a declarative fallback or an honest Partial/webview-only label.
 
 `compat/herdr.d.ts` is generated from the registry (280 exports annotated @compat class, rtui-only marked just-us); check fails on drift. `herdr.capabilities()` returns surface=rtui, vocabulary v1, 15 node kinds, 9 wire rows, exports {'same': 4, 'approximated': 86, 'unsupported': 73, 'untested': 117}, rtuiOnly 31. convert-mod output carries the sidecar + computed verdict note.
+
+`run`/`exec` are approximated, not denied: `run` maps 37/82 upstream commands (the rest honest-toast), `exec` runs real argv (demo/snapshot/check reject); the partial policy stays UNVERIFIED.
 
 ## herdr.run commands (refs #424)
 

@@ -637,9 +637,9 @@ Caps：rows 200、text 500 chars、input 4096 chars、group depth 4、image 2621
 | `text` | kind, text, bold?, dim? |
 | `unsupported` | kind, node, text, note |
 
-Verb：`mod` open / panel / panel-action（`button` id）/ panel-input（`input` id + `value`）；event：`panel.changed`、`snapshot.invalidated`、`notify`。未知 kind/id 一律 explicit error 或 unsupported row，絕不 silent no-op。`panel.html` escape hatch（未實作）必須有本詞彙的 declarative fallback，否則誠實標 Partial/webview-only；它本身不升級 verdict。
+Verb：`mod` open / panel / panel-action（`button` id）/ panel-input（`input` id + `value`）；event：`panel.changed`、`snapshot.invalidated`、`notify`。未知 kind/id 一律 explicit error 或 unsupported row，絕不 silent no-op。`panel.html` escape hatch 的 host/SDK 已實作（auto-serving/loader wiring 尚未接上）；它必須有本詞彙的 declarative fallback，否則誠實標 Partial/webview-only；它本身不升級 verdict。
 
-UNVERIFIED：VS Code desktop GUI 渲染、canvas gameboy live frame（load 下 JS tick budget）、live pty input/stream（僅 read-only snapshot）、upstream herdr-app 渲染本詞彙、panel.html（僅設計）。
+UNVERIFIED：upstream mod.json parser strictness、真實 browser / VS Code GUI 渲染、Android WebView、panel.html auto-serving/loader wiring、live multi-client session、run/exec partial policy、live hc、gesture/action/input 路徑、upstream shipped corpus、canvas live frame（load 下）、live pty input/stream（僅 read-only snapshot）。
 
 ## Trace harness 與 universal verdict（refs #692 slice 3）
 
@@ -693,6 +693,8 @@ UNVERIFIED：live hc、GUI/WebView 實際渲染、gesture/action/input 路徑、
 Sidecar `herdr.universal.json`（schema `compat/manifest-schema.json`）宣告 renderers/ui/panel；sidecar 優先於 mod.json additive `universal` 物件（rtui 忽略 unknown fields，upstream parser UNVERIFIED，所以 portable 形式是 sidecar）。Verdict 由 verify 計算，作者宣告 verdict/badge 會被 gate 拒絕。`panel.html` 必須有 declarative fallback 或誠實 Partial/webview-only label。
 
 `compat/herdr.d.ts` 由 registry 生成（280 exports 標註 @compat class，rtui-only 標 just-us），drift 時 check 失敗。`herdr.capabilities()` 回傳 surface=rtui、vocabulary v1、15 node kinds、9 wire rows、exports {'same': 4, 'approximated': 86, 'unsupported': 73, 'untested': 117}、rtuiOnly 31。convert-mod 輸出附 sidecar + computed verdict note。
+
+`run`/`exec` 為 approximated、不是 denied：`run` 對應 37/82 upstream commands（其餘 honest toast），`exec` 為 真實 argv 執行（demo/snapshot/check 拒絕）；partial policy 仍列 UNVERIFIED。
 
 ## herdr.run 指令（refs #424）
 
