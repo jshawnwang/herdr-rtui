@@ -178,7 +178,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 設定／按鍵／themes | 共享 `settings.json`/`keys.json`/themes/layouts/mods 格式 + settings mod（herdr-app GUI 未驗證）；font/sounds/zoom/telemetry 等 key 沒有 cell 對應（會回報、不套用） | 同一格式 + rtui 擴充 key（見使用者指南），ASCII 圖示／動態逃生口，`/config` Settings\|Keys hub：scalar key 可即時編輯並儲存，Keys 有效綁定表唯讀（#636） |
 | JS mods | gpui 風格 mods、`main.js`；gallery `yes*` = 程式碼相容、GUI 未驗證 | `mod.js`（改名即可裝到 upstream）+ host 擴充：`herdr.bundle`、canvas/`svg()`/inline image regions、`flowchart()` cell node（#690）、型別化 `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | 輸入 | prefix + hotkeys、`layout.switch` | modal TYPE/COMMAND/HANDOVER、`?ask`/`@`、`/commands`、Smart Esc、Alt layers、每個 agent 自己的 `◆` 顏色 + `◎`/`◉` reach 指示 + `reach read/send` 動詞（#525/#526/#457/#592/#606）；repo 內的 upstream 文件沒有對應功能（GUI 未驗證） |
-| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、stack 依分頁保存＋重啟回到最後 active 分頁、關非 active tab 不移動位置、move/drag 不破壞 pin、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致、tab-bar `+N` overflow + ≡ 選單分頁列（#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646） |
+| 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、stack 預設開、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、stack 依分頁保存＋重啟回到最後 active 分頁、關非 active tab 不移動位置、move/drag 不破壞 pin、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致、tab-bar `+N` overflow + ≡ 選單分頁列、split 分隔線滑鼠調整大小（#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active（#301/#486/#571） |
 | 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573）、`flowchart()` terminal-cell 方框/邊線（不需 graphics protocol，#690） |
 | 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
@@ -1024,7 +1024,7 @@ dir；用該 machine 自己的 shell，絕不默默 fallback
 時攔截，否則照常送到程式），點擊該列跳到下一個，pane 只在該列顯示時縮小一列。
 空的或 unreachable 狀態同樣有一列下一步提示；平靜且正常時不佔
 任何格子。狀態列提示用短式 `^B` prefix（`^B?` = `Ctrl+B ?`）。聚焦的分隔線以 space 身分色粗線（`┃`）發光。
-滑鼠：點擊彩色 chrome 符號（見上）或 mod 按鈕；左拖選取文字時
+滑鼠：點擊彩色 chrome 符號（見上）或 mod 按鈕；split view 中拖曳內部 pane 分隔線（hover 時亮起並有狀態提示、1 格抓取容差）即時調整相鄰兩個 pane，下限 8x4 並有提示——不偷 focus/typing，weights 隨 layout tab 保存，stack view 會提示調整大小在 split view（`prefix+Shift+s`）；鍵盤調整仍是 slice 2（refs #300）。其他位置左拖選取文字時
 限制在起始 pane 內（不會越過相鄰的分割 pane）、放開時透過 OSC 52 複製
 （自動折行的長行複製回原本的單行，真正的換行保留）（狀態列顯示
 `copied N chars`；Ctrl+C/y 重新複製選取、Esc 清除）。
