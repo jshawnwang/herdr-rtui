@@ -1321,6 +1321,46 @@ pub fn handle_owner_line(store: &mut ShareStore, line: &str, now_ms: u64) -> Str
                 "accepted": !require_accept,
             }))
         }
+        "guest.invite" => {
+            // Mint + package as an invite the guest can
+            // join from a file/env (token off argv) or QR.
+            // Local invite names the guest socket; LAN
+            // invite (host:port + cert fingerprint) lands
+            // with the network transport slice.
+            let share =
+                str_field("share").ok_or_else(|| ShareError::BadDescriptor("share".into()))?;
+            let label = str_field("label").unwrap_or_else(|| "guest".into());
+            let kind = match str_field("kind").as_deref() {
+                Some("agent") => GuestKind::Agent,
+                Some("human") | None => GuestKind::Human,
+                Some(other) => {
+                    return Err(ShareError::BadDescriptor(format!("guest kind {other}")));
+                }
+            };
+            let ttl_ms = req
+                .get("ttl_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(DEFAULT_GUEST_TTL_MS);
+            let require_accept = req
+                .get("require_accept")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let socket =
+                str_field("socket").ok_or_else(|| ShareError::BadDescriptor("socket".into()))?;
+            let (guest_id, token) =
+                store.mint_guest_accept(&share, &label, kind, ttl_ms, now_ms, require_accept)?;
+            let invite = format_local_tab_invite(&share, &socket, &token);
+            Ok(serde_json::json!({
+                "share": share,
+                "guest": guest_id,
+                "invite": invite,
+                "qr": crate::sharing::qr_lines(&invite),
+                "role": GuestRole::Viewer.name(),
+                "kind": kind.name(),
+                "expires_at_ms": now_ms.saturating_add(ttl_ms),
+                "accepted": !require_accept,
+            }))
+        }
         "guest.accept" => {
             let share =
                 str_field("share").ok_or_else(|| ShareError::BadDescriptor("share".into()))?;
@@ -2361,8 +2401,8 @@ pub fn join_tab_snapshot(
 pub fn join_tab_print(session: &Option<String>, token: &str) -> Result<(), String> {
     #[cfg(unix)]
     {
-        let path = default_guest_socket_path(session.as_deref())?;
-        let snapshot = join_tab_snapshot(&path, token)?;
+        let (path, token) = resolve_join_input(session, token)?;
+        let snapshot = join_tab_snapshot(&path, &token)?;
         println!(
             "{}",
             serde_json::to_string_pretty(&snapshot["result"])
@@ -2742,8 +2782,8 @@ pub fn join_tab_watch(session: &Option<String>, token: &str) -> Result<(), Strin
         };
         use crossterm::{execute, ExecutableCommand as _};
         use std::io::Write as _;
-        let path = default_guest_socket_path(session.as_deref())?;
-        let mut client = GuestClient::connect(&path, token)?;
+        let (path, token) = resolve_join_input(session, token)?;
+        let mut client = GuestClient::connect(&path, &token)?;
         let snapshot_reply = client.call(serde_json::json!({"verb": "snapshot"}))?;
         if snapshot_reply["ok"] != true {
             return Err("join-tab: snapshot denied".into());
@@ -2904,5 +2944,161 @@ mod guest_view_tests {
         assert_eq!(snap["panes"]["a"]["text"], "changed");
         assert!(snap["panes"].get("b").is_none());
         assert_eq!(snap["revision"], 2);
+    }
+}
+
+// ---- Slice 1g: tab invite format, token off argv ----
+//
+// Local: tab-share-local://<share>?socket=<path>&token=<hex>
+// LAN (transport next slice):
+//   tab-share://<host:port>/<share>?fp=<sha256 hex>&token=<hex>
+// Guests join from --join-tab-file / --join-tab-env so
+// the token never sits on argv (ps-visible).
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabInvite {
+    Local {
+        share: String,
+        socket: String,
+        token: String,
+    },
+    Lan {
+        addr: String,
+        share: String,
+        fingerprint: String,
+        token: String,
+    },
+}
+
+pub fn format_local_tab_invite(share: &str, socket: &str, token: &str) -> String {
+    format!(
+        "tab-share-local://{share}?socket={}&token={}",
+        crate::sharing::percent_encode(socket),
+        crate::sharing::percent_encode(token)
+    )
+}
+
+pub fn format_lan_tab_invite(addr: &str, share: &str, fingerprint: &str, token: &str) -> String {
+    format!(
+        "tab-share://{addr}/{share}?fp={fingerprint}&token={}",
+        crate::sharing::percent_encode(token)
+    )
+}
+
+fn invite_query(query: &str, key: &str) -> Option<String> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(percent_decode(v));
+            }
+        }
+    }
+    None
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(v) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn parse_tab_invite(text: &str) -> Result<TabInvite, String> {
+    let bad = || "not a tab-share invite — paste the whole tab-share://… invite".to_string();
+    let text = text.trim();
+    if let Some(rest) = text.strip_prefix("tab-share-local://") {
+        let (share, query) = rest.split_once('?').ok_or_else(bad)?;
+        if share.is_empty() || share.len() > 64 {
+            return Err(bad());
+        }
+        return Ok(TabInvite::Local {
+            share: share.into(),
+            socket: invite_query(query, "socket").ok_or_else(bad)?,
+            token: invite_query(query, "token").ok_or_else(bad)?,
+        });
+    }
+    let rest = text.strip_prefix("tab-share://").ok_or_else(bad)?;
+    let (addr, rest) = rest.split_once('/').ok_or_else(bad)?;
+    let _: std::net::SocketAddr = addr.parse().map_err(|_| bad())?;
+    let (share, query) = rest.split_once('?').ok_or_else(bad)?;
+    if share.is_empty() || share.len() > 64 {
+        return Err(bad());
+    }
+    let fingerprint = invite_query(query, "fp").ok_or_else(bad)?;
+    if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad());
+    }
+    Ok(TabInvite::Lan {
+        addr: addr.into(),
+        share: share.into(),
+        fingerprint,
+        token: invite_query(query, "token").ok_or_else(bad)?,
+    })
+}
+
+/// Resolve join input: an invite, or a bare token for
+/// the default local guest socket.
+pub fn resolve_join_input(
+    session: &Option<String>,
+    input: &str,
+) -> Result<(std::path::PathBuf, String), String> {
+    let input = input.trim();
+    if input.starts_with("tab-share") {
+        return match parse_tab_invite(input)? {
+            TabInvite::Local { socket, token, .. } => Ok((socket.into(), token)),
+            TabInvite::Lan { .. } => Err(
+                "join-tab: LAN invite transport is the next slice (local invite works now)".into(),
+            ),
+        };
+    }
+    Ok((
+        default_guest_socket_path(session.as_deref())?,
+        input.to_string(),
+    ))
+}
+
+#[cfg(test)]
+mod invite_tests {
+    use super::*;
+
+    #[test]
+    fn tab_invite_roundtrip_and_rejects_735() {
+        let local =
+            format_local_tab_invite("tabshare-1", "/run/user/1000/herdr-rtui/x.sock", "abc123");
+        assert_eq!(
+            parse_tab_invite(&local).unwrap(),
+            TabInvite::Local {
+                share: "tabshare-1".into(),
+                socket: "/run/user/1000/herdr-rtui/x.sock".into(),
+                token: "abc123".into(),
+            }
+        );
+        let fp = "a".repeat(64);
+        let lan = format_lan_tab_invite("192.168.1.5:7777", "tabshare-1", &fp, "abc123");
+        assert!(matches!(
+            parse_tab_invite(&lan).unwrap(),
+            TabInvite::Lan { .. }
+        ));
+        for bad in [
+            "",
+            "tab-share://nope",
+            "tab-share-local://x",
+            "hc-share://1.2.3.4:1/x?fp=zz&token=t",
+        ] {
+            assert!(parse_tab_invite(bad).is_err(), "{bad}");
+        }
+        // QR renders for a local invite.
+        assert!(!crate::sharing::qr_lines(&local).is_empty());
     }
 }

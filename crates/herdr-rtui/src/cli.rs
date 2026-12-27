@@ -139,6 +139,11 @@ RUN:
                     add --watch for the live guest view
                     (q quits, mouse points, typing is
                     never sent to host panes)
+  --join-tab-file <path>
+                    join from an invite/token file
+                    (token off argv; preferred)
+  --join-tab-env <var>
+                    join from an invite/token env var
 
 MODS:
   --install-mod <path|name>
@@ -921,6 +926,24 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
                 );
             }
             "--watch" => a.join_tab_watch = true,
+            "--join-tab-file" => {
+                let path = it.next().ok_or("--join-tab-file needs a path")?;
+                a.join_tab = Some(
+                    std::fs::read_to_string(&path)
+                        .map_err(|e| format!("--join-tab-file {path}: {e}"))?
+                        .trim()
+                        .to_string(),
+                );
+            }
+            "--join-tab-env" => {
+                let var = it.next().ok_or("--join-tab-env needs a variable name")?;
+                a.join_tab = Some(
+                    std::env::var(&var)
+                        .map_err(|_| format!("--join-tab-env {var}: not set"))?
+                        .trim()
+                        .to_string(),
+                );
+            }
             "--join" => {
                 a.join_invite = Some(it.next().ok_or("--join needs a share invite")?);
             }
@@ -1301,7 +1324,7 @@ pub(crate) fn debug_cmd(args: &Args) -> Result<(), String> {
         "HERDR_RTUI_HOME",
         "HERDR_APP_HOME",
     ] {
-        match std::env::var(var) {
+        match std::env::var(&var) {
             Ok(v) if !v.is_empty() => {
                 let _ = writeln!(out, "  {var}={v}");
             }
