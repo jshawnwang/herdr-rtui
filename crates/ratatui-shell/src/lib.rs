@@ -212,6 +212,14 @@ pub struct UiNode {
     /// dispatch is unchanged (the mod still owns refusing).
     #[serde(default, skip_serializing_if = "is_false")]
     pub disabled: bool,
+    /// `button` plain / bracket-free (refs #742): opt-in
+    /// clickable word — label only, no `[ ]` host chrome,
+    /// accent at rest (mod fg wins), hover/pressed/active
+    /// paint and click dispatch unchanged. Upstream gpui
+    /// `div().on_click(fn)` paints just text; this is the
+    /// cell form. Default false = `[ label ]` as before.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub plain: bool,
     /// gpui `.active(|s| ...)` pressed style (refs #571):
     /// style-only closure captured at load like `hover`,
     /// painted while the button is pressed / flashing.
@@ -1092,6 +1100,7 @@ impl UiNode {
             asset_missing: false,
             active: false,
             disabled: false,
+            plain: false,
             pressed_style: None,
             click_regions: Vec::new(),
             flow_nodes: Vec::new(),
@@ -1139,6 +1148,7 @@ impl UiNode {
             asset_missing: false,
             active: false,
             disabled: false,
+            plain: false,
             pressed_style: None,
             click_regions: Vec::new(),
             flow_nodes: Vec::new(),
@@ -1164,6 +1174,11 @@ impl UiNode {
     }
     pub fn on_click(mut self, name: impl Into<String>) -> Self {
         self.on_click = Some(name.into());
+        self
+    }
+    /// Bracket-free clickable word (refs #742).
+    pub fn plain(mut self, plain: bool) -> Self {
+        self.plain = plain;
         self
     }
     /// Explicit canvas height in rows (0 = default).

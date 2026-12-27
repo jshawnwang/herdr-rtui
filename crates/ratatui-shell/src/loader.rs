@@ -641,6 +641,11 @@ if (typeof globalThis.localStorage === "undefined") {
       if (t.active) { t.bold = true; styleKids(t); } },
     disabled: (t, v) => { t.disabled = v === undefined || !!v;
       if (t.disabled) { t.dim = true; styleKids(t); } },
+    // Bracket-free clickable word (refs #742): .plain()
+    // before or after .on_click(fn) — the flag rides the
+    // node through the div->button conversion. Also
+    // button(label, fn, {plain: true}) / JSON "plain": true.
+    plain: (t, v) => { t.plain = v === undefined || !!v; },
     on_click: (t, fn) => {
       if (typeof fn === "string") { t.on_click = fn; return; }
       if (typeof fn === "function") {
@@ -649,9 +654,15 @@ if (typeof globalThis.localStorage === "undefined") {
         t.on_click = id;
         if (t.type === "div" || t.type === "v_flex" || t.type === "h_flex") {
           // Clickable container: render as a button row carrying
-          // its text, keeping children for the tree shape.
-          const firstText = (t.children || []).find((c) => c.type === "text");
-          if (!t.text && firstText) t.text = firstText.text;
+          // its text. The copied first text child is removed,
+          // else render paints label + child = "details details"
+          // (refs #742 real-frame catch); other children stay.
+          const kids = t.children || [];
+          const firstText = kids.find((c) => c.type === "text");
+          if (!t.text && firstText) {
+            t.text = firstText.text;
+            t.children = kids.filter((c) => c !== firstText);
+          }
           t.type = "button";
         }
       }
@@ -7506,6 +7517,46 @@ export default class M extends View {
             n.children[3].pressed_style.as_ref()
                 .and_then(|h| h.bg.as_deref()),
             Some("#ff0000"), "pressed style captured");
+    }
+
+    #[cfg(feature = "quickjs")]
+    #[test]
+    fn plain_button_option_fluent_and_div_order() {
+        // Refs #742: {plain:true} option, .plain() fluent,
+        // and div().on_click(fn).plain() / .plain() first —
+        // the flag rides the div->button conversion.
+        let n = parse_mod_source(
+            "import { v_flex, h_flex, div, text, button } from \"ratatui-shell\";\n\
+             export default v_flex([\n\
+               button(\"dm\", \"dm\", { plain: true }),\n\
+               button(\"pair\", \"pair\").plain(),\n\
+               div().child(\"details\")\
+                 .on_click((_e, cx) => cx.notify()).plain(),\n\
+               div().child(\"rename\").plain()\
+                 .on_click((_e, cx) => cx.notify()),\n\
+               button(\"Go\", \"go\"),\n\
+               button(\"off\", \"off\").plain(true).plain(false),\n\
+             ]);",
+        )
+        .unwrap();
+        for (i, label) in ["dm", "pair", "details", "rename"].iter().enumerate() {
+            let c = &n.children[i];
+            assert_eq!(c.kind, "button", "{label} kind");
+            assert!(c.plain, "{label} plain");
+            assert!(c.on_click.is_some(), "{label} on_click kept");
+        }
+        assert_eq!(n.children[2].button_label(), "details",
+            "div label not duplicated");
+        assert!(!n.children[4].plain, "default button not plain");
+        assert!(!n.children[5].plain, ".plain(false) clears");
+        // JSON form rides serde: "plain": true.
+        let n: crate::UiNode = serde_json::from_str(
+            r#"{"type":"button","text":"dm","on_click":"dm","plain":true}"#,
+        )
+        .unwrap();
+        assert!(n.plain);
+        let s = serde_json::to_string(&n).unwrap();
+        assert!(s.contains(r#""plain":true"#), "{s}");
     }
 
     #[cfg(feature = "quickjs")]
