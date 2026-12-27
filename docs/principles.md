@@ -44,7 +44,7 @@ Space = machine + repo (exact dir outside git).
         Derived, not a container; worktrees are
         `↳ branch` groups inside the repo space.
 Tab   = a view. 1 pane = pin, many panes = layout,
-        stack = a kind of layout (tab mode toggle).
+        stack = a node in the layout tree (partial/multi-stack; toggle Stack all / Unstack, never spawns, refs #723).
 Main  = single-pane layout, follows sidebar selection,
         anchored right beside the green ball.
 ```
