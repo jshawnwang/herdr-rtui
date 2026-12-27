@@ -352,6 +352,10 @@ struct Share {
     descriptor: TabDescriptor,
     revision: u64,
     guests: Vec<Guest>,
+    /// Declarative panel trees for included mods, pushed
+    /// by the host side (mod runs once host-side; guests
+    /// only render). Keyed by mod name.
+    mod_panels: std::collections::HashMap<String, serde_json::Value>,
 }
 
 /// Membership change from a live descriptor update, for
@@ -408,6 +412,7 @@ impl ShareStore {
                 descriptor,
                 revision: 1,
                 guests: Vec::new(),
+                mod_panels: std::collections::HashMap::new(),
             },
         );
         Ok(id)
@@ -621,6 +626,46 @@ impl ShareStore {
                 guest.pointer = Some((pane.to_string(), x, y, now_ms));
             }
         }
+    }
+
+    /// Host pushes an included mod's declarative panel.
+    /// Mods not in the descriptor are refused, so a
+    /// private/excluded mod can never relay by accident.
+    pub fn set_mod_panel(
+        &mut self,
+        share_id: &str,
+        mod_name: &str,
+        panel: serde_json::Value,
+    ) -> Result<(), ShareError> {
+        let share = self
+            .shares
+            .get_mut(share_id)
+            .ok_or_else(|| ShareError::NoSuchShare(share_id.to_string()))?;
+        if !share
+            .descriptor
+            .included_mods
+            .iter()
+            .any(|m| m.name == mod_name)
+        {
+            return Err(ShareError::BadDescriptor(format!(
+                "mod {mod_name} not included in this share"
+            )));
+        }
+        if panel.to_string().len() > 64 * 1024 {
+            return Err(ShareError::BadDescriptor("mod panel too large".into()));
+        }
+        share.mod_panels.insert(mod_name.to_string(), panel);
+        Ok(())
+    }
+
+    pub fn mod_panels(
+        &self,
+        share_id: &str,
+    ) -> std::collections::HashMap<String, serde_json::Value> {
+        self.shares
+            .get(share_id)
+            .map(|s| s.mod_panels.clone())
+            .unwrap_or_default()
     }
 
     pub fn descriptor(&self, share_id: &str) -> Result<&TabDescriptor, ShareError> {
@@ -1324,6 +1369,18 @@ pub fn handle_owner_line(store: &mut ShareStore, line: &str, now_ms: u64) -> Str
                 "accepted": !require_accept,
             }))
         }
+        "mod.panel" => {
+            let share =
+                str_field("share").ok_or_else(|| ShareError::BadDescriptor("share".into()))?;
+            let mod_name =
+                str_field("mod").ok_or_else(|| ShareError::BadDescriptor("mod".into()))?;
+            let panel = req
+                .get("panel")
+                .cloned()
+                .ok_or_else(|| ShareError::BadDescriptor("panel".into()))?;
+            store.set_mod_panel(&share, &mod_name, panel)?;
+            Ok(serde_json::json!({"share": share, "mod": mod_name, "relayed": true}))
+        }
         "guest.invite" => {
             // Mint + package as an invite the guest can
             // join from a file/env (token off argv) or QR.
@@ -1871,6 +1928,7 @@ fn snapshot_payload(
             "descriptor": descriptor.to_json(),
             "panes": panes,
             "roster": roster_json(&roster),
+            "mods": store.mod_panels(share_id),
         }),
         sent,
     ))
@@ -2000,6 +2058,7 @@ pub fn handle_guest_line(
                         "changed": changed,
                         "removed": removed,
                         "roster": payload["roster"].clone(),
+                        "mods": payload["mods"].clone(),
                     }),
                 )
             }
@@ -2637,6 +2696,27 @@ pub fn guest_pane_rects(
     }
 }
 
+fn collect_panel_text(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(text) => out.push(text.clone()),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_panel_text(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, item) in map {
+                if key == "text" || key == "label" || key == "title" {
+                    collect_panel_text(item, out);
+                } else if item.is_array() || item.is_object() {
+                    collect_panel_text(item, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 fn put_text(frame: &mut [Vec<char>], x: u16, y: u16, text: &str, max_w: u16) {
     if (y as usize) >= frame.len() {
         return;
@@ -2719,6 +2799,28 @@ pub fn render_guest_frame(
                     frame[cy as usize][cx as usize] = '◆';
                 }
             }
+        }
+    }
+    // Included mod panels as footer lines (declarative
+    // tree flattened to its text leaves, host-run only).
+    if let Some(mods) = snapshot["mods"].as_object() {
+        let mut names: Vec<&String> = mods.keys().collect();
+        names.sort();
+        let mut row = height.saturating_sub(1);
+        for name in names.iter().rev() {
+            let mut texts = Vec::new();
+            collect_panel_text(&mods[*name], &mut texts);
+            if row == 0 {
+                break;
+            }
+            put_text(
+                &mut frame,
+                0,
+                row,
+                &format!("▸ {name}: {}", texts.join(" · ")),
+                width,
+            );
+            row = row.saturating_sub(1);
         }
     }
     frame
@@ -2872,6 +2974,9 @@ pub fn apply_guest_diff(snapshot: &mut serde_json::Value, diff: &serde_json::Val
     }
     if !diff["roster"].is_null() {
         snapshot["roster"] = diff["roster"].clone();
+    }
+    if !diff["mods"].is_null() {
+        snapshot["mods"] = diff["mods"].clone();
     }
     snapshot["revision"] = diff["revision"].clone();
 }
@@ -3505,5 +3610,65 @@ mod lan_tests {
         line.clear();
         reader.read_line(&mut line).unwrap();
         assert!(line.contains("lan pane"), "{line}");
+    }
+}
+
+#[cfg(test)]
+mod mod_relay_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn mod_panel_relay_only_included_735() {
+        let mut store = ShareStore::new();
+        let descriptor = TabDescriptor {
+            tab_id: "tab-1".into(),
+            name: "work".into(),
+            tree: PaneTree::leaf("a"),
+            float_pane: None,
+            included_mods: vec![ModInclusion {
+                name: "clock".into(),
+                private: false,
+            }],
+            allow_private_mods: false,
+        };
+        let share = store.create_share(descriptor).unwrap();
+        let now = 1_000_000u64;
+        let (_g, token) = store
+            .mint_guest(&share, "alice", GuestKind::Human, 3_600_000, now)
+            .unwrap();
+        // Excluded mod refused.
+        assert!(store
+            .set_mod_panel(&share, "secret-mod", serde_json::json!({"text": "no"}))
+            .is_err());
+        store
+            .set_mod_panel(&share, "clock", serde_json::json!({"text": "12:00"}))
+            .unwrap();
+        let source: HashMap<String, String> = HashMap::new();
+        let mut sess = None;
+        let hello = handle_guest_line(
+            &mut store,
+            &mut sess,
+            &source,
+            &serde_json::json!({"id":1,"verb":"hello","version":1,"token":token}).to_string(),
+            now,
+        );
+        assert!(hello.contains("\"ok\":true"), "{hello}");
+        let snap = handle_guest_line(
+            &mut store,
+            &mut sess,
+            &source,
+            &serde_json::json!({"id":2,"verb":"snapshot"}).to_string(),
+            now,
+        );
+        assert!(snap.contains("12:00"), "{snap}");
+        assert!(!snap.contains("secret-mod"), "{snap}");
+        // Frame footer shows the panel.
+        let snap_v: serde_json::Value = serde_json::from_str(&snap).unwrap();
+        let frame = render_guest_frame(&snap_v["result"], 40, 6, false);
+        assert!(
+            frame.iter().any(|l| l.contains("▸ clock: 12:00")),
+            "{frame:?}"
+        );
     }
 }
