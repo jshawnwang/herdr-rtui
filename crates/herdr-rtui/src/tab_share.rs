@@ -2213,3 +2213,172 @@ mod line_limit_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+// ---- Slice 1d: daemon CLI wiring ----
+//
+// `--tab-share-daemon` binds owner + guest sockets and
+// serves pane text from hc `terminal.read`. Shares live
+// in memory only: daemon restart ends every share.
+// `--join-tab <token>` is the local guest check: hello +
+// snapshot, printed. The guest TUI renders the same
+// protocol in a later slice; LAN/tailnet invite wraps it
+// after that, never public by default.
+
+/// Pane text from hc. No socket (demo / hc down) reads
+/// as unavailable, never invented.
+pub struct HcPaneSource {
+    pub socket: Option<std::path::PathBuf>,
+}
+
+impl PaneSource for HcPaneSource {
+    fn read_pane(&self, pane: &str) -> Option<String> {
+        let socket = self.socket.as_ref()?;
+        crate::hc::read_terminal_socket(socket, pane)
+            .ok()
+            .map(|lines| lines.join("\n"))
+    }
+}
+
+#[cfg(unix)]
+pub fn run_daemon(
+    session: &Option<String>,
+    hc_socket: Option<std::path::PathBuf>,
+) -> Result<(), String> {
+    use std::sync::{Arc, Mutex};
+    let owner_path = default_owner_socket_path(session.as_deref())?;
+    let guest_path = default_guest_socket_path(session.as_deref())?;
+    let owner_listener = owner_socket::bind_owner_socket(&owner_path)?;
+    let guest_listener = guest_socket::bind_guest_socket(&guest_path)?;
+    let store = Arc::new(Mutex::new(ShareStore::new()));
+    let source: Arc<dyn PaneSource + Send + Sync> = Arc::new(HcPaneSource { socket: hc_socket });
+    eprintln!(
+        "tab-share daemon: owner {} guest {} (Viewer only, local)",
+        owner_path.display(),
+        guest_path.display()
+    );
+    let guest_store = Arc::clone(&store);
+    std::thread::spawn(move || {
+        let _ = guest_socket::serve_guest(guest_listener, guest_store, source);
+    });
+    owner_socket::serve_owner(owner_listener, store)
+}
+
+#[cfg(not(unix))]
+pub fn run_daemon(
+    _session: &Option<String>,
+    _hc_socket: Option<std::path::PathBuf>,
+) -> Result<(), String> {
+    Err("tab-share daemon: Unix only in this slice (Windows UNVERIFIED)".into())
+}
+
+/// Guest client: hello + snapshot over the local guest
+/// socket. Returns the snapshot value; denied is an
+/// honest error, not an empty tab.
+#[cfg(unix)]
+pub fn join_tab_snapshot(
+    guest_path: &std::path::Path,
+    token: &str,
+) -> Result<serde_json::Value, String> {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let mut stream = std::os::unix::net::UnixStream::connect(guest_path)
+        .map_err(|e| format!("join-tab: connect {}: {e}", guest_path.display()))?;
+    let mut reader = BufReader::new(
+        stream
+            .try_clone()
+            .map_err(|e| format!("join-tab: clone: {e}"))?,
+    );
+    let mut send = |value: serde_json::Value| -> Result<serde_json::Value, String> {
+        writeln!(stream, "{value}").map_err(|e| format!("join-tab: send: {e}"))?;
+        let mut line = String::new();
+        reader
+            .read_line(&mut line)
+            .map_err(|e| format!("join-tab: read: {e}"))?;
+        if line.trim().is_empty() {
+            return Err("join-tab: daemon closed the connection".into());
+        }
+        serde_json::from_str(&line).map_err(|e| format!("join-tab: bad reply: {e}"))
+    };
+    let hello = send(serde_json::json!({
+        "id": 1, "verb": "hello",
+        "version": TAB_SHARE_PROTOCOL_VERSION, "token": token,
+    }))?;
+    if hello["ok"] != true {
+        return Err("join-tab: denied (bad, expired, revoked, or unaccepted token)".into());
+    }
+    let snapshot = send(serde_json::json!({"id": 2, "verb": "snapshot"}))?;
+    if snapshot["ok"] != true {
+        return Err("join-tab: snapshot denied".into());
+    }
+    Ok(snapshot)
+}
+
+pub fn join_tab_print(session: &Option<String>, token: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let path = default_guest_socket_path(session.as_deref())?;
+        let snapshot = join_tab_snapshot(&path, token)?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&snapshot["result"])
+                .map_err(|e| format!("join-tab: print: {e}"))?
+        );
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (session, token);
+        Err("join-tab: Unix only in this slice (Windows UNVERIFIED)".into())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod daemon_cli_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn join_tab_snapshot_end_to_end_735() {
+        let dir = std::env::temp_dir().join(format!("tabshare-735-join-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let guest_path = dir.join("guest.sock");
+        let store = Arc::new(Mutex::new(ShareStore::new()));
+        let (share, token) = {
+            let mut guard = store.lock().unwrap();
+            let descriptor = TabDescriptor {
+                tab_id: "tab-1".into(),
+                name: "work".into(),
+                tree: crate::layout::PaneTree::Leaf("t1".into()),
+                float_pane: None,
+                included_mods: Vec::new(),
+                allow_private_mods: false,
+            };
+            let share = guard.create_share(descriptor).unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64;
+            let (_guest, token) = guard
+                .mint_guest_accept(&share, "alice", GuestKind::Human, 3_600_000, now, false)
+                .unwrap();
+            (share, token)
+        };
+        let _ = share;
+        let source: Arc<dyn PaneSource + Send + Sync> = Arc::new(HashMap::from([
+            ("t1".to_string(), "hello pane".to_string()),
+            ("secret".to_string(), "never".to_string()),
+        ]));
+        let listener = guest_socket::bind_guest_socket(&guest_path).unwrap();
+        let serve_store = Arc::clone(&store);
+        std::thread::spawn(move || {
+            let _ = guest_socket::serve_guest(listener, serve_store, source);
+        });
+        let snapshot = join_tab_snapshot(&guest_path, &token).unwrap();
+        let text = snapshot.to_string();
+        assert!(text.contains("hello pane"), "{text}");
+        assert!(!text.contains("never"), "outside-share pane leaked: {text}");
+        assert!(join_tab_snapshot(&guest_path, "wrong-token").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

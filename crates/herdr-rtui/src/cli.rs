@@ -125,6 +125,17 @@ RUN:
                     $XDG_RUNTIME_DIR/herdr-rtui/<session>.sock,
                     else ${XDG_STATE_HOME:-~/.local/state}/
                     herdr-rtui/<session>.sock; 0600)
+  --tab-share-daemon
+                    serve layout tab sharing (refs #735):
+                    owner + guest sockets beside the
+                    headless socket, pane text from hc
+                    terminal.read. Viewer guests only;
+                    local endpoint (LAN/tailnet invite
+                    later, never public by default)
+  --join-tab <token>
+                    join a shared layout tab as Viewer
+                    with a guest token and print its
+                    snapshot (local guest socket)
 
 MODS:
   --install-mod <path|name>
@@ -447,6 +458,10 @@ pub(crate) struct Args {
     pub(crate) headless: bool,
     /// --headless-socket `<path>`: headless socket override.
     pub(crate) headless_socket: Option<PathBuf>,
+    /// --tab-share-daemon (refs #735).
+    pub(crate) tab_share_daemon: bool,
+    /// --join-tab `<token>` (refs #735).
+    pub(crate) join_tab: Option<String>,
     pub(crate) report_issue: bool,
     /// --join `<invite>`: start in guest view (refs #472).
     pub(crate) join_invite: Option<String>,
@@ -816,6 +831,8 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
         snapshot: false,
         headless: false,
         headless_socket: None,
+        tab_share_daemon: false,
+        join_tab: None,
         report_issue: false,
         join_invite: None,
         install_mod: None,
@@ -890,6 +907,14 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
             "--force" => a.force = true,
             "--dry-run" => a.dry_run = true,
             "--demo" => a.demo = true,
+            "--tab-share-daemon" => a.tab_share_daemon = true,
+            "--join-tab" => {
+                a.join_tab = Some(
+                    it.next()
+                        .ok_or("--join-tab needs a guest token")?
+                        .to_string(),
+                );
+            }
             "--join" => {
                 a.join_invite = Some(it.next().ok_or("--join needs a share invite")?);
             }
