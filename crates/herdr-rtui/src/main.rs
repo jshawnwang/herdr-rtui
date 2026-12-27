@@ -183,6 +183,8 @@ mod pane_io;
 mod picker;
 mod run_tui;
 mod sharing;
+// Layout tab sharing daemon share state (refs #735).
+mod tab_share;
 mod sidebar;
 mod space;
 mod status;
