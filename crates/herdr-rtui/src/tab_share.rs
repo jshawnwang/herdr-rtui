@@ -3389,6 +3389,9 @@ pub fn connect_guest_tls(
     addr: &std::net::SocketAddr,
     fingerprint_hex: &str,
 ) -> Result<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>, String> {
+    if fingerprint_hex.len() != 64 || !fingerprint_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("join-tab: bad fingerprint".into());
+    }
     let mut fingerprint = [0u8; 32];
     for (i, pair) in fingerprint_hex.as_bytes().chunks(2).enumerate() {
         fingerprint[i] = u8::from_str_radix(
@@ -3471,6 +3474,16 @@ mod lan_tests {
         });
         // Wrong fingerprint: handshake fails, no token sent.
         assert!(connect_guest_tls(&addr, &"b".repeat(64)).is_err());
+        // Malformed fingerprints error, never panic/pad.
+        for bad in [
+            "b".repeat(66),
+            "b".repeat(62),
+            "z".repeat(64),
+            String::new(),
+        ] {
+            let err = connect_guest_tls(&addr, &bad).unwrap_err();
+            assert!(err.contains("bad fingerprint"), "{err}");
+        }
         let mut tls = connect_guest_tls(&addr, &fp).unwrap();
         use std::io::{BufRead as _, BufReader, Write as _};
         writeln!(
