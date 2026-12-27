@@ -330,6 +330,9 @@ struct Guest {
     /// accepted. Generic hook; who asks for the accept
     /// is the caller's UI, not this state.
     accepted: bool,
+    /// Last pointer presence (pane, x, y, at_ms).
+    /// Cleared when its pane leaves the share.
+    pointer: Option<(String, u16, u16, u64)>,
 }
 
 /// Roster row: everything a guest may see about another
@@ -341,6 +344,7 @@ pub struct RosterEntry {
     pub kind: GuestKind,
     pub role: GuestRole,
     pub color: String,
+    pub pointer: Option<(String, u16, u16, u64)>,
 }
 
 struct Share {
@@ -437,6 +441,13 @@ impl ShareStore {
             .filter(|p| !after.contains(p))
             .cloned()
             .collect();
+        for guest in &mut share.guests {
+            if let Some((pane, _, _, _)) = &guest.pointer {
+                if removed.contains(pane) {
+                    guest.pointer = None;
+                }
+            }
+        }
         share.descriptor = descriptor;
         share.revision += 1;
         Ok(MembershipChange {
@@ -550,6 +561,7 @@ impl ShareStore {
             expires_at_ms: now_ms.saturating_add(ttl_ms),
             revoked: false,
             accepted: !require_accept,
+            pointer: None,
         });
         Ok((guest_id, hex(raw_token)))
     }
@@ -585,8 +597,27 @@ impl ShareStore {
                 kind: g.kind,
                 role: g.role,
                 color: g.color.clone(),
+                pointer: g.pointer.clone(),
             })
             .collect())
+    }
+
+    /// Record pointer presence. Caller authorized the
+    /// verb + pane against current membership first.
+    pub fn set_pointer(
+        &mut self,
+        share_id: &str,
+        guest_id: &str,
+        pane: &str,
+        x: u16,
+        y: u16,
+        now_ms: u64,
+    ) {
+        if let Some(share) = self.shares.get_mut(share_id) {
+            if let Some(guest) = share.guests.iter_mut().find(|g| g.id == guest_id) {
+                guest.pointer = Some((pane.to_string(), x, y, now_ms));
+            }
+        }
     }
 
     pub fn descriptor(&self, share_id: &str) -> Result<&TabDescriptor, ShareError> {
@@ -1796,19 +1827,33 @@ fn snapshot_payload(
             "revision": revision,
             "descriptor": descriptor.to_json(),
             "panes": panes,
-            "roster": roster.iter().map(|r| serde_json::json!({
-                "guest": r.guest_id, "label": r.label,
-                "kind": r.kind.name(), "role": r.role.name(), "color": r.color,
-            })).collect::<Vec<_>>(),
+            "roster": roster_json(&roster),
         }),
         sent,
     ))
 }
 
+fn roster_json(roster: &[RosterEntry]) -> serde_json::Value {
+    serde_json::Value::Array(
+        roster
+            .iter()
+            .map(|r| {
+                serde_json::json!({
+                    "guest": r.guest_id, "label": r.label,
+                    "kind": r.kind.name(), "role": r.role.name(), "color": r.color,
+                    "pointer": r.pointer.as_ref().map(|(pane, x, y, at)| {
+                        serde_json::json!({"pane": pane, "x": x, "y": y, "at_ms": at})
+                    }),
+                })
+            })
+            .collect(),
+    )
+}
+
 /// Handle one guest request line. `session` is None
 /// until a valid hello; every later verb re-authorizes.
 pub fn handle_guest_line(
-    store: &ShareStore,
+    store: &mut ShareStore,
     session: &mut Option<GuestSession>,
     source: &dyn PaneSource,
     line: &str,
@@ -1911,6 +1956,7 @@ pub fn handle_guest_line(
                         "descriptor": if membership_changed { payload["descriptor"].clone() } else { serde_json::Value::Null },
                         "changed": changed,
                         "removed": removed,
+                        "roster": payload["roster"].clone(),
                     }),
                 )
             }
@@ -1921,6 +1967,14 @@ pub fn handle_guest_line(
             let y = req.get("y").and_then(|v| v.as_u64());
             match (pane, x, y) {
                 (Some(pane), Some(x), Some(y)) if x <= u16::MAX as u64 && y <= u16::MAX as u64 => {
+                    store.set_pointer(
+                        &sess.share_id.clone(),
+                        &sess.guest_id.clone(),
+                        pane,
+                        x as u16,
+                        y as u16,
+                        now_ms,
+                    );
                     owner_ok(
                         &id,
                         serde_json::json!({"pane": pane, "x": x, "y": y, "guest": sess.guest_id}),
@@ -1930,15 +1984,7 @@ pub fn handle_guest_line(
             }
         }
         GuestVerb::Roster => match store.roster(&sess.share_id, now_ms) {
-            Ok(roster) => owner_ok(
-                &id,
-                serde_json::json!({
-                    "roster": roster.iter().map(|r| serde_json::json!({
-                        "guest": r.guest_id, "label": r.label,
-                        "kind": r.kind.name(), "role": r.role.name(), "color": r.color,
-                    })).collect::<Vec<_>>()
-                }),
-            ),
+            Ok(roster) => owner_ok(&id, serde_json::json!({"roster": roster_json(&roster)})),
             Err(_) => guest_err(&id),
         },
         _ => guest_err(&id),
@@ -2015,9 +2061,9 @@ pub mod guest_socket {
                 Ok(_) if line.len() as u64 > LINE_LIMIT => return,
                 Ok(_) => {
                     let response = {
-                        let guard = store.lock().unwrap();
+                        let mut guard = store.lock().unwrap();
                         handle_guest_line(
-                            &guard,
+                            &mut guard,
                             &mut session,
                             source.as_ref(),
                             line.trim(),
@@ -2380,5 +2426,92 @@ mod daemon_cli_tests {
         assert!(!text.contains("never"), "outside-share pane leaked: {text}");
         assert!(join_tab_snapshot(&guest_path, "wrong-token").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod presence_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    #[test]
+    fn pointer_presence_relayed_and_cleared_735() {
+        let mut store = ShareStore::new();
+        let descriptor = TabDescriptor {
+            tab_id: "tab-1".into(),
+            name: "work".into(),
+            tree: PaneTree::Row(vec![(0.5, PaneTree::leaf("a")), (0.5, PaneTree::leaf("b"))]),
+            float_pane: None,
+            included_mods: Vec::new(),
+            allow_private_mods: false,
+        };
+        let share = store.create_share(descriptor.clone()).unwrap();
+        let now = 1_000_000u64;
+        let (_ga, alice) = store
+            .mint_guest(&share, "alice", GuestKind::Human, 3_600_000, now)
+            .unwrap();
+        let (_gb, bob) = store
+            .mint_guest(&share, "bob", GuestKind::Agent, 3_600_000, now)
+            .unwrap();
+        let source: HashMap<String, String> = HashMap::new();
+        let mut alice_sess = None;
+        let mut bob_sess = None;
+        for (sess, token) in [(&mut alice_sess, &alice), (&mut bob_sess, &bob)] {
+            let hello = handle_guest_line(
+                &mut store,
+                sess,
+                &source,
+                &serde_json::json!({"id":1,"verb":"hello","version":1,"token":token}).to_string(),
+                now,
+            );
+            assert!(hello.contains("\"ok\":true"), "{hello}");
+        }
+        let pointed = handle_guest_line(
+            &mut store,
+            &mut alice_sess,
+            &source,
+            &serde_json::json!({"id":2,"verb":"pointer","pane":"a","x":3,"y":2}).to_string(),
+            now + 1,
+        );
+        assert!(pointed.contains("\"ok\":true"), "{pointed}");
+        // Bob sees alice's pointer in roster and diff.
+        let roster = handle_guest_line(
+            &mut store,
+            &mut bob_sess,
+            &source,
+            &serde_json::json!({"id":3,"verb":"roster"}).to_string(),
+            now + 2,
+        );
+        let roster: serde_json::Value = serde_json::from_str(&roster).unwrap();
+        let alice_row = roster["result"]["roster"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["label"] == "alice")
+            .unwrap()
+            .clone();
+        assert_eq!(alice_row["pointer"]["pane"], "a");
+        assert_eq!(alice_row["pointer"]["x"], 3);
+        assert_eq!(alice_row["pointer"]["y"], 2);
+        // Removing pane a clears the pointer presence.
+        let mut smaller = descriptor;
+        smaller.tree = PaneTree::leaf("b");
+        store.update_share(&share, smaller).unwrap();
+        let roster = handle_guest_line(
+            &mut store,
+            &mut bob_sess,
+            &source,
+            &serde_json::json!({"id":4,"verb":"roster"}).to_string(),
+            now + 3,
+        );
+        let roster: serde_json::Value = serde_json::from_str(&roster).unwrap();
+        let alice_row = roster["result"]["roster"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["label"] == "alice")
+            .unwrap()
+            .clone();
+        assert_eq!(alice_row["pointer"], serde_json::Value::Null);
     }
 }
