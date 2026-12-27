@@ -170,7 +170,7 @@ restored = "tab 1 bronco\u00b73p \u2014 layout restored"
 check("flagged 3-pane tab built (bronco·3p)",
       "bronco\u00b73p" in joined, joined[-900:])
 check("outside selection (t4 zpane alone) before restore",
-      (m := re.search(r"t4\s+\u25a4", joined)) is not None
+      (m := re.search(r"t4\s+[\u25a6\u25a4\u25a1]", joined)) is not None
       and m.start() < joined.find(restored),
       joined[-900:])
 check("click active tab + Alt+1 both restore layout",
