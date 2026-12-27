@@ -2515,3 +2515,394 @@ mod presence_tests {
         assert_eq!(alice_row["pointer"], serde_json::Value::Null);
     }
 }
+
+// ---- Slice 1f: guest view ----
+//
+// `--join-tab <token> --watch` renders the shared tab
+// live: header (tab, Viewer, roster), panes by layout
+// tree, other guests' pointers as ◆, stale label when
+// the daemon stops answering. Typing is never sent to
+// host panes; q/Esc leaves, mouse move points.
+
+/// Pane rectangles from a descriptor tree JSON value.
+pub fn guest_pane_rects(
+    tree: &serde_json::Value,
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    out: &mut Vec<(String, u16, u16, u16, u16)>,
+) {
+    if let Some(leaf) = tree.get("leaf").and_then(|v| v.as_str()) {
+        out.push((leaf.to_string(), x, y, w, h));
+        return;
+    }
+    for (key, horizontal) in [("row", true), ("column", false)] {
+        if let Some(children) = tree.get(key).and_then(|v| v.as_array()) {
+            let total: f64 = children
+                .iter()
+                .map(|c| c.get(0).and_then(|v| v.as_f64()).unwrap_or(1.0))
+                .sum();
+            let mut offset = 0u16;
+            for (i, child) in children.iter().enumerate() {
+                let weight = child.get(0).and_then(|v| v.as_f64()).unwrap_or(1.0);
+                let span = if horizontal { w } else { h };
+                let size = if i + 1 == children.len() {
+                    span.saturating_sub(offset)
+                } else {
+                    ((span as f64 * weight / total.max(f64::EPSILON)).round() as u16).max(1)
+                };
+                let node = child.get(1).cloned().unwrap_or(serde_json::Value::Null);
+                if horizontal {
+                    guest_pane_rects(&node, x + offset, y, size, h, out);
+                } else {
+                    guest_pane_rects(&node, x, y + offset, w, size, out);
+                }
+                offset += size;
+            }
+            return;
+        }
+    }
+    if let Some(children) = tree.get("stack").and_then(|v| v.as_array()) {
+        // Stack shows its first pane; the rest are named
+        // in the pane title by the renderer.
+        if let Some(first) = children.first() {
+            guest_pane_rects(first, x, y, w, h, out);
+        }
+    }
+}
+
+fn put_text(frame: &mut [Vec<char>], x: u16, y: u16, text: &str, max_w: u16) {
+    if (y as usize) >= frame.len() {
+        return;
+    }
+    for (i, ch) in text.chars().take(max_w as usize).enumerate() {
+        let cx = x as usize + i;
+        if cx < frame[y as usize].len() {
+            frame[y as usize][cx] = ch;
+        }
+    }
+}
+
+/// Exact guest frame: header row + pane areas. Pure, so
+/// tests pin the whole frame, not substrings.
+pub fn render_guest_frame(
+    snapshot: &serde_json::Value,
+    width: u16,
+    height: u16,
+    stale: bool,
+) -> Vec<String> {
+    let width = width.max(10);
+    let height = height.max(3);
+    let mut frame = vec![vec![' '; width as usize]; height as usize];
+    let descriptor = &snapshot["descriptor"];
+    let name = descriptor["name"].as_str().unwrap_or("tab");
+    let roster: Vec<String> = snapshot["roster"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .map(|r| {
+                    format!(
+                        "{}({})",
+                        r["label"].as_str().unwrap_or("?"),
+                        r["color"].as_str().unwrap_or("?")
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let header = format!(
+        "● {name} · viewer{}{}",
+        if roster.is_empty() {
+            String::new()
+        } else {
+            format!(" · {}", roster.join(" "))
+        },
+        if stale { " · stale" } else { "" }
+    );
+    put_text(&mut frame, 0, 0, &header, width);
+    let mut rects = Vec::new();
+    guest_pane_rects(&descriptor["tree"], 0, 1, width, height - 1, &mut rects);
+    for (pane, x, y, w, h) in &rects {
+        if *h == 0 || *w == 0 {
+            continue;
+        }
+        put_text(&mut frame, *x, *y, &format!("─ {pane} "), *w);
+        let body = snapshot["panes"][pane]["text"]
+            .as_str()
+            .map(|t| t.to_string())
+            .unwrap_or_else(|| "(unavailable)".to_string());
+        for (i, line) in body.lines().take(h.saturating_sub(1) as usize).enumerate() {
+            put_text(&mut frame, *x, y + 1 + i as u16, line, *w);
+        }
+    }
+    // Other guests' pointers.
+    if let Some(rows) = snapshot["roster"].as_array() {
+        for row in rows {
+            let pointer = &row["pointer"];
+            let (Some(pane), Some(px), Some(py)) = (
+                pointer["pane"].as_str(),
+                pointer["x"].as_u64(),
+                pointer["y"].as_u64(),
+            ) else {
+                continue;
+            };
+            if let Some((_, x, y, w, h)) = rects.iter().find(|(p, ..)| p == pane) {
+                let cx = x + (px as u16).min(w.saturating_sub(1));
+                let cy = y + 1 + (py as u16).min(h.saturating_sub(2));
+                if (cy as usize) < frame.len() && (cx as usize) < frame[cy as usize].len() {
+                    frame[cy as usize][cx as usize] = '◆';
+                }
+            }
+        }
+    }
+    frame
+        .into_iter()
+        .map(|row| row.into_iter().collect::<String>().trim_end().to_string())
+        .collect()
+}
+
+#[cfg(unix)]
+struct GuestClient {
+    stream: std::os::unix::net::UnixStream,
+    reader: std::io::BufReader<std::os::unix::net::UnixStream>,
+    next_id: u64,
+}
+
+#[cfg(unix)]
+impl GuestClient {
+    fn connect(path: &std::path::Path, token: &str) -> Result<Self, String> {
+        use std::io::BufReader;
+        let stream = std::os::unix::net::UnixStream::connect(path)
+            .map_err(|e| format!("join-tab: connect {}: {e}", path.display()))?;
+        let reader = BufReader::new(
+            stream
+                .try_clone()
+                .map_err(|e| format!("join-tab: clone: {e}"))?,
+        );
+        let mut client = GuestClient {
+            stream,
+            reader,
+            next_id: 1,
+        };
+        let hello = client.call(serde_json::json!({
+            "verb": "hello", "version": TAB_SHARE_PROTOCOL_VERSION, "token": token,
+        }))?;
+        if hello["ok"] != true {
+            return Err("join-tab: denied (bad, expired, revoked, or unaccepted token)".into());
+        }
+        Ok(client)
+    }
+
+    fn call(&mut self, mut req: serde_json::Value) -> Result<serde_json::Value, String> {
+        use std::io::{BufRead as _, Write as _};
+        req["id"] = serde_json::json!(self.next_id);
+        self.next_id += 1;
+        writeln!(self.stream, "{req}").map_err(|e| format!("join-tab: send: {e}"))?;
+        let mut line = String::new();
+        self.reader
+            .read_line(&mut line)
+            .map_err(|e| format!("join-tab: read: {e}"))?;
+        if line.trim().is_empty() {
+            return Err("join-tab: daemon closed the connection".into());
+        }
+        serde_json::from_str(&line).map_err(|e| format!("join-tab: bad reply: {e}"))
+    }
+}
+
+/// Apply a diff result onto a snapshot value in place.
+pub fn apply_guest_diff(snapshot: &mut serde_json::Value, diff: &serde_json::Value) {
+    if diff["membership_changed"] == true && !diff["descriptor"].is_null() {
+        snapshot["descriptor"] = diff["descriptor"].clone();
+    }
+    if let Some(changed) = diff["changed"].as_object() {
+        for (pane, value) in changed {
+            snapshot["panes"][pane] = value.clone();
+        }
+    }
+    if let Some(removed) = diff["removed"].as_array() {
+        for pane in removed.iter().filter_map(|p| p.as_str()) {
+            if let Some(panes) = snapshot["panes"].as_object_mut() {
+                panes.remove(pane);
+            }
+        }
+    }
+    if !diff["roster"].is_null() {
+        snapshot["roster"] = diff["roster"].clone();
+    }
+    snapshot["revision"] = diff["revision"].clone();
+}
+
+pub fn join_tab_watch(session: &Option<String>, token: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use crossterm::event::{self, Event, KeyCode, MouseEventKind};
+        use crossterm::terminal::{
+            disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+        };
+        use crossterm::{execute, ExecutableCommand as _};
+        use std::io::Write as _;
+        let path = default_guest_socket_path(session.as_deref())?;
+        let mut client = GuestClient::connect(&path, token)?;
+        let snapshot_reply = client.call(serde_json::json!({"verb": "snapshot"}))?;
+        if snapshot_reply["ok"] != true {
+            return Err("join-tab: snapshot denied".into());
+        }
+        let mut snapshot = snapshot_reply["result"].clone();
+        let mut stdout = std::io::stdout();
+        enable_raw_mode().map_err(|e| format!("join-tab: raw mode: {e}"))?;
+        execute!(stdout, EnterAlternateScreen, event::EnableMouseCapture)
+            .map_err(|e| format!("join-tab: screen: {e}"))?;
+        let mut stale = false;
+        let mut last_poll = std::time::Instant::now();
+        let mut dirty = true;
+        let result = (|| -> Result<(), String> {
+            loop {
+                let (w, h) = crossterm::terminal::size().unwrap_or((80, 24));
+                let frame = render_guest_frame(&snapshot, w, h, stale);
+                let mut out = String::from("\x1b[H");
+                for (i, line) in frame.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str("\r\n");
+                    }
+                    out.push_str(line);
+                    out.push_str("\x1b[K");
+                }
+                if dirty {
+                    stdout
+                        .write_all(out.as_bytes())
+                        .and_then(|_| stdout.flush())
+                        .map_err(|e| format!("join-tab: draw: {e}"))?;
+                    dirty = false;
+                }
+                if event::poll(std::time::Duration::from_millis(100))
+                    .map_err(|e| format!("join-tab: event: {e}"))?
+                {
+                    match event::read().map_err(|e| format!("join-tab: event: {e}"))? {
+                        Event::Key(key)
+                            if matches!(key.code, KeyCode::Char('q') | KeyCode::Esc) =>
+                        {
+                            return Ok(());
+                        }
+                        Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Moved) => {
+                            let mut rects = Vec::new();
+                            guest_pane_rects(
+                                &snapshot["descriptor"]["tree"],
+                                0,
+                                1,
+                                w,
+                                h.saturating_sub(1),
+                                &mut rects,
+                            );
+                            if let Some((pane, x, y, _, _)) =
+                                rects.iter().find(|(_, x, y, rw, rh)| {
+                                    mouse.column >= *x
+                                        && mouse.column < x + rw
+                                        && mouse.row > *y
+                                        && mouse.row < y + rh
+                                })
+                            {
+                                let _ = client.call(serde_json::json!({
+                                    "verb": "pointer", "pane": pane,
+                                    "x": mouse.column - x, "y": mouse.row - y - 1,
+                                }));
+                            }
+                        }
+                        Event::Resize(_, _) => dirty = true,
+                        _ => {}
+                    }
+                }
+                if last_poll.elapsed() >= std::time::Duration::from_millis(500) {
+                    last_poll = std::time::Instant::now();
+                    match client.call(serde_json::json!({"verb": "diff"})) {
+                        Ok(reply) if reply["ok"] == true => {
+                            if stale {
+                                dirty = true;
+                            }
+                            stale = false;
+                            let before = snapshot.clone();
+                            apply_guest_diff(&mut snapshot, &reply["result"]);
+                            if snapshot != before {
+                                dirty = true;
+                            }
+                        }
+                        _ => {
+                            if !stale {
+                                dirty = true;
+                            }
+                            stale = true;
+                        }
+                    }
+                }
+            }
+        })();
+        let _ = execute!(stdout, event::DisableMouseCapture, LeaveAlternateScreen);
+        let _ = disable_raw_mode();
+        let _ = stdout.execute(crossterm::cursor::Show);
+        result
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (session, token);
+        Err("join-tab --watch: Unix only in this slice (Windows UNVERIFIED)".into())
+    }
+}
+
+#[cfg(test)]
+mod guest_view_tests {
+    use super::*;
+
+    fn snapshot() -> serde_json::Value {
+        serde_json::json!({
+            "revision": 1,
+            "descriptor": {
+                "tab_id": "tab-1", "name": "work",
+                "tree": {"row": [[0.5, {"leaf": "a"}], [0.5, {"leaf": "b"}]]},
+                "float_pane": null, "included_mods": [], "allow_private_mods": false
+            },
+            "panes": {
+                "a": {"text": "hello\nworld"},
+                "b": {"unavailable": true}
+            },
+            "roster": [
+                {"guest": "guest-1", "label": "alice", "kind": "human",
+                 "role": "viewer", "color": "teal",
+                 "pointer": {"pane": "a", "x": 2, "y": 0, "at_ms": 1}}
+            ]
+        })
+    }
+
+    #[test]
+    fn guest_frame_exact_735() {
+        let frame = render_guest_frame(&snapshot(), 40, 5, false);
+        assert_eq!(
+            frame,
+            vec![
+                "● work · viewer · alice(teal)",
+                "─ a                 ─ b",
+                "he◆lo               (unavailable)",
+                "world",
+                "",
+            ]
+        );
+        let stale = render_guest_frame(&snapshot(), 40, 5, true);
+        assert!(stale[0].ends_with("· stale"), "{}", stale[0]);
+    }
+
+    #[test]
+    fn guest_diff_apply_735() {
+        let mut snap = snapshot();
+        apply_guest_diff(
+            &mut snap,
+            &serde_json::json!({
+                "revision": 2, "membership_changed": false, "descriptor": null,
+                "changed": {"a": {"text": "changed"}},
+                "removed": ["b"],
+                "roster": []
+            }),
+        );
+        assert_eq!(snap["panes"]["a"]["text"], "changed");
+        assert!(snap["panes"].get("b").is_none());
+        assert_eq!(snap["revision"], 2);
+    }
+}

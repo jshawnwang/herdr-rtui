@@ -135,7 +135,10 @@ RUN:
   --join-tab <token>
                     join a shared layout tab as Viewer
                     with a guest token and print its
-                    snapshot (local guest socket)
+                    snapshot (local guest socket);
+                    add --watch for the live guest view
+                    (q quits, mouse points, typing is
+                    never sent to host panes)
 
 MODS:
   --install-mod <path|name>
@@ -462,6 +465,7 @@ pub(crate) struct Args {
     pub(crate) tab_share_daemon: bool,
     /// --join-tab `<token>` (refs #735).
     pub(crate) join_tab: Option<String>,
+    pub(crate) join_tab_watch: bool,
     pub(crate) report_issue: bool,
     /// --join `<invite>`: start in guest view (refs #472).
     pub(crate) join_invite: Option<String>,
@@ -833,6 +837,7 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
         headless_socket: None,
         tab_share_daemon: false,
         join_tab: None,
+        join_tab_watch: false,
         report_issue: false,
         join_invite: None,
         install_mod: None,
@@ -915,6 +920,7 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
                         .to_string(),
                 );
             }
+            "--watch" => a.join_tab_watch = true,
             "--join" => {
                 a.join_invite = Some(it.next().ok_or("--join needs a share invite")?);
             }
