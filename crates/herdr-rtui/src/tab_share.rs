@@ -387,6 +387,9 @@ pub struct ShareStore {
     shares: HashMap<String, Share>,
     next_share: u64,
     next_guest: u64,
+    /// LAN endpoint (addr, cert fingerprint hex) when
+    /// the daemon was started with --tab-share-listen.
+    lan: Option<(String, String)>,
 }
 
 impl ShareStore {
@@ -2329,6 +2332,7 @@ impl PaneSource for HcPaneSource {
 pub fn run_daemon(
     session: &Option<String>,
     hc_socket: Option<std::path::PathBuf>,
+    listen: Option<std::net::SocketAddr>,
 ) -> Result<(), String> {
     use std::sync::{Arc, Mutex};
     let owner_path = default_owner_socket_path(session.as_deref())?;
@@ -2342,6 +2346,22 @@ pub fn run_daemon(
         owner_path.display(),
         guest_path.display()
     );
+    if let Some(addr) = listen {
+        let endpoint = make_lan_endpoint(addr)?;
+        let listener = std::net::TcpListener::bind(addr)
+            .map_err(|e| format!("tab-share listen {addr}: {e}"))?;
+        let bound = listener.local_addr().unwrap_or(addr);
+        eprintln!(
+            "tab-share daemon: LAN guest TLS on {bound} fp {}",
+            endpoint.fingerprint_hex
+        );
+        store.lock().unwrap().lan = Some((bound.to_string(), endpoint.fingerprint_hex.clone()));
+        let lan_store = Arc::clone(&store);
+        let lan_source = Arc::clone(&source);
+        std::thread::spawn(move || {
+            let _ = serve_guest_tls(listener, endpoint, lan_store, lan_source);
+        });
+    }
     let guest_store = Arc::clone(&store);
     std::thread::spawn(move || {
         let _ = guest_socket::serve_guest(guest_listener, guest_store, source);
@@ -2353,6 +2373,7 @@ pub fn run_daemon(
 pub fn run_daemon(
     _session: &Option<String>,
     _hc_socket: Option<std::path::PathBuf>,
+    _listen: Option<std::net::SocketAddr>,
 ) -> Result<(), String> {
     Err("tab-share daemon: Unix only in this slice (Windows UNVERIFIED)".into())
 }
@@ -2401,8 +2422,12 @@ pub fn join_tab_snapshot(
 pub fn join_tab_print(session: &Option<String>, token: &str) -> Result<(), String> {
     #[cfg(unix)]
     {
-        let (path, token) = resolve_join_input(session, token)?;
-        let snapshot = join_tab_snapshot(&path, &token)?;
+        let mut client = GuestClient::connect_input(session, token)?;
+        let reply = client.call(serde_json::json!({"verb": "snapshot"}))?;
+        if reply["ok"] != true {
+            return Err("join-tab: snapshot denied".into());
+        }
+        let snapshot = reply;
         println!(
             "{}",
             serde_json::to_string_pretty(&snapshot["result"])
@@ -2704,41 +2729,119 @@ pub fn render_guest_frame(
 
 #[cfg(unix)]
 struct GuestClient {
-    stream: std::os::unix::net::UnixStream,
-    reader: std::io::BufReader<std::os::unix::net::UnixStream>,
+    reader: std::io::BufReader<Box<dyn std::io::Read + Send>>,
+    writer: Box<dyn std::io::Write + Send>,
     next_id: u64,
 }
 
 #[cfg(unix)]
 impl GuestClient {
-    fn connect(path: &std::path::Path, token: &str) -> Result<Self, String> {
+    fn connect_input(session: &Option<String>, input: &str) -> Result<Self, String> {
         use std::io::BufReader;
-        let stream = std::os::unix::net::UnixStream::connect(path)
-            .map_err(|e| format!("join-tab: connect {}: {e}", path.display()))?;
-        let reader = BufReader::new(
-            stream
+        let input = input.trim();
+        let (reader, writer, token): (
+            BufReader<Box<dyn std::io::Read + Send>>,
+            Box<dyn std::io::Write + Send>,
+            String,
+        ) = if input.starts_with("tab-share://") {
+            match parse_tab_invite(input)? {
+                TabInvite::Lan {
+                    addr,
+                    fingerprint,
+                    token,
+                    ..
+                } => {
+                    let addr: std::net::SocketAddr = addr
+                        .parse()
+                        .map_err(|_| "join-tab: bad invite addr".to_string())?;
+                    let tls = connect_guest_tls(&addr, &fingerprint)?;
+                    let read_half = tls
+                        .sock
+                        .try_clone()
+                        .map_err(|e| format!("join-tab: clone: {e}"))?;
+                    // TLS stream owns crypto state; reading
+                    // raw socket would bypass it, so keep
+                    // one StreamOwned and split by buffering
+                    // writes through it in call().
+                    let _ = read_half;
+                    return Self::connect_tls(tls, &token);
+                }
+                TabInvite::Local { .. } => unreachable!(),
+            }
+        } else {
+            let (path, token) = resolve_join_input(session, input)?;
+            let stream = std::os::unix::net::UnixStream::connect(&path)
+                .map_err(|e| format!("join-tab: connect {}: {e}", path.display()))?;
+            let read_half = stream
                 .try_clone()
-                .map_err(|e| format!("join-tab: clone: {e}"))?,
-        );
+                .map_err(|e| format!("join-tab: clone: {e}"))?;
+            (
+                BufReader::new(Box::new(read_half) as Box<dyn std::io::Read + Send>),
+                Box::new(stream) as Box<dyn std::io::Write + Send>,
+                token,
+            )
+        };
         let mut client = GuestClient {
-            stream,
             reader,
+            writer,
             next_id: 1,
         };
-        let hello = client.call(serde_json::json!({
+        client.hello(&token)?;
+        Ok(client)
+    }
+
+    fn connect_tls(
+        tls: rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
+        token: &str,
+    ) -> Result<Self, String> {
+        // One TLS stream for read+write: wrap in a
+        // Mutex-shared adapter.
+        use std::io::{Read as _, Write as _};
+        use std::sync::{Arc, Mutex};
+        struct Shared(
+            Arc<Mutex<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>>>,
+        );
+        impl std::io::Read for Shared {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().read(buf)
+            }
+        }
+        impl std::io::Write for Shared {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.0.lock().unwrap().flush()
+            }
+        }
+        let shared = Arc::new(Mutex::new(tls));
+        let mut client = GuestClient {
+            reader: std::io::BufReader::new(
+                Box::new(Shared(shared.clone())) as Box<dyn std::io::Read + Send>
+            ),
+            writer: Box::new(Shared(shared)) as Box<dyn std::io::Write + Send>,
+            next_id: 1,
+        };
+        client.hello(token)?;
+        Ok(client)
+    }
+
+    fn hello(&mut self, token: &str) -> Result<(), String> {
+        let hello = self.call(serde_json::json!({
             "verb": "hello", "version": TAB_SHARE_PROTOCOL_VERSION, "token": token,
         }))?;
         if hello["ok"] != true {
             return Err("join-tab: denied (bad, expired, revoked, or unaccepted token)".into());
         }
-        Ok(client)
+        Ok(())
     }
 
     fn call(&mut self, mut req: serde_json::Value) -> Result<serde_json::Value, String> {
         use std::io::{BufRead as _, Write as _};
         req["id"] = serde_json::json!(self.next_id);
         self.next_id += 1;
-        writeln!(self.stream, "{req}").map_err(|e| format!("join-tab: send: {e}"))?;
+        writeln!(self.writer, "{req}").map_err(|e| format!("join-tab: send: {e}"))?;
+        self.writer.flush().ok();
         let mut line = String::new();
         self.reader
             .read_line(&mut line)
@@ -2782,8 +2885,7 @@ pub fn join_tab_watch(session: &Option<String>, token: &str) -> Result<(), Strin
         };
         use crossterm::{execute, ExecutableCommand as _};
         use std::io::Write as _;
-        let (path, token) = resolve_join_input(session, token)?;
-        let mut client = GuestClient::connect(&path, &token)?;
+        let mut client = GuestClient::connect_input(session, token)?;
         let snapshot_reply = client.call(serde_json::json!({"verb": "snapshot"}))?;
         if snapshot_reply["ok"] != true {
             return Err("join-tab: snapshot denied".into());
@@ -3100,5 +3202,295 @@ mod invite_tests {
         }
         // QR renders for a local invite.
         assert!(!crate::sharing::qr_lines(&local).is_empty());
+    }
+}
+
+// ---- Slice 1h: LAN/tailnet guest transport ----
+//
+// Opt-in only: `--tab-share-listen <addr>` with a
+// private/loopback/tailnet address; public or
+// unspecified addresses are refused (never public by
+// default). TLS 1.3, self-signed cert generated per
+// daemon run, SHA-256 fingerprint pinned in the invite;
+// guest verifies fingerprint before sending its token.
+
+pub fn lan_addr_allowed(addr: &std::net::SocketAddr) -> bool {
+    match addr.ip() {
+        std::net::IpAddr::V4(ip) => {
+            ip.is_private() || ip.is_loopback() || crate::sharing::is_tailnet_ip(ip)
+        }
+        std::net::IpAddr::V6(ip) => ip.is_loopback(),
+    }
+}
+
+pub struct LanEndpoint {
+    pub addr: std::net::SocketAddr,
+    pub fingerprint_hex: String,
+    config: std::sync::Arc<rustls::ServerConfig>,
+}
+
+pub fn make_lan_endpoint(addr: std::net::SocketAddr) -> Result<LanEndpoint, String> {
+    if !lan_addr_allowed(&addr) {
+        return Err(format!(
+            "tab-share listen {addr}: only private/LAN, tailnet, or loopback addresses (never public by default)"
+        ));
+    }
+    let cert = rcgen::generate_simple_self_signed(vec!["herdr-rtui".to_string()])
+        .map_err(|e| format!("tab-share cert: {e}"))?;
+    let cert_der = cert.cert.der().clone();
+    use sha2::Digest as _;
+    let fingerprint_hex = sha2::Sha256::digest(cert_der.as_ref())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    let key = rustls::pki_types::PrivateKeyDer::try_from(cert.key_pair.serialize_der())
+        .map_err(|e| format!("tab-share key: {e}"))?;
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der], key)
+        .map_err(|e| format!("tab-share TLS config: {e}"))?;
+    Ok(LanEndpoint {
+        addr,
+        fingerprint_hex,
+        config: std::sync::Arc::new(config),
+    })
+}
+
+pub fn serve_guest_tls(
+    listener: std::net::TcpListener,
+    endpoint: LanEndpoint,
+    store: std::sync::Arc<std::sync::Mutex<ShareStore>>,
+    source: std::sync::Arc<dyn PaneSource + Send + Sync>,
+) -> Result<(), String> {
+    for stream in listener.incoming() {
+        let stream = stream.map_err(|e| format!("tab-share LAN accept: {e}"))?;
+        let config = endpoint.config.clone();
+        let store = store.clone();
+        let source = source.clone();
+        std::thread::spawn(move || {
+            let Ok(conn) = rustls::ServerConnection::new(config) else {
+                return;
+            };
+            let mut tls = rustls::StreamOwned::new(conn, stream);
+            serve_guest_stream(&mut tls, &store, source.as_ref());
+        });
+    }
+    Ok(())
+}
+
+/// Shared guest connection loop over any stream
+/// (Unix local or TLS LAN): hello-first, per-line cap,
+/// per-verb re-authorize via handle_guest_line.
+fn serve_guest_stream<S: std::io::Read + std::io::Write>(
+    stream: &mut S,
+    store: &std::sync::Arc<std::sync::Mutex<ShareStore>>,
+    source: &dyn PaneSource,
+) {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    // Read byte-wise through a small buffer so the same
+    // code works for Unix and TLS streams.
+    struct RefStream<'a, S>(&'a mut S);
+    impl<S: std::io::Read> std::io::Read for RefStream<'_, S> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+    let mut reader = BufReader::new(RefStream(stream));
+    let mut session: Option<GuestSession> = None;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let read = reader.by_ref().take(1024 * 1024 + 1).read_line(&mut line);
+        match read {
+            Ok(0) | Err(_) => return,
+            Ok(_) if line.len() > 1024 * 1024 => return,
+            Ok(_) => {
+                let response = {
+                    let mut guard = store.lock().unwrap();
+                    handle_guest_line(&mut guard, &mut session, source, line.trim(), now_ms_pub())
+                };
+                if writeln!(reader.get_mut().0, "{response}").is_err() {
+                    return;
+                }
+                let _ = reader.get_mut().0.flush();
+            }
+        }
+    }
+}
+
+fn now_ms_pub() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug)]
+struct TabPinnedVerifier {
+    fingerprint: [u8; 32],
+    provider: std::sync::Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for TabPinnedVerifier {
+    fn verify_server_cert(
+        &self,
+        leaf: &rustls::pki_types::CertificateDer<'_>,
+        _chain: &[rustls::pki_types::CertificateDer<'_>],
+        _server: &rustls::pki_types::ServerName<'_>,
+        _ocsp: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        use sha2::Digest as _;
+        let presented: [u8; 32] = sha2::Sha256::digest(leaf.as_ref()).into();
+        let mut diff = 0u8;
+        for i in 0..32 {
+            diff |= presented[i] ^ self.fingerprint[i];
+        }
+        if diff == 0 {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer,
+            ))
+        }
+    }
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &rustls::pki_types::CertificateDer<'_>,
+        _: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("tab-share requires TLS 1.3".into()))
+    }
+    fn verify_tls13_signature(
+        &self,
+        msg: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        sig: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            msg,
+            cert,
+            sig,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+pub fn connect_guest_tls(
+    addr: &std::net::SocketAddr,
+    fingerprint_hex: &str,
+) -> Result<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>, String> {
+    let mut fingerprint = [0u8; 32];
+    for (i, pair) in fingerprint_hex.as_bytes().chunks(2).enumerate() {
+        fingerprint[i] = u8::from_str_radix(
+            std::str::from_utf8(pair).map_err(|_| "bad fingerprint".to_string())?,
+            16,
+        )
+        .map_err(|_| "bad fingerprint".to_string())?;
+    }
+    let sock = std::net::TcpStream::connect_timeout(addr, std::time::Duration::from_secs(5))
+        .map_err(|e| format!("join-tab: cannot reach {addr}: {e} — same LAN/tailnet as host?"))?;
+    let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let verifier = std::sync::Arc::new(TabPinnedVerifier {
+        fingerprint,
+        provider: provider.clone(),
+    });
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|e| e.to_string())?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::IpAddress(addr.ip().into());
+    let conn = rustls::ClientConnection::new(std::sync::Arc::new(config), name)
+        .map_err(|e| format!("join-tab TLS setup: {e}"))?;
+    let mut tls = rustls::StreamOwned::new(conn, sock);
+    while tls.conn.is_handshaking() {
+        tls.conn.complete_io(&mut tls.sock).map_err(|e| {
+            format!("join-tab TLS handshake failed: {e} — fingerprint mismatch; no token sent")
+        })?;
+    }
+    Ok(tls)
+}
+
+#[cfg(test)]
+mod lan_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn lan_addr_policy_735() {
+        for ok in [
+            "127.0.0.1:7777",
+            "192.168.1.5:7777",
+            "10.0.0.2:7777",
+            "100.100.1.2:7777",
+        ] {
+            assert!(lan_addr_allowed(&ok.parse().unwrap()), "{ok}");
+        }
+        for bad in ["0.0.0.0:7777", "8.8.8.8:7777", "[::]:7777"] {
+            assert!(!lan_addr_allowed(&bad.parse().unwrap()), "{bad}");
+        }
+    }
+
+    #[test]
+    fn lan_tls_guest_roundtrip_735() {
+        let mut store = ShareStore::new();
+        let descriptor = TabDescriptor {
+            tab_id: "tab-1".into(),
+            name: "work".into(),
+            tree: PaneTree::leaf("a"),
+            float_pane: None,
+            included_mods: Vec::new(),
+            allow_private_mods: false,
+        };
+        let share = store.create_share(descriptor).unwrap();
+        let now = now_ms_pub();
+        let (_guest, token) = store
+            .mint_guest(&share, "alice", GuestKind::Human, 3_600_000, now)
+            .unwrap();
+        let store = Arc::new(Mutex::new(store));
+        let source: Arc<dyn PaneSource + Send + Sync> =
+            Arc::new(HashMap::from([("a".to_string(), "lan pane".to_string())]));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let endpoint = make_lan_endpoint(addr).unwrap();
+        let fp = endpoint.fingerprint_hex.clone();
+        std::thread::spawn(move || {
+            let _ = serve_guest_tls(listener, endpoint, store, source);
+        });
+        // Wrong fingerprint: handshake fails, no token sent.
+        assert!(connect_guest_tls(&addr, &"b".repeat(64)).is_err());
+        let mut tls = connect_guest_tls(&addr, &fp).unwrap();
+        use std::io::{BufRead as _, BufReader, Write as _};
+        writeln!(
+            tls,
+            "{}",
+            serde_json::json!({"id":1,"verb":"hello","version":1,"token":token})
+        )
+        .unwrap();
+        let mut reader = BufReader::new(tls);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("\"ok\":true"), "{line}");
+        writeln!(
+            reader.get_mut(),
+            "{}",
+            serde_json::json!({"id":2,"verb":"snapshot"})
+        )
+        .unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.contains("lan pane"), "{line}");
     }
 }
