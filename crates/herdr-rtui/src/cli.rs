@@ -139,6 +139,10 @@ RUN:
                     add --watch for the live guest view
                     (q quits, mouse points, typing is
                     never sent to host panes)
+  --tab-share-listen <addr>
+                    with --tab-share-daemon: also serve
+                    LAN/tailnet guests over TLS on this
+                    private address (never public)
   --join-tab-file <path>
                     join from an invite/token file
                     (token off argv; preferred)
@@ -468,6 +472,7 @@ pub(crate) struct Args {
     pub(crate) headless_socket: Option<PathBuf>,
     /// --tab-share-daemon (refs #735).
     pub(crate) tab_share_daemon: bool,
+    pub(crate) tab_share_listen: Option<std::net::SocketAddr>,
     /// --join-tab `<token>` (refs #735).
     pub(crate) join_tab: Option<String>,
     pub(crate) join_tab_watch: bool,
@@ -841,6 +846,7 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
         headless: false,
         headless_socket: None,
         tab_share_daemon: false,
+        tab_share_listen: None,
         join_tab: None,
         join_tab_watch: false,
         report_issue: false,
@@ -918,6 +924,13 @@ pub(crate) fn parse_args() -> Result<Option<Args>, String> {
             "--dry-run" => a.dry_run = true,
             "--demo" => a.demo = true,
             "--tab-share-daemon" => a.tab_share_daemon = true,
+            "--tab-share-listen" => {
+                let addr = it.next().ok_or("--tab-share-listen needs host:port")?;
+                a.tab_share_listen = Some(
+                    addr.parse()
+                        .map_err(|_| format!("--tab-share-listen {addr}: not host:port"))?,
+                );
+            }
             "--join-tab" => {
                 a.join_tab = Some(
                     it.next()

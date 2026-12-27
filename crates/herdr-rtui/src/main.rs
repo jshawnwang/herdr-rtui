@@ -245,7 +245,7 @@ fn main() {
     } else if args.tab_share_daemon && args.join_tab.is_some() {
         Err("--tab-share-daemon cannot combine with --join-tab".to_string())
     } else if args.tab_share_daemon {
-        tab_share::run_daemon(&args.cfg.session, args.cfg.socket.clone())
+        tab_share::run_daemon(&args.cfg.session, args.cfg.socket.clone(), args.tab_share_listen)
     } else if let Some(token) = &args.join_tab {
         if args.join_tab_watch {
             tab_share::join_tab_watch(&args.cfg.session, token)
