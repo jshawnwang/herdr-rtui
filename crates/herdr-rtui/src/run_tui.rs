@@ -6680,6 +6680,22 @@ report_issue_effects(&args, &snap),
                                     let prev_address =
                                         app.selected_address(&snap);
                                     let refusal = match (dir, &prev_address) {
+                                        (Some(_), None)
+                                            if matches!(
+                                                action,
+                                                config::Action::SplitVertical
+                                                    | config::Action::SplitHorizontal
+                                            ) =>
+                                        {
+                                            // Never spawn a lone
+                                            // pane and call it a
+                                            // split (refs #727
+                                            // silent split).
+                                            Some(
+                                                "split refused \u{2014} no selected pane to split; select a pane first, nothing spawned"
+                                                    .into(),
+                                            )
+                                        }
                                         (Some(d), Some(prev)) => {
                                             let frame = last_frame
                                                 .as_ref()
@@ -6719,6 +6735,7 @@ report_issue_effects(&args, &snap),
                                         }
                                         app.selected = idx;
                                         app.enter_type(snap);
+                                        let mut split_note = String::new();
                                         if let (Some(d), Some(prev)) =
                                             (dir, &prev_address)
                                         {
@@ -6732,9 +6749,9 @@ report_issue_effects(&args, &snap),
                                                 .address
                                                 .clone();
                                             if new_addr != *prev {
-                                                match &mut app.split {
+                                                let placed = match &mut app.split {
                                                     Some(tree) => {
-                                                        tree.split(prev, d, &new_addr);
+                                                        tree.split(prev, d, &new_addr)
                                                     }
                                                     None => {
                                                         app.split = Some(
@@ -6742,9 +6759,16 @@ report_issue_effects(&args, &snap),
                                                                 prev, d, &new_addr,
                                                             ),
                                                         );
+                                                        true
                                                     }
+                                                };
+                                                if placed {
+                                                    app.zoom = None;
+                                                } else {
+                                                    split_note = " \u{b7} split failed: target pane not in this tab, new pane shown alone".into();
                                                 }
-                                                app.zoom = None;
+                                            } else {
+                                                split_note = " \u{b7} split failed: spawn returned the same pane".into();
                                             }
                                         } else if is_new_tab {
                                             app.split = None;
@@ -6755,7 +6779,7 @@ report_issue_effects(&args, &snap),
                                         // until a tree pane is
                                         // reselected.
                                         format!(
-                                            "{what}: {} \u{b7} TYPE{}",
+                                            "{what}: {} \u{b7} TYPE{}{split_note}",
                                             snap.terminals[idx].label,
                                             if space_stack_spawn {
                                                 " \u{00b7} space stack"
@@ -7760,6 +7784,10 @@ report_issue_effects(&args, &snap),
                                                                 app.new_tab(&name, &snap);
                                                                 app.split = None;
                                                             }
+                                                            let mut split_note = String::new();
+                                                            if split_dir.is_some() && prev_address.is_none() {
+                                                                split_note = "; split failed: no selected pane, new pane shown alone".into();
+                                                            }
                                                             if let (Some(d), Some(prev)) = (split_dir, &prev_address) {
                                                                 // Split follows
                                                                 // the pane to
@@ -7768,11 +7796,17 @@ report_issue_effects(&args, &snap),
                                                                 app.prepare_split(&snap, prev);
                                                                 let new_addr = snap.terminals[idx].address.clone();
                                                                 if new_addr != *prev {
-                                                                    match &mut app.split {
-                                                                        Some(tree) => { tree.split(prev, d, &new_addr); }
-                                                                        None => app.split = Some(PaneTree::pair(prev, d, &new_addr)),
+                                                                    let placed = match &mut app.split {
+                                                                        Some(tree) => tree.split(prev, d, &new_addr),
+                                                                        None => { app.split = Some(PaneTree::pair(prev, d, &new_addr)); true }
+                                                                    };
+                                                                    if placed {
+                                                                        app.zoom = None;
+                                                                    } else {
+                                                                        split_note = "; split failed: target pane not in this tab, new pane shown alone".into();
                                                                     }
-                                                                    app.zoom = None;
+                                                                } else {
+                                                                    split_note = "; split failed: spawn returned the same pane".into();
                                                                 }
                                                             }
                                                             if focus {
@@ -7782,7 +7816,7 @@ report_issue_effects(&args, &snap),
                                                             refresh_output(&mut snap, app.selected);
                                                             refresh_split_output(&mut snap, &app);
                                                             msg = Some(format!(
-                                                                "{cmd}: {} (approx{}{})",
+                                                                "{cmd}: {} (approx{}{}){split_note}",
                                                                 snap.terminals[idx].label,
                                                                 if snap.live { ", starting" } else { ", demo" },
                                                                 adopt_err

@@ -551,9 +551,64 @@ impl VtGrid {
         let cols = cols.max(1);
         let rows = rows.max(1);
         if (cols, rows) != (self.cols, self.rows) {
+            if cols < self.cols {
+                self.erase_stranded_wide(cols);
+            }
             self.cols = cols;
             self.rows = rows;
             self.parser.set_size(rows, cols);
+        }
+    }
+    /// vt100 0.15 resize truncates rows without clearing a
+    /// wide char that lands in the new last column; the
+    /// next erase/delete/overwrite then indexes past the
+    /// row and panics the whole TUI (refs #727, split on
+    /// Windows). Before shrinking, erase any wide char at
+    /// the new edge in both the normal and alternate
+    /// grids (the hidden one strands too). VPA/CHA move
+    /// absolutely regardless of origin mode/scroll region;
+    /// ECH clears the pair while its continuation still
+    /// exists. Cursor and scrollback offset are restored;
+    /// DECSET 47 toggles grids without clearing either.
+    fn erase_stranded_wide(&mut self, new_cols: u16) {
+        for _ in 0..2 {
+            let saved_scroll = self.parser.screen().scrollback();
+            self.parser.set_scrollback(0);
+            let stranded: Vec<u16> = (0..self.rows)
+                .filter(|&row| {
+                    self.parser
+                        .screen()
+                        .cell(row, new_cols - 1)
+                        .is_some_and(|cell| cell.is_wide())
+                })
+                .collect();
+            if !stranded.is_empty() {
+                let (cursor_row, cursor_col) =
+                    self.parser.screen().cursor_position();
+                let mut seq = Vec::new();
+                for row in stranded {
+                    seq.extend_from_slice(
+                        format!("\x1b[{}d\x1b[{}G\x1b[X", row + 1, new_cols)
+                            .as_bytes(),
+                    );
+                }
+                seq.extend_from_slice(
+                    format!(
+                        "\x1b[{}d\x1b[{}G",
+                        cursor_row + 1,
+                        cursor_col + 1
+                    )
+                    .as_bytes(),
+                );
+                self.parser.process(&seq);
+            }
+            self.parser.set_scrollback(saved_scroll);
+            let toggle: &[u8] = if self.parser.screen().alternate_screen() {
+                b"\x1b[?47l"
+            } else {
+                b"\x1b[?47h"
+            };
+            self.parser.process(toggle);
         }
     }
     pub fn alternate_screen(&self) -> bool {
@@ -1021,6 +1076,51 @@ mod tests {
         // Exit alt screen returns to the shell grid.
         grid.process(b"\x1b[?1049l");
         assert!(!grid.alternate_screen());
+    }
+
+
+    #[test]
+    fn vt_grid_shrink_stranding_wide_char_never_panics() {
+        // refs #727: 46 cols, 44 narrow + one wide char in
+        // cols 45-46; split/resize shrink to 45 stranded the
+        // wide char in the last column and the next erase /
+        // delete / overwrite panicked inside vt100
+        // (row.rs clear_wide, screen.rs overwrite).
+        for tail in [&b"\x1b[2K"[..], b"\x1b[P", b"\x1b[X", b"\x1b[45GX"] {
+            let mut grid = VtGrid::new(46, 4);
+            let mut line = "a".repeat(44);
+            line.push('\u{754c}');
+            grid.process(line.as_bytes());
+            grid.process(b"\x1b[2;3H");
+            grid.set_size(45, 4);
+            // Cursor survives the sanitize; wide glyph at
+            // the new edge is cleared, not stranded.
+            assert_eq!(grid.cursor_pos(), (1, 2));
+            let area = ratatui::layout::Rect::new(0, 0, 45, 4);
+            let mut buf = ratatui::buffer::Buffer::empty(area);
+            grid.render(&mut buf, area, Color::White, Color::Black);
+            let row0: String = (0..45).map(|x| buf[(x, 0)].symbol()).collect();
+            assert_eq!(row0, format!("{} ", "a".repeat(44)), "tail {tail:?}");
+            grid.process(b"\x1b[1;45H");
+            grid.process(tail);
+        }
+        // Hidden grid too: strand in the normal grid while
+        // the alternate grid is showing, shrink, come back.
+        let mut grid = VtGrid::new(46, 4);
+        let mut line = "a".repeat(44);
+        line.push('\u{754c}');
+        grid.process(line.as_bytes());
+        grid.process(b"\x1b[?1049h\x1b[Halt");
+        grid.set_size(45, 4);
+        grid.process(b"\x1b[?1049l\x1b[1;45H\x1b[2K");
+        // And the reverse: stranded in alt, shrink from
+        // normal, re-enter alt and erase.
+        let mut grid = VtGrid::new(46, 4);
+        grid.process(b"\x1b[?1049h");
+        grid.process(line.as_bytes());
+        grid.process(b"\x1b[?1049l");
+        grid.set_size(45, 4);
+        grid.process(b"\x1b[?1049h\x1b[1;45H\x1b[2K");
     }
 
     #[test]
