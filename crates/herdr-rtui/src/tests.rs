@@ -1908,8 +1908,8 @@
     }
     #[test]
     fn removing_collapses_single_children_but_keeps_stacks_and_the_root() {
-        // Adapted: rtui has no Stack node and the per-tab
-        // root may collapse to a leaf (single pane).
+        // Adapted: the per-tab root may collapse to a
+        // leaf (single pane).
         let mut tree = PaneTree::leaf("a");
         tree.split("a", SplitDir::Vertical, "b");
         tree.split("b", SplitDir::Horizontal, "c");
@@ -1926,6 +1926,90 @@
         assert_eq!(tree.remove("b").as_deref(), Some("a"));
         assert_eq!(tree, PaneTree::leaf("a"));
         assert_eq!(tree.remove("a"), None, "only pane stays");
+    }
+    #[test]
+    fn partial_stack_model_persistence_migration_723() {
+        // Multi-stack tree: Stack[1-5] | Stack[6,7],
+        // each with its own active pane.
+        let mut tree = PaneTree::stack(
+            vec!["t1".into(), "t2".into(), "t3".into(), "t4".into(), "t5".into()],
+            "t5",
+        )
+        .unwrap();
+        assert_eq!(tree.stack_state(), StackState::All);
+        // Split beside the whole stack: stack intact.
+        assert!(tree.split("t5", SplitDir::Vertical, "t6"));
+        assert_eq!(tree.stack_state(), StackState::Partial);
+        assert_eq!(tree.visible_terminals(), vec!["t5", "t6"]);
+        // prefix+c focused on the plain pane: its slot
+        // becomes a second stack, split stays.
+        assert!(tree.stack_new("t6", "t7"));
+        assert_eq!(tree.terminals(), vec!["t1", "t2", "t3", "t4", "t5", "t6", "t7"]);
+        assert_eq!(tree.visible_terminals(), vec!["t5", "t7"]);
+        assert_eq!(tree.stack_for("t6").unwrap().1, "t7");
+        // prefix+c focused inside the left stack joins
+        // that stack only.
+        assert!(tree.stack_new("t5", "t8"));
+        assert_eq!(tree.stack_for("t8").unwrap().0.len(), 6);
+        assert_eq!(tree.stack_for("t6").unwrap().0.len(), 2);
+        // JSON round-trip keeps stacks + actives exact;
+        // malformed stacks reject.
+        assert_eq!(PaneTree::from_json(&tree.to_json()).unwrap(), tree);
+        for bad in [
+            serde_json::json!({"stack": {"panes": ["t1"], "active": "t1"}}),
+            serde_json::json!({"stack": {"panes": ["t1", "t1"], "active": "t1"}}),
+            serde_json::json!({"stack": {"panes": ["t1", "t2"], "active": "t9"}}),
+        ] {
+            assert_eq!(PaneTree::from_json(&bad), None, "{bad}");
+        }
+        // Rects: one per visible pane; divider between
+        // the two stack slots.
+        let area = ratatui::layout::Rect::new(0, 0, 80, 24);
+        let rects = tree.rects(area, true);
+        assert_eq!(
+            rects.iter().map(|(a, _)| a.as_str()).collect::<Vec<_>>(),
+            vec!["t8", "t7"],
+            "visible = each stack active only"
+        );
+        assert_eq!(tree.dividers(area, true).len(), 1);
+        // Stack-all keeps the partial tree exact;
+        // unstack restores it (weights included).
+        let partial = tree.clone();
+        let prev = tree.stack_all("t7").unwrap();
+        assert_eq!(prev, partial);
+        assert_eq!(tree.stack_state(), StackState::All);
+        assert!(tree.unstack(Some(&prev)));
+        assert_eq!(tree, partial, "unstack restores multi-stack exact");
+        // Born-stacked unstack: split column.
+        let mut born = PaneTree::stack(vec!["a".into(), "b".into()], "b").unwrap();
+        assert!(born.unstack(None));
+        assert!(matches!(born, PaneTree::Column(c) if c.len() == 2));
+        // Close expanded stack pane: neighbour expands,
+        // focus stays in stack. Close collapsed: active
+        // keeps focus. Two-pane stack -> plain leaf slot.
+        let mut tree = partial.clone();
+        assert_eq!(tree.remove("t7").as_deref(), Some("t6"));
+        assert_eq!(tree.visible_terminals(), vec!["t8", "t6"]);
+        assert_eq!(tree.remove("t1").as_deref(), Some("t8"));
+        assert_eq!(tree.stack_for("t8").unwrap().0.len(), 5);
+        // Legacy migration: stacked flag + split tree ->
+        // root Stack (active = selected), old tree kept;
+        // split stays split; single keeps flag only.
+        let legacy = PaneTree::pair("t1", SplitDir::Vertical, "t2");
+        let (root, restore, stack) =
+            migrate_stack_tree(Some(legacy.clone()), true, Some("t2"), None);
+        assert!(stack);
+        assert_eq!(
+            root.unwrap(),
+            PaneTree::Stack(vec!["t1".into(), "t2".into()], "t2".into())
+        );
+        assert_eq!(restore.unwrap(), legacy);
+        let (same, none, stack) =
+            migrate_stack_tree(Some(legacy.clone()), false, Some("t1"), None);
+        assert_eq!(same.unwrap(), legacy);
+        assert!(none.is_none() && !stack);
+        let (none, _, stack) = migrate_stack_tree(None, true, Some("t1"), None);
+        assert!(none.is_none() && stack, "born-stacked single pane");
     }
     #[test]
     fn four_pane_tree_visible_clickable_spatial_at_common_widths() {
@@ -2234,7 +2318,19 @@
         let split_rects = visible_panes(&app, &snap, output, true).unwrap();
         let msg = toggle_stack(&mut app, &snap, "Ctrl+B");
         assert!(app.stack && msg.contains("stack view"), "{msg}");
-        assert_eq!(app.split.as_ref().unwrap(), &tree, "tree untouched");
+        assert_eq!(
+            app.split.as_ref().unwrap(),
+            &PaneTree::Stack(
+                vec!["t1".into(), "t2".into(), "t3".into()],
+                "t2".into()
+            ),
+            "stack-all: root Stack, selected expanded (refs #723)"
+        );
+        assert_eq!(
+            app.stack_restore.as_ref().unwrap(),
+            &tree,
+            "previous tree kept exact for unstack"
+        );
         let stack = stack_layout(&app, &snap, output).unwrap();
         assert_eq!(
             stack.titles.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
@@ -4285,6 +4381,7 @@
             selected: Some("t9".into()),
             stack: Some(false),
             split: Some(tree3().to_json()),
+            restore: None,
             pin: None,
             flagged: true,
             active: false,
@@ -4373,6 +4470,7 @@
             selected: Some("t9".into()),
             stack: Some(false),
             split: None,
+            restore: None,
             pin: Some(pin),
             flagged: false,
             active: false,
@@ -5536,6 +5634,7 @@
                 selected: Some(selected.into()),
                 stack,
                 split: split.as_ref().map(|t| t.to_json()),
+                restore: None,
                 pin: None,
                 flagged,
                 active,
@@ -5611,6 +5710,7 @@
             selected: Some(p.address.clone()),
             stack: Some(false),
             split: None,
+            restore: None,
             pin: Some(p),
             flagged,
             active: false,

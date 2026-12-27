@@ -1580,8 +1580,9 @@ pub struct PinnedTab {
 }
 
 /// Persisted tab/layout (refs #497 slice 3): name,
-/// focus address, stack mode, split tree JSON
-/// ({leaf}|{row:\[\[ratio,node\]\]}|{col:[...]}), pin.
+/// focus address, stack mode, layout tree JSON
+/// ({leaf}|{row:\[\[ratio,node\]\]}|{col:[...]}|
+/// {stack:{panes,active}}, refs #723), pin.
 /// `flagged` (refs #631): a named multi-pane layout
 /// copied into its own numbered tab; absent in older
 /// settings files = an ordinary layout tab.
@@ -1597,6 +1598,9 @@ pub struct LayoutTab {
     pub selected: Option<String>,
     pub stack: Option<bool>,
     pub split: Option<serde_json::Value>,
+    /// Pre-stack tree JSON for unstack-restore
+    /// (refs #723); absent = born-stacked / legacy.
+    pub restore: Option<serde_json::Value>,
     pub pin: Option<PinnedTab>,
     pub flagged: bool,
     pub active: bool,
@@ -4823,6 +4827,7 @@ impl Config {
                                 selected: row.get("selected").and_then(|x| x.as_str()).filter(|x| !x.trim().is_empty()).map(str::to_string),
                                 stack,
                                 split: row.get("split").filter(|x| !x.is_null()).cloned(),
+                                restore: row.get("restore").filter(|x| !x.is_null()).cloned(),
                                 pin,
                                 flagged,
                                 active,
@@ -6011,7 +6016,8 @@ impl Config {
     pub fn persist_layout_tabs(&self, tabs: &[LayoutTab]) -> Result<PathBuf, String> {
         let rows: Vec<Value> = tabs.iter().map(|t| serde_json::json!({
             "name": t.name, "selected": t.selected, "stack": t.stack,
-            "split": t.split, "flagged": t.flagged, "active": t.active,
+            "split": t.split, "restore": t.restore,
+            "flagged": t.flagged, "active": t.active,
             "pin": t.pin.as_ref().map(|p| serde_json::json!({
                 "machine": p.machine, "space": p.space,
                 "address": p.address, "name": p.name,
@@ -9006,7 +9012,8 @@ mod tests {
         let settings: Map<String, Value> = serde_json::from_str(
             r#"{"layout_tabs":[
                 {"name":"bronco","selected":"t3","stack":false,
-                 "split":{"row":[[0.5,{"leaf":"t1"}],[0.5,{"leaf":"t2"}]]},
+                 "split":{"row":[[0.5,{"stack":{"panes":["t1","t2"],"active":"t2"}}],[0.5,{"leaf":"t3"}]]},
+                 "restore":{"row":[[0.5,{"leaf":"t1"}],[0.5,{"leaf":"t2"}]]},
                  "pin":null,"flagged":true,"active":true},
                 {"name":"old","selected":"t1","split":null,"pin":null},
                 {"name":"badpin","selected":"t1","stack":true,"split":null,
@@ -9021,6 +9028,10 @@ mod tests {
         assert!(cfg.layout_tabs[0].flagged);
         assert!(cfg.layout_tabs[0].active, "last-active marker parsed");
         assert_eq!(cfg.layout_tabs[0].stack, Some(false));
+        assert!(cfg.layout_tabs[0].split.as_ref().unwrap().to_string().contains("\"stack\""),
+            "stack node tree parsed (refs #723)");
+        assert!(cfg.layout_tabs[0].restore.is_some(),
+            "pre-stack restore tree parsed (refs #723)");
         assert!(!cfg.layout_tabs[1].flagged, "legacy row ordinary");
         assert_eq!(cfg.layout_tabs[1].stack, None,
             "legacy row without stack takes stack_default on restore");
@@ -9041,6 +9052,7 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"flagged\": true"), "{text}");
         assert!(text.contains("\"active\": true"), "{text}");
+        assert!(text.contains("\"restore\""), "restore persisted: {text}");
         assert!(text.contains("\"sidebar_width\": 24"), "keys preserved: {text}");
     }
 
