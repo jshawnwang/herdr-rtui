@@ -5516,12 +5516,12 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                         _ => FocusDir::Right,
                                     };
                                     let was_zoomed = app.zoom.is_some();
-                                    // Stack view (refs #351):
-                                    // j/k cycle the expanded
-                                    // pane in tree order (wrap);
-                                    // h/l stay region focus, so
-                                    // they skip the spatial tree
-                                    // neighbor below.
+                                    // Focused stack (refs
+                                    // #351/#723): j/k cycle
+                                    // only that stack; h/l and
+                                    // plain-pane j/k move
+                                    // spatially between visible
+                                    // panes below.
                                     let mut stack_msg = None;
                                     if app.focused() && stack_active(&app, &snap) {
                                         stack_msg = match dir {
@@ -5537,8 +5537,7 @@ pub(crate) fn run_tui(mut args: Args) -> Result<(), String> {
                                             refresh_output(&mut snap, app.selected);
                                         }
                                     }
-                                    let in_stack =
-                                        app.focused() && stack_active(&app, &snap);
+                                    let in_stack = stack_msg.is_some();
                                     // Tree panes first (#293):
                                     // hjkl/arrows move selection
                                     // spatially across nested
@@ -10126,6 +10125,12 @@ report_issue_effects(&args, &snap),
                                         // focus that terminal.
                                         let was_stack = stack_active(&app, &snap);
                                         app.selected = i;
+                                        if let (Some(tree), Some(t)) = (
+                                            &mut app.split,
+                                            snap.terminals.get(i),
+                                        ) {
+                                            tree.set_stack_active(&t.address.clone());
+                                        }
                                         app.sidebar_scroll = None;
                                         if shift_press {
                                             app.focus_pane = FocusPane::Pane;

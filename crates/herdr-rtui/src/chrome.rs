@@ -8,7 +8,7 @@
 //! Stock upstream: works — rtui chrome only.
 
 use crate::{config, hc, App};
-use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SplitDir, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, main_identity_parts, outer_borders, pane_geometry, pane_geometry_strips, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, split_refusal, stack_active, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_bar_layout, tab_suffix_w, tab_full_name, tab_labels_snap, tab_number, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
+use crate::{Borders, Color, FocusPane, HOVER_TOOLTIP_DELAY_MS, LayoutState, MERGED_CLUSTER_W, Modifier, SidebarRow, SplitDir, StackState, StatusKind, Style, blend_color, brand_width, char_width, color, display_width, fg_on, is_main_tab, machine_nodes, merged_cluster_x, main_identity_parts, outer_borders, pane_geometry, pane_geometry_strips, prefix_label, prefix_short_label, sidebar_inner_height, sidebar_title_rows, split_refusal, stack_active, stack_icon_glyph, stack_toggle_label, tab_stack_state, status_style, status_symbol, strip_rows_len, tab_bar_right_len, tab_bar_layout, tab_suffix_w, tab_full_name, tab_labels_snap, tab_number, terminal_dir, terminal_machine_id, trust_prompt_rect, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
 use std::time::Duration;
 
 /// M1 mouse-clickable chrome target (refs #301). One kind
@@ -1540,13 +1540,7 @@ pub(crate) fn chrome_targets(
                 ChromeKind::StackPane(idx),
                 x,
                 y,
-                if app.space_stack.is_some() {
-                    "exit space stack"
-                } else if app.stack && app.zoom.is_none() {
-                    "split view"
-                } else {
-                    "stack view"
-                },
+                stack_toggle_label(app),
                 if app.space_stack.is_some() {
                     "~ exits".into()
                 } else if outside_tree {
@@ -1556,6 +1550,20 @@ pub(crate) fn chrome_targets(
                 },
                 app.space_stack.is_some() || !outside_tree,
             );
+            // Filled/half/outline by tab stack state
+            // (refs #723); space stack keeps filled.
+            if let Some(target) = out.last_mut() {
+                let state = if app.space_stack.is_some() {
+                    StackState::All
+                } else {
+                    tab_stack_state(app)
+                };
+                target.glyph = stack_icon_glyph(
+                    state,
+                    cfg.icons == config::IconSet::Ascii,
+                )
+                .to_string();
+            }
             // Flag only current/focused pane — and only
             // when the tab-bar flag is not showing (refs
             // #631): exactly one flag, beside the active
@@ -1597,8 +1605,11 @@ pub(crate) fn chrome_targets(
                             .unwrap()
                             .saturating_sub(short_w + 1) as u16
                     } else {
-                        let stack_off = if idx == app.selected
-                            && stack_active(app, snap) { 2 } else { 0 };
+                        let stack_off = if app.zoom.is_none()
+                            && (app.space_stack.is_some()
+                                || app.split.as_ref().is_some_and(|tree| {
+                                    tree.stack_for(&t.address).is_some()
+                                })) { 2 } else { 0 };
                         // Title padding space + left border
                         // cell when drawn (borderless edge:
                         // padding only).
@@ -2101,13 +2112,7 @@ pub(crate) fn menu_items(
             true,
         ),
         (
-            if app.space_stack.is_some() {
-                "exit space stack".into()
-            } else if app.stack && app.zoom.is_none() {
-                "split view".into()
-            } else {
-                "stack view".into()
-            },
+            stack_toggle_label(app).into(),
             if app.space_stack.is_some() {
                 "~ exits".into()
             } else if app.split.as_ref().is_some_and(|t| {

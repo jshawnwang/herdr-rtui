@@ -10,7 +10,7 @@
 
 use crate::{config, hc, App, Frame};
 use crate::draw_config_panel;
-use crate::{AskKind, BadgeDoor, Hitbox, List, Margin, ModDock, PaneStyle, Selection, SelectionWrap, SidebarHit, SidebarRow, agent_color_hex, agent_colors, agent_identity_style, ask_is_agent, attach, badge_kind, badge_layout, badge_style, chrome_compact, cm_active, cm_indicator, cm_state, cm_style, current_space_color, door_layout, draw_ask_line, draw_input_row, draw_picker, draw_tab_bar, group_row_line, handover_writer_label, highlight_selection, input_row_y, machine_row_line, merged_suffix_text, merged_top_row, mod_short_name, overlay, pane_at, pane_geometry_strips, pane_icon_span, pane_short_id, pin_label, pinned_layout, pinned_warning, pulse_style, reach_pill, ripple_step, shell_prompt, sidebar_inner_height, sidebar_rows, sidebar_status_line, sidebar_title_rows, sidebar_window_start, space_row_line_rename, stack_active, stack_layout, status_chrome_reserve, status_kind, status_span, status_symbol, status_word, strip_lines_mod, terminal_git, terminal_row_text, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
+use crate::{AskKind, BadgeDoor, Hitbox, List, Margin, ModDock, PaneStyle, Selection, SelectionWrap, SidebarHit, SidebarRow, agent_color_hex, agent_colors, agent_identity_style, ask_is_agent, attach, badge_kind, badge_layout, badge_style, chrome_compact, cm_active, cm_indicator, cm_state, cm_style, current_space_color, door_layout, draw_ask_line, draw_input_row, draw_picker, draw_tab_bar, group_row_line, handover_writer_label, highlight_selection, input_row_y, machine_row_line, merged_suffix_text, merged_top_row, mod_short_name, overlay, pane_at, pane_geometry_strips, pane_icon_span, pane_short_id, pin_label, pinned_layout, pinned_warning, pulse_style, reach_pill, ripple_step, shell_prompt, sidebar_inner_height, sidebar_rows, sidebar_status_line, sidebar_title_rows, sidebar_window_start, space_row_line_rename, stack_active, stack_layouts, tab_stack_state, StackState, status_chrome_reserve, status_kind, status_span, status_symbol, status_word, strip_lines_mod, terminal_git, terminal_row_text, visible_panes, windowed_sidebar_rows, zoomed_geometry_strips};
 use crate::{FocusPane, HelpSection, InputMode, ModWatcher, Path, PathBuf, VERSION, agent_marker, char_width, chord_label, mod_graphics, pane_title_name, prefix_label, prefix_short_label, selected_pane_inner, space_color_hex, space_color_hex_id, terminal_machine_id};
 use crate::{Block, Borders, ChromeKind, ChromeTarget, Clear, Color, Duration, HOVER_GRACE_MS, HoverPhase, LayoutState, Line, Modifier, Paragraph, RenameTarget, Span, StatusKind, Style, badge_display, blend_color, chrome_glyph, chrome_halo, chrome_hover_glyph, chrome_targets, chrome_vivid, color, dir_badge_text, display_width, ellipsize, fg_on, hover_phase, menu_items, menu_rect, menu_window_start, tab_number, pinned_button_text, project_badge_text, project_mods_here, sharing, status_style};
 
@@ -2958,14 +2958,14 @@ pub(crate) fn draw(
         // panes loop draws it via visible_panes). No extra
         // border lines; internal divider columns are kept
         // by insetting the text, outer edges stay flush.
-        if let Some(stack) = stack_layout(app, snap, output_area) {
-            let left_inset = if bordered && output_area.x > pane_area.x {
+        for stack in stack_layouts(app, snap, output_area, bordered) {
+            let left_inset = if bordered && stack.node.x > pane_area.x {
                 1
             } else {
                 0
             };
             let right_inset =
-                if bordered && output_area.x + output_area.width < pane_area.x + pane_area.width {
+                if bordered && stack.node.x + stack.node.width < pane_area.x + pane_area.width {
                     1
                 } else {
                     0
@@ -2981,7 +2981,7 @@ pub(crate) fn draw(
                     continue;
                 }
                 let term = snap.terminals.get(*idx);
-                let expanded = *idx == app.selected;
+                let expanded = *idx == stack.expanded.0;
                 let marker = match (cfg.icons, expanded) {
                     (config::IconSet::Unicode, true) => "\u{25be}",
                     (config::IconSet::Unicode, false) => "\u{25b8}",
@@ -3158,7 +3158,14 @@ pub(crate) fn draw(
             // Stack title list icon cell (refs #551): an
             // agent shows `◆` there even with no reported
             // status; reserve its cells in the budget.
-            let in_stack = is_selected && stack_active(app, snap);
+            let in_stack = app.zoom.is_none()
+                && term.is_some_and(|t| {
+                    app.space_stack.is_some()
+                        || app
+                            .split
+                            .as_ref()
+                            .is_some_and(|tree| tree.stack_for(&t.address).is_some())
+                });
             let suffix_w = if kind.is_none()
                 && in_stack
                 && term.is_some_and(ask_is_agent)
@@ -3856,12 +3863,12 @@ pub(crate) fn draw(
                             if space_stack {
                                 format!(" space stack\u{b7}i type\u{b7}{pretty} j/k\u{b7}~ exit")
                             } else {
-                                format!(" stack\u{b7}i type\u{b7}{pretty} j/k\u{b7}Shift+s split (drag resize there)")
+                                format!(" stack\u{b7}i type\u{b7}{pretty} j/k\u{b7}Shift+s {}", if tab_stack_state(app) == StackState::All { "Unstack" } else { "Stack all" })
                             }
                         } else if space_stack {
                             format!(" space stack\u{b7}{pretty} j/k\u{b7}click out COMMAND, ~ exit")
                         } else {
-                            format!(" stack\u{b7}{pretty} j/k\u{b7}Shift+s split (drag resize there)")
+                            format!(" stack\u{b7}{pretty} j/k\u{b7}Shift+s {}", if tab_stack_state(app) == StackState::All { "Unstack" } else { "Stack all" })
                         }
                     } else if base_mode == InputMode::Command {
                         if space_stack {
@@ -3870,7 +3877,8 @@ pub(crate) fn draw(
                             )
                         } else {
                             format!(
-                                " stack\u{b7}i or click title to type\u{b7}{pretty} j/k cycle\u{b7}{pretty} Shift+s split view (drag resize there)"
+                                " stack\u{b7}i or click title to type\u{b7}{pretty} j/k cycle\u{b7}{pretty} Shift+s {}",
+                                if tab_stack_state(app) == StackState::All { "Unstack" } else { "Stack all" }
                             )
                         }
                     } else if space_stack {
@@ -3879,7 +3887,8 @@ pub(crate) fn draw(
                         )
                     } else {
                         format!(
-                            " stack\u{b7}{pretty} j/k cycle\u{b7}click title\u{b7}{pretty} Shift+s split view (drag resize there)"
+                            " stack\u{b7}{pretty} j/k cycle\u{b7}click title\u{b7}{pretty} Shift+s {}",
+                            if tab_stack_state(app) == StackState::All { "Unstack" } else { "Stack all" }
                         )
                     },
                 )

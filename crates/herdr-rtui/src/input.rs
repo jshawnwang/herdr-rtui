@@ -307,13 +307,13 @@ pub(crate) enum AltOutcome {
 /// named in the pass-through status hint so a silent
 /// pass-through is never indistinguishable from a
 /// broken chord (refs #452 follow-up).
-pub(crate) fn alt_pass_reason(dir: AltDir, app: &App, _snap: &hc::Snapshot) -> &'static str {
+pub(crate) fn alt_pass_reason(dir: AltDir, app: &App, snap: &hc::Snapshot) -> &'static str {
     match dir {
         AltDir::StackNext | AltDir::StackPrev => {
-            if !app.stack && app.space_stack.is_none() {
-                "stack off"
-            } else if app.zoom.is_some() {
+            if app.zoom.is_some() {
                 "zoomed"
+            } else if stack_indices(app, snap).is_none() {
+                "no focused stack"
             } else {
                 "1 pane"
             }
