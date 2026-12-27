@@ -8,7 +8,7 @@
 //! Stock upstream: degrades honestly — polling read path where attach is unavailable.
 
 use crate::{config, hc, App};
-use crate::{Color, FocusPane, Geometry, float_rect, KeyModifiers, LayoutState, ModDock, MouseEventKind, ResizeDrag, ResizeKind, attach, clamp_dock_size, clamp_sidebar_width, merged_top_row, pane_geometry_strips, pane_inner_merged, shell_prompt, stack_layout, strip_rows_len, zoomed_geometry_strips};
+use crate::{Color, FocusPane, Geometry, PaneTree, float_rect, KeyModifiers, LayoutState, ModDock, MouseEventKind, ResizeDrag, ResizeKind, attach, clamp_dock_size, clamp_sidebar_width, merged_top_row, pane_geometry_strips, pane_inner_merged, shell_prompt, stack_layouts, strip_rows_len, zoomed_geometry_strips};
 use std::time::Duration;
 
 /// Demo-mode submit: echo the line into the terminal's simulated
@@ -108,13 +108,36 @@ pub(crate) fn visible_panes(
     if app.zoom == Some(FocusPane::Pane) {
         return None;
     }
-    // Stack view (refs #351): only the expanded pane is a
-    // pane rect; collapsed panes are title rows (drawn by
-    // draw(), clicked via split_click_index), never resized
-    // to one row in hc. selected_pane_inner therefore
-    // claims exactly the expanded interior.
-    if let Some(stack) = stack_layout(app, snap, output) {
-        return Some(vec![stack.expanded]);
+    // Stack nodes (refs #351/#723): plain leaves plus
+    // each stack's expanded pane are pane rects;
+    // collapsed panes are title rows inside their stack
+    // slot (drawn by draw(), clicked via
+    // split_click_index), never resized to one row in
+    // hc. selected_pane_inner claims exactly the
+    // selected visible interior.
+    let stacks = stack_layouts(app, snap, output, bordered);
+    if !stacks.is_empty() {
+        if app.space_stack.is_some()
+            || matches!(app.split, Some(PaneTree::Stack(..)))
+            || (app.stack
+                && app.split.as_ref().is_some_and(|t| !t.has_stack()))
+        {
+            return Some(vec![stacks[0].expanded]);
+        }
+        let mut panes = pane_rects(app, snap, output, bordered)?;
+        for stack in &stacks {
+            // Replace the stack-active rect with the
+            // title-inset expanded rect (and the selected
+            // pane when it expands over a stale active).
+            let pos = panes.iter().position(|(_, r)| {
+                r.x == stack.node.x
+                    && r.y == stack.node.y
+                    && r.width == stack.node.width
+                    && r.height == stack.node.height
+            })?;
+            panes[pos] = stack.expanded;
+        }
+        return Some(panes);
     }
     // Floating pane (refs #667): siblings render from
     // the pruned tree and fill the float's slot; the
@@ -186,7 +209,11 @@ pub(crate) fn pane_rects(
         }
         out.push((idx, rect));
     }
-    (out.len() >= 2).then_some(out)
+    // Root all-stack has one visible pane; partial /
+    // multi / split have 2+. Selected collapsed in a
+    // stack still resolves via its stack's active rect
+    // slot — visible_panes swaps in the expanded rect.
+    (!out.is_empty()).then_some(out)
 }
 
 
@@ -553,7 +580,8 @@ pub(crate) fn selection_bounds(
     // Shift+drag never leaks into collapsed panes.
     if geo.output.is_some_and(inside) {
         let output = geo.output.unwrap();
-        if let Some(stack) = stack_layout(app, snap, output) {
+        let bordered = cfg.border_style.border_type().is_some();
+        for stack in stack_layouts(app, snap, output, bordered) {
             let title_row = stack
                 .titles
                 .iter()

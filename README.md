@@ -201,7 +201,7 @@ in sync when a feature ships or changes (refs #595).
 | Config/keys/themes | shared `settings.json`/`keys.json`/themes/layouts/mods format + settings mod (herdr-app GUI UNVERIFIED); font/sounds/zoom/telemetry keys have no cell equivalent (reported, not applied) | same format + rtui-extension keys (listed in the guide), ASCII icon/motion escape hatches, `/config` Settings\|Keys hub: scalar keys editable live + saved, Keys effective table read-only (#636) |
 | JS mods | gpui-style mods, `main.js`; gallery `yes*` = code-compatible, GUI UNVERIFIED | `mod.js` (rename to install upstream) + host extensions: `herdr.bundle`, canvas/`svg()`/inline image regions, `flowchart()` cell node (#690), typed `herdr.hc`/`herdr.exec`/`herdr.llmComplete` |
 | Input | prefix + hotkeys, `layout.switch` | modal TYPE/COMMAND/HANDOVER, `?ask`/`@`, `/commands`, Smart Esc, Alt layers, per-agent `◆` colour + `◎`/`◉` reach indicator + `reach read/send` verb (#525/#526/#457/#592/#606); no equivalent in in-repo upstream docs (GUI UNVERIFIED) |
-| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), stack on by default, space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, stack persisted per tab + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows, split divider mouse resize (#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300) |
+| Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), partial/multi-stack layout-tree node with focused `prefix+c` + Stack all/Unstack toggle (#723), space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, layout tree + expanded panes + restore tree persisted per layout/flagged tab (main session-only) + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows, divider mouse resize incl. beside a stack (#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573), `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690) |
 | Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) |
@@ -1033,8 +1033,8 @@ are remappable/disable-able actions in keys.json
 (`stack.next/prev`, `tab.next/prev`, `space.next/prev`,
 `machine.next/prev`); `blocked.next/prev` remap too.
 Vocabulary: a pane is a real terminal on a machine; a
-tab is a pin (one pane) or a layout (many panes); stack
-is a tab mode; main is the single-pane tab beside the
+tab is a pin (one pane) or a layout (many panes); a stack
+is a node in the layout tree (partial/multi-stack, refs #723); main is the single-pane tab beside the
 green ball, following the sidebar. A space is machine +
 repo, derived (refs #553; outside git, machine + exact
 dir, refs #497): panes whose root process (the
@@ -1086,8 +1086,8 @@ pane; a deleted dir or offline machine shows an honest
 unavailable row and remove still works. Tabs/layouts
 persist across restart (settings `layout_tabs`: name,
 focus, stack, split tree, last-active marker; main stays
-anchored and follows the sidebar); restart lands the last
-active tab, each tab keeps its saved stacked/split view
+anchored, follows the sidebar, and its tree is session-only — flag the layout to keep it); restart lands the last
+active tab, each tab keeps its saved layout tree (stack nodes, expanded panes, weights, unstack-restore tree)
 (`stack_default` is only for new tabs and main), duplicate
 pins/flagged layouts dedupe first-wins and a second ordinary
 `main`, a pin+flagged hybrid, or an empty-address pin is
@@ -1157,13 +1157,12 @@ or unreachable states get one next-action line the same
 way; calm and normal earn no cells. Status hints use the short `^B` prefix form (`^B?` = `Ctrl+B ?`). The focused divider
 glows heavy (`┃`) in the space identity color.
 Mouse: click the coloured chrome symbols (above) or mod
-buttons; in split view, drag an internal pane divider
+buttons; drag an internal pane divider — including beside a stack node —
 (hover makes it vivid with a status hint, 1-cell grab
 tolerance) to resize only the two neighbouring panes,
 live, clamped at 8x4 with feedback — focus/typing are
 not stolen, weights persist with the layout tab, and
-stack view hints that resize lives in split view
-(`prefix+Shift+s`); keyboard resize is still slice 2
+the divider beside a stack resizes its slot (refs #723); keyboard resize is still slice 2
 (refs #300). Left-drag elsewhere selects text clamped to
 the pane it started in (never over a neighboring split pane)
 and copies on release via OSC 52 — a soft-wrapped line copies
@@ -1533,13 +1532,13 @@ master `src/config/model.rs`): `prefix+q` quit (detach),
 `prefix+shift+tab` cycle focus, `Ctrl+g` locked toggle,
 `prefix+esc`/`prefix+enter` unfocus/focus, `prefix+b` toggle sidebar, `prefix+?`
 help, `prefix+shift+r` reload config, and new panes/tabs
-(#78, #97, #427): `prefix+c` new pane in stack (stack off: new tab; menu/`tab.new` always a real tab), `prefix+v` split vertical (beside),
+(#78, #97, #427): `prefix+c` new stacked pane, focused-based, never a new tab (menu/`tab.new` always a real tab), `prefix+v` split beside the focused node/stack,
 `prefix+minus` split horizontal (below), `prefix+x` / `prefix+shift+x`
 close the split pane, else the tab — never the mod dock
 (`prefix+m` → None closes that; the terminal keeps running) — live mode spawns a
 shell via `hc run --bg`, selects and focuses it, splits keep
 the previous terminal visible (click either pane to select;
-split tree with no pane limit (herdr-app layout model: same-axis splits reuse the parent, other-axis splits nest) — tab label shows `·Np` (e.g. `main·4p`), `prefix+hjkl` focus any pane in COMMAND, click inside enters TYPE, `Ctrl+B x` closes the focused pane and collapses its parent, nothing is ever silently evicted (a split that cannot render at 8x4 cells per pane is refused before spawning); selecting a terminal outside the tree shows it alone so typing target is always visible, and splitting it follows the visible pane to its own tab (its layout tab if it has one, else a new tab named for the pane) with the previous tab's tree preserved exactly (refs #630), status pill names mode + thing in every state (`TYPE · <thing>` / `COMMAND · <thing>`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place; stack is on by default in every tab (`"stack_default": false` opts out; one pane shows no title row, `prefix+c` adds a pane after the expanded one, expanded+focused, and toggling off puts it split below its origin); `prefix+Shift+s` toggles stack over the same tree per tab (persisted per tab, refs #645; `stack_default` only seeds new tabs and main) — collapsed title rows (`▸` + status icon/color/word + name) on top in tree order, selected pane expanded full-width below with no header row (its icons merge into the tab row, refs #487), click a title or `prefix+j/k` to cycle (wrap), `prefix+h/l` stays region focus, pill reads `TYPE · <target>` or `COMMAND · <target>`, title list caps at half height with an honest `+N more` row, split/close while stacked join/expand in place, down to one pane stack stays on (no title row), toggle off restores the exact split and weights, `stack_toggle` in keys.json remaps/disables it, `prefix+s` stays legacy settings; also in the `≡` menu and as the merged-row `▤` icon); demo
+split tree with no pane limit (herdr-app layout model: same-axis splits reuse the parent, other-axis splits nest) — tab label shows `·Np` (e.g. `main·4p`), `prefix+hjkl` focus any pane in COMMAND, click inside enters TYPE, `Ctrl+B x` closes the focused pane and collapses its parent, nothing is ever silently evicted (a split that cannot render at 8x4 cells per pane is refused before spawning); selecting a terminal outside the tree shows it alone so typing target is always visible, and splitting it follows the visible pane to its own tab (its layout tab if it has one, else a new tab named for the pane) with the previous tab's tree preserved exactly (refs #630), status pill names mode + thing in every state (`TYPE · <thing>` / `COMMAND · <thing>`); `prefix+Tab`/plain Tab and `prefix+Esc`/Esc exit zoom rather than focusing invisible pane; `prefix+hjkl` switches zoomed split pane in place; a stack is a node in the layout tree (refs #723): partial and multi-stack layouts (`Stack[agents] | Stack[logs]`) are normal, each stack with its own expanded pane; new tabs start as a root stack (`"stack_default": false` starts split; one pane shows no title row); `prefix+c` is focused-based — inside a stack it joins that stack, on a plain pane it turns that slot into a stack, split stays, never a new tab; `prefix+v`/`-` splits beside/below the whole focused stack; `prefix+Shift+s` and the stack icon toggle Stack all / Unstack and never spawn (unstack restores the previous tree and weights, reconciling panes added/closed while stacked; born-stacked unstacks to a split column), icon filled/half/outline = all/partial/split with the next action in the tooltip; collapsed title rows (`▸` + status icon/color/word + name) sit on top of each stack slot, cap at half its height with an honest `+N more`, click a title to expand it, `prefix+j/k` cycles only the focused stack, `prefix+hjkl` moves between visible panes, collapsed panes are never resized to one row, tree + expanded panes + weights + restore tree persist per layout/flagged tab (refs #645); main tab tree is session-only — flag the layout to keep it, `stack_toggle` in keys.json remaps/disables it, `prefix+s` stays legacy settings; also in the `≡` menu; demo
 mode adds a labelled demo pane. The new-pane keys and
 `prefix+?` are also built in, so they work with the default
 mod — precedence is user keys.json > core prefix table >

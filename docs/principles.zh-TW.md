@@ -44,7 +44,7 @@ Space = machine + repo（git 外是 exact dir）。
         自動推導，不是容器；worktree 是 repo space
         裡的 `↳ branch` group。
 Tab   = 一個 view。1 個 pane = pin，多個 = layout，
-        stack 是 layout 的一種（tab mode toggle）。
+        stack 是 layout tree 裡的 node（partial/multi-stack；切換 Stack all / Unstack，永遠不 spawn，refs #723）。
 Main  = 單 pane layout，跟隨 sidebar 選擇，
         靠右貼著綠球。
 ```

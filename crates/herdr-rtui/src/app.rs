@@ -7,7 +7,7 @@
 //! Stock upstream: works — rtui view state, no upstream shape changed.
 
 use crate::{config, hc, sharing};
-use crate::{Duration, GroupInfo, HOVER_GRACE_MS, MachineInfo, ModDock, RenameTarget, SidebarRow, SpaceInfo, SplitDir, dir_space_id, handover_writer_label, is_main_anchor, is_main_tab, pane_short_id, pin_label, pin_of, exit_space_stack, leave_space_stack, reconcile_space_stack, sidebar_rows, space_stack_view_only_refusal, spaces_of, tab_number, terminal_git, terminal_row_text, terminal_space_id};
+use crate::{Duration, GroupInfo, HOVER_GRACE_MS, MachineInfo, ModDock, RenameTarget, SidebarRow, SpaceInfo, SplitDir, dir_space_id, handover_writer_label, is_main_anchor, is_main_tab, migrate_stack_tree, pane_short_id, pin_label, pin_of, exit_space_stack, leave_space_stack, reconcile_space_stack, sidebar_rows, space_stack_view_only_refusal, spaces_of, tab_number, terminal_git, terminal_row_text, terminal_space_id};
 use crate::{FocusDir, Args, AskLine, ChromeKind, DebugState, DividerHit, HerdrData, HerdrEntry, MachineState, ModBadge, ModPicker, FloatPane, PaneTree, PathBuf, SpaceId, SpaceRename, SpaceStackState, TabState, agent_marker, ask_agent_label, help_sections, llm_config_path, machine_nodes, prefix_label, prefix_spec, report_issue_url, report_markdown, terminal_machine_id, terminal_space};
 
 pub(crate) fn herdr_data(snap: &hc::Snapshot, app: &App, args: &Args) -> HerdrData {
@@ -434,14 +434,19 @@ pub(crate) struct App {
     pub(crate) prefix_since: Option<std::time::Instant>,
     /// Zoomed surface (view state, never persisted layout).
     pub(crate) zoom: Option<FocusPane>,
-    /// Stack mode for the active tab (refs #351/#427):
-    /// the tab's split tree shown as title rows + one
-    /// expanded pane; with one pane it only decides what
-    /// `prefix+c` does (pane here vs new tab) and draws no
-    /// title row. View state, persisted per tab in
-    /// `layout_tabs` (refs #645; main takes
-    /// `stack_default`); saved/loaded with the tab.
+    /// Whole-tab stack for the active tab (refs
+    /// #351/#427/#723): the tree is one root Stack shown
+    /// as title rows + one expanded pane; with one pane
+    /// it only decides what `prefix+c` does (pane here
+    /// vs new tab) and draws no title row. Partial /
+    /// multi-stack lives in the tree (`stack` false).
+    /// Persisted per tab in `layout_tabs` (refs #645;
+    /// main takes `stack_default`); saved/loaded with
+    /// the tab.
     pub(crate) stack: bool,
+    /// Pre-stack tree for unstack-restore (refs #723),
+    /// mirrored with the active tab like `split`.
+    pub(crate) stack_restore: Option<PaneTree>,
     /// Floating pane for the active tab (refs #667):
     /// one per tab, session-only; saved/loaded with
     /// the tab like `split`/`stack`.
@@ -666,6 +671,7 @@ impl Default for App {
             prefix_since: None,
             zoom: None,
             stack: false,
+            stack_restore: None,
             float: None,
             stack_default: true,
             space_stack: None,
@@ -685,6 +691,17 @@ impl Default for App {
 }
 
 impl App {
+    pub(crate) fn sync_stack_flag(&mut self) {
+        if let Some(tree) = &self.split {
+            self.stack = tree.stack_state() == crate::StackState::All;
+            if !self.stack { self.stack_restore = None; }
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.split = self.split.clone();
+            tab.stack = self.stack;
+            tab.stack_restore = self.stack_restore.clone();
+        }
+    }
     /// Seed pinned state from config at startup (refs
     /// #557): remembered active/visible, else first-run
     /// first `show` pinned active+shown. An explicit
@@ -1681,6 +1698,7 @@ impl App {
             if matches!(self.split, Some(PaneTree::Leaf(_))) {
                 self.split = None;
             }
+            self.sync_stack_flag();
             let source_split = self.split.clone();
             let mut remove_source = false;
             if let Some(tab) = self.tabs.get_mut(source) {
@@ -2291,6 +2309,7 @@ impl App {
         tab.input_owner = self.input_owner.clone();
             tab.split = self.split.clone();
             tab.stack = self.stack;
+            tab.stack_restore = self.stack_restore.clone();
             tab.float = self.float.clone();
             tab.focus_pane = self.focus_pane;
         }
@@ -2303,6 +2322,7 @@ impl App {
         self.input_owner = tab.input_owner.clone();
         self.split = tab.split.clone();
         self.stack = tab.stack;
+        self.stack_restore = tab.stack_restore.clone();
         self.float = tab.float.clone();
         self.focus_pane = tab.focus_pane;
         // Layout-tab load repair (refs #639 F3): a
@@ -2636,6 +2656,7 @@ impl App {
         self.input_cursor = 0;
         self.split = None;
         self.stack = self.stack_default;
+        self.stack_restore = None;
         self.focus_pane = FocusPane::Pane;
         self.reorder_tabs();
     }
@@ -2808,6 +2829,7 @@ impl App {
             };
             if owner == self.active_tab {
                 self.split = collapsed;
+                self.sync_stack_flag();
                 if let Some(tab) = self.tabs.get_mut(owner) {
                     tab.split = self.split.clone();
                     if tab.tree_focus.as_deref() == Some(addr) {
@@ -2829,6 +2851,7 @@ impl App {
                 }
             } else if let Some(tab) = self.tabs.get_mut(owner) {
                 tab.split = collapsed;
+                tab.sync_stack_flag();
                 if tab.tree_focus.as_deref() == Some(addr) {
                     tab.tree_focus = neighbor.clone();
                 }
@@ -3070,12 +3093,11 @@ impl App {
         self.save_tab(snap);
         self.tabs.iter().enumerate()
             .filter(|(_, t)| !is_main_anchor(t))
-            .map(|(i, t)| config::LayoutTab {
-                name: t.name.clone(),
+            .map(|(i, t)| {
                 // Persisted selection is in-tree for
                 // layout tabs, the pin for pin tabs
                 // (refs #639 F3); plain tabs unchanged.
-                selected: match (&t.pin, &t.split) {
+                let selected = match (&t.pin, &t.split) {
                     (Some(pin), _) => Some(pin.address.clone()),
                     (None, Some(tree)) => Some(
                         t.selected_address
@@ -3086,12 +3108,30 @@ impl App {
                             }),
                     ),
                     (None, None) => t.selected_address.clone(),
-                },
-                stack: Some(t.stack),
-                split: t.split.as_ref().map(|tr| tr.to_json()),
-                pin: t.pin.clone(),
-                flagged: t.flagged,
-                active: i == self.active_tab,
+                };
+                // Each Stack's active pane persists
+                // (refs #723); the focused stack's active
+                // is the selected pane.
+                let split = t.split.as_ref().map(|tr| {
+                    let mut tr = tr.clone();
+                    if let Some(a) = &selected {
+                        tr.set_stack_active(a);
+                    }
+                    tr.to_json()
+                });
+                config::LayoutTab {
+                    name: t.name.clone(),
+                    selected,
+                    stack: Some(t.stack),
+                    split,
+                    restore: t
+                        .stack_restore
+                        .as_ref()
+                        .map(|tr| tr.to_json()),
+                    pin: t.pin.clone(),
+                    flagged: t.flagged,
+                    active: i == self.active_tab,
+                }
             })
             .collect()
     }
@@ -3157,8 +3197,15 @@ impl App {
                         .into());
                 continue;
             }
-            let stack = lt.stack.unwrap_or(cfg.stack_default);
-            let split = lt.split.as_ref().and_then(PaneTree::from_json);
+            // Stack-node migration (refs #723): legacy
+            // stacked flag + split tree -> root Stack
+            // with the old tree kept for unstack.
+            let (split, stack_restore, stack) = migrate_stack_tree(
+                lt.split.as_ref().and_then(PaneTree::from_json),
+                lt.stack.unwrap_or(cfg.stack_default),
+                lt.selected.as_deref(),
+                lt.restore.as_ref().and_then(PaneTree::from_json),
+            );
             if lt.flagged {
                 let dup = self.tabs.iter().position(|t| {
                     t.flagged && t.stack == stack && match (&t.split, &split) {
@@ -3188,6 +3235,7 @@ impl App {
             tab.selected_address = lt.selected.clone();
             tab.stack = stack;
             tab.split = split;
+            tab.stack_restore = stack_restore;
             tab.flagged = lt.flagged;
             // Persisted stranded selection repaired on
             // load (refs #639 F3): pin rows land on the
@@ -3254,6 +3302,7 @@ impl App {
         if let Some(tab) = self.tabs.get(self.active_tab) {
             self.split = tab.split.clone();
             self.stack = tab.stack;
+            self.stack_restore = tab.stack_restore.clone();
             self.focus_pane = tab.focus_pane;
         }
     }
@@ -3410,9 +3459,7 @@ impl App {
                 self.split = None;
             }
         }
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            tab.split = self.split.clone();
-        }
+        self.sync_stack_flag();
         if !selected_gone {
             if let Some(addr) = &selected_before {
                 if let Some(i) =
@@ -3567,6 +3614,7 @@ impl App {
                         tab.split = None;
                     }
                 }
+                tab.sync_stack_flag();
                 if tab.selected_address.as_deref() == Some(addr) {
                     tab.selected_address = None;
                 }
@@ -3578,11 +3626,7 @@ impl App {
                 self.split = None;
             }
         }
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            if tab.pin.is_none() {
-                tab.split = self.split.clone();
-            }
-        }
+        self.sync_stack_flag();
     }
     /// Explicit unavailable-slot removal (refs #638):
     /// the slot leaves every layout, the entry leaves
@@ -4084,6 +4128,7 @@ impl App {
         tab.flagged = true;
         tab.split = self.split.clone();
         tab.stack = self.stack;
+        tab.stack_restore = self.stack_restore.clone();
         tab.selected_address = selected;
         tab.focus_pane = self.focus_pane;
         tab.input = self.input.clone();

@@ -290,14 +290,13 @@ pub enum Action {
     /// mod `tab.new` land here — always a real tab, even
     /// while stacked (refs #427).
     NewTab,
-    /// `prefix+c` (refs #427): context key — stack on adds
-    /// a pane in the same tab (expanded+focused, after the
-    /// expanded pane), stack off opens a new tab (which
-    /// starts stacked). Only the key is context-dependent.
+    /// `prefix+c` (refs #723): always a new stacked pane
+    /// in this tab, focused-based — joins the focused
+    /// stack, or turns a plain pane's slot into a stack.
+    /// Never a new tab (menu `+` does that).
     NewTabOrStackPane,
-    /// New pane in stack (refs #427): always a pane in the
-    /// same tab, expanded+focused after the expanded pane;
-    /// turns stack on if it was off. `≡` menu mouse path.
+    /// New stacked pane (refs #723): same focused-based
+    /// placement as `prefix+c`. `≡` menu mouse path.
     NewStackPane,
     /// Cycle tabs (`Alt+Right`/`Alt+Left` default, refs
     /// #459: default `prefix+n`/`p` tab-cycle removed —
@@ -883,9 +882,8 @@ pub fn builtin_prefix_action_pinned(
         // prefix+q still wins (consulted before this), and
         // hotkeys off / remap / disable turn it off above.
         "q" if !chord.shift => Some(Action::Quit),
-        // #427: prefix+c is context-dependent (stack on =
-        // pane in same tab, off = new tab); menu/mod
-        // `tab.new` stays a real tab via Action::NewTab.
+        // #723: prefix+c always adds a stacked pane in
+        // this tab; menu/mod `tab.new` is the real tab.
         "c" if !chord.shift => Some(Action::NewTabOrStackPane),
         // Hide/show the left sidebar (spaces/machines) with
         // the default mod too, not only legacy-hotkeys:
@@ -916,8 +914,8 @@ pub fn builtin_prefix_action_pinned(
         // the clickable bar (shift+= is `+`, not claimed).
         "=" if !chord.shift => Some(Action::Menu),
         "z" if !chord.shift => Some(Action::ZoomToggle),
-        // #351: prefix+shift+s toggles stack view over the
-        // existing split tree; prefix+s (unshifted) stays
+        // #723: prefix+shift+s toggles Stack all /
+        // Unstack, never spawns; prefix+s (unshifted) stays
         // legacy settings and is never claimed here.
         "s" if chord.shift => Some(Action::StackToggle),
         // #667: prefix+f floats/unfloats the focused
@@ -1580,8 +1578,9 @@ pub struct PinnedTab {
 }
 
 /// Persisted tab/layout (refs #497 slice 3): name,
-/// focus address, stack mode, split tree JSON
-/// ({leaf}|{row:\[\[ratio,node\]\]}|{col:[...]}), pin.
+/// focus address, stack mode, layout tree JSON
+/// ({leaf}|{row:\[\[ratio,node\]\]}|{col:[...]}|
+/// {stack:{panes,active}}, refs #723), pin.
 /// `flagged` (refs #631): a named multi-pane layout
 /// copied into its own numbered tab; absent in older
 /// settings files = an ordinary layout tab.
@@ -1597,6 +1596,9 @@ pub struct LayoutTab {
     pub selected: Option<String>,
     pub stack: Option<bool>,
     pub split: Option<serde_json::Value>,
+    /// Pre-stack tree JSON for unstack-restore
+    /// (refs #723); absent = born-stacked / legacy.
+    pub restore: Option<serde_json::Value>,
     pub pin: Option<PinnedTab>,
     pub flagged: bool,
     pub active: bool,
@@ -4823,6 +4825,7 @@ impl Config {
                                 selected: row.get("selected").and_then(|x| x.as_str()).filter(|x| !x.trim().is_empty()).map(str::to_string),
                                 stack,
                                 split: row.get("split").filter(|x| !x.is_null()).cloned(),
+                                restore: row.get("restore").filter(|x| !x.is_null()).cloned(),
                                 pin,
                                 flagged,
                                 active,
@@ -6011,7 +6014,8 @@ impl Config {
     pub fn persist_layout_tabs(&self, tabs: &[LayoutTab]) -> Result<PathBuf, String> {
         let rows: Vec<Value> = tabs.iter().map(|t| serde_json::json!({
             "name": t.name, "selected": t.selected, "stack": t.stack,
-            "split": t.split, "flagged": t.flagged, "active": t.active,
+            "split": t.split, "restore": t.restore,
+            "flagged": t.flagged, "active": t.active,
             "pin": t.pin.as_ref().map(|p| serde_json::json!({
                 "machine": p.machine, "space": p.space,
                 "address": p.address, "name": p.name,
@@ -9006,7 +9010,8 @@ mod tests {
         let settings: Map<String, Value> = serde_json::from_str(
             r#"{"layout_tabs":[
                 {"name":"bronco","selected":"t3","stack":false,
-                 "split":{"row":[[0.5,{"leaf":"t1"}],[0.5,{"leaf":"t2"}]]},
+                 "split":{"row":[[0.5,{"stack":{"panes":["t1","t2"],"active":"t2"}}],[0.5,{"leaf":"t3"}]]},
+                 "restore":{"row":[[0.5,{"leaf":"t1"}],[0.5,{"leaf":"t2"}]]},
                  "pin":null,"flagged":true,"active":true},
                 {"name":"old","selected":"t1","split":null,"pin":null},
                 {"name":"badpin","selected":"t1","stack":true,"split":null,
@@ -9021,6 +9026,10 @@ mod tests {
         assert!(cfg.layout_tabs[0].flagged);
         assert!(cfg.layout_tabs[0].active, "last-active marker parsed");
         assert_eq!(cfg.layout_tabs[0].stack, Some(false));
+        assert!(cfg.layout_tabs[0].split.as_ref().unwrap().to_string().contains("\"stack\""),
+            "stack node tree parsed (refs #723)");
+        assert!(cfg.layout_tabs[0].restore.is_some(),
+            "pre-stack restore tree parsed (refs #723)");
         assert!(!cfg.layout_tabs[1].flagged, "legacy row ordinary");
         assert_eq!(cfg.layout_tabs[1].stack, None,
             "legacy row without stack takes stack_default on restore");
@@ -9041,6 +9050,7 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"flagged\": true"), "{text}");
         assert!(text.contains("\"active\": true"), "{text}");
+        assert!(text.contains("\"restore\""), "restore persisted: {text}");
         assert!(text.contains("\"sidebar_width\": 24"), "keys preserved: {text}");
     }
 

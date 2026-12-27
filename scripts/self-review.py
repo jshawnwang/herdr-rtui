@@ -475,7 +475,7 @@ def check_frame_nonsense(snap, label):
     first_row = lines[1] if len(lines) > 1 else ""
     status_row = lines[-1] if lines else ""
     chrome_ok = (
-        re.search(r"t\d+·\S+·\S+ \u25a4 \| - \u2197 \u00d7", bar_row)
+        re.search(r"t\d+·\S+·\S+ [\u25a6\u25a4\u25a1] \| - \u2197 \u00d7", bar_row)
         and "\u2691" in bar_row
         and bar_row.startswith(">_ +")
         and "machines" not in snap

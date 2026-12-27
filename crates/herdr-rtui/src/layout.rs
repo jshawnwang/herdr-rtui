@@ -8,7 +8,7 @@
 
 use crate::{
     config, exit_space_stack, hc, space_member_indices, terminal_row_text,
-    terminal_space_id, visible_panes, App, FocusPane,
+    terminal_space_id, visible_panes, pane_rects, App, FocusPane,
 };
 use ratatui::layout::{Constraint, Direction, Layout};
 
@@ -25,27 +25,45 @@ pub(crate) enum SplitDir {
     Horizontal,
 }
 
-/// Split tree for one tab (#293), mirroring herdr-app
-/// `src/layout.rs` (ref 3b155aa): a leaf is a terminal
-/// address; Row/Column children carry weight shares of
-/// their parent. `split(target, dir, new)` reuses a
-/// same-axis parent (insert after target, new pane takes
-/// half the target's share) and wraps the target in a new
-/// container otherwise; `remove` returns the share to the
-/// previous neighbor (else next) and collapses a
-/// single-child container. No pane-count limit. Adapted
-/// to cells: weights become rects in `rects`; the per-tab
-/// root may collapse to a leaf (upstream keeps stack/root
-/// identity; rtui has no Stack node). `App.split` is
-/// `None` for a single pane, `Some(tree)` for 2+ panes.
-/// The target-addressed `split` is the click-ready API a
-/// later mouse-chrome slice uses for per-pane split
-/// buttons on ANY pane, not only the focused one.
+/// Layout tree for one tab (#293/#723): a leaf is a
+/// terminal address; Row/Column children carry weight
+/// shares of their parent; a Stack node holds 2+ panes
+/// with one active/expanded pane, anywhere a leaf can
+/// sit except inside another Stack (multi-stack: a tab
+/// may hold several Stack nodes beside split panes).
+/// `split(target, dir, new)` reuses a same-axis parent
+/// (insert after target, new pane takes half the
+/// target's share), wraps the target in a new container
+/// otherwise, and splits beside the whole Stack when
+/// the target lives in one; `remove` returns the share
+/// to the previous neighbor (else next) and collapses
+/// single-child containers and one-pane stacks. No
+/// pane-count limit. Adapted to cells: weights become
+/// rects in `rects` (a Stack contributes its active
+/// pane's rect; collapsed title rows are render state).
+/// `App.split` is `None` for a single pane, `Some(tree)`
+/// for 2+ panes. Tab == pin == layout: one tree.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum PaneTree {
     Leaf(String),
     Row(Vec<(f32, PaneTree)>),
     Column(Vec<(f32, PaneTree)>),
+    /// Stacked panes in display order + the active
+    /// (expanded) pane address. Invariant: 2+ unique
+    /// panes, active is one of them.
+    Stack(Vec<String>, String),
+}
+
+/// How much of a tab tree is stacked (refs #723):
+/// drives the stack icon (filled/half/outline).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StackState {
+    /// No Stack node: split only (or one plain pane).
+    None,
+    /// Some Stack node, but not the whole tab.
+    Partial,
+    /// The whole tab is one root Stack.
+    All,
 }
 
 impl PaneTree {
@@ -63,12 +81,51 @@ impl PaneTree {
             SplitDir::Horizontal => PaneTree::Column(children),
         }
     }
+    /// Stack node from panes + active (refs #723).
+    /// Dedupes preserving order; a single surviving pane
+    /// collapses to a leaf, none to None — the Stack
+    /// invariant (2+ unique, active inside) always holds.
+    pub(crate) fn stack(panes: Vec<String>, active: &str) -> Option<Self> {
+        let mut uniq: Vec<String> = Vec::new();
+        for p in panes {
+            if !p.trim().is_empty() && !uniq.contains(&p) {
+                uniq.push(p);
+            }
+        }
+        match uniq.len() {
+            0 => None,
+            1 => Some(PaneTree::Leaf(uniq.remove(0))),
+            _ => {
+                let active = if uniq.iter().any(|p| p == active) {
+                    active.to_string()
+                } else {
+                    uniq[0].clone()
+                };
+                Some(PaneTree::Stack(uniq, active))
+            }
+        }
+    }
     pub(crate) fn terminals(&self) -> Vec<String> {
         match self {
             PaneTree::Leaf(a) => vec![a.clone()],
             PaneTree::Row(children) | PaneTree::Column(children) => {
                 children.iter().flat_map(|(_, c)| c.terminals()).collect()
             }
+            PaneTree::Stack(panes, _) => panes.clone(),
+        }
+    }
+    /// Panes with a visible rect: plain leaves plus each
+    /// Stack's active pane, in tree order (refs #723).
+    /// Collapsed stack panes keep title rows only and are
+    /// never resized to one row in hc.
+    pub(crate) fn visible_terminals(&self) -> Vec<String> {
+        match self {
+            PaneTree::Leaf(a) => vec![a.clone()],
+            PaneTree::Row(children) | PaneTree::Column(children) => children
+                .iter()
+                .flat_map(|(_, c)| c.visible_terminals())
+                .collect(),
+            PaneTree::Stack(_, active) => vec![active.clone()],
         }
     }
     pub(crate) fn pane_count(&self) -> usize {
@@ -77,6 +134,7 @@ impl PaneTree {
             PaneTree::Row(children) | PaneTree::Column(children) => {
                 children.iter().map(|(_, c)| c.pane_count()).sum()
             }
+            PaneTree::Stack(panes, _) => panes.len(),
         }
     }
     pub(crate) fn contains(&self, address: &str) -> bool {
@@ -85,6 +143,57 @@ impl PaneTree {
             PaneTree::Row(children) | PaneTree::Column(children) => {
                 children.iter().any(|(_, c)| c.contains(address))
             }
+            PaneTree::Stack(panes, _) => panes.iter().any(|p| p == address),
+        }
+    }
+    /// Any Stack node in this tree (refs #723).
+    pub(crate) fn has_stack(&self) -> bool {
+        match self {
+            PaneTree::Stack(..) => true,
+            PaneTree::Leaf(_) => false,
+            PaneTree::Row(children) | PaneTree::Column(children) => {
+                children.iter().any(|(_, c)| c.has_stack())
+            }
+        }
+    }
+    pub(crate) fn stack_state(&self) -> StackState {
+        match self {
+            PaneTree::Stack(..) => StackState::All,
+            _ if self.has_stack() => StackState::Partial,
+            _ => StackState::None,
+        }
+    }
+    /// The Stack node holding `address`: its panes +
+    /// active pane. None for a plain leaf / absent pane.
+    pub(crate) fn stack_for(&self, address: &str) -> Option<(&[String], &str)> {
+        match self {
+            PaneTree::Stack(panes, active) => panes
+                .iter()
+                .any(|p| p == address)
+                .then_some((panes.as_slice(), active.as_str())),
+            PaneTree::Leaf(_) => None,
+            PaneTree::Row(children) | PaneTree::Column(children) => {
+                children.iter().find_map(|(_, c)| c.stack_for(address))
+            }
+        }
+    }
+    /// Expand `address` in its Stack (refs #723): the
+    /// focused pane of a stack is its active pane.
+    /// False when address is not in any Stack.
+    pub(crate) fn set_stack_active(&mut self, address: &str) -> bool {
+        match self {
+            PaneTree::Stack(panes, active) => {
+                if panes.iter().any(|p| p == address) {
+                    *active = address.to_string();
+                    true
+                } else {
+                    false
+                }
+            }
+            PaneTree::Leaf(_) => false,
+            PaneTree::Row(children) | PaneTree::Column(children) => {
+                children.iter_mut().any(|(_, c)| c.set_stack_active(address))
+            }
         }
     }
     pub(crate) fn to_json(&self) -> serde_json::Value {
@@ -92,11 +201,31 @@ impl PaneTree {
             PaneTree::Leaf(a) => serde_json::json!({"leaf": a}),
             PaneTree::Row(c) => serde_json::json!({"row": c.iter().map(|(r, t)| serde_json::json!([r, t.to_json()])).collect::<Vec<_>>()}),
             PaneTree::Column(c) => serde_json::json!({"col": c.iter().map(|(r, t)| serde_json::json!([r, t.to_json()])).collect::<Vec<_>>()}),
+            PaneTree::Stack(panes, active) => {
+                serde_json::json!({"stack": {"panes": panes, "active": active}})
+            }
         }
     }
     pub(crate) fn from_json(v: &serde_json::Value) -> Option<PaneTree> {
         if let Some(a) = v.get("leaf").and_then(|x| x.as_str()) {
             return Some(PaneTree::leaf(a));
+        }
+        if let Some(stack) = v.get("stack") {
+            let panes: Vec<String> = stack
+                .get("panes")?
+                .as_array()?
+                .iter()
+                .map(|p| p.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()?;
+            let active = stack.get("active").and_then(|x| x.as_str())?;
+            // Strict on disk: a malformed stack (under 2
+            // panes, duplicates, active outside) rejects
+            // the tree instead of silently repairing it.
+            let tree = PaneTree::stack(panes.clone(), active)?;
+            return match &tree {
+                PaneTree::Stack(p, a) if *p == panes && a == active => Some(tree),
+                _ => None,
+            };
         }
         for (key, row) in [("row", true), ("col", false)] {
             if let Some(children) = v.get(key).and_then(|x| x.as_array()) {
@@ -127,6 +256,16 @@ impl PaneTree {
                     c.replace(old, new);
                 }
             }
+            PaneTree::Stack(panes, active) => {
+                for p in panes {
+                    if p == old {
+                        *p = new.to_string();
+                    }
+                }
+                if active == old {
+                    *active = new.to_string();
+                }
+            }
         }
     }
     /// Split `target` beside/below with `new` (upstream
@@ -146,10 +285,26 @@ impl PaneTree {
                 *self = PaneTree::pair(target, dir, new);
                 true
             }
+            PaneTree::Stack(..) => {
+                // Split beside the whole stack (refs
+                // #723): the stack stays intact, the new
+                // pane lands beside/below it.
+                let old = self.clone();
+                let children = vec![(0.5, old), (0.5, PaneTree::leaf(new))];
+                *self = match dir {
+                    SplitDir::Vertical => PaneTree::Row(children),
+                    SplitDir::Horizontal => PaneTree::Column(children),
+                };
+                true
+            }
             PaneTree::Row(children) | PaneTree::Column(children) => {
-                if let Some(pos) = children.iter().position(
-                    |(_, c)| matches!(c, PaneTree::Leaf(a) if a == target),
-                ) {
+                // Direct child is the target leaf, or the
+                // Stack holding it (split beside the
+                // whole stack, refs #723).
+                if let Some(pos) = children.iter().position(|(_, c)| {
+                    matches!(c, PaneTree::Leaf(a) if a == target)
+                        || matches!(c, PaneTree::Stack(..) if c.contains(target))
+                }) {
                     if same_axis {
                         // Reuse this parent: new pane takes
                         // half of the target's share.
@@ -179,16 +334,126 @@ impl PaneTree {
             }
         }
     }
+    /// New stacked pane, focused-based (refs #723):
+    /// `focused` inside a Stack joins that stack right
+    /// after it; a plain focused leaf's slot becomes a
+    /// new Stack [focused, new]. Either way `new` is
+    /// expanded. The split around it always stays —
+    /// creating a pane never destroys the layout.
+    /// False when focused is absent or new already is.
+    pub(crate) fn stack_new(&mut self, focused: &str, new: &str) -> bool {
+        if focused == new || self.contains(new) || !self.contains(focused) {
+            return false;
+        }
+        match self {
+            PaneTree::Leaf(a) if a == focused => {
+                *self = PaneTree::Stack(
+                    vec![focused.to_string(), new.to_string()],
+                    new.to_string(),
+                );
+                true
+            }
+            PaneTree::Stack(panes, active) => {
+                let pos = panes.iter().position(|p| p == focused).unwrap();
+                panes.insert(pos + 1, new.to_string());
+                *active = new.to_string();
+                true
+            }
+            PaneTree::Leaf(_) => false,
+            PaneTree::Row(children) | PaneTree::Column(children) => {
+                for (_, child) in children.iter_mut() {
+                    if child.contains(focused) {
+                        return child.stack_new(focused, new);
+                    }
+                }
+                false
+            }
+        }
+    }
+    /// All panes into one root Stack (refs #723 stack
+    /// toggle): order is tree order, `active` expands.
+    /// Returns the previous tree for unstack-restore.
+    /// None when already one root Stack or under 2 panes.
+    pub(crate) fn stack_all(&mut self, active: &str) -> Option<PaneTree> {
+        if matches!(self, PaneTree::Stack(..)) || self.pane_count() < 2 {
+            return None;
+        }
+        let previous = self.clone();
+        *self = PaneTree::stack(self.terminals(), active)?;
+        Some(previous)
+    }
+    /// Unstack a root Stack (refs #723): restore the
+    /// previous tree reconciled with panes added/closed
+    /// while all-stacked — closed panes prune out,
+    /// added panes land as column rows below the
+    /// restored tree, existing weights/tree keep.
+    /// Born-stacked (no restore tree) unstacks to a
+    /// split column. Returns how it landed.
+    pub(crate) fn unstack(&mut self, restore: Option<&PaneTree>) -> Option<UnstackKind> {
+        let PaneTree::Stack(panes, _) = self.clone() else {
+            return None;
+        };
+        if let Some(prev) = restore {
+            let prev_panes = prev.terminals();
+            let mut tree = prev.clone();
+            for gone in prev_panes.iter().filter(|p| !panes.contains(p)) {
+                tree = tree.without(gone).unwrap_or_else(|| PaneTree::leaf(&panes[0]));
+            }
+            let added: Vec<String> = panes.iter()
+                .filter(|p| !prev_panes.contains(p)).cloned().collect();
+            let exact = added.is_empty()
+                && prev_panes.iter().all(|p| panes.contains(p));
+            if added.is_empty() {
+                *self = tree;
+            } else if tree.pane_count() == 1 && prev_panes.iter().all(|p| !panes.contains(p)) {
+                let n = panes.len() as f32;
+                *self = PaneTree::Column(panes.iter()
+                    .map(|p| (1.0 / n, PaneTree::leaf(p))).collect());
+                return Some(UnstackKind::Column);
+            } else {
+                let kept = tree.pane_count() as f32;
+                let total = panes.len() as f32;
+                let mut rows = vec![(kept / total, tree)];
+                rows.extend(added.iter()
+                    .map(|p| (1.0 / total, PaneTree::leaf(p))));
+                *self = PaneTree::Column(rows);
+            }
+            return Some(if exact { UnstackKind::Exact } else { UnstackKind::Reconciled });
+        }
+        let n = panes.len() as f32;
+        *self = PaneTree::Column(
+            panes.into_iter().map(|p| (1.0 / n, PaneTree::leaf(&p))).collect(),
+        );
+        Some(UnstackKind::Column)
+    }
     /// Remove `target`; returns the neighbor address focus
     /// should land on (the sibling that received the share:
     /// previous, else next; closest leaf of that sibling).
     /// A container left with one child collapses to it.
     /// None when target is absent or is the only pane.
     pub(crate) fn remove(&mut self, target: &str) -> Option<String> {
+        // Inside a Stack (refs #723): closing the
+        // expanded pane expands its neighbour (next,
+        // else previous) and focus stays in the stack;
+        // closing a collapsed pane keeps the expanded
+        // pane focused; one pane left collapses the
+        // Stack node to a plain leaf in its slot.
+        if let PaneTree::Stack(panes, active) = self.clone() {
+            let pos = panes.iter().position(|p| p == target)?;
+            let mut kept = panes.clone();
+            kept.remove(pos);
+            let focus = if active == target {
+                kept.get(pos).or_else(|| kept.last()).cloned()?
+            } else {
+                active.clone()
+            };
+            *self = PaneTree::stack(kept, &focus)?;
+            return Some(focus);
+        }
         let mut collapse = false;
         let focus = {
             let children = match self {
-                PaneTree::Leaf(_) => return None,
+                PaneTree::Leaf(_) | PaneTree::Stack(..) => return None,
                 PaneTree::Row(children) | PaneTree::Column(children) => children,
             };
             if let Some(pos) = children
@@ -201,7 +466,9 @@ impl PaneTree {
                 let (share, _) = children.remove(pos);
                 let neighbor = if pos > 0 { pos - 1 } else { 0 };
                 children[neighbor].0 += share;
-                let terms = children[neighbor].1.terminals();
+                // Focus lands on a visible pane, never a
+                // collapsed stack title (refs #723).
+                let terms = children[neighbor].1.visible_terminals();
                 collapse = children.len() == 1;
                 if pos > 0 {
                     terms.last().cloned()
@@ -255,10 +522,24 @@ impl PaneTree {
                     }),
                 }
             }
+            PaneTree::Stack(panes, active) => {
+                if !panes.iter().any(|p| p == target) {
+                    return Some(self.clone());
+                }
+                let kept: Vec<String> =
+                    panes.iter().filter(|p| *p != target).cloned().collect();
+                let next_active = if active == target {
+                    kept.first().cloned().unwrap_or_default()
+                } else {
+                    active.clone()
+                };
+                PaneTree::stack(kept, &next_active)
+            }
         }
     }
-    /// Cell rects per leaf, in `terminals()` order.
-    /// Sibling panes share the border line when bordered.
+    /// Cell rects per visible pane (plain leaves + each
+    /// Stack's active pane), in tree order. Sibling
+    /// panes share the border line when bordered.
     pub(crate) fn rects(
         &self,
         area: ratatui::layout::Rect,
@@ -266,6 +547,7 @@ impl PaneTree {
     ) -> Vec<(String, ratatui::layout::Rect)> {
         match self {
             PaneTree::Leaf(a) => vec![(a.clone(), area)],
+            PaneTree::Stack(_, active) => vec![(active.clone(), area)],
             PaneTree::Row(children) => {
                 let widths = allocate(
                     area.width,
@@ -347,7 +629,7 @@ impl PaneTree {
     /// other-axis container takes the largest child.
     pub(crate) fn min_span(&self, row_axis: bool, bordered: bool) -> u16 {
         match self {
-            PaneTree::Leaf(_) => {
+            PaneTree::Leaf(_) | PaneTree::Stack(..) => {
                 if row_axis { MIN_PANE_WIDTH } else { MIN_PANE_HEIGHT }
             }
             PaneTree::Row(children) | PaneTree::Column(children) => {
@@ -380,7 +662,7 @@ impl PaneTree {
         let (children, row) = match self {
             PaneTree::Row(c) => (c, true),
             PaneTree::Column(c) => (c, false),
-            PaneTree::Leaf(_) => return Vec::new(),
+            PaneTree::Leaf(_) | PaneTree::Stack(..) => return Vec::new(),
         };
         let span = if row { area.width } else { area.height };
         let sizes = allocate(
@@ -419,7 +701,7 @@ impl PaneTree {
             let (children, row) = match tree {
                 PaneTree::Row(c) => (c, true),
                 PaneTree::Column(c) => (c, false),
-                PaneTree::Leaf(_) => return,
+                PaneTree::Leaf(_) | PaneTree::Stack(..) => return,
             };
             let rects = tree.child_rects(area, bordered);
             for i in 0..children.len().saturating_sub(1) {
@@ -459,7 +741,7 @@ impl PaneTree {
                 PaneTree::Row(children) | PaneTree::Column(children) => {
                     &mut children.get_mut(i)?.1
                 }
-                PaneTree::Leaf(_) => return None,
+                PaneTree::Leaf(_) | PaneTree::Stack(..) => return None,
             };
         }
         Some(node)
@@ -479,12 +761,12 @@ impl PaneTree {
                 PaneTree::Row(children) | PaneTree::Column(children) => {
                     &children.get(i)?.1
                 }
-                PaneTree::Leaf(_) => return None,
+                PaneTree::Leaf(_) | PaneTree::Stack(..) => return None,
             };
         }
         let children = match node {
             PaneTree::Row(c) | PaneTree::Column(c) => c,
-            PaneTree::Leaf(_) => return None,
+            PaneTree::Leaf(_) | PaneTree::Stack(..) => return None,
         };
         let rects = node.child_rects(hit.container, bordered);
         let size = |r: ratatui::layout::Rect| if hit.row { r.width } else { r.height };
@@ -514,7 +796,7 @@ impl PaneTree {
         let (children, row) = match node {
             PaneTree::Row(c) => (c, true),
             PaneTree::Column(c) => (c, false),
-            PaneTree::Leaf(_) => return None,
+            PaneTree::Leaf(_) | PaneTree::Stack(..) => return None,
         };
         if row != hit.row || hit.index + 1 >= children.len() {
             return None;
@@ -566,11 +848,12 @@ pub(crate) fn split_divider_hit(
 }
 
 /// Divider grabbable at (x, y) in the current view
-/// (refs #300): split view only — stack view has no
-/// dividers (its hint names split view), a floating
-/// pane / zoom / space stack owns the surface, and
-/// selection outside the tree shows one pane alone.
-/// None also when the tree cannot render as panes.
+/// (refs #300/#723): a divider between a Stack node
+/// and its split neighbour drags like any split
+/// divider (root all-stack has none naturally); a
+/// floating pane / zoom / space stack owns the
+/// surface, and selection outside the tree shows one
+/// pane alone. None also when the tree cannot render.
 pub(crate) fn divider_at(
     app: &App,
     snap: &hc::Snapshot,
@@ -579,15 +862,14 @@ pub(crate) fn divider_at(
     x: u16,
     y: u16,
 ) -> Option<DividerHit> {
-    if app.zoom.is_some()
-        || app.float.is_some()
-        || app.space_stack.is_some()
-        || stack_active(app, snap)
-    {
+    if app.zoom.is_some() || app.float.is_some() || app.space_stack.is_some() {
         return None;
     }
     let output = geo.output?;
     let tree = app.split.as_ref()?;
+    if stack_layout(app, snap, output).is_some() {
+        return None;
+    }
     let bordered = cfg.border_style.border_type().is_some();
     visible_panes(app, snap, output, bordered)?;
     split_divider_hit(tree, output, bordered, x, y)
@@ -728,9 +1010,12 @@ pub(crate) fn toggle_float(
     if app.zoom.is_some() {
         return format!("float: unzoom first ({prefix} z), then {prefix} f");
     }
-    if app.stack || app.space_stack.is_some() {
+    if app.stack
+        || app.space_stack.is_some()
+        || app.split.as_ref().is_some_and(|t| t.has_stack())
+    {
         return format!(
-            "float: leave stack view first ({prefix} Shift+s), then {prefix} f"
+            "float: unstack first ({prefix} Shift+s), then {prefix} f"
         );
     }
     match &app.split {
@@ -757,6 +1042,19 @@ pub(crate) fn toggle_float(
 /// One switchable tab (#97): its own selected terminal,
 /// input line, split and focus. The terminal itself lives
 /// in hc (or demo list); closing a tab never kills it.
+impl TabState {
+    /// Whole-tab stack flag follows the tree after any
+    /// remove/close (refs #723): root Stack = true,
+    /// partial/split = false + no restore tree; single
+    /// pane (no tree) keeps the born-stacked flag.
+    pub(crate) fn sync_stack_flag(&mut self) {
+        if let Some(tree) = &self.split {
+            self.stack = tree.stack_state() == StackState::All;
+            if !self.stack { self.stack_restore = None; }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct TabState {
     pub(crate) name: String,
@@ -777,10 +1075,20 @@ pub(crate) struct TabState {
     /// restores the exact focused pane, not the first.
     /// Session-only.
     pub(crate) tree_focus: Option<String>,
-    /// Stack view on for this tab (refs #351/#645):
-    /// view state, persisted per tab in `layout_tabs`
-    /// (main takes `stack_default` at startup).
+    /// Whole-tab stack on for this tab (refs
+    /// #351/#645/#723): true when the tree is one root
+    /// Stack, or a single born-stacked pane deciding
+    /// what `prefix+c` does next. Partial/multi-stack
+    /// lives in the tree itself (`stack` false there).
+    /// Persisted per tab in `layout_tabs` (main takes
+    /// `stack_default` at startup).
     pub(crate) stack: bool,
+    /// Pre-stack tree for unstack-restore (refs #723):
+    /// the exact partial/multi/split tree + weights to
+    /// return to from a root Stack. Persisted beside
+    /// the tree; None = born-stacked (unstack shows a
+    /// split column).
+    pub(crate) stack_restore: Option<PaneTree>,
     /// Floating pane for this tab (refs #667): one per
     /// tab, session-only; the split tree
     /// underneath is untouched while it floats.
@@ -809,6 +1117,7 @@ impl TabState {
             split: None,
             tree_focus: None,
             stack: false,
+            stack_restore: None,
             float: None,
             focus_pane: FocusPane::Sidebar,
             pin: None,
@@ -823,6 +1132,39 @@ impl TabState {
         tab.selected_address = Some(pin.address.clone());
         tab.pin = Some(pin);
         tab
+    }
+}
+
+/// Migrate a persisted tab to the Stack-node model
+/// (refs #723): returns (tree, stack_restore, stack).
+/// A tree already holding Stack nodes is current form
+/// (stack = root Stack only). A legacy stacked tab
+/// (flag + split tree) becomes a root Stack in tree
+/// order, active = selected when in-tree, with the old
+/// tree kept exact for unstack-restore. Legacy split
+/// stays split; a single/no pane keeps the flag alone
+/// (born-stacked decides `prefix+c`). No pane or
+/// weight loss either way.
+pub(crate) fn migrate_stack_tree(
+    split: Option<PaneTree>,
+    stack: bool,
+    selected: Option<&str>,
+    restore: Option<PaneTree>,
+) -> (Option<PaneTree>, Option<PaneTree>, bool) {
+    match split {
+        Some(tree) if tree.has_stack() => {
+            let all = matches!(tree, PaneTree::Stack(..));
+            (Some(tree), if all { restore } else { None }, all)
+        }
+        Some(tree) if stack && tree.pane_count() >= 2 => {
+            let active = selected
+                .filter(|a| tree.contains(a))
+                .map(str::to_string)
+                .unwrap_or_else(|| tree.terminals()[0].clone());
+            let root = PaneTree::stack(tree.terminals(), &active);
+            (root, Some(tree), true)
+        }
+        other => (other, None, stack),
     }
 }
 
@@ -905,13 +1247,14 @@ pub(crate) fn pin_of(snap: &hc::Snapshot, t: &hc::Entry) -> config::PinnedTab {
     }
 }
 
-/// Stack member indices in display order, when the
-/// selected terminal is one of them. Space stack
-/// (refs #556) members are the space's live panes
-/// (1 pane included: zero title rows); otherwise the
-/// active tab's split tree in tree order (2+ only).
-/// None: no tree, a leaf no longer resolves, or
-/// selection is outside (shown alone; typing first).
+/// Focused-stack member indices in display order
+/// (refs #723): the Stack node containing the selected
+/// pane — cycling never touches another stack or a
+/// plain neighbour. Space stack (refs #556) members
+/// are the space's live panes (1 pane included: zero
+/// title rows). None: selected is a plain pane, no
+/// tree, a member no longer resolves, or selection is
+/// outside the tree (shown alone; typing first).
 pub(crate) fn stack_indices(app: &App, snap: &hc::Snapshot) -> Option<Vec<usize>> {
     if let Some(st) = &app.space_stack {
         let members = space_member_indices(app, snap, &st.space);
@@ -919,12 +1262,26 @@ pub(crate) fn stack_indices(app: &App, snap: &hc::Snapshot) -> Option<Vec<usize>
     }
     let tree = app.split.as_ref()?;
     let selected = snap.terminals.get(app.selected)?;
-    if !tree.contains(&selected.address) {
-        return None;
+    if app.stack && !tree.has_stack() {
+        // Legacy whole-tab shape (flag + split tree):
+        // every tree pane is a stack member.
+        if !tree.contains(&selected.address) {
+            return None;
+        }
+        let mut out = Vec::new();
+        for address in tree.terminals() {
+            let idx = snap.terminals.iter().position(|t| t.address == address)?;
+            if out.contains(&idx) {
+                return None;
+            }
+            out.push(idx);
+        }
+        return (out.len() >= 2).then_some(out);
     }
+    let (panes, _) = tree.stack_for(&selected.address)?;
     let mut out = Vec::new();
-    for address in tree.terminals() {
-        let idx = snap.terminals.iter().position(|t| t.address == address)?;
+    for address in panes {
+        let idx = snap.terminals.iter().position(|t| t.address == *address)?;
         if out.contains(&idx) {
             return None;
         }
@@ -933,29 +1290,72 @@ pub(crate) fn stack_indices(app: &App, snap: &hc::Snapshot) -> Option<Vec<usize>
     (out.len() >= 2).then_some(out)
 }
 
-/// Stack view actually on screen (refs #351): toggled on
-/// for this tab, selection inside its tree, not zoomed.
-/// The flag alone is not enough — selection outside the
-/// tree shows that terminal alone and the pill must not
-/// claim Stack for it.
-pub(crate) fn stack_active(app: &App, snap: &hc::Snapshot) -> bool {
-    (app.stack || app.space_stack.is_some())
-        && app.zoom.is_none()
-        && stack_indices(app, snap).is_some()
+/// Whole-tab stack state for the icon (refs #723):
+/// filled = all panes in one Stack (or born-stacked
+/// single pane), half = a Stack node exists but not
+/// the whole tab, outline = split only.
+pub(crate) fn tab_stack_state(app: &App) -> StackState {
+    match &app.split {
+        Some(tree) if app.stack && !tree.has_stack() => StackState::All,
+        Some(tree) => tree.stack_state(),
+        None if app.stack => StackState::All,
+        None => StackState::None,
+    }
 }
 
-/// Stack geometry (refs #351): one-line title rows for
-/// the collapsed panes on top in tree order, the selected
-/// pane expanded below at full width / remaining height —
-/// its top border is its title row, named once. The title block is capped at
-/// half the output height; past that it windows around the
-/// selected pane and the last block row is an honest
-/// "+N more" row, so the expanded pane always keeps at
-/// least half the height. Pure view geometry: the split
-/// tree and its weights are never touched, so toggling off
-/// restores the exact split.
+/// Stack icon glyph by state (refs #723): filled /
+/// half / outline, ASCII S / s / o.
+pub(crate) fn stack_icon_glyph(state: StackState, ascii: bool) -> &'static str {
+    match (state, ascii) {
+        (StackState::All, false) => "\u{25a6}",
+        (StackState::Partial, false) => "\u{25a4}",
+        (StackState::None, false) => "\u{25a1}",
+        (StackState::All, true) => "S",
+        (StackState::Partial, true) => "s",
+        (StackState::None, true) => "o",
+    }
+}
+
+/// Next-action label for the stack toggle (refs #723):
+/// tooltip/menu name what the click does.
+pub(crate) fn stack_toggle_label(app: &App) -> &'static str {
+    if app.space_stack.is_some() {
+        "exit space stack"
+    } else if tab_stack_state(app) == StackState::All {
+        "Unstack"
+    } else {
+        "Stack all"
+    }
+}
+
+/// Focused stack on screen (refs #351/#723): the
+/// selected pane sits inside a Stack node (or the
+/// space-stack overlay), not zoomed. A plain pane
+/// beside a stack is not stack-active: j/k move
+/// spatially there and the pill must not claim Stack.
+pub(crate) fn stack_active(app: &App, snap: &hc::Snapshot) -> bool {
+    app.zoom.is_none() && stack_indices(app, snap).is_some()
+}
+
+/// Stack geometry (refs #351/#723): per Stack node,
+/// one-line title rows for its collapsed panes on top
+/// of the node's slot in stack order, its active pane
+/// expanded below — the expanded pane's top border is
+/// its title row, named once. Each title block is
+/// capped at half its node height; past that it
+/// windows around the expanded pane and the last block
+/// row is an honest "+N more" row, so the expanded
+/// pane always keeps at least half the node. Collapsed
+/// panes are title rows only, never resized to one row
+/// in hc. Space stack is one whole-output block over
+/// the untouched tab tree.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum UnstackKind { Exact, Reconciled, Column }
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StackLayout {
+    /// The Stack node's slot rect in the output area.
+    pub(crate) node: ratatui::layout::Rect,
     /// Visible title rows: (terminal index, row rect).
     pub(crate) titles: Vec<(usize, ratatui::layout::Rect)>,
     /// "+N more" row: (row rect, hidden title count).
@@ -964,45 +1364,57 @@ pub(crate) struct StackLayout {
     pub(crate) expanded: (usize, ratatui::layout::Rect),
 }
 
-pub(crate) fn stack_layout(
-    app: &App,
-    snap: &hc::Snapshot,
-    output: ratatui::layout::Rect,
+fn stack_block(
+    node: ratatui::layout::Rect,
+    indices: &[usize],
+    expanded_idx: usize,
 ) -> Option<StackLayout> {
-    if (!app.stack && app.space_stack.is_none()) || app.zoom.is_some() {
-        return None;
+    if node.width < 8 || node.height < 5 || indices.len() < 2 {
+        // Too small for title rows: honest +N marker row
+        // when it fits, expanded below it; collapsed
+        // panes stay reachable by j/k and the sidebar —
+        // never a 1-row hc resize (refs #723).
+        if indices.len() >= 2 && node.height >= 3 && node.width >= 4 {
+            return Some(StackLayout {
+                node,
+                titles: Vec::new(),
+                more: Some((ratatui::layout::Rect {
+                    x: node.x, y: node.y, width: node.width, height: 1,
+                }, indices.len() - 1)),
+                expanded: (expanded_idx, ratatui::layout::Rect {
+                    x: node.x, y: node.y + 1, width: node.width,
+                    height: node.height - 1,
+                }),
+            });
+        }
+        return Some(StackLayout {
+            node,
+            titles: Vec::new(),
+            more: None,
+            expanded: (expanded_idx, node),
+        });
     }
-    if output.width < 8 || output.height < 5 {
-        return None;
-    }
-    let indices = stack_indices(app, snap)?;
-    // Collapsed panes only: the expanded pane's own top
-    // border is its title row (marker + status + name +
-    // header icons) — named once, no wasted row (#351).
     let collapsed: Vec<usize> = indices
         .iter()
         .copied()
-        .filter(|i| *i != app.selected)
+        .filter(|i| *i != expanded_idx)
         .collect();
     let n = collapsed.len();
     let sel_pos = indices
         .iter()
-        .position(|i| *i == app.selected)?
+        .position(|i| *i == expanded_idx)?
         .min(n.saturating_sub(1));
-    // Title block cap: half the pane height; expanded
-    // keeps the rest (its header row included).
-    let cap = ((output.height / 2) as usize).max(1).min(n);
+    let cap = ((node.height / 2) as usize).max(1).min(n);
     let (visible, more_count) = if n <= cap {
         (n, 0)
     } else {
-        // One block row is the "+N more" row itself.
         (cap - 1, n - (cap - 1))
     };
     let start = sel_pos.saturating_sub(visible / 2).min(n - visible);
     let row = |dy: u16| ratatui::layout::Rect {
-        x: output.x,
-        y: output.y + dy,
-        width: output.width,
+        x: node.x,
+        y: node.y + dy,
+        width: node.width,
         height: 1,
     };
     let titles = collapsed[start..start + visible]
@@ -1013,19 +1425,147 @@ pub(crate) fn stack_layout(
     let block = visible + usize::from(more_count > 0);
     let more = (more_count > 0).then(|| (row(visible as u16), more_count));
     let expanded = (
-        app.selected,
+        expanded_idx,
         ratatui::layout::Rect {
-            x: output.x,
-            y: output.y + block as u16,
-            width: output.width,
-            height: output.height - block as u16,
+            x: node.x,
+            y: node.y + block as u16,
+            width: node.width,
+            height: node.height - block as u16,
         },
     );
     Some(StackLayout {
+        node,
         titles,
         more,
         expanded,
     })
+}
+
+/// Every Stack node's render block in the tab tree
+/// (refs #723), or the single space-stack block.
+/// Empty when zoomed, selection is outside the tree,
+/// or a member no longer resolves — the caller then
+/// shows the selected pane alone (typing first).
+pub(crate) fn stack_layouts(
+    app: &App,
+    snap: &hc::Snapshot,
+    output: ratatui::layout::Rect,
+    bordered: bool,
+) -> Vec<StackLayout> {
+    if app.zoom.is_some() {
+        return Vec::new();
+    }
+    if let Some(st) = &app.space_stack {
+        let members = space_member_indices(app, snap, &st.space);
+        if !members.contains(&app.selected) {
+            return Vec::new();
+        }
+        if members.len() < 2 {
+            return vec![StackLayout {
+                node: output,
+                titles: Vec::new(),
+                more: None,
+                expanded: (app.selected, output),
+            }];
+        }
+        return stack_block(output, &members, app.selected)
+            .into_iter()
+            .collect();
+    }
+    let Some(tree) = &app.split else {
+        return Vec::new();
+    };
+    if !tree.has_stack() {
+        // Legacy whole-tab shape: one root block.
+        if app.stack {
+            if let Some(indices) = stack_indices(app, snap) {
+                return stack_block(output, &indices, app.selected)
+                    .into_iter()
+                    .collect();
+            }
+        }
+        return Vec::new();
+    }
+    let Some(selected) = snap.terminals.get(app.selected) else {
+        return Vec::new();
+    };
+    if !tree.contains(&selected.address) {
+        return Vec::new();
+    }
+    fn walk(
+        tree: &PaneTree,
+        rect: ratatui::layout::Rect,
+        bordered: bool,
+        app: &App,
+        snap: &hc::Snapshot,
+        out: &mut Vec<StackLayout>,
+    ) -> bool {
+        match tree {
+            PaneTree::Leaf(_) => true,
+            PaneTree::Stack(panes, active) => {
+                // Stale member (gone from snapshot) is
+                // skipped, never hides the whole layout.
+                let mut indices = Vec::new();
+                for address in panes {
+                    if let Some(idx) = snap.terminals.iter()
+                        .position(|t| &t.address == address) {
+                        if !indices.contains(&idx) { indices.push(idx); }
+                    }
+                }
+                if indices.is_empty() { return true; }
+                // Selected inside this stack expands even
+                // if a stale active disagrees: typing must
+                // never aim at a title row. Other stacks
+                // keep their own active pane expanded.
+                let expanded = if indices.contains(&app.selected) {
+                    app.selected
+                } else {
+                    match snap.terminals.iter().position(|t| &t.address == active) {
+                        Some(idx) if indices.contains(&idx) => idx,
+                        _ => indices[0],
+                    }
+                };
+                match stack_block(rect, &indices, expanded) {
+                    Some(block) => {
+                        out.push(block);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            PaneTree::Row(children) | PaneTree::Column(children) => {
+                let rects = tree.child_rects(rect, bordered);
+                children
+                    .iter()
+                    .map(|(_, child)| child)
+                    .zip(rects)
+                    .all(|(child, r)| walk(child, r, bordered, app, snap, out))
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if walk(tree, output, bordered, app, snap, &mut out) {
+        out
+    } else {
+        Vec::new()
+    }
+}
+
+/// Whole-output stack block only (space stack or root
+/// all-stack): the pre-#723 single-stack geometry.
+pub(crate) fn stack_layout(
+    app: &App,
+    snap: &hc::Snapshot,
+    output: ratatui::layout::Rect,
+) -> Option<StackLayout> {
+    if app.space_stack.is_none()
+        && !matches!(app.split, Some(PaneTree::Stack(..)))
+        && !(app.stack
+            && app.split.as_ref().is_some_and(|t| !t.has_stack()))
+    {
+        return None;
+    }
+    stack_layouts(app, snap, output, true).into_iter().next()
 }
 
 /// Toggle stack mode for this tab (refs #351/#427),
@@ -1049,47 +1589,78 @@ pub(crate) fn toggle_stack(app: &mut App, snap: &hc::Snapshot, prefix: &str) -> 
         return exit_space_stack(app, snap).unwrap_or_default();
     }
     let count = app.split.as_ref().map_or(1, |t| t.pane_count());
-    if count >= 2 && stack_indices(app, snap).is_none() {
+    let selected_in_tree = snap
+        .terminals
+        .get(app.selected)
+        .is_some_and(|t| {
+            app.split
+                .as_ref()
+                .is_some_and(|tree| tree.contains(&t.address))
+        });
+    if count >= 2 && !selected_in_tree {
         return format!(
             "stack: select a split pane first (click / {prefix} hjkl) \u{2014} selection is outside this tab's {count}-pane tree"
         );
     }
-    if app.zoom.is_some() {
-        // Zoomed (any surface): land in stack, COMMAND.
-        app.zoom = None;
-        app.stack = true;
-        app.land_command(snap);
-        return format!("stack view \u{2014} {prefix} Shift+s split view, drag resize there");
+    let selected = snap
+        .terminals
+        .get(app.selected)
+        .map(|t| t.address.clone())
+        .unwrap_or_default();
+    // Zoomed: unzoom first, then toggle the tree
+    // underneath exactly (refs #723).
+    app.zoom = None;
+    // Toggle only, never spawns (refs #723): partial /
+    // multi / split -> all one stack (previous tree
+    // kept exact); all stacked -> unstack restoring
+    // that tree, born-stacked -> split column; a
+    // single pane flips the born-stacked flag only.
+    let mut unstack_kind = None;
+    if let Some(tree) = &mut app.split {
+        if matches!(tree, PaneTree::Stack(..)) {
+            unstack_kind = tree.unstack(app.stack_restore.as_ref());
+            app.stack_restore = None;
+            app.stack = false;
+        } else if let Some(prev) = tree.stack_all(&selected) {
+            app.stack_restore = Some(prev);
+            app.stack = true;
+        }
+    } else {
+        app.stack = !app.stack;
     }
-    app.stack = !app.stack;
     app.land_command(snap);
     match (app.stack, count >= 2) {
         (true, true) => format!(
-            "stack view \u{2014} {prefix} Shift+s split view, drag resize there"
+            "all stacked \u{2014} {prefix} Shift+s Unstack restores the split"
         ),
         (true, false) => format!(
-            "stack on \u{2014} {prefix} c adds a pane here, {prefix} Shift+s off"
+            "stack on \u{2014} {prefix} c adds a stacked pane here"
         ),
-        (false, true) => "split view \u{2014} exact split restored".into(),
+        (false, true) if unstack_kind == Some(UnstackKind::Column) => {
+            "unstacked \u{2014} panes in a split column".into()
+        }
+        (false, true) if unstack_kind == Some(UnstackKind::Reconciled) => {
+            "unstacked \u{2014} split restored, added/closed panes reconciled".into()
+        }
+        (false, true) => "unstacked \u{2014} exact split restored".into(),
         (false, false) => format!(
-            "stack off \u{2014} {prefix} c new tab, {prefix} Shift+s on"
+            "stack off \u{2014} new tabs start split; {prefix} c still stacks here"
         ),
     }
 }
 
 /// Spawn routing for the new-tab/new-pane actions
-/// (refs #427): `(stack_pane, is_new_tab)`. Only the
-/// `prefix+c` key (`NewTabOrStackPane`) is context-
-/// dependent; menu/mod `NewTab` is always a real tab and
-/// `NewStackPane` is always a pane in the same tab.
-pub(crate) fn stack_pane_route(action: &config::Action, stack_on: bool) -> (bool, bool) {
-    let stack_pane = *action == config::Action::NewStackPane
-        || (*action == config::Action::NewTabOrStackPane && stack_on);
-    let is_new_tab = !stack_pane
-        && matches!(
-            action,
-            config::Action::NewTab | config::Action::NewTabOrStackPane
-        );
+/// (refs #427/#723): `prefix+c` and the menu/mod
+/// new-stacked-pane always add a stacked pane focused-
+/// based in the same tab — never a new tab. Menu/mod
+/// `NewTab` is always a real tab. `stack_default`
+/// only decides a new tab's starting shape.
+pub(crate) fn stack_pane_route(action: &config::Action) -> (bool, bool) {
+    let stack_pane = matches!(
+        action,
+        config::Action::NewStackPane | config::Action::NewTabOrStackPane
+    );
+    let is_new_tab = *action == config::Action::NewTab;
     (stack_pane, is_new_tab)
 }
 
@@ -1123,6 +1694,9 @@ pub(crate) fn cycle_stack(app: &mut App, snap: &hc::Snapshot, forward: bool) -> 
         (pos + n - 1) % n
     };
     app.selected = indices[next];
+    if let (Some(tree), Some(t)) = (&mut app.split, snap.terminals.get(app.selected)) {
+        tree.set_stack_active(&t.address.clone());
+    }
     app.sidebar_scroll = None;
     app.land_command(snap);
     let address = snap
@@ -1149,7 +1723,11 @@ pub(crate) fn pane_neighbor(
     bordered: bool,
     dir: FocusDir,
 ) -> Option<usize> {
-    let panes = visible_panes(app, snap, output, bordered)?;
+    let panes = if app.zoom.is_some() {
+        pane_rects(app, snap, output, bordered)?
+    } else {
+        visible_panes(app, snap, output, bordered)?
+    };
     let cur = panes.iter().find(|(i, _)| *i == app.selected)?.1;
     let center = |r: ratatui::layout::Rect| {
         (
@@ -1212,7 +1790,8 @@ pub(crate) fn split_click_index(
     // expands + focuses that pane (the Down handler
     // selects it; the expanded pane below is the usual
     // visible_panes hit).
-    if let Some(stack) = stack_layout(app, snap, output) {
+    let bordered = cfg.border_style.border_type().is_some();
+    for stack in stack_layouts(app, snap, output, bordered) {
         if let Some((idx, _)) = stack
             .titles
             .iter()
@@ -1221,8 +1800,11 @@ pub(crate) fn split_click_index(
             return Some(*idx);
         }
     }
-    let bordered = cfg.border_style.border_type().is_some();
-    let panes = visible_panes(app, snap, output, bordered)?;
+    let panes = if app.zoom.is_some() {
+        pane_rects(app, snap, output, bordered)?
+    } else {
+        visible_panes(app, snap, output, bordered)?
+    };
     panes
         .iter()
         .rev()

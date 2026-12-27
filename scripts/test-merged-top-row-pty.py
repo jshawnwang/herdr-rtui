@@ -264,7 +264,7 @@ class Tui:
 
 def top_cluster(tui):
     top = tui.screen.line(0)
-    idx = top.find("▤ | - ↗ ×")
+    idx = max(top.find(g + " | - ↗ ×") for g in "▦▤□")
     return top, idx
 
 
@@ -400,9 +400,9 @@ tui.send(move(50, 10), 0.4)
 tui.send(b"\x02S", 1.2)
 top = tui.screen.line(0)
 check("split: no merged cluster in tab row",
-      "▤ | - ↗ ×" not in top, top)
+      all(g + " | - ↗ ×" not in top for g in "▦▤□"), top)
 check("split: per-pane header icons stay",
-      tui.screen.text().count("▤") >= 2)
+      tui.screen.text().count("□") >= 2)
 # Split header pane-id click copies only, no select/
 # focus steal (refs #627): find a header `tN` cell.
 hdr = None
