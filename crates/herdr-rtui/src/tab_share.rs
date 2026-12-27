@@ -1391,6 +1391,12 @@ pub mod owner_socket {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("tab-share daemon: create {}: {e}", parent.display()))?;
+            // Our runtime dir is owner-only, narrowing
+            // the bind-to-chmod window. A caller-chosen
+            // parent elsewhere keeps its own perms.
+            if parent.file_name().and_then(|n| n.to_str()) == Some("herdr-rtui") {
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
         }
         let listener = match UnixListener::bind(path) {
             Ok(l) => l,
@@ -1442,12 +1448,17 @@ pub mod owner_socket {
             return;
         };
         let mut writer = stream;
-        let mut reader = BufReader::new(read_half).take(LINE_LIMIT);
+        let mut reader = BufReader::new(read_half);
         let mut line = String::new();
         loop {
             line.clear();
-            match reader.read_line(&mut line) {
+            // Per-line cap, reset every request: a
+            // long-lived connection may carry far more
+            // than LINE_LIMIT in total.
+            let read = reader.by_ref().take(LINE_LIMIT + 1).read_line(&mut line);
+            match read {
                 Ok(0) | Err(_) => return,
+                Ok(_) if line.len() as u64 > LINE_LIMIT => return,
                 Ok(_) => {
                     let response = {
                         let mut guard = store.lock().unwrap();
@@ -1707,5 +1718,55 @@ mod accept_tests {
             .mint_guest_with_token(&share, "raw", GuestKind::Human, 60_000, 0, &[6u8; 32])
             .unwrap();
         assert!(store.authorize(&raw, GuestVerb::Snapshot, None, 1).is_ok());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod line_limit_tests {
+    use super::owner_socket::*;
+    use super::*;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::unix::net::UnixStream;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn owner_line_limit_is_per_line_not_cumulative_735() {
+        let dir = std::env::temp_dir().join(format!("tabshare-735-lines-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("owner.sock");
+        let listener = bind_owner_socket(&path).unwrap();
+        let store = Arc::new(Mutex::new(ShareStore::new()));
+        std::thread::spawn(move || {
+            let _ = serve_owner(listener, store);
+        });
+        let mut s = UnixStream::connect(&path).unwrap();
+        let mut reader = BufReader::new(s.try_clone().unwrap());
+        // Many small requests, >1MiB total on one
+        // connection: every one still served.
+        let pad = "x".repeat(4096);
+        let mut total = 0usize;
+        for i in 0..400 {
+            let req = serde_json::json!({"id": i, "verb": "share.list", "pad": pad});
+            writeln!(s, "{req}").unwrap();
+            total += req.to_string().len();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(v["ok"], true, "request {i} after {total} bytes");
+        }
+        assert!(total > 1024 * 1024, "test must exceed 1MiB total: {total}");
+        // One oversized line: connection closed, no ok.
+        let big = "y".repeat(1024 * 1024 + 16);
+        let _ = writeln!(
+            s,
+            "{{\"id\":999,\"verb\":\"share.list\",\"pad\":\"{big}\"}}"
+        );
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).unwrap_or(0);
+        assert!(
+            n == 0 || !line.contains("\"ok\":true"),
+            "oversized line must not be served: {line:.80}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
