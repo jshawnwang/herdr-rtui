@@ -83,7 +83,7 @@ in sync when a feature ships or changes (refs #595).
 | Layout | layout presets + switch | tab = pin + flagged layout (#631), space = machine + repo (worktree `↳` groups), partial/multi-stack layout-tree node with focused `prefix+c` + Stack all/Unstack toggle (#723), space stack, bookmarks, split follows visible pane to its tab, active-tab click/Alt+number restores its layout, leaving a pin lands on the pane's owning tab or main, main anchor unremovable/unrenamable, mod addressed close/select/pin resolves the owning tab, layout tree + expanded panes + restore tree persisted per layout/flagged tab (main session-only) + restart lands last active tab, inactive tab close keeps place, move/drag cannot break pins, space-stack exit uniform across tab/Alt/prefix/menu/mod paths, tab-bar `+N` overflow + ≡ menu tab rows, divider mouse resize incl. beside a stack (#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300) — [Using the TUI](#using-the-tui), [Layouts](#layouts) |
 | Mouse | mod `.hover()`/`.cursor_pointer()` APIs (compat report) | clickable chrome, X-style hover/halo/tooltip, host button hover/pressed/active by default (#301/#486/#571) — [Keyboard, mouse, and legacy hotkeys](#keyboard-mouse-and-legacy-hotkeys) |
 | Graphics | GPUI `paint_path`, asset `image()` | kitty pixels (pane/mod/paint), inline SVG `<text>` system font + click regions, braille/glyph fallback (#456/#465/#567/#573), `flowchart()` terminal-cell boxes/edges (no graphics protocol, #690) — [Mods](#mods) |
-| Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472) |
+| Sharing | hc machines; invite RPC unverified/unsent in guide | `hc-share://`/`hc-share-local://` pane invite, needs fork hc; cross-machine spawn stays on that machine (#472/#483) — [Sharing a pane](#sharing-a-pane-refs-472); layout tab sharing Viewer on independent branch, not in main (#735) — [Sharing a tab/layout](#sharing-a-tablayout-refs-735-independent-branch) |
 | Diagnostics | `herdr-app check` runs mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`, DBG overlay, `--report-issue`, `--skill` — [Diagnostics](#diagnostics) |
 | Pinned/dir/project mods | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | pinned mods (up to 4, badge, hidden-running, #557); dir mods badge on cd-in (#576); project mods in `.herdr-mods/` with trust prompt, `"primary": true` chooses the badge (#582/#598) — [Mod discovery](#mod-discovery) |
 | Headless protocol | no equivalent in in-repo upstream docs (GUI UNVERIFIED) | `--headless` protocol v1 for frontends: 0600 Unix socket, JSON-lines `hello`/`snapshot` + `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]`/`mod` open/panel declarative tree with live data + background ticker + read-only pty snapshots (#617/#620/#626/#673/#686) — [Headless protocol](#headless-protocol-refs-617) |
@@ -1098,6 +1098,42 @@ and says so honestly instead of `unknown method`:
 migrate with `./herdr-core server restart` beside
 herdr-rtui (terminals keep running via holder), then
 verify `./herdr-core share ls` and share again.
+
+## Sharing a tab/layout (refs #735, independent branch)
+
+Layout tab sharing is developed on the independent branch
+`mael/735-layout-tab-sharing` and is **not in main or any
+release yet** — this section documents that branch so the
+surfaces stay in parity. A headless daemon hosts one shared
+tab (the layout tree: splits, stacks, float); guests join
+as Viewer in rtui and see the whole tab, roster, and each
+other's `◆` pointers. Typing is never sent to host panes;
+action/edit controls are absent, not greyed.
+
+Host (daemon): `herdr-rtui --tab-share-daemon` (owner and
+guest sockets are separate; `--tab-share-listen <addr>`
+additionally serves LAN/tailnet guests over TLS 1.3 —
+private/tailnet/loopback addresses only, public refused,
+certificate fingerprint pinned in the invite). Owner verbs
+create/update/revoke shares and mint guests (1h default,
+per-guest token shown once, hash-only storage, individual
+revoke). Named-member invites can require host accept
+before any snapshot is served. Included mods relay their
+declarative panel as guest footer text; private mods are
+excluded unless the host explicitly includes them with a
+warning; mod code never runs guest-side.
+
+Guest: `herdr-rtui --join-tab-file <invite-file> --watch`
+(or `--join-tab-env <var>`; token off argv). `q`/`Esc`
+leaves, mouse move points, stale state is labelled when
+the connection drops. The guest view is a character grid
+for now — styled grid/cursor, canvas/pty mod degradation,
+and full panel-tree rendering are later slices.
+
+UNVERIFIED: real second device on LAN/tailnet, Android
+guest, Windows daemon, browser guest, idle-CPU and
+4 panes × 5 guests measure. Shares are memory-only and
+end when the daemon restarts.
 UNVERIFIED: old-official -> fork `server restart`
 migration on a real machine.
 
