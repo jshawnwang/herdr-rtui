@@ -409,7 +409,7 @@ fn run_attach(
 }
 
 /// Translate CSI E (CNL) to CSI B + CR and CSI F (CPL) to
-/// CSI A + CR, and strip ESC k <title> ST/BEL (screen/tmux
+/// CSI A + CR, and strip ESC k title ST/BEL (screen/tmux
 /// window title): vt100 prints its payload as text, which
 /// garbles prompts that emit it (Cloud Shell under tmux,
 /// refs #729). Defense for an unfixed/stock hc; non-selected
