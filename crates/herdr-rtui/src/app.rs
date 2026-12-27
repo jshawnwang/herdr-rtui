@@ -691,6 +691,17 @@ impl Default for App {
 }
 
 impl App {
+    pub(crate) fn sync_stack_flag(&mut self) {
+        if let Some(tree) = &self.split {
+            self.stack = tree.stack_state() == crate::StackState::All;
+            if !self.stack { self.stack_restore = None; }
+        }
+        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+            tab.split = self.split.clone();
+            tab.stack = self.stack;
+            tab.stack_restore = self.stack_restore.clone();
+        }
+    }
     /// Seed pinned state from config at startup (refs
     /// #557): remembered active/visible, else first-run
     /// first `show` pinned active+shown. An explicit
@@ -1687,6 +1698,7 @@ impl App {
             if matches!(self.split, Some(PaneTree::Leaf(_))) {
                 self.split = None;
             }
+            self.sync_stack_flag();
             let source_split = self.split.clone();
             let mut remove_source = false;
             if let Some(tab) = self.tabs.get_mut(source) {
@@ -2817,6 +2829,7 @@ impl App {
             };
             if owner == self.active_tab {
                 self.split = collapsed;
+                self.sync_stack_flag();
                 if let Some(tab) = self.tabs.get_mut(owner) {
                     tab.split = self.split.clone();
                     if tab.tree_focus.as_deref() == Some(addr) {
@@ -2838,6 +2851,7 @@ impl App {
                 }
             } else if let Some(tab) = self.tabs.get_mut(owner) {
                 tab.split = collapsed;
+                tab.sync_stack_flag();
                 if tab.tree_focus.as_deref() == Some(addr) {
                     tab.tree_focus = neighbor.clone();
                 }
@@ -3445,9 +3459,7 @@ impl App {
                 self.split = None;
             }
         }
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            tab.split = self.split.clone();
-        }
+        self.sync_stack_flag();
         if !selected_gone {
             if let Some(addr) = &selected_before {
                 if let Some(i) =
@@ -3602,6 +3614,7 @@ impl App {
                         tab.split = None;
                     }
                 }
+                tab.sync_stack_flag();
                 if tab.selected_address.as_deref() == Some(addr) {
                     tab.selected_address = None;
                 }
@@ -3613,11 +3626,7 @@ impl App {
                 self.split = None;
             }
         }
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            if tab.pin.is_none() {
-                tab.split = self.split.clone();
-            }
-        }
+        self.sync_stack_flag();
     }
     /// Explicit unavailable-slot removal (refs #638):
     /// the slot leaves every layout, the entry leaves

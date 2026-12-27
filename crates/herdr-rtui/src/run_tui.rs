@@ -6383,6 +6383,7 @@ report_issue_effects(&args, &snap),
                                                 if matches!(app.split, Some(PaneTree::Leaf(_))) {
                                                     app.split = None;
                                                 }
+                                                app.sync_stack_flag();
                                                 if let Some(n) = neighbor {
                                                     if let Some(i) = snap
                                                         .terminals
@@ -6427,6 +6428,7 @@ report_issue_effects(&args, &snap),
                                                 PaneTree::Leaf(_) => None,
                                                 tree => Some(tree),
                                             };
+                                            app.sync_stack_flag();
                                             if let Some(neighbor) = neighbor {
                                                 if let Some(i) = snap
                                                     .terminals
@@ -6676,6 +6678,15 @@ report_issue_effects(&args, &snap),
                                     let prev_address =
                                         app.selected_address(&snap);
                                     let refusal = match (dir, &prev_address) {
+                                        (Some(_), None) if stack_pane => Some(
+                                            "stacked pane refused \u{2014} no selected pane to stack with; select a pane first, nothing spawned"
+                                                .into(),
+                                        ),
+                                        (Some(_), Some(prev)) if stack_pane
+                                            && app.split.as_ref().is_some_and(|t| !t.contains(prev)) => Some(
+                                            "stacked pane refused \u{2014} selected pane is not in this tab layout; select a layout pane first, nothing spawned"
+                                                .into(),
+                                        ),
                                         (Some(_), None)
                                             if matches!(
                                                 action,
@@ -6811,7 +6822,7 @@ report_issue_effects(&args, &snap),
                                             snap.terminals[idx].label,
                                             if space_stack_spawn {
                                                 " \u{00b7} space stack"
-                                            } else if stack_pane {
+                                            } else if stack_pane && split_note.is_empty() {
                                                 " \u{00b7} stacked"
                                             } else {
                                                 ""

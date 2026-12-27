@@ -1978,12 +1978,31 @@
         let prev = tree.stack_all("t7").unwrap();
         assert_eq!(prev, partial);
         assert_eq!(tree.stack_state(), StackState::All);
-        assert!(tree.unstack(Some(&prev)));
+        assert_eq!(tree.unstack(Some(&prev)), Some(UnstackKind::Exact));
         assert_eq!(tree, partial, "unstack restores multi-stack exact");
         // Born-stacked unstack: split column.
         let mut born = PaneTree::stack(vec!["a".into(), "b".into()], "b").unwrap();
-        assert!(born.unstack(None));
+        assert_eq!(born.unstack(None), Some(UnstackKind::Column));
         assert!(matches!(born, PaneTree::Column(c) if c.len() == 2));
+        // Add/close while all-stacked: unstack reconciles
+        // (prune closed, added below restored tree).
+        let mut tree = partial.clone();
+        let prev = tree.stack_all("t7").unwrap();
+        assert!(tree.stack_new("t7", "t9"));
+        assert_eq!(tree.remove("t1").as_deref(), Some("t9"));
+        assert_eq!(tree.unstack(Some(&prev)), Some(UnstackKind::Reconciled));
+        assert!(tree.contains("t9") && !tree.contains("t1"));
+        assert_eq!(tree.stack_for("t6").unwrap().0, vec!["t6", "t7"]);
+        // Close plain beside stack -> root Stack, flag syncs.
+        let mut tab = TabState::new("x");
+        tab.split = Some(PaneTree::Row(vec![
+            (0.5, PaneTree::stack(vec!["t1".into(), "t2".into()], "t2").unwrap()),
+            (0.5, PaneTree::leaf("t3")),
+        ]));
+        tab.split.as_mut().unwrap().remove("t3");
+        tab.sync_stack_flag();
+        assert!(tab.stack, "root stack after plain close");
+        assert_eq!(tab.split.unwrap().stack_state(), StackState::All);
         // Close expanded stack pane: neighbour expands,
         // focus stays in stack. Close collapsed: active
         // keeps focus. Two-pane stack -> plain leaf slot.
@@ -2306,6 +2325,20 @@
             let hit = (out.x..out.x + out.width)
                 .find_map(|x| divider_at(&app, &snap, &geo, &cfg, x, out.y + 5));
             assert!(hit.is_some(), "stack|stack divider at {width}");
+            // hjkl: right from left stack active lands on
+            // right stack active, never a collapsed title.
+            assert_eq!(
+                pane_neighbor(&app, &snap, output, true, FocusDir::Right),
+                Some(6), "hjkl partial at {width}");
+            // Divider drag-apply beside a stack changes
+            // neighbour weights and persists in tree JSON.
+            let mut dragged = tree.clone();
+            let hit = dragged.dividers(output, true).remove(0);
+            let mut drag = dragged.start_split_resize(hit.clone(), true, hit.line).unwrap();
+            let before = dragged.to_json();
+            dragged.apply_split_resize(&mut drag, hit.line + 6).unwrap();
+            assert_ne!(dragged.to_json(), before, "weights move at {width}");
+            assert_eq!(PaneTree::from_json(&dragged.to_json()).unwrap(), dragged);
         }
         // Focused-stack cycle only; other stack untouched.
         let mut app = App {

@@ -383,28 +383,48 @@ impl PaneTree {
         Some(previous)
     }
     /// Unstack a root Stack (refs #723): restore the
-    /// exact previous tree when it holds the same panes,
-    /// else a split column of all panes (born-stacked).
-    /// False when this is not a root Stack.
-    pub(crate) fn unstack(&mut self, restore: Option<&PaneTree>) -> bool {
+    /// previous tree reconciled with panes added/closed
+    /// while all-stacked — closed panes prune out,
+    /// added panes land as column rows below the
+    /// restored tree, existing weights/tree keep.
+    /// Born-stacked (no restore tree) unstacks to a
+    /// split column. Returns how it landed.
+    pub(crate) fn unstack(&mut self, restore: Option<&PaneTree>) -> Option<UnstackKind> {
         let PaneTree::Stack(panes, _) = self.clone() else {
-            return false;
+            return None;
         };
         if let Some(prev) = restore {
-            let mut a = prev.terminals();
-            let mut b = panes.clone();
-            a.sort();
-            b.sort();
-            if a == b && prev.pane_count() >= 2 {
-                *self = prev.clone();
-                return true;
+            let prev_panes = prev.terminals();
+            let mut tree = prev.clone();
+            for gone in prev_panes.iter().filter(|p| !panes.contains(p)) {
+                tree = tree.without(gone).unwrap_or_else(|| PaneTree::leaf(&panes[0]));
             }
+            let added: Vec<String> = panes.iter()
+                .filter(|p| !prev_panes.contains(p)).cloned().collect();
+            let exact = added.is_empty()
+                && prev_panes.iter().all(|p| panes.contains(p));
+            if added.is_empty() {
+                *self = tree;
+            } else if tree.pane_count() == 1 && prev_panes.iter().all(|p| !panes.contains(p)) {
+                let n = panes.len() as f32;
+                *self = PaneTree::Column(panes.iter()
+                    .map(|p| (1.0 / n, PaneTree::leaf(p))).collect());
+                return Some(UnstackKind::Column);
+            } else {
+                let kept = tree.pane_count() as f32;
+                let total = panes.len() as f32;
+                let mut rows = vec![(kept / total, tree)];
+                rows.extend(added.iter()
+                    .map(|p| (1.0 / total, PaneTree::leaf(p))));
+                *self = PaneTree::Column(rows);
+            }
+            return Some(if exact { UnstackKind::Exact } else { UnstackKind::Reconciled });
         }
         let n = panes.len() as f32;
         *self = PaneTree::Column(
             panes.into_iter().map(|p| (1.0 / n, PaneTree::leaf(&p))).collect(),
         );
-        true
+        Some(UnstackKind::Column)
     }
     /// Remove `target`; returns the neighbor address focus
     /// should land on (the sibling that received the share:
@@ -1022,6 +1042,19 @@ pub(crate) fn toggle_float(
 /// One switchable tab (#97): its own selected terminal,
 /// input line, split and focus. The terminal itself lives
 /// in hc (or demo list); closing a tab never kills it.
+impl TabState {
+    /// Whole-tab stack flag follows the tree after any
+    /// remove/close (refs #723): root Stack = true,
+    /// partial/split = false + no restore tree; single
+    /// pane (no tree) keeps the born-stacked flag.
+    pub(crate) fn sync_stack_flag(&mut self) {
+        if let Some(tree) = &self.split {
+            self.stack = tree.stack_state() == StackState::All;
+            if !self.stack { self.stack_restore = None; }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct TabState {
     pub(crate) name: String,
@@ -1316,6 +1349,9 @@ pub(crate) fn stack_active(app: &App, snap: &hc::Snapshot) -> bool {
 /// panes are title rows only, never resized to one row
 /// in hc. Space stack is one whole-output block over
 /// the untouched tab tree.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum UnstackKind { Exact, Reconciled, Column }
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StackLayout {
     /// The Stack node's slot rect in the output area.
@@ -1334,9 +1370,23 @@ fn stack_block(
     expanded_idx: usize,
 ) -> Option<StackLayout> {
     if node.width < 8 || node.height < 5 || indices.len() < 2 {
-        // Too small for title rows: expanded fills the
-        // slot, collapsed panes stay reachable by j/k
-        // and the sidebar — never a 1-row hc resize.
+        // Too small for title rows: honest +N marker row
+        // when it fits, expanded below it; collapsed
+        // panes stay reachable by j/k and the sidebar —
+        // never a 1-row hc resize (refs #723).
+        if indices.len() >= 2 && node.height >= 3 && node.width >= 4 {
+            return Some(StackLayout {
+                node,
+                titles: Vec::new(),
+                more: Some((ratatui::layout::Rect {
+                    x: node.x, y: node.y, width: node.width, height: 1,
+                }, indices.len() - 1)),
+                expanded: (expanded_idx, ratatui::layout::Rect {
+                    x: node.x, y: node.y + 1, width: node.width,
+                    height: node.height - 1,
+                }),
+            });
+        }
         return Some(StackLayout {
             node,
             titles: Vec::new(),
@@ -1453,13 +1503,16 @@ pub(crate) fn stack_layouts(
         match tree {
             PaneTree::Leaf(_) => true,
             PaneTree::Stack(panes, active) => {
+                // Stale member (gone from snapshot) is
+                // skipped, never hides the whole layout.
                 let mut indices = Vec::new();
                 for address in panes {
-                    match snap.terminals.iter().position(|t| &t.address == address) {
-                        Some(idx) if !indices.contains(&idx) => indices.push(idx),
-                        _ => return false,
+                    if let Some(idx) = snap.terminals.iter()
+                        .position(|t| &t.address == address) {
+                        if !indices.contains(&idx) { indices.push(idx); }
                     }
                 }
+                if indices.is_empty() { return true; }
                 // Selected inside this stack expands even
                 // if a stale active disagrees: typing must
                 // never aim at a title row. Other stacks
@@ -1468,8 +1521,8 @@ pub(crate) fn stack_layouts(
                     app.selected
                 } else {
                     match snap.terminals.iter().position(|t| &t.address == active) {
-                        Some(idx) => idx,
-                        None => return false,
+                        Some(idx) if indices.contains(&idx) => idx,
+                        _ => indices[0],
                     }
                 };
                 match stack_block(rect, &indices, expanded) {
@@ -1562,11 +1615,10 @@ pub(crate) fn toggle_stack(app: &mut App, snap: &hc::Snapshot, prefix: &str) -> 
     // kept exact); all stacked -> unstack restoring
     // that tree, born-stacked -> split column; a
     // single pane flips the born-stacked flag only.
-    let born_stacked = matches!(app.split, Some(PaneTree::Stack(..)))
-        && app.stack_restore.is_none();
+    let mut unstack_kind = None;
     if let Some(tree) = &mut app.split {
         if matches!(tree, PaneTree::Stack(..)) {
-            tree.unstack(app.stack_restore.as_ref());
+            unstack_kind = tree.unstack(app.stack_restore.as_ref());
             app.stack_restore = None;
             app.stack = false;
         } else if let Some(prev) = tree.stack_all(&selected) {
@@ -1584,8 +1636,11 @@ pub(crate) fn toggle_stack(app: &mut App, snap: &hc::Snapshot, prefix: &str) -> 
         (true, false) => format!(
             "stack on \u{2014} {prefix} c adds a stacked pane here"
         ),
-        (false, true) if born_stacked => {
+        (false, true) if unstack_kind == Some(UnstackKind::Column) => {
             "unstacked \u{2014} panes in a split column".into()
+        }
+        (false, true) if unstack_kind == Some(UnstackKind::Reconciled) => {
+            "unstacked \u{2014} split restored, added/closed panes reconciled".into()
         }
         (false, true) => "unstacked \u{2014} exact split restored".into(),
         (false, false) => format!(
