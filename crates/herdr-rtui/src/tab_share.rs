@@ -323,6 +323,13 @@ struct Guest {
     token_hash: [u8; 32],
     expires_at_ms: u64,
     revoked: bool,
+    /// Named-member invites start unaccepted: hello is
+    /// allowed, snapshot/diff/pointer are denied until
+    /// the owner side records the recipient's accept
+    /// (accept-before-snapshot). Raw invites mint
+    /// accepted. Generic hook; who asks for the accept
+    /// is the caller's UI, not this state.
+    accepted: bool,
 }
 
 /// Roster row: everything a guest may see about another
@@ -456,9 +463,46 @@ impl ShareStore {
         ttl_ms: u64,
         now_ms: u64,
     ) -> Result<(String, String), ShareError> {
+        self.mint_guest_accept(share_id, label, kind, ttl_ms, now_ms, false)
+    }
+
+    /// Mint a named-member invite that needs an accept
+    /// before any snapshot (see `Guest::accepted`).
+    pub fn mint_guest_accept(
+        &mut self,
+        share_id: &str,
+        label: &str,
+        kind: GuestKind,
+        ttl_ms: u64,
+        now_ms: u64,
+        require_accept: bool,
+    ) -> Result<(String, String), ShareError> {
         let mut raw = [0u8; 32];
         fill_entropy(&mut raw)?;
-        self.mint_guest_with_token(share_id, label, kind, ttl_ms, now_ms, &raw)
+        self.mint_guest_with_token_accept(
+            share_id,
+            label,
+            kind,
+            ttl_ms,
+            now_ms,
+            &raw,
+            require_accept,
+        )
+    }
+
+    /// Record a named member's accept. Idempotent.
+    pub fn accept_guest(&mut self, share_id: &str, guest_id: &str) -> Result<(), ShareError> {
+        let share = self
+            .shares
+            .get_mut(share_id)
+            .ok_or_else(|| ShareError::NoSuchShare(share_id.to_string()))?;
+        let guest = share
+            .guests
+            .iter_mut()
+            .find(|g| g.id == guest_id)
+            .ok_or_else(|| ShareError::NoSuchGuest(guest_id.to_string()))?;
+        guest.accepted = true;
+        Ok(())
     }
 
     fn mint_guest_with_token(
@@ -469,6 +513,19 @@ impl ShareStore {
         ttl_ms: u64,
         now_ms: u64,
         raw_token: &[u8; 32],
+    ) -> Result<(String, String), ShareError> {
+        self.mint_guest_with_token_accept(share_id, label, kind, ttl_ms, now_ms, raw_token, false)
+    }
+
+    fn mint_guest_with_token_accept(
+        &mut self,
+        share_id: &str,
+        label: &str,
+        kind: GuestKind,
+        ttl_ms: u64,
+        now_ms: u64,
+        raw_token: &[u8; 32],
+        require_accept: bool,
     ) -> Result<(String, String), ShareError> {
         if label.trim().is_empty() || label.chars().count() > MAX_LABEL_CHARS {
             return Err(ShareError::BadDescriptor("guest label".into()));
@@ -492,6 +549,7 @@ impl ShareStore {
             token_hash: sha256(raw_token),
             expires_at_ms: now_ms.saturating_add(ttl_ms),
             revoked: false,
+            accepted: !require_accept,
         });
         Ok((guest_id, hex(raw_token)))
     }
@@ -563,6 +621,12 @@ impl ShareStore {
                     continue;
                 }
                 if guest.revoked || now_ms >= guest.expires_at_ms {
+                    return Err(ShareError::Denied);
+                }
+                // Accept-before-snapshot: a pending named
+                // member may hello (so the invite can be
+                // shown/accepted) but sees no panes.
+                if !guest.accepted && verb != GuestVerb::Hello {
                     return Err(ShareError::Denied);
                 }
                 if verb.names_pane() {
@@ -1016,5 +1080,632 @@ mod tests {
         // Distinct pointer colours while both are rostered.
         let roster = store.roster(&share, 1).unwrap();
         assert_ne!(roster[0].color, roster[1].color);
+    }
+}
+
+// ---- Slice 1b: daemon owner socket + owner verbs ----
+//
+// The owner socket is same-machine, owner-only (0600),
+// and speaks one JSON object per line. It is a separate
+// surface from the guest endpoint: guest verbs presented
+// here are errors, and owner verbs presented by a guest
+// are denied in `authorize` (which stays Viewer-only
+// regardless of any stored role until the Participant
+// slice explicitly opens verbs per role). Snapshot/diff
+// payloads in the guest slice must be built only from
+// descriptor membership, never guest-supplied pane lists.
+
+/// Owner summary of one share. No token material.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareSummary {
+    pub share_id: String,
+    pub tab_id: String,
+    pub name: String,
+    pub panes: Vec<String>,
+    pub revision: u64,
+    pub guests: usize,
+}
+
+impl ShareStore {
+    pub fn list_shares(&self, now_ms: u64) -> Vec<ShareSummary> {
+        let mut out: Vec<ShareSummary> = self
+            .shares
+            .values()
+            .map(|s| ShareSummary {
+                share_id: s.id.clone(),
+                tab_id: s.descriptor.tab_id.clone(),
+                name: s.descriptor.name.clone(),
+                panes: s.descriptor.panes(),
+                revision: s.revision,
+                guests: s
+                    .guests
+                    .iter()
+                    .filter(|g| !g.revoked && now_ms < g.expires_at_ms)
+                    .count(),
+            })
+            .collect();
+        out.sort_by(|a, b| a.share_id.cmp(&b.share_id));
+        out
+    }
+}
+
+impl TabDescriptor {
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "tab_id": self.tab_id,
+            "name": self.name,
+            "tree": self.tree.to_json(),
+            "float_pane": self.float_pane,
+            "included_mods": self.included_mods.iter().map(|m| {
+                serde_json::json!({"name": m.name, "private": m.private})
+            }).collect::<Vec<_>>(),
+            "allow_private_mods": self.allow_private_mods,
+        })
+    }
+
+    pub fn from_json(v: &serde_json::Value) -> Result<Self, ShareError> {
+        let bad = |what: &str| ShareError::BadDescriptor(what.to_string());
+        let descriptor = TabDescriptor {
+            tab_id: v
+                .get("tab_id")
+                .and_then(|x| x.as_str())
+                .ok_or_else(|| bad("tab_id"))?
+                .to_string(),
+            name: v
+                .get("name")
+                .and_then(|x| x.as_str())
+                .ok_or_else(|| bad("name"))?
+                .to_string(),
+            tree: PaneTree::from_json(v.get("tree").ok_or_else(|| bad("tree"))?)
+                .ok_or_else(|| bad("tree"))?,
+            float_pane: match v.get("float_pane") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(x) => Some(x.as_str().ok_or_else(|| bad("float_pane"))?.to_string()),
+            },
+            included_mods: match v.get("included_mods") {
+                None => Vec::new(),
+                Some(x) => x
+                    .as_array()
+                    .ok_or_else(|| bad("included_mods"))?
+                    .iter()
+                    .map(|m| {
+                        Ok(ModInclusion {
+                            name: m
+                                .get("name")
+                                .and_then(|n| n.as_str())
+                                .ok_or_else(|| bad("mod name"))?
+                                .to_string(),
+                            private: m.get("private").and_then(|p| p.as_bool()).unwrap_or(false),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, ShareError>>()?,
+            },
+            allow_private_mods: v
+                .get("allow_private_mods")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false),
+        };
+        descriptor.validate()?;
+        Ok(descriptor)
+    }
+}
+
+fn owner_ok(id: &serde_json::Value, result: serde_json::Value) -> String {
+    serde_json::json!({"id": id, "ok": true, "result": result}).to_string()
+}
+
+fn owner_err(id: &serde_json::Value, message: &str) -> String {
+    serde_json::json!({"id": id, "ok": false, "error": message}).to_string()
+}
+
+/// Handle one owner-socket request line. Pure over the
+/// store (clock injected), so the wire verbs are tested
+/// without a socket and the socket tests stay thin.
+pub fn handle_owner_line(store: &mut ShareStore, line: &str, now_ms: u64) -> String {
+    let req: serde_json::Value = match serde_json::from_str(line) {
+        Ok(v) => v,
+        Err(e) => return owner_err(&serde_json::Value::Null, &format!("bad json: {e}")),
+    };
+    let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
+    let verb = req.get("verb").and_then(|v| v.as_str()).unwrap_or("");
+    let str_field = |name: &str| req.get(name).and_then(|v| v.as_str()).map(str::to_string);
+    let result: Result<serde_json::Value, ShareError> = (|| match verb {
+        "hello" => {
+            let version = req.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
+            ShareStore::check_hello_version(version)?;
+            Ok(serde_json::json!({"version": TAB_SHARE_PROTOCOL_VERSION}))
+        }
+        "share.create" => {
+            let descriptor = TabDescriptor::from_json(
+                req.get("descriptor")
+                    .ok_or_else(|| ShareError::BadDescriptor("descriptor".into()))?,
+            )?;
+            let share_id = store.create_share(descriptor)?;
+            Ok(serde_json::json!({"share": share_id, "revision": 1}))
+        }
+        "share.update" => {
+            let share =
+                str_field("share").ok_or_else(|| ShareError::BadDescriptor("share".into()))?;
+            let descriptor = TabDescriptor::from_json(
+                req.get("descriptor")
+                    .ok_or_else(|| ShareError::BadDescriptor("descriptor".into()))?,
+            )?;
+            let change = store.update_share(&share, descriptor)?;
+            Ok(serde_json::json!({
+                "share": share,
+                "revision": change.revision,
+                "added": change.added,
+                "removed": change.removed,
+            }))
+        }
+        "share.revoke" => {
+            let share =
+                str_field("share").ok_or_else(|| ShareError::BadDescriptor("share".into()))?;
+            store.revoke_share(&share)?;
+            Ok(serde_json::json!({"share": share, "revoked": true}))
+        }
+        "share.list" => Ok(serde_json::json!({
+            "shares": store.list_shares(now_ms).iter().map(|s| serde_json::json!({
+                "share": s.share_id,
+                "tab_id": s.tab_id,
+                "name": s.name,
+                "panes": s.panes,
+                "revision": s.revision,
+                "guests": s.guests,
+            })).collect::<Vec<_>>()
+        })),
+        "guest.mint" => {
+            let share =
+                str_field("share").ok_or_else(|| ShareError::BadDescriptor("share".into()))?;
+            let label = str_field("label").unwrap_or_else(|| "guest".into());
+            let kind = match str_field("kind").as_deref() {
+                Some("agent") => GuestKind::Agent,
+                Some("human") | None => GuestKind::Human,
+                Some(other) => {
+                    return Err(ShareError::BadDescriptor(format!("guest kind {other}")));
+                }
+            };
+            let ttl_ms = req
+                .get("ttl_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(DEFAULT_GUEST_TTL_MS);
+            let require_accept = req
+                .get("require_accept")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let (guest_id, token) =
+                store.mint_guest_accept(&share, &label, kind, ttl_ms, now_ms, require_accept)?;
+            // Token shown once, to the owner, over the
+            // owner-only socket. Never listed again. The
+            // label may bind a named member identity for
+            // a later accept-before-snapshot step; that
+            // accept UI is not part of #735.
+            Ok(serde_json::json!({
+                "share": share,
+                "guest": guest_id,
+                "token": token,
+                "role": GuestRole::Viewer.name(),
+                "kind": kind.name(),
+                "expires_at_ms": now_ms.saturating_add(ttl_ms),
+                "accepted": !require_accept,
+            }))
+        }
+        "guest.accept" => {
+            let share =
+                str_field("share").ok_or_else(|| ShareError::BadDescriptor("share".into()))?;
+            let guest =
+                str_field("guest").ok_or_else(|| ShareError::BadDescriptor("guest".into()))?;
+            store.accept_guest(&share, &guest)?;
+            Ok(serde_json::json!({"share": share, "guest": guest, "accepted": true}))
+        }
+        "guest.revoke" => {
+            let share =
+                str_field("share").ok_or_else(|| ShareError::BadDescriptor("share".into()))?;
+            let guest =
+                str_field("guest").ok_or_else(|| ShareError::BadDescriptor("guest".into()))?;
+            store.revoke_guest(&share, &guest)?;
+            Ok(serde_json::json!({"share": share, "guest": guest, "revoked": true}))
+        }
+        "share.roster" => {
+            let share =
+                str_field("share").ok_or_else(|| ShareError::BadDescriptor("share".into()))?;
+            let roster = store.roster(&share, now_ms)?;
+            Ok(serde_json::json!({
+                "share": share,
+                "roster": roster.iter().map(|r| serde_json::json!({
+                    "guest": r.guest_id,
+                    "label": r.label,
+                    "kind": r.kind.name(),
+                    "role": r.role.name(),
+                    "color": r.color,
+                })).collect::<Vec<_>>()
+            }))
+        }
+        // Guest verbs do not belong on the owner socket,
+        // and unknown verbs are errors, never ignored.
+        "snapshot" | "diff" | "pointer" | "roster" => Err(ShareError::BadDescriptor(format!(
+            "guest verb {verb} on the owner socket"
+        ))),
+        other => Err(ShareError::BadDescriptor(format!("unknown verb {other}"))),
+    })();
+    match result {
+        Ok(value) => owner_ok(&id, value),
+        Err(e) => owner_err(&id, &e.to_string()),
+    }
+}
+
+/// Default owner socket: beside the headless socket for
+/// the session, `<session>.tabshare.sock`.
+pub fn default_owner_socket_path(session: Option<&str>) -> Result<std::path::PathBuf, String> {
+    let headless = crate::headless::default_socket_path(session)?;
+    let stem = headless
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("default")
+        .to_string();
+    Ok(headless.with_file_name(format!("{stem}.tabshare.sock")))
+}
+
+#[cfg(unix)]
+pub mod owner_socket {
+    use super::*;
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
+
+    const LINE_LIMIT: u64 = 1024 * 1024;
+
+    fn now_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    /// Probe an existing socket with hello and report the
+    /// daemon version it answers, if any.
+    fn probe_version(path: &Path) -> Option<u64> {
+        let mut stream = UnixStream::connect(path).ok()?;
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_millis(500)))
+            .ok()?;
+        let hello = serde_json::json!({
+            "id": 0, "verb": "hello", "version": TAB_SHARE_PROTOCOL_VERSION
+        })
+        .to_string();
+        writeln!(stream, "{hello}").ok()?;
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).ok()?;
+        let v: serde_json::Value = serde_json::from_str(&line).ok()?;
+        v.get("result")?.get("version")?.as_u64()
+    }
+
+    /// Bind the owner socket following `decide_socket_claim`:
+    /// bind first (no probe race), on AddrInUse probe —
+    /// live same-version refuses (use existing), live
+    /// other-version is a mismatch, unanswered is stale
+    /// and recovered. Chmod 0600 before serving.
+    pub fn bind_owner_socket(path: &Path) -> Result<UnixListener, String> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("tab-share daemon: create {}: {e}", parent.display()))?;
+        }
+        let listener = match UnixListener::bind(path) {
+            Ok(l) => l,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                let probe = match probe_version(path) {
+                    Some(version) => SocketProbe::Live { version },
+                    None if UnixStream::connect(path).is_ok() => {
+                        // Something answers but not our hello:
+                        // treat as a live other-version daemon.
+                        SocketProbe::Live { version: 0 }
+                    }
+                    None => SocketProbe::Stale,
+                };
+                match decide_socket_claim(probe) {
+                    SocketClaim::RecoverStale => {
+                        std::fs::remove_file(path).map_err(|e| {
+                            format!("tab-share daemon: remove stale {}: {e}", path.display())
+                        })?;
+                        UnixListener::bind(path).map_err(|e| {
+                            format!("tab-share daemon: bind {}: {e}", path.display())
+                        })?
+                    }
+                    SocketClaim::UseExisting => {
+                        return Err(format!(
+                            "tab-share daemon: {} is already served by a live daemon; use it, refusing to steal it",
+                            path.display()
+                        ));
+                    }
+                    SocketClaim::VersionMismatch { found } => {
+                        return Err(format!(
+                            "tab-share daemon: {} is served by protocol version {found}, this build speaks {TAB_SHARE_PROTOCOL_VERSION}; not stealing it",
+                            path.display()
+                        ));
+                    }
+                    SocketClaim::Claim => unreachable!("probe was not absent"),
+                }
+            }
+            Err(e) => {
+                return Err(format!("tab-share daemon: bind {}: {e}", path.display()));
+            }
+        };
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("tab-share daemon: chmod 0600 {}: {e}", path.display()))?;
+        Ok(listener)
+    }
+
+    fn serve_connection(stream: UnixStream, store: Arc<Mutex<ShareStore>>) {
+        let Ok(read_half) = stream.try_clone() else {
+            return;
+        };
+        let mut writer = stream;
+        let mut reader = BufReader::new(read_half).take(LINE_LIMIT);
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {
+                    let response = {
+                        let mut guard = store.lock().unwrap();
+                        handle_owner_line(&mut guard, line.trim(), now_ms())
+                    };
+                    if writeln!(writer, "{response}").is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Serve owner connections until the listener errors.
+    /// One thread per connection; the store lock is held
+    /// only for one request line.
+    pub fn serve_owner(
+        listener: UnixListener,
+        store: Arc<Mutex<ShareStore>>,
+    ) -> Result<(), String> {
+        for stream in listener.incoming() {
+            let stream = stream.map_err(|e| format!("tab-share daemon: accept: {e}"))?;
+            let store = Arc::clone(&store);
+            std::thread::spawn(move || serve_connection(stream, store));
+        }
+        Ok(())
+    }
+
+    /// Bind + serve, removing the socket file on exit so
+    /// a successor binds cleanly. Restart ends shares:
+    /// the store is created fresh here, in memory only.
+    pub fn run_owner_daemon(path: PathBuf) -> Result<(), String> {
+        let listener = bind_owner_socket(&path)?;
+        let store = Arc::new(Mutex::new(ShareStore::new()));
+        let result = serve_owner(listener, store);
+        let _ = std::fs::remove_file(&path);
+        result
+    }
+}
+
+#[cfg(all(test, unix))]
+mod owner_tests {
+    use super::owner_socket::*;
+    use super::*;
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::net::UnixStream;
+    use std::sync::{Arc, Mutex};
+
+    fn descriptor_json() -> serde_json::Value {
+        serde_json::json!({
+            "tab_id": "tab-1", "name": "work",
+            "tree": {"row": [[0.5, {"leaf": "a"}], [0.5, {"leaf": "b"}]]},
+            "float_pane": null, "included_mods": [], "allow_private_mods": false
+        })
+    }
+
+    fn call(stream: &mut UnixStream, req: serde_json::Value) -> serde_json::Value {
+        writeln!(stream, "{req}").unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    #[test]
+    fn owner_verbs_over_real_socket_735() {
+        let dir = std::env::temp_dir().join(format!("tabshare-735-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("owner.sock");
+        let listener = bind_owner_socket(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "owner socket must be owner-only");
+        // Live socket refused, not stolen.
+        assert!(bind_owner_socket(&path).is_err());
+
+        let store = Arc::new(Mutex::new(ShareStore::new()));
+        let serve_store = Arc::clone(&store);
+        std::thread::spawn(move || {
+            let _ = serve_owner(listener, serve_store);
+        });
+
+        let mut s = UnixStream::connect(&path).unwrap();
+        let hello = call(
+            &mut s,
+            serde_json::json!({"id":1,"verb":"hello","version":1}),
+        );
+        assert_eq!(hello["result"]["version"], 1);
+        let bad_hello = call(
+            &mut s,
+            serde_json::json!({"id":2,"verb":"hello","version":99}),
+        );
+        assert_eq!(bad_hello["ok"], false);
+
+        let created = call(
+            &mut s,
+            serde_json::json!({"id":3,"verb":"share.create","descriptor":descriptor_json()}),
+        );
+        assert_eq!(created["ok"], true, "{created}");
+        let share = created["result"]["share"].as_str().unwrap().to_string();
+
+        let minted = call(
+            &mut s,
+            serde_json::json!({"id":4,"verb":"guest.mint","share":share,"label":"alice","kind":"agent"}),
+        );
+        assert_eq!(minted["ok"], true, "{minted}");
+        assert_eq!(minted["result"]["kind"], "agent");
+        assert_eq!(minted["result"]["role"], "viewer");
+        let token = minted["result"]["token"].as_str().unwrap().to_string();
+        let guest = minted["result"]["guest"].as_str().unwrap().to_string();
+        // The minted token authorizes as Viewer in the store.
+        {
+            let guard = store.lock().unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64;
+            assert!(guard
+                .authorize(&token, GuestVerb::Pointer, Some("a"), now)
+                .is_ok());
+            assert_eq!(
+                guard.authorize(&token, GuestVerb::Input, Some("a"), now),
+                Err(ShareError::Denied)
+            );
+        }
+
+        // List/roster carry no token material.
+        let list = call(&mut s, serde_json::json!({"id":5,"verb":"share.list"}));
+        assert_eq!(
+            list["result"]["shares"][0]["panes"],
+            serde_json::json!(["a", "b"])
+        );
+        assert!(!list.to_string().contains(&token));
+        let roster = call(
+            &mut s,
+            serde_json::json!({"id":6,"verb":"share.roster","share":share}),
+        );
+        assert_eq!(roster["result"]["roster"][0]["label"], "alice");
+        assert!(!roster.to_string().contains(&token));
+
+        // Guest verbs and unknown verbs are errors here.
+        for verb in ["snapshot", "pointer", "whatever"] {
+            let r = call(&mut s, serde_json::json!({"id":7,"verb":verb}));
+            assert_eq!(r["ok"], false, "{verb} must error on owner socket");
+        }
+        // Bad descriptor over the wire is refused.
+        let mut bad = descriptor_json();
+        bad["tree"] = serde_json::json!({"row": [[0.5, {"leaf": "a"}], [0.5, {"leaf": "a"}]]});
+        let r = call(
+            &mut s,
+            serde_json::json!({"id":8,"verb":"share.create","descriptor":bad}),
+        );
+        assert_eq!(r["ok"], false);
+
+        // Live update, then per-guest revoke, then share revoke.
+        let mut updated = descriptor_json();
+        updated["tree"] = serde_json::json!({"leaf": "a"});
+        let r = call(
+            &mut s,
+            serde_json::json!({"id":9,"verb":"share.update","share":share,"descriptor":updated}),
+        );
+        assert_eq!(r["result"]["removed"], serde_json::json!(["b"]));
+        assert_eq!(r["result"]["revision"], 2);
+        let r = call(
+            &mut s,
+            serde_json::json!({"id":10,"verb":"guest.revoke","share":share,"guest":guest}),
+        );
+        assert_eq!(r["ok"], true);
+        let roster = call(
+            &mut s,
+            serde_json::json!({"id":11,"verb":"share.roster","share":share}),
+        );
+        assert_eq!(roster["result"]["roster"].as_array().unwrap().len(), 0);
+        let r = call(
+            &mut s,
+            serde_json::json!({"id":12,"verb":"share.revoke","share":share}),
+        );
+        assert_eq!(r["ok"], true);
+        let list = call(&mut s, serde_json::json!({"id":13,"verb":"share.list"}));
+        assert_eq!(list["result"]["shares"].as_array().unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_owner_socket_recovered_735() {
+        let dir = std::env::temp_dir().join(format!("tabshare-735-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("owner.sock");
+        // Bind then drop: stale socket file remains.
+        drop(bind_owner_socket(&path).unwrap());
+        let listener = bind_owner_socket(&path).expect("stale socket recovered");
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn descriptor_json_roundtrip_735() {
+        let d = TabDescriptor::from_json(&descriptor_json()).unwrap();
+        assert_eq!(d.panes(), vec!["a".to_string(), "b".to_string()]);
+        let again = TabDescriptor::from_json(&d.to_json()).unwrap();
+        assert_eq!(d, again);
+        assert!(default_owner_socket_path(Some("work-1"))
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("work-1.tabshare.sock"));
+        assert!(default_owner_socket_path(Some("../../etc")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod accept_tests {
+    use super::*;
+
+    #[test]
+    fn named_member_accept_before_snapshot_735() {
+        let mut store = ShareStore::new();
+        let descriptor = TabDescriptor {
+            tab_id: "tab-1".into(),
+            name: "work".into(),
+            tree: PaneTree::leaf("a"),
+            float_pane: None,
+            included_mods: Vec::new(),
+            allow_private_mods: false,
+        };
+        let share = store.create_share(descriptor).unwrap();
+        let (guest, token) = store
+            .mint_guest_with_token_accept(
+                &share,
+                "member-alice",
+                GuestKind::Human,
+                60_000,
+                0,
+                &[5u8; 32],
+                true,
+            )
+            .unwrap();
+        // Pending: hello only, no snapshot/pointer/roster.
+        assert!(store.authorize(&token, GuestVerb::Hello, None, 1).is_ok());
+        for verb in [GuestVerb::Snapshot, GuestVerb::Diff, GuestVerb::Roster] {
+            assert_eq!(
+                store.authorize(&token, verb, None, 1),
+                Err(ShareError::Denied)
+            );
+        }
+        assert_eq!(
+            store.authorize(&token, GuestVerb::Pointer, Some("a"), 1),
+            Err(ShareError::Denied)
+        );
+        // Accept opens Viewer verbs; raw invite needs none.
+        store.accept_guest(&share, &guest).unwrap();
+        assert!(store
+            .authorize(&token, GuestVerb::Snapshot, None, 1)
+            .is_ok());
+        let (_g2, raw) = store
+            .mint_guest_with_token(&share, "raw", GuestKind::Human, 60_000, 0, &[6u8; 32])
+            .unwrap();
+        assert!(store.authorize(&raw, GuestVerb::Snapshot, None, 1).is_ok());
     }
 }
