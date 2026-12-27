@@ -181,7 +181,7 @@ herdr-app 是我們的 upstream，相容是目標，所以共享的東西標示�
 | 版面 | layout presets + switch | tab = pin + flagged layout（#631）、space = machine + repo（worktree `↳` 分組）、partial/multi-stack layout-tree node + focused `prefix+c` + Stack all/Unstack 切換（#723）、space stack、bookmarks、分割跟著可見 pane 到它的分頁、點 active 分頁／Alt+編號還原其版面、離開釘選落在 pane 所屬分頁或 main、main anchor 不可移除／不可改名、mod 指定 close/select/pin 解析所屬分頁、layout tree + expanded panes + restore tree 依 layout/flagged 分頁保存（main 只在 session 內）＋重啟回到最後 active 分頁、關非 active tab 不移動位置、move/drag 不破壞 pin、space-stack 從 tab／Alt／prefix／menu／mod 路徑離開一致、tab-bar `+N` overflow + ≡ 選單分頁列、分隔線滑鼠調整大小含 stack 旁（#723/#497/#553/#556/#630/#639/#640/#641/#642/#643/#644/#645/#646/#300） |
 | 滑鼠 | mod `.hover()`/`.cursor_pointer()` API（compat report） | 可點擊 chrome、X 風格 hover/halo/tooltip、host button 預設 hover/pressed/active（#301/#486/#571） |
 | 圖形 | GPUI `paint_path`、asset `image()` | kitty pixels（pane/mod/paint）、inline SVG `<text>` 系統字型 + 點擊 regions、braille/glyph fallback（#456/#465/#567/#573）、`flowchart()` terminal-cell 方框/邊線（不需 graphics protocol，#690） |
-| 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483） |
+| 分享 | hc machines；invite RPC 在指南中未驗證／未送出 | `hc-share://`/`hc-share-local://` pane invite，需要 fork hc；跨機器 spawn 留在該機器（#472/#483）；layout tab 分享 Viewer 在獨立 branch，尚未進 main（#735） |
 | 診斷 | `herdr-app check` 會跑 mod `init()` | `--debug`/`--check`/`--snapshot`/`--list-mods`、DBG overlay、`--report-issue`、`--skill` |
 | Pinned/dir/project mods | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | pinned mods（最多 4 個、badge、隱藏時仍運行，#557）；dir mods 在 cd 進去時 badge（#576）；project mods 放在 `.herdr-mods/`、有 trust prompt、`"primary": true` 選 badge（#582/#598） |
 | Headless protocol | repo 內的 upstream 文件沒有對應功能（GUI 未驗證） | `--headless` protocol v1 給其他 frontend：0600 Unix socket、JSON-lines `hello`/`snapshot`（machines/spaces/panes）+ `focus`/`ask`/`send`/`handover`/`space`/`open-terminal` commands + universal mods `mods[]` badge/state/commands + `mod` open/panel declarative tree，含 live data + background ticker + async host requests + read-only pty snapshot（#617/#620/#626/#673/#686） |
@@ -323,6 +323,34 @@ Guest 打字/貼上永遠不會送進 host 程式。Local invite
 `unknown method`：在 herdr-rtui 旁執行
 `./herdr-core server restart` 遷移（terminal 由 holder
 保持運行），再用 `./herdr-core share ls` 驗證後重新分享。
+
+## 分享一個 tab/layout（refs #735，獨立 branch）
+
+Layout tab 分享在獨立 branch `mael/735-layout-tab-sharing`
+開發，**尚未進 main 或任何 release**。Headless daemon 主持
+一個共享 tab（layout tree：split、stack、float）；guest 以
+Viewer 在 rtui 加入，看到整個 tab、roster 與彼此的 `◆`
+pointer。打字永遠不送到 host pane；action/edit 控制不存在，
+不是灰掉。
+
+Host：`herdr-rtui --tab-share-daemon`（owner 與 guest socket
+分開；`--tab-share-listen <addr>` 另外以 TLS 1.3 服務
+LAN/tailnet guest——只接受 private/tailnet/loopback，拒絕
+public，invite 釘住憑證 fingerprint）。Guest token 只顯示
+一次、hash-only 儲存、預設 1 小時、可個別 revoke；具名
+成員 invite 可要求 host accept 後才給 snapshot。包含的 mod
+以 footer 文字 relay declarative panel；private mod 預設
+排除，host 明確包含時會警告；mod code 永不在 guest 端執行。
+
+Guest：`herdr-rtui --join-tab-file <invite-file> --watch`
+（或 `--join-tab-env <var>`；token 不上 argv）。`q`/`Esc`
+離開，滑鼠移動是 pointer，斷線時標示 stale。Guest view
+目前是字元 grid——styled grid/cursor、canvas/pty mod 降級、
+完整 panel tree 渲染是後續 slice。
+
+UNVERIFIED：真實第二台裝置 LAN/tailnet、Android guest、
+Windows daemon、browser guest、idle CPU 與 4 pane × 5 guest
+量測。分享只存在記憶體，daemon 重啟即結束。
 UNVERIFIED：真實機器上 old-official -> fork
 `server restart` 遷移。
 
