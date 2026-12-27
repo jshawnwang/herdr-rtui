@@ -3672,3 +3672,136 @@ mod mod_relay_tests {
         );
     }
 }
+
+/// Host TUI flow (refs #735): descriptor for the current
+/// tab. Dock mod is included only when the host ticks it;
+/// private inclusion needs explicit opt-in (warning in UI).
+pub fn descriptor_for_tab(
+    tab_id: &str,
+    name: &str,
+    tree: crate::layout::PaneTree,
+    float_pane: Option<String>,
+    dock_mod: Option<ModInclusion>,
+    allow_private_mods: bool,
+) -> TabDescriptor {
+    TabDescriptor {
+        tab_id: tab_id.to_string(),
+        name: name.to_string(),
+        tree,
+        float_pane,
+        included_mods: dock_mod.into_iter().collect(),
+        allow_private_mods,
+    }
+}
+
+/// Owner-client: create share + mint local invite via the
+/// daemon owner socket. Honest error when daemon absent.
+pub fn host_share_tab(
+    descriptor: &TabDescriptor,
+    session: Option<&str>,
+    guest_label: &str,
+) -> Result<(String, Vec<String>), String> {
+    use std::io::{BufRead, BufReader, Write};
+    let owner_path = default_owner_socket_path(session)?;
+    let guest_path = default_guest_socket_path(session)?;
+    let mut stream = std::os::unix::net::UnixStream::connect(&owner_path).map_err(|_| {
+        "tab share daemon not running — start: herdr-rtui --tab-share-daemon".to_string()
+    })?;
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| format!("tab share: {e}"))?);
+    let mut call = |req: serde_json::Value| -> Result<serde_json::Value, String> {
+        writeln!(stream, "{req}").map_err(|e| format!("tab share: {e}"))?;
+        let mut line = String::new();
+        reader
+            .read_line(&mut line)
+            .map_err(|e| format!("tab share: {e}"))?;
+        let v: serde_json::Value =
+            serde_json::from_str(&line).map_err(|e| format!("tab share: {e}"))?;
+        if v["ok"] == true {
+            Ok(v["result"].clone())
+        } else {
+            Err(format!(
+                "tab share: {}",
+                v["error"].as_str().unwrap_or("daemon error")
+            ))
+        }
+    };
+    let created = call(serde_json::json!({
+        "id": 1, "verb": "share.create", "descriptor": descriptor.to_json(),
+    }))?;
+    let share = created["share"]
+        .as_str()
+        .ok_or("tab share: daemon returned no share id")?
+        .to_string();
+    let invited = call(serde_json::json!({
+        "id": 2, "verb": "guest.invite", "share": share,
+        "label": guest_label,
+        "socket": guest_path.to_string_lossy(),
+    }))?;
+    let invite = invited["invite"]
+        .as_str()
+        .ok_or("tab share: daemon returned no invite")?
+        .to_string();
+    let qr = invited["qr"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| r.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok((invite, qr))
+}
+
+#[cfg(test)]
+mod host_flow_tests {
+    use super::*;
+
+    #[test]
+    fn descriptor_for_tab_dock_tick_735() {
+        let tree = crate::layout::PaneTree::leaf("a");
+        let plain = descriptor_for_tab("t1", "work", tree.clone(), None, None, false);
+        assert!(plain.included_mods.is_empty());
+        plain.validate().unwrap();
+        let ticked = descriptor_for_tab(
+            "t1",
+            "work",
+            tree.clone(),
+            None,
+            Some(ModInclusion {
+                name: "clock".into(),
+                private: false,
+            }),
+            false,
+        );
+        assert_eq!(ticked.included_mods.len(), 1);
+        // Private ticked without opt-in refused by validation.
+        let private = descriptor_for_tab(
+            "t1",
+            "work",
+            tree,
+            None,
+            Some(ModInclusion {
+                name: "secret".into(),
+                private: true,
+            }),
+            false,
+        );
+        assert!(private.validate().is_err());
+    }
+
+    #[test]
+    fn host_share_tab_no_daemon_honest_735() {
+        let dir = std::env::temp_dir().join(format!("tabshare-host-{}", std::process::id()));
+        std::env::set_var("XDG_RUNTIME_DIR", &dir);
+        let d = descriptor_for_tab(
+            "t1",
+            "work",
+            crate::layout::PaneTree::leaf("a"),
+            None,
+            None,
+            false,
+        );
+        let err = host_share_tab(&d, Some("no-daemon-735"), "guest").unwrap_err();
+        assert!(err.contains("--tab-share-daemon"), "{err}");
+    }
+}

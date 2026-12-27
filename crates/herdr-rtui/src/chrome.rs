@@ -100,6 +100,8 @@ pub(crate) enum ChromeKind {
     Quit,
     /// Share this pane (refs #472).
     SharePane(usize),
+    /// Share this tab/layout (refs #735).
+    ShareTab,
     /// Join a shared pane by invite (menu row).
     JoinShare,
     /// Live shares list/revoke/extend (menu row).
@@ -1142,7 +1144,7 @@ pub(crate) fn chrome_glyph(kind: ChromeKind, cfg: &config::Config, sidebar_visib
         | ChromeKind::ModeCommand
         | ChromeKind::Handover
         | ChromeKind::Quit => "",
-        ChromeKind::SharePane(_) | ChromeKind::JoinShare | ChromeKind::SharesList => {
+        ChromeKind::SharePane(_) | ChromeKind::ShareTab | ChromeKind::JoinShare | ChromeKind::SharesList => {
             if ascii { "S" } else { "\u{2197}" }
         }
     }
@@ -2183,6 +2185,12 @@ pub(crate) fn menu_items(
             "share pane".into(),
             if snap.live { "menu".into() } else { "needs live hc".into() },
             ChromeKind::SharePane(sel),
+            snap.live,
+        ),
+        (
+            "share this tab".into(),
+            if snap.live { "menu".into() } else { "needs live hc".into() },
+            ChromeKind::ShareTab,
             snap.live,
         ),
         ("join shared pane".into(), "menu".into(), ChromeKind::JoinShare, true),
